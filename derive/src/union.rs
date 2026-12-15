@@ -8,6 +8,7 @@ use syn::{Error, LifetimeParam, Type, visit::Visit, visit_mut::VisitMut};
 
 use crate::{
     args::{self, RenameTarget},
+    static_desc,
     utils::{
         GeneratorResult, RemoveLifetime, gen_erased_container, get_crate_path, get_rustdoc,
         visible_fn,
@@ -204,6 +205,44 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
     })
     };
 
+    let static_desc = (union_args.generics.params.is_empty()
+        && union_args.concretes.is_empty()
+        && !union_args.name_type
+        && lazy_types.iter().all(|lazy| !lazy.flatten))
+    .then(|| {
+        let self_type: Type = syn::parse_quote!(#ident);
+        let members = lazy_types
+            .iter()
+            .map(|lazy| {
+                let ty = static_desc::static_type(&lazy.ty, Some(&self_type))?;
+                Some(static_desc::type_ref(&crate_name, &ty, false))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let description = static_desc::doc_literal(&union_args.attrs).ok()?;
+        let description = static_desc::opt_str(description.as_deref());
+        let name = union_args
+            .name
+            .clone()
+            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+        let visible = static_desc::visible(&union_args.visible)?;
+        let tags = static_desc::str_slice(&union_args.tags);
+        Some(static_desc::type_ref_const(
+            &crate_name,
+            &ident.to_string(),
+            quote! {
+                name: #name,
+                description: #description,
+                kind: #crate_name::registry::TypeDescKind::Union(#crate_name::registry::UnionDesc {
+                    possible_types: &[ #(#members),* ],
+                    visible: #visible,
+                    inaccessible: #inaccessible,
+                    tags: #tags,
+                }),
+            },
+        ))
+    })
+    .flatten();
+
     let expanded = if union_args.concretes.is_empty() {
         let (erased_impl, resolve_erased, _) = gen_erased_container(
             &crate_name,
@@ -214,6 +253,31 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
         let get_introspection_typename = get_introspection_typename(lazy_types.clone());
         let registry_types = registry_types(lazy_types.clone());
         let possible_types = possible_types(lazy_types.clone());
+        let create_type_info = match &static_desc {
+            Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
+            None => quote! {
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
+                        #(#registry_types)*
+
+                        #crate_name::registry::MetaType::Union {
+                            name: #gql_typename_string,
+                            description: #desc,
+                            possible_types: {
+                                let mut possible_types = #crate_name::indexmap::IndexSet::new();
+                                #(#possible_types)*
+                                possible_types
+                            },
+                            visible: #visible,
+                            inaccessible: #inaccessible,
+                            tags: ::std::vec![ #(#tags),* ],
+                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
+                            directive_invocations: ::std::vec::Vec::new(),
+                        }
+                    })
+                }
+            },
+        };
 
         quote! {
             #(#type_into_impls)*
@@ -243,26 +307,9 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                     }
                 }
 
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
-                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
-                        #(#registry_types)*
+                #static_desc
 
-                        #crate_name::registry::MetaType::Union {
-                            name: #gql_typename_string,
-                            description: #desc,
-                            possible_types: {
-                                let mut possible_types = #crate_name::indexmap::IndexSet::new();
-                                #(#possible_types)*
-                                possible_types
-                            },
-                            visible: #visible,
-                            inaccessible: #inaccessible,
-                            tags: ::std::vec![ #(#tags),* ],
-                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                            directive_invocations: ::std::vec::Vec::new(),
-                        }
-                    })
-                }
+                #create_type_info
 
                 #resolve_erased
             }

@@ -20,6 +20,7 @@ mod oneof_object;
 mod output_type;
 mod scalar;
 mod simple_object;
+mod static_desc;
 mod subscription;
 mod type_directive;
 mod union;

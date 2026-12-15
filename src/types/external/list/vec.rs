@@ -9,6 +9,9 @@ use crate::{
 impl<T: InputType> InputType for Vec<T> {
     type RawValueType = Self;
 
+    const TYPE_REF: registry::TypeRef =
+        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+
     fn type_name() -> Cow<'static, str> {
         Cow::Owned(format!("[{}]", T::qualified_type_name()))
     }
@@ -45,6 +48,9 @@ impl<T: InputType> InputType for Vec<T> {
 }
 
 impl<T: OutputType> OutputType for Vec<T> {
+    const TYPE_REF: registry::TypeRef =
+        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+
     fn type_name() -> Cow<'static, str> {
         Cow::Owned(format!("[{}]", T::qualified_type_name()))
     }
