@@ -256,7 +256,7 @@ fn deprecation(deprecation: Option<Option<&'static str>>) -> Deprecation {
 }
 
 fn strings(values: &[&str]) -> Vec<String> {
-    values.iter().map(|value| value.to_string()).collect()
+    values.iter().map(ToString::to_string).collect()
 }
 
 impl TypeDescKind {
