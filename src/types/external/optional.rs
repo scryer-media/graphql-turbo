@@ -10,6 +10,9 @@ use crate::{
 impl<T: InputType> InputType for Option<T> {
     type RawValueType = T::RawValueType;
 
+    const TYPE_REF: registry::TypeRef =
+        registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
@@ -48,6 +51,9 @@ impl<T: InputType> InputType for Option<T> {
 }
 
 impl<T: OutputType + Sync> OutputType for Option<T> {
+    const TYPE_REF: registry::TypeRef =
+        registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }

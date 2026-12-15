@@ -49,6 +49,13 @@ pub trait InputType: Send + Sync + Sized {
     /// Create type information in the registry and return qualified typename.
     fn create_type_info(registry: &mut registry::Registry) -> String;
 
+    /// Where the derive macros' static tables find this type: its own table,
+    /// a wrapper of another type's, or `create_type_info`.
+    #[doc(hidden)]
+    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Code(
+        <Self as InputType>::create_type_info,
+    ));
+
     /// Parse from `Value`. None represents undefined.
     fn parse(value: Option<Value>) -> InputValueResult<Self>;
 
@@ -86,6 +93,13 @@ pub trait OutputType: Send + Sync {
     /// Create type information in the registry and return qualified typename.
     fn create_type_info(registry: &mut registry::Registry) -> String;
 
+    /// Where the derive macros' static tables find this type: its own table,
+    /// a wrapper of another type's, or `create_type_info`.
+    #[doc(hidden)]
+    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Code(
+        <Self as OutputType>::create_type_info,
+    ));
+
     /// Returns the value directly when resolving it needs neither the selection
     /// set nor any async work, as for scalars and enums. Lists use this to skip
     /// creating a future for each item.
@@ -108,6 +122,8 @@ pub trait OutputType: Send + Sync {
 }
 
 impl<T: OutputType + ?Sized> OutputType for &T {
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF;
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
@@ -132,6 +148,8 @@ impl<T: OutputType + ?Sized> OutputType for &T {
 }
 
 impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for Result<T, E> {
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF;
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
@@ -181,6 +199,8 @@ pub trait InputObjectType: InputType {}
 pub trait OneofObjectType: InputObjectType {}
 
 impl<T: OutputType + ?Sized> OutputType for Box<T> {
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF;
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
@@ -206,6 +226,8 @@ impl<T: OutputType + ?Sized> OutputType for Box<T> {
 impl<T: InputType> InputType for Box<T> {
     type RawValueType = T::RawValueType;
 
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF;
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
@@ -230,6 +252,8 @@ impl<T: InputType> InputType for Box<T> {
 }
 
 impl<T: OutputType + ?Sized> OutputType for Arc<T> {
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF;
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
@@ -300,6 +324,12 @@ impl<T: OutputType + ?Sized> OutputType for Weak<T> {
 #[doc(hidden)]
 pub trait ComplexObject {
     fn fields(registry: &mut registry::Registry) -> Vec<(String, registry::MetaField)>;
+
+    /// The fields for the `SimpleObject`'s static table: a table of their own
+    /// when the derive could build one, otherwise `fields`.
+    #[doc(hidden)]
+    const FIELD_LIST: registry::FieldList =
+        registry::FieldList::Code(<Self as ComplexObject>::fields);
 
     fn resolve_field(
         &self,

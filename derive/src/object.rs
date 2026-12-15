@@ -11,6 +11,7 @@ use syn::{
 use crate::{
     args::{self, RenameRuleExt, RenameTarget, Resolvability, TypeDirectiveLocation},
     output_type::OutputType,
+    static_desc,
     utils::{
         GeneratorResult, extract_input_args, gen_deprecation, gen_directive_calls,
         gen_erased_container, gen_resolve_field_value, generate_default, generate_guards,
@@ -89,6 +90,20 @@ pub fn generate(
     let mut create_entity_types = Vec::new();
 
     let mut unresolvable_key = String::new();
+
+    // The static table's fields, `None` once something cannot be static.
+    let self_type: Option<Type> = match item_impl.self_ty.as_ref() {
+        Type::Path(_) => Some(item_impl.self_ty.as_ref().clone()),
+        _ => None,
+    };
+    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
+        (item_impl.generics.params.is_empty()
+            && self_type.is_some()
+            && object_args.concretes.is_empty()
+            && !object_args.name_type
+            && object_args.directives.is_empty()
+            && !object_args.use_type_description)
+            .then(Vec::new);
 
     // Computation of the derived fields
     let mut derived_impls = vec![];
@@ -176,6 +191,7 @@ pub fn generate(
                 parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
 
             if method_args.entity {
+                static_fields = None;
                 let cfg_attrs = get_cfg_attrs(&method.attrs);
 
                 if method.sig.asyncness.is_none() {
@@ -295,6 +311,9 @@ pub fn generate(
             } else if !method_args.skip {
                 let is_async = method.sig.asyncness.is_some();
                 let cfg_attrs = get_cfg_attrs(&method.attrs);
+                if method_args.flatten || !cfg_attrs.is_empty() {
+                    static_fields = None;
+                }
 
                 if method_args.flatten {
                     // Only used to inject the context placeholder if required.
@@ -640,6 +659,54 @@ pub fn generate(
                     );
                 }
 
+                if let Some(fields) = &mut static_fields {
+                    let desc = (method_args.directives.is_empty()
+                        && method_args.complexity.is_none())
+                    .then(|| {
+                        let description = static_desc::doc_literal(&method.attrs).ok()?;
+                        let self_type = self_type.as_ref();
+                        let ty = static_desc::static_type(&schema_ty, self_type)?;
+                        let args = static_desc::args(
+                            &crate_name,
+                            self_type,
+                            args.iter().map(|(ident, ty, arg)| {
+                                let name = arg.name.clone().unwrap_or_else(|| {
+                                    object_args.rename_args.rename(
+                                        ident.ident.unraw().to_string(),
+                                        RenameTarget::Argument,
+                                    )
+                                });
+                                (name, ty, arg)
+                            }),
+                        )?;
+                        static_desc::field(
+                            &crate_name,
+                            &static_desc::Field {
+                                name: &field_name,
+                                description: description.as_deref(),
+                                ty: &ty,
+                                args,
+                                deprecation: &method_args.deprecation,
+                                cache_control: &method_args.cache_control,
+                                external: method_args.external,
+                                requires: method_args.requires.as_deref(),
+                                provides: method_args.provides.as_deref(),
+                                visible: &method_args.visible,
+                                shareable: method_args.shareable,
+                                inaccessible: method_args.inaccessible,
+                                tags: &method_args.tags,
+                                override_from: method_args.override_from.as_deref(),
+                                requires_scopes: &method_args.requires_scopes,
+                            },
+                        )
+                    })
+                    .flatten();
+                    match desc {
+                        Some(desc) => fields.push(desc),
+                        None => static_fields = None,
+                    }
+                }
+
                 schema_fields.push(quote! {
                     #(#cfg_attrs)*
                     {
@@ -756,18 +823,19 @@ pub fn generate(
         .into());
     }
 
-    let keys = match &object_args.resolvability {
-        Resolvability::Resolvable => quote!(::std::option::Option::None),
-        Resolvability::Unresolvable { key: Some(key) } => quote!(::std::option::Option::Some(
-            ::std::vec![ ::std::string::ToString::to_string(#key)]
-        )),
+    let key_string = match &object_args.resolvability {
+        Resolvability::Resolvable => None,
+        Resolvability::Unresolvable { key: Some(key) } => Some(key.clone()),
         Resolvability::Unresolvable { key: None } => {
             unresolvable_key.pop(); // need to remove the trailing space
-
-            quote!(::std::option::Option::Some(
-                ::std::vec![ ::std::string::ToString::to_string(#unresolvable_key)]
-            ))
+            Some(unresolvable_key.clone())
         }
+    };
+    let keys = match &key_string {
+        None => quote!(::std::option::Option::None),
+        Some(key) => quote!(::std::option::Option::Some(
+            ::std::vec![ ::std::string::ToString::to_string(#key)]
+        )),
     };
 
     // Without entity resolvers, `find_entity` only validates the
@@ -884,6 +952,56 @@ pub fn generate(
         )
     };
 
+    let static_desc = static_fields.and_then(|fields| {
+        let description = static_desc::doc_literal(&item_impl.attrs).ok()?;
+        let name = object_args
+            .name
+            .clone()
+            .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
+        let desc = static_desc::object(
+            &crate_name,
+            &name,
+            description.as_deref(),
+            &static_desc::Object {
+                fields,
+                complex: None,
+                cache_control: &object_args.cache_control,
+                extends,
+                shareable,
+                resolvable,
+                keys: key_string.clone(),
+                visible: &object_args.visible,
+                inaccessible,
+                interface_object,
+                tags: &object_args.tags,
+                requires_scopes: &object_args.requires_scopes,
+            },
+        )?;
+        Some(static_desc::type_ref_const(&crate_name, &self_name, desc))
+    });
+    let create_type_info = match &static_desc {
+        Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
+        None => quote! {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                    #crate_name::registry::ObjectBuilder::new(
+                        #gql_typename_string,
+                        {
+                            let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                            #(#schema_fields)*
+                            fields
+                        },
+                    )
+                    #(#object_builder)*
+                    .build()
+                });
+                #(#create_entity_types)*
+                #(#add_keys)*
+                ty
+            }
+        },
+    };
+
     let expanded = if object_args.concretes.is_empty() {
         quote! {
             #item_impl
@@ -928,23 +1046,9 @@ pub fn generate(
                         #gql_typename
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
-                        let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                            #crate_name::registry::ObjectBuilder::new(
-                                #gql_typename_string,
-                                {
-                                    let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
-                                    #(#schema_fields)*
-                                    fields
-                                },
-                            )
-                            #(#object_builder)*
-                            .build()
-                        });
-                        #(#create_entity_types)*
-                        #(#add_keys)*
-                        ty
-                    }
+                    #static_desc
+
+                    #create_type_info
 
                     #resolve_erased
                 }

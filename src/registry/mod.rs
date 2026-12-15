@@ -1,5 +1,7 @@
 mod cache_control;
 mod export_sdl;
+#[allow(unsafe_code)]
+mod static_desc;
 mod stringify_exec_doc;
 
 use std::{
@@ -11,6 +13,8 @@ use std::{
 pub use cache_control::CacheControl;
 pub use export_sdl::SDLExportOptions;
 use indexmap::{map::IndexMap, set::IndexSet};
+#[doc(hidden)]
+pub use static_desc::*;
 
 pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::{

@@ -9,6 +9,7 @@ use crate::{
     args::{
         self, RenameRuleExt, RenameTarget, Resolvability, SimpleObjectField, TypeDirectiveLocation,
     },
+    static_desc,
     utils::{
         GeneratorResult, gen_deprecation, gen_directive_calls, gen_erased_container,
         gen_resolve_field_value, generate_guards, get_crate_path, get_rustdoc,
@@ -101,6 +102,15 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     let mut schema_fields = Vec::new();
 
     let mut processed_fields: Vec<SimpleObjectFieldGenerator> = vec![];
+
+    // The static table's fields, `None` once something cannot be static.
+    let self_type: Type = syn::parse_quote!(#ident);
+    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
+        (object_args.generics.params.is_empty()
+            && object_args.concretes.is_empty()
+            && !object_args.name_type
+            && object_args.directives.is_empty())
+        .then(Vec::new);
 
     // Before processing the fields, we generate the derived fields
     for field in &s.fields {
@@ -258,6 +268,40 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         } else {
             quote! { ::std::option::Option::None }
         };
+
+        if let Some(fields) = &mut static_fields {
+            let desc =
+                (!field.flatten && field.directives.is_empty() && field.complexity.is_none())
+                    .then(|| {
+                        let description = static_desc::doc_literal(&field.attrs).ok()?;
+                        let ty = static_desc::static_type(ty, Some(&self_type))?;
+                        static_desc::field(
+                            &crate_name,
+                            &static_desc::Field {
+                                name: &field_name,
+                                description: description.as_deref(),
+                                ty: &ty,
+                                args: Vec::new(),
+                                deprecation: &field.deprecation,
+                                cache_control: &field.cache_control,
+                                external: field.external,
+                                requires: field.requires.as_deref(),
+                                provides: field.provides.as_deref(),
+                                visible: &field.visible,
+                                shareable: field.shareable,
+                                inaccessible: field.inaccessible,
+                                tags: &field.tags,
+                                override_from: field.override_from.as_deref(),
+                                requires_scopes: &field.requires_scopes,
+                            },
+                        )
+                    })
+                    .flatten();
+            match desc {
+                Some(desc) => fields.push(desc),
+                None => static_fields = None,
+            }
+        }
 
         if !field.flatten {
             let mut field_sets = Vec::new();
@@ -439,13 +483,11 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             }
         }
     };
-    let keys = match &object_args.resolvability {
-        Resolvability::Resolvable => quote!(::std::option::Option::None),
-        Resolvability::Unresolvable { key: Some(key) } => quote!(::std::option::Option::Some(
-            ::std::vec![ ::std::string::ToString::to_string(#key)]
-        )),
-        Resolvability::Unresolvable { key: None } => {
-            let keys = processed_fields
+    let key_string = match &object_args.resolvability {
+        Resolvability::Resolvable => None,
+        Resolvability::Unresolvable { key: Some(key) } => Some(key.clone()),
+        Resolvability::Unresolvable { key: None } => Some(
+            processed_fields
                 .iter()
                 .filter(|g| !g.field.skip && !g.field.skip_output)
                 .map(|generator| {
@@ -465,12 +507,14 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                     keys.push_str(&key);
                     keys
                 })
-                .unwrap();
-
-            quote!(::std::option::Option::Some(
-                ::std::vec![ ::std::string::ToString::to_string(#keys) ]
-            ))
-        }
+                .unwrap(),
+        ),
+    };
+    let keys = match &key_string {
+        None => quote!(::std::option::Option::None),
+        Some(keys) => quote!(::std::option::Option::Some(
+            ::std::vec![ ::std::string::ToString::to_string(#keys) ]
+        )),
     };
 
     let visible = visible_fn(&object_args.visible);
@@ -619,6 +663,61 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         object_args.serial,
     );
 
+    let static_desc = static_fields.and_then(|fields| {
+        let description = static_desc::doc_literal(&object_args.attrs).ok()?;
+        let name = object_args
+            .name
+            .clone()
+            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+        let complex = object_args
+            .complex
+            .then(|| quote!(<#ident as #crate_name::ComplexObject>::FIELD_LIST));
+        let desc = static_desc::object(
+            &crate_name,
+            &name,
+            description.as_deref(),
+            &static_desc::Object {
+                fields,
+                complex,
+                cache_control: &object_args.cache_control,
+                extends,
+                shareable,
+                resolvable,
+                keys: key_string.clone(),
+                visible: &object_args.visible,
+                inaccessible,
+                interface_object,
+                tags: &object_args.tags,
+                requires_scopes: &object_args.requires_scopes,
+            },
+        )?;
+        Some(static_desc::type_ref_const(
+            &crate_name,
+            &ident.to_string(),
+            desc,
+        ))
+    });
+    let create_type_info = match &static_desc {
+        Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
+        None => quote! {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                    #crate_name::registry::ObjectBuilder::new(
+                        #gql_typename_string,
+                        {
+                            let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                            #(#schema_fields)*
+                            #concat_complex_fields
+                            fields
+                        },
+                    )
+                    #(#object_builder)*
+                    .build()
+                })
+            }
+        },
+    };
+
     let expanded = if object_args.concretes.is_empty() {
         quote! {
             #[allow(clippy::all, clippy::pedantic)]
@@ -640,21 +739,9 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                     #gql_typename
                 }
 
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
-                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                        #crate_name::registry::ObjectBuilder::new(
-                            #gql_typename_string,
-                            {
-                                let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
-                                #(#schema_fields)*
-                                #concat_complex_fields
-                                fields
-                            },
-                        )
-                        #(#object_builder)*
-                        .build()
-                    })
-                }
+                #static_desc
+
+                #create_type_info
 
                 #resolve_erased
             }

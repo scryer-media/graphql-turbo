@@ -11,6 +11,7 @@ use syn::{
 use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     output_type::OutputType,
+    static_desc,
     utils::{
         GeneratorResult, extract_input_args, gen_deprecation, gen_directive_calls,
         gen_resolve_field_value, generate_default, generate_guards, get_cfg_attrs, get_crate_path,
@@ -30,6 +31,13 @@ pub fn generate(
 
     let mut resolvers = Vec::new();
     let mut schema_fields = Vec::new();
+    // The static table's fields, `None` once something cannot be static.
+    let self_type: Option<Type> = match item_impl.self_ty.as_ref() {
+        Type::Path(_) => Some(item_impl.self_ty.as_ref().clone()),
+        _ => None,
+    };
+    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
+        (generics.params.is_empty() && self_type.is_some()).then(Vec::new);
 
     // Computation of the derived fields
     let mut derived_impls = vec![];
@@ -122,6 +130,9 @@ pub fn generate(
             let is_async = method.sig.asyncness.is_some();
             let cfg_attrs = get_cfg_attrs(&method.attrs);
 
+            if method_args.flatten || !cfg_attrs.is_empty() {
+                static_fields = None;
+            }
             if method_args.flatten {
                 // Only used to inject the context placeholder if required.
                 extract_input_args::<args::Argument>(&crate_name, method)?;
@@ -486,6 +497,53 @@ pub fn generate(
                     .push(quote!(field.requires_scopes = ::std::vec![ #(#requires_scopes),* ];));
             }
 
+            if let Some(fields) = &mut static_fields {
+                let desc = (method_args.directives.is_empty() && method_args.complexity.is_none())
+                    .then(|| {
+                        let description = static_desc::doc_literal(&method.attrs).ok()?;
+                        let self_type = self_type.as_ref();
+                        let ty = static_desc::static_type(&schema_ty, self_type)?;
+                        let args = static_desc::args(
+                            &crate_name,
+                            self_type,
+                            args.iter().map(|(ident, ty, arg)| {
+                                let name = arg.name.clone().unwrap_or_else(|| {
+                                    object_args.rename_args.rename(
+                                        ident.ident.unraw().to_string(),
+                                        RenameTarget::Argument,
+                                    )
+                                });
+                                (name, ty, arg)
+                            }),
+                        )?;
+                        static_desc::field(
+                            &crate_name,
+                            &static_desc::Field {
+                                name: &field_name,
+                                description: description.as_deref(),
+                                ty: &ty,
+                                args,
+                                deprecation: &method_args.deprecation,
+                                cache_control: &method_args.cache_control,
+                                external: method_args.external,
+                                requires: method_args.requires.as_deref(),
+                                provides: method_args.provides.as_deref(),
+                                visible: &method_args.visible,
+                                shareable: method_args.shareable,
+                                inaccessible: method_args.inaccessible,
+                                tags: &method_args.tags,
+                                override_from: method_args.override_from.as_deref(),
+                                requires_scopes: &method_args.requires_scopes,
+                            },
+                        )
+                    })
+                    .flatten();
+                match desc {
+                    Some(desc) => fields.push(desc),
+                    None => static_fields = None,
+                }
+            }
+
             schema_fields.push(quote! {
                 #(#cfg_attrs)*
                 {
@@ -577,16 +635,30 @@ pub fn generate(
         }
     }
 
-    let expanded = quote! {
-        #item_impl
+    let field_list = match static_fields {
+        Some(fields) => quote! {
+            const FIELD_LIST: #crate_name::registry::FieldList =
+                #crate_name::registry::FieldList::Static(&[ #(#fields),* ]);
 
-        #[allow(clippy::all, clippy::pedantic)]
-        impl #generics #crate_name::ComplexObject for #self_ty #where_clause {
+            fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(::std::string::String, #crate_name::registry::MetaField)> {
+                <Self as #crate_name::ComplexObject>::FIELD_LIST.build(registry)
+            }
+        },
+        None => quote! {
             fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(::std::string::String, #crate_name::registry::MetaField)> {
                 let mut fields = ::std::vec::Vec::new();
                 #(#schema_fields)*
                 fields
             }
+        },
+    };
+
+    let expanded = quote! {
+        #item_impl
+
+        #[allow(clippy::all, clippy::pedantic)]
+        impl #generics #crate_name::ComplexObject for #self_ty #where_clause {
+            #field_list
 
             async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
                 #(#resolvers)*
