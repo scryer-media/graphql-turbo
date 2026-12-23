@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod executable;
+mod fast;
 #[allow(clippy::redundant_static_lifetimes)]
 #[rustfmt::skip]
 #[allow(dead_code)]

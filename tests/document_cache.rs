@@ -1,0 +1,132 @@
+use std::{
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use async_graphql::{
+    extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery},
+    parser::types::ExecutableDocument,
+    *,
+};
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn double(&self, n: i32) -> i32 {
+        n * 2
+    }
+
+    async fn name(&self) -> &str {
+        "query"
+    }
+}
+
+fn schema() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
+    Schema::build(Query, EmptyMutation, EmptySubscription)
+        .document_cache(NonZeroUsize::new(2).unwrap())
+}
+
+#[tokio::test]
+async fn test_repeated_query_uses_new_variables() {
+    let schema = schema().finish();
+    let query = "query($n: Int!, $skip: Boolean!) { double(n: $n) name @skip(if: $skip) }";
+    for (n, skip) in [(1, false), (2, true), (3, false)] {
+        let data = schema
+            .execute(
+                Request::new(query)
+                    .variables(Variables::from_value(value!({ "n": n, "skip": skip }))),
+            )
+            .await
+            .into_result()
+            .unwrap()
+            .data;
+        let expected = if skip {
+            value!({ "double": n * 2 })
+        } else {
+            value!({ "double": n * 2, "name": "query" })
+        };
+        assert_eq!(data, expected);
+    }
+}
+
+#[tokio::test]
+async fn test_repeated_query_still_checks_variables() {
+    let schema = schema().finish();
+    let query = "query($n: Int!) { double(n: $n) }";
+    let run = |n: Value| {
+        schema.execute(Request::new(query).variables(Variables::from_value(value!({ "n": n }))))
+    };
+    assert!(run(value!(1)).await.is_ok());
+    let first = schema_without_cache()
+        .execute(Request::new(query).variables(Variables::from_value(value!({ "n": "x" }))))
+        .await
+        .errors;
+    assert!(!first.is_empty());
+    assert_eq!(run(value!("x")).await.errors, first);
+    assert!(run(value!(2)).await.is_ok());
+}
+
+fn schema_without_cache() -> Schema<Query, EmptyMutation, EmptySubscription> {
+    Schema::new(Query, EmptyMutation, EmptySubscription)
+}
+
+#[tokio::test]
+async fn test_invalid_query_stays_invalid() {
+    let schema = schema().limit_depth(1).finish();
+    for query in ["{ missing }", "{ name", "{ __schema { types { name } } }"] {
+        let first = schema.execute(query).await.errors;
+        assert!(!first.is_empty(), "{query}");
+        assert_eq!(schema.execute(query).await.errors, first, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn test_operation_name_picks_from_a_remembered_document() {
+    let schema = schema().finish();
+    let query = "query A { double(n: 1) } query B { double(n: 2) }";
+    for (name, expected) in [("A", 2), ("B", 4), ("A", 2)] {
+        let data = schema
+            .execute(Request::new(query).operation_name(name))
+            .await
+            .into_result()
+            .unwrap()
+            .data;
+        assert_eq!(data, value!({ "double": expected }));
+    }
+}
+
+#[tokio::test]
+async fn test_extensions_see_every_document() {
+    struct Count(Arc<AtomicUsize>);
+
+    impl ExtensionFactory for Count {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(Count(self.0.clone()))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Extension for Count {
+        async fn parse_query(
+            &self,
+            ctx: &ExtensionContext<'_>,
+            query: &str,
+            variables: &Variables,
+            next: NextParseQuery<'_>,
+        ) -> ServerResult<ExecutableDocument> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            next.run(ctx, query, variables).await
+        }
+    }
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let schema = schema().extension(Count(count.clone())).finish();
+    for _ in 0..3 {
+        assert!(schema.execute("{ name }").await.is_ok());
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 3);
+}

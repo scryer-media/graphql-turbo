@@ -1,6 +1,6 @@
 use super::*;
 
-const MAX_RECURSION_DEPTH: usize = 64;
+pub(super) const MAX_RECURSION_DEPTH: usize = 64;
 
 macro_rules! recursion_depth {
     ($remaining_depth:ident) => {{
@@ -17,9 +17,18 @@ macro_rules! recursion_depth {
 ///
 /// Fails if the query is not a valid GraphQL document.
 pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
-    let mut pc = PositionCalculator::new(input.as_ref());
+    let input = input.as_ref();
+    match fast::parse_query(input) {
+        Some(document) => Ok(document),
+        None => parse_query_with_grammar(input),
+    }
+}
 
-    let pairs = GraphQLParser::parse(Rule::executable_document, input.as_ref())?;
+/// Parse a GraphQL query document with the pest grammar.
+pub(super) fn parse_query_with_grammar(input: &str) -> Result<ExecutableDocument> {
+    let mut pc = PositionCalculator::new(input);
+
+    let pairs = GraphQLParser::parse(Rule::executable_document, input)?;
     let items = parse_definition_items(exactly_one(pairs), &mut pc)?;
 
     let mut operations = None;

@@ -172,6 +172,7 @@
 
 mod base;
 mod custom_directive;
+mod document_cache;
 mod error;
 mod executor;
 mod guard;
