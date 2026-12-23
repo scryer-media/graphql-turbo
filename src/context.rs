@@ -331,7 +331,10 @@ impl<'a, T> ContextBase<'a, T> {
         }
     }
 
+    // Out of line: every field's resolver calls these two, and inlining them
+    // costs more code than the calls do.
     #[doc(hidden)]
+    #[inline(never)]
     pub fn with_selection_set(
         &self,
         selection_set: &'a Positioned<SelectionSet>,
@@ -347,6 +350,8 @@ impl<'a, T> ContextBase<'a, T> {
     }
 
     #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
     pub fn set_error_path(&self, error: ServerError) -> ServerError {
         if let Some(node) = self.path_node {
             let mut path = Vec::new();

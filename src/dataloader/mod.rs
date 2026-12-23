@@ -58,60 +58,177 @@
 
 mod cache;
 
-use std::future::Future;
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
+    future::Future,
     hash::Hash,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub use cache::{CacheFactory, CacheStorage, HashMapCache, LruCache, NoCache};
 use futures_channel::oneshot;
-use futures_util::task::{Spawn, SpawnExt};
+use futures_util::{
+    future::BoxFuture,
+    task::{FutureObj, Spawn},
+};
 use rustc_hash::FxBuildHasher;
 #[cfg(feature = "tracing")]
 use tracing::{Instrument, info_span, instrument};
 
 use crate::runtime::Timer;
 
-type FxHashMap<K, V> = scc::HashMap<K, V, FxBuildHasher>;
+/// The answer to one `load_many` call.
+type LoadResult<K, T> = Result<HashMap<K, <T as Loader<K>>::Value>, <T as Loader<K>>::Error>;
 
-#[allow(clippy::type_complexity)]
-struct ResSender<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
-    use_cache_values: HashMap<K, T::Value>,
-    tx: oneshot::Sender<Result<HashMap<K, T::Value>, T::Error>>,
+/// One key type's `Mutex<Requests<K, T>>`, with its type erased.
+type Slot = Arc<dyn Any + Send + Sync>;
+
+/// The requests of every key type a loader has been asked for.
+///
+/// Every key type of every loader gets its own copy of any code that is generic
+/// over it, and a large schema has hundreds. So whatever does not need the key
+/// or value type lives in plain functions, and no generic code is `async` but
+/// the call of [`Loader::load`] itself: a generic state machine is far larger
+/// than the function it wraps.
+#[derive(Default)]
+struct Slots(Mutex<HashMap<TypeId, Slot, FxBuildHasher>>);
+
+impl Slots {
+    /// The slot of a key type, made with `create` the first time.
+    fn get(&self, key_type: TypeId, create: &dyn Fn() -> Slot) -> Slot {
+        match lock(&self.0).entry(key_type) {
+            Entry::Occupied(entry) => entry.get().clone(),
+            Entry::Vacant(entry) => entry.insert(create()).clone(),
+        }
+    }
+}
+
+/// Locks a mutex, also after a panic in a thread that held it: every critical
+/// section here leaves the data valid.
+fn lock<V: ?Sized>(mutex: &Mutex<V>) -> MutexGuard<'_, V> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `fetch` after `delay`, so the keys asked for in the meantime join the
+/// batch.
+async fn fetch_after(
+    timer: Arc<dyn Timer>,
+    delay: Duration,
+    fetch: Box<dyn FnOnce() -> Option<BoxFuture<'static, ()>> + Send>,
+) {
+    timer.delay(delay).await;
+    if let Some(batch) = fetch() {
+        batch.await;
+    }
+}
+
+/// Someone waiting for a batch: the keys they asked it for, and where to send
+/// the answer.
+struct Waiter<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
+    keys: Vec<K>,
+    tx: oneshot::Sender<LoadResult<K, T>>,
+}
+
+/// A load that others may still join, see [Loader::SHARE_RUNNING].
+struct Running<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
+    id: u64,
+    started: Instant,
+    keys: HashSet<K>,
+    joined: Vec<Waiter<K, T>>,
 }
 
 struct Requests<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
     keys: HashSet<K>,
-    pending: Vec<(HashSet<K>, ResSender<K, T>)>,
+    pending: Vec<Waiter<K, T>>,
+    running: Vec<Running<K, T>>,
+    next_id: u64,
     cache_storage: Box<dyn CacheStorage<Key = K, Value = T::Value>>,
     disable_cache: bool,
 }
 
-type KeysAndSender<K, T> = (HashSet<K>, Vec<(HashSet<K>, ResSender<K, T>)>);
+type Batch<K, T> = (Vec<K>, Vec<Waiter<K, T>>);
 
 impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Requests<K, T> {
     fn new<C: CacheFactory>(cache_factory: &C) -> Self {
         Self {
             keys: Default::default(),
             pending: Vec::new(),
+            running: Vec::new(),
+            next_id: 0,
             cache_storage: cache_factory.create::<K, T::Value>(),
             disable_cache: false,
         }
     }
 
-    fn take(&mut self) -> KeysAndSender<K, T> {
+    fn take(&mut self) -> Batch<K, T> {
         (
-            std::mem::take(&mut self.keys),
+            std::mem::take(&mut self.keys).into_iter().collect(),
             std::mem::take(&mut self.pending),
         )
+    }
+
+    /// Joins the loads already running for some of `keys`, and leaves only the
+    /// others in it.
+    fn join_running(
+        &mut self,
+        keys: &mut Vec<K>,
+        max_age: Duration,
+        pending: &mut Vec<oneshot::Receiver<LoadResult<K, T>>>,
+    ) {
+        for running in &mut self.running {
+            if running.started.elapsed() > max_age {
+                continue;
+            }
+            let (joined, rest) = std::mem::take(keys)
+                .into_iter()
+                .partition::<Vec<_>, _>(|key| running.keys.contains(key));
+            *keys = rest;
+            if !joined.is_empty() {
+                let (tx, rx) = oneshot::channel();
+                running.joined.push(Waiter { keys: joined, tx });
+                pending.push(rx);
+            }
+        }
+    }
+
+    /// Notes a load that others may join from now on.
+    fn start_running(&mut self, keys: &[K]) -> u64 {
+        self.next_id += 1;
+        self.running.push(Running {
+            id: self.next_id,
+            started: Instant::now(),
+            keys: keys.iter().cloned().collect(),
+            joined: Vec::new(),
+        });
+        self.next_id
+    }
+
+    /// Closes a load to others, and returns those who joined it.
+    fn stop_running(&mut self, id: u64) -> Vec<Waiter<K, T>> {
+        match self.running.iter().position(|running| running.id == id) {
+            Some(at) => self.running.swap_remove(at).joined,
+            None => Vec::new(),
+        }
+    }
+}
+
+/// Closes a load when it ends, also when it ends in a panic: nobody may wait
+/// for an answer that never comes.
+struct StopRunning<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
+    requests: Arc<Mutex<Requests<K, T>>>,
+    id: u64,
+}
+
+impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Drop for StopRunning<K, T> {
+    fn drop(&mut self) {
+        let joined = lock(&self.requests).stop_running(self.id);
+        drop(joined);
     }
 }
 
@@ -123,6 +240,15 @@ pub trait Loader<K: Send + Sync + Hash + Eq + Clone + 'static>: Send + Sync + 's
     /// Type of error.
     type Error: Send + Clone + 'static;
 
+    /// How long after a load started a call for the same keys may still wait
+    /// for it instead of starting its own.
+    ///
+    /// Off by default: the answer can then be as old as the moment the load
+    /// started, so a caller that wrote or checked something in between could
+    /// miss it. Turn it on for data where that is fine and which many parts of
+    /// one request ask for at slightly different moments.
+    const SHARE_RUNNING: Option<Duration> = None;
+
     /// Load the data set specified by the `keys`.
     fn load(
         &self,
@@ -131,53 +257,73 @@ pub trait Loader<K: Send + Sync + Hash + Eq + Clone + 'static>: Send + Sync + 's
 }
 
 struct DataLoaderInner<T> {
-    requests: FxHashMap<TypeId, Box<dyn Any + Sync + Send>>,
+    slots: Slots,
     loader: T,
 }
 
-impl<T> DataLoaderInner<T> {
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
-    async fn do_load<K>(&self, disable_cache: bool, (keys, senders): KeysAndSender<K, T>)
-    where
-        K: Send + Sync + Hash + Eq + Clone + 'static,
-        T: Loader<K>,
-    {
-        let tid = TypeId::of::<K>();
-        let keys = keys.into_iter().collect::<Vec<_>>();
-
-        match self.loader.load(&keys).await {
-            Ok(values) => {
-                // update cache
-                let mut entry = self.requests.get_async(&tid).await.unwrap();
-
-                let typed_requests = entry.get_mut().downcast_mut::<Requests<K, T>>().unwrap();
-
-                let disable_cache = typed_requests.disable_cache || disable_cache;
-                if !disable_cache {
+/// Hands the result of a batch to the cache and to everyone waiting for it.
+fn answer<K, T>(
+    requests: &Mutex<Requests<K, T>>,
+    disable_cache: bool,
+    waiters: Vec<Waiter<K, T>>,
+    result: LoadResult<K, T>,
+) where
+    K: Send + Sync + Hash + Eq + Clone + 'static,
+    T: Loader<K>,
+{
+    match result {
+        Ok(values) => {
+            {
+                let mut requests = lock(requests);
+                if !requests.disable_cache && !disable_cache {
                     for (key, value) in &values {
-                        typed_requests
+                        requests
                             .cache_storage
                             .insert(Cow::Borrowed(key), Cow::Borrowed(value));
                     }
                 }
-
-                // send response
-                for (keys, sender) in senders {
-                    let mut res = HashMap::new();
-                    res.extend(sender.use_cache_values);
-                    for key in &keys {
-                        res.extend(values.get(key).map(|value| (key.clone(), value.clone())));
-                    }
-                    sender.tx.send(Ok(res)).ok();
-                }
             }
-            Err(err) => {
-                for (_, sender) in senders {
-                    sender.tx.send(Err(err.clone())).ok();
+
+            for waiter in waiters {
+                let mut res = HashMap::with_capacity(waiter.keys.len());
+                for key in waiter.keys {
+                    if let Some(value) = values.get(&key) {
+                        res.insert(key, value.clone());
+                    }
                 }
+                waiter.tx.send(Ok(res)).ok();
+            }
+        }
+        Err(err) => {
+            for waiter in waiters {
+                waiter.tx.send(Err(err.clone())).ok();
             }
         }
     }
+}
+
+/// Loads one batch and answers everyone waiting for it.
+fn load_batch<K, T>(
+    inner: Arc<DataLoaderInner<T>>,
+    requests: Arc<Mutex<Requests<K, T>>>,
+    disable_cache: bool,
+    (keys, mut waiters): Batch<K, T>,
+) -> BoxFuture<'static, ()>
+where
+    K: Send + Sync + Hash + Eq + Clone + 'static,
+    T: Loader<K>,
+{
+    let running = T::SHARE_RUNNING.map(|_| StopRunning {
+        id: lock(&requests).start_running(&keys),
+        requests: requests.clone(),
+    });
+    Box::pin(async move {
+        let result = inner.loader.load(&keys).await;
+        if let Some(running) = &running {
+            waiters.extend(lock(&requests).stop_running(running.id));
+        }
+        answer(&requests, disable_cache, waiters, result);
+    })
 }
 
 /// Data loader.
@@ -202,7 +348,7 @@ impl<T> DataLoader<T, NoCache> {
     {
         Self {
             inner: Arc::new(DataLoaderInner {
-                requests: Default::default(),
+                slots: Slots::default(),
                 loader,
             }),
             cache_factory: NoCache,
@@ -224,7 +370,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     {
         Self {
             inner: Arc::new(DataLoaderInner {
-                requests: Default::default(),
+                slots: Slots::default(),
                 loader,
             }),
             cache_factory,
@@ -272,10 +418,22 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let tid = TypeId::of::<K>();
-        let mut entry = self.inner.requests.get_async(&tid).await.unwrap();
-        let typed_requests = entry.get_mut().downcast_mut::<Requests<K, T>>().unwrap();
-        typed_requests.disable_cache = !enable;
+        lock(&self.requests::<K>()).disable_cache = !enable;
+    }
+
+    /// The requests of one key type.
+    fn requests<K>(&self) -> Arc<Mutex<Requests<K, T>>>
+    where
+        K: Send + Sync + Hash + Eq + Clone + 'static,
+        T: Loader<K>,
+    {
+        self.inner
+            .slots
+            .get(TypeId::of::<K>(), &|| {
+                Arc::new(Mutex::new(Requests::<K, T>::new(&self.cache_factory)))
+            })
+            .downcast::<Mutex<Requests<K, T>>>()
+            .unwrap()
     }
 
     /// Use this `DataLoader` load a data.
@@ -285,7 +443,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let mut values = self.load_many(std::iter::once(key.clone())).await?;
+        let mut values = self.submit(vec![key.clone()]).values().await?;
         Ok(values.remove(&key))
     }
 
@@ -297,110 +455,82 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         I: IntoIterator<Item = K>,
         T: Loader<K>,
     {
-        enum Action<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
-            ImmediateLoad(KeysAndSender<K, T>),
-            StartFetch,
-            Delay,
-        }
+        self.submit(keys.into_iter().collect()).values().await
+    }
 
-        let tid = TypeId::of::<K>();
+    /// Adds keys to the current batch, and starts or schedules its fetch when
+    /// that falls to this call.
+    fn submit<K>(&self, keys: Vec<K>) -> Submitted<K, T>
+    where
+        K: Send + Sync + Hash + Eq + Clone + 'static,
+        T: Loader<K>,
+    {
+        let disable_cache = self.disable_cache.load(Ordering::SeqCst);
+        let requests = self.requests::<K>();
+        let mut waiting = lock(&requests);
 
-        let (action, rx) = {
-            let mut entry = self
-                .inner
-                .requests
-                .entry_async(tid)
-                .await
-                .or_insert_with(|| Box::new(Requests::<K, T>::new(&self.cache_factory)));
-
-            let typed_requests = entry.downcast_mut::<Requests<K, T>>().unwrap();
-
-            let prev_count = typed_requests.keys.len();
-            let mut keys_set = HashSet::new();
-            let mut use_cache_values = HashMap::new();
-
-            if typed_requests.disable_cache || self.disable_cache.load(Ordering::SeqCst) {
-                keys_set = keys.into_iter().collect();
-            } else {
-                for key in keys {
-                    if let Some(value) = typed_requests.cache_storage.get(&key) {
-                        // Already in cache
-                        use_cache_values.insert(key.clone(), value);
-                    } else {
-                        keys_set.insert(key);
-                    }
+        let mut submitted = Submitted {
+            cached: HashMap::new(),
+            pending: Vec::new(),
+        };
+        let mut missing = if waiting.disable_cache || disable_cache {
+            keys
+        } else {
+            let mut missing = Vec::with_capacity(keys.len());
+            for key in keys {
+                if let Some(value) = waiting.cache_storage.get(&key) {
+                    // Already in cache
+                    submitted.cached.insert(key, value);
+                } else {
+                    missing.push(key);
                 }
             }
-
-            if !use_cache_values.is_empty() && keys_set.is_empty() {
-                return Ok(use_cache_values);
-            } else if use_cache_values.is_empty() && keys_set.is_empty() {
-                return Ok(Default::default());
-            }
-
-            typed_requests.keys.extend(keys_set.clone());
-            let (tx, rx) = oneshot::channel();
-            typed_requests.pending.push((
-                keys_set,
-                ResSender {
-                    use_cache_values,
-                    tx,
-                },
-            ));
-
-            if typed_requests.keys.len() >= self.max_batch_size {
-                (Action::ImmediateLoad(typed_requests.take()), rx)
-            } else {
-                (
-                    if !typed_requests.keys.is_empty() && prev_count == 0 {
-                        Action::StartFetch
-                    } else {
-                        Action::Delay
-                    },
-                    rx,
-                )
-            }
+            missing
         };
-
-        match action {
-            Action::ImmediateLoad(keys) => {
-                let inner = self.inner.clone();
-                let disable_cache = self.disable_cache.load(Ordering::SeqCst);
-                let task = async move { inner.do_load(disable_cache, keys).await };
-                #[cfg(feature = "tracing")]
-                let task = task
-                    .instrument(info_span!("immediate_load"))
-                    .in_current_span();
-
-                let _ = self.spawner.spawn(task);
-            }
-            Action::StartFetch => {
-                let inner = self.inner.clone();
-                let disable_cache = self.disable_cache.load(Ordering::SeqCst);
-                let delay = self.delay;
-                let timer = self.timer.clone();
-
-                let task = async move {
-                    timer.delay(delay).await;
-
-                    let keys = {
-                        let mut entry = inner.requests.get_async(&tid).await.unwrap();
-                        let typed_requests = entry.downcast_mut::<Requests<K, T>>().unwrap();
-                        typed_requests.take()
-                    };
-
-                    if !keys.0.is_empty() {
-                        inner.do_load(disable_cache, keys).await
-                    }
-                };
-                #[cfg(feature = "tracing")]
-                let task = task.instrument(info_span!("start_fetch")).in_current_span();
-                let _ = self.spawner.spawn(task);
-            }
-            Action::Delay => {}
+        if let Some(max_age) = T::SHARE_RUNNING {
+            waiting.join_running(&mut missing, max_age, &mut submitted.pending);
+        }
+        if missing.is_empty() {
+            return submitted;
         }
 
-        rx.await.unwrap()
+        let first_of_batch = waiting.keys.is_empty();
+        waiting.keys.extend(missing.iter().cloned());
+        let (tx, rx) = oneshot::channel();
+        submitted.pending.push(rx);
+        waiting.pending.push(Waiter { keys: missing, tx });
+
+        if waiting.keys.len() >= self.max_batch_size {
+            let batch = waiting.take();
+            drop(waiting);
+            let task = load_batch(self.inner.clone(), requests, disable_cache, batch);
+            #[cfg(feature = "tracing")]
+            let task: BoxFuture<'static, ()> = Box::pin(
+                task.instrument(info_span!("immediate_load"))
+                    .in_current_span(),
+            );
+            self.spawn(task);
+        } else if first_of_batch {
+            drop(waiting);
+            let inner = self.inner.clone();
+            let fetch = move || {
+                let batch = lock(&requests).take();
+                (!batch.0.is_empty()).then(|| load_batch(inner, requests, disable_cache, batch))
+            };
+            let task: BoxFuture<'static, ()> =
+                Box::pin(fetch_after(self.timer.clone(), self.delay, Box::new(fetch)));
+            #[cfg(feature = "tracing")]
+            let task: BoxFuture<'static, ()> =
+                Box::pin(task.instrument(info_span!("start_fetch")).in_current_span());
+            self.spawn(task);
+        }
+
+        submitted
+    }
+
+    /// Hands a task to the runtime.
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        let _ = self.spawner.spawn_obj(FutureObj::new(task));
     }
 
     /// Feed some data into the cache.
@@ -414,18 +544,10 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         I: IntoIterator<Item = (K, T::Value)>,
         T: Loader<K>,
     {
-        let tid = TypeId::of::<K>();
-        let mut entry = self
-            .inner
-            .requests
-            .entry_async(tid)
-            .await
-            .or_insert_with(|| Box::new(Requests::<K, T>::new(&self.cache_factory)));
-
-        let typed_requests = entry.downcast_mut::<Requests<K, T>>().unwrap();
-
+        let requests = self.requests::<K>();
+        let mut requests = lock(&requests);
         for (key, value) in values {
-            typed_requests
+            requests
                 .cache_storage
                 .insert(Cow::Owned(key), Cow::Owned(value));
         }
@@ -454,15 +576,9 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let tid = TypeId::of::<K>();
-        let mut entry = self
-            .inner
-            .requests
-            .entry_sync(tid)
-            .or_insert_with(|| Box::new(Requests::<K, T>::new(&self.cache_factory)));
-
-        let typed_requests = entry.downcast_mut::<Requests<K, T>>().unwrap();
-        typed_requests.cache_storage.remove(key);
+        let requests = self.requests::<K>();
+        let mut requests = lock(&requests);
+        requests.cache_storage.remove(key);
     }
 
     /// Clears the cache.
@@ -475,15 +591,9 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let tid = TypeId::of::<K>();
-        let mut entry = self
-            .inner
-            .requests
-            .entry_sync(tid)
-            .or_insert_with(|| Box::new(Requests::<K, T>::new(&self.cache_factory)));
-
-        let typed_requests = entry.downcast_mut::<Requests<K, T>>().unwrap();
-        typed_requests.cache_storage.clear();
+        let requests = self.requests::<K>();
+        let mut requests = lock(&requests);
+        requests.cache_storage.clear();
     }
 
     /// Gets all values in the cache.
@@ -492,18 +602,35 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let tid = TypeId::of::<K>();
-        match self.inner.requests.get_async(&tid).await {
-            None => HashMap::new(),
-            Some(requests) => {
-                let typed_requests = requests.get().downcast_ref::<Requests<K, T>>().unwrap();
-                typed_requests
-                    .cache_storage
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
+        let requests = self.requests::<K>();
+        lock(&requests)
+            .cache_storage
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
+}
+
+/// What a call of `load_many` gets: the values the cache had, and the batches
+/// its other keys are part of.
+struct Submitted<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
+    cached: HashMap<K, T::Value>,
+    pending: Vec<oneshot::Receiver<LoadResult<K, T>>>,
+}
+
+impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Submitted<K, T> {
+    /// Waits for the batches, and returns every value there is.
+    async fn values(self) -> LoadResult<K, T> {
+        let mut values = self.cached;
+        for rx in self.pending {
+            let loaded = rx.await.unwrap()?;
+            if values.is_empty() {
+                values = loaded;
+            } else {
+                values.extend(loaded);
             }
         }
+        Ok(values)
     }
 }
 
@@ -779,5 +906,112 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         handle.abort();
         loader.load_many(vec![4, 5, 6]).await.unwrap();
+    }
+
+    /// Counts its loads, each of which takes 100 ms, and fails or panics on
+    /// request.
+    struct SlowLoader<const SHARED: bool>(Arc<Mutex<Vec<Vec<i32>>>>);
+
+    impl<const SHARED: bool> Loader<i32> for SlowLoader<SHARED> {
+        type Value = i32;
+        type Error = String;
+
+        const SHARE_RUNNING: Option<Duration> = if SHARED {
+            Some(Duration::from_millis(60))
+        } else {
+            None
+        };
+
+        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, Self::Value>, Self::Error> {
+            let mut sorted = keys.to_vec();
+            sorted.sort_unstable();
+            lock(&self.0).push(sorted);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!keys.contains(&-1), "asked to panic");
+            if keys.contains(&0) {
+                return Err("zero".to_string());
+            }
+            Ok(keys.iter().copied().map(|k| (k, k * 10)).collect())
+        }
+    }
+
+    fn slow_loader<const SHARED: bool>()
+    -> (DataLoader<SlowLoader<SHARED>>, Arc<Mutex<Vec<Vec<i32>>>>) {
+        let loads = Arc::new(Mutex::new(Vec::new()));
+        let loader = DataLoader::new(
+            SlowLoader(loads.clone()),
+            TokioSpawner::current(),
+            TokioTimer::default(),
+        );
+        (loader, loads)
+    }
+
+    async fn after<F: Future>(ms: u64, then: F) -> F::Output {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        then.await
+    }
+
+    #[tokio::test]
+    async fn test_shares_a_running_load() {
+        let (loader, loads) = slow_loader::<true>();
+        let (first, second, third) = tokio::join!(
+            loader.load_many(vec![1, 2, 3]),
+            after(30, loader.load_many(vec![2, 3, 4])),
+            after(30, loader.load_one(1)),
+        );
+        assert_eq!(first.unwrap(), HashMap::from([(1, 10), (2, 20), (3, 30)]));
+        assert_eq!(second.unwrap(), HashMap::from([(2, 20), (3, 30), (4, 40)]));
+        assert_eq!(third.unwrap(), Some(10));
+        // Only the key nobody was loading yet is asked for again.
+        assert_eq!(*lock(&loads), vec![vec![1, 2, 3], vec![4]]);
+
+        // The load is over: the next call reads anew.
+        assert_eq!(loader.load_one(1).await.unwrap(), Some(10));
+        assert_eq!(lock(&loads).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn test_does_not_share_an_old_load() {
+        let (loader, loads) = slow_loader::<true>();
+        let (first, second) = tokio::join!(loader.load_one(1), after(80, loader.load_one(1)));
+        assert_eq!((first.unwrap(), second.unwrap()), (Some(10), Some(10)));
+        assert_eq!(lock(&loads).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_shares_nothing_by_default() {
+        let (loader, loads) = slow_loader::<false>();
+        let (first, second) = tokio::join!(loader.load_one(1), after(30, loader.load_one(1)));
+        assert_eq!((first.unwrap(), second.unwrap()), (Some(10), Some(10)));
+        assert_eq!(lock(&loads).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_shares_an_error() {
+        let (loader, loads) = slow_loader::<true>();
+        let (first, second) =
+            tokio::join!(loader.load_one(0), after(30, loader.load_many(vec![0, 5])));
+        assert_eq!(first.unwrap_err(), "zero");
+        assert_eq!(second.unwrap_err(), "zero");
+        assert_eq!(*lock(&loads), vec![vec![0], vec![5]]);
+    }
+
+    #[tokio::test]
+    async fn test_a_panic_ends_a_shared_load() {
+        let (loader, loads) = slow_loader::<true>();
+        let loader = Arc::new(loader);
+        let first = tokio::spawn({
+            let loader = loader.clone();
+            async move { loader.load_one(-1).await }
+        });
+        let joined = tokio::spawn({
+            let loader = loader.clone();
+            async move { after(30, loader.load_one(-1)).await }
+        });
+        // Both end, neither waits forever.
+        assert!(first.await.is_err());
+        assert!(joined.await.is_err());
+        assert_eq!(lock(&loads).len(), 1);
+        assert!(lock(&loader.requests::<i32>()).running.is_empty());
     }
 }

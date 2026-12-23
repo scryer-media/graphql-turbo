@@ -391,6 +391,7 @@ impl Schema {
                     self.0.max_aliases,
                     self.0.complexity,
                     self.0.depth,
+                    None,
                 )
                 .await
                 {
@@ -450,6 +451,7 @@ impl Schema {
                     schema.0.max_aliases,
                     schema.0.complexity,
                     schema.0.depth,
+                    None,
                 )
                 .await
                 {

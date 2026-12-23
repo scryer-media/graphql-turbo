@@ -39,6 +39,12 @@ pub enum ValidationMode {
     Fast,
 }
 
+/// Checks a document against the schema.
+///
+/// `known_valid` is for a document that passed before (see
+/// [`SchemaBuilder::document_cache`](crate::SchemaBuilder::document_cache)):
+/// only the rules that look at the values of variables, and the limits, run.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn check_rules(
     registry: &Registry,
     doc: &ExecutableDocument,
@@ -47,6 +53,7 @@ pub(crate) fn check_rules(
     mode: ValidationMode,
     limit_complexity: Option<usize>,
     limit_depth: Option<usize>,
+    known_valid: bool,
 ) -> Result<ValidationResult, Vec<ServerError>> {
     let mut cache_control = CacheControl::default();
     let mut complexity = 0;
@@ -54,6 +61,21 @@ pub(crate) fn check_rules(
 
     let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
     let errors = match mode {
+        _ if known_valid => {
+            if matches!(mode, ValidationMode::Strict) {
+                // The one rule that reads the values of variables.
+                let mut visitor = VisitorNil.with(rules::ArgumentsOfCorrectType::default());
+                visit(&mut visitor, &mut ctx, doc);
+            }
+            let mut visitor = VisitorNil
+                .with(visitors::CacheControlCalculate {
+                    cache_control: &mut cache_control,
+                })
+                .with(visitors::ComplexityCalculate::new(&mut complexity))
+                .with(visitors::DepthCalculate::new(&mut depth));
+            visit(&mut visitor, &mut ctx, doc);
+            ctx.errors
+        }
         ValidationMode::Strict => {
             let mut visitor = VisitorNil
                 .with(rules::ArgumentsOfCorrectType::default())

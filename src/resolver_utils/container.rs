@@ -1,6 +1,6 @@
 use std::{borrow::Cow, future::Future, pin::Pin, sync::Arc, task::Poll};
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, map::Entry};
 
 use crate::{
     Context, ContextBase, ContextSelectionSet, Error, Name, OutputType, QueryPathNode,
@@ -271,28 +271,35 @@ pub(crate) fn create_value_object(values: Vec<(Name, Value)>) -> Value {
 }
 
 fn insert_value(target: &mut IndexMap<Name, Value>, name: Name, value: Value) {
-    if let Some(prev_value) = target.get_mut(&name) {
-        if let Value::Object(target_map) = prev_value {
-            if let Value::Object(obj) = value {
-                for (key, value) in obj.into_iter() {
-                    insert_value(target_map, key, value);
-                }
+    match target.entry(name) {
+        Entry::Vacant(entry) => {
+            entry.insert(value);
+        }
+        Entry::Occupied(entry) => merge_value(entry.into_mut(), value),
+    }
+}
+
+/// Merges the value of a field that was selected twice into the first one.
+#[cold]
+fn merge_value(prev_value: &mut Value, value: Value) {
+    match (prev_value, value) {
+        (Value::Object(target_map), Value::Object(obj)) => {
+            for (key, value) in obj {
+                insert_value(target_map, key, value);
             }
-        } else if let Value::List(target_list) = prev_value
-            && let Value::List(list) = value
-        {
-            for (idx, value) in list.into_iter().enumerate() {
-                if let Some(Value::Object(target_map)) = target_list.get_mut(idx)
+        }
+        (Value::List(target_list), Value::List(list)) => {
+            for (prev_value, value) in target_list.iter_mut().zip(list) {
+                if let Value::Object(target_map) = prev_value
                     && let Value::Object(obj) = value
                 {
-                    for (key, value) in obj.into_iter() {
+                    for (key, value) in obj {
                         insert_value(target_map, key, value);
                     }
                 }
             }
         }
-    } else {
-        target.insert(name, value);
+        _ => {}
     }
 }
 

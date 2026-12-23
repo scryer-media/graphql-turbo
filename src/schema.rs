@@ -1,6 +1,7 @@
 use std::{
     any::{Any, TypeId},
     collections::{HashMap, HashSet},
+    num::NonZeroUsize,
     ops::Deref,
     sync::Arc,
 };
@@ -14,6 +15,7 @@ use crate::{
     ServerResult, SubscriptionType, Variables,
     context::{Data, QueryEnvInner},
     custom_directive::CustomDirectiveFactory,
+    document_cache::DocumentCache,
     extensions::{ExtensionFactory, Extensions},
     parser::{
         Positioned, parse_query,
@@ -51,6 +53,7 @@ pub struct SchemaBuilder<Query, Mutation, Subscription> {
     recursive_depth: usize,
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
+    document_cache: Option<DocumentCache>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
 }
@@ -104,6 +107,21 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
         self.max_aliases = Some(max_aliases);
+        self
+    }
+
+    /// Remember the documents of the last `capacity` different queries that
+    /// passed validation, so that the same query text is not parsed and checked
+    /// against the schema again.
+    ///
+    /// The limits, and the rule that checks the values of variables, still run
+    /// for every request. An [`Extension`](crate::extensions::Extension) that
+    /// changes the document in `parse_query` still sees every request's, but the
+    /// changed document is not checked again for a query text that passed
+    /// before. By default nothing is remembered.
+    #[must_use]
+    pub fn document_cache(mut self, capacity: NonZeroUsize) -> Self {
+        self.document_cache = Some(DocumentCache::new(capacity));
         self
     }
 
@@ -283,6 +301,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
             recursive_depth: self.recursive_depth,
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
+            document_cache: self.document_cache,
             extensions: self.extensions,
             env: SchemaEnv(Arc::new(SchemaEnvInner {
                 registry: self.registry,
@@ -323,6 +342,7 @@ pub struct SchemaInner<Query, Mutation, Subscription> {
     pub(crate) recursive_depth: usize,
     pub(crate) max_directives: Option<usize>,
     pub(crate) max_aliases: Option<usize>,
+    pub(crate) document_cache: Option<DocumentCache>,
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
     pub(crate) env: SchemaEnv,
 }
@@ -403,6 +423,7 @@ where
             recursive_depth: 32,
             max_directives: None,
             max_aliases: None,
+            document_cache: None,
             extensions: Default::default(),
             custom_directives: Default::default(),
         }
@@ -544,6 +565,7 @@ where
                     self.0.max_aliases,
                     self.0.complexity,
                     self.0.depth,
+                    self.0.document_cache.as_ref(),
                 )
                 .await
                 {
@@ -607,6 +629,7 @@ where
                     schema.0.max_aliases,
                     schema.0.complexity,
                     schema.0.depth,
+                    schema.0.document_cache.as_ref(),
                 )
                 .await
                 {
@@ -942,15 +965,27 @@ pub(crate) async fn prepare_request(
     max_aliases: Option<usize>,
     complexity: Option<usize>,
     depth: Option<usize>,
+    documents: Option<&DocumentCache>,
 ) -> Result<(QueryEnv, CacheControl), Vec<ServerError>> {
     let mut request = extensions.prepare_request(request).await?;
     let query_data = Arc::new(std::mem::take(&mut request.data));
     extensions.attach_query_data(query_data.clone());
 
+    // A document the client parsed itself says nothing about the query text.
+    let documents = documents.filter(|_| request.parsed_query.is_none());
+    let known = documents.and_then(|documents| documents.get(&request.query));
+    let known_valid = known.is_some();
+    // What to remember if this one turns out valid.
+    let mut parsed = None;
+
     let mut document = {
         let query = &request.query;
         let parsed_doc = request.parsed_query.take();
+        let parsed = &mut parsed;
         let fut_parse = async move {
+            if let Some(known) = known {
+                return Ok(ExecutableDocument::clone(&known));
+            }
             let doc = match parsed_doc {
                 Some(parsed_doc) => parsed_doc,
                 None => parse_query(query)?,
@@ -962,6 +997,9 @@ pub(crate) async fn prepare_request(
 
             if let Some(max_aliases) = max_aliases {
                 check_alias_count(&doc, max_aliases)?;
+            }
+            if documents.is_some() {
+                *parsed = Some(doc.clone());
             }
 
             Ok(doc)
@@ -983,11 +1021,15 @@ pub(crate) async fn prepare_request(
                 validation_mode,
                 complexity,
                 depth,
+                known_valid,
             )
         };
         futures_util::pin_mut!(validation_fut);
         extensions.validation(&mut validation_fut).await?
     };
+    if let (Some(documents), Some(parsed)) = (documents, parsed) {
+        documents.insert(&request.query, parsed);
+    }
 
     let operation = if let Some(operation_name) = &request.operation_name {
         match document.operations {
