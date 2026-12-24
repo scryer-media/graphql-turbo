@@ -365,6 +365,18 @@ impl<'a, T> ContextBase<'a, T> {
         }
     }
 
+    /// Gives an error the path of this place in the query, unless it comes from
+    /// further down and has one.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn complete_error_path(&self, error: ServerError) -> ServerError {
+        if error.path.is_empty() {
+            self.set_error_path(error)
+        } else {
+            error
+        }
+    }
+
     /// Report a resolver error.
     ///
     /// When implementing `OutputType`, if an error occurs, call this function

@@ -128,6 +128,21 @@ SELECT id, todo, user_id FROM todo
 SELECT name FROM user WHERE id IN (1, 2, 3, 4)
 ```
 
+## Load the values of a whole list
+
+`load_one` still has to be called for every item. A [batch resolver](define_complex_object.md) gets all the items of a list, and `load_each` loads one value for each of them, in the order of the keys:
+
+```rust,ignore
+#[ComplexObject]
+impl Todo {
+    #[graphql(batch)]
+    async fn user(todos: &[&Self], ctx: &Context<'_>) -> Result<Vec<Option<User>>> {
+        let loader = ctx.data_unchecked::<DataLoader<UserLoader>>();
+        Ok(loader.load_each(todos.iter().map(|todo| Some(todo.user_id))).await?)
+    }
+}
+```
+
 ## Implement multiple data types
 
 You can implement multiple data types for the same `Loader`, like this:

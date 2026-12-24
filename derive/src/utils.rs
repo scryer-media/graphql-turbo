@@ -472,6 +472,10 @@ pub fn gen_erased_container(
                 <#self_ty as #crate_name::resolver_utils::ContainerType>::now_fields()
             }
 
+            fn erased_batch_fields(&self) -> &'static [&'static ::std::primitive::str] {
+                <#self_ty as #crate_name::resolver_utils::ContainerType>::batch_fields()
+            }
+
             fn erased_write_field_now(
                 &self,
                 slot: ::std::primitive::u16,

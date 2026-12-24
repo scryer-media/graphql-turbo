@@ -47,6 +47,8 @@ pub struct Plan {
     pub size: AtomicUsize,
     /// How many fields need more than writing what the object holds.
     pub slots: usize,
+    /// Whether one of the fields is a [`Source::Batch`].
+    pub batches: bool,
     /// Whether an object inside one of these had to wait. Turns true for good
     /// when one had to, since the next one is likely the same.
     pub nested_waits: AtomicBool,
@@ -77,6 +79,9 @@ pub enum Source {
     Nested(u16),
     /// It has a resolver that may wait.
     Resolver,
+    /// It has a resolver, this one of its type's, that takes many objects at
+    /// once.
+    Batch(u16),
 }
 
 /// What a field is to telling objects apart.
@@ -165,6 +170,7 @@ mod tests {
             immediate: AtomicBool::new(true),
             size: AtomicUsize::new(0),
             slots: 0,
+            batches: false,
             nested_waits: AtomicBool::new(false),
         })
     }

@@ -7,6 +7,7 @@ mod field_return;
 mod list;
 mod object;
 mod plan;
+mod rows;
 mod scalar;
 mod turns;
 
@@ -18,4 +19,6 @@ pub use list::*;
 pub use object::*;
 #[doc(hidden)]
 pub use plan::WriteScope;
+#[doc(hidden)]
+pub use rows::*;
 pub use scalar::*;

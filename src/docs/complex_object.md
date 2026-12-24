@@ -43,6 +43,7 @@ some simple fields, and use the `ComplexObject` macro to define some other field
 | derived       | Generate derived fields *[See also the Book](https://async-graphql.github.io/async-graphql/en/derived_fields.html).*                                                                                                                     | object                                     | Y        |
 | flatten       | Similar to serde (flatten)                                                                                                                                                                                                               | boolean                                    | Y        |
 | directives    | Directives                                                                                                                                                                                                                               | expr                                       | Y        |
+| batch         | Resolve the field for many objects at once. *[See also the Book](https://async-graphql.github.io/async-graphql/en/define_complex_object.html)*                                                                                           | bool                                       | Y        |
 
 # Field argument attributes
 

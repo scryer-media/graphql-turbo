@@ -4,13 +4,13 @@ use std::{
     task::{Poll, Waker},
 };
 
-use futures_util::TryFutureExt;
+use futures_util::{TryFutureExt, future::Either};
 
 use crate::{
     ContextSelectionSet, JsonWriter, OutputType, Positioned, ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
     parser::types::Field,
-    resolver_utils::{WriteScope, turns::Turns},
+    resolver_utils::{WriteScope, resolve_list_rows, turns::Turns},
 };
 
 type BoxValueFuture<'a> =
@@ -137,8 +137,28 @@ const MAX_RESERVED: usize = 1 << 16;
 /// polled as soon as they are made, so an item that does not have to wait is
 /// written and gone before the next one is made.
 ///
+/// Objects with a `#[graphql(batch)]` resolver that the query selects are
+/// resolved together instead.
+///
 /// Little of it is in the function that is generated per item type.
 pub fn resolve_list<'b, T: OutputType + 'b>(
+    ctx: &'b ContextSelectionSet<'_>,
+    field: &'b Positioned<Field>,
+    iter: impl IntoIterator<Item = T, IntoIter: Send>,
+    len: Option<usize>,
+) -> impl Future<Output = ServerResult<Value>> + Send {
+    if T::MAY_BATCH && !ctx.query_env.extensions.has_resolve_hooks() {
+        let scope = WriteScope::new(ctx);
+        let items: Vec<T> = iter.into_iter().collect();
+        if items.iter().find_map(|item| item.batches(scope, field)) == Some(true) {
+            return Either::Left(resolve_list_rows(ctx, field, items));
+        }
+        return Either::Right(Either::Left(resolve_items(ctx, field, items, len)));
+    }
+    Either::Right(Either::Right(resolve_items(ctx, field, iter, len)))
+}
+
+fn resolve_items<'b, T: OutputType + 'b>(
     ctx: &'b ContextSelectionSet<'_>,
     field: &'b Positioned<Field>,
     iter: impl IntoIterator<Item = T, IntoIter: Send>,
@@ -177,7 +197,7 @@ pub fn resolve_list<'b, T: OutputType + 'b>(
             let resolve_fut: BoxValueFuture<'b> = Box::pin(async move {
                 OutputType::resolve(&item, &ctx_idx, field)
                     .await
-                    .map_err(|err| ctx_idx.set_error_path(err))
+                    .map_err(|err| ctx_idx.complete_error_path(err))
             });
             let resolve_fut = if hooks {
                 resolve_boxed_item_with_hooks(
