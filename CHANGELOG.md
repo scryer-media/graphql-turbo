@@ -47,8 +47,15 @@ that commit. async-graphql's own changelog continues below.
   refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
   answer 415.
 - The macros of `futures-util` are not built.
-- `askama`, `castaway`, `serde_urlencoded` and `thiserror` are no dependencies of
+- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no dependencies of
   the library any more. A few lines of code took their place.
+- The hooks of `Extension` and `CustomDirective` are plain functions that return
+  a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,
+  drop the attribute, turn `async fn resolve(&self, ctx: &ExtensionContext<'_>,
+  info: ResolveInfo<'_>, next: NextResolve<'_>) -> T` into `fn resolve<'a>(&'a
+  self, ctx: &'a ExtensionContext<'_>, info: ResolveInfo<'a>, next:
+  NextResolve<'a>) -> BoxFuture<'a, T>`, and put the body in `Box::pin(async move
+  { .. })`. `CacheStorage` takes an `async fn` without the attribute.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
   that implements `Display`, write `ID(value.to_string())`.
 - `pest` is used without `std`, so no C toolchain wrapper is built to measure the

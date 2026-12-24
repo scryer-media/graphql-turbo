@@ -7,8 +7,8 @@ use tracing_futures::Instrument;
 use crate::{
     Response, ServerError, ServerResult, ValidationResult, Value, Variables,
     extensions::{
-        Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextRequest,
-        NextResolve, NextSubscribe, NextValidation, ResolveInfo,
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
+        NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
     },
     parser::types::ExecutableDocument,
     registry::MetaTypeName,
@@ -106,16 +106,21 @@ struct TracingExtension {
     trace_scalars: bool,
 }
 
-#[async_trait::async_trait]
 impl Extension for TracingExtension {
-    async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-        next.run(ctx)
-            .instrument(span!(
-                target: "graphql_turbo::graphql",
-                Level::INFO,
-                "request",
-            ))
-            .await
+    fn request<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextRequest<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            next.run(ctx)
+                .instrument(span!(
+                    target: "graphql_turbo::graphql",
+                    Level::INFO,
+                    "request",
+                ))
+                .await
+        })
     }
 
     fn subscribe<'s>(
@@ -131,103 +136,111 @@ impl Extension for TracingExtension {
         )))
     }
 
-    async fn parse_query(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        query: &str,
-        variables: &Variables,
-        next: NextParseQuery<'_>,
-    ) -> ServerResult<Arc<ExecutableDocument>> {
-        let span = span!(
-            target: "graphql_turbo::graphql",
-            Level::INFO,
-            "parse",
-            source = tracing::field::Empty
-        );
-        async move {
-            let res = next.run(ctx, query, variables).await;
-            if let Ok(doc) = &res {
-                tracing::Span::current()
-                    .record("source", ctx.stringify_execute_doc(doc, variables).as_str());
-            }
-            res
-        }
-        .instrument(span)
-        .await
-    }
-
-    async fn validation(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        next: NextValidation<'_>,
-    ) -> Result<ValidationResult, Vec<ServerError>> {
-        let span = span!(
-            target: "graphql_turbo::graphql",
-            Level::INFO,
-            "validation"
-        );
-        next.run(ctx).instrument(span).await
-    }
-
-    async fn execute(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        operation_name: Option<&str>,
-        next: NextExecute<'_>,
-    ) -> Response {
-        let span = span!(
-            target: "graphql_turbo::graphql",
-            Level::INFO,
-            "execute"
-        );
-        next.run(ctx, operation_name).instrument(span).await
-    }
-
-    async fn resolve(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        info: ResolveInfo<'_>,
-        next: NextResolve<'_>,
-    ) -> ServerResult<Option<Value>> {
-        // Check if we should skip tracing for this field
-        let should_trace = if info.is_for_introspection {
-            false
-        } else if !self.trace_scalars {
-            // Check if the return type is a scalar or enum (leaf type)
-            let concrete_type = MetaTypeName::concrete_typename(info.return_type);
-            !ctx.schema_env
-                .registry
-                .types
-                .get(concrete_type)
-                .map(crate::registry::MetaType::is_leaf)
-                .unwrap_or(false)
-        } else {
-            true
-        };
-
-        let span = if should_trace {
-            Some(span!(
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: NextParseQuery<'a>,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        Box::pin(async move {
+            let span = span!(
                 target: "graphql_turbo::graphql",
                 Level::INFO,
-                "field",
-                path = %info.path_node,
-                parent_type = %info.parent_type,
-                return_type = %info.return_type,
-            ))
-        } else {
-            None
-        };
-
-        let fut = next.run(ctx, info).inspect_err(|err| {
-            tracing::info!(
-                target: "graphql_turbo::graphql",
-                error = %err.message,
-                "error",
+                "parse",
+                source = tracing::field::Empty
             );
-        });
-        match span {
-            Some(span) => fut.instrument(span).await,
-            None => fut.await,
-        }
+            async move {
+                let res = next.run(ctx, query, variables).await;
+                if let Ok(doc) = &res {
+                    tracing::Span::current()
+                        .record("source", ctx.stringify_execute_doc(doc, variables).as_str());
+                }
+                res
+            }
+            .instrument(span)
+            .await
+        })
+    }
+
+    fn validation<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextValidation<'a>,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        Box::pin(async move {
+            let span = span!(
+                target: "graphql_turbo::graphql",
+                Level::INFO,
+                "validation"
+            );
+            next.run(ctx).instrument(span).await
+        })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        operation_name: Option<&'a str>,
+        next: NextExecute<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let span = span!(
+                target: "graphql_turbo::graphql",
+                Level::INFO,
+                "execute"
+            );
+            next.run(ctx, operation_name).instrument(span).await
+        })
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            // Check if we should skip tracing for this field
+            let should_trace = if info.is_for_introspection {
+                false
+            } else if !self.trace_scalars {
+                // Check if the return type is a scalar or enum (leaf type)
+                let concrete_type = MetaTypeName::concrete_typename(info.return_type);
+                !ctx.schema_env
+                    .registry
+                    .types
+                    .get(concrete_type)
+                    .map(crate::registry::MetaType::is_leaf)
+                    .unwrap_or(false)
+            } else {
+                true
+            };
+
+            let span = if should_trace {
+                Some(span!(
+                    target: "graphql_turbo::graphql",
+                    Level::INFO,
+                    "field",
+                    path = %info.path_node,
+                    parent_type = %info.parent_type,
+                    return_type = %info.return_type,
+                ))
+            } else {
+                None
+            };
+
+            let fut = next.run(ctx, info).inspect_err(|err| {
+                tracing::info!(
+                    target: "graphql_turbo::graphql",
+                    error = %err.message,
+                    "error",
+                );
+            });
+            match span {
+                Some(span) => fut.instrument(span).await,
+                None => fut.await,
+            }
+        })
     }
 }

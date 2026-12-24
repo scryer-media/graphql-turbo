@@ -186,17 +186,20 @@ pub async fn test_custom_directive() {
         suffix: String,
     }
 
-    #[async_trait::async_trait]
     impl CustomDirective for Concat {
-        async fn resolve_field(
-            &self,
-            _ctx: &Context<'_>,
-            resolve: ResolveFut<'_>,
-        ) -> ServerResult<Option<Value>> {
-            resolve.await.map(|value| {
-                value.map(|value| match value {
-                    Value::String(str) => Value::String(self.prefix.clone() + &str + &self.suffix),
-                    _ => value,
+        fn resolve_field<'a>(
+            &'a self,
+            _ctx: &'a Context<'_>,
+            resolve: ResolveFut<'a>,
+        ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+            Box::pin(async move {
+                resolve.await.map(|value| {
+                    value.map(|value| match value {
+                        Value::String(str) => {
+                            Value::String(self.prefix.clone() + &str + &self.suffix)
+                        }
+                        _ => value,
+                    })
                 })
             })
         }

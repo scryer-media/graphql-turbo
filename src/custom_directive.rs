@@ -1,8 +1,10 @@
 use std::borrow::Cow;
 
 use crate::{
-    Context, ContextDirective, ServerResult, Value, extensions::ResolveFut,
-    parser::types::Directive, registry::Registry,
+    Context, ContextDirective, ServerResult, Value,
+    extensions::{BoxFuture, ResolveFut},
+    parser::types::Directive,
+    registry::Registry,
 };
 
 #[doc(hidden)]
@@ -27,15 +29,14 @@ pub trait TypeDirective {
 }
 
 /// Represents a custom directive.
-#[async_trait::async_trait]
 #[allow(unused_variables)]
 pub trait CustomDirective: Sync + Send + 'static {
     /// Called at resolve field.
-    async fn resolve_field(
-        &self,
-        ctx: &Context<'_>,
-        resolve: ResolveFut<'_>,
-    ) -> ServerResult<Option<Value>> {
-        resolve.await
+    fn resolve_field<'a>(
+        &'a self,
+        ctx: &'a Context<'_>,
+        resolve: ResolveFut<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(resolve)
     }
 }

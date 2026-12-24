@@ -39,13 +39,14 @@ struct ConcatDirective {
     value: String,
 }
 
-#[async_trait::async_trait]
 impl CustomDirective for ConcatDirective {
-    async fn resolve_field(&self, _ctx: &Context<'_>, resolve: ResolveFut<'_>) -> ServerResult<Option<Value>> {
-        resolve.await.map(|value| {
-            value.map(|value| match value {
-                Value::String(str) => Value::String(str + &self.value),
-                _ => value,
+    fn resolve_field<'a>(&'a self, _ctx: &'a Context<'_>, resolve: ResolveFut<'a>) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            resolve.await.map(|value| {
+                value.map(|value| match value {
+                    Value::String(str) => Value::String(str + &self.value),
+                    _ => value,
+                })
             })
         })
     }

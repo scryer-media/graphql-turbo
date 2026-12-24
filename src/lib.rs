@@ -199,7 +199,6 @@ pub mod validators;
 pub mod registry;
 
 #[doc(hidden)]
-pub use async_trait;
 pub use base::{
     ComplexObject, Description, InputObjectType, InputType, InterfaceType, ObjectType,
     OneofObjectType, OutputType, TypeName, UnionType,
@@ -213,7 +212,7 @@ pub use error::{
     ParseRequestError, PathSegment, Result, ResultExt, ServerError, ServerResult,
 };
 pub use executor::Executor;
-pub use extensions::ResolveFut;
+pub use extensions::{BoxFuture, ResolveFut};
 #[doc(hidden)]
 pub use futures_util;
 pub use graphql_turbo_parser as parser;

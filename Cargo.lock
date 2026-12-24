@@ -326,17 +326,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
-name = "async-trait"
-version = "0.1.92"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "asynk-strim"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1171,7 +1160,6 @@ dependencies = [
 name = "graphql-turbo"
 version = "8.0.0-rc.5"
 dependencies = [
- "async-trait",
  "asynk-strim",
  "base64 0.22.1",
  "blocking",
@@ -1276,7 +1264,6 @@ dependencies = [
 name = "graphql-turbo-extras"
 version = "0.1.0-rc.5"
 dependencies = [
- "async-trait",
  "email_address",
  "futures-util",
  "graphql-turbo",

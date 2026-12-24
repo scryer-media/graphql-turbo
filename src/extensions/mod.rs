@@ -14,13 +14,15 @@ mod tracing;
 use std::{
     any::{Any, TypeId},
     future::Future,
+    marker::PhantomData,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-use futures_util::{FutureExt, future::BoxFuture, stream::BoxStream};
+pub use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 
 pub use self::analyzer::Analyzer;
 #[cfg(feature = "apollo_tracing")]
@@ -163,7 +165,29 @@ type ParseFut<'a> =
 type ValidationFut<'a> =
     &'a mut (dyn Future<Output = Result<ValidationResult, Vec<ServerError>>> + Send + Unpin);
 
-type ExecuteFutFactory<'a> = Box<dyn FnOnce(Option<Data>) -> BoxFuture<'a, Response> + Send + 'a>;
+/// A function that starts the execution. Unlike a pointer to the function
+/// itself, one to this also stands for one with a shorter lifetime, which the
+/// hooks need.
+trait ExecuteFutFactory: Send {
+    fn start<'s>(self: Box<Self>, data: Option<Data>) -> BoxFuture<'s, Response>
+    where
+        Self: 's;
+}
+
+struct ExecuteFn<F, T>(F, PhantomData<fn() -> T>);
+
+impl<F, T> ExecuteFutFactory for ExecuteFn<F, T>
+where
+    F: FnOnce(Option<Data>) -> T + Send,
+    T: Future<Output = Response> + Send,
+{
+    fn start<'s>(self: Box<Self>, data: Option<Data>) -> BoxFuture<'s, Response>
+    where
+        Self: 's,
+    {
+        Box::pin((self.0)(data))
+    }
+}
 
 /// A future type used to resolve the field
 pub type ResolveFut<'a> = &'a mut (dyn Future<Output = ServerResult<Option<Value>>> + Send + Unpin);
@@ -294,7 +318,7 @@ impl NextValidation<'_> {
 /// The remainder of a extension chain for execute.
 pub struct NextExecute<'a> {
     chain: &'a [Arc<dyn Extension>],
-    execute_fut_factory: ExecuteFutFactory<'a>,
+    execute_fut_factory: Box<dyn ExecuteFutFactory + 'a>,
     execute_data: Option<Data>,
 }
 
@@ -328,7 +352,7 @@ impl NextExecute<'_> {
                 )
                 .await
         } else {
-            (self.execute_fut_factory)(execute_data).await
+            self.execute_fut_factory.start(execute_data).await
         }
     }
 
@@ -403,11 +427,38 @@ impl NextResolve<'_> {
 }
 
 /// Represents a GraphQL extension
-#[async_trait::async_trait]
+///
+/// Every hook has a default that calls the next one. The hooks return boxed
+/// futures, so that an extension can be used through a pointer:
+///
+/// ```
+/// use graphql_turbo::{Response, extensions::*};
+///
+/// struct Timing;
+///
+/// impl Extension for Timing {
+///     fn request<'a>(
+///         &'a self,
+///         ctx: &'a ExtensionContext<'_>,
+///         next: NextRequest<'a>,
+///     ) -> BoxFuture<'a, Response> {
+///         Box::pin(async move {
+///             let start = std::time::Instant::now();
+///             let response = next.run(ctx).await;
+///             println!("{:?}", start.elapsed());
+///             response
+///         })
+///     }
+/// }
+/// ```
 pub trait Extension: Sync + Send + 'static {
     /// Called at start query/mutation request.
-    async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-        next.run(ctx).await
+    fn request<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextRequest<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move { next.run(ctx).await })
     }
 
     /// Called at subscribe request.
@@ -421,54 +472,56 @@ pub trait Extension: Sync + Send + 'static {
     }
 
     /// Called at prepare request.
-    async fn prepare_request(
-        &self,
-        ctx: &ExtensionContext<'_>,
+    fn prepare_request<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
         request: Request,
-        next: NextPrepareRequest<'_>,
-    ) -> ServerResult<Request> {
-        next.run(ctx, request).await
+        next: NextPrepareRequest<'a>,
+    ) -> BoxFuture<'a, ServerResult<Request>> {
+        Box::pin(async move { next.run(ctx, request).await })
     }
 
     /// Called at parse query.
-    async fn parse_query(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        query: &str,
-        variables: &Variables,
-        next: NextParseQuery<'_>,
-    ) -> ServerResult<Arc<ExecutableDocument>> {
-        next.run(ctx, query, variables).await
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: NextParseQuery<'a>,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        Box::pin(async move { next.run(ctx, query, variables).await })
     }
 
     /// Called at validation query.
-    async fn validation(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        next: NextValidation<'_>,
-    ) -> Result<ValidationResult, Vec<ServerError>> {
-        next.run(ctx).await
+    fn validation<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextValidation<'a>,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        Box::pin(async move { next.run(ctx).await })
     }
 
     /// Called at execute query.
-    async fn execute(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        operation_name: Option<&str>,
-        next: NextExecute<'_>,
-    ) -> Response {
-        next.run(ctx, operation_name).await
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        operation_name: Option<&'a str>,
+        next: NextExecute<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move { next.run(ctx, operation_name).await })
     }
 
     /// Called at resolve field.
-    async fn resolve(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        info: ResolveInfo<'_>,
-        next: NextResolve<'_>,
-    ) -> ServerResult<Option<Value>> {
-        next.mark_pass_through(TypeId::of::<Self>());
-        next.run(ctx, info).await
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            next.mark_pass_through(TypeId::of::<Self>());
+            next.run(ctx, info).await
+        })
     }
 
     /// The type of the extension itself, also behind a `dyn Extension`.
@@ -611,7 +664,7 @@ impl Extensions {
     {
         let next = NextExecute {
             chain: &self.extensions,
-            execute_fut_factory: Box::new(|data| execute_fut_factory(data).boxed()),
+            execute_fut_factory: Box::new(ExecuteFn(execute_fut_factory, PhantomData)),
             execute_data: None,
         };
         next.run(&self.create_context(), operation_name).await

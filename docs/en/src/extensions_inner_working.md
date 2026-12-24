@@ -42,10 +42,11 @@ Default implementation for `request`:
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
-async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-    next.run(ctx).await
+fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        next.run(ctx).await
+    })
 }
 # }
 ```
@@ -58,13 +59,14 @@ Depending on where you put your logic code, it'll be executed at the beginning o
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
-async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-    // The code here will be run before the prepare_request is executed.
-    let result = next.run(ctx).await;
-    // The code after the completion of this future will be after the processing, just before sending the result to the user.
-    result
+fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        // The code here will be run before the prepare_request is executed.
+        let result = next.run(ctx).await;
+        // The code after the completion of this future will be after the processing, just before sending the result to the user.
+        result
+    })
 }
 # }
 ```
@@ -79,18 +81,19 @@ Just after the `request`, we will have the `prepare_request` lifecycle, which wi
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
-async fn prepare_request(
-    &self,
-    ctx: &ExtensionContext<'_>,
+fn prepare_request<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
     request: Request,
-    next: NextPrepareRequest<'_>,
-) -> ServerResult<Request> {
-    // The code here will be run before the prepare_request is executed, just after the request lifecycle hook.
-    let result = next.run(ctx, request).await;
-    // The code here will be run just after the prepare_request
-    result
+    next: NextPrepareRequest<'a>,
+) -> BoxFuture<'a, ServerResult<Request>> {
+    Box::pin(async move {
+        // The code here will be run before the prepare_request is executed, just after the request lifecycle hook.
+        let result = next.run(ctx, request).await;
+        // The code here will be run just after the prepare_request
+        result
+    })
 }
 # }
 ```
@@ -105,19 +108,20 @@ The `parse_query` will create a GraphQL `ExecutableDocument` on your query, it'l
 # use graphql_turbo::extensions::*;
 # use graphql_turbo::parser::types::ExecutableDocument;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
 /// Called at parse query.
-async fn parse_query(
-    &self,
-    ctx: &ExtensionContext<'_>,
+fn parse_query<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
     // The raw query
-    query: &str,
+    query: &'a str,
     // The variables
-    variables: &Variables,
-    next: NextParseQuery<'_>,
-) -> ServerResult<std::sync::Arc<ExecutableDocument>> {
-    next.run(ctx, query, variables).await
+    variables: &'a Variables,
+    next: NextParseQuery<'a>,
+) -> BoxFuture<'a, ServerResult<std::sync::Arc<ExecutableDocument>>> {
+    Box::pin(async move {
+        next.run(ctx, query, variables).await
+    })
 }
 # }
 ```
@@ -131,15 +135,16 @@ The `validation` step will check (depending on your `validation_mode`) rules the
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
 /// Called at validation query.
-async fn validation(
-  &self,
-  ctx: &ExtensionContext<'_>,
-  next: NextValidation<'_>,
-) -> Result<ValidationResult, Vec<ServerError>> {
-  next.run(ctx).await
+fn validation<'a>(
+  &'a self,
+  ctx: &'a ExtensionContext<'_>,
+  next: NextValidation<'a>,
+) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+    Box::pin(async move {
+      next.run(ctx).await
+    })
 }
 # }
 ```
@@ -153,19 +158,20 @@ The `execution` step is a huge one, it'll start the execution of the query by ca
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
 /// Called at execute query.
-async fn execute(
-    &self,
-    ctx: &ExtensionContext<'_>,
-    operation_name: Option<&str>,
-    next: NextExecute<'_>,
-) -> Response {
-    // Before starting resolving the whole query
-    let result = next.run(ctx, operation_name).await;
-    // After resolving the whole query
-    result
+fn execute<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    operation_name: Option<&'a str>,
+    next: NextExecute<'a>,
+) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        // Before starting resolving the whole query
+        let result = next.run(ctx, operation_name).await;
+        // After resolving the whole query
+        result
+    })
 }
 # }
 ````
@@ -179,19 +185,20 @@ The `resolve` step is launched for each field.
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware { 
 /// Called at resolve field.
-async fn resolve(
-    &self,
-    ctx: &ExtensionContext<'_>,
-    info: ResolveInfo<'_>,
-    next: NextResolve<'_>,
-) -> ServerResult<Option<Value>> {
-    // Logic before resolving the field
-    let result = next.run(ctx, info).await;
-    // Logic after resolving the field
-    result
+fn resolve<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    info: ResolveInfo<'a>,
+    next: NextResolve<'a>,
+) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+    Box::pin(async move {
+        // Logic before resolving the field
+        let result = next.run(ctx, info).await;
+        // Logic after resolving the field
+        result
+    })
 }
 # }
 ```
@@ -206,7 +213,6 @@ The `subscribe` lifecycle has the same behavior as the `request` but for a `Subs
 # use graphql_turbo::extensions::*;
 # use futures_util::stream::BoxStream;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
 /// Called at subscribe request.
 fn subscribe<'s>(
