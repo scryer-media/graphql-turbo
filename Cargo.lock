@@ -532,15 +532,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 
 [[package]]
-name = "castaway"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
-dependencies = [
- "rustversion",
-]
-
-[[package]]
 name = "cc"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1185,7 +1176,6 @@ dependencies = [
  "base64 0.22.1",
  "blocking",
  "bytes",
- "castaway",
  "chrono",
  "chrono-tz",
  "criterion",
@@ -1214,7 +1204,6 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "sha2",
  "slab",
  "static_assertions_next",

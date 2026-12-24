@@ -6,6 +6,7 @@ mod graphiql_source;
 mod multipart;
 mod multipart_options;
 mod multipart_subscribe;
+mod query_string;
 mod websocket;
 
 use futures_util::io::{AsyncRead, AsyncReadExt};
@@ -14,7 +15,6 @@ pub use graphiql_source::{Credentials, GraphiQLSource};
 use graphql_turbo_value::json;
 pub use multipart_options::MultipartOptions;
 pub use multipart_subscribe::{create_multipart_mixed_stream, is_accept_multipart_mixed};
-use serde::Deserialize;
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DefaultOnConnInitType, DefaultOnPingType,
     Protocols as WebSocketProtocols, WebSocket, WsMessage, default_on_connection_init,
@@ -25,16 +25,8 @@ use crate::{BatchRequest, ParseRequestError, Request};
 
 /// Parse a GraphQL request from a query string.
 pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
-    #[derive(Deserialize)]
-    struct RequestSerde {
-        #[serde(default)]
-        pub query: String,
-        pub operation_name: Option<String>,
-        pub variables: Option<String>,
-        pub extensions: Option<String>,
-    }
-
-    let request: RequestSerde = serde_urlencoded::from_str(input).map_err(std::io::Error::other)?;
+    let request = query_string::Parameters::parse(input)
+        .map_err(|err| ParseRequestError::InvalidRequest(Box::new(err)))?;
     let variables = request
         .variables
         .map(|data| json::from_str(&data))
@@ -52,7 +44,7 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
         operation_name: request.operation_name,
         variables,
         extensions,
-        ..Request::new(request.query)
+        ..Request::new(request.query.unwrap_or_default())
     })
 }
 

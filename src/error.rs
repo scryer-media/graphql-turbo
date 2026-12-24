@@ -8,7 +8,6 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use crate::{InputType, Pos, Value, parser};
 
@@ -375,55 +374,78 @@ impl<T: Display + Send + Sync + 'static> From<T> for Error {
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// An error parsing the request.
-#[derive(Debug, Error)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum ParseRequestError {
     /// An IO error occurred.
-    #[error("{0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
 
     /// The request's syntax was invalid.
-    #[error("Invalid request: {0}")]
     InvalidRequest(Box<dyn std::error::Error + Send + Sync>),
 
     /// The request's files map was invalid.
-    #[error("Invalid files map: {0}")]
     InvalidFilesMap(Box<dyn std::error::Error + Send + Sync>),
 
     /// The request's multipart data was invalid.
     #[cfg(feature = "multipart")]
     #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
-    #[error("Invalid multipart data")]
     InvalidMultipart(multer::Error),
 
     /// Missing "operators" part for multipart request.
-    #[error("Missing \"operators\" part")]
     MissingOperatorsPart,
 
     /// Missing "map" part for multipart request.
-    #[error("Missing \"map\" part")]
     MissingMapPart,
 
     /// It's not an upload operation
-    #[error("It's not an upload operation")]
     NotUpload,
 
     /// Files were missing the request.
-    #[error("Missing files")]
     MissingFiles,
 
     /// The request's payload is too large, and this server rejected it.
-    #[error("Payload too large")]
     PayloadTooLarge,
 
     /// The request is a batch request, but the server does not support batch
     /// requests.
-    #[error("Batch requests are not supported")]
     UnsupportedBatch,
 
     /// The request is a multipart request, but the `multipart` feature is off.
-    #[error("Multipart requests are not supported")]
     UnsupportedMultipart,
+}
+
+impl Display for ParseRequestError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Io(err) => return Display::fmt(err, f),
+            Self::InvalidRequest(err) => return write!(f, "Invalid request: {err}"),
+            Self::InvalidFilesMap(err) => return write!(f, "Invalid files map: {err}"),
+            #[cfg(feature = "multipart")]
+            Self::InvalidMultipart(_) => "Invalid multipart data",
+            Self::MissingOperatorsPart => "Missing \"operators\" part",
+            Self::MissingMapPart => "Missing \"map\" part",
+            Self::NotUpload => "It's not an upload operation",
+            Self::MissingFiles => "Missing files",
+            Self::PayloadTooLarge => "Payload too large",
+            Self::UnsupportedBatch => "Batch requests are not supported",
+            Self::UnsupportedMultipart => "Multipart requests are not supported",
+        })
+    }
+}
+
+impl std::error::Error for ParseRequestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for ParseRequestError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
 }
 
 #[cfg(feature = "multipart")]

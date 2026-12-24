@@ -58,7 +58,6 @@ graphql-turbo-value.workspace = true
 asynk-strim = "0.1.5"
 async-trait.workspace = true
 bytes.workspace = true
-castaway = "0.2.4"
 futures-util = { workspace = true, features = [
   "std",
   "io",
@@ -73,9 +72,7 @@ pin-project-lite = "0.2.14"
 serde.workspace = true
 serde_json.workspace = true
 static_assertions_next = "1.1.2"
-thiserror.workspace = true
 base64 = "0.22.0"
-serde_urlencoded = "0.7.1"
 http.workspace = true
 rustc-hash = "2.1.1"
 
@@ -126,6 +123,7 @@ criterion = { version = "0.8.1", features = ["html_reports", "async_tokio"] }
 slab = "0.4.9"
 uuid = { version = "1.8.0", features = ["serde", "v4"] }
 expect-test = "1.5.1"
+thiserror.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true

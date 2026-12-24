@@ -47,7 +47,10 @@ that commit. async-graphql's own changelog continues below.
   refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
   answer 415.
 - The macros of `futures-util` are not built.
-- `askama` is gone. The GraphiQL page is filled in by a few lines of code.
+- `askama`, `castaway`, `serde_urlencoded` and `thiserror` are no dependencies of
+  the library any more. A few lines of code took their place.
+- An `ID` is made from strings, characters, integers and UUIDs. For another type
+  that implements `Display`, write `ID(value.to_string())`.
 - `pest` is used without `std`, so no C toolchain wrapper is built to measure the
   stack.
 
@@ -66,6 +69,8 @@ that commit. async-graphql's own changelog continues below.
   130 of them with `RecursionLimitExceeded`. List types count too.
 - `LruCache` of the data loader and the document cache reserve no memory for
   their capacity. `LruCache::new(0)` holds nothing; it used to panic.
+- The query of a URL may say `operationName`, as other servers expect it. It was
+  left out before, and only `operation_name` was read.
 - An `Upload` that names a file the request does not have is an error; it used to
   panic.
 - The GraphiQL page writes its values as the script reads them: an endpoint with
