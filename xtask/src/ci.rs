@@ -14,9 +14,9 @@ cargo xtask ci <check>...
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
           with all of them
-  test    their tests, for which cargo-nextest has to be installed, and their
-          documentation examples
-  wasm    checks the core crate for WebAssembly, without its default features
+  test    their tests, for which cargo-nextest has to be installed, with each
+          JSON library and with both, and their documentation examples
+  wasm    checks the core crate for WebAssembly, with nothing but a JSON library
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
 
@@ -39,13 +39,8 @@ const CRATES: &[&str] = &[
     "async-graphql-actix-web",
 ];
 
-/// What `test` runs in one build: `CRATES` without the value crate, with the
-/// schema that guards against overflowing the compiler's recursion limit, and
-/// with the tests of this task.
-///
-/// The value crate is tested on its own. Its tests turn on serde_json's
-/// `arbitrary_precision`, which Cargo would turn on for every crate built with
-/// it, and the others are to be tested as a consumer gets them.
+/// What `test` runs in one build: `CRATES`, with the schema that guards against
+/// overflowing the compiler's recursion limit, and with the tests of this task.
 const TESTED: &[&str] = &[
     "-p",
     "async-graphql",
@@ -53,6 +48,8 @@ const TESTED: &[&str] = &[
     "async-graphql-derive",
     "-p",
     "async-graphql-parser",
+    "-p",
+    "async-graphql-value",
     "-p",
     "async-graphql-axum",
     "-p",
@@ -66,6 +63,16 @@ const TESTED: &[&str] = &[
 /// Features of the core crate that its tests are not run with. They change the
 /// code that is generated for every resolver; `build` covers them.
 const UNTESTED_FEATURES: &[&str] = &["boxed-trait"];
+
+/// The crates that read or write JSON themselves. `test` runs their tests with
+/// both JSON libraries enabled, and again with only one.
+const JSON_CRATES: &[&str] = &["-p", "async-graphql", "-p", "async-graphql-value"];
+
+/// The features that need `sonic-rs`.
+const SONIC_FEATURES: &[&str] = &["sonic-rs"];
+
+/// The features that need `serde_json`.
+const SERDE_JSON_FEATURES: &[&str] = &["default", "serde_json", "raw_value"];
 
 pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -137,22 +144,30 @@ fn build() -> bool {
 }
 
 fn test() -> bool {
-    let features = tested_features(&manifest());
+    let manifest = manifest();
+    let features = tested_features(&manifest, &[]);
     let features: &[&str] = &["--features", &features];
+    let serde_json = tested_features(&manifest, SONIC_FEATURES);
+    let sonic = tested_features(&manifest, SERDE_JSON_FEATURES);
     cargo(&[
         &["nextest", "run", "--locked"],
         TESTED,
         features,
         &["--no-fail-fast"],
-    ]) & cargo(&[&[
-        "nextest",
-        "run",
-        "--locked",
-        "-p",
-        "async-graphql-value",
-        "--all-features",
-        "--no-fail-fast",
-    ]]) & cargo(&[
+    ]) & cargo(&[
+        &["nextest", "run", "--locked"],
+        JSON_CRATES,
+        &["--features", &serde_json, "--no-fail-fast"],
+    ]) & cargo(&[
+        &["nextest", "run", "--locked"],
+        JSON_CRATES,
+        &[
+            "--no-default-features",
+            "--features",
+            &sonic,
+            "--no-fail-fast",
+        ],
+    ]) & cargo(&[
         &["test", "--doc", "--locked"],
         CRATES,
         features,
@@ -167,6 +182,8 @@ fn wasm() -> bool {
         "-p",
         "async-graphql",
         "--no-default-features",
+        "--features",
+        "serde_json",
         "--target",
         "wasm32-unknown-unknown",
     ]])
@@ -194,10 +211,10 @@ fn manifest() -> String {
     fs::read_to_string("Cargo.toml").expect("read Cargo.toml")
 }
 
-/// The core crate's features that `test` turns on, for `--features`. They are
-/// read from the manifest so that a new feature is tested without a change
-/// here.
-fn tested_features(manifest: &str) -> String {
+/// The core crate's features that `test` turns on, for `--features`, but for
+/// those in `without`. They are read from the manifest so that a new feature is
+/// tested without a change here.
+fn tested_features(manifest: &str, without: &[&str]) -> String {
     manifest
         .lines()
         .skip_while(|line| line.trim() != "[features]")
@@ -206,7 +223,7 @@ fn tested_features(manifest: &str) -> String {
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
         .map(|(name, _)| name.trim())
-        .filter(|name| !UNTESTED_FEATURES.contains(name))
+        .filter(|name| !UNTESTED_FEATURES.contains(name) && !without.contains(name))
         .map(|name| format!("async-graphql/{name}"))
         .collect::<Vec<_>>()
         .join(",")
@@ -260,8 +277,12 @@ mime = "0.3.17"
     #[test]
     fn features_come_from_the_manifest() {
         assert_eq!(
-            tested_features(MANIFEST),
+            tested_features(MANIFEST, &[]),
             "async-graphql/default,async-graphql/tempfile,async-graphql/string_number"
+        );
+        assert_eq!(
+            tested_features(MANIFEST, &["default"]),
+            "async-graphql/tempfile,async-graphql/string_number"
         );
     }
 
