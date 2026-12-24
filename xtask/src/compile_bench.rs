@@ -304,6 +304,21 @@ fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<Values> {
 /// Builds the consumer once more, for its LLVM IR. One codegen unit makes one
 /// file, and the IR is taken as rustc hands it to LLVM.
 fn emit_ir(manifest: &Path, scratch: &Path) -> Step<PathBuf> {
+    // A folder that was used before may hold the consumer built against other
+    // dependencies, under another file name.
+    let mut clean = cargo("clean", manifest);
+    clean
+        .args(["--locked", "--package", "compile-schema", "--target-dir"])
+        .arg(scratch);
+    run(clean)?;
+    let mut stale = Vec::new();
+    if scratch.exists() {
+        find_ir(scratch, &mut stale)?;
+    }
+    for file in stale {
+        fs::remove_file(&file).map_err(|error| at(&file, error))?;
+    }
+
     let mut emit = cargo("rustc", manifest);
     emit.args(["--locked", "--lib", "--target-dir"])
         .arg(scratch)
