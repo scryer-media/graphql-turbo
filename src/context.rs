@@ -251,7 +251,7 @@ pub struct QueryEnvInner {
     pub variables: Variables,
     pub operation_name: Option<String>,
     pub prepared: Prepared,
-    pub uploads: Vec<UploadValue>,
+    pub uploads: Vec<Arc<UploadValue>>,
     pub session_data: Arc<Data>,
     pub query_data: Arc<Data>,
     pub http_headers: Mutex<http::HeaderMap>,

@@ -1,6 +1,7 @@
 use std::{
     any::Any,
     fmt::{self, Debug, Formatter},
+    sync::Arc,
 };
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -32,9 +33,10 @@ pub struct Request {
     #[serde(default)]
     pub variables: Variables,
 
-    /// Uploads sent with the request.
+    /// Uploads sent with the request, one for each variable that is set to a
+    /// file.
     #[serde(skip)]
-    pub uploads: Vec<UploadValue>,
+    pub uploads: Vec<Arc<UploadValue>>,
 
     /// The data of the request that can be accessed through `Context::data`.
     ///
@@ -135,12 +137,13 @@ impl Request {
     /// `var_path` is a dot-separated path to the item that begins with
     /// `variables`, for example `variables.files.2.content` is equivalent
     /// to the Rust code `request.variables["files"][2]["content"]`. If no
-    /// variable exists at the path this function won't do anything.
-    pub fn set_upload(&mut self, var_path: &str, upload: UploadValue) {
+    /// variable exists at the path this function won't do anything. Several
+    /// variables can share an upload.
+    pub fn set_upload(&mut self, var_path: &str, upload: impl Into<Arc<UploadValue>>) {
         fn variable_path<'a>(variables: &'a mut Variables, path: &str) -> Option<&'a mut Value> {
             let mut parts = path.strip_prefix("variables.")?.split('.');
 
-            let initial = variables.get_mut(parts.next().unwrap())?;
+            let initial = variables.get_mut(parts.next()?)?;
 
             parts.try_fold(initial, |current, part| match current {
                 Value::List(list) => part
@@ -157,7 +160,7 @@ impl Request {
             Some(variable) => variable,
             None => return,
         };
-        self.uploads.push(upload);
+        self.uploads.push(upload.into());
         *variable = Value::String(format!("#__graphql_file__:{}", self.uploads.len() - 1));
     }
 }
