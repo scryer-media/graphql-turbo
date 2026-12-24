@@ -38,6 +38,13 @@ impl fmt::Display for DeserializerError {
     }
 }
 
+#[cfg(feature = "json")]
+impl From<crate::json::Error> for DeserializerError {
+    fn from(e: crate::json::Error) -> DeserializerError {
+        DeserializerError(e.to_string())
+    }
+}
+
 impl From<de::value::Error> for DeserializerError {
     #[inline]
     fn from(e: de::value::Error) -> DeserializerError {
@@ -120,7 +127,7 @@ impl<'de> de::Deserializer<'de> for ConstValue {
             ConstValue::List(v) => visit_array(v, visitor),
             ConstValue::Object(v) => visit_object(v, visitor),
             #[cfg(feature = "json")]
-            ConstValue::Rendered(v) => v.to_value().deserialize_any(visitor),
+            ConstValue::Rendered(v) => v.to_value()?.deserialize_any(visitor),
         }
     }
 
@@ -167,7 +174,7 @@ impl<'de> de::Deserializer<'de> for ConstValue {
             #[cfg(feature = "json")]
             ConstValue::Rendered(rendered) => {
                 return rendered
-                    .to_value()
+                    .to_value()?
                     .deserialize_enum(name, variants, visitor);
             }
             ConstValue::Object(value) => {

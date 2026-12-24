@@ -185,7 +185,7 @@ fn text(response: &Response) -> String {
     let json = String::from_utf8(response.to_json()).unwrap();
     assert_eq!(json, serde_json::to_string(response).unwrap());
     // And it is the JSON of the tree of values.
-    let tree = Response::new(response.data.clone().into_tree());
+    let tree = Response::new(response.data.clone().into_tree().unwrap());
     let data = Response::new(response.data.clone());
     assert_eq!(data.to_json(), tree.to_json());
     assert_eq!(

@@ -395,7 +395,7 @@ async fn errors(schema: &str, query: &str) -> (Vec<(String, String)>, String) {
     errors.sort();
     (
         errors,
-        serde_json::to_string(&response.data.into_tree()).unwrap(),
+        serde_json::to_string(&response.data.into_tree().unwrap()).unwrap(),
     )
 }
 

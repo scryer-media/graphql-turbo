@@ -22,7 +22,8 @@ use crate::{ConstValue, Name, json};
 /// places when the whole answer is written.
 ///
 /// It serializes as the JSON it holds, and compares equal to the value that
-/// JSON stands for. [`ConstValue::write_json`] is the fast way to get the text;
+/// JSON stands for. Text that has no such value is only equal to the same text.
+/// [`ConstValue::write_json`] is the fast way to get the text;
 /// [`Rendered::to_value`] gives the tree.
 #[derive(Clone, Default)]
 pub struct Rendered(Box<Parts>);
@@ -71,10 +72,13 @@ impl Rendered {
     }
 
     /// The tree of values this text stands for.
-    #[must_use]
-    pub fn to_value(&self) -> ConstValue {
-        // Only a custom scalar can write text that is not JSON.
-        json::from_slice(&self.to_text()).unwrap_or_default()
+    ///
+    /// # Errors
+    ///
+    /// When the text is nested deeper than [`json::MAX_DEPTH`], or when a
+    /// custom scalar wrote something that is not JSON.
+    pub fn to_value(&self) -> json::Result<ConstValue> {
+        json::from_slice(&self.to_text())
     }
 
     fn to_text(&self) -> Vec<u8> {
@@ -168,7 +172,11 @@ impl From<Rendered> for ConstValue {
 
 impl PartialEq for Rendered {
     fn eq(&self, other: &Self) -> bool {
-        self.to_value() == other.to_value()
+        match (self.to_value(), other.to_value()) {
+            (Ok(value), Ok(other)) => value == other,
+            (Err(_), Err(_)) => self.to_text() == other.to_text(),
+            _ => false,
+        }
     }
 }
 
@@ -176,7 +184,20 @@ impl Eq for Rendered {}
 
 impl fmt::Debug for Rendered {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.to_value().fmt(f)
+        match self.to_value() {
+            Ok(value) => fmt::Debug::fmt(&value, f),
+            Err(_) => f.write_str(&String::from_utf8_lossy(&self.to_text())),
+        }
+    }
+}
+
+/// As GraphQL. Text that cannot be read is written as it is.
+impl fmt::Display for Rendered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.to_value() {
+            Ok(value) => fmt::Display::fmt(&value, f),
+            Err(_) => f.write_str(&String::from_utf8_lossy(&self.to_text())),
+        }
     }
 }
 
@@ -666,21 +687,27 @@ impl ConstValue {
     }
 
     /// The value as a tree, without any [`Rendered`] in it.
-    #[must_use]
-    pub fn into_tree(self) -> ConstValue {
-        match self {
-            ConstValue::Rendered(rendered) => rendered.to_value(),
-            ConstValue::List(items) => {
-                ConstValue::List(items.into_iter().map(ConstValue::into_tree).collect())
-            }
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Rendered::to_value`].
+    pub fn into_tree(self) -> json::Result<ConstValue> {
+        Ok(match self {
+            ConstValue::Rendered(rendered) => rendered.to_value()?,
+            ConstValue::List(items) => ConstValue::List(
+                items
+                    .into_iter()
+                    .map(ConstValue::into_tree)
+                    .collect::<json::Result<_>>()?,
+            ),
             ConstValue::Object(fields) => ConstValue::Object(
                 fields
                     .into_iter()
-                    .map(|(name, value): (Name, _)| (name, value.into_tree()))
-                    .collect(),
+                    .map(|(name, value): (Name, _)| Ok((name, value.into_tree()?)))
+                    .collect::<json::Result<_>>()?,
             ),
             value => value,
-        }
+        })
     }
 }
 
@@ -823,7 +850,7 @@ mod tests {
             }) else {
                 unreachable!()
             };
-            assert_eq!(rendered.to_value(), ConstValue::from(number));
+            assert_eq!(rendered.to_value().unwrap(), ConstValue::from(number));
             assert_eq!(
                 serde_json::to_string(&rendered).unwrap(),
                 serde_json::to_string(&number).unwrap()
@@ -893,7 +920,46 @@ mod tests {
         assert_eq!(tree, rendered);
         assert_eq!(rendered.to_string(), tree.to_string());
         assert_ne!(rendered, ConstValue::Null);
-        assert_eq!(rendered.into_tree(), tree);
+        assert_eq!(rendered.into_tree().unwrap(), tree);
+    }
+
+    #[test]
+    fn text_that_cannot_be_read_is_not_null() {
+        let nested = |depth: usize| {
+            let mut out = JsonWriter::default();
+            out.raw(&"[".repeat(depth));
+            out.raw(&"]".repeat(depth));
+            out.finish()
+        };
+        let broken = {
+            let mut out = JsonWriter::default();
+            out.raw("oops");
+            out.finish()
+        };
+        assert!(nested(json::MAX_DEPTH).into_tree().is_ok());
+        let deep = nested(json::MAX_DEPTH + 1);
+        for (value, kind) in [
+            (&deep, json::ErrorKind::TooDeep),
+            (&broken, json::ErrorKind::Syntax),
+        ] {
+            let ConstValue::Rendered(rendered) = value else {
+                unreachable!()
+            };
+            assert_eq!(rendered.to_value().unwrap_err().kind(), kind);
+            // Also when it is inside another value.
+            let list = ConstValue::List(vec![value.clone()]);
+            assert_eq!(list.clone().into_tree().unwrap_err().kind(), kind);
+            assert!(crate::Value::try_from(list).is_err());
+            assert!(crate::from_value::<Option<ConstValue>>(value.clone()).is_err());
+
+            assert_ne!(*value, ConstValue::Null);
+            assert_eq!(*value, value.clone());
+            let text = value.to_string();
+            assert_ne!(text, "null");
+            assert_eq!(format!("{rendered:?}"), text);
+        }
+        assert_ne!(deep, broken);
+        assert_eq!(broken.to_string(), "oops");
     }
 
     #[test]
@@ -938,7 +1004,7 @@ mod tests {
         let rendered = out.finish();
         assert_eq!(serde_json::to_string(&rendered).unwrap(), json);
         assert_eq!(
-            rendered.into_tree(),
+            rendered.into_tree().unwrap(),
             serde_json::from_str::<ConstValue>(json).unwrap()
         );
     }

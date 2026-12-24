@@ -131,7 +131,10 @@ mod tests {
             "list": [null, true, "text"],
         });
         let value = ConstValue::from_json(json.clone()).unwrap();
-        assert_eq!(value.clone().into_value(), json.clone().try_into().unwrap());
+        assert_eq!(
+            value.clone().into_value().unwrap(),
+            json.clone().try_into().unwrap()
+        );
         assert_eq!(value.into_json().unwrap(), json);
         assert_eq!(Variables::from_json(json).len(), 4);
         assert_eq!(Variables::from_json(1.into()), Variables::default());

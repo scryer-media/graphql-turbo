@@ -331,26 +331,32 @@ impl From<IndexMap<Name, ConstValue>> for ConstValue {
 
 impl ConstValue {
     /// Convert this `ConstValue` into a `Value`.
-    #[must_use]
-    pub fn into_value(self) -> Value {
-        match self {
+    ///
+    /// # Errors
+    ///
+    /// When it has JSON text in it that cannot be read as a value.
+    pub fn into_value(self) -> Result<Value, DeserializerError> {
+        Ok(match self {
             Self::Null => Value::Null,
             Self::Number(num) => Value::Number(num),
             Self::String(s) => Value::String(s),
             Self::Boolean(b) => Value::Boolean(b),
             Self::Binary(bytes) => Value::Binary(bytes),
             Self::Enum(v) => Value::Enum(v),
-            Self::List(items) => {
-                Value::List(items.into_iter().map(ConstValue::into_value).collect())
-            }
+            Self::List(items) => Value::List(
+                items
+                    .into_iter()
+                    .map(ConstValue::into_value)
+                    .collect::<Result<_, _>>()?,
+            ),
             Self::Object(map) => Value::Object(
                 map.into_iter()
-                    .map(|(key, value)| (key, value.into_value()))
-                    .collect(),
+                    .map(|(key, value)| Ok((key, value.into_value()?)))
+                    .collect::<Result<_, DeserializerError>>()?,
             ),
             #[cfg(feature = "json")]
-            Self::Rendered(rendered) => rendered.to_value().into_value(),
-        }
+            Self::Rendered(rendered) => rendered.to_value()?.into_value()?,
+        })
     }
 }
 
@@ -367,7 +373,7 @@ impl Display for ConstValue {
             Self::List(items) => write_list(items, f),
             Self::Object(map) => write_object(map, f),
             #[cfg(feature = "json")]
-            Self::Rendered(rendered) => rendered.to_value().fmt(f),
+            Self::Rendered(rendered) => Display::fmt(rendered, f),
         }
     }
 }
@@ -465,8 +471,10 @@ impl Display for Value {
     }
 }
 
-impl From<ConstValue> for Value {
-    fn from(value: ConstValue) -> Self {
+impl TryFrom<ConstValue> for Value {
+    type Error = DeserializerError;
+
+    fn try_from(value: ConstValue) -> Result<Self, Self::Error> {
         value.into_value()
     }
 }

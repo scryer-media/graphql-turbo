@@ -116,7 +116,7 @@ fn test_numbers() {
     );
     assert_eq!(
         serde_json::from_str::<Value>(json).unwrap(),
-        value.clone().into_value()
+        value.clone().into_value().unwrap()
     );
     assert_eq!(to_value(&value).unwrap(), value);
 }
