@@ -14,8 +14,8 @@ use super::{
     turns::Turns,
 };
 use crate::{
-    Context, ContextBase, ContextSelectionSet, JsonWriter, OutputType, Positioned, QueryPathNode,
-    QueryPathSegment, ServerError, ServerResult, Value,
+    Context, ContextBase, ContextSelectionSet, JsonWriter, MadeLate, MakeOutput, OutputType,
+    Positioned, QueryPathNode, QueryPathSegment, ServerError, ServerResult, Value,
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
@@ -206,6 +206,29 @@ impl<'a, T: ?Sized> Rows<'a, T> {
             place,
         ))
     }
+}
+
+/// Resolves values that are made when they are written. Here they have to be
+/// there at once, so all of them are made first.
+pub(crate) fn resolve_made_rows<'a, M: MakeOutput>(rows: Rows<'a, MadeLate<M>>) -> BoxColumn<'a> {
+    let Rows {
+        values,
+        first,
+        picks,
+        nullable,
+        place,
+    } = rows;
+    Box::pin(async move {
+        let made: Vec<_> = values.into_iter().map(|value| value.0.make()).collect();
+        M::Output::resolve_rows(Rows {
+            values: made.iter().collect(),
+            first,
+            picks,
+            nullable,
+            place,
+        })
+        .await
+    })
 }
 
 /// What became of one value.

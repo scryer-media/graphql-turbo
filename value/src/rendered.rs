@@ -118,21 +118,74 @@ impl Rendered {
                 .sum::<usize>()
     }
 
-    pub(crate) fn write_to(&self, out: &mut Vec<u8>) {
+    /// The text with `before` and `after` around it, in the memory that the
+    /// longest part of it is in already.
+    ///
+    /// A long answer is nearly always one long list with little around it.
+    /// Copying that once more takes as much memory again, and for that much the
+    /// system hands out fresh pages each time, which is slower than the copy.
+    fn into_text(self, mut before: Vec<u8>, after: &[u8]) -> Vec<u8> {
+        let mut rendered = self;
+        // What comes after, from the outside in.
+        let mut afters = vec![after.to_vec()];
+        while !rendered.0.deduplicated
+            && let Some(at) = rendered.long_hole()
+        {
+            let from = rendered.0.holes[at].at;
+            rendered.write_range(0..at, 0..from, &mut before);
+            let mut after = Vec::new();
+            let (holes, end) = (rendered.0.holes.len(), rendered.0.text.len());
+            rendered.write_range(at + 1..holes, from..end, &mut after);
+            afters.push(after);
+            if let ConstValue::Rendered(inner) = std::mem::take(&mut rendered.0.holes[at].value) {
+                rendered = inner;
+            }
+        }
+        let after_len: usize = afters.iter().map(Vec::len).sum();
+        let mut out = if rendered.0.deduplicated || !rendered.0.holes.is_empty() {
+            before.reserve_exact(rendered.len() + after_len);
+            rendered.write_to(&mut before);
+            before
+        } else {
+            let mut out = rendered.0.text;
+            out.reserve_exact(before.len() + after_len);
+            out.splice(0..0, before);
+            out
+        };
+        for after in afters.iter().rev() {
+            out.extend_from_slice(after);
+        }
+        out
+    }
+
+    /// The hole that has more in it than there is around it, if that is much.
+    fn long_hole(&self) -> Option<usize> {
+        let half = (self.len() / 2).max(COPY_MAX);
+        self.0.holes.iter().position(
+            |hole| matches!(&hole.value, ConstValue::Rendered(inner) if inner.len() > half),
+        )
+    }
+
+    /// Writes part of the text, and the values of the holes in it.
+    fn write_range(&self, holes: Range<usize>, text: Range<usize>, out: &mut impl Output) {
+        let mut from = text.start;
+        for hole in &self.0.holes[holes] {
+            out.long(&self.0.text[from..hole.at]);
+            hole.value.write_json_to(out);
+            from = hole.at;
+        }
+        out.long(&self.0.text[from..text.end]);
+    }
+
+    pub(crate) fn write_to(&self, out: &mut impl Output) {
         if self.0.deduplicated {
             self.write_deduplicated(out, &mut Seen::default());
         } else {
-            let mut from = 0;
-            for hole in &self.0.holes {
-                out.extend_from_slice(&self.0.text[from..hole.at]);
-                hole.value.write_json(out);
-                from = hole.at;
-            }
-            out.extend_from_slice(&self.0.text[from..]);
+            self.write_range(0..self.0.holes.len(), 0..self.0.text.len(), out);
         }
     }
 
-    fn write_deduplicated(&self, out: &mut Vec<u8>, seen: &mut Seen) {
+    fn write_deduplicated(&self, out: &mut impl Output, seen: &mut Seen) {
         let mut from = 0;
         let mut holes = self.0.holes.iter().peekable();
         let mut entities = self.0.entities.iter().peekable();
@@ -146,23 +199,23 @@ impl Rendered {
                 if seen.insert((entity.kind, id)) {
                     continue;
                 }
-                out.extend_from_slice(&self.0.text[from..entity.start]);
-                self.write_stub(entity, out);
+                out.long(&self.0.text[from..entity.start]);
+                self.write_stub(entity, out.short());
                 from = entity.end;
                 while holes.next_if(|hole| hole.at < from).is_some() {}
                 while entities.next_if(|inner| inner.start < from).is_some() {}
             } else if let Some(hole) = holes.next() {
-                out.extend_from_slice(&self.0.text[from..hole.at]);
+                out.long(&self.0.text[from..hole.at]);
                 match &hole.value {
                     ConstValue::Rendered(rendered) => rendered.write_deduplicated(out, seen),
-                    value => value.write_json(out),
+                    value => value.write_json(out.short()),
                 }
                 from = hole.at;
             } else {
                 break;
             }
         }
-        out.extend_from_slice(&self.0.text[from..]);
+        out.long(&self.0.text[from..]);
     }
 
     /// The JSON of an object's id, unless JavaScript would call it false.
@@ -224,6 +277,101 @@ impl Serialize for Rendered {
         let mut json = serde_json::Deserializer::from_slice(&text);
         json.deserialize_any(Transcoder(serializer))
             .map_err(S::Error::custom)?
+    }
+}
+
+/// Where the JSON of a whole answer goes.
+pub(crate) trait Output {
+    /// Writes text that is there already.
+    fn long(&mut self, text: &[u8]);
+    /// Where to write text that is made on the spot.
+    fn short(&mut self) -> &mut Vec<u8>;
+}
+
+impl Output for Vec<u8> {
+    fn long(&mut self, text: &[u8]) {
+        self.extend_from_slice(text);
+    }
+
+    fn short(&mut self) -> &mut Vec<u8> {
+        self
+    }
+}
+
+/// How much text is gathered before it is written.
+const GATHER: usize = 16 * 1024;
+
+/// Writes JSON to anything that takes bytes, such as a compressor, without
+/// making one text of it first: long pieces go there as they are, and only
+/// short ones are gathered.
+pub struct JsonPieces<'a> {
+    gathered: Vec<u8>,
+    out: &'a mut dyn std::io::Write,
+    result: std::io::Result<()>,
+}
+
+impl<'a> JsonPieces<'a> {
+    /// Writes to `out`.
+    pub fn new(out: &'a mut dyn std::io::Write) -> Self {
+        Self {
+            gathered: Vec::new(),
+            out,
+            result: Ok(()),
+        }
+    }
+
+    /// Writes a value.
+    pub fn value(&mut self, value: &ConstValue) {
+        value.write_json_to(self);
+    }
+
+    /// Writes JSON as it is.
+    pub fn raw(&mut self, json: &[u8]) {
+        self.long(json);
+    }
+
+    /// Writes what is left, and says whether all of it could be written.
+    ///
+    /// # Errors
+    ///
+    /// The first error of what is written to.
+    pub fn finish(mut self) -> std::io::Result<()> {
+        self.flush();
+        self.result
+    }
+
+    fn write(&mut self, text: &[u8]) {
+        if self.result.is_ok() {
+            self.result = self.out.write_all(text);
+        }
+    }
+
+    fn flush(&mut self) {
+        let mut gathered = std::mem::take(&mut self.gathered);
+        self.write(&gathered);
+        gathered.clear();
+        self.gathered = gathered;
+    }
+}
+
+impl Output for JsonPieces<'_> {
+    fn long(&mut self, text: &[u8]) {
+        if self.gathered.len() + text.len() > GATHER {
+            self.flush();
+        }
+        if text.len() > GATHER / 2 {
+            self.flush();
+            self.write(text);
+        } else {
+            self.gathered.extend_from_slice(text);
+        }
+    }
+
+    fn short(&mut self) -> &mut Vec<u8> {
+        if self.gathered.len() > GATHER / 2 {
+            self.flush();
+        }
+        &mut self.gathered
     }
 }
 
@@ -685,6 +833,28 @@ impl ConstValue {
                 }
                 out.push(b'}');
             }
+        }
+    }
+
+    /// The value as JSON between `before` and `after`. When the text is long,
+    /// this does not copy it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn into_json_between(self, mut before: Vec<u8>, after: &[u8]) -> Vec<u8> {
+        match self {
+            ConstValue::Rendered(rendered) => rendered.into_text(before, after),
+            value => {
+                value.write_json(&mut before);
+                before.extend_from_slice(after);
+                before
+            }
+        }
+    }
+
+    fn write_json_to(&self, out: &mut impl Output) {
+        match self {
+            ConstValue::Rendered(rendered) => rendered.write_to(out),
+            value => value.write_json(out.short()),
         }
     }
 

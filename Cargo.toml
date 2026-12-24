@@ -49,6 +49,7 @@ async-graphql-value.workspace = true
 asynk-strim = "0.1.5"
 async-trait.workspace = true
 bytes.workspace = true
+castaway = "0.2.4"
 futures-util = { workspace = true, features = [
   "std",
   "io",
