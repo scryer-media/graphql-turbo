@@ -40,6 +40,21 @@ that commit. async-graphql's own changelog continues below.
   has no generated output has to enable it.
 - The code generator is a library, `async-graphql-codegen`.
   `async-graphql-derive` calls it.
+- The `regex` validator needs the `regex` feature, which is off by default.
+- `pest` is used without `std`, so no C toolchain wrapper is built to measure the
+  stack.
+
+### Behaviour
+
+- The document cache remembers a document only after the validation rules ran on
+  it, and never under the text of another query. A document that an extension
+  puts in the place of the parsed one is checked in full.
+- An extension that wraps another one keeps getting its `resolve` calls.
+- The parser counts open brackets itself, on every target, and answers more than
+  130 of them with `RecursionLimitExceeded`. List types count too.
+- `LruCache` of the data loader and the document cache reserve no memory for
+  their capacity. `LruCache::new(0)` holds nothing; it used to panic.
+- The `regex` validator compiles each pattern once instead of for every value.
 
 ### Integrations
 
@@ -48,6 +63,9 @@ that commit. async-graphql's own changelog continues below.
   removed; they are not carried by the fork.
 - WebAssembly is not a supported target. `async-graphql-axum` no longer builds
   without its subscriptions for it.
+- The axum integration no longer turns on axum's default features. An application
+  that serves with axum has to turn on those it uses, such as `http1`, `json` and
+  `tokio`.
 
 ### Repository
 
