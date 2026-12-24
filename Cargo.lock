@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "askama",
  "async-trait",
@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-actix-web"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "actix-http",
  "actix-rt",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-axum"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-codegen"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "darling",
  "graphql-turbo-parser",
@@ -1323,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-derive"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "graphql-turbo-codegen",
  "proc-macro-crate",
@@ -1333,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-extras"
-version = "0.1.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "async-trait",
  "email_address",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-parser"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "graphql-turbo-value",
  "pest",
@@ -1358,7 +1358,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-value"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "bytes",
  "indexmap",

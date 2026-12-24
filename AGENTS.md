@@ -124,8 +124,7 @@ added there, after the crates it depends on, or has `publish = false`.
 1. On `main`, set the version in every manifest and in
    `[workspace.dependencies]`, update `Cargo.lock`, and add a
    `## <version> - <YYYY-MM-DD>` section to `CHANGELOG.md` below `## Fork`.
-   `graphql-turbo-extras` has a version of its own, and is published when that
-   changes. Wait until `ci-complete` has passed on that commit.
+   Wait until `ci-complete` has passed on that commit.
 2. Run the workflow on `main` with the version. It is a dry run unless `dry_run`
    is turned off. A dry run makes every check and publishes nothing.
 3. Run it again with `dry_run` off. It publishes the crates, creates the tag

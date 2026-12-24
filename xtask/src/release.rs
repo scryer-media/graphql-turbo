@@ -14,9 +14,6 @@ struct Package {
     name: &'static str,
     /// Where its manifest is.
     dir: &'static str,
-    /// Whether it has a version of its own. The others all have the version of
-    /// the release. One with its own is uploaded when that version is new.
-    own_version: bool,
     /// Whether `cargo semver-checks` can compare it with the last release. It
     /// cannot read a crate of procedural macros, nor one without a library.
     api: bool,
@@ -26,7 +23,6 @@ const fn package(name: &'static str, dir: &'static str) -> Package {
     Package {
         name,
         dir,
-        own_version: false,
         api: true,
     }
 }
@@ -44,10 +40,7 @@ const PACKAGES: &[Package] = &[
     package(ROOT, "."),
     package("graphql-turbo-axum", "integrations/axum"),
     package("graphql-turbo-actix-web", "integrations/actix-web"),
-    Package {
-        own_version: true,
-        ..package("graphql-turbo-extras", "extras")
-    },
+    package("graphql-turbo-extras", "extras"),
 ];
 
 /// The crate whose version is the version of the release.
@@ -266,7 +259,7 @@ fn version_problems(
             problems.push(format!("the manifest of {name} has no version"));
             continue;
         };
-        if !package.own_version && version != release {
+        if version != release {
             problems.push(format!("{name} is {version}, not {release}"));
         }
         let asked = table(workspace, "[workspace.dependencies]")
@@ -518,19 +511,10 @@ How it differs.
 
     #[test]
     fn crates_have_the_version_of_the_release() {
-        let extra = Package {
-            own_version: true,
-            ..package("extra", "extra")
-        };
         let (one, two) = (package("one", "one"), package("two", "two"));
-        let manifests = [
-            (&one, manifest("9.0.0", "")),
-            (&two, manifest("8.0.0", "")),
-            (&extra, manifest("0.1.0", "")),
-        ];
+        let manifests = [(&one, manifest("9.0.0", "")), (&two, manifest("8.0.0", ""))];
         let workspace = "[workspace.dependencies]\n\
-            one = { path = \"one\", version = \"8.0.0\" }\n\
-            extra = { path = \"extra\", version = \"0.1.0\" }\n";
+            one = { path = \"one\", version = \"8.0.0\" }\n";
         assert_eq!(
             version_problems(&manifests, workspace, "9.0.0"),
             [

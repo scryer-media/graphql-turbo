@@ -9,7 +9,7 @@ keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo-actix-web"
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["tokio"] }
