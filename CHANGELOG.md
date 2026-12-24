@@ -109,6 +109,23 @@ Changes made to that work since are listed in the sections below.
 
 ### Requests
 
+- Multipart requests are read by the library itself, and `multer` is no
+  dependency any more, so the `multipart` feature adds no package to a build with
+  `axum`. The end of a part is looked for 64 bytes at a time with NEON, SSE2,
+  AVX2 or AVX-512.
+- `ParseRequestError::InvalidMultipart` carries a `MultipartError`, which has a
+  variant for each cause, and says which one it is when it is displayed. A read
+  that fails in the middle of a multipart body is `ParseRequestError::Io`.
+- `MultipartOptions` limits the number of parts (10,000), the size (64 KiB) and
+  the number (64) of the headers of a part, and the length of its name (4 KiB).
+  `max_num_files` counts files; it used to be a limit on the size of the whole
+  request, and only together with `max_file_size`.
+- In the name of a part and of a file, `%22`, `%0D` and `%0A` are read as the
+  quote and the ends of a line for which browsers write them.
+- A multipart request is refused if its boundary is longer than 70 characters, if
+  a boundary does not stand at the start of a line, if the headers of a part are
+  not UTF-8, or if a part has a second `Content-Disposition` or `Content-Type`,
+  or a `Content-Disposition` other than `form-data`.
 - The limits on recursion depth, directives and aliases go into each fragment
   once, however many spreads lead to it.
 

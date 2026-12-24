@@ -5,6 +5,11 @@ mod graphiql_source;
 #[cfg(feature = "multipart")]
 mod multipart;
 mod multipart_options;
+#[cfg(feature = "multipart")]
+mod multipart_reader;
+#[cfg(feature = "multipart")]
+#[allow(unsafe_code)]
+mod multipart_scan;
 mod multipart_subscribe;
 mod query_string;
 mod websocket;
@@ -78,11 +83,9 @@ pub async fn receive_batch_body(
         #[cfg(feature = "multipart")]
         (mime::MULTIPART, _) => {
             if let Some(boundary) = content_type.get_param("boundary") {
-                multipart::receive_batch_multipart(body, boundary.to_string(), opts).await
+                multipart::receive_batch_multipart(body, boundary.as_str(), opts).await
             } else {
-                Err(ParseRequestError::InvalidMultipart(
-                    multer::Error::NoBoundary,
-                ))
+                Err(crate::MultipartError::MissingBoundary.into())
             }
         }
         #[cfg(not(feature = "multipart"))]

@@ -68,8 +68,8 @@ Every crate is `MIT OR Apache-2.0`.
 
 - **`unsafe` is denied by default.** A crate denies or forbids it as a whole, and
   allows it only for a named module that needs it: today `escape` in the value
-  crate and `registry::static_desc` in the root crate. Every block carries a
-  `SAFETY:` comment that says why it is sound.
+  crate, and `http::multipart_scan` and `registry::static_desc` in the root crate.
+  Every block carries a `SAFETY:` comment that says why it is sound.
 - **SIMD and intrinsics are welcome where they pay off,** which is on a hot path
   the change names, such as writing JSON strings. Inline assembly is not used.
   Each kernel has:

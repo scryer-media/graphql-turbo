@@ -415,6 +415,82 @@ impl<T: Display + Send + Sync + 'static> From<T> for Error {
 /// An alias for `Result<T, Error>`.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// What is wrong with a multipart body.
+#[cfg(feature = "multipart")]
+#[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MultipartError {
+    /// The content type names no boundary.
+    MissingBoundary,
+
+    /// The boundary is empty, longer than 70 characters, ends with a space or
+    /// has a control character.
+    InvalidBoundary,
+
+    /// The body ends before its last boundary.
+    Incomplete,
+
+    /// The line of a boundary goes on after it.
+    InvalidDelimiter,
+
+    /// There is more before the first part than
+    /// [`max_header_size`](crate::http::MultipartOptions::max_header_size)
+    /// allows.
+    PreambleTooLarge,
+
+    /// There are more parts than
+    /// [`max_num_parts`](crate::http::MultipartOptions::max_num_parts) allows.
+    TooManyParts,
+
+    /// The headers of a part are larger than
+    /// [`max_header_size`](crate::http::MultipartOptions::max_header_size)
+    /// allows.
+    HeadersTooLarge,
+
+    /// A part has more headers than
+    /// [`max_num_headers`](crate::http::MultipartOptions::max_num_headers)
+    /// allows.
+    TooManyHeaders,
+
+    /// The name of a part is longer than
+    /// [`max_name_length`](crate::http::MultipartOptions::max_name_length)
+    /// allows.
+    NameTooLong,
+
+    /// A header of a part is malformed.
+    InvalidHeader,
+
+    /// A part has a second `Content-Disposition` or `Content-Type`.
+    DuplicateHeader,
+
+    /// The `Content-Disposition` of a part is malformed, or is not `form-data`.
+    InvalidDisposition,
+}
+
+#[cfg(feature = "multipart")]
+impl Display for MultipartError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::MissingBoundary => "the content type has no boundary",
+            Self::InvalidBoundary => "the boundary is invalid",
+            Self::Incomplete => "the body ends before the last boundary",
+            Self::InvalidDelimiter => "the line of a boundary is invalid",
+            Self::PreambleTooLarge => "too much stands before the first part",
+            Self::TooManyParts => "there are too many parts",
+            Self::HeadersTooLarge => "the headers of a part are too large",
+            Self::TooManyHeaders => "a part has too many headers",
+            Self::NameTooLong => "the name of a part is too long",
+            Self::InvalidHeader => "a header of a part is invalid",
+            Self::DuplicateHeader => "a header of a part is there twice",
+            Self::InvalidDisposition => "the content disposition of a part is invalid",
+        })
+    }
+}
+
+#[cfg(feature = "multipart")]
+impl std::error::Error for MultipartError {}
+
 /// An error parsing the request.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -431,7 +507,7 @@ pub enum ParseRequestError {
     /// The request's multipart data was invalid.
     #[cfg(feature = "multipart")]
     #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
-    InvalidMultipart(multer::Error),
+    InvalidMultipart(MultipartError),
 
     /// Missing "operators" part for multipart request.
     MissingOperatorsPart,
@@ -463,7 +539,7 @@ impl Display for ParseRequestError {
             Self::InvalidRequest(err) => return write!(f, "Invalid request: {err}"),
             Self::InvalidFilesMap(err) => return write!(f, "Invalid files map: {err}"),
             #[cfg(feature = "multipart")]
-            Self::InvalidMultipart(_) => "Invalid multipart data",
+            Self::InvalidMultipart(err) => return write!(f, "Invalid multipart data: {err}"),
             Self::MissingOperatorsPart => "Missing \"operators\" part",
             Self::MissingMapPart => "Missing \"map\" part",
             Self::NotUpload => "It's not an upload operation",
@@ -491,14 +567,9 @@ impl From<std::io::Error> for ParseRequestError {
 }
 
 #[cfg(feature = "multipart")]
-impl From<multer::Error> for ParseRequestError {
-    fn from(err: multer::Error) -> Self {
-        match err {
-            multer::Error::FieldSizeExceeded { .. } | multer::Error::StreamSizeExceeded { .. } => {
-                ParseRequestError::PayloadTooLarge
-            }
-            _ => ParseRequestError::InvalidMultipart(err),
-        }
+impl From<MultipartError> for ParseRequestError {
+    fn from(err: MultipartError) -> Self {
+        Self::InvalidMultipart(err)
     }
 }
 
