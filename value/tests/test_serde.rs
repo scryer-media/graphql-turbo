@@ -152,3 +152,17 @@ fn test_arbitrary_precision_fractional_number() {
     let value: ConstValue = serde_json::from_str("42.5").unwrap();
     assert_eq!(value, ConstValue::Number(Number::from_f64(42.5).unwrap()));
 }
+
+// The same for the other direction: with `arbitrary_precision` on, a `Number`
+// serializes as a struct with one field.
+#[test]
+fn test_arbitrary_precision_number_to_value() {
+    for number in [Number::from(5), Number::from_f64(-0.5).unwrap()] {
+        let value = ConstValue::Number(number);
+        assert_eq!(to_value(&value).unwrap(), value);
+        assert_eq!(
+            to_value(vec![&value]).unwrap(),
+            ConstValue::List(vec![value])
+        );
+    }
+}
