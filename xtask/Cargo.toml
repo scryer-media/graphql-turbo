@@ -3,7 +3,7 @@ name = "xtask"
 description = "Repository tasks: `cargo xtask ci`"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.95.0"
+rust-version = "1.97.0"
 license = "MIT OR Apache-2.0"
 publish = false
 

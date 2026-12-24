@@ -133,7 +133,7 @@ I strongly recommend limiting the [complexity and depth](https://async-graphql.g
 - Apollo Tracing extension
 - Apollo Federation(v2)
 
-> **Note**: Minimum supported Rust version: 1.95.0 or later
+> **Note**: Minimum supported Rust version: 1.97.0 or later
 
 ## Examples
 

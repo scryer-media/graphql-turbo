@@ -2,7 +2,7 @@
 name = "async-graphql-extras"
 version = "0.1.0-rc.5"
 edition = "2024"
-rust-version = "1.95.0"
+rust-version = "1.97.0"
 authors = ["Aumetra Weisman <aumetra@cryptolab.net>"]
 categories = ["network-programming", "asynchronous"]
 description = "Extra extensions for async-graphql"
