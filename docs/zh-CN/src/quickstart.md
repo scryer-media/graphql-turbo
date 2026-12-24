@@ -4,10 +4,12 @@
 
 ```toml
 [dependencies]
-graphql-turbo = "4.0"
-graphql-turbo-actix-web = "4.0" # 如果你需要集成到 Actix-web
-graphql-turbo-axum = "4.0" # 如果你需要集成到 Axum
+graphql-turbo = "8.0.0-rc.5"
+graphql-turbo-actix-web = "8.0.0-rc.5" # 如果你需要集成到 Actix-web
+graphql-turbo-axum = "8.0.0-rc.5" # 如果你需要集成到 Axum
 ```
+
+JSON 默认由 `serde_json` 读写。启用这些 crate 的 `sonic-rs` 特性可改用 [sonic-rs](https://crates.io/crates/sonic-rs)；关闭默认特性后，构建时不再需要 `serde_json`。
 
 ## 写一个 Schema
 
@@ -55,7 +57,7 @@ let res = schema.execute("{ add(a: 10, b: 20) }").await;
 ## 把查询结果输出为 JSON
 
 ```rust,ignore
-let json = serde_json::to_string(&res);
+let json = res.to_json(); // The bytes of the JSON text
 ```
 
 ## 和 Web Server 的集成
