@@ -93,6 +93,10 @@ impl<'a> WriteScope<'a> {
                 }
             })
             .collect();
+        let keys: usize = fields.iter().map(|field| field.key.len()).sum();
+        self.query_env
+            .prepared
+            .grew(size_of_val(fields.as_slice()) + keys);
         let has = |role| fields.iter().any(|field| field.role == role);
         Ok(Plan {
             type_name: type_name.into(),
@@ -121,8 +125,15 @@ impl<'a> WriteScope<'a> {
                         .entry(field.node.response_key().node.clone())
                         .and_modify(|first| {
                             let more = &field.node.selection_set.node.items;
+                            if more.is_empty() {
+                                return;
+                            }
                             let first = &mut first.node.selection_set.node.items;
                             first.extend(more.iter().cloned());
+                            // The list is no longer the one in the query.
+                            self.query_env
+                                .prepared
+                                .grew(2 * size_of_val(more.as_slice()));
                         })
                         .or_insert_with(|| field.clone());
                 }

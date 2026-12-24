@@ -20,7 +20,7 @@ use serde::{
 use crate::{
     Error, InputType, Lookahead, Name, OneofObjectType, PathSegment, Pos, Positioned, Result,
     ServerError, ServerResult, UploadValue, Value,
-    document_cache::PreparedOperation,
+    document_cache::Prepared,
     extensions::Extensions,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
@@ -250,7 +250,7 @@ pub struct QueryEnvInner {
     pub extensions: Extensions,
     pub variables: Variables,
     pub operation_name: Option<String>,
-    pub prepared: Arc<PreparedOperation>,
+    pub prepared: Prepared,
     pub uploads: Vec<UploadValue>,
     pub session_data: Arc<Data>,
     pub query_data: Arc<Data>,

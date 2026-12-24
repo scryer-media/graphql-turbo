@@ -161,7 +161,7 @@ fn parse_operation_definition_item(
                 definition: OperationDefinition {
                     ty: OperationType::Query,
                     variable_definitions: Vec::new(),
-                    directives: Vec::new(),
+                    directives: Shared::default(),
                     selection_set: parse_selection_set(pair, pc, MAX_RECURSION_DEPTH)?,
                 },
             },
@@ -194,7 +194,7 @@ fn parse_named_operation_definition(
         definition: OperationDefinition {
             ty: ty.node,
             variable_definitions: variable_definitions.unwrap_or_default(),
-            directives,
+            directives: directives.into(),
             selection_set,
         },
     })
@@ -234,7 +234,7 @@ fn parse_variable_definition(
         VariableDefinition {
             name: variable,
             var_type,
-            directives,
+            directives: directives.into(),
             default_value,
         },
         pos,
@@ -309,8 +309,8 @@ fn parse_field(
         Field {
             alias,
             name,
-            arguments: arguments.unwrap_or_default(),
-            directives,
+            arguments: arguments.unwrap_or_default().into(),
+            directives: directives.into(),
             selection_set: selection_set.unwrap_or_default(),
         },
         pos,
@@ -339,7 +339,7 @@ fn parse_fragment_spread(
     Ok(Positioned::new(
         FragmentSpread {
             fragment_name,
-            directives,
+            directives: directives.into(),
         },
         pos,
     ))
@@ -367,7 +367,7 @@ fn parse_inline_fragment(
     Ok(Positioned::new(
         InlineFragment {
             type_condition,
-            directives,
+            directives: directives.into(),
             selection_set,
         },
         pos,
@@ -400,7 +400,7 @@ fn parse_fragment_definition_item(
             name,
             definition: FragmentDefinition {
                 type_condition,
-                directives,
+                directives: directives.into(),
                 selection_set,
             },
         },

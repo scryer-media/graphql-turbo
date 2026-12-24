@@ -40,7 +40,7 @@ pub(super) fn parse_query(input: &str) -> Option<ExecutableDocument> {
             let operation = OperationDefinition {
                 ty: OperationType::Query,
                 variable_definitions: Vec::new(),
-                directives: Vec::new(),
+                directives: Shared::default(),
                 selection_set: cursor.selection_set(MAX_RECURSION_DEPTH)?,
             };
             if single.replace(Positioned::new(operation, pos)).is_some() {
@@ -71,7 +71,7 @@ pub(super) fn parse_query(input: &str) -> Option<ExecutableDocument> {
         let operation = OperationDefinition {
             ty,
             variable_definitions: cursor.variable_definitions()?,
-            directives: cursor.directives()?,
+            directives: cursor.directives()?.into(),
             selection_set: cursor.selection_set(MAX_RECURSION_DEPTH)?,
         };
         let operation = Positioned::new(operation, pos);
@@ -216,7 +216,7 @@ impl<'a> Cursor<'a> {
         let type_condition = self.type_condition(pos)?;
         let definition = FragmentDefinition {
             type_condition,
-            directives: self.directives()?,
+            directives: self.directives()?.into(),
             selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
         };
         Some((Name::new(name), definition))
@@ -245,7 +245,7 @@ impl<'a> Cursor<'a> {
                 let definition = VariableDefinition {
                     name,
                     var_type: self.variable_type()?,
-                    directives: self.directives()?,
+                    directives: self.directives()?.into(),
                     default_value: match self.eat(b'=') {
                         true => {
                             let pos = self.pos();
@@ -298,7 +298,7 @@ impl<'a> Cursor<'a> {
             self.at += 1;
             let directive = Directive {
                 name: self.name()?,
-                arguments: self.arguments()?,
+                arguments: self.arguments()?.into(),
             };
             directives.push(Positioned::new(directive, pos));
         }
@@ -356,7 +356,7 @@ impl<'a> Cursor<'a> {
                 self.skip_ignored();
                 let spread = FragmentSpread {
                     fragment_name: Positioned::new(Name::new(name), name_pos),
-                    directives: self.directives()?,
+                    directives: self.directives()?.into(),
                 };
                 return Some(Positioned::new(
                     Selection::FragmentSpread(Positioned::new(spread, pos)),
@@ -367,7 +367,7 @@ impl<'a> Cursor<'a> {
         }
         let fragment = InlineFragment {
             type_condition,
-            directives: self.directives()?,
+            directives: self.directives()?.into(),
             selection_set: self.selection_set(remaining_depth.checked_sub(1)?)?,
         };
         Some(Positioned::new(
@@ -385,8 +385,8 @@ impl<'a> Cursor<'a> {
         Some(Field {
             alias,
             name,
-            arguments: self.arguments()?,
-            directives: self.directives()?,
+            arguments: self.arguments()?.into(),
+            directives: self.directives()?.into(),
             selection_set: match self.peek() {
                 Some(b'{') => self.selection_set(remaining_depth.checked_sub(1)?)?,
                 _ => Default::default(),

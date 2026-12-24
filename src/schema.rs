@@ -15,7 +15,7 @@ use crate::{
     ServerResult, SubscriptionType,
     context::{Data, QueryEnvInner},
     custom_directive::CustomDirectiveFactory,
-    document_cache::{DocumentCache, PreparedOperation},
+    document_cache::{DocumentCache, Prepared, PreparedOperation},
     extensions::{ExtensionFactory, Extensions},
     parser::{
         Positioned, parse_query,
@@ -991,9 +991,9 @@ pub(crate) async fn prepare_request(
         _ => PreparedOperation::new(
             Arc::unwrap_or_clone(document),
             operation_name,
-            &request.variables,
+            Some(&request.variables),
         )
-        .map(Arc::new),
+        .map(Prepared::once),
     }
     .map_err(|err| vec![err])?;
 

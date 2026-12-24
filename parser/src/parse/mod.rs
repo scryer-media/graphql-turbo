@@ -276,7 +276,7 @@ fn parse_directive(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Posi
     Ok(Positioned::new(
         Directive {
             name,
-            arguments: arguments.unwrap_or_default(),
+            arguments: arguments.unwrap_or_default().into(),
         },
         pos,
     ))
