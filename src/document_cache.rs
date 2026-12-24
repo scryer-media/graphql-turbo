@@ -40,9 +40,9 @@ const MAX_PREPARED_SIZE: usize = 1024 * 1024;
 pub(crate) struct DocumentCache(Mutex<LruCache<String, Arc<KnownDocument>>>);
 
 impl DocumentCache {
-    /// Keeps up to `capacity` documents.
+    /// Keeps up to `capacity` documents. Room for them is made as they come.
     pub(crate) fn new(capacity: NonZeroUsize) -> Self {
-        Self(Mutex::new(LruCache::new(capacity)))
+        Self(Mutex::new(LruCache::sparse(capacity)))
     }
 
     /// The document of a query that passed validation before.

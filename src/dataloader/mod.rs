@@ -1024,6 +1024,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_dataloader_with_lru_cache() {
+        // The capacity is a limit: no room is reserved for it.
+        for (cap, expected) in [(0, [1, 2]), (1, [1, 20]), (usize::MAX, [10, 20])] {
+            let loader = DataLoader::with_cache(
+                MyLoader,
+                TokioSpawner::current(),
+                TokioTimer::default(),
+                LruCache::new(cap),
+            );
+            loader.feed_many([(1, 10), (2, 20)]).await;
+            for (key, value) in [1, 2].into_iter().zip(expected).rev() {
+                assert_eq!(loader.load_one(key).await.unwrap(), Some(value), "{cap}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn test_dataloader_disable_all_cache() {
         let loader = DataLoader::with_cache(
             MyLoader,
