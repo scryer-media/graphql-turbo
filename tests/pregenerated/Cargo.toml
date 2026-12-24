@@ -9,7 +9,9 @@ extra = []
 
 [dependencies]
 # Without the `macros` feature.
-graphql-turbo = { path = "../..", default-features = false }
+graphql-turbo = { path = "../..", default-features = false, features = [
+  "serde_json",
+] }
 futures-util = { workspace = true, features = ["std"] }
 
 [dev-dependencies]

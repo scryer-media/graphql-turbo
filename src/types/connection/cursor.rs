@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::ID;
+use crate::{ID, json};
 
 /// Cursor type
 ///
@@ -184,13 +184,60 @@ where
         use base64::Engine;
 
         let data = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s)?;
-        Ok(Self(serde_json::from_slice(&data)?))
+        Ok(Self(json::from_slice(&data)?))
     }
 
     fn encode_cursor(&self) -> String {
         use base64::Engine;
 
-        let value = serde_json::to_vec(&self.0).unwrap_or_default();
+        let value = json::to_vec(&self.0).unwrap_or_default();
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::Deserialize;
+
+    use super::*;
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Position {
+        id: u64,
+        score: f64,
+        name: String,
+    }
+
+    #[test]
+    fn opaque_cursors_come_back() {
+        let position = Position {
+            id: u64::MAX,
+            score: 0.1,
+            name: "a \"name\"".to_string(),
+        };
+        let cursor = OpaqueCursor(position).encode_cursor();
+        let OpaqueCursor(position) = OpaqueCursor::<Position>::decode_cursor(&cursor).unwrap();
+        assert_eq!(
+            position,
+            Position {
+                id: u64::MAX,
+                score: 0.1,
+                name: "a \"name\"".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_bad_cursor_is_not_quoted() {
+        use base64::Engine;
+
+        for text in ["{\"id\":\"secret\"}", "secret"] {
+            let cursor = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+            let err = OpaqueCursor::<Position>::decode_cursor(&cursor)
+                .err()
+                .unwrap();
+            assert!(err.is::<json::Error>());
+            assert!(!format!("{err} {err:?}").contains("secret"));
+        }
     }
 }

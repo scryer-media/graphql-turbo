@@ -12,9 +12,11 @@ repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0-rc.5"
 
 [features]
+default = ["serde_json"]
+serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
 # Subscriptions over WebSockets.
-ws = ["axum/ws", "dep:serde_json"]
+ws = ["axum/ws"]
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["tokio"] }
@@ -22,6 +24,5 @@ graphql-turbo = { workspace = true, features = ["tokio"] }
 axum = { version = "0.8.1", default-features = false }
 bytes.workspace = true
 futures-util.workspace = true
-serde_json = { workspace = true, optional = true }
 tower-service = "0.3"
 tracing = { version = "0.1.40", optional = true, default-features = false }

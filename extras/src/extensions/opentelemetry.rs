@@ -7,6 +7,7 @@ use graphql_turbo::{
         BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
         NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
     },
+    json,
     registry::{MetaType, MetaTypeName},
 };
 use graphql_turbo_parser::types::ExecutableDocument;
@@ -152,7 +153,10 @@ where
         Box::pin(async move {
             let attributes = vec![
                 KeyValue::new(KEY_SOURCE, query.to_string()),
-                KeyValue::new(KEY_VARIABLES, serde_json::to_string(variables).unwrap()),
+                KeyValue::new(
+                    KEY_VARIABLES,
+                    json::to_string(variables).unwrap_or_default(),
+                ),
             ];
             let span = self
                 .tracer

@@ -16,7 +16,7 @@ use futures_util::{
     stream::{SplitSink, SplitStream},
 };
 use graphql_turbo::{
-    Data, Executor, Result,
+    Data, Executor, Result, Value,
     futures_util::task::{Context, Poll},
     http::{
         ALL_WEBSOCKET_PROTOCOLS, DefaultOnConnInitType, DefaultOnPingType, WebSocketProtocols,
@@ -190,10 +190,10 @@ where
     Sink: futures_util::sink::Sink<Message>,
     Stream: futures_util::stream::Stream<Item = Result<Message, Error>>,
     E: Executor,
-    OnConnInit: FnOnce(serde_json::Value) -> OnConnInitFut + Send + 'static,
+    OnConnInit: FnOnce(Value) -> OnConnInitFut + Send + 'static,
     OnConnInitFut: Future<Output = graphql_turbo::Result<Data>> + Send + 'static,
-    OnPing: FnOnce(Option<&Data>, Option<serde_json::Value>) -> OnPingFut + Clone + Send + 'static,
-    OnPingFut: Future<Output = graphql_turbo::Result<Option<serde_json::Value>>> + Send + 'static,
+    OnPing: FnOnce(Option<&Data>, Option<Value>) -> OnPingFut + Clone + Send + 'static,
+    OnPingFut: Future<Output = graphql_turbo::Result<Option<Value>>> + Send + 'static,
 {
     /// Specify the initial subscription context data, usually you can get
     /// something from the incoming request to create it.
@@ -214,7 +214,7 @@ where
         callback: F,
     ) -> GraphQLWebSocket<Sink, Stream, E, F, OnPing>
     where
-        F: FnOnce(serde_json::Value) -> R + Send + 'static,
+        F: FnOnce(Value) -> R + Send + 'static,
         R: Future<Output = graphql_turbo::Result<Data>> + Send + 'static,
     {
         GraphQLWebSocket {
@@ -240,8 +240,8 @@ where
     #[must_use]
     pub fn on_ping<F, R>(self, callback: F) -> GraphQLWebSocket<Sink, Stream, E, OnConnInit, F>
     where
-        F: FnOnce(Option<&Data>, Option<serde_json::Value>) -> R + Clone + Send + 'static,
-        R: Future<Output = Result<Option<serde_json::Value>>> + Send + 'static,
+        F: FnOnce(Option<&Data>, Option<Value>) -> R + Clone + Send + 'static,
+        R: Future<Output = Result<Option<Value>>> + Send + 'static,
     {
         GraphQLWebSocket {
             sink: self.sink,

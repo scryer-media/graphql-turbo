@@ -17,7 +17,9 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = ["email-address"]
+default = ["email-address", "serde_json"]
+serde_json = ["graphql-turbo/serde_json"]
+sonic-rs = ["graphql-turbo/sonic-rs"]
 email-address = ["dep:email_address"]
 opentelemetry = ["dep:opentelemetry"]
 
@@ -26,7 +28,6 @@ graphql-turbo.workspace = true
 graphql-turbo-parser.workspace = true
 graphql-turbo-value.workspace = true
 
-serde_json.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 
 # Feature dependencies
