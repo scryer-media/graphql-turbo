@@ -89,6 +89,22 @@ jobs:
             echo "::error::this runner has no AVX2, so the AVX2 code would go untested"
             exit 1
           fi
+      # Not every runner has AVX-512. The tests of its code leave it out without
+      # it, so say which code this run has tested.
+      - name: Whether the runner has AVX-512
+        run: |
+          tested="portable, SSE2, AVX2"
+          if grep -qw avx512bw /proc/cpuinfo; then
+            tested="$tested, AVX-512"
+            echo "::notice title=AVX-512 tested::this runner has AVX-512BW"
+          else
+            echo "::warning title=AVX-512 not tested::this runner has no AVX-512BW, so the AVX-512 code of value/src/escape.rs is not tested in this run"
+          fi
+          {
+            echo "Processor: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2-)"
+            echo
+            echo "String escaping tested: $tested"
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

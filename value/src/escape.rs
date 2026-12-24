@@ -7,6 +7,16 @@
 //!
 //! The text is what `serde_json` writes.
 
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+))]
+use std::mem::MaybeUninit;
+
 #[cfg(all(
     target_arch = "aarch64",
     target_feature = "neon",
@@ -28,13 +38,22 @@ use sse2::write as write_baseline;
 /// Writes a string, with quotes and escapes.
 #[inline]
 pub(crate) fn write_string(out: &mut Vec<u8>, value: &str) {
-    // A shorter string does not fill one vector. The answer of the detection is
-    // kept by the standard library.
+    // The answers of the detection are kept by the standard library.
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-    if value.len() >= avx2::WIDTH && std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: the processor has AVX2, which is all that the function asks.
-        unsafe { avx2::write(out, value) };
-        return;
+    {
+        if avx512::is_available() {
+            // SAFETY: the processor has AVX-512BW, which is all that the
+            // function asks.
+            unsafe { avx512::write(out, value) };
+            return;
+        }
+        // A shorter string does not fill one vector.
+        if value.len() >= avx2::WIDTH && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has AVX2, which is all that the function
+            // asks.
+            unsafe { avx2::write(out, value) };
+            return;
+        }
     }
     write_baseline(out, value);
 }
@@ -241,7 +260,29 @@ macro_rules! copy_clean {
 #[inline]
 fn copy_short(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
     let clean = short_clean(bytes);
-    out.extend_from_slice(&bytes[..clean]);
+    let len = bytes.len();
+    // One more for the quote that closes the string.
+    out.reserve(len + 1);
+    let Some(room) = out.spare_capacity_mut().get_mut(..len) else {
+        return 0;
+    };
+    // All of it is copied, also what is not clean: a length that is not known is
+    // what makes a short copy slow. The second part may overlap the first.
+    if let (Some(start), Some(end)) = (bytes.first_chunk::<8>(), bytes.last_chunk::<8>()) {
+        room[..8].copy_from_slice(&start.map(MaybeUninit::new));
+        room[len - 8..].copy_from_slice(&end.map(MaybeUninit::new));
+    } else if let (Some(start), Some(end)) = (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        room[..4].copy_from_slice(&start.map(MaybeUninit::new));
+        room[len - 4..].copy_from_slice(&end.map(MaybeUninit::new));
+    } else {
+        for (room, byte) in room.iter_mut().zip(bytes) {
+            room.write(*byte);
+        }
+    }
+    // SAFETY: the `len` bytes after the end of `out` have just been written, all
+    // of them in each of the three cases as `len` is less than sixteen, and
+    // `clean` is at most `len`.
+    unsafe { out.set_len(out.len() + clean) };
     clean
 }
 
@@ -372,6 +413,91 @@ mod avx2 {
     }
 }
 
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod avx512 {
+    use core::arch::x86_64::{
+        _mm512_mask_cmpeq_epu8_mask, _mm512_mask_cmplt_epu8_mask, _mm512_mask_storeu_epi8,
+        _mm512_maskz_loadu_epi8, _mm512_set1_epi8,
+    };
+
+    const WIDTH: usize = 64;
+
+    /// Whether to use this module.
+    ///
+    /// It needs only AVX-512BW. VBMI2 leaves out the processors before Ice Lake,
+    /// which lower their clock when they use vectors of this size, so that a few
+    /// short strings could slow down everything else.
+    #[inline]
+    pub(super) fn is_available() -> bool {
+        std::arch::is_x86_feature_detected!("avx512bw")
+            && std::arch::is_x86_feature_detected!("avx512vbmi2")
+    }
+
+    #[target_feature(enable = "avx512bw")]
+    pub(super) fn write(out: &mut Vec<u8>, value: &str) {
+        super::write_with(out, value, |out, bytes| copy_clean(out, bytes));
+    }
+
+    /// The last bytes, of any number, are read and written with a mask, so there
+    /// is no other way for what does not fill a vector.
+    #[inline]
+    #[target_feature(enable = "avx512bw")]
+    fn copy_clean(out: &mut Vec<u8>, bytes: &[u8]) -> usize {
+        let len = bytes.len();
+        // One more for the quote that closes the string.
+        out.reserve(len + 1);
+        let written = out.len();
+        let mut at = 0;
+        // SAFETY: `at` is less than `len` where a vector is copied, and `wanted`
+        // has a bit for each of the next bytes up to `len`, 64 at most. So the
+        // bytes read are in `bytes`, and the ones written in the `len` bytes of
+        // room that were just made after `written`. The two do not overlap, as
+        // `out` is borrowed for writing. When the loop ends, the first `at`
+        // bytes of that room have been written.
+        unsafe {
+            let from = bytes.as_ptr();
+            let to = out.as_mut_ptr().add(written);
+            while at < len {
+                let count = (len - at).min(WIDTH);
+                let wanted = u64::MAX >> (WIDTH - count);
+                let clean = copy(from.add(at), to.add(at), wanted);
+                if clean < count {
+                    at += clean;
+                    break;
+                }
+                at += count;
+            }
+            out.set_len(written + at);
+        }
+        at
+    }
+
+    /// Copies the bytes that have a bit in `wanted`, and returns the place of
+    /// the first of them that needs an escape, or 64.
+    ///
+    /// # Safety
+    ///
+    /// The bytes that have a bit in `wanted` must be readable at `from` and
+    /// writable at `to`.
+    #[inline]
+    #[target_feature(enable = "avx512bw")]
+    unsafe fn copy(from: *const u8, to: *mut u8, wanted: u64) -> usize {
+        // SAFETY: the caller answers for the pointers, neither of which has to
+        // be aligned. No other bytes are touched, and that they cannot be is no
+        // fault: the instructions leave out the bytes without a bit.
+        let bytes = unsafe {
+            let bytes = _mm512_maskz_loadu_epi8(wanted, from.cast());
+            _mm512_mask_storeu_epi8(to.cast(), wanted, bytes);
+            bytes
+        };
+        // The bytes left out are zero, which would need an escape.
+        let found = _mm512_mask_cmplt_epu8_mask(wanted, bytes, _mm512_set1_epi8(0x20))
+            | _mm512_mask_cmpeq_epu8_mask(wanted, bytes, _mm512_set1_epi8(b'"' as i8))
+            | _mm512_mask_cmpeq_epu8_mask(wanted, bytes, _mm512_set1_epi8(b'\\' as i8));
+        found.trailing_zeros() as usize
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -398,6 +524,13 @@ mod tests {
                 kernels.push(("avx2", |out, value| unsafe { avx2::write(out, value) }));
             } else {
                 eprintln!("no AVX2 here, so its kernel is not tested");
+            }
+            // Also where it is not used because of the clock.
+            if std::arch::is_x86_feature_detected!("avx512bw") {
+                // SAFETY: the processor has AVX-512BW.
+                kernels.push(("avx512", |out, value| unsafe { avx512::write(out, value) }));
+            } else {
+                eprintln!("no AVX-512BW here, so its kernel is not tested");
             }
         }
         kernels
@@ -436,7 +569,7 @@ mod tests {
     #[test]
     fn every_length() {
         let kernels = kernels();
-        for len in 0..=130 {
+        for len in 0..=200 {
             check(&kernels, &"a".repeat(len));
             check(&kernels, &"\"".repeat(len));
             check(&kernels, &"\u{1}".repeat(len));
@@ -454,7 +587,7 @@ mod tests {
         assert_eq!(bytes, valid);
 
         for char in chars {
-            for before in 0..=66 {
+            for before in 0..=130 {
                 for after in [0, 1, 5, 11, 40, 70] {
                     let (before, after) = ("a".repeat(before), "b".repeat(after));
                     check(&kernels, &format!("{before}{char}{after}"));
@@ -470,9 +603,9 @@ mod tests {
         assert_eq!(controls.len(), 32);
         check(&kernels, &controls);
         check(&kernels, &format!("{controls}\"\\\u{7f}/").repeat(20));
-        for first in 0..70 {
-            for second in first..70 {
-                let mut value = "x".repeat(70);
+        for first in 0..140 {
+            for second in first..140 {
+                let mut value = "x".repeat(140);
                 value.replace_range(first..=first, "\\");
                 value.replace_range(second..=second, "\u{1f}");
                 check(&kernels, &value);
@@ -563,7 +696,11 @@ mod tests {
                 .collect()
         };
         let cases = [
+            ("3 clean", "a".repeat(3)),
+            ("7 clean", "a".repeat(7)),
+            ("12 clean", "a".repeat(12)),
             ("16 clean", "a".repeat(16)),
+            ("40 clean", "a".repeat(40)),
             ("256 clean", "a".repeat(256)),
             ("64 KiB clean", "a".repeat(64 * 1024)),
             ("256, 1% escapes", every(100)),
