@@ -17,6 +17,9 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde.workspace = true
 bytes.workspace = true
 indexmap.workspace = true
+sonic-rs = { version = "0.5.12", optional = true }
 
 [features]
 raw_value = ["serde_json/raw_value"]
+# Read requests and write responses with sonic-rs instead of serde_json.
+sonic-rs = ["dep:sonic-rs"]

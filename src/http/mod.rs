@@ -6,6 +6,7 @@ mod multipart;
 mod multipart_subscribe;
 mod websocket;
 
+use async_graphql_value::json;
 use futures_util::io::{AsyncRead, AsyncReadExt};
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
@@ -34,13 +35,13 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
     let request: RequestSerde = serde_urlencoded::from_str(input).map_err(std::io::Error::other)?;
     let variables = request
         .variables
-        .map(|data| serde_json::from_str(&data))
+        .map(|data| json::from_str(&data))
         .transpose()
         .map_err(|err| std::io::Error::other(format!("invalid variables: {}", err)))?
         .unwrap_or_default();
     let extensions = request
         .extensions
-        .map(|data| serde_json::from_str(&data))
+        .map(|data| json::from_str(&data))
         .transpose()
         .map_err(|err| std::io::Error::other(format!("invalid extensions: {}", err)))?
         .unwrap_or_default();
@@ -117,7 +118,7 @@ pub async fn receive_batch_json(body: impl AsyncRead) -> Result<BatchRequest, Pa
     body.read_to_end(&mut data)
         .await
         .map_err(ParseRequestError::Io)?;
-    serde_json::from_slice::<BatchRequest>(&data)
+    json::from_slice::<BatchRequest>(&data)
         .map_err(|e| ParseRequestError::InvalidRequest(Box::new(e)))
 }
 

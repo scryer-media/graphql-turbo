@@ -6,6 +6,8 @@
 
 mod deserializer;
 mod extensions;
+#[doc(hidden)]
+pub mod json;
 mod macros;
 mod rendered;
 mod serializer;

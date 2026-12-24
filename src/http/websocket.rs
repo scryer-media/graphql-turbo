@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use async_graphql_value::json;
 use futures_util::{
     FutureExt, StreamExt,
     future::{BoxFuture, Ready},
@@ -310,7 +311,7 @@ where
                 Protocols::SubscriptionsTransportWS => {
                     *this.close = true;
                     Poll::Ready(Some(WsMessage::Text(
-                        serde_json::to_string(&ServerMessage::ConnectionError {
+                        json::to_string(&ServerMessage::ConnectionError {
                             payload: Error::new("timeout"),
                         })
                         .unwrap(),
@@ -355,7 +356,7 @@ where
                             match this.protocol {
                                 Protocols::SubscriptionsTransportWS => {
                                     return Poll::Ready(Some(WsMessage::Text(
-                                        serde_json::to_string(&ServerMessage::ConnectionError {
+                                        json::to_string(&ServerMessage::ConnectionError {
                                             payload: Error::new(
                                                 "Too many initialisation requests.",
                                             ),
@@ -392,8 +393,7 @@ where
                     ClientMessage::Stop { id } => {
                         if this.streams.remove(&id).is_some() {
                             return Poll::Ready(Some(WsMessage::Text(
-                                serde_json::to_string(&ServerMessage::Complete { id: &id })
-                                    .unwrap(),
+                                json::to_string(&ServerMessage::Complete { id: &id }).unwrap(),
                             )));
                         }
                     }
@@ -430,14 +430,14 @@ where
                         ctx_data.merge(data);
                         *this.data = Some(Arc::new(ctx_data));
                         Some(WsMessage::Text(
-                            serde_json::to_string(&ServerMessage::ConnectionAck).unwrap(),
+                            json::to_string(&ServerMessage::ConnectionAck).unwrap(),
                         ))
                     }
                     Err(err) => {
                         *this.close = true;
                         match this.protocol {
                             Protocols::SubscriptionsTransportWS => Some(WsMessage::Text(
-                                serde_json::to_string(&ServerMessage::ConnectionError {
+                                json::to_string(&ServerMessage::ConnectionError {
                                     payload: Error::new(err.message),
                                 })
                                 .unwrap(),
@@ -454,13 +454,13 @@ where
                 *this.ping_fut = None;
                 match res {
                     Ok(payload) => Some(WsMessage::Text(
-                        serde_json::to_string(&ServerMessage::Pong { payload }).unwrap(),
+                        json::any_to_string(&ServerMessage::Pong { payload }).unwrap(),
                     )),
                     Err(err) => {
                         *this.close = true;
                         match this.protocol {
                             Protocols::SubscriptionsTransportWS => Some(WsMessage::Text(
-                                serde_json::to_string(&ServerMessage::ConnectionError {
+                                json::to_string(&ServerMessage::ConnectionError {
                                     payload: Error::new(err.message),
                                 })
                                 .unwrap(),
@@ -483,7 +483,7 @@ where
                     let id = id.clone();
                     this.streams.remove(&id);
                     return Poll::Ready(Some(WsMessage::Text(
-                        serde_json::to_string(&ServerMessage::Complete { id: &id }).unwrap(),
+                        json::to_string(&ServerMessage::Complete { id: &id }).unwrap(),
                     )));
                 }
                 Poll::Pending => {}
@@ -518,7 +518,7 @@ impl Protocols {
             Protocols::SubscriptionsTransportWS => "data",
             Protocols::GraphQLWS => "next",
         };
-        let id = serde_json::to_string(id).unwrap();
+        let id = json::to_string(id).unwrap();
         let payload = String::from_utf8(payload.to_json()).unwrap();
         format!(r#"{{"type":"{kind}","id":{id},"payload":{payload}}}"#)
     }
@@ -591,7 +591,7 @@ impl ClientMessage {
     where
         T: AsRef<[u8]>,
     {
-        serde_json::from_slice(message.as_ref())
+        json::from_slice(message.as_ref())
     }
 }
 

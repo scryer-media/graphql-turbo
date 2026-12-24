@@ -5,6 +5,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use async_graphql_value::json;
 use futures_util::{io::AsyncRead, stream::Stream};
 use multer::{Constraints, Multipart, SizeLimit};
 use pin_project_lite::pin_project;
@@ -86,7 +87,7 @@ pub(super) async fn receive_batch_multipart(
                 let map_bytes = field.bytes().await?;
 
                 map = Some(
-                    serde_json::from_slice::<HashMap<String, Vec<String>>>(&map_bytes)
+                    json::from_slice::<HashMap<String, Vec<String>>>(&map_bytes)
                         .map_err(|e| ParseRequestError::InvalidFilesMap(Box::new(e)))?,
                 );
             }
