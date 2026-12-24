@@ -58,8 +58,8 @@ Changes made to that work since are listed in the sections below.
   then builds without the code generator and its dependencies.
 - `macros` is a default feature. A crate that turns the default features off and
   has no generated output has to enable it.
-- The code generator is a library, `async-graphql-codegen`.
-  `async-graphql-derive` calls it.
+- The code generator is a library, `graphql-turbo-codegen`.
+  `graphql-turbo-derive` calls it.
 - The `regex` validator needs the `regex` feature, which is off by default.
 - `dynamic-schema` and `graphiql` are off by default.
 - Uploads need the new `multipart` feature, which is off by default. `tempfile`
@@ -67,8 +67,8 @@ Changes made to that work since are listed in the sections below.
   refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
   answer 415.
 - The macros of `futures-util` are not built.
-- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no dependencies of
-  the library any more. A few lines of code took their place.
+- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
+  dependencies of the library any more. A few lines of code took their place.
 - The hooks of `Extension` and `CustomDirective` are plain functions that return
   a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,
   drop the attribute, turn `async fn resolve(&self, ctx: &ExtensionContext<'_>,
