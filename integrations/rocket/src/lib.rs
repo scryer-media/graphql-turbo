@@ -192,7 +192,7 @@ impl From<async_graphql::Response> for GraphQLResponse {
 
 impl<'r> Responder<'r, 'static> for GraphQLResponse {
     fn respond_to(self, _: &'r rocket::Request<'_>) -> response::Result<'static> {
-        let body = serde_json::to_string(&self.0).unwrap();
+        let body = self.0.to_json();
 
         let mut response = rocket::Response::new();
         response.set_header(ContentType::new("application", "json"));

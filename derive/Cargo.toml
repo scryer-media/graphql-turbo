@@ -15,7 +15,6 @@ version = "8.0.0-rc.5"
 proc-macro = true
 
 [features]
-boxed-trait = []
 
 [dependencies]
 async-graphql-parser.workspace = true
@@ -27,4 +26,4 @@ proc-macro2 = "1.0.79"
 quote = "1.0.35"
 syn = { version = "2.0", features = ["extra-traits", "visit-mut", "visit"] }
 thiserror.workspace = true
-strum = { version = "0.28.0", features = ["derive"] }
+strum = { version = "0.27.2", features = ["derive"] }

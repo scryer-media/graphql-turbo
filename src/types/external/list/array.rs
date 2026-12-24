@@ -1,8 +1,12 @@
 use std::borrow::Cow;
+use std::future::Future;
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    ServerResult, Value, parser::types::Field, registry, resolver_utils::resolve_list,
+    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
+    Positioned, ServerResult, Value,
+    parser::types::Field,
+    registry,
+    resolver_utils::{WriteScope, resolve_list, write_list_now},
 };
 
 impl<T: InputType, const N: usize> InputType for [T; N] {
@@ -52,7 +56,6 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl<T: OutputType, const N: usize> OutputType for [T; N] {
     fn type_name() -> Cow<'static, str> {
         Cow::Owned(format!("[{}]", T::qualified_type_name()))
@@ -67,11 +70,20 @@ impl<T: OutputType, const N: usize> OutputType for [T; N] {
         Self::qualified_type_name()
     }
 
-    async fn resolve(
+    fn write_now(
         &self,
-        ctx: &ContextSelectionSet<'_>,
+        scope: WriteScope<'_>,
         field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        resolve_list(ctx, field, self.iter(), Some(self.len())).await
+        out: &mut JsonWriter,
+    ) -> bool {
+        write_list_now(self.iter(), scope, field, out)
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ContextSelectionSet<'a>,
+        field: &'a Positioned<Field>,
+    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+        resolve_list(ctx, field, self.iter(), Some(self.len()))
     }
 }

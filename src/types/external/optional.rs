@@ -1,12 +1,20 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, future::Future};
+
+use futures_util::{FutureExt, future::Either};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    ServerResult, Value, parser::types::Field, registry,
+    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
+    Positioned, ServerResult, Value,
+    parser::types::Field,
+    registry,
+    resolver_utils::{BoxColumn, Rows, WriteScope},
 };
 
 impl<T: InputType> InputType for Option<T> {
     type RawValueType = T::RawValueType;
+
+    const TYPE_REF: registry::TypeRef =
+        registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
@@ -45,8 +53,10 @@ impl<T: InputType> InputType for Option<T> {
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl<T: OutputType + Sync> OutputType for Option<T> {
+    const TYPE_REF: registry::TypeRef =
+        registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
@@ -60,23 +70,56 @@ impl<T: OutputType + Sync> OutputType for Option<T> {
         T::type_name().to_string()
     }
 
-    async fn resolve(
+    const MAY_BATCH: bool = T::MAY_BATCH;
+
+    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
+        self.as_ref()?.batches(scope, field)
+    }
+
+    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
+        T::resolve_rows(rows.some(Option::as_ref))
+    }
+
+    fn write_now(
         &self,
-        ctx: &ContextSelectionSet<'_>,
+        scope: WriteScope<'_>,
         field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        if let Some(inner) = self {
-            match OutputType::resolve(inner, ctx, field).await {
-                Ok(value) => Ok(value),
-                Err(err) => {
-                    ctx.add_error(err);
-                    Ok(Value::Null)
-                }
+        out: &mut JsonWriter,
+    ) -> bool {
+        match self {
+            Some(inner) => inner.write_now(scope, field, out),
+            None => {
+                out.null();
+                true
             }
-        } else {
-            Ok(Value::Null)
         }
     }
+
+    // A combinator rather than an `async fn`, so `Option<T>` adds no state
+    // machine of its own around `T`'s future.
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ContextSelectionSet<'a>,
+        field: &'a Positioned<Field>,
+    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+        match self {
+            Some(inner) => Either::Left(
+                OutputType::resolve(inner, ctx, field)
+                    .map(move |result| Ok(null_on_error(ctx, result))),
+            ),
+            None => Either::Right(std::future::ready(Ok(Value::Null))),
+        }
+    }
+}
+
+/// A nullable field's value: an error is recorded on the request and becomes
+/// `null`. Not generic, so it is compiled once rather than once per type.
+#[inline(never)]
+fn null_on_error(ctx: &ContextSelectionSet<'_>, result: ServerResult<Value>) -> Value {
+    result.unwrap_or_else(|err| {
+        ctx.add_error(err);
+        Value::Null
+    })
 }
 
 #[cfg(test)]

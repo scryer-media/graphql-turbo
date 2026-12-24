@@ -1,0 +1,429 @@
+//! Static type descriptions.
+//!
+//! The derive macros describe each non-generic type as a `static` table (its
+//! name, fields, arguments and the types those refer to), and one shared
+//! builder here turns the tables into [`MetaType`]s. Before this, every type
+//! carried its own `create_type_info` function, so building a schema ran
+//! about a thousand separate functions spread over the whole binary. On a cold
+//! start each of those pages has to be read from disk first, which made
+//! building the schema take 30 times longer than on a warm process. Tables are
+//! plain data, packed together, and read by the same few functions.
+//!
+//! A table refers to the types of its fields through [`TypeRef`], the
+//! `TYPE_REF` constant of `OutputType` and `InputType`. A derived type's
+//! constant points at its static table. `Option`, lists, `Box`, `Arc`,
+//! references and `Result` describe themselves as a wrapper of their inner
+//! type's reference. Every other type keeps a function pointer to its own
+//! `create_type_info`.
+
+use indexmap::{IndexMap, IndexSet};
+
+use super::{
+    CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
+    MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, add_field, add_input_value,
+    enum_values,
+};
+
+/// A reference to a type's description, as found in a table.
+///
+/// It is a raw pointer rather than a reference so that two types can refer to
+/// each other: the compiler does not follow a raw pointer to evaluate what it
+/// points at, so a table can point at a static that points back at it.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct TypeRef(*const TypeRefKind);
+
+// SAFETY: a `TypeRef` only ever points at an immutable `'static` value (a
+// static or a promoted constant), which is `Sync` itself.
+unsafe impl Send for TypeRef {}
+// SAFETY: see above.
+unsafe impl Sync for TypeRef {}
+
+impl TypeRef {
+    /// Points at a description. Only for `'static` values: the derive macros
+    /// pass a static or a promoted constant.
+    #[inline]
+    pub const fn new(kind: *const TypeRefKind) -> Self {
+        Self(kind)
+    }
+
+    /// Whether this refers to a type described by a table.
+    pub fn is_desc(self) -> bool {
+        matches!(self.kind(), TypeRefKind::Desc(_))
+    }
+
+    #[inline]
+    fn kind(self) -> &'static TypeRefKind {
+        // SAFETY: built by `new` from a `'static` value.
+        unsafe { &*self.0 }
+    }
+}
+
+/// What a [`TypeRef`] points at.
+#[doc(hidden)]
+pub enum TypeRefKind {
+    /// A type that registers itself in code, returning its qualified name.
+    Code(fn(&mut Registry) -> String),
+    /// The inner type, nullable (`Option<T>`).
+    Nullable(TypeRef),
+    /// A non-null list of the inner type (`Vec<T>`, slices).
+    List(TypeRef),
+    /// A type described by a table.
+    Desc(TypeDesc),
+}
+
+/// A type described by a table.
+#[doc(hidden)]
+pub struct TypeDesc {
+    pub name: &'static str,
+    /// The Rust type, for the name conflict check.
+    pub rust_typename: &'static str,
+    pub description: Option<&'static str>,
+    pub kind: TypeDescKind,
+}
+
+/// The kind-specific part of a [`TypeDesc`].
+#[doc(hidden)]
+pub enum TypeDescKind {
+    Object(ObjectDesc),
+    InputObject(InputObjectDesc),
+    Enum(EnumDesc),
+    Union(UnionDesc),
+}
+
+/// An object (`Object`, `SimpleObject`).
+#[doc(hidden)]
+pub struct ObjectDesc {
+    pub fields: &'static [FieldDesc],
+    /// The fields of its `ComplexObject`, added after its own.
+    pub complex: Option<FieldList>,
+    pub cache_control: CacheControl,
+    pub extends: bool,
+    pub shareable: bool,
+    pub resolvable: bool,
+    pub keys: Option<&'static str>,
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub interface_object: bool,
+    pub tags: &'static [&'static str],
+    pub requires_scopes: &'static [&'static str],
+}
+
+/// An input object (`InputObject`, `OneofObject`).
+#[doc(hidden)]
+pub struct InputObjectDesc {
+    pub fields: &'static [InputValueDesc],
+    pub oneof: bool,
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+}
+
+/// An enum.
+#[doc(hidden)]
+pub struct EnumDesc {
+    pub values: &'static [EnumValueDef],
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+    pub requires_scopes: &'static [&'static str],
+}
+
+/// A union.
+#[doc(hidden)]
+pub struct UnionDesc {
+    pub possible_types: &'static [TypeRef],
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+}
+
+/// A `ComplexObject`'s fields: a table, or its `fields` function when the
+/// derive could not describe them as one.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum FieldList {
+    Static(&'static [FieldDesc]),
+    Code(fn(&mut Registry) -> Vec<(String, MetaField)>),
+}
+
+impl FieldList {
+    /// Builds the fields, registering their types.
+    pub fn build(self, registry: &mut Registry) -> Vec<(String, MetaField)> {
+        match self {
+            FieldList::Static(fields) => {
+                let mut map = IndexMap::with_capacity(fields.len());
+                for field in fields {
+                    registry.add_desc_field(&mut map, field);
+                }
+                map.into_iter().collect()
+            }
+            FieldList::Code(fields) => fields(registry),
+        }
+    }
+}
+
+/// An output field. What most fields leave at its default is in `extra`,
+/// which keeps the table small.
+#[doc(hidden)]
+pub struct FieldDesc {
+    pub name: &'static str,
+    pub description: Option<&'static str>,
+    pub ty: TypeRef,
+    pub args: &'static [InputValueDesc],
+    pub extra: Option<&'static FieldExtra>,
+}
+
+/// The rarely set parts of a [`FieldDesc`].
+#[doc(hidden)]
+pub struct FieldExtra {
+    /// `None` when not deprecated, otherwise the optional reason.
+    pub deprecation: Option<Option<&'static str>>,
+    pub cache_control: CacheControl,
+    pub external: bool,
+    pub requires: Option<&'static str>,
+    pub provides: Option<&'static str>,
+    pub visible: Option<MetaVisibleFn>,
+    pub shareable: bool,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+    pub override_from: Option<&'static str>,
+    pub compute_complexity: Option<ComputeComplexityFn>,
+    pub requires_scopes: &'static [&'static str],
+}
+
+impl FieldExtra {
+    /// Every part at its default, to fill in what a field leaves out.
+    pub const DEFAULT: FieldExtra = FieldExtra {
+        deprecation: None,
+        cache_control: CacheControl {
+            public: true,
+            max_age: 0,
+        },
+        external: false,
+        requires: None,
+        provides: None,
+        visible: None,
+        shareable: false,
+        inaccessible: false,
+        tags: &[],
+        override_from: None,
+        compute_complexity: None,
+        requires_scopes: &[],
+    };
+}
+
+/// An argument or an input object's field.
+#[doc(hidden)]
+pub struct InputValueDesc {
+    pub name: &'static str,
+    pub description: Option<&'static str>,
+    pub ty: TypeRef,
+    /// The default value as GraphQL, computed when the schema is built.
+    pub default_value: Option<fn() -> String>,
+    pub extra: Option<&'static InputValueExtra>,
+}
+
+/// The rarely set parts of an [`InputValueDesc`].
+#[doc(hidden)]
+pub struct InputValueExtra {
+    pub deprecation: Option<Option<&'static str>>,
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+    pub is_secret: bool,
+}
+
+impl InputValueExtra {
+    /// Every part at its default, to fill in what a value leaves out.
+    pub const DEFAULT: InputValueExtra = InputValueExtra {
+        deprecation: None,
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+        is_secret: false,
+    };
+}
+
+fn deprecation(deprecation: Option<Option<&'static str>>) -> Deprecation {
+    match deprecation {
+        None => Deprecation::NoDeprecated,
+        Some(reason) => Deprecation::Deprecated {
+            reason: reason.map(str::to_string),
+        },
+    }
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(ToString::to_string).collect()
+}
+
+impl TypeDescKind {
+    fn type_id(&self) -> MetaTypeId {
+        match self {
+            TypeDescKind::Object(_) => MetaTypeId::Object,
+            TypeDescKind::InputObject(_) => MetaTypeId::InputObject,
+            TypeDescKind::Enum(_) => MetaTypeId::Enum,
+            TypeDescKind::Union(_) => MetaTypeId::Union,
+        }
+    }
+}
+
+impl Registry {
+    /// Registers the type a [`TypeRef`] refers to, and the types it uses, and
+    /// returns its qualified name: what `create_type_info` does for it.
+    #[doc(hidden)]
+    pub fn create_type_by_ref(&mut self, ty: TypeRef) -> String {
+        match ty.kind() {
+            TypeRefKind::Code(create_type_info) => create_type_info(self),
+            TypeRefKind::Nullable(inner) => {
+                let mut name = self.create_type_by_ref(*inner);
+                if name.ends_with('!') {
+                    name.pop();
+                }
+                name
+            }
+            TypeRefKind::List(inner) => {
+                let inner = self.create_type_by_ref(*inner);
+                format!("[{}]!", inner)
+            }
+            TypeRefKind::Desc(desc) => {
+                self.create_type(
+                    &mut |registry| registry.build_desc_type(desc),
+                    desc.name,
+                    desc.rust_typename,
+                    desc.kind.type_id(),
+                );
+                format!("{}!", desc.name)
+            }
+        }
+    }
+
+    fn build_desc_type(&mut self, desc: &'static TypeDesc) -> MetaType {
+        let name = desc.name.to_string();
+        let description = desc.description.map(str::to_string);
+        let rust_typename = Some(desc.rust_typename);
+        match &desc.kind {
+            TypeDescKind::Object(object) => {
+                let mut fields = IndexMap::with_capacity(object.fields.len());
+                for field in object.fields {
+                    self.add_desc_field(&mut fields, field);
+                }
+                if let Some(complex) = object.complex {
+                    fields.extend(complex.build(self));
+                }
+                MetaType::Object {
+                    name,
+                    description,
+                    fields,
+                    cache_control: object.cache_control,
+                    extends: object.extends,
+                    shareable: object.shareable,
+                    resolvable: object.resolvable,
+                    keys: object.keys.map(|keys| vec![keys.to_string()]),
+                    visible: object.visible,
+                    inaccessible: object.inaccessible,
+                    interface_object: object.interface_object,
+                    tags: strings(object.tags),
+                    is_subscription: false,
+                    rust_typename,
+                    directive_invocations: Vec::new(),
+                    requires_scopes: strings(object.requires_scopes),
+                }
+            }
+            TypeDescKind::InputObject(input) => {
+                let mut input_fields = IndexMap::with_capacity(input.fields.len());
+                for value in input.fields {
+                    self.add_desc_input_value(&mut input_fields, value);
+                }
+                MetaType::InputObject {
+                    name,
+                    description,
+                    input_fields,
+                    visible: input.visible,
+                    inaccessible: input.inaccessible,
+                    tags: strings(input.tags),
+                    rust_typename,
+                    oneof: input.oneof,
+                    directive_invocations: Vec::new(),
+                }
+            }
+            TypeDescKind::Enum(e) => {
+                let enum_values: IndexMap<String, MetaEnumValue> = enum_values(e.values);
+                MetaType::Enum {
+                    name,
+                    description,
+                    enum_values,
+                    visible: e.visible,
+                    inaccessible: e.inaccessible,
+                    tags: strings(e.tags),
+                    rust_typename,
+                    directive_invocations: Vec::new(),
+                    requires_scopes: strings(e.requires_scopes),
+                }
+            }
+            TypeDescKind::Union(union) => {
+                let mut possible_types = IndexSet::with_capacity(union.possible_types.len());
+                for ty in union.possible_types {
+                    let mut name = self.create_type_by_ref(*ty);
+                    if name.ends_with('!') {
+                        name.pop();
+                    }
+                    possible_types.insert(name);
+                }
+                MetaType::Union {
+                    name,
+                    description,
+                    possible_types,
+                    visible: union.visible,
+                    inaccessible: union.inaccessible,
+                    tags: strings(union.tags),
+                    rust_typename,
+                    directive_invocations: Vec::new(),
+                }
+            }
+        }
+    }
+
+    fn add_desc_field(&mut self, fields: &mut IndexMap<String, MetaField>, desc: &FieldDesc) {
+        let ty = self.create_type_by_ref(desc.ty);
+        let field = add_field(fields, desc.name, ty);
+        for arg in desc.args {
+            self.add_desc_input_value(&mut field.args, arg);
+        }
+        field.description = desc.description.map(str::to_string);
+        if let Some(extra) = desc.extra {
+            field.deprecation = deprecation(extra.deprecation);
+            field.cache_control = extra.cache_control;
+            field.external = extra.external;
+            field.requires = extra.requires.map(str::to_string);
+            field.provides = extra.provides.map(str::to_string);
+            field.visible = extra.visible;
+            field.shareable = extra.shareable;
+            field.inaccessible = extra.inaccessible;
+            field.tags = strings(extra.tags);
+            field.override_from = extra.override_from.map(str::to_string);
+            field.compute_complexity = extra.compute_complexity;
+            field.requires_scopes = strings(extra.requires_scopes);
+        }
+    }
+
+    fn add_desc_input_value(
+        &mut self,
+        values: &mut IndexMap<String, MetaInputValue>,
+        desc: &InputValueDesc,
+    ) {
+        let ty = self.create_type_by_ref(desc.ty);
+        let value = add_input_value(values, desc.name, ty);
+        value.description = desc.description.map(str::to_string);
+        value.default_value = desc.default_value.map(|default_value| default_value());
+        if let Some(extra) = desc.extra {
+            value.deprecation = deprecation(extra.deprecation);
+            value.visible = extra.visible;
+            value.inaccessible = extra.inaccessible;
+            value.tags = strings(extra.tags);
+            value.is_secret = extra.is_secret;
+        }
+    }
+}

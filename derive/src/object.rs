@@ -11,11 +11,13 @@ use syn::{
 use crate::{
     args::{self, RenameRuleExt, RenameTarget, Resolvability, TypeDirectiveLocation},
     output_type::OutputType,
+    static_desc,
     utils::{
-        GeneratorResult, extract_input_args, gen_boxed_trait, gen_deprecation, gen_directive_calls,
-        generate_default, generate_guards, get_cfg_attrs, get_crate_path, get_rustdoc,
-        get_type_path_and_name, is_option_type, parse_complexity_expr, parse_graphql_attrs,
-        remove_graphql_attrs, visible_fn,
+        GeneratorResult, extract_input_args, gen_deprecation, gen_directive_calls,
+        gen_erased_container, gen_resolve_field_value, generate_default, generate_guards,
+        get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name, is_option_type,
+        is_trait_object, parse_complexity_expr, parse_graphql_attrs, remove_graphql_attrs,
+        visible_fn,
     },
     validators::Validators,
 };
@@ -25,7 +27,6 @@ pub fn generate(
     item_impl: &mut ItemImpl,
 ) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
-    let boxed_trait = gen_boxed_trait(&crate_name);
     let (self_ty, self_name) = get_type_path_and_name(item_impl.self_ty.as_ref())?;
     let (impl_generics, _, where_clause) = item_impl.generics.split_for_impl();
     let extends = object_args.extends;
@@ -91,6 +92,20 @@ pub fn generate(
 
     let mut unresolvable_key = String::new();
 
+    // The static table's fields, `None` once something cannot be static.
+    let self_type: Option<Type> = match item_impl.self_ty.as_ref() {
+        Type::Path(_) => Some(item_impl.self_ty.as_ref().clone()),
+        _ => None,
+    };
+    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
+        (item_impl.generics.params.is_empty()
+            && self_type.is_some()
+            && object_args.concretes.is_empty()
+            && !object_args.name_type
+            && object_args.directives.is_empty()
+            && !object_args.use_type_description)
+            .then(Vec::new);
+
     // Computation of the derived fields
     let mut derived_impls = vec![];
     for item in &mut item_impl.items {
@@ -150,14 +165,18 @@ pub fn generate(
                             .into_iter(),
                     );
 
+                    // The base method returns a plain value or a `Result`, as written.
+                    let base_value = quote! {{
+                        use #crate_name::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};
+                        let value = #self_ty::#base_function_name(&self, #other_atts).await;
+                        (&value).field_return_kind().convert(value)?
+                    }};
                     let new_block = match with {
                         Some(with) => quote!({
-                            ::std::result::Result::Ok(#with(#self_ty::#base_function_name(&self, #other_atts).await?))
+                            ::std::result::Result::Ok(#with(#base_value))
                         }),
                         None => quote!({
-                            {
-                                ::std::result::Result::Ok(#self_ty::#base_function_name(&self, #other_atts).await?.into())
-                            }
+                            ::std::result::Result::Ok(#base_value.into())
                         }),
                     };
 
@@ -176,6 +195,7 @@ pub fn generate(
                 parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
 
             if method_args.entity {
+                static_fields = None;
                 let cfg_attrs = get_cfg_attrs(&method.attrs);
 
                 if method.sig.asyncness.is_none() {
@@ -260,23 +280,19 @@ pub fn generate(
                 );
 
                 let field_ident = &method.sig.ident;
-                if let OutputType::Value(inner_ty) = &ty {
-                    let block = &method.block;
-                    let new_block = quote!({
-                        {
-                            let value:#inner_ty = async move #block.await;
-                            ::std::result::Result::Ok(value)
-                        }
-                    });
-                    method.block = syn::parse2::<Block>(new_block).expect("invalid block");
-                    method.sig.output =
-                        syn::parse2::<ReturnType>(quote! { -> #crate_name::Result<#inner_ty> })
-                            .expect("invalid result type");
-                }
-                let do_find = quote! {
-                    self.#field_ident(ctx, #(#use_keys),*)
-                        .await.map_err(|err| ::std::convert::Into::<#crate_name::Error>::into(err)
-                        .into_server_error(ctx.item.pos))
+                // A method returning a plain value is called as written and its value
+                // wrapped here, rather than rewriting its body into a nested async block.
+                let do_find = match &ty {
+                    OutputType::Value(_) => quote! {
+                        ::std::result::Result::Ok::<_, #crate_name::ServerError>(
+                            self.#field_ident(ctx, #(#use_keys),*).await
+                        )
+                    },
+                    OutputType::Result(_) => quote! {
+                        self.#field_ident(ctx, #(#use_keys),*)
+                            .await.map_err(|err| ::std::convert::Into::<#crate_name::Error>::into(err)
+                            .into_server_error(ctx.item.pos))
+                    },
                 };
 
                 find_entities.push((
@@ -299,6 +315,9 @@ pub fn generate(
             } else if !method_args.skip {
                 let is_async = method.sig.asyncness.is_some();
                 let cfg_attrs = get_cfg_attrs(&method.attrs);
+                if method_args.flatten || !cfg_attrs.is_empty() {
+                    static_fields = None;
+                }
 
                 if method_args.flatten {
                     // Only used to inject the context placeholder if required.
@@ -520,12 +539,12 @@ pub fn generate(
 
                     schema_args.push(quote! {
                         {
-                            let mut arg = #crate_name::registry::MetaInputValue::new(
-                                ::std::string::ToString::to_string(#name),
+                            let arg = #crate_name::registry::add_input_value(
+                                &mut field.args,
+                                #name,
                                 <#ty as #crate_name::InputType>::create_type_info(registry),
                             );
                             #(#arg_sets)*
-                            field.args.insert(::std::string::ToString::to_string(#name), arg);
                         }
                     });
 
@@ -644,35 +663,68 @@ pub fn generate(
                     );
                 }
 
+                if let Some(fields) = &mut static_fields {
+                    let desc = (method_args.directives.is_empty()
+                        && method_args.complexity.is_none())
+                    .then(|| {
+                        let description = static_desc::doc_literal(&method.attrs).ok()?;
+                        let self_type = self_type.as_ref();
+                        let ty = static_desc::static_type(&schema_ty, self_type)?;
+                        let args = static_desc::args(
+                            &crate_name,
+                            self_type,
+                            args.iter().map(|(ident, ty, arg)| {
+                                let name = arg.name.clone().unwrap_or_else(|| {
+                                    object_args.rename_args.rename(
+                                        ident.ident.unraw().to_string(),
+                                        RenameTarget::Argument,
+                                    )
+                                });
+                                (name, ty, arg)
+                            }),
+                        )?;
+                        static_desc::field(
+                            &crate_name,
+                            &static_desc::Field {
+                                name: &field_name,
+                                description: description.as_deref(),
+                                ty: &ty,
+                                args,
+                                deprecation: &method_args.deprecation,
+                                cache_control: &method_args.cache_control,
+                                external: method_args.external,
+                                requires: method_args.requires.as_deref(),
+                                provides: method_args.provides.as_deref(),
+                                visible: &method_args.visible,
+                                shareable: method_args.shareable,
+                                inaccessible: method_args.inaccessible,
+                                tags: &method_args.tags,
+                                override_from: method_args.override_from.as_deref(),
+                                requires_scopes: &method_args.requires_scopes,
+                            },
+                        )
+                    })
+                    .flatten();
+                    match desc {
+                        Some(desc) => fields.push(desc),
+                        None => static_fields = None,
+                    }
+                }
+
                 schema_fields.push(quote! {
                     #(#cfg_attrs)*
                     {
-                        let mut field = #crate_name::registry::MetaField::new(
-                            ::std::string::ToString::to_string(#field_name),
+                        let field = #crate_name::registry::add_field(
+                            &mut fields,
+                            #field_name,
                             <#schema_ty as #crate_name::OutputType>::create_type_info(registry),
                         );
                         #(#schema_args)*
                         #(#field_sets)*
-                        fields.insert(::std::string::ToString::to_string(#field_name), field);
                     }
                 });
 
                 let field_ident = &method.sig.ident;
-                if is_async && let OutputType::Value(inner_ty) = &ty {
-                    let block = &method.block;
-                    let new_block = quote!({
-                        {
-                            ::std::result::Result::Ok(async move {
-                                let value:#inner_ty = #block;
-                                value
-                            }.await)
-                        }
-                    });
-                    method.block = syn::parse2::<Block>(new_block).expect("invalid block");
-                    method.sig.output =
-                        syn::parse2::<ReturnType>(quote! { -> #crate_name::Result<#inner_ty> })
-                            .expect("invalid result type");
-                }
 
                 let extract_params = params
                     .iter()
@@ -697,19 +749,31 @@ pub fn generate(
                 };
 
                 let resolve_body = if is_async {
-                    quote! {
-                        return #crate_name::resolver_utils::resolve_field_async(
-                            ctx,
-                            self.#field_ident(ctx, #(#use_params),*)
-                        )
-                        .await;
+                    let resolve_value = gen_resolve_field_value(&crate_name, quote!(&obj), false);
+                    match &ty {
+                        OutputType::Value(_) => quote! {
+                            let obj = self.#field_ident(ctx, #(#use_params),*).await;
+                            return #resolve_value;
+                        },
+                        OutputType::Result(_) => quote! {
+                            let obj = self.#field_ident(ctx, #(#use_params),*)
+                                .await
+                                .map_err(|err| {
+                                    ctx.set_error_path(
+                                        ::std::convert::Into::<#crate_name::Error>::into(err)
+                                            .into_server_error(ctx.item.pos),
+                                    )
+                                })?;
+                            return #resolve_value;
+                        },
                     }
                 } else {
+                    let resolve_value = gen_resolve_field_value(&crate_name, quote!(&obj), true);
                     match &ty {
                         OutputType::Value(_) => {
                             quote! {
                                 let obj: #schema_ty = self.#field_ident(ctx, #(#use_params),*);
-                                return #crate_name::resolver_utils::resolve_simple_field_value(ctx, &obj).await;
+                                return #resolve_value;
                             }
                         }
                         OutputType::Result(_) => {
@@ -720,7 +784,7 @@ pub fn generate(
                                             .into_server_error(ctx.item.pos);
                                         ctx.set_error_path(err)
                                     })?;
-                                return #crate_name::resolver_utils::resolve_simple_field_value(ctx, &obj).await;
+                                return #resolve_value;
                             }
                         }
                     }
@@ -756,7 +820,7 @@ pub fn generate(
     };
 
     find_entities.sort_by(|(a, _), (b, _)| b.cmp(a));
-    let find_entities_iter = find_entities.iter().map(|(_, code)| code);
+    let find_entities_iter: Vec<_> = find_entities.iter().map(|(_, code)| code).collect();
 
     if resolvers.is_empty() && create_entity_types.is_empty() {
         return Err(Error::new_spanned(
@@ -766,17 +830,46 @@ pub fn generate(
         .into());
     }
 
-    let keys = match &object_args.resolvability {
-        Resolvability::Resolvable => quote!(::std::option::Option::None),
-        Resolvability::Unresolvable { key: Some(key) } => quote!(::std::option::Option::Some(
-            ::std::vec![ ::std::string::ToString::to_string(#key)]
-        )),
+    let key_string = match &object_args.resolvability {
+        Resolvability::Resolvable => None,
+        Resolvability::Unresolvable { key: Some(key) } => Some(key.clone()),
         Resolvability::Unresolvable { key: None } => {
             unresolvable_key.pop(); // need to remove the trailing space
+            Some(unresolvable_key.clone())
+        }
+    };
+    let keys = match &key_string {
+        None => quote!(::std::option::Option::None),
+        Some(key) => quote!(::std::option::Option::Some(
+            ::std::vec![ ::std::string::ToString::to_string(#key)]
+        )),
+    };
 
-            quote!(::std::option::Option::Some(
-                ::std::vec![ ::std::string::ToString::to_string(#unresolvable_key)]
-            ))
+    // Without entity resolvers, `find_entity` only validates the
+    // representation, which needs no state machine.
+    let find_entity = if find_entities.is_empty() {
+        quote! {
+            fn find_entity(
+                &self,
+                ctx: &#crate_name::Context<'_>,
+                params: &#crate_name::Value,
+            ) -> impl ::std::future::Future<Output = #crate_name::ServerResult<::std::option::Option<#crate_name::Value>>> + ::std::marker::Send {
+                ::std::future::ready(
+                    #crate_name::resolver_utils::find_entity_params(ctx, params)
+                        .map(|_| ::std::option::Option::None),
+                )
+            }
+        }
+    } else {
+        quote! {
+            async fn find_entity(&self, ctx: &#crate_name::Context<'_>, params: &#crate_name::Value) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
+                if let ::std::option::Option::Some((params, typename)) =
+                    #crate_name::resolver_utils::find_entity_params(ctx, params)?
+                {
+                    #(#find_entities_iter)*
+                }
+                ::std::result::Result::Ok(::std::option::Option::None)
+            }
         }
     };
 
@@ -841,6 +934,81 @@ pub fn generate(
 
     let resolve_field_resolver_match = generate_field_match(resolvers)?;
 
+    // A trait object's lifetime defaults differ between `impl dyn Trait` and
+    // `&'a dyn Trait`, so those keep the generic resolution path.
+    let (erased_impl, resolve_erased, collect_erased) = if is_trait_object(&item_impl.self_ty) {
+        (
+            quote!(),
+            quote! {
+                async fn resolve(
+                    &self,
+                    ctx: &#crate_name::ContextSelectionSet<'_>,
+                    _field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                ) -> #crate_name::ServerResult<#crate_name::Value> {
+                    #resolve_container
+                }
+            },
+            quote!(),
+        )
+    } else {
+        gen_erased_container(
+            &crate_name,
+            &quote!(#self_ty),
+            &item_impl.generics,
+            object_args.serial,
+        )
+    };
+
+    let static_desc = static_fields.and_then(|fields| {
+        let description = static_desc::doc_literal(&item_impl.attrs).ok()?;
+        let name = object_args
+            .name
+            .clone()
+            .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
+        let desc = static_desc::object(
+            &crate_name,
+            &name,
+            description.as_deref(),
+            &static_desc::Object {
+                fields,
+                complex: None,
+                cache_control: &object_args.cache_control,
+                extends,
+                shareable,
+                resolvable,
+                keys: key_string.clone(),
+                visible: &object_args.visible,
+                inaccessible,
+                interface_object,
+                tags: &object_args.tags,
+                requires_scopes: &object_args.requires_scopes,
+            },
+        )?;
+        Some(static_desc::type_ref_const(&crate_name, &self_name, desc))
+    });
+    let create_type_info = match &static_desc {
+        Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
+        None => quote! {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                    #crate_name::registry::ObjectBuilder::new(
+                        #gql_typename_string,
+                        {
+                            let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                            #(#schema_fields)*
+                            fields
+                        },
+                    )
+                    #(#object_builder)*
+                    .build()
+                });
+                #(#create_entity_types)*
+                #(#add_keys)*
+                ty
+            }
+        },
+    };
+
     let expanded = if object_args.concretes.is_empty() {
         quote! {
             #item_impl
@@ -850,57 +1018,49 @@ pub fn generate(
             const _: () = {
                 #[allow(clippy::all, clippy::pedantic, clippy::suspicious_else_formatting)]
                 #[allow(unused_braces, unused_variables, unused_parens, unused_mut)]
-                #boxed_trait
                 impl #impl_generics #crate_name::resolver_utils::ContainerType for #self_ty #where_clause {
-                    async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
-                        #resolve_field_resolver_match
-                        #(#flattened_resolvers)*
-                        ::std::result::Result::Ok(::std::option::Option::None)
+                    #collect_erased
+
+                    // One boxed async block resolves every field. The erased
+                    // container boxes fields through `resolve_field_boxed`, so
+                    // generating it here avoids a second state machine per type
+                    // that would only box this one.
+                    fn resolve_field_boxed<'__field>(
+                        &'__field self,
+                        ctx: #crate_name::Context<'__field>,
+                    ) -> #crate_name::resolver_utils::BoxFieldResult<'__field> {
+                        ::std::boxed::Box::pin(async move {
+                            let ctx = &ctx;
+                            #resolve_field_resolver_match
+                            #(#flattened_resolvers)*
+                            ::std::result::Result::Ok(::std::option::Option::None)
+                        })
                     }
 
-                    async fn find_entity(&self, ctx: &#crate_name::Context<'_>, params: &#crate_name::Value) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
-                        if let ::std::option::Option::Some((params, typename)) =
-                            #crate_name::resolver_utils::find_entity_params(ctx, params)?
-                        {
-                            #(#find_entities_iter)*
-                        }
-                        ::std::result::Result::Ok(::std::option::Option::None)
+                    fn resolve_field<'__field>(
+                        &'__field self,
+                        ctx: &'__field #crate_name::Context<'__field>,
+                    ) -> impl ::std::future::Future<Output = #crate_name::ServerResult<::std::option::Option<#crate_name::Value>>> + ::std::marker::Send + '__field {
+                        #crate_name::resolver_utils::ContainerType::resolve_field_boxed(self, ::std::clone::Clone::clone(ctx))
                     }
+
+                    #find_entity
                 }
 
                 #[allow(clippy::all, clippy::pedantic)]
-                #boxed_trait
                 impl #impl_generics #crate_name::OutputType for #self_ty #where_clause {
                     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                         #gql_typename
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
-                        let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                            #crate_name::registry::ObjectBuilder::new(
-                                #gql_typename_string,
-                                {
-                                    let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
-                                    #(#schema_fields)*
-                                    fields
-                                },
-                            )
-                            #(#object_builder)*
-                            .build()
-                        });
-                        #(#create_entity_types)*
-                        #(#add_keys)*
-                        ty
-                    }
+                    #static_desc
 
-                    async fn resolve(
-                        &self,
-                        ctx: &#crate_name::ContextSelectionSet<'_>,
-                        _field: &#crate_name::Positioned<#crate_name::parser::types::Field>
-                    ) -> #crate_name::ServerResult<#crate_name::Value> {
-                        #resolve_container
-                    }
+                    #create_type_info
+
+                    #resolve_erased
                 }
+
+                #erased_impl
 
                 impl #impl_generics #crate_name::ObjectType for #self_ty #where_clause {}
             };
@@ -971,7 +1131,6 @@ pub fn generate(
             };
 
             codes.push(quote! {
-                #boxed_trait
                 impl #def_bounds #crate_name::resolver_utils::ContainerType for #concrete_type {
                     async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
                         self.__internal_resolve_field(ctx).await
@@ -982,7 +1141,6 @@ pub fn generate(
                     }
                 }
 
-                #boxed_trait
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
                     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                         ::std::borrow::Cow::Borrowed(#gql_typename)

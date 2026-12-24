@@ -24,7 +24,7 @@ pub const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 ///
 /// It should be kept in sync with the following original until made public:
 /// https://github.com/serde-rs/json/blob/b48b9a3a0c09952579e98c8940fe0d1ee4aae588/src/number.rs#L18
-const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+pub(crate) const NUMBER_TOKEN: &str = "$serde_json::private::Number";
 
 impl Serialize for ConstValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -36,6 +36,7 @@ impl Serialize for ConstValue {
             ConstValue::Binary(v) => serializer.serialize_bytes(v),
             ConstValue::Enum(v) => serializer.serialize_str(v),
             ConstValue::List(v) => v.serialize(serializer),
+            ConstValue::Rendered(v) => v.serialize(serializer),
             ConstValue::Object(v) => {
                 #[cfg(feature = "raw_value")]
                 if v.len() == 1

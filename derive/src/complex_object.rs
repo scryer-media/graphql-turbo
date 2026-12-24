@@ -4,18 +4,19 @@ use proc_macro::TokenStream;
 use proc_macro2::Ident;
 use quote::quote;
 use syn::{
-    Block, Error, FnArg, ImplItem, ItemImpl, Pat, ReturnType, Token, Type, TypeReference,
-    ext::IdentExt, punctuated::Punctuated,
+    Block, Error, FnArg, GenericArgument, ImplItem, ImplItemFn, ItemImpl, Pat, PathArguments,
+    ReturnType, Token, Type, TypeReference, ext::IdentExt, punctuated::Punctuated,
 };
 
 use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     output_type::OutputType,
+    static_desc,
     utils::{
-        GeneratorResult, extract_input_args, gen_boxed_trait, gen_deprecation, gen_directive_calls,
-        generate_default, generate_guards, get_cfg_attrs, get_crate_path, get_rustdoc,
-        get_type_path_and_name, is_option_type, parse_complexity_expr, parse_graphql_attrs,
-        remove_graphql_attrs, visible_fn,
+        GeneratorResult, extract_input_args, gen_deprecation, gen_directive_calls,
+        gen_resolve_field_value, generate_default, generate_guards, get_cfg_attrs, get_crate_path,
+        get_rustdoc, get_type_path_and_name, is_option_type, parse_complexity_expr,
+        parse_graphql_attrs, remove_graphql_attrs, visible_fn,
     },
 };
 
@@ -24,13 +25,21 @@ pub fn generate(
     item_impl: &mut ItemImpl,
 ) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
-    let boxed_trait = gen_boxed_trait(&crate_name);
     let (self_ty, _) = get_type_path_and_name(item_impl.self_ty.as_ref())?;
     let generics = &item_impl.generics;
     let where_clause = &item_impl.generics.where_clause;
 
     let mut resolvers = Vec::new();
+    let mut batch_fields = Vec::new();
+    let mut batch_resolvers = Vec::new();
     let mut schema_fields = Vec::new();
+    // The static table's fields, `None` once something cannot be static.
+    let self_type: Option<Type> = match item_impl.self_ty.as_ref() {
+        Type::Path(_) => Some(item_impl.self_ty.as_ref().clone()),
+        _ => None,
+    };
+    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
+        (generics.params.is_empty() && self_type.is_some()).then(Vec::new);
 
     // Computation of the derived fields
     let mut derived_impls = vec![];
@@ -91,14 +100,18 @@ pub fn generate(
                             .into_iter(),
                     );
 
+                    // The base method returns a plain value or a `Result`, as written.
+                    let base_value = quote! {{
+                        use #crate_name::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};
+                        let value = #self_ty::#base_function_name(&self, #other_atts).await;
+                        (&value).field_return_kind().convert(value)?
+                    }};
                     let new_block = match with {
                         Some(with) => quote!({
-                            ::std::result::Result::Ok(#with(#self_ty::#base_function_name(&self, #other_atts).await?))
+                            ::std::result::Result::Ok(#with(#base_value))
                         }),
                         None => quote!({
-                            {
-                                ::std::result::Result::Ok(#self_ty::#base_function_name(&self, #other_atts).await?.into())
-                            }
+                            ::std::result::Result::Ok(#base_value.into())
                         }),
                     };
 
@@ -122,6 +135,9 @@ pub fn generate(
             let is_async = method.sig.asyncness.is_some();
             let cfg_attrs = get_cfg_attrs(&method.attrs);
 
+            if method_args.flatten || !cfg_attrs.is_empty() {
+                static_fields = None;
+            }
             if method_args.flatten {
                 // Only used to inject the context placeholder if required.
                 extract_input_args::<args::Argument>(&crate_name, method)?;
@@ -254,7 +270,16 @@ pub fn generate(
             let has_directives = !method_args.directives.is_empty();
             let has_requires_scopes = !method_args.requires_scopes.is_empty();
 
+            // Its first parameter is the objects instead of `self`.
+            let objects = if method_args.batch {
+                Some(take_batch_objects(method)?)
+            } else {
+                None
+            };
             let args = extract_input_args::<args::Argument>(&crate_name, method)?;
+            if let Some(objects) = objects {
+                method.sig.inputs[0] = objects;
+            }
             let mut schema_args = Vec::new();
             let mut use_params = Vec::new();
             let mut get_params = Vec::new();
@@ -342,12 +367,12 @@ pub fn generate(
 
                 schema_args.push(quote! {
                     {
-                        let mut arg = #crate_name::registry::MetaInputValue::new(
-                            ::std::string::ToString::to_string(#name),
+                        let arg = #crate_name::registry::add_input_value(
+                            &mut field.args,
+                            #name,
                             <#ty as #crate_name::InputType>::create_type_info(registry),
                         );
                         #(#arg_sets)*
-                        field.args.insert(::std::string::ToString::to_string(#name), arg);
                     }
                 });
 
@@ -394,7 +419,11 @@ pub fn generate(
                     );
                 }
             };
-            let schema_ty = ty.value_type();
+            let schema_ty = if method_args.batch {
+                batch_value_type(&ty)?
+            } else {
+                ty.value_type()
+            };
             let visible = visible_fn(&method_args.visible);
 
             let complexity = if let Some(complexity) = &method_args.complexity {
@@ -486,6 +515,53 @@ pub fn generate(
                     .push(quote!(field.requires_scopes = ::std::vec![ #(#requires_scopes),* ];));
             }
 
+            if let Some(fields) = &mut static_fields {
+                let desc = (method_args.directives.is_empty() && method_args.complexity.is_none())
+                    .then(|| {
+                        let description = static_desc::doc_literal(&method.attrs).ok()?;
+                        let self_type = self_type.as_ref();
+                        let ty = static_desc::static_type(&schema_ty, self_type)?;
+                        let args = static_desc::args(
+                            &crate_name,
+                            self_type,
+                            args.iter().map(|(ident, ty, arg)| {
+                                let name = arg.name.clone().unwrap_or_else(|| {
+                                    object_args.rename_args.rename(
+                                        ident.ident.unraw().to_string(),
+                                        RenameTarget::Argument,
+                                    )
+                                });
+                                (name, ty, arg)
+                            }),
+                        )?;
+                        static_desc::field(
+                            &crate_name,
+                            &static_desc::Field {
+                                name: &field_name,
+                                description: description.as_deref(),
+                                ty: &ty,
+                                args,
+                                deprecation: &method_args.deprecation,
+                                cache_control: &method_args.cache_control,
+                                external: method_args.external,
+                                requires: method_args.requires.as_deref(),
+                                provides: method_args.provides.as_deref(),
+                                visible: &method_args.visible,
+                                shareable: method_args.shareable,
+                                inaccessible: method_args.inaccessible,
+                                tags: &method_args.tags,
+                                override_from: method_args.override_from.as_deref(),
+                                requires_scopes: &method_args.requires_scopes,
+                            },
+                        )
+                    })
+                    .flatten();
+                match desc {
+                    Some(desc) => fields.push(desc),
+                    None => static_fields = None,
+                }
+            }
+
             schema_fields.push(quote! {
                 #(#cfg_attrs)*
                 {
@@ -500,28 +576,38 @@ pub fn generate(
             });
 
             let field_ident = &method.sig.ident;
-            if is_async && let OutputType::Value(inner_ty) = &ty {
-                let block = &method.block;
-                let new_block = quote!({
-                    {
-                        ::std::result::Result::Ok(async move {
-                            let value:#inner_ty = #block;
-                            value
-                        }.await)
-                    }
-                });
-                method.block = syn::parse2::<Block>(new_block).expect("invalid block");
-                method.sig.output =
-                    syn::parse2::<ReturnType>(quote! { -> #crate_name::Result<#inner_ty> })
-                        .expect("invalid result type");
-            }
-
-            let resolve_obj = if is_async {
+            // A method returning a plain value is called as written and its value wrapped
+            // here, rather than rewriting its body into a nested async block.
+            let batch_call = |objects: proc_macro2::TokenStream| {
+                let call = quote!(Self::#field_ident(#objects, ctx, #(#use_params),*).await);
+                match &ty {
+                    OutputType::Value(_) => quote!(#call),
+                    OutputType::Result(_) => quote! {
+                        #call.map_err(|err| ::std::convert::Into::<#crate_name::Error>::into(err).into_server_error(ctx.item.pos))?
+                    },
+                }
+            };
+            let resolve_obj = if method_args.batch {
+                let values = batch_call(quote!(&[self]));
                 quote! {
                     {
-                        let res = self.#field_ident(ctx, #(#use_params),*).await;
-                        res.map_err(|err| ::std::convert::Into::<#crate_name::Error>::into(err).into_server_error(ctx.item.pos))
+                        let values = #values;
+                        #crate_name::resolver_utils::single_batch_value(ctx, values)
                     }
+                }
+            } else if is_async {
+                match &ty {
+                    OutputType::Value(_) => quote! {
+                        ::std::result::Result::Ok::<_, #crate_name::ServerError>(
+                            self.#field_ident(ctx, #(#use_params),*).await
+                        )
+                    },
+                    OutputType::Result(_) => quote! {
+                        {
+                            let res = self.#field_ident(ctx, #(#use_params),*).await;
+                            res.map_err(|err| ::std::convert::Into::<#crate_name::Error>::into(err).into_server_error(ctx.item.pos))
+                        }
+                    },
                 }
             } else {
                 match &ty {
@@ -575,49 +661,67 @@ pub fn generate(
                 None => None,
             };
 
+            // An async resolver's errors have their paths already.
+            let resolve_value = gen_resolve_field_value(&crate_name, quote!(&obj), !is_async);
+            // Whether a failed guard makes the field null rather than its object.
+            let null_on_error = field_nullable && async_guard.is_some();
             let resolve_block = if is_async {
-                if field_nullable && async_guard.is_some() {
-                    quote! {
-                        let f = async move {
-                            #(#get_params)*
-                            #async_guard
-                            #resolve_obj
-                        };
-                        match f.await.map_err(|err| ctx.set_error_path(err)) {
-                            ::std::result::Result::Ok(obj) => {
-                                let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-                                return #crate_name::OutputType::resolve(&obj, &ctx_obj, ctx.item)
-                                    .await
-                                    .map(::std::option::Option::Some);
-                            }
-                            ::std::result::Result::Err(err) => {
-                                ctx.add_error(err);
-                                return ::std::result::Result::Ok(::std::option::Option::Some(#crate_name::Value::Null));
-                            }
-                        }
-                    }
+                let on_error = if null_on_error {
+                    quote! {{
+                        ctx.add_error(err);
+                        return ::std::result::Result::Ok(::std::option::Option::Some(#crate_name::Value::Null));
+                    }}
                 } else {
-                    quote! {
-                        let f = async move {
-                            #(#get_params)*
-                            #async_guard
-                            #resolve_obj
-                        };
-                        let obj = f.await.map_err(|err| ctx.set_error_path(err))?;
-                        let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-                        return #crate_name::OutputType::resolve(&obj, &ctx_obj, ctx.item)
-                            .await
-                            .map(::std::option::Option::Some);
-                    }
+                    quote!(return ::std::result::Result::Err(err))
+                };
+                quote! {
+                    let f = async move {
+                        #(#get_params)*
+                        #async_guard
+                        #resolve_obj
+                    };
+                    let obj = match f.await.map_err(|err| ctx.set_error_path(err)) {
+                        ::std::result::Result::Ok(obj) => obj,
+                        ::std::result::Result::Err(err) => #on_error,
+                    };
+                    return #resolve_value;
                 }
             } else {
                 quote! {
                     #(#get_params)*
                     #sync_guard
                     let obj = #resolve_obj.map_err(|err| ctx.set_error_path(err))?;
-                    return #crate_name::resolver_utils::resolve_simple_field_value(ctx, &obj).await;
+                    return #resolve_value;
                 }
             };
+
+            if method_args.batch {
+                let slot = batch_fields.len() as u16;
+                let values = batch_call(quote!(objects));
+                let on_error = if null_on_error {
+                    quote!(::std::result::Result::Ok(
+                        #crate_name::resolver_utils::null_batch_values(ctx, paths, err)
+                    ))
+                } else {
+                    quote!(::std::result::Result::Err(err))
+                };
+                batch_resolvers.push(quote! {
+                    #slot => ::std::boxed::Box::pin(async move {
+                        let ctx = &ctx;
+                        let values = async move {
+                            #(#get_params)*
+                            #async_guard
+                            ::std::result::Result::Ok::<_, #crate_name::ServerError>(#values)
+                        };
+                        let values = match values.await {
+                            ::std::result::Result::Ok(values) => values,
+                            ::std::result::Result::Err(err) => return #on_error,
+                        };
+                        #crate_name::resolver_utils::resolve_batch_values(ctx, paths, values).await
+                    }),
+                });
+                batch_fields.push(field_name.clone());
+            }
 
             resolvers.push(quote! {
                 #(#cfg_attrs)*
@@ -630,17 +734,50 @@ pub fn generate(
         }
     }
 
-    let expanded = quote! {
-        #item_impl
+    let field_list = match static_fields {
+        Some(fields) => quote! {
+            const FIELD_LIST: #crate_name::registry::FieldList =
+                #crate_name::registry::FieldList::Static(&[ #(#fields),* ]);
 
-        #[allow(clippy::all, clippy::pedantic)]
-        #boxed_trait
-        impl #generics #crate_name::ComplexObject for #self_ty #where_clause {
+            fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(::std::string::String, #crate_name::registry::MetaField)> {
+                <Self as #crate_name::ComplexObject>::FIELD_LIST.build(registry)
+            }
+        },
+        None => quote! {
             fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(::std::string::String, #crate_name::registry::MetaField)> {
                 let mut fields = ::std::vec::Vec::new();
                 #(#schema_fields)*
                 fields
             }
+        },
+    };
+
+    let batch = (!batch_fields.is_empty()).then(|| {
+        quote! {
+            const BATCH_FIELDS: &'static [&'static ::std::primitive::str] = &[#(#batch_fields),*];
+
+            fn resolve_batch<'__batch>(
+                objects: &'__batch [&'__batch Self],
+                slot: ::std::primitive::u16,
+                ctx: #crate_name::Context<'__batch>,
+                paths: &'__batch [#crate_name::QueryPathNode<'__batch>],
+            ) -> #crate_name::resolver_utils::BoxColumn<'__batch> {
+                match slot {
+                    #(#batch_resolvers)*
+                    _ => ::std::unreachable!(),
+                }
+            }
+        }
+    });
+
+    let expanded = quote! {
+        #item_impl
+
+        #[allow(clippy::all, clippy::pedantic)]
+        impl #generics #crate_name::ComplexObject for #self_ty #where_clause {
+            #field_list
+
+            #batch
 
             async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
                 #(#resolvers)*
@@ -650,4 +787,45 @@ pub fn generate(
     };
 
     Ok(expanded.into())
+}
+
+/// Takes the first parameter of a `batch` resolver, the objects, and puts a
+/// `self` in its place, as every other resolver has.
+fn take_batch_objects(method: &mut ImplItemFn) -> Result<FnArg, Error> {
+    if method.sig.asyncness.is_none() {
+        return Err(Error::new_spanned(
+            &method.sig,
+            "A batch resolver must be async.",
+        ));
+    }
+    if let Some(attr) = get_cfg_attrs(&method.attrs).first() {
+        return Err(Error::new_spanned(
+            attr,
+            "A batch resolver cannot be left out with `cfg`.",
+        ));
+    }
+    match method.sig.inputs.first_mut() {
+        Some(first @ FnArg::Typed(_)) => Ok(std::mem::replace(first, syn::parse_quote!(&self))),
+        _ => Err(Error::new_spanned(
+            &method.sig,
+            "The first parameter of a batch resolver must be the objects: `objects: &[&Self]`.",
+        )),
+    }
+}
+
+/// The type of the field a `batch` resolver is for: what it returns a `Vec` of.
+fn batch_value_type(ty: &OutputType<'_>) -> Result<Type, Error> {
+    let ty = ty.value_type();
+    if let Type::Path(path) = &ty
+        && let Some(last) = path.path.segments.last()
+        && last.ident == "Vec"
+        && let PathArguments::AngleBracketed(args) = &last.arguments
+        && let Some(GenericArgument::Type(value)) = args.args.first()
+    {
+        return Ok(value.clone());
+    }
+    Err(Error::new_spanned(
+        &ty,
+        "A batch resolver must return a `Vec` with one value for each object.",
+    ))
 }

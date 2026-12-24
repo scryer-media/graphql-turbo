@@ -28,6 +28,7 @@ macro_rules! recursion_depth {
 }
 
 mod executable;
+mod fast;
 #[allow(clippy::redundant_static_lifetimes)]
 #[rustfmt::skip]
 #[allow(dead_code)]
@@ -301,7 +302,7 @@ fn parse_directive(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Posi
     Ok(Positioned::new(
         Directive {
             name,
-            arguments: arguments.unwrap_or_default(),
+            arguments: arguments.unwrap_or_default().into(),
         },
         pos,
     ))

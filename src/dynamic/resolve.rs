@@ -409,6 +409,7 @@ pub(super) fn collect_fields(
                         }
                         let fragment = ctx
                             .query_env
+                            .prepared
                             .fragments
                             .get(&spread.node.fragment_name.node)
                             .ok_or_else(|| {

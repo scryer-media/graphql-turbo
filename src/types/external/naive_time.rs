@@ -1,6 +1,6 @@
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 #[Scalar(internal)]
 /// ISO 8601 calendar date without timezone.
@@ -20,6 +20,10 @@ impl ScalarType for NaiveDate {
 
     fn to_value(&self) -> Value {
         Value::String(self.format("%Y-%m-%d").to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self.format("%Y-%m-%d"));
     }
 }
 
@@ -42,6 +46,10 @@ impl ScalarType for NaiveTime {
     fn to_value(&self) -> Value {
         Value::String(self.format("%H:%M:%S%.f").to_string())
     }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self.format("%H:%M:%S%.f"));
+    }
 }
 
 #[Scalar(internal)]
@@ -60,5 +68,9 @@ impl ScalarType for NaiveDateTime {
 
     fn to_value(&self) -> Value {
         Value::String(self.format("%Y-%m-%dT%H:%M:%S%.f").to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self.format("%Y-%m-%dT%H:%M:%S%.f"));
     }
 }

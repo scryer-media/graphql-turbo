@@ -6,10 +6,11 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueResult, OutputType, Positioned, ServerResult, Value,
-    from_value,
+    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
+    ServerResult, Value, from_value,
     parser::types::Field,
     registry::{MetaType, MetaTypeId, Registry},
+    resolver_utils::WriteScope,
     to_value,
 };
 
@@ -75,7 +76,6 @@ impl<T: DeserializeOwned + Serialize + Send + Sync> InputType for Json<T> {
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl<T: Serialize + Send + Sync> OutputType for Json<T> {
     fn type_name() -> Cow<'static, str> {
         Cow::Borrowed("JSON")
@@ -93,6 +93,16 @@ impl<T: Serialize + Send + Sync> OutputType for Json<T> {
             directive_invocations: Default::default(),
             requires_scopes: Default::default(),
         })
+    }
+
+    fn write_now(
+        &self,
+        _scope: WriteScope<'_>,
+        _field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        out.value(&to_value(&self.0).ok().unwrap_or_default());
+        true
     }
 
     async fn resolve(
@@ -140,7 +150,6 @@ impl InputType for serde_json::Value {
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl OutputType for serde_json::Value {
     fn type_name() -> Cow<'static, str> {
         Cow::Borrowed("JSON")
@@ -160,6 +169,16 @@ impl OutputType for serde_json::Value {
                 requires_scopes: Default::default(),
             }
         })
+    }
+
+    fn write_now(
+        &self,
+        _scope: WriteScope<'_>,
+        _field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        out.value(&to_value(self).ok().unwrap_or_default());
+        true
     }
 
     async fn resolve(

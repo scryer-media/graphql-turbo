@@ -8,14 +8,15 @@ use syn::{Error, LifetimeParam, Type, visit::Visit, visit_mut::VisitMut};
 
 use crate::{
     args::{self, RenameTarget},
+    static_desc,
     utils::{
-        GeneratorResult, RemoveLifetime, gen_boxed_trait, get_crate_path, get_rustdoc, visible_fn,
+        GeneratorResult, RemoveLifetime, gen_erased_container, get_crate_path, get_rustdoc,
+        visible_fn,
     },
 };
 
 pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&union_args.crate_path, union_args.internal);
-    let boxed_trait = gen_boxed_trait(&crate_name);
     let ident = &union_args.ident;
     let type_params = union_args.generics.type_params().collect::<Vec<_>>();
     let (impl_generics, ty_generics, where_clause) = union_args.generics.split_for_impl();
@@ -65,6 +66,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
     }
 
     let mut collect_all_fields = Vec::new();
+    let mut write_now = Vec::new();
 
     for variant in s {
         let enum_name = &variant.ident;
@@ -142,6 +144,9 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
             collect_all_fields.push(quote! {
                 #ident::#enum_name(obj) => obj.collect_all_fields(ctx, fields)
             });
+            write_now.push(quote! {
+                #ident::#enum_name(obj) => #crate_name::OutputType::write_now(obj, scope, field, out)
+            });
         } else {
             return Err(Error::new_spanned(ty, "Invalid type").into());
         }
@@ -204,41 +209,57 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
     })
     };
 
+    let static_desc = (union_args.generics.params.is_empty()
+        && union_args.concretes.is_empty()
+        && !union_args.name_type
+        && lazy_types.iter().all(|lazy| !lazy.flatten))
+    .then(|| {
+        let self_type: Type = syn::parse_quote!(#ident);
+        let members = lazy_types
+            .iter()
+            .map(|lazy| {
+                let ty = static_desc::static_type(&lazy.ty, Some(&self_type))?;
+                Some(static_desc::type_ref(&crate_name, &ty, false))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let description = static_desc::doc_literal(&union_args.attrs).ok()?;
+        let description = static_desc::opt_str(description.as_deref());
+        let name = union_args
+            .name
+            .clone()
+            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+        let visible = static_desc::visible(&union_args.visible)?;
+        let tags = static_desc::str_slice(&union_args.tags);
+        Some(static_desc::type_ref_const(
+            &crate_name,
+            &ident.to_string(),
+            quote! {
+                name: #name,
+                description: #description,
+                kind: #crate_name::registry::TypeDescKind::Union(#crate_name::registry::UnionDesc {
+                    possible_types: &[ #(#members),* ],
+                    visible: #visible,
+                    inaccessible: #inaccessible,
+                    tags: #tags,
+                }),
+            },
+        ))
+    })
+    .flatten();
+
     let expanded = if union_args.concretes.is_empty() {
+        let (erased_impl, resolve_erased, _) = gen_erased_container(
+            &crate_name,
+            &quote!(#ident #ty_generics),
+            &union_args.generics,
+            false,
+        );
         let get_introspection_typename = get_introspection_typename(lazy_types.clone());
         let registry_types = registry_types(lazy_types.clone());
         let possible_types = possible_types(lazy_types.clone());
-
-        quote! {
-            #(#type_into_impls)*
-
-            #[allow(clippy::all, clippy::pedantic)]
-            #boxed_trait
-            impl #impl_generics #crate_name::resolver_utils::ContainerType for #ident #ty_generics #where_clause {
-                async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
-                    ::std::result::Result::Ok(::std::option::Option::None)
-                }
-
-                fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
-                    match self {
-                        #(#collect_all_fields),*
-                    }
-                }
-            }
-
-            #[allow(clippy::all, clippy::pedantic)]
-            #boxed_trait
-            impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
-                fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                    #gql_typename
-                }
-
-                fn introspection_type_name(&self) -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                    match self {
-                        #(#get_introspection_typename),*
-                    }
-                }
-
+        let create_type_info = match &static_desc {
+            Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
+            None => quote! {
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
                     registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
                         #(#registry_types)*
@@ -259,11 +280,60 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                         }
                     })
                 }
+            },
+        };
 
-                async fn resolve(&self, ctx: &#crate_name::ContextSelectionSet<'_>, _field: &#crate_name::Positioned<#crate_name::parser::types::Field>) -> #crate_name::ServerResult<#crate_name::Value> {
-                    #crate_name::resolver_utils::resolve_container(ctx, self).await
+        quote! {
+            #(#type_into_impls)*
+
+            #[allow(clippy::all, clippy::pedantic)]
+            impl #impl_generics #crate_name::resolver_utils::ContainerType for #ident #ty_generics #where_clause {
+                async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
+                    ::std::result::Result::Ok(::std::option::Option::None)
+                }
+
+                fn is_abstract() -> bool {
+                    true
+                }
+
+                fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
+                    match self {
+                        #(#collect_all_fields),*
+                    }
                 }
             }
+
+            #[allow(clippy::all, clippy::pedantic)]
+            impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
+                fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+                    #gql_typename
+                }
+
+                fn introspection_type_name(&self) -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+                    match self {
+                        #(#get_introspection_typename),*
+                    }
+                }
+
+                #static_desc
+
+                #create_type_info
+
+                fn write_now(
+                    &self,
+                    scope: #crate_name::resolver_utils::WriteScope<'_>,
+                    field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                    out: &mut #crate_name::JsonWriter,
+                ) -> bool {
+                    match self {
+                        #(#write_now),*
+                    }
+                }
+
+                #resolve_erased
+            }
+
+            #erased_impl
 
             impl #impl_generics #crate_name::UnionType for #ident #ty_generics #where_clause {}
         }
@@ -363,13 +433,16 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
 
             let expanded = quote! {
                 #[allow(clippy::all, clippy::pedantic)]
-                #boxed_trait
                 impl #def_bounds #crate_name::resolver_utils::ContainerType for #concrete_type {
                     async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
                         ::std::result::Result::Ok(::std::option::Option::None)
                     }
 
-                    fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
+                    fn is_abstract() -> bool {
+                    true
+                }
+
+                fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
                         match self {
                             #(#collect_all_fields),*
                         }
@@ -377,7 +450,6 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                 }
 
                 #[allow(clippy::all, clippy::pedantic)]
-                #boxed_trait
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
                     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                         ::std::borrow::Cow::Borrowed(#gql_typename)
@@ -409,6 +481,17 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                             }
                         })
                     }
+
+                fn write_now(
+                    &self,
+                    scope: #crate_name::resolver_utils::WriteScope<'_>,
+                    field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                    out: &mut #crate_name::JsonWriter,
+                ) -> bool {
+                    match self {
+                        #(#write_now),*
+                    }
+                }
 
                     async fn resolve(&self, ctx: &#crate_name::ContextSelectionSet<'_>, _field: &#crate_name::Positioned<#crate_name::parser::types::Field>) -> #crate_name::ServerResult<#crate_name::Value> {
                         #crate_name::resolver_utils::resolve_container(ctx, self).await

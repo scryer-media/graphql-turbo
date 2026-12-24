@@ -1,0 +1,121 @@
+//! What a schema keeps of the queries it has seen, for queries that are made to
+//! take a lot. On its own, since it counts every allocation of the process.
+
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    num::NonZeroUsize,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use async_graphql::{EmptyMutation, EmptySubscription, Object, Request, Schema, Variables};
+
+struct Counting;
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
+        PEAK.fetch_max(live, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        unsafe { System.dealloc(memory, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+const KB: usize = 1024;
+
+struct Node;
+
+#[Object]
+impl Node {
+    async fn node(&self) -> Node {
+        Node
+    }
+
+    async fn len(&self, text: String) -> usize {
+        text.len()
+    }
+}
+
+/// Runs the requests on a schema of their own. Returns the most memory they
+/// took at once, and what the schema still holds after them.
+async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
+    let schema = Schema::build(Node, EmptyMutation, EmptySubscription)
+        .document_cache(NonZeroUsize::new(64).unwrap())
+        .finish();
+    // What the first request sets up is not about the query.
+    schema.execute("{ node { __typename } }").await;
+    let before = LIVE.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    for request in requests {
+        let response = schema.execute(request).await;
+        assert_eq!(response.errors, []);
+    }
+    let peak = PEAK.load(Ordering::Relaxed) - before;
+    (peak, LIVE.load(Ordering::Relaxed).saturating_sub(before))
+}
+
+#[tokio::test]
+async fn plans_take_little_memory() {
+    let text = "x".repeat(100 * KB);
+
+    // A long argument far down is not copied into the plan of every level.
+    let deep = format!(
+        r#"{}len(text: "{text}"){}"#,
+        "{ node ".repeat(25) + "{ ",
+        "}".repeat(26)
+    );
+    let (_, kept) = run(std::iter::once_with(|| Request::new(&deep))).await;
+    assert!(kept < 300 * KB, "a deep query keeps {} KB", kept / KB);
+
+    // Nor into every place a fragment is used, not even while it runs.
+    let uses: String = (0..500)
+        .map(|n| format!("a{n}: node {{ ...F }} "))
+        .collect();
+    let wide = format!(r#"{{ {uses} }} fragment F on Node {{ len(text: "{text}") }}"#);
+    let (peak, kept) = run(std::iter::once_with(|| Request::new(&wide))).await;
+    assert!(peak < 3000 * KB, "a wide query takes {} KB", peak / KB);
+    assert!(kept < 1500 * KB, "a wide query keeps {} KB", kept / KB);
+
+    // Fragments that double at every level make a small text a huge plan.
+    let doubling = |seed: usize| {
+        let levels: String = (0..11)
+            .map(|n| {
+                let next = n + 1;
+                format!(
+                    "fragment F{n} on Node {{ a: node {{ ...F{next} }} b: node {{ ...F{next} }} }} "
+                )
+            })
+            .collect();
+        format!("query Q{seed} {{ ...F0 }} {levels} fragment F11 on Node {{ __typename }}")
+    };
+    let (_, kept) = run((0..8).map(|seed| Request::new(doubling(seed)))).await;
+    assert!(kept < 1000 * KB, "small texts keep {} KB", kept / KB);
+
+    // The variables that pick what is skipped do not add up without end.
+    let fields: String = (0..300)
+        .map(|n| format!("a{n}: node @include(if: $v{}) {{ __typename }} ", n % 6))
+        .collect();
+    let query = format!(
+        "query({}) {{ __typename {fields} }}",
+        (0..6)
+            .map(|n| format!("$v{n}: Boolean! "))
+            .collect::<String>()
+    );
+    let (_, kept) = run((0..64).map(|bits| {
+        let variables = (0..6)
+            .map(|n| (format!("v{n}"), (bits >> n & 1 == 1).into()))
+            .collect::<serde_json::Map<_, _>>();
+        Request::new(&query).variables(Variables::from_json(variables.into()))
+    }))
+    .await;
+    assert!(kept < 3000 * KB, "skipped fields keep {} KB", kept / KB);
+}

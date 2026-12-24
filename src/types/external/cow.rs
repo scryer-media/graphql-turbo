@@ -2,9 +2,11 @@ use std::borrow::Cow;
 
 use async_graphql_parser::types::Field;
 
-use crate::{ContextSelectionSet, OutputType, Positioned, ServerResult, Value, registry};
+use crate::{
+    ContextSelectionSet, JsonWriter, OutputType, Positioned, ServerResult, Value, registry,
+    resolver_utils::WriteScope,
+};
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl<T> OutputType for Cow<'_, T>
 where
     T: OutputType + ToOwned + ?Sized,
@@ -18,12 +20,22 @@ where
         <T as OutputType>::create_type_info(registry)
     }
 
-    async fn resolve(
+    fn write_now(
         &self,
-        ctx: &ContextSelectionSet<'_>,
+        scope: WriteScope<'_>,
         field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        self.as_ref().resolve(ctx, field).await
+        out: &mut JsonWriter,
+    ) -> bool {
+        self.as_ref().write_now(scope, field, out)
+    }
+
+    // Returns the inner future rather than wrapping it in another state machine.
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ContextSelectionSet<'a>,
+        field: &'a Positioned<Field>,
+    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
+        self.as_ref().resolve(ctx, field)
     }
 }
 

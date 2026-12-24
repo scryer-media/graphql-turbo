@@ -1,6 +1,6 @@
 use std::{pin::pin, time::Duration};
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::Bytes;
 use futures_util::{FutureExt, Stream, StreamExt, stream::BoxStream};
 use mime::Mime;
 
@@ -32,14 +32,8 @@ where
                 item = input.next() => {
                     match item {
                         Some(resp) => {
-                            let data = BytesMut::new();
-                            let mut writer = data.writer();
-                            if serde_json::to_writer(&mut writer, &resp).is_err() {
-                                continue;
-                            }
-
                             yielder.yield_item(PART_HEADER.clone()).await;
-                            yielder.yield_item(writer.into_inner().freeze()).await;
+                            yielder.yield_item(Bytes::from(resp.to_json())).await;
                             yielder.yield_item(CRLF.clone()).await;
                         }
                         None => break,

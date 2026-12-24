@@ -1,6 +1,7 @@
 use std::{
     any::{Any, TypeId},
     collections::{HashMap, HashSet},
+    num::NonZeroUsize,
     ops::Deref,
     sync::Arc,
 };
@@ -10,14 +11,15 @@ use futures_util::stream::{self, BoxStream, FuturesOrdered, StreamExt};
 
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, EmptySubscription,
-    Executor, InputType, Name, ObjectType, OutputType, QueryEnv, Request, Response, ServerError,
-    ServerResult, SubscriptionType, Variables,
+    Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response, ServerError,
+    ServerResult, SubscriptionType,
     context::{Data, QueryEnvInner},
     custom_directive::CustomDirectiveFactory,
+    document_cache::{DocumentCache, Prepared, PreparedOperation},
     extensions::{ExtensionFactory, Extensions},
     parser::{
         Positioned, parse_query,
-        types::{Directive, DocumentOperations, OperationType, Selection, SelectionSet},
+        types::{OperationType, Selection, SelectionSet},
     },
     registry::{Registry, SDLExportOptions},
     resolver_utils::{resolve_container, resolve_container_serial},
@@ -51,6 +53,7 @@ pub struct SchemaBuilder<Query, Mutation, Subscription> {
     recursive_depth: usize,
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
+    document_cache: Option<DocumentCache>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
 }
@@ -104,6 +107,21 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
         self.max_aliases = Some(max_aliases);
+        self
+    }
+
+    /// Remember the documents of the last `capacity` different queries that
+    /// passed validation, so that the same query text is not parsed and checked
+    /// against the schema again.
+    ///
+    /// The limits, and the rule that checks the values of variables, still run
+    /// for every request. An [`Extension`](crate::extensions::Extension) that
+    /// changes the document in `parse_query` still sees every request's, but the
+    /// changed document is not checked again for a query text that passed
+    /// before. By default nothing is remembered.
+    #[must_use]
+    pub fn document_cache(mut self, capacity: NonZeroUsize) -> Self {
+        self.document_cache = Some(DocumentCache::new(capacity));
         self
     }
 
@@ -283,6 +301,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
             recursive_depth: self.recursive_depth,
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
+            document_cache: self.document_cache,
             extensions: self.extensions,
             env: SchemaEnv(Arc::new(SchemaEnvInner {
                 registry: self.registry,
@@ -323,6 +342,7 @@ pub struct SchemaInner<Query, Mutation, Subscription> {
     pub(crate) recursive_depth: usize,
     pub(crate) max_directives: Option<usize>,
     pub(crate) max_aliases: Option<usize>,
+    pub(crate) document_cache: Option<DocumentCache>,
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
     pub(crate) env: SchemaEnv,
 }
@@ -403,6 +423,7 @@ where
             recursive_depth: 32,
             max_directives: None,
             max_aliases: None,
+            document_cache: None,
             extensions: Default::default(),
             custom_directives: Default::default(),
         }
@@ -492,13 +513,13 @@ where
         let ctx = ContextBase {
             path_node: None,
             is_for_introspection: false,
-            item: &env.operation.node.selection_set,
+            item: &env.prepared.operation.node.selection_set,
             schema_env: &self.0.env,
             query_env: &env,
             execute_data,
         };
 
-        let res = match &env.operation.node.ty {
+        let res = match &env.prepared.operation.node.ty {
             OperationType::Query => resolve_container(&ctx, &self.0.query).await,
             OperationType::Mutation => {
                 if self.0.env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
@@ -544,6 +565,7 @@ where
                     self.0.max_aliases,
                     self.0.complexity,
                     self.0.depth,
+                    self.0.document_cache.as_ref(),
                 )
                 .await
                 {
@@ -607,6 +629,7 @@ where
                     schema.0.max_aliases,
                     schema.0.complexity,
                     schema.0.depth,
+                    schema.0.document_cache.as_ref(),
                 )
                 .await
                 {
@@ -617,7 +640,7 @@ where
                     }
                 };
 
-                if env.operation.node.ty != OperationType::Subscription {
+                if env.prepared.operation.node.ty != OperationType::Subscription {
                     let f = |execute_data: Option<Data>| {
                         let env = env.clone();
                         let schema = schema.clone();
@@ -642,7 +665,7 @@ where
                 let ctx = env.create_context(
                     &schema.0.env,
                     None,
-                    &env.operation.node.selection_set,
+                    &env.prepared.operation.node.selection_set,
                     None,
                 );
 
@@ -683,7 +706,6 @@ where
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl<Query, Mutation, Subscription> Executor for Schema<Query, Mutation, Subscription>
 where
     Query: ObjectType + 'static,
@@ -883,81 +905,6 @@ fn check_recursive_depth(doc: &ExecutableDocument, max_depth: usize) -> ServerRe
     Ok(())
 }
 
-fn remove_skipped_selection(
-    selection_set: &mut SelectionSet,
-    variables: &Variables,
-    variable_defaults: &HashMap<Name, bool>,
-) {
-    fn is_skipped(
-        directives: &[Positioned<Directive>],
-        variables: &Variables,
-        variable_defaults: &HashMap<Name, bool>,
-    ) -> bool {
-        for directive in directives {
-            let include = match &*directive.node.name.node {
-                "skip" => false,
-                "include" => true,
-                _ => continue,
-            };
-
-            if let Some(condition_input) = directive.node.get_argument("if") {
-                let value = condition_input
-                    .node
-                    .clone()
-                    .into_const_with(|name| {
-                        variables
-                            .get(&name)
-                            .cloned()
-                            .or_else(|| {
-                                variable_defaults
-                                    .get(&name)
-                                    .copied()
-                                    .map(async_graphql_value::ConstValue::Boolean)
-                            })
-                            .ok_or(())
-                    })
-                    .ok();
-                let value: bool = InputType::parse(value).unwrap_or_default();
-                if include != value {
-                    return true;
-                }
-            }
-        }
-
-        false
-    }
-
-    selection_set
-        .items
-        .retain(|selection| !is_skipped(selection.node.directives(), variables, variable_defaults));
-
-    for selection in &mut selection_set.items {
-        selection.node.directives_mut().retain(|directive| {
-            directive.node.name.node != "skip" && directive.node.name.node != "include"
-        });
-    }
-
-    for selection in &mut selection_set.items {
-        match &mut selection.node {
-            Selection::Field(field) => {
-                remove_skipped_selection(
-                    &mut field.node.selection_set.node,
-                    variables,
-                    variable_defaults,
-                );
-            }
-            Selection::FragmentSpread(_) => {}
-            Selection::InlineFragment(inline_fragment) => {
-                remove_skipped_selection(
-                    &mut inline_fragment.node.selection_set.node,
-                    variables,
-                    variable_defaults,
-                );
-            }
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare_request(
     mut extensions: Extensions,
@@ -970,15 +917,27 @@ pub(crate) async fn prepare_request(
     max_aliases: Option<usize>,
     complexity: Option<usize>,
     depth: Option<usize>,
+    documents: Option<&DocumentCache>,
 ) -> Result<(QueryEnv, CacheControl), Vec<ServerError>> {
     let mut request = extensions.prepare_request(request).await?;
     let query_data = Arc::new(std::mem::take(&mut request.data));
     extensions.attach_query_data(query_data.clone());
 
-    let mut document = {
+    // A document the client parsed itself says nothing about the query text.
+    let documents = documents.filter(|_| request.parsed_query.is_none());
+    let known = documents.and_then(|documents| documents.get(&request.query));
+    let known_document = known.as_ref().map(|known| known.document.clone());
+    // What to remember if this one turns out valid.
+    let mut parsed = None;
+
+    let document = {
         let query = &request.query;
         let parsed_doc = request.parsed_query.take();
+        let parsed = &mut parsed;
         let fut_parse = async move {
+            if let Some(known) = known_document {
+                return Ok(known);
+            }
             let doc = match parsed_doc {
                 Some(parsed_doc) => parsed_doc,
                 None => parse_query(query)?,
@@ -990,6 +949,10 @@ pub(crate) async fn prepare_request(
 
             if let Some(max_aliases) = max_aliases {
                 check_alias_count(&doc, max_aliases)?;
+            }
+            let doc = Arc::new(doc);
+            if documents.is_some() {
+                *parsed = Some(doc.clone());
             }
 
             Ok(doc)
@@ -1011,78 +974,34 @@ pub(crate) async fn prepare_request(
                 validation_mode,
                 complexity,
                 depth,
+                known.as_deref(),
             )
         };
         futures_util::pin_mut!(validation_fut);
         extensions.validation(&mut validation_fut).await?
     };
+    let known = known.or_else(|| Some(documents?.insert(&request.query, parsed?)));
 
-    let operation = if let Some(operation_name) = &request.operation_name {
-        match document.operations {
-            DocumentOperations::Single(_) => None,
-            DocumentOperations::Multiple(mut operations) => operations
-                .remove(operation_name.as_str())
-                .map(|operation| (Some(operation_name.clone()), operation)),
+    let operation_name = request.operation_name.as_deref();
+    let prepared = match known {
+        // An extension may have put another document in its place.
+        Some(known) if Arc::ptr_eq(&known.document, &document) => {
+            known.prepare(operation_name, &request.variables)
         }
-        .ok_or_else(|| {
-            ServerError::new(
-                format!(r#"Unknown operation named "{}""#, operation_name),
-                None,
-            )
-        })
-    } else {
-        match document.operations {
-            DocumentOperations::Single(operation) => Ok((None, operation)),
-            DocumentOperations::Multiple(map) if map.len() == 1 => {
-                let (operation_name, operation) = map.into_iter().next().unwrap();
-                Ok((Some(operation_name.to_string()), operation))
-            }
-            DocumentOperations::Multiple(_) => Err(ServerError::new(
-                "Operation name required in request.",
-                None,
-            )),
-        }
-    };
-
-    let (operation_name, mut operation) = operation.map_err(|err| vec![err])?;
-
-    let variable_defaults = operation
-        .node
-        .variable_definitions
-        .iter()
-        .filter_map(|def| {
-            def.node
-                .default_value
-                .as_ref()
-                .and_then(|value| match &value.node {
-                    async_graphql_value::ConstValue::Boolean(value) => {
-                        Some((def.node.name.node.clone(), *value))
-                    }
-                    _ => None,
-                })
-        })
-        .collect::<HashMap<_, _>>();
-
-    // remove skipped fields
-    for fragment in document.fragments.values_mut() {
-        remove_skipped_selection(
-            &mut fragment.node.selection_set.node,
-            &request.variables,
-            &variable_defaults,
-        );
+        _ => PreparedOperation::new(
+            Arc::unwrap_or_clone(document),
+            operation_name,
+            Some(&request.variables),
+        )
+        .map(Prepared::once),
     }
-    remove_skipped_selection(
-        &mut operation.node.selection_set.node,
-        &request.variables,
-        &variable_defaults,
-    );
+    .map_err(|err| vec![err])?;
 
     let env = QueryEnvInner {
         extensions,
         variables: request.variables,
-        operation_name,
-        operation,
-        fragments: document.fragments,
+        operation_name: prepared.name.clone(),
+        prepared,
         uploads: request.uploads,
         session_data,
         query_data,

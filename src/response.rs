@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use async_graphql_value::JsonPieces;
 use serde::{Deserialize, Serialize};
 
 use crate::{CacheControl, Result, ServerError, Value};
@@ -73,6 +74,89 @@ impl Response {
         }
     }
 
+    /// The response as JSON.
+    ///
+    /// The same text as serializing it gives, but faster: what the resolvers
+    /// wrote is copied as it is.
+    #[must_use]
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.data.json_size_hint() + 64);
+        self.start_json(&mut out);
+        self.data.write_json(&mut out);
+        self.end_json(&mut out);
+        out
+    }
+
+    /// The response as JSON, the same text as [`Response::to_json`] gives. When
+    /// the answer is long, this does not copy it.
+    #[must_use]
+    pub fn into_json_text(mut self) -> Vec<u8> {
+        let (mut before, mut after) = (Vec::with_capacity(64), Vec::new());
+        self.start_json(&mut before);
+        self.end_json(&mut after);
+        std::mem::take(&mut self.data).into_json_between(before, &after)
+    }
+
+    /// Writes the response as JSON, the same text as [`Response::to_json`]
+    /// gives, without putting all of it in memory first. For a compressor,
+    /// which only needs to read it once.
+    ///
+    /// # Errors
+    ///
+    /// When `out` returns one.
+    pub fn write_json(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        let mut pieces = JsonPieces::new(out);
+        self.write_pieces(&mut pieces);
+        pieces.finish()
+    }
+
+    fn write_pieces(&self, pieces: &mut JsonPieces<'_>) {
+        let mut around = Vec::new();
+        self.start_json(&mut around);
+        pieces.raw(&around);
+        pieces.value(&self.data);
+        around.clear();
+        self.end_json(&mut around);
+        pieces.raw(&around);
+    }
+
+    /// About how long the JSON is, without writing it. Never much longer than
+    /// it is.
+    #[must_use]
+    pub fn json_size_hint(&self) -> usize {
+        self.data.json_size_hint()
+    }
+
+    /// Writes what comes before the data.
+    fn start_json(&self, out: &mut Vec<u8>) {
+        out.push(b'{');
+        if !self.errors.is_empty() {
+            out.extend_from_slice(b"\"errors\":");
+            // An error is made of strings, numbers and values, which all
+            // serialize, and memory does not fail to take them.
+            let _ = serde_json::to_writer(&mut *out, &self.errors);
+            out.push(b',');
+        }
+        out.extend_from_slice(b"\"data\":");
+    }
+
+    /// Writes what comes after the data.
+    fn end_json(&self, out: &mut Vec<u8>) {
+        if !self.extensions.is_empty() {
+            out.extend_from_slice(b",\"extensions\":{");
+            for (idx, (name, value)) in self.extensions.iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                let _ = serde_json::to_writer(&mut *out, name);
+                out.push(b':');
+                value.write_json(out);
+            }
+            out.push(b'}');
+        }
+        out.push(b'}');
+    }
+
     /// Returns `true` if the response is ok.
     #[inline]
     pub fn is_ok(&self) -> bool {
@@ -110,6 +194,69 @@ pub enum BatchResponse {
 }
 
 impl BatchResponse {
+    /// The response as JSON. See [`Response::to_json`].
+    #[must_use]
+    pub fn to_json(&self) -> Vec<u8> {
+        match self {
+            BatchResponse::Single(response) => response.to_json(),
+            BatchResponse::Batch(responses) => {
+                let mut out = vec![b'['];
+                for (idx, response) in responses.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(b',');
+                    }
+                    response.start_json(&mut out);
+                    response.data.write_json(&mut out);
+                    response.end_json(&mut out);
+                }
+                out.push(b']');
+                out
+            }
+        }
+    }
+
+    /// The response as JSON, without copying a long one. See
+    /// [`Response::into_json_text`].
+    #[must_use]
+    pub fn into_json_text(self) -> Vec<u8> {
+        match self {
+            BatchResponse::Single(response) => response.into_json_text(),
+            batch @ BatchResponse::Batch(_) => batch.to_json(),
+        }
+    }
+
+    /// Writes the response as JSON. See [`Response::write_json`].
+    ///
+    /// # Errors
+    ///
+    /// When `out` returns one.
+    pub fn write_json(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        let mut pieces = JsonPieces::new(out);
+        match self {
+            BatchResponse::Single(response) => response.write_pieces(&mut pieces),
+            BatchResponse::Batch(responses) => {
+                pieces.raw(b"[");
+                for (idx, response) in responses.iter().enumerate() {
+                    if idx > 0 {
+                        pieces.raw(b",");
+                    }
+                    response.write_pieces(&mut pieces);
+                }
+                pieces.raw(b"]");
+            }
+        }
+        pieces.finish()
+    }
+
+    /// About how long the JSON is. See [`Response::json_size_hint`].
+    #[must_use]
+    pub fn json_size_hint(&self) -> usize {
+        match self {
+            BatchResponse::Single(response) => response.json_size_hint(),
+            BatchResponse::Batch(responses) => responses.iter().map(Response::json_size_hint).sum(),
+        }
+    }
+
     /// Gets cache control value
     pub fn cache_control(&self) -> CacheControl {
         match self {
@@ -188,6 +335,27 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&resp).unwrap(),
             r#"[{"data":true},{"data":"1"}]"#
+        );
+    }
+
+    #[test]
+    fn test_to_json_is_what_serializing_gives() {
+        let mut full = Response::new(crate::value!({"a": [1, 2.5, null, "x\"y"]}))
+            .extension("cost", Value::from(3))
+            .extension("a \"name\"", Value::Null);
+        full.errors.push(ServerError::new("Test error", None));
+        let plain = Response::new(Value::Boolean(true));
+
+        for response in [&full, &plain] {
+            assert_eq!(
+                String::from_utf8(response.to_json()).unwrap(),
+                serde_json::to_string(response).unwrap()
+            );
+        }
+        let batch = BatchResponse::Batch(vec![full, plain]);
+        assert_eq!(
+            String::from_utf8(batch.to_json()).unwrap(),
+            serde_json::to_string(&batch).unwrap()
         );
     }
 

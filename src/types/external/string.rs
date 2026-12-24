@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    Scalar, ScalarType, ServerResult, Value, parser::types::Field, registry, registry::Registry,
+    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
+    Positioned, Scalar, ScalarType, ServerResult, Value, parser::types::Field, registry,
+    registry::Registry, resolver_utils::WriteScope,
 };
 
 /// The `String` scalar type represents textual data, represented as UTF-8
@@ -23,6 +24,10 @@ impl ScalarType for String {
 
     fn to_value(&self) -> Value {
         Value::String(self.clone())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.string(self);
     }
 }
 
@@ -61,7 +66,6 @@ macro_rules! impl_input_string_for_smart_ptr {
 impl_input_string_for_smart_ptr!(Box<str>);
 impl_input_string_for_smart_ptr!(std::sync::Arc<str>);
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl OutputType for str {
     fn type_name() -> Cow<'static, str> {
         Cow::Borrowed("String")
@@ -69,6 +73,16 @@ impl OutputType for str {
 
     fn create_type_info(registry: &mut registry::Registry) -> String {
         <String as OutputType>::create_type_info(registry)
+    }
+
+    fn write_now(
+        &self,
+        _scope: WriteScope<'_>,
+        _field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        out.string(self);
+        true
     }
 
     async fn resolve(

@@ -20,10 +20,9 @@ use serde::{
 use crate::{
     Error, InputType, Lookahead, Name, OneofObjectType, PathSegment, Pos, Positioned, Result,
     ServerError, ServerResult, UploadValue, Value,
+    document_cache::Prepared,
     extensions::Extensions,
-    parser::types::{
-        Directive, Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet,
-    },
+    parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
 };
 
@@ -251,8 +250,7 @@ pub struct QueryEnvInner {
     pub extensions: Extensions,
     pub variables: Variables,
     pub operation_name: Option<String>,
-    pub operation: Positioned<OperationDefinition>,
-    pub fragments: HashMap<Name, Positioned<FragmentDefinition>>,
+    pub prepared: Prepared,
     pub uploads: Vec<UploadValue>,
     pub session_data: Arc<Data>,
     pub query_data: Arc<Data>,
@@ -340,7 +338,10 @@ impl<'a, T> ContextBase<'a, T> {
         }
     }
 
+    // Out of line: every field's resolver calls these two, and inlining them
+    // costs more code than the calls do.
     #[doc(hidden)]
+    #[inline(never)]
     pub fn with_selection_set(
         &self,
         selection_set: &'a Positioned<SelectionSet>,
@@ -356,6 +357,8 @@ impl<'a, T> ContextBase<'a, T> {
     }
 
     #[doc(hidden)]
+    #[cold]
+    #[inline(never)]
     pub fn set_error_path(&self, error: ServerError) -> ServerError {
         if let Some(node) = self.path_node {
             let mut path = Vec::new();
@@ -366,6 +369,18 @@ impl<'a, T> ContextBase<'a, T> {
                 })
             });
             ServerError { path, ..error }
+        } else {
+            error
+        }
+    }
+
+    /// Gives an error the path of this place in the query, unless it comes from
+    /// further down and has one.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn complete_error_path(&self, error: ServerError) -> ServerError {
+        if error.path.is_empty() {
+            self.set_error_path(error)
         } else {
             error
         }
@@ -562,6 +577,7 @@ impl<'a, T> ContextBase<'a, T> {
     fn var_value(&self, name: &str, pos: Pos) -> ServerResult<Option<Value>> {
         let def = self
             .query_env
+            .prepared
             .operation
             .node
             .variable_definitions
@@ -637,23 +653,32 @@ impl<'a, T> ContextBase<'a, T> {
         name: &str,
         default: Option<fn() -> Q>,
     ) -> ServerResult<(Pos, Q)> {
+        let (pos, value) = match (self.find_param_value(arguments, name)?, default) {
+            (None, Some(default)) => return Ok((Pos::default(), default())),
+            (found, _) => found.unwrap_or_default(),
+        };
+        InputType::parse(value)
+            .map(|value| (pos, value))
+            .map_err(|e| e.into_server_error(pos))
+    }
+
+    /// Finds and resolves an argument's value, or `None` when the argument is
+    /// absent. Not generic over the argument type, so it is compiled once per
+    /// context type rather than once per argument type.
+    fn find_param_value(
+        &self,
+        arguments: &[(Positioned<Name>, Positioned<InputValue>)],
+        name: &str,
+    ) -> ServerResult<Option<(Pos, Option<Value>)>> {
         let value = arguments
             .iter()
             .find(|(n, _)| n.node.as_str() == name)
             .map(|(_, value)| value)
             .cloned();
-        if value.is_none()
-            && let Some(default) = default
-        {
-            return Ok((Pos::default(), default()));
+        match value {
+            Some(value) => Ok(Some((value.pos, self.resolve_input_value(value)?))),
+            None => Ok(None),
         }
-        let (pos, value) = match value {
-            Some(value) => (value.pos, self.resolve_input_value(value)?),
-            None => (Pos::default(), None),
-        };
-        InputType::parse(value)
-            .map(|value| (pos, value))
-            .map_err(|e| e.into_server_error(pos))
     }
 
     #[doc(hidden)]
@@ -742,7 +767,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     /// }
     /// ```
     pub fn look_ahead(&self) -> Lookahead<'_> {
-        Lookahead::new(&self.query_env.fragments, &self.item.node, self)
+        Lookahead::new(&self.query_env.prepared.fragments, &self.item.node, self)
     }
 
     /// Get the current field.
@@ -788,7 +813,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     /// ```
     pub fn field(&self) -> SelectionField<'_> {
         SelectionField {
-            fragments: &self.query_env.fragments,
+            fragments: &self.query_env.prepared.fragments,
             field: &self.item.node,
             context: self,
         }

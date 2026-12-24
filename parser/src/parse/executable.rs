@@ -6,9 +6,18 @@ use super::*;
 ///
 /// Fails if the query is not a valid GraphQL document.
 pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
-    let mut pc = PositionCalculator::new(input.as_ref());
+    let input = input.as_ref();
+    match fast::parse_query(input) {
+        Some(document) => Ok(document),
+        None => parse_query_with_grammar(input),
+    }
+}
 
-    let pairs = GraphQLParser::parse(Rule::executable_document, input.as_ref())?;
+/// Parse a GraphQL query document with the pest grammar.
+pub(super) fn parse_query_with_grammar(input: &str) -> Result<ExecutableDocument> {
+    let mut pc = PositionCalculator::new(input);
+
+    let pairs = GraphQLParser::parse(Rule::executable_document, input)?;
     let items = parse_definition_items(exactly_one(pairs), &mut pc)?;
 
     let mut operations = None;
@@ -141,7 +150,7 @@ fn parse_operation_definition_item(
                 definition: OperationDefinition {
                     ty: OperationType::Query,
                     variable_definitions: Vec::new(),
-                    directives: Vec::new(),
+                    directives: Shared::default(),
                     selection_set: parse_selection_set(pair, pc, MAX_RECURSION_DEPTH)?,
                 },
             },
@@ -174,7 +183,7 @@ fn parse_named_operation_definition(
         definition: OperationDefinition {
             ty: ty.node,
             variable_definitions: variable_definitions.unwrap_or_default(),
-            directives,
+            directives: directives.into(),
             selection_set,
         },
     })
@@ -214,7 +223,7 @@ fn parse_variable_definition(
         VariableDefinition {
             name: variable,
             var_type,
-            directives,
+            directives: directives.into(),
             default_value,
         },
         pos,
@@ -231,12 +240,11 @@ fn parse_selection_set(
     let pos = pc.step(&pair);
 
     Ok(Positioned::new(
-        SelectionSet {
-            items: pair
-                .into_inner()
+        SelectionSet::new(
+            pair.into_inner()
                 .map(|pair| parse_selection(pair, pc, remaining_depth))
                 .collect::<Result<_>>()?,
-        },
+        ),
         pos,
     ))
 }
@@ -290,8 +298,8 @@ fn parse_field(
         Field {
             alias,
             name,
-            arguments: arguments.unwrap_or_default(),
-            directives,
+            arguments: arguments.unwrap_or_default().into(),
+            directives: directives.into(),
             selection_set: selection_set.unwrap_or_default(),
         },
         pos,
@@ -320,7 +328,7 @@ fn parse_fragment_spread(
     Ok(Positioned::new(
         FragmentSpread {
             fragment_name,
-            directives,
+            directives: directives.into(),
         },
         pos,
     ))
@@ -348,7 +356,7 @@ fn parse_inline_fragment(
     Ok(Positioned::new(
         InlineFragment {
             type_condition,
-            directives,
+            directives: directives.into(),
             selection_set,
         },
         pos,
@@ -381,7 +389,7 @@ fn parse_fragment_definition_item(
             name,
             definition: FragmentDefinition {
                 type_condition,
-                directives,
+                directives: directives.into(),
                 selection_set,
             },
         },

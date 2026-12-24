@@ -18,7 +18,7 @@ apollo_persisted_queries = ["dep:scc", "dep:sha2"]
 apollo_tracing = ["dep:chrono"]
 chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono", "dep:iso8601"]
-dataloader = ["dep:futures-channel", "dep:lru"]
+dataloader = ["dep:foldhash"]
 decimal = ["dep:rust_decimal"]
 default = ["dynamic-schema", "tempfile", "graphiql"]
 log = ["dep:log"]
@@ -35,7 +35,6 @@ tracing = ["dep:tracing", "dep:tracing-futures"]
 dynamic-schema = []
 graphiql = ["dep:askama"]
 raw_value = ["async-graphql-value/raw_value"]
-boxed-trait = ["async-graphql-derive/boxed-trait"]
 
 [[bench]]
 harness = false
@@ -50,6 +49,7 @@ async-graphql-value.workspace = true
 asynk-strim = "0.1.5"
 async-trait.workspace = true
 bytes.workspace = true
+castaway = "0.2.4"
 futures-util = { workspace = true, features = [
   "std",
   "io",
@@ -57,6 +57,7 @@ futures-util = { workspace = true, features = [
   "async-await-macro",
 ] }
 indexmap.workspace = true
+lru = "0.19.0"
 mime = "0.3.17"
 multer = "3.0.0"
 num-traits = "0.2.18"
@@ -104,8 +105,7 @@ askama = { version = "0.15.1", default-features = false, features = [
   "std",
 ], optional = true }
 blocking = { version = "1.6.1", optional = true }
-futures-channel = { version = "0.3.30", optional = true }
-lru = { version = "0.16.2", optional = true }
+foldhash = { version = "0.2.0", optional = true, features = ["std"] }
 sha2 = { version = "0.10.8", optional = true }
 scc = { version = "3.4.13", optional = true }
 

@@ -12,7 +12,8 @@ keywords = ["futures", "async", "graphql"]
 categories = ["network-programming", "asynchronous"]
 
 [dependencies]
-serde_json.workspace = true
+# Reading a value back from its JSON text must give the same floats.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde.workspace = true
 bytes.workspace = true
 indexmap.workspace = true

@@ -7,6 +7,7 @@
 mod deserializer;
 mod extensions;
 mod macros;
+mod rendered;
 mod serializer;
 mod value_serde;
 mod variables;
@@ -24,6 +25,9 @@ pub use extensions::Extensions;
 #[doc(hidden)]
 pub use indexmap;
 use indexmap::IndexMap;
+#[doc(hidden)]
+pub use rendered::{EntityMark, Mark};
+pub use rendered::{JsonPieces, JsonWriter, Rendered};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use serde_json::Number;
 pub use serializer::{SerializerError, to_value};
@@ -147,6 +151,9 @@ pub enum ConstValue {
     List(Vec<ConstValue>),
     /// An object. This is a map of keys to values.
     Object(IndexMap<Name, ConstValue>),
+    /// Any value, already written as JSON. What resolving an object or a list
+    /// gives; [`ConstValue::into_tree`] turns it into the variants above.
+    Rendered(Rendered),
 }
 
 impl PartialEq for ConstValue {
@@ -181,6 +188,11 @@ impl PartialEq for ConstValue {
                 }
 
                 true
+            }
+            (ConstValue::Rendered(a), ConstValue::Rendered(b)) => a == b,
+            // Compared as JSON, which has no enums or binaries.
+            (ConstValue::Rendered(a), b) | (b, ConstValue::Rendered(a)) => {
+                *a == Rendered::from_value(b)
             }
             _ => false,
         }
@@ -317,6 +329,7 @@ impl ConstValue {
                     .map(|(key, value)| (key, value.into_value()))
                     .collect(),
             ),
+            Self::Rendered(rendered) => rendered.to_value().into_value(),
         }
     }
 
@@ -353,6 +366,7 @@ impl Display for ConstValue {
             Self::Enum(name) => f.write_str(name),
             Self::List(items) => write_list(items, f),
             Self::Object(map) => write_object(map, f),
+            Self::Rendered(rendered) => rendered.to_value().fmt(f),
         }
     }
 }
