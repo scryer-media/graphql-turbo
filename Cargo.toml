@@ -127,7 +127,8 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [workspace]
-resolver = "2"
+# Resolver 3 prefers dependency versions that the `rust-version` above can build.
+resolver = "3"
 members = [
   "value",
   "parser",
@@ -141,6 +142,7 @@ members = [
   "docs/book-tests",
   "tests/merge_recursion_depth/member_types",
   "tests/merge_recursion_depth/merged_schema",
+  "xtask",
 ]
 
 [workspace.dependencies]
