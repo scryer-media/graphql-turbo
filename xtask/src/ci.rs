@@ -63,10 +63,6 @@ const TESTED: &[&str] = &[
     "xtask",
 ];
 
-/// Features of the core crate that its tests are not run with. They change the
-/// code that is generated for every resolver; `build` covers them.
-const UNTESTED_FEATURES: &[&str] = &["boxed-trait"];
-
 pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -208,7 +204,6 @@ fn tested_features(manifest: &str) -> String {
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
         .map(|(name, _)| name.trim())
-        .filter(|name| !UNTESTED_FEATURES.contains(name))
         .map(|name| format!("async-graphql/{name}"))
         .collect::<Vec<_>>()
         .join(",")
@@ -253,7 +248,6 @@ tempfile = [
 ]
 
 string_number = []
-boxed-trait = ["async-graphql-derive/boxed-trait"]
 
 [dependencies]
 mime = "0.3.17"

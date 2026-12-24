@@ -66,9 +66,7 @@ pub use self::tokio::{TokioSpawner, TokioTimer};
 /// Timing facilities required by parts of the crate
 ///
 /// The purpose is to make async-graphql integrate nicely with whatever
-/// environment you're in.
-///
-/// Be it Tokio, smol, or even the browser.
+/// runtime you use, be it Tokio, smol or another.
 pub trait Timer: Send + Sync + 'static {
     /// Returns a future that resolves after the specified duration
     fn delay(&self, duration: Duration) -> BoxFuture<'static, ()>;
