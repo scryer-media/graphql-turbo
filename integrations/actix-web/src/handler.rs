@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use actix_http::StatusCode;
 use actix_web::{Handler, HttpRequest, HttpResponse, Responder};
-use futures_util::{FutureExt, StreamExt, future::LocalBoxFuture};
+use futures_util::{FutureExt, StreamExt, future::LocalBoxFuture, stream::BoxStream};
 use graphql_turbo::{
-    Executor,
+    Executor, Response,
     http::{create_multipart_mixed_stream, is_accept_multipart_mixed},
     runtime::TokioTimer,
 };
@@ -31,25 +31,8 @@ impl<E: Executor> Handler<(HttpRequest, GraphQLRequest)> for GraphQL<E> {
     fn call(&self, (http_req, graphql_req): (HttpRequest, GraphQLRequest)) -> Self::Future {
         let executor = self.executor.clone();
         async move {
-            let is_accept_multipart_mixed = http_req
-                .headers()
-                .get("accept")
-                .and_then(|value| value.to_str().ok())
-                .map(is_accept_multipart_mixed)
-                .unwrap_or_default();
-
-            if is_accept_multipart_mixed {
-                let stream = executor.execute_stream(graphql_req.0, None);
-                HttpResponse::build(StatusCode::OK)
-                    .insert_header(("content-type", "multipart/mixed; boundary=graphql"))
-                    .streaming(
-                        create_multipart_mixed_stream(
-                            stream,
-                            TokioTimer::default(),
-                            Duration::from_secs(30),
-                        )
-                        .map(Ok::<_, actix_web::Error>),
-                    )
+            if accepts_multipart_mixed(&http_req) {
+                multipart_mixed(executor.execute_stream(graphql_req.0, None))
             } else {
                 GraphQLResponse(executor.execute(graphql_req.into_inner()).await.into())
                     .respond_to(&http_req)
@@ -57,4 +40,19 @@ impl<E: Executor> Handler<(HttpRequest, GraphQLRequest)> for GraphQL<E> {
         }
         .boxed_local()
     }
+}
+
+fn accepts_multipart_mixed(req: &HttpRequest) -> bool {
+    req.headers()
+        .get("accept")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(is_accept_multipart_mixed)
+}
+
+fn multipart_mixed(responses: BoxStream<'static, Response>) -> HttpResponse {
+    let parts =
+        create_multipart_mixed_stream(responses, TokioTimer::default(), Duration::from_secs(30));
+    HttpResponse::build(StatusCode::OK)
+        .insert_header(("content-type", "multipart/mixed; boundary=graphql"))
+        .streaming(parts.map(Ok::<_, actix_web::Error>))
 }

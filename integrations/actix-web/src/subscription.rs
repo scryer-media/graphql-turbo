@@ -5,7 +5,7 @@ use std::{
 };
 
 use actix_web::{Error, HttpRequest, HttpResponse, web};
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream::LocalBoxStream};
 use graphql_turbo::{
     Data, Executor, Result, Value,
     http::{
@@ -119,120 +119,133 @@ where
 
     /// Start the WebSocket subscription handler.
     pub fn start(self, request: &HttpRequest, stream: web::Payload) -> Result<HttpResponse, Error> {
-        let protocol = request
-            .headers()
-            .get("sec-websocket-protocol")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|protocols| {
-                protocols
-                    .split(',')
-                    .find_map(|p| WebSocketProtocols::from_str(p.trim()).ok())
-            })
-            .ok_or_else(|| actix_web::error::ErrorBadRequest(ParseGraphQLProtocolError))?;
-
-        let (mut response, mut session, msg_stream) = actix_ws::handle(request, stream)?;
-
-        // Echo back the negotiated subprotocol so clients can verify it.
-        response.headers_mut().insert(
-            actix_http::header::HeaderName::from_static("sec-websocket-protocol"),
-            actix_http::header::HeaderValue::from_static(protocol.sec_websocket_protocol()),
-        );
-
-        let (tx, rx) = async_channel::unbounded::<Vec<u8>>();
-        let gql_stream = WebSocket::new(self.executor, rx, protocol)
+        let protocol = protocol(request)?;
+        let (tx, rx) = async_channel::unbounded();
+        let responses = WebSocket::new(self.executor, rx, protocol)
             .connection_data(self.data)
             .on_connection_init(self.on_connection_init)
             .on_ping(self.on_ping)
             .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout);
+        serve(request, stream, protocol, tx, Box::pin(responses))
+    }
+}
 
-        actix_web::rt::spawn(async move {
-            let mut last_heartbeat = Instant::now();
-            let mut continuation: Vec<u8> = Vec::new();
-            let mut heartbeat = tokio::time::interval_at(
-                tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
-                HEARTBEAT_INTERVAL,
-            );
+fn protocol(request: &HttpRequest) -> Result<WebSocketProtocols, Error> {
+    request
+        .headers()
+        .get("sec-websocket-protocol")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|protocols| {
+            protocols
+                .split(',')
+                .find_map(|p| WebSocketProtocols::from_str(p.trim()).ok())
+        })
+        .ok_or_else(|| actix_web::error::ErrorBadRequest(ParseGraphQLProtocolError))
+}
 
-            let mut msg_stream = Box::pin(msg_stream);
-            let mut gql_stream = Box::pin(gql_stream);
+/// Hands the messages of the client over to `tx`, and what `gql_stream` makes
+/// of them back to the client.
+fn serve(
+    request: &HttpRequest,
+    stream: web::Payload,
+    protocol: WebSocketProtocols,
+    tx: async_channel::Sender<Vec<u8>>,
+    mut gql_stream: LocalBoxStream<'static, WsMessage>,
+) -> Result<HttpResponse, Error> {
+    let (mut response, mut session, msg_stream) = actix_ws::handle(request, stream)?;
 
-            loop {
-                tokio::select! {
-                    ws_msg = msg_stream.next() => {
-                        match ws_msg {
-                            Some(Ok(actix_ws::Message::Ping(bytes))) => {
-                                last_heartbeat = Instant::now();
-                                if session.pong(&bytes).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Some(Ok(actix_ws::Message::Pong(_))) => {
-                                last_heartbeat = Instant::now();
-                            }
-                            Some(Ok(actix_ws::Message::Text(text))) => {
-                                if tx.send(text.into_bytes().to_vec()).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Some(Ok(actix_ws::Message::Binary(bytes))) => {
-                                if tx.send(bytes.to_vec()).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Some(Ok(actix_ws::Message::Continuation(item))) => {
-                                match item {
-                                    actix_ws::Item::FirstText(bytes)
-                                    | actix_ws::Item::FirstBinary(bytes) => {
-                                        continuation = bytes.to_vec();
-                                    }
-                                    actix_ws::Item::Continue(bytes) => {
-                                        continuation.extend_from_slice(&bytes);
-                                    }
-                                    actix_ws::Item::Last(bytes) => {
-                                        continuation.extend_from_slice(&bytes);
-                                        let message = std::mem::take(&mut continuation);
-                                        if tx.send(message).await.is_err() {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            Some(Ok(actix_ws::Message::Close(_))) | None => break,
-                            Some(Err(_)) => break,
-                            _ => {}
-                        }
-                    }
-                    gql_response = gql_stream.next() => {
-                        match gql_response {
-                            Some(WsMessage::Text(text)) => {
-                                if session.text(text).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Some(WsMessage::Close(code, msg)) => {
-                                let _ = session
-                                    .close(Some(actix_ws::CloseReason {
-                                        code: actix_ws::CloseCode::from(code),
-                                        description: Some(msg),
-                                    }))
-                                    .await;
+    // Echo back the negotiated subprotocol so clients can verify it.
+    response.headers_mut().insert(
+        actix_http::header::HeaderName::from_static("sec-websocket-protocol"),
+        actix_http::header::HeaderValue::from_static(protocol.sec_websocket_protocol()),
+    );
+
+    actix_web::rt::spawn(async move {
+        let mut last_heartbeat = Instant::now();
+        let mut continuation: Vec<u8> = Vec::new();
+        let mut heartbeat = tokio::time::interval_at(
+            tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
+            HEARTBEAT_INTERVAL,
+        );
+
+        let mut msg_stream = Box::pin(msg_stream);
+
+        loop {
+            tokio::select! {
+                ws_msg = msg_stream.next() => {
+                    match ws_msg {
+                        Some(Ok(actix_ws::Message::Ping(bytes))) => {
+                            last_heartbeat = Instant::now();
+                            if session.pong(&bytes).await.is_err() {
                                 break;
                             }
-                            None => break,
                         }
+                        Some(Ok(actix_ws::Message::Pong(_))) => {
+                            last_heartbeat = Instant::now();
+                        }
+                        Some(Ok(actix_ws::Message::Text(text))) => {
+                            if tx.send(text.into_bytes().to_vec()).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Ok(actix_ws::Message::Binary(bytes))) => {
+                            if tx.send(bytes.to_vec()).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Ok(actix_ws::Message::Continuation(item))) => {
+                            match item {
+                                actix_ws::Item::FirstText(bytes)
+                                | actix_ws::Item::FirstBinary(bytes) => {
+                                    continuation = bytes.to_vec();
+                                }
+                                actix_ws::Item::Continue(bytes) => {
+                                    continuation.extend_from_slice(&bytes);
+                                }
+                                actix_ws::Item::Last(bytes) => {
+                                    continuation.extend_from_slice(&bytes);
+                                    let message = std::mem::take(&mut continuation);
+                                    if tx.send(message).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Some(Ok(actix_ws::Message::Close(_))) | None => break,
+                        Some(Err(_)) => break,
+                        _ => {}
                     }
-                    _ = heartbeat.tick() => {
-                        if Instant::now().duration_since(last_heartbeat) > CLIENT_TIMEOUT {
+                }
+                gql_response = gql_stream.next() => {
+                    match gql_response {
+                        Some(WsMessage::Text(text)) => {
+                            if session.text(text).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(WsMessage::Close(code, msg)) => {
+                            let _ = session
+                                .close(Some(actix_ws::CloseReason {
+                                    code: actix_ws::CloseCode::from(code),
+                                    description: Some(msg),
+                                }))
+                                .await;
                             break;
                         }
-                        if session.ping(b"").await.is_err() {
-                            break;
-                        }
+                        None => break,
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    if Instant::now().duration_since(last_heartbeat) > CLIENT_TIMEOUT {
+                        break;
+                    }
+                    if session.ping(b"").await.is_err() {
+                        break;
                     }
                 }
             }
-        });
+        }
+    });
 
-        Ok(response)
-    }
+    Ok(response)
 }
