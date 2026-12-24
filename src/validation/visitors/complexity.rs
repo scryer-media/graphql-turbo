@@ -95,7 +95,6 @@ impl<'ctx> Visitor<'ctx> for ComplexityCalculate<'ctx, '_> {
 #[allow(clippy::diverging_sub_expression)]
 mod tests {
     use futures_util::stream::BoxStream;
-    use graphql_turbo_derive::SimpleObject;
 
     use super::*;
     use crate::{
