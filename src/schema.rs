@@ -1,12 +1,17 @@
 use std::{
     any::{Any, TypeId},
+    borrow::Cow,
     collections::{HashMap, HashSet},
+    marker::PhantomData,
     num::NonZeroUsize,
     ops::Deref,
     sync::Arc,
 };
 
-use futures_util::stream::{self, BoxStream, FuturesOrdered, StreamExt};
+use futures_util::{
+    future::BoxFuture,
+    stream::{self, BoxStream, FuturesOrdered, StreamExt},
+};
 use graphql_turbo_parser::types::ExecutableDocument;
 
 use crate::{
@@ -22,9 +27,9 @@ use crate::{
         types::{OperationType, Selection, SelectionSet},
     },
     registry::{Registry, SDLExportOptions},
-    resolver_utils::{resolve_container, resolve_container_serial},
-    subscription::collect_subscription_streams,
-    types::QueryRoot,
+    resolver_utils::resolve_container_dyn,
+    subscription::{RootSubscription, collect_subscription_streams},
+    types::{MutationRoot, QueryRoot, RootObject},
     validation::{ValidationMode, check_rules},
 };
 
@@ -42,10 +47,20 @@ pub enum IntrospectionMode {
 
 /// Schema builder
 pub struct SchemaBuilder<Query, Mutation, Subscription> {
+    parts: Box<Parts>,
+    roots: PhantomData<Roots<Query, Mutation, Subscription>>,
+}
+
+/// The types of the roots, which nothing is held of.
+type Roots<Query, Mutation, Subscription> = fn() -> (Query, Mutation, Subscription);
+
+/// What a [`SchemaBuilder`] holds. It does not name the types of the roots, so
+/// neither does what is done with it.
+struct Parts {
     validation_mode: ValidationMode,
-    query: QueryRoot<Query>,
-    mutation: Mutation,
-    subscription: Subscription,
+    query: Box<dyn RootObject>,
+    mutation: Box<dyn RootObject>,
+    subscription: Box<dyn RootSubscription>,
     registry: Registry,
     data: Data,
     complexity: Option<usize>,
@@ -65,7 +80,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// referenced.
     #[must_use]
     pub fn register_input_type<T: InputType>(mut self) -> Self {
-        T::create_type_info(&mut self.registry);
+        T::create_type_info(&mut self.parts.registry);
         self
     }
 
@@ -75,14 +90,14 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// referenced.
     #[must_use]
     pub fn register_output_type<T: OutputType>(mut self) -> Self {
-        T::create_type_info(&mut self.registry);
+        T::create_type_info(&mut self.parts.registry);
         self
     }
 
     /// Disable introspection queries.
     #[must_use]
     pub fn disable_introspection(mut self) -> Self {
-        self.registry.introspection_mode = IntrospectionMode::Disabled;
+        self.parts.registry.introspection_mode = IntrospectionMode::Disabled;
         self
     }
 
@@ -90,7 +105,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// error.
     #[must_use]
     pub fn introspection_only(mut self) -> Self {
-        self.registry.introspection_mode = IntrospectionMode::IntrospectionOnly;
+        self.parts.registry.introspection_mode = IntrospectionMode::IntrospectionOnly;
         self
     }
 
@@ -98,7 +113,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// limit.
     #[must_use]
     pub fn limit_complexity(mut self, complexity: usize) -> Self {
-        self.complexity = Some(complexity);
+        self.parts.complexity = Some(complexity);
         self
     }
 
@@ -106,7 +121,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// no limit.
     #[must_use]
     pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
-        self.max_aliases = Some(max_aliases);
+        self.parts.max_aliases = Some(max_aliases);
         self
     }
 
@@ -122,14 +137,14 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// default nothing is remembered.
     #[must_use]
     pub fn document_cache(mut self, capacity: NonZeroUsize) -> Self {
-        self.document_cache = Some(DocumentCache::new(capacity));
+        self.parts.document_cache = Some(DocumentCache::new(capacity));
         self
     }
 
     /// Set the maximum depth a query can have. By default, there is no limit.
     #[must_use]
     pub fn limit_depth(mut self, depth: usize) -> Self {
-        self.depth = Some(depth);
+        self.parts.depth = Some(depth);
         self
     }
 
@@ -139,14 +154,14 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// enough.
     #[must_use]
     pub fn limit_recursive_depth(mut self, depth: usize) -> Self {
-        self.recursive_depth = depth;
+        self.parts.recursive_depth = depth;
         self
     }
 
     /// Set the maximum number of directives on a single field. (default: no
     /// limit)
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
-        self.max_directives = Some(max_directives);
+        self.parts.max_directives = Some(max_directives);
         self
     }
 
@@ -172,7 +187,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// ```
     #[must_use]
     pub fn extension(mut self, extension: impl ExtensionFactory) -> Self {
-        self.extensions.push(Box::new(extension));
+        self.parts.extensions.push(Box::new(extension));
         self
     }
 
@@ -180,14 +195,14 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// with `Context::data`.
     #[must_use]
     pub fn data<D: Any + Send + Sync>(mut self, data: D) -> Self {
-        self.data.insert(data);
+        self.parts.data.insert(data);
         self
     }
 
     /// Set the validation mode, default is `ValidationMode::Strict`.
     #[must_use]
     pub fn validation_mode(mut self, validation_mode: ValidationMode) -> Self {
-        self.validation_mode = validation_mode;
+        self.parts.validation_mode = validation_mode;
         self
     }
 
@@ -195,7 +210,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// one entity definition.
     #[must_use]
     pub fn enable_federation(mut self) -> Self {
-        self.registry.enable_federation = true;
+        self.parts.registry.enable_federation = true;
         self
     }
 
@@ -205,21 +220,21 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// Server.
     #[must_use]
     pub fn enable_subscription_in_federation(mut self) -> Self {
-        self.registry.federation_subscription = true;
+        self.parts.registry.federation_subscription = true;
         self
     }
 
     /// Override the name of the specified input type.
     #[must_use]
     pub fn override_input_type_description<T: InputType>(mut self, desc: &'static str) -> Self {
-        self.registry.set_description(&*T::type_name(), desc);
+        self.parts.registry.set_description(&*T::type_name(), desc);
         self
     }
 
     /// Override the name of the specified output type.
     #[must_use]
     pub fn override_output_type_description<T: OutputType>(mut self, desc: &'static str) -> Self {
-        self.registry.set_description(&*T::type_name(), desc);
+        self.parts.registry.set_description(&*T::type_name(), desc);
         self
     }
 
@@ -233,11 +248,12 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
         let name = directive.name();
         let instance = Box::new(directive);
 
-        instance.register(&mut self.registry);
+        instance.register(&mut self.parts.registry);
 
         if name == "skip"
             || name == "include"
             || self
+                .parts
                 .custom_directives
                 .insert(name.clone().into(), instance)
                 .is_some()
@@ -251,14 +267,14 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// Disable field suggestions.
     #[must_use]
     pub fn disable_suggestions(mut self) -> Self {
-        self.registry.enable_suggestions = false;
+        self.parts.registry.enable_suggestions = false;
         self
     }
 
     /// Make all fields sorted on introspection queries.
     pub fn with_sorted_fields(mut self) -> Self {
         use crate::registry::MetaType;
-        for ty in self.registry.types.values_mut() {
+        for ty in self.parts.registry.types.values_mut() {
             match ty {
                 MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
                     fields.sort_keys();
@@ -277,7 +293,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// Make all enum variants sorted on introspection queries.
     pub fn with_sorted_enums(mut self) -> Self {
         use crate::registry::MetaType;
-        for ty in &mut self.registry.types.values_mut() {
+        for ty in &mut self.parts.registry.types.values_mut() {
             if let MetaType::Enum { enum_values, .. } = ty {
                 enum_values.sort_keys();
             }
@@ -286,13 +302,43 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     }
 
     /// Consumes this builder and returns a schema.
-    pub fn finish(mut self) -> Schema<Query, Mutation, Subscription> {
+    pub fn finish(self) -> Schema<Query, Mutation, Subscription> {
+        Schema(self.parts.finish(), PhantomData)
+    }
+}
+
+impl Parts {
+    fn new(
+        query: Box<dyn RootObject>,
+        mutation: Box<dyn RootObject>,
+        subscription: Box<dyn RootSubscription>,
+        registry: Registry,
+    ) -> Box<Self> {
+        Box::new(Parts {
+            validation_mode: ValidationMode::Strict,
+            query,
+            mutation,
+            subscription,
+            registry,
+            data: Default::default(),
+            complexity: None,
+            depth: None,
+            recursive_depth: 32,
+            max_directives: None,
+            max_aliases: None,
+            document_cache: None,
+            extensions: Default::default(),
+            custom_directives: Default::default(),
+        })
+    }
+
+    fn finish(mut self: Box<Self>) -> Arc<SchemaInner> {
         // federation
         if self.registry.enable_federation || self.registry.has_entities() {
             self.registry.create_federation_types();
         }
 
-        Schema(Arc::new(SchemaInner {
+        Arc::new(SchemaInner {
             validation_mode: self.validation_mode,
             query: self.query,
             mutation: self.mutation,
@@ -309,7 +355,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
                 data: self.data,
                 custom_directives: self.custom_directives,
             })),
-        }))
+        })
     }
 }
 
@@ -332,12 +378,13 @@ impl Deref for SchemaEnv {
     }
 }
 
-#[doc(hidden)]
-pub struct SchemaInner<Query, Mutation, Subscription> {
+/// What a [`Schema`] holds. Like [`Parts`], it does not name the types of the
+/// roots: requests run in this crate, whatever the schema.
+pub(crate) struct SchemaInner {
     pub(crate) validation_mode: ValidationMode,
-    pub(crate) query: QueryRoot<Query>,
-    pub(crate) mutation: Mutation,
-    pub(crate) subscription: Subscription,
+    query: Box<dyn RootObject>,
+    mutation: Box<dyn RootObject>,
+    subscription: Box<dyn RootSubscription>,
     pub(crate) complexity: Option<usize>,
     pub(crate) depth: Option<usize>,
     pub(crate) recursive_depth: usize,
@@ -352,12 +399,13 @@ pub struct SchemaInner<Query, Mutation, Subscription> {
 ///
 /// Cloning a schema is cheap, so it can be easily shared.
 pub struct Schema<Query, Mutation, Subscription>(
-    pub(crate) Arc<SchemaInner<Query, Mutation, Subscription>>,
+    pub(crate) Arc<SchemaInner>,
+    PhantomData<Roots<Query, Mutation, Subscription>>,
 );
 
 impl<Query, Mutation, Subscription> Clone for Schema<Query, Mutation, Subscription> {
     fn clone(&self) -> Self {
-        Schema(self.0.clone())
+        Schema(self.0.clone(), PhantomData)
     }
 }
 
@@ -410,60 +458,35 @@ where
         I: IntoIterator<Item = T>,
         T: Into<String>,
     {
+        let registry =
+            Self::create_registry(ignore_name_conflicts.into_iter().map(Into::into).collect());
         SchemaBuilder {
-            validation_mode: ValidationMode::Strict,
-            query: QueryRoot { inner: query },
-            mutation,
-            subscription,
-            registry: Self::create_registry(
-                ignore_name_conflicts.into_iter().map(Into::into).collect(),
+            parts: Parts::new(
+                Box::new(query),
+                Box::new(mutation),
+                Box::new(subscription),
+                registry,
             ),
-            data: Default::default(),
-            complexity: None,
-            depth: None,
-            recursive_depth: 32,
-            max_directives: None,
-            max_aliases: None,
-            document_cache: None,
-            extensions: Default::default(),
-            custom_directives: Default::default(),
+            roots: PhantomData,
         }
     }
 
     pub(crate) fn create_registry(ignore_name_conflicts: HashSet<String>) -> Registry {
-        let mut registry = Registry {
-            types: Default::default(),
-            directives: Default::default(),
-            implements: Default::default(),
-            query_type: Query::type_name().to_string(),
-            mutation_type: if Mutation::is_empty() {
-                None
-            } else {
-                Some(Mutation::type_name().to_string())
+        create_registry(
+            RootType {
+                name: Query::type_name(),
+                create: Query::create_type_info,
             },
-            subscription_type: if Subscription::is_empty() {
-                None
-            } else {
-                Some(Subscription::type_name().to_string())
-            },
-            introspection_mode: IntrospectionMode::Enabled,
-            enable_federation: false,
-            federation_subscription: false,
+            (!Mutation::is_empty()).then(|| RootType {
+                name: Mutation::type_name(),
+                create: Mutation::create_type_info,
+            }),
+            (!Subscription::is_empty()).then(|| RootType {
+                name: Subscription::type_name(),
+                create: Subscription::create_type_info,
+            }),
             ignore_name_conflicts,
-            enable_suggestions: true,
-        };
-        registry.add_system_types();
-
-        QueryRoot::<Query>::create_type_info(&mut registry);
-        if !Mutation::is_empty() {
-            Mutation::create_type_info(&mut registry);
-        }
-        if !Subscription::is_empty() {
-            Subscription::create_type_info(&mut registry);
-        }
-
-        registry.remove_unused_types();
-        registry
+        )
     }
 
     /// Create a schema
@@ -501,12 +524,139 @@ where
         self.0.env.registry.names()
     }
 
+    /// Execute a GraphQL query.
+    pub fn execute(&self, request: impl Into<Request>) -> BoxFuture<'_, Response> {
+        self.0.execute(request.into())
+    }
+
+    /// Execute a GraphQL batch query.
+    pub fn execute_batch(&self, batch_request: BatchRequest) -> BoxFuture<'_, BatchResponse> {
+        self.0.execute_batch(batch_request)
+    }
+
+    /// Execute a GraphQL subscription with session data.
+    pub fn execute_stream_with_session_data(
+        &self,
+        request: impl Into<Request>,
+        session_data: Arc<Data>,
+    ) -> BoxStream<'static, Response> {
+        self.0.execute_stream(request.into(), session_data)
+    }
+
+    /// Execute a GraphQL subscription.
+    pub fn execute_stream(&self, request: impl Into<Request>) -> BoxStream<'static, Response> {
+        self.execute_stream_with_session_data(request, Default::default())
+    }
+
+    /// Access global data stored in the Schema
+    pub fn data<D: Any + Send + Sync>(&self) -> Option<&D> {
+        self.0
+            .env
+            .data
+            .get(&TypeId::of::<D>())
+            .and_then(|d| d.downcast_ref::<D>())
+    }
+}
+
+impl<Query, Mutation, Subscription> Executor for Schema<Query, Mutation, Subscription>
+where
+    Query: ObjectType + 'static,
+    Mutation: ObjectType + 'static,
+    Subscription: SubscriptionType + 'static,
+{
+    fn execute(&self, request: Request) -> impl Future<Output = Response> + Send {
+        self.0.execute(request)
+    }
+
+    fn execute_batch(
+        &self,
+        batch_request: BatchRequest,
+    ) -> impl Future<Output = BatchResponse> + Send {
+        self.0.execute_batch(batch_request)
+    }
+
+    fn execute_stream(
+        &self,
+        request: Request,
+        session_data: Option<Arc<Data>>,
+    ) -> BoxStream<'static, Response> {
+        self.0
+            .execute_stream(request, session_data.unwrap_or_default())
+    }
+}
+
+/// The name of a root, and what registers it.
+struct RootType {
+    name: Cow<'static, str>,
+    create: fn(&mut Registry) -> String,
+}
+
+fn create_registry(
+    query: RootType,
+    mutation: Option<RootType>,
+    subscription: Option<RootType>,
+    ignore_name_conflicts: HashSet<String>,
+) -> Registry {
+    let name = |root: &RootType| root.name.to_string();
+    let mut registry = Registry {
+        types: Default::default(),
+        directives: Default::default(),
+        implements: Default::default(),
+        query_type: name(&query),
+        mutation_type: mutation.as_ref().map(name),
+        subscription_type: subscription.as_ref().map(name),
+        introspection_mode: IntrospectionMode::Enabled,
+        enable_federation: false,
+        federation_subscription: false,
+        ignore_name_conflicts,
+        enable_suggestions: true,
+    };
+    registry.add_system_types();
+
+    (query.create)(&mut registry);
+    registry.create_introspection_types();
+    for root in [mutation, subscription].into_iter().flatten() {
+        (root.create)(&mut registry);
+    }
+
+    registry.remove_unused_types();
+    registry
+}
+
+impl SchemaInner {
     fn create_extensions(&self, session_data: Arc<Data>) -> Extensions {
         Extensions::new(
-            self.0.extensions.iter().map(|f| f.create()),
-            self.0.env.clone(),
+            self.extensions.iter().map(|f| f.create()),
+            self.env.clone(),
             session_data,
         )
+    }
+
+    async fn prepare(
+        &self,
+        extensions: Extensions,
+        request: Request,
+        session_data: Arc<Data>,
+    ) -> Result<(QueryEnv, CacheControl), Vec<ServerError>> {
+        prepare_request(
+            extensions,
+            request,
+            session_data,
+            &self.env.registry,
+            self.validation_mode,
+            self.recursive_depth,
+            self.max_directives,
+            self.max_aliases,
+            self.complexity,
+            self.depth,
+            self.document_cache.as_ref(),
+        )
+        .await
+    }
+
+    fn introspection_only(&self, env: &QueryEnv) -> bool {
+        self.env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
+            || env.introspection_mode == IntrospectionMode::IntrospectionOnly
     }
 
     async fn execute_once(&self, env: QueryEnv, execute_data: Option<&Data>) -> Response {
@@ -515,21 +665,22 @@ where
             path_node: None,
             is_for_introspection: false,
             item: &env.prepared.operation.node.selection_set,
-            schema_env: &self.0.env,
+            schema_env: &self.env,
             query_env: &env,
             execute_data,
         };
 
         let res = match &env.prepared.operation.node.ty {
-            OperationType::Query => resolve_container(&ctx, &self.0.query).await,
+            OperationType::Query => {
+                resolve_container_dyn(&ctx, &QueryRoot(&*self.query), true).await
+            }
             OperationType::Mutation => {
-                if self.0.env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
-                    || env.introspection_mode == IntrospectionMode::IntrospectionOnly
-                {
-                    resolve_container_serial(&ctx, &EmptyMutation).await
+                let root = if self.introspection_only(&env) {
+                    &EmptyMutation
                 } else {
-                    resolve_container_serial(&ctx, &self.0.mutation).await
-                }
+                    &*self.mutation
+                };
+                resolve_container_dyn(&ctx, &MutationRoot(root), false).await
             }
             OperationType::Subscription => Err(ServerError::new(
                 "Subscriptions are not supported on this transport.",
@@ -548,98 +699,72 @@ where
         resp
     }
 
-    /// Execute a GraphQL query.
-    pub async fn execute(&self, request: impl Into<Request>) -> Response {
-        let request = request.into();
-        let extensions = self.create_extensions(Default::default());
-        let request_fut = {
-            let extensions = extensions.clone();
-            async move {
-                match prepare_request(
-                    extensions,
-                    request,
-                    Default::default(),
-                    &self.0.env.registry,
-                    self.0.validation_mode,
-                    self.0.recursive_depth,
-                    self.0.max_directives,
-                    self.0.max_aliases,
-                    self.0.complexity,
-                    self.0.depth,
-                    self.0.document_cache.as_ref(),
-                )
-                .await
-                {
-                    Ok((env, cache_control)) => {
-                        let f = |execute_data: Option<Data>| {
-                            let env = env.clone();
-                            async move {
-                                self.execute_once(env, execute_data.as_ref())
-                                    .await
-                                    .cache_control(cache_control)
-                            }
-                        };
-                        env.extensions
-                            .execute(env.operation_name.as_deref(), f)
-                            .await
+    // The futures below are boxed here, not where they are awaited: the crate
+    // that turns a future into a `dyn Future` is the one that compiles it.
+
+    fn execute(&self, request: Request) -> BoxFuture<'_, Response> {
+        Box::pin(async move {
+            let extensions = self.create_extensions(Default::default());
+            let request_fut = {
+                let extensions = extensions.clone();
+                async move {
+                    match self.prepare(extensions, request, Default::default()).await {
+                        Ok((env, cache_control)) => {
+                            let f = |execute_data: Option<Data>| {
+                                let env = env.clone();
+                                async move {
+                                    self.execute_once(env, execute_data.as_ref())
+                                        .await
+                                        .cache_control(cache_control)
+                                }
+                            };
+                            env.extensions
+                                .execute(env.operation_name.as_deref(), f)
+                                .await
+                        }
+                        Err(errors) => Response::from_errors(errors),
                     }
-                    Err(errors) => Response::from_errors(errors),
                 }
+            };
+            futures_util::pin_mut!(request_fut);
+            extensions.request(&mut request_fut).await
+        })
+    }
+
+    fn execute_batch(&self, batch_request: BatchRequest) -> BoxFuture<'_, BatchResponse> {
+        Box::pin(async move {
+            match batch_request {
+                BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
+                BatchRequest::Batch(requests) => BatchResponse::Batch(
+                    FuturesOrdered::from_iter(
+                        requests.into_iter().map(|request| self.execute(request)),
+                    )
+                    .collect()
+                    .await,
+                ),
             }
-        };
-        futures_util::pin_mut!(request_fut);
-        extensions.request(&mut request_fut).await
+        })
     }
 
-    /// Execute a GraphQL batch query.
-    pub async fn execute_batch(&self, batch_request: BatchRequest) -> BatchResponse {
-        match batch_request {
-            BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
-            BatchRequest::Batch(requests) => BatchResponse::Batch(
-                FuturesOrdered::from_iter(
-                    requests.into_iter().map(|request| self.execute(request)),
-                )
-                .collect()
-                .await,
-            ),
-        }
-    }
-
-    /// Execute a GraphQL subscription with session data.
-    pub fn execute_stream_with_session_data(
-        &self,
-        request: impl Into<Request>,
+    fn execute_stream(
+        self: &Arc<Self>,
+        request: Request,
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
         let schema = self.clone();
-        let request = request.into();
         let extensions = self.create_extensions(session_data.clone());
 
         let stream = futures_util::stream::StreamExt::boxed({
             let extensions = extensions.clone();
-            let env = self.0.env.clone();
             asynk_strim::stream_fn(|mut yielder| async move {
-                let (env, cache_control) = match prepare_request(
-                    extensions,
-                    request,
-                    session_data,
-                    &env.registry,
-                    schema.0.validation_mode,
-                    schema.0.recursive_depth,
-                    schema.0.max_directives,
-                    schema.0.max_aliases,
-                    schema.0.complexity,
-                    schema.0.depth,
-                    schema.0.document_cache.as_ref(),
-                )
-                .await
-                {
-                    Ok(res) => res,
-                    Err(errors) => {
-                        yielder.yield_item(Response::from_errors(errors)).await;
-                        return;
-                    }
-                };
+                let (env, cache_control) =
+                    match schema.prepare(extensions, request, session_data).await {
+                        Ok(res) => res,
+                        Err(errors) => {
+                            yielder.yield_item(Response::from_errors(errors)).await;
+                            return;
+                        }
+                    };
 
                 if env.prepared.operation.node.ty != OperationType::Subscription {
                     let f = |execute_data: Option<Data>| {
@@ -664,65 +789,24 @@ where
                 }
 
                 let ctx = env.create_context(
-                    &schema.0.env,
+                    &schema.env,
                     None,
                     &env.prepared.operation.node.selection_set,
                     None,
                 );
 
-                let mut streams = Vec::new();
-                let collect_result = if schema.0.env.registry.introspection_mode
-                    == IntrospectionMode::IntrospectionOnly
-                    || env.introspection_mode == IntrospectionMode::IntrospectionOnly
-                {
-                    collect_subscription_streams(&ctx, &EmptySubscription, &mut streams)
+                let root = if schema.introspection_only(&env) {
+                    &EmptySubscription
                 } else {
-                    collect_subscription_streams(&ctx, &schema.0.subscription, &mut streams)
+                    &*schema.subscription
                 };
-                if let Err(err) = collect_result {
-                    yielder.yield_item(Response::from_errors(vec![err])).await;
-                }
-
-                let mut stream = stream::select_all(streams);
+                let mut stream = stream::select_all(collect_subscription_streams(&ctx, root));
                 while let Some(resp) = stream.next().await {
                     yielder.yield_item(resp).await;
                 }
             })
         });
         extensions.subscribe(stream)
-    }
-
-    /// Execute a GraphQL subscription.
-    pub fn execute_stream(&self, request: impl Into<Request>) -> BoxStream<'static, Response> {
-        self.execute_stream_with_session_data(request, Default::default())
-    }
-
-    /// Access global data stored in the Schema
-    pub fn data<D: Any + Send + Sync>(&self) -> Option<&D> {
-        self.0
-            .env
-            .data
-            .get(&TypeId::of::<D>())
-            .and_then(|d| d.downcast_ref::<D>())
-    }
-}
-
-impl<Query, Mutation, Subscription> Executor for Schema<Query, Mutation, Subscription>
-where
-    Query: ObjectType + 'static,
-    Mutation: ObjectType + 'static,
-    Subscription: SubscriptionType + 'static,
-{
-    async fn execute(&self, request: Request) -> Response {
-        Schema::execute(self, request).await
-    }
-
-    fn execute_stream(
-        &self,
-        request: Request,
-        session_data: Option<Arc<Data>>,
-    ) -> BoxStream<'static, Response> {
-        Schema::execute_stream_with_session_data(&self, request, session_data.unwrap_or_default())
     }
 }
 
