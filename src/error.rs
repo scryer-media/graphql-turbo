@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use async_graphql_value::json;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -92,6 +93,36 @@ impl PartialEq for ServerError {
 }
 
 impl ServerError {
+    /// Writes the error as JSON, the same text as serializing it gives.
+    pub(crate) fn write_json(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"{\"message\":");
+        json::write_str(out, &self.message);
+        if !self.locations.is_empty() {
+            out.extend_from_slice(b",\"locations\":");
+            json::write_list(out, &self.locations, |out, pos| {
+                out.extend_from_slice(b"{\"line\":");
+                json::write_int(out, pos.line);
+                out.extend_from_slice(b",\"column\":");
+                json::write_int(out, pos.column);
+                out.push(b'}');
+            });
+        }
+        if !self.path.is_empty() {
+            out.extend_from_slice(b",\"path\":");
+            json::write_list(out, &self.path, |out, segment| match segment {
+                PathSegment::Field(name) => json::write_str(out, name),
+                PathSegment::Index(idx) => json::write_int(out, *idx),
+            });
+        }
+        if let Some(ErrorExtensionValues(extensions)) = &self.extensions
+            && !extensions.is_empty()
+        {
+            out.extend_from_slice(b",\"extensions\":");
+            json::write_object(out, extensions);
+        }
+        out.push(b'}');
+    }
+
     /// Create a new server error with the message.
     pub fn new(message: impl Into<String>, pos: Option<Pos>) -> Self {
         Self {

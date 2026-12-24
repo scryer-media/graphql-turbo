@@ -57,6 +57,7 @@ impl ConstValue {
             ConstValue::Enum(v) => Unexpected::Str(v),
             ConstValue::List(_) => Unexpected::Seq,
             ConstValue::Object(_) => Unexpected::Map,
+            #[cfg(feature = "json")]
             ConstValue::Rendered(_) => Unexpected::Other("JSON"),
         }
     }
@@ -111,15 +112,14 @@ impl<'de> de::Deserializer<'de> for ConstValue {
     {
         match self {
             ConstValue::Null => visitor.visit_unit(),
-            ConstValue::Number(v) => v
-                .deserialize_any(visitor)
-                .map_err(|err| DeserializerError(err.to_string())),
+            ConstValue::Number(v) => v.visit(visitor),
             ConstValue::String(v) => visitor.visit_str(&v),
             ConstValue::Boolean(v) => visitor.visit_bool(v),
             ConstValue::Binary(bytes) => visitor.visit_bytes(&bytes),
             ConstValue::Enum(v) => visitor.visit_str(v.as_str()),
             ConstValue::List(v) => visit_array(v, visitor),
             ConstValue::Object(v) => visit_object(v, visitor),
+            #[cfg(feature = "json")]
             ConstValue::Rendered(v) => v.to_value().deserialize_any(visitor),
         }
     }
@@ -153,6 +153,7 @@ impl<'de> de::Deserializer<'de> for ConstValue {
         visitor.visit_newtype_struct(self)
     }
 
+    #[cfg_attr(not(feature = "json"), allow(unused_variables))]
     fn deserialize_enum<V>(
         self,
         name: &'static str,
@@ -163,6 +164,7 @@ impl<'de> de::Deserializer<'de> for ConstValue {
         V: Visitor<'de>,
     {
         let (variant, value) = match self {
+            #[cfg(feature = "json")]
             ConstValue::Rendered(rendered) => {
                 return rendered
                     .to_value()

@@ -81,10 +81,15 @@ impl Response {
     #[must_use]
     pub fn to_json(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.data.json_size_hint() + 64);
-        self.start_json(&mut out);
-        self.data.write_json(&mut out);
-        self.end_json(&mut out);
+        self.append_json(&mut out);
         out
+    }
+
+    /// Writes the response after what `out` has already.
+    pub(crate) fn append_json(&self, out: &mut Vec<u8>) {
+        self.start_json(out);
+        self.data.write_json(out);
+        self.end_json(out);
     }
 
     /// The response as JSON, the same text as [`Response::to_json`] gives. When
@@ -132,8 +137,7 @@ impl Response {
         out.push(b'{');
         if !self.errors.is_empty() {
             out.extend_from_slice(b"\"errors\":");
-            // The extensions of an error can hold any value.
-            json::write_any(out, &self.errors);
+            json::write_list(out, &self.errors, |out, error| error.write_json(out));
             out.push(b',');
         }
         out.extend_from_slice(b"\"data\":");
@@ -142,16 +146,8 @@ impl Response {
     /// Writes what comes after the data.
     fn end_json(&self, out: &mut Vec<u8>) {
         if !self.extensions.is_empty() {
-            out.extend_from_slice(b",\"extensions\":{");
-            for (idx, (name, value)) in self.extensions.iter().enumerate() {
-                if idx > 0 {
-                    out.push(b',');
-                }
-                json::write_str(out, name);
-                out.push(b':');
-                value.write_json(out);
-            }
-            out.push(b'}');
+            out.extend_from_slice(b",\"extensions\":");
+            json::write_object(out, &self.extensions);
         }
         out.push(b'}');
     }
@@ -199,16 +195,10 @@ impl BatchResponse {
         match self {
             BatchResponse::Single(response) => response.to_json(),
             BatchResponse::Batch(responses) => {
-                let mut out = vec![b'['];
-                for (idx, response) in responses.iter().enumerate() {
-                    if idx > 0 {
-                        out.push(b',');
-                    }
-                    response.start_json(&mut out);
-                    response.data.write_json(&mut out);
-                    response.end_json(&mut out);
-                }
-                out.push(b']');
+                let mut out = Vec::new();
+                json::write_list(&mut out, responses, |out, response| {
+                    response.append_json(out);
+                });
                 out
             }
         }
@@ -318,6 +308,7 @@ impl From<Vec<Response>> for BatchResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ErrorExtensionValues, PathSegment, Pos};
 
     #[test]
     fn test_batch_response_single() {
@@ -343,6 +334,24 @@ mod tests {
             .extension("cost", Value::from(3))
             .extension("a \"name\"", Value::Null);
         full.errors.push(ServerError::new("Test error", None));
+        let mut error = ServerError::new("a \"message\"", Some(Pos { line: 1, column: 2 }));
+        error.locations.push(Pos {
+            line: 30,
+            column: 4,
+        });
+        error.path = vec![
+            PathSegment::Field("list".to_string()),
+            PathSegment::Index(5),
+        ];
+        let mut extensions = ErrorExtensionValues::default();
+        extensions.set("code", "BAD\n");
+        extensions.set("a \"name\"", crate::value!({"b": [1.5, -1, null]}));
+        extensions.set("bytes", Value::Binary(vec![0, 255].into()));
+        error.extensions = Some(extensions);
+        full.errors.push(error);
+        let mut error = ServerError::new("", None);
+        error.extensions = Some(ErrorExtensionValues::default());
+        full.errors.push(error);
         let plain = Response::new(Value::Boolean(true));
 
         for response in [&full, &plain] {

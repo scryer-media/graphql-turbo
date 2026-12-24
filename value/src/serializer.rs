@@ -6,7 +6,7 @@ use serde::{
     ser::{self, Impossible},
 };
 
-use crate::{ConstValue, Name, Number, value_serde::NUMBER_TOKEN};
+use crate::{ConstValue, Name, Number};
 
 /// This type represents errors that can occur when serializing.
 #[derive(Debug)]
@@ -161,12 +161,17 @@ impl ser::Serializer for Serializer {
     #[inline]
     fn serialize_newtype_struct<T>(
         self,
-        _name: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error>
     where
         T: ser::Serialize + ?Sized,
     {
+        #[cfg(feature = "json")]
+        if name == crate::rendered::TOKEN {
+            return crate::rendered::take_whole(|| value.serialize(self));
+        }
+        let _ = name;
         value.serialize(self)
     }
 
@@ -399,12 +404,19 @@ impl ser::SerializeStruct for SerializeStruct {
 
     #[inline]
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        // With `serde_json`'s `arbitrary_precision` feature, a `Number` serializes
-        // as a struct with this one field.
-        if let Some(ConstValue::String(number)) = self.0.get(NUMBER_TOKEN) {
-            return number
-                .parse()
+        #[cfg(feature = "serde_json")]
+        if let Some(ConstValue::String(number)) = self.0.get(crate::serde_json_compat::NUMBER_TOKEN)
+        {
+            return crate::serde_json_compat::number(number)
                 .map(ConstValue::Number)
+                .map_err(ser::Error::custom);
+        }
+        #[cfg(feature = "raw_value")]
+        if let Some(ConstValue::String(text)) =
+            self.0.get(crate::serde_json_compat::RAW_VALUE_TOKEN)
+        {
+            return crate::Rendered::from_json(text.as_str())
+                .map(ConstValue::Rendered)
                 .map_err(ser::Error::custom);
         }
         Ok(ConstValue::Object(self.0))

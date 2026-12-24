@@ -295,12 +295,9 @@ async fn a_known_query_still_follows_its_variables() {
     for _ in 0..3 {
         for (yes, no) in [(true, false), (true, true), (false, true), (false, false)] {
             let ask = |schema: Schema<Query, Mutation, EmptySubscription>| async move {
-                let request =
-                    Request::new(query)
-                        .operation_name("A")
-                        .variables(Variables::from_json(
-                            serde_json::json!({"yes": yes, "no": no}),
-                        ));
+                let request = Request::new(query)
+                    .operation_name("A")
+                    .variables(Variables::from_value(value!({"yes": yes, "no": no})));
                 text(&schema.execute(request).await)
             };
             let answer = ask(schema.clone()).await;
@@ -331,9 +328,9 @@ async fn a_known_query_still_follows_its_variables() {
 #[tokio::test]
 async fn a_known_query_is_still_measured_and_checked() {
     let schema = cached().limit_complexity(10).finish();
-    let ask = |count: serde_json::Value| {
+    let ask = |count: Value| {
         let request = Request::new("query($n: Int!) { many(count: $n) { id name } }")
-            .variables(Variables::from_json(serde_json::json!({ "n": count })));
+            .variables(Variables::from_value(value!({ "n": count })));
         schema.execute(request)
     };
     for _ in 0..2 {

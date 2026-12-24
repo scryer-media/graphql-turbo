@@ -5,14 +5,25 @@
 // Only the vectors in `escape` need it.
 #![deny(unsafe_code)]
 
+#[cfg(all(
+    feature = "json",
+    not(any(feature = "serde_json", feature = "sonic-rs"))
+))]
+compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
+
 mod deserializer;
+#[cfg(feature = "json")]
 #[allow(unsafe_code)]
 mod escape;
 mod extensions;
-#[doc(hidden)]
+#[cfg(feature = "json")]
 pub mod json;
 mod macros;
+mod number;
+#[cfg(feature = "json")]
 mod rendered;
+#[cfg(feature = "serde_json")]
+mod serde_json_compat;
 mod serializer;
 mod value_serde;
 mod variables;
@@ -30,14 +41,14 @@ pub use extensions::Extensions;
 #[doc(hidden)]
 pub use indexmap;
 use indexmap::IndexMap;
+pub use number::{Number, ParseNumberError};
+#[cfg(feature = "json")]
 #[doc(hidden)]
 pub use rendered::{EntityMark, Mark};
+#[cfg(feature = "json")]
 pub use rendered::{JsonPieces, JsonWriter, Rendered};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-pub use serde_json::Number;
 pub use serializer::{SerializerError, to_value};
-#[cfg(feature = "raw_value")]
-pub use value_serde::RAW_VALUE_TOKEN;
 pub use variables::Variables;
 
 /// A GraphQL name.
@@ -158,6 +169,7 @@ pub enum ConstValue {
     Object(IndexMap<Name, ConstValue>),
     /// Any value, already written as JSON. What resolving an object or a list
     /// gives; [`ConstValue::into_tree`] turns it into the variants above.
+    #[cfg(feature = "json")]
     Rendered(Rendered),
 }
 
@@ -194,8 +206,10 @@ impl PartialEq for ConstValue {
 
                 true
             }
+            #[cfg(feature = "json")]
             (ConstValue::Rendered(a), ConstValue::Rendered(b)) => a == b,
             // Compared as JSON, which has no enums or binaries.
+            #[cfg(feature = "json")]
             (ConstValue::Rendered(a), b) | (b, ConstValue::Rendered(a)) => {
                 *a == Rendered::from_value(b)
             }
@@ -334,28 +348,9 @@ impl ConstValue {
                     .map(|(key, value)| (key, value.into_value()))
                     .collect(),
             ),
+            #[cfg(feature = "json")]
             Self::Rendered(rendered) => rendered.to_value().into_value(),
         }
-    }
-
-    /// Attempt to convert the value into JSON. This is equivalent to the
-    /// `TryFrom` implementation.
-    ///
-    /// # Errors
-    ///
-    /// Fails if serialization fails (see enum docs for more info).
-    pub fn into_json(self) -> serde_json::Result<serde_json::Value> {
-        self.try_into()
-    }
-
-    /// Attempt to convert JSON into a value. This is equivalent to the
-    /// `TryFrom` implementation.
-    ///
-    /// # Errors
-    ///
-    /// Fails if deserialization fails (see enum docs for more info).
-    pub fn from_json(json: serde_json::Value) -> serde_json::Result<Self> {
-        json.try_into()
     }
 }
 
@@ -371,22 +366,9 @@ impl Display for ConstValue {
             Self::Enum(name) => f.write_str(name),
             Self::List(items) => write_list(items, f),
             Self::Object(map) => write_object(map, f),
+            #[cfg(feature = "json")]
             Self::Rendered(rendered) => rendered.to_value().fmt(f),
         }
-    }
-}
-
-impl TryFrom<serde_json::Value> for ConstValue {
-    type Error = serde_json::Error;
-    fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
-        Self::deserialize(value)
-    }
-}
-
-impl TryFrom<ConstValue> for serde_json::Value {
-    type Error = serde_json::Error;
-    fn try_from(value: ConstValue) -> Result<Self, Self::Error> {
-        serde_json::to_value(value)
     }
 }
 
@@ -464,26 +446,6 @@ impl Value {
     pub fn into_const(self) -> Option<ConstValue> {
         self.into_const_with(|_| Err(())).ok()
     }
-
-    /// Attempt to convert the value into JSON. This is equivalent to the
-    /// `TryFrom` implementation.
-    ///
-    /// # Errors
-    ///
-    /// Fails if serialization fails (see enum docs for more info).
-    pub fn into_json(self) -> serde_json::Result<serde_json::Value> {
-        self.try_into()
-    }
-
-    /// Attempt to convert JSON into a value. This is equivalent to the
-    /// `TryFrom` implementation.
-    ///
-    /// # Errors
-    ///
-    /// Fails if deserialization fails (see enum docs for more info).
-    pub fn from_json(json: serde_json::Value) -> serde_json::Result<Self> {
-        json.try_into()
-    }
 }
 
 impl Display for Value {
@@ -506,19 +468,6 @@ impl Display for Value {
 impl From<ConstValue> for Value {
     fn from(value: ConstValue) -> Self {
         value.into_value()
-    }
-}
-
-impl TryFrom<serde_json::Value> for Value {
-    type Error = serde_json::Error;
-    fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
-        Self::deserialize(value)
-    }
-}
-impl TryFrom<Value> for serde_json::Value {
-    type Error = serde_json::Error;
-    fn try_from(value: Value) -> Result<Self, Self::Error> {
-        serde_json::to_value(value)
     }
 }
 

@@ -250,11 +250,9 @@ async fn grouping_uses_runtime_fragment_applicability_and_prepared_directives() 
     let query = "query($skip: Boolean!, $include: Boolean!) { node { ...Good ...Good ...Skipped @skip(if: $skip) ... on Other { same: bad } ... on Parent { same: good @include(if: $include) } ... on Result { kind: __typename } } } fragment Good on Parent { same: good } fragment Skipped on Parent { boom: bad }";
 
     let response = schema
-        .execute(
-            async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(
-                serde_json::json!({"skip": true, "include": false}),
-            )),
-        )
+        .execute(async_graphql::Request::new(query).variables(
+            async_graphql::Variables::from_value(value!({"skip": true, "include": false})),
+        ))
         .await;
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
@@ -265,11 +263,9 @@ async fn grouping_uses_runtime_fragment_applicability_and_prepared_directives() 
     assert_eq!(bad_calls.load(Ordering::SeqCst), 0);
 
     let response = schema
-        .execute(
-            async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(
-                serde_json::json!({"skip": false, "include": true}),
-            )),
-        )
+        .execute(async_graphql::Request::new(query).variables(
+            async_graphql::Variables::from_value(value!({"skip": false, "include": true})),
+        ))
         .await;
     assert_eq!(response.data, Value::Null);
     assert_eq!(response.errors.len(), 1);

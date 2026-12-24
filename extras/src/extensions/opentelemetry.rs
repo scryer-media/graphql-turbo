@@ -6,6 +6,7 @@ use async_graphql::{
         Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextRequest,
         NextResolve, NextSubscribe, NextValidation, ResolveInfo,
     },
+    json,
     registry::{MetaType, MetaTypeName},
 };
 use async_graphql_parser::types::ExecutableDocument;
@@ -146,7 +147,10 @@ where
     ) -> ServerResult<Arc<ExecutableDocument>> {
         let attributes = vec![
             KeyValue::new(KEY_SOURCE, query.to_string()),
-            KeyValue::new(KEY_VARIABLES, serde_json::to_string(variables).unwrap()),
+            KeyValue::new(
+                KEY_VARIABLES,
+                json::to_string(variables).unwrap_or_default(),
+            ),
         ];
         let span = self
             .tracer

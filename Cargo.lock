@@ -433,7 +433,6 @@ dependencies = [
  "axum",
  "bytes",
  "futures-util",
- "serde_json",
  "tokio",
  "tokio-stream",
  "tokio-util",
@@ -467,7 +466,6 @@ dependencies = [
  "email_address",
  "futures-util",
  "opentelemetry",
- "serde_json",
 ]
 
 [[package]]
@@ -488,9 +486,11 @@ version = "8.0.0-rc.5"
 dependencies = [
  "bytes",
  "indexmap",
+ "itoa",
  "serde",
  "serde_json",
  "sonic-rs",
+ "zmij",
 ]
 
 [[package]]

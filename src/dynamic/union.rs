@@ -427,8 +427,8 @@ mod tests {
         let res = schema.execute(req).await;
 
         assert_eq!(
-            res.data.into_json().unwrap(),
-            serde_json::json!({
+            res.data,
+            crate::value!({
                 "dog": {
                     "__dog_typename": "Dog",
                     "name": "dog",

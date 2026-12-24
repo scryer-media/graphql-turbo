@@ -70,7 +70,6 @@ fn test_binary() {
 #[cfg(feature = "raw_value")]
 #[test]
 fn test_raw_value() {
-    use indexmap::IndexMap;
     use serde_json::value::RawValue;
 
     #[derive(Serialize)]
@@ -83,86 +82,41 @@ fn test_raw_value() {
     };
 
     let value = to_value(&object).unwrap();
+    let ConstValue::Object(fields) = &value else {
+        panic!("expected an object, got {value:?}");
+    };
+    assert!(matches!(fields.get("field"), Some(ConstValue::Rendered(_))));
     assert_eq!(
-        value,
-        ConstValue::Object({
-            let mut map = IndexMap::default();
-            map.insert(
-                Name::new("field"),
-                ConstValue::Object({
-                    let mut map = IndexMap::default();
-                    map.insert(
-                        Name::new(RAW_VALUE_TOKEN),
-                        ConstValue::String("[0, 1, 2]".into()),
-                    );
-                    map
-                }),
-            );
-            map
-        })
+        fields.get("field"),
+        Some(&ConstValue::List(vec![0.into(), 1.into(), 2.into()]))
     );
 
-    let value = serde_json::to_string(&value).unwrap();
-    assert_eq!(value, r#"{"field":[0, 1, 2]}"#);
+    let mut json = Vec::new();
+    value.write_json(&mut json);
+    assert_eq!(json, br#"{"field":[0, 1, 2]}"#);
 }
 
-// Regression test for https://github.com/async-graphql/async-graphql/issues/1719.
-//
-// This crate's `dev-dependencies` enable `serde_json`'s `arbitrary_precision`
-// feature (see `Cargo.toml`), which is what actually reproduces the bug: with
-// it on, `serde_json` hands every fractional number to the `Deserialize`
-// implementation as a single-entry map keyed by
-// `$serde_json::private::Number` rather than calling `visit_f64`, since
-// serde's data model has no arbitrary-precision-number primitive. Before the
-// fix, `ConstValue`/`Value`'s `visit_map` had no case for that token and
-// produced an `Object` wrapping the number's text instead of a `Number`,
-// which is exactly what made GraphQL variables carrying a fractional number
-// fail with "Invalid value for argument ..., expected type Float".
 #[test]
-fn test_arbitrary_precision_fractional_number() {
+fn test_numbers() {
     let json = r#"{"latitude": 12.34, "count": 5, "negative": -0.5}"#;
+    let expected = [
+        ("latitude", Number::from_f64(12.34).unwrap()),
+        ("count", 5.into()),
+        ("negative", Number::from_f64(-0.5).unwrap()),
+    ];
 
     let value: ConstValue = serde_json::from_str(json).unwrap();
-    let ConstValue::Object(map) = &value else {
-        panic!("expected an object, got {value:?}");
-    };
     assert_eq!(
-        map.get("latitude"),
-        Some(&ConstValue::Number(Number::from_f64(12.34).unwrap()))
+        value,
+        expected
+            .map(|(name, number)| (Name::new(name), ConstValue::Number(number)))
+            .into_iter()
+            .collect::<indexmap::IndexMap<_, _>>()
+            .into()
     );
-    assert_eq!(map.get("count"), Some(&ConstValue::Number(5.into())));
     assert_eq!(
-        map.get("negative"),
-        Some(&ConstValue::Number(Number::from_f64(-0.5).unwrap()))
+        serde_json::from_str::<Value>(json).unwrap(),
+        value.clone().into_value()
     );
-
-    // `Value` (the non-const variant used while parsing queries/variables)
-    // must be fixed identically.
-    let value: Value = serde_json::from_str(json).unwrap();
-    let Value::Object(map) = &value else {
-        panic!("expected an object, got {value:?}");
-    };
-    assert_eq!(
-        map.get("latitude"),
-        Some(&Value::Number(Number::from_f64(12.34).unwrap()))
-    );
-
-    // A bare top-level fractional number (as would arrive for a single
-    // variable value) must also round-trip to a `Number`, not an `Object`.
-    let value: ConstValue = serde_json::from_str("42.5").unwrap();
-    assert_eq!(value, ConstValue::Number(Number::from_f64(42.5).unwrap()));
-}
-
-// The same for the other direction: with `arbitrary_precision` on, a `Number`
-// serializes as a struct with one field.
-#[test]
-fn test_arbitrary_precision_number_to_value() {
-    for number in [Number::from(5), Number::from_f64(-0.5).unwrap()] {
-        let value = ConstValue::Number(number);
-        assert_eq!(to_value(&value).unwrap(), value);
-        assert_eq!(
-            to_value(vec![&value]).unwrap(),
-            ConstValue::List(vec![value])
-        );
-    }
+    assert_eq!(to_value(&value).unwrap(), value);
 }

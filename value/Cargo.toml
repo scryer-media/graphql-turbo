@@ -12,25 +12,30 @@ keywords = ["futures", "async", "graphql"]
 categories = ["network-programming", "asynchronous"]
 
 [dependencies]
-# Reading a value back from its JSON text must give the same floats.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
 serde.workspace = true
 bytes.workspace = true
 indexmap.workspace = true
+# The text of numbers. Both JSON libraries write them with these too.
+itoa = "1.0"
+zmij = "1.0"
+
+# Reading a value back from its JSON text must give the same floats.
+serde_json = { workspace = true, features = [
+    "float_roundtrip",
+], optional = true }
 sonic-rs = { version = "0.5.12", optional = true }
 
 [dev-dependencies]
-# Enabled only for this crate's tests, to reproduce
-# https://github.com/async-graphql/async-graphql/issues/1719, which only
-# manifests when `serde_json`'s `arbitrary_precision` feature is active.
-# Note: because Cargo unifies dev-dependency features across a workspace
-# `cargo test --workspace` run, this also turns `arbitrary_precision` on for
-# every other workspace member's use of `serde_json` for the duration of
-# that command — the same feature-unification behavior that causes the bug
-# itself. `cargo test -p async-graphql-value` is unaffected by this concern.
-serde_json = { workspace = true, features = ["arbitrary_precision"] }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [features]
-raw_value = ["serde_json/raw_value"]
-# Read requests with sonic-rs instead of serde_json.
-sonic-rs = ["dep:sonic-rs"]
+default = ["serde_json"]
+# Read and write JSON with serde_json, unless `sonic-rs` is enabled too, and
+# convert from and to its types.
+serde_json = ["json", "dep:serde_json"]
+# Read and write JSON with sonic-rs.
+sonic-rs = ["json", "dep:sonic-rs"]
+# Keep a `serde_json::value::RawValue` as it is.
+raw_value = ["serde_json", "serde_json/raw_value"]
+# Not for use on its own: what needs either of the two libraries.
+json = []

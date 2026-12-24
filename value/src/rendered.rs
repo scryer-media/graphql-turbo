@@ -15,7 +15,7 @@ use serde::{
     ser::{Error as _, SerializeMap, SerializeSeq},
 };
 
-use crate::{ConstValue, Name, Number, json, value_serde::NUMBER_TOKEN};
+use crate::{ConstValue, Name, json};
 
 /// A value that is already JSON text.
 ///
@@ -73,6 +73,26 @@ enum IdValue {
 }
 
 impl Rendered {
+    /// Keeps JSON that something else wrote.
+    ///
+    /// It is checked, and goes into a response exactly as it is, with its
+    /// spaces and the digits of its numbers. To serialize it with anything but
+    /// [`ConstValue::write_json`] and [`to_value`](crate::to_value) gives the values
+    /// in it, and not always the same text.
+    ///
+    /// # Errors
+    ///
+    /// When it is not one JSON value, or not one that [`json::from_str`] would
+    /// read.
+    pub fn from_json(json: impl Into<String>) -> json::Result<Self> {
+        let text = json.into().into_bytes();
+        json::check(&text)?;
+        Ok(Self(Box::new(Parts {
+            text,
+            ..Parts::default()
+        })))
+    }
+
     /// Leaves out objects that were sent before: an object with a `__typename`
     /// and an `id` is written once per path, and as just those two fields
     /// after that.
@@ -257,6 +277,12 @@ impl Rendered {
     }
 }
 
+impl From<Rendered> for ConstValue {
+    fn from(value: Rendered) -> Self {
+        ConstValue::Rendered(value)
+    }
+}
+
 impl PartialEq for Rendered {
     fn eq(&self, other: &Self) -> bool {
         self.to_value() == other.to_value()
@@ -271,9 +297,48 @@ impl fmt::Debug for Rendered {
     }
 }
 
+/// Under this name a [`Rendered`] tells [`to_value`](crate::to_value) that it
+/// can be taken as it is. To every other serializer the name means nothing.
+pub(crate) const TOKEN: &str = "$async_graphql::private::Rendered";
+
+enum HandOver {
+    No,
+    Wanted,
+    Given(Rendered),
+}
+
+thread_local! {
+    static HAND_OVER: Cell<HandOver> = const { Cell::new(HandOver::No) };
+}
+
+/// Gives the [`Rendered`] that `serialize` was called for, without reading its
+/// text.
+pub(crate) fn take_whole<E>(
+    serialize: impl FnOnce() -> Result<ConstValue, E>,
+) -> Result<ConstValue, E> {
+    HAND_OVER.set(HandOver::Wanted);
+    let value = serialize();
+    match HAND_OVER.replace(HandOver::No) {
+        HandOver::Given(rendered) => Ok(ConstValue::Rendered(rendered)),
+        _ => value,
+    }
+}
+
 impl Serialize for Rendered {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let text = self.to_text();
+        serializer.serialize_newtype_struct(TOKEN, &Content(self))
+    }
+}
+
+struct Content<'a>(&'a Rendered);
+
+impl Serialize for Content<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let HandOver::Wanted = HAND_OVER.replace(HandOver::No) {
+            HAND_OVER.set(HandOver::Given(self.0.clone()));
+            return serializer.serialize_unit();
+        }
+        let text = self.0.to_text();
         json::visit(&text, Transcoder(serializer)).map_err(S::Error::custom)?
     }
 }
@@ -497,17 +562,17 @@ impl JsonWriter {
 
     /// Writes an integer.
     pub fn int(&mut self, value: i64) {
-        json::write_any(&mut self.0.0.text, &value);
+        json::write_int(&mut self.0.0.text, value);
     }
 
     /// Writes an integer.
     pub fn uint(&mut self, value: u64) {
-        json::write_any(&mut self.0.0.text, &value);
+        json::write_int(&mut self.0.0.text, value);
     }
 
     /// Writes a float, or `null` if it is not finite.
     pub fn float(&mut self, value: f64) {
-        json::write_any(&mut self.0.0.text, &value);
+        json::write_float(&mut self.0.0.text, value);
     }
 
     /// Writes any value.
@@ -749,45 +814,26 @@ impl JsonWriter {
 impl ConstValue {
     /// Writes the value as JSON.
     ///
-    /// The same text as `serde_json::to_writer`, but a [`Rendered`] value is
-    /// copied rather than read again.
+    /// The same text as [`json::to_vec`], but a [`Rendered`] value is copied
+    /// rather than read again.
     pub fn write_json(&self, out: &mut Vec<u8>) {
         match self {
             ConstValue::Null => out.extend_from_slice(b"null"),
             ConstValue::Boolean(true) => out.extend_from_slice(b"true"),
             ConstValue::Boolean(false) => out.extend_from_slice(b"false"),
-            ConstValue::Number(number) => json::write_any(out, number),
+            ConstValue::Number(number) => {
+                number.with_text(|text| out.extend_from_slice(text.as_bytes()));
+            }
             ConstValue::String(text) => json::write_str(out, text),
             ConstValue::Enum(name) => json::write_str(out, name),
-            ConstValue::Binary(_) => json::write_any(out, self),
+            ConstValue::Binary(bytes) => json::write_list(out, bytes, |out, byte| {
+                json::write_int(out, *byte);
+            }),
             ConstValue::Rendered(rendered) => rendered.write_to(out),
             ConstValue::List(items) => {
-                out.push(b'[');
-                for (idx, item) in items.iter().enumerate() {
-                    if idx > 0 {
-                        out.push(b',');
-                    }
-                    item.write_json(out);
-                }
-                out.push(b']');
+                json::write_list(out, items, |out, item| item.write_json(out));
             }
-            ConstValue::Object(fields) => {
-                // JSON kept as text inside a value, which `Serialize` knows.
-                #[cfg(feature = "raw_value")]
-                if fields.len() == 1 && fields.contains_key(crate::RAW_VALUE_TOKEN) {
-                    return json::write_any(out, self);
-                }
-                out.push(b'{');
-                for (idx, (name, value)) in fields.iter().enumerate() {
-                    if idx > 0 {
-                        out.push(b',');
-                    }
-                    json::write_str(out, name);
-                    out.push(b':');
-                    value.write_json(out);
-                }
-                out.push(b'}');
-            }
+            ConstValue::Object(fields) => json::write_object(out, fields),
         }
     }
 
@@ -928,26 +974,15 @@ impl<'de, S: Serializer> Visitor<'de> for Transcoder<S> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
-        let mut next = fields.next_key::<String>()?;
-        // With `serde_json`'s `arbitrary_precision` feature, this is how it hands
-        // over a number.
-        if next.as_deref() == Some(NUMBER_TOKEN) {
-            let number: Number = fields
-                .next_value::<String>()?
-                .parse()
-                .map_err(A::Error::custom)?;
-            return Ok(number.serialize(self.0));
-        }
         let mut map = match self.0.serialize_map(fields.size_hint()) {
             Ok(map) => map,
             Err(err) => return Ok(Err(err)),
         };
-        while let Some(name) = next {
+        while let Some(name) = fields.next_key::<String>()? {
             map.serialize_key(&name).map_err(A::Error::custom)?;
             fields
                 .next_value_seed(Entry(&mut map))?
                 .map_err(A::Error::custom)?;
-            next = fields.next_key()?;
         }
         Ok(map.end())
     }
@@ -1033,11 +1068,43 @@ mod tests {
         assert_eq!(rendered.into_tree(), tree);
     }
 
-    /// The tests of this crate turn `serde_json`'s `arbitrary_precision` on,
-    /// which hands over most numbers as an object with one field.
+    #[test]
+    fn json_is_kept_as_it_is() {
+        #[derive(Serialize)]
+        struct Outer {
+            inner: Vec<Rendered>,
+        }
+
+        let json = " {\"a\" : [1.50, 1E2,\t\"\\u0041\"] } ";
+        let rendered = Rendered::from_json(json).unwrap();
+        assert_eq!(written(|out| out.put(rendered.clone().into())), json);
+
+        let value = crate::to_value(Outer {
+            inner: vec![rendered.clone()],
+        })
+        .unwrap();
+        let mut out = Vec::new();
+        value.write_json(&mut out);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{{\"inner\":[{json}]}}")
+        );
+        // The next value is not taken for it.
+        assert_eq!(crate::to_value(1).unwrap(), ConstValue::from(1));
+
+        // Other serializers get the values.
+        let values = r#"{"a":[1.5,100.0,"A"]}"#;
+        assert_eq!(serde_json::to_string(&rendered).unwrap(), values);
+        assert_eq!(json::to_string(&rendered).unwrap(), values);
+
+        for json in ["", "{", "1 2", "secret", "[1e999]"] {
+            assert!(Rendered::from_json(json).is_err(), "{json}");
+        }
+    }
+
     #[test]
     fn numbers_inside_serialize_as_numbers() {
-        let json = r#"{"a":[1.5,-0.25,18446744073709551616],"b":{"c":2.5}}"#;
+        let json = r#"{"a":[1.5,-0.25,18446744073709551615],"b":{"c":2.5}}"#;
         let mut out = JsonWriter::default();
         out.raw(json);
         let rendered = out.finish();

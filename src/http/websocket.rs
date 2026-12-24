@@ -16,9 +16,9 @@ use futures_util::{
     stream::Stream,
 };
 use pin_project_lite::pin_project;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-use crate::{Data, Error, Executor, Request, Response, Result, runtime::Timer as RtTimer};
+use crate::{Data, Error, Executor, Request, Response, Result, Value, runtime::Timer as RtTimer};
 
 /// All known protocols based on WebSocket.
 pub const ALL_WEBSOCKET_PROTOCOLS: [&str; 2] = ["graphql-transport-ws", "graphql-ws"];
@@ -116,7 +116,7 @@ pin_project! {
         on_connection_init: Option<OnInit>,
         on_ping: OnPing,
         init_fut: Option<BoxFuture<'static, Result<Data>>>,
-        ping_fut: Option<BoxFuture<'static, Result<Option<serde_json::Value>>>>,
+        ping_fut: Option<BoxFuture<'static, Result<Option<Value>>>>,
         connection_data: Option<Data>,
         data: Option<Arc<Data>>,
         executor: E,
@@ -131,32 +131,28 @@ pin_project! {
 }
 
 type MessageMapStream<S> =
-    futures_util::stream::Map<S, fn(<S as Stream>::Item) -> serde_json::Result<ClientMessage>>;
+    futures_util::stream::Map<S, fn(<S as Stream>::Item) -> json::Result<ClientMessage>>;
 
 /// Default connection initializer type.
-pub type DefaultOnConnInitType = fn(serde_json::Value) -> Ready<Result<Data>>;
+pub type DefaultOnConnInitType = fn(Value) -> Ready<Result<Data>>;
 
 /// Default ping handler type.
-pub type DefaultOnPingType =
-    fn(Option<&Data>, Option<serde_json::Value>) -> Ready<Result<Option<serde_json::Value>>>;
+pub type DefaultOnPingType = fn(Option<&Data>, Option<Value>) -> Ready<Result<Option<Value>>>;
 
 /// Default connection initializer function.
-pub fn default_on_connection_init(_: serde_json::Value) -> Ready<Result<Data>> {
+pub fn default_on_connection_init(_: Value) -> Ready<Result<Data>> {
     futures_util::future::ready(Ok(Data::default()))
 }
 
 /// Default ping handler function.
-pub fn default_on_ping(
-    _: Option<&Data>,
-    _: Option<serde_json::Value>,
-) -> Ready<Result<Option<serde_json::Value>>> {
+pub fn default_on_ping(_: Option<&Data>, _: Option<Value>) -> Ready<Result<Option<Value>>> {
     futures_util::future::ready(Ok(None))
 }
 
 impl<S, E> WebSocket<S, E, DefaultOnConnInitType, DefaultOnPingType>
 where
     E: Executor,
-    S: Stream<Item = serde_json::Result<ClientMessage>>,
+    S: Stream<Item = json::Result<ClientMessage>>,
 {
     /// Create a new websocket from [`ClientMessage`] stream.
     pub fn from_message_stream(executor: E, stream: S, protocol: Protocols) -> Self {
@@ -186,8 +182,8 @@ where
 {
     /// Create a new websocket from bytes stream.
     pub fn new(executor: E, stream: S, protocol: Protocols) -> Self {
-        let stream = stream
-            .map(ClientMessage::from_bytes as fn(S::Item) -> serde_json::Result<ClientMessage>);
+        let stream =
+            stream.map(ClientMessage::from_bytes as fn(S::Item) -> json::Result<ClientMessage>);
         WebSocket::from_message_stream(executor, stream, protocol)
     }
 }
@@ -195,7 +191,7 @@ where
 impl<S, E, OnInit, OnPing> WebSocket<S, E, OnInit, OnPing>
 where
     E: Executor,
-    S: Stream<Item = serde_json::Result<ClientMessage>>,
+    S: Stream<Item = json::Result<ClientMessage>>,
 {
     /// Specify a connection data.
     ///
@@ -217,7 +213,7 @@ where
     #[must_use]
     pub fn on_connection_init<F, R>(self, callback: F) -> WebSocket<S, E, F, OnPing>
     where
-        F: FnOnce(serde_json::Value) -> R + Send + 'static,
+        F: FnOnce(Value) -> R + Send + 'static,
         R: Future<Output = Result<Data>> + Send + 'static,
     {
         WebSocket {
@@ -248,8 +244,8 @@ where
     #[must_use]
     pub fn on_ping<F, R>(self, callback: F) -> WebSocket<S, E, OnInit, F>
     where
-        F: FnOnce(Option<&Data>, Option<serde_json::Value>) -> R + Send + Clone + 'static,
-        R: Future<Output = Result<Option<serde_json::Value>>> + Send + 'static,
+        F: FnOnce(Option<&Data>, Option<Value>) -> R + Send + Clone + 'static,
+        R: Future<Output = Result<Option<Value>>> + Send + 'static,
     {
         WebSocket {
             on_connection_init: self.on_connection_init,
@@ -289,11 +285,11 @@ where
 impl<S, E, OnInit, InitFut, OnPing, PingFut> Stream for WebSocket<S, E, OnInit, OnPing>
 where
     E: Executor,
-    S: Stream<Item = serde_json::Result<ClientMessage>>,
-    OnInit: FnOnce(serde_json::Value) -> InitFut + Send + 'static,
+    S: Stream<Item = json::Result<ClientMessage>>,
+    OnInit: FnOnce(Value) -> InitFut + Send + 'static,
     InitFut: Future<Output = Result<Data>> + Send + 'static,
-    OnPing: FnOnce(Option<&Data>, Option<serde_json::Value>) -> PingFut + Clone + Send + 'static,
-    PingFut: Future<Output = Result<Option<serde_json::Value>>> + Send + 'static,
+    OnPing: FnOnce(Option<&Data>, Option<Value>) -> PingFut + Clone + Send + 'static,
+    PingFut: Future<Output = Result<Option<Value>>> + Send + 'static,
 {
     type Item = WsMessage;
 
@@ -310,12 +306,7 @@ where
             return match this.protocol {
                 Protocols::SubscriptionsTransportWS => {
                     *this.close = true;
-                    Poll::Ready(Some(WsMessage::Text(
-                        json::to_string(&ServerMessage::ConnectionError {
-                            payload: Error::new("timeout"),
-                        })
-                        .unwrap(),
-                    )))
+                    Poll::Ready(Some(ServerMessage::ConnectionError("timeout").into()))
                 }
                 Protocols::GraphQLWS => {
                     *this.close = true;
@@ -355,14 +346,12 @@ where
                             *this.close = true;
                             match this.protocol {
                                 Protocols::SubscriptionsTransportWS => {
-                                    return Poll::Ready(Some(WsMessage::Text(
-                                        json::to_string(&ServerMessage::ConnectionError {
-                                            payload: Error::new(
-                                                "Too many initialisation requests.",
-                                            ),
-                                        })
-                                        .unwrap(),
-                                    )));
+                                    return Poll::Ready(Some(
+                                        ServerMessage::ConnectionError(
+                                            "Too many initialisation requests.",
+                                        )
+                                        .into(),
+                                    ));
                                 }
                                 Protocols::GraphQLWS => {
                                     return Poll::Ready(Some(WsMessage::Close(
@@ -392,9 +381,7 @@ where
                     }
                     ClientMessage::Stop { id } => {
                         if this.streams.remove(&id).is_some() {
-                            return Poll::Ready(Some(WsMessage::Text(
-                                json::to_string(&ServerMessage::Complete { id: &id }).unwrap(),
-                            )));
+                            return Poll::Ready(Some(ServerMessage::Complete(&id).into()));
                         }
                     }
                     // Note: in the revised `graphql-ws` spec, there is no equivalent to the
@@ -429,19 +416,14 @@ where
                         let mut ctx_data = this.connection_data.take().unwrap_or_default();
                         ctx_data.merge(data);
                         *this.data = Some(Arc::new(ctx_data));
-                        Some(WsMessage::Text(
-                            json::to_string(&ServerMessage::ConnectionAck).unwrap(),
-                        ))
+                        Some(ServerMessage::ConnectionAck.into())
                     }
                     Err(err) => {
                         *this.close = true;
                         match this.protocol {
-                            Protocols::SubscriptionsTransportWS => Some(WsMessage::Text(
-                                json::to_string(&ServerMessage::ConnectionError {
-                                    payload: Error::new(err.message),
-                                })
-                                .unwrap(),
-                            )),
+                            Protocols::SubscriptionsTransportWS => {
+                                Some(ServerMessage::ConnectionError(&err.message).into())
+                            }
                             Protocols::GraphQLWS => Some(WsMessage::Close(1002, err.message)),
                         }
                     }
@@ -453,18 +435,13 @@ where
             return ping_fut.poll_unpin(cx).map(|res| {
                 *this.ping_fut = None;
                 match res {
-                    Ok(payload) => Some(WsMessage::Text(
-                        json::to_string(&ServerMessage::Pong { payload }).unwrap(),
-                    )),
+                    Ok(payload) => Some(ServerMessage::Pong(payload.as_ref()).into()),
                     Err(err) => {
                         *this.close = true;
                         match this.protocol {
-                            Protocols::SubscriptionsTransportWS => Some(WsMessage::Text(
-                                json::to_string(&ServerMessage::ConnectionError {
-                                    payload: Error::new(err.message),
-                                })
-                                .unwrap(),
-                            )),
+                            Protocols::SubscriptionsTransportWS => {
+                                Some(ServerMessage::ConnectionError(&err.message).into())
+                            }
                             Protocols::GraphQLWS => Some(WsMessage::Close(1002, err.message)),
                         }
                     }
@@ -475,16 +452,14 @@ where
         for (id, stream) in &mut *this.streams {
             match Pin::new(stream).poll_next(cx) {
                 Poll::Ready(Some(payload)) => {
-                    return Poll::Ready(Some(WsMessage::Text(
-                        this.protocol.next_message(id, &payload),
-                    )));
+                    return Poll::Ready(Some(
+                        ServerMessage::Next(*this.protocol, id, &payload).into(),
+                    ));
                 }
                 Poll::Ready(None) => {
                     let id = id.clone();
                     this.streams.remove(&id);
-                    return Poll::Ready(Some(WsMessage::Text(
-                        json::to_string(&ServerMessage::Complete { id: &id }).unwrap(),
-                    )));
+                    return Poll::Ready(Some(ServerMessage::Complete(&id).into()));
                 }
                 Poll::Pending => {}
             }
@@ -510,17 +485,6 @@ impl Protocols {
             Protocols::SubscriptionsTransportWS => "graphql-ws",
             Protocols::GraphQLWS => "graphql-transport-ws",
         }
-    }
-
-    /// The message that carries the next response of a subscription.
-    fn next_message(&self, id: &str, payload: &Response) -> String {
-        let kind = match self {
-            Protocols::SubscriptionsTransportWS => "data",
-            Protocols::GraphQLWS => "next",
-        };
-        let id = json::to_string(id).unwrap();
-        let payload = String::from_utf8(payload.to_json()).unwrap();
-        format!(r#"{{"type":"{kind}","id":{id},"payload":{payload}}}"#)
     }
 }
 
@@ -549,7 +513,7 @@ pub enum ClientMessage {
     /// A new connection
     ConnectionInit {
         /// Optional init payload from the client
-        payload: Option<serde_json::Value>,
+        payload: Option<Value>,
     },
     /// The start of a Websocket subscription
     #[serde(alias = "subscribe")]
@@ -574,20 +538,20 @@ pub enum ClientMessage {
     /// Reference: <https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#ping>
     Ping {
         /// Additional details about the ping.
-        payload: Option<serde_json::Value>,
+        payload: Option<Value>,
     },
     /// The response to the Ping message.
     ///
     /// Reference: <https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong>
     Pong {
         /// Additional details about the pong.
-        payload: Option<serde_json::Value>,
+        payload: Option<Value>,
     },
 }
 
 impl ClientMessage {
     /// Creates a ClientMessage from an array of bytes
-    pub fn from_bytes<T>(message: T) -> serde_json::Result<Self>
+    pub fn from_bytes<T>(message: T) -> json::Result<Self>
     where
         T: AsRef<[u8]>,
     {
@@ -595,29 +559,102 @@ impl ClientMessage {
     }
 }
 
-#[derive(Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+/// A message to the client.
 enum ServerMessage<'a> {
-    ConnectionError {
-        payload: Error,
-    },
+    /// Why the connection could not be made.
+    ConnectionError(&'a str),
     ConnectionAck,
-    // Not used by this library, as it's not necessary to send
-    // Error {
-    //     id: &'a str,
-    //     payload: serde_json::Value,
-    // },
-    Complete {
-        id: &'a str,
-    },
+    /// The next response of the subscription with this id.
+    Next(Protocols, &'a str, &'a Response),
+    /// The end of the subscription with this id.
+    Complete(&'a str),
     /// The response to the Ping message.
     ///
     /// https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong
-    Pong {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        payload: Option<serde_json::Value>,
-    },
-    // Not used by this library
-    // #[serde(rename = "ka")]
-    // KeepAlive
+    Pong(Option<&'a Value>),
+}
+
+impl ServerMessage<'_> {
+    fn to_json(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            Self::ConnectionError(message) => {
+                out.extend_from_slice(b"{\"type\":\"connection_error\",\"payload\":{\"message\":");
+                json::write_str(&mut out, message);
+                out.push(b'}');
+            }
+            Self::ConnectionAck => out.extend_from_slice(b"{\"type\":\"connection_ack\""),
+            Self::Next(protocol, id, response) => {
+                out.reserve(response.json_size_hint() + 128);
+                out.extend_from_slice(match protocol {
+                    Protocols::SubscriptionsTransportWS => b"{\"type\":\"data\",\"id\":",
+                    Protocols::GraphQLWS => b"{\"type\":\"next\",\"id\":",
+                });
+                json::write_str(&mut out, id);
+                out.extend_from_slice(b",\"payload\":");
+                response.append_json(&mut out);
+            }
+            Self::Complete(id) => {
+                out.extend_from_slice(b"{\"type\":\"complete\",\"id\":");
+                json::write_str(&mut out, id);
+            }
+            Self::Pong(payload) => {
+                out.extend_from_slice(b"{\"type\":\"pong\"");
+                if let Some(payload) = payload {
+                    out.extend_from_slice(b",\"payload\":");
+                    payload.write_json(&mut out);
+                }
+            }
+        }
+        out.push(b'}');
+        out
+    }
+}
+
+impl From<ServerMessage<'_>> for WsMessage {
+    fn from(message: ServerMessage<'_>) -> Self {
+        // It is made of strings, so this never has to replace anything.
+        WsMessage::Text(
+            String::from_utf8(message.to_json())
+                .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value;
+
+    #[test]
+    fn server_messages() {
+        let response = Response::new(value!({"a": 1}));
+        let (transport, graphql) = (Protocols::SubscriptionsTransportWS, Protocols::GraphQLWS);
+        for (message, json) in [
+            (
+                ServerMessage::ConnectionError("no \"token\""),
+                r#"{"type":"connection_error","payload":{"message":"no \"token\""}}"#,
+            ),
+            (ServerMessage::ConnectionAck, r#"{"type":"connection_ack"}"#),
+            (
+                ServerMessage::Next(transport, "\"", &response),
+                r#"{"type":"data","id":"\"","payload":{"data":{"a":1}}}"#,
+            ),
+            (
+                ServerMessage::Next(graphql, "1", &response),
+                r#"{"type":"next","id":"1","payload":{"data":{"a":1}}}"#,
+            ),
+            (
+                ServerMessage::Complete("1"),
+                r#"{"type":"complete","id":"1"}"#,
+            ),
+            (ServerMessage::Pong(None), r#"{"type":"pong"}"#),
+            (
+                ServerMessage::Pong(Some(&value!({"at": [1.5, null]}))),
+                r#"{"type":"pong","payload":{"at":[1.5,null]}}"#,
+            ),
+        ] {
+            assert_eq!(WsMessage::from(message), WsMessage::Text(json.to_string()));
+        }
+    }
 }

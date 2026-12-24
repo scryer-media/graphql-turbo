@@ -1399,13 +1399,13 @@ pub async fn test_introspection_default() {
         #[graphql(default_with = "NaiveDate::from_ymd(2016, 7, 8).and_hms(9, 10, 11)")]
         pub date: NaiveDateTime,
         // a required json with no default
-        pub json: serde_json::Value,
+        pub json: Json<Value>,
         // basic default (JSON null)
         #[graphql(default)]
-        pub json_def: serde_json::Value,
+        pub json_def: Json<Value>,
         // complex default (JSON object)
-        #[graphql(default_with = "serde_json::Value::Object(Default::default())")]
-        pub json_def_obj: serde_json::Value,
+        #[graphql(default_with = "Json(Value::Object(Default::default()))")]
+        pub json_def_obj: Json<Value>,
         #[graphql(default)]
         pub json_def_struct: Json<MyStruct>,
     }

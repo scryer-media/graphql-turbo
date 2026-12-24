@@ -6,7 +6,7 @@ use std::{
 
 use actix_web::{Error, HttpRequest, HttpResponse, web};
 use async_graphql::{
-    Data, Executor, Result,
+    Data, Executor, Result, Value,
     http::{
         DefaultOnConnInitType, DefaultOnPingType, WebSocket, WebSocketProtocols, WsMessage,
         default_on_connection_init, default_on_ping,
@@ -47,14 +47,10 @@ impl<E> GraphQLSubscription<E, DefaultOnConnInitType, DefaultOnPingType> {
 impl<E, OnInit, OnInitFut, OnPing, OnPingFut> GraphQLSubscription<E, OnInit, OnPing>
 where
     E: Executor,
-    OnInit: FnOnce(serde_json::Value) -> OnInitFut + Unpin + Send + 'static,
+    OnInit: FnOnce(Value) -> OnInitFut + Unpin + Send + 'static,
     OnInitFut: Future<Output = async_graphql::Result<Data>> + Send + 'static,
-    OnPing: FnOnce(Option<&Data>, Option<serde_json::Value>) -> OnPingFut
-        + Clone
-        + Unpin
-        + Send
-        + 'static,
-    OnPingFut: Future<Output = Result<Option<serde_json::Value>>> + Send + 'static,
+    OnPing: FnOnce(Option<&Data>, Option<Value>) -> OnPingFut + Clone + Unpin + Send + 'static,
+    OnPingFut: Future<Output = Result<Option<Value>>> + Send + 'static,
 {
     /// Specify the initial subscription context data, usually you can get
     /// something from the incoming request to create it.
@@ -72,7 +68,7 @@ where
     #[must_use]
     pub fn on_connection_init<F, R>(self, callback: F) -> GraphQLSubscription<E, F, OnPing>
     where
-        F: FnOnce(serde_json::Value) -> R + Unpin + Send + 'static,
+        F: FnOnce(Value) -> R + Unpin + Send + 'static,
         R: Future<Output = async_graphql::Result<Data>> + Send + 'static,
     {
         GraphQLSubscription {
@@ -95,8 +91,8 @@ where
     #[must_use]
     pub fn on_ping<F, R>(self, callback: F) -> GraphQLSubscription<E, OnInit, F>
     where
-        F: FnOnce(Option<&Data>, Option<serde_json::Value>) -> R + Send + Clone + 'static,
-        R: Future<Output = Result<Option<serde_json::Value>>> + Send + 'static,
+        F: FnOnce(Option<&Data>, Option<Value>) -> R + Send + Clone + 'static,
+        R: Future<Output = Result<Option<Value>>> + Send + 'static,
     {
         GraphQLSubscription {
             executor: self.executor,

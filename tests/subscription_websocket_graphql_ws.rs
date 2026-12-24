@@ -127,7 +127,7 @@ pub async fn test_subscription_ws_transport_with_token() {
                 token: String,
             }
 
-            let payload: Payload = serde_json::from_value(value).unwrap();
+            let payload: Payload = from_value(value).unwrap();
             let mut data = Data::default();
             data.insert(Token(payload.token));
             Ok(data)
@@ -943,8 +943,8 @@ pub async fn test_on_ping() {
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS).on_ping(
         |_, payload| async move {
-            assert_eq!(payload, Some(serde_json::json!({"a": 1, "b": "abc"})));
-            Ok(Some(serde_json::json!({ "a": "abc", "b": 1 })))
+            assert_eq!(payload, Some(value!({"a": 1, "b": "abc"})));
+            Ok(Some(value!({ "a": "abc", "b": 1 })))
         },
     );
 
