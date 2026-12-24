@@ -4,10 +4,12 @@
 
 ```toml
 [dependencies]
-graphql-turbo = "4.0"
-graphql-turbo-actix-web = "4.0" # If you need to integrate into actix-web
-graphql-turbo-axum = "4.0" # If you need to integrate into axum
+graphql-turbo = "8.0.0-rc.5"
+graphql-turbo-actix-web = "8.0.0-rc.5" # If you need to integrate into actix-web
+graphql-turbo-axum = "8.0.0-rc.5" # If you need to integrate into axum
 ```
+
+JSON is read and written with `serde_json`. The feature `sonic-rs` of these crates uses [sonic-rs](https://crates.io/crates/sonic-rs) instead; turn their default features off to build without `serde_json`.
 
 ## Write a Schema
 
@@ -54,7 +56,7 @@ let res = schema.execute("{ add(a: 10, b: 20) }").await;
 ## Output the query results as JSON
 
 ```rust,ignore
-let json = serde_json::to_string(&res);
+let json = res.to_json(); // The bytes of the JSON text
 ```
 
 ## Web server integration

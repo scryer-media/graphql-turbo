@@ -54,9 +54,9 @@
 //!
 //! ## Crate features
 //!
-//! This crate offers the following features. Only `macros` and `serde_json` are
-//! activated by default. One of `serde_json` and `sonic-rs` has to be; to build
-//! without `serde_json`, turn the default features off and `sonic-rs` on.
+//! This crate offers the following features. Only `serde_json` is activated by
+//! default. One of `serde_json` and `sonic-rs` has to be; to build without
+//! `serde_json`, turn the default features off and `sonic-rs` on.
 //!
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -70,7 +70,6 @@
 //! | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
 //! | **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
 //! | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
-//! | **`macros`**                   | Expand the macros while compiling, instead of using generated code.                                                                                                                           |
 //! | **`multipart`**                | Accept [uploaded files](types/struct.Upload.html), and keep them in memory.                                                                                                                   |
 //! | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. For other JSON text there is [Rendered::from_json].                                                       |
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
@@ -252,41 +251,34 @@ pub type FieldError = Error;
 /// compatibility reasons.
 pub type FieldResult<T> = Result<T>;
 
-// The two crates export the same macros. The second one's use output that was
-// generated ahead of time.
-#[cfg(feature = "macros")]
-use graphql_turbo_derive as macros;
-#[cfg(not(feature = "macros"))]
-use graphql_turbo_pregenerated as macros;
-
 #[doc = include_str!("docs/complex_object.md")]
-pub use macros::ComplexObject;
+pub use graphql_turbo_derive::ComplexObject;
 #[doc = include_str!("docs/description.md")]
-pub use macros::Description;
+pub use graphql_turbo_derive::Description;
 #[doc = include_str!("docs/directive.md")]
-pub use macros::Directive;
+pub use graphql_turbo_derive::Directive;
 #[doc = include_str!("docs/enum.md")]
-pub use macros::Enum;
+pub use graphql_turbo_derive::Enum;
 #[doc = include_str!("docs/input_object.md")]
-pub use macros::InputObject;
+pub use graphql_turbo_derive::InputObject;
 #[doc = include_str!("docs/interface.md")]
-pub use macros::Interface;
+pub use graphql_turbo_derive::Interface;
 #[doc = include_str!("docs/merged_object.md")]
-pub use macros::MergedObject;
+pub use graphql_turbo_derive::MergedObject;
 #[doc = include_str!("docs/merged_subscription.md")]
-pub use macros::MergedSubscription;
+pub use graphql_turbo_derive::MergedSubscription;
 #[doc = include_str!("docs/newtype.md")]
-pub use macros::NewType;
+pub use graphql_turbo_derive::NewType;
 #[doc = include_str!("docs/object.md")]
-pub use macros::Object;
+pub use graphql_turbo_derive::Object;
 #[doc = include_str!("docs/oneof_object.md")]
-pub use macros::OneofObject;
+pub use graphql_turbo_derive::OneofObject;
 #[doc = include_str!("docs/scalar.md")]
-pub use macros::Scalar;
+pub use graphql_turbo_derive::Scalar;
 #[doc = include_str!("docs/simple_object.md")]
-pub use macros::SimpleObject;
+pub use graphql_turbo_derive::SimpleObject;
 #[doc = include_str!("docs/subscription.md")]
-pub use macros::Subscription;
-pub use macros::TypeDirective;
+pub use graphql_turbo_derive::Subscription;
+pub use graphql_turbo_derive::TypeDirective;
 #[doc = include_str!("docs/union.md")]
-pub use macros::Union;
+pub use graphql_turbo_derive::Union;

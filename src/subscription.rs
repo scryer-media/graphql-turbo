@@ -3,8 +3,8 @@ use std::{borrow::Cow, pin::Pin};
 use futures_util::stream::{Stream, StreamExt};
 
 use crate::{
-    Context, ContextSelectionSet, PathSegment, Response, ServerError, ServerResult,
-    parser::types::Selection, registry, registry::Registry,
+    Context, ContextSelectionSet, PathSegment, Response, ServerError, parser::types::Selection,
+    registry, registry::Registry,
 };
 
 /// A GraphQL subscription object
@@ -35,11 +35,28 @@ pub trait SubscriptionType: Send + Sync {
 
 pub(crate) type BoxFieldStream<'a> = Pin<Box<dyn Stream<Item = Response> + 'a + Send>>;
 
-pub(crate) fn collect_subscription_streams<'a, T: SubscriptionType + 'static>(
+/// A subscription object, without its type. A schema holds its root as this.
+pub(crate) trait RootSubscription: Send + Sync {
+    fn type_name(&self) -> Cow<'static, str>;
+
+    fn field_stream<'a>(&'a self, ctx: &'a Context<'_>) -> Option<BoxFieldStream<'a>>;
+}
+
+impl<T: SubscriptionType> RootSubscription for T {
+    fn type_name(&self) -> Cow<'static, str> {
+        T::type_name()
+    }
+
+    fn field_stream<'a>(&'a self, ctx: &'a Context<'_>) -> Option<BoxFieldStream<'a>> {
+        self.create_field_stream(ctx)
+    }
+}
+
+pub(crate) fn collect_subscription_streams<'a>(
     ctx: &ContextSelectionSet<'a>,
-    root: &'a T,
-    streams: &mut Vec<BoxFieldStream<'a>>,
-) -> ServerResult<()> {
+    root: &'a dyn RootSubscription,
+) -> Vec<BoxFieldStream<'a>> {
+    let mut streams: Vec<BoxFieldStream<'a>> = Vec::new();
     for selection in &ctx.item.node.items {
         if let Selection::Field(field) = &selection.node {
             streams.push(Box::pin({
@@ -47,7 +64,7 @@ pub(crate) fn collect_subscription_streams<'a, T: SubscriptionType + 'static>(
                 asynk_strim::stream_fn(move |mut yielder| async move {
                     let ctx = ctx.with_field(field);
                     let field_name = ctx.item.node.response_key().node.clone();
-                    let stream = root.create_field_stream(&ctx);
+                    let stream = root.field_stream(&ctx);
                     if let Some(mut stream) = stream {
                         while let Some(resp) = stream.next().await {
                             yielder.yield_item(resp).await;
@@ -57,7 +74,7 @@ pub(crate) fn collect_subscription_streams<'a, T: SubscriptionType + 'static>(
                             format!(
                                 r#"Cannot query field "{}" on type "{}"."#,
                                 field_name,
-                                T::type_name()
+                                root.type_name()
                             ),
                             Some(ctx.item.pos),
                         )
@@ -68,7 +85,7 @@ pub(crate) fn collect_subscription_streams<'a, T: SubscriptionType + 'static>(
             }))
         }
     }
-    Ok(())
+    streams
 }
 
 impl<T: SubscriptionType> SubscriptionType for &T {

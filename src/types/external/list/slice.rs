@@ -1,8 +1,9 @@
 use std::{borrow::Cow, future::Future, sync::Arc};
 
+use super::{list_qualified_type_name, list_type_info, list_type_name, parse_list};
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
-    Positioned, ServerResult, Value,
+    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
+    ServerResult, Value,
     parser::types::Field,
     registry,
     resolver_utils::{WriteScope, resolve_list, write_list_now},
@@ -13,16 +14,15 @@ impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
         registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
 
     fn type_name() -> Cow<'static, str> {
-        Cow::Owned(format!("[{}]", T::qualified_type_name()))
+        list_type_name(T::qualified_type_name)
     }
 
     fn qualified_type_name() -> String {
-        format!("[{}]!", T::qualified_type_name())
+        list_qualified_type_name(T::qualified_type_name)
     }
 
     fn create_type_info(registry: &mut registry::Registry) -> String {
-        T::create_type_info(registry);
-        Self::qualified_type_name()
+        list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 
     fn write_now(
@@ -50,16 +50,15 @@ macro_rules! impl_output_slice_for_smart_ptr {
                 registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
 
             fn type_name() -> Cow<'static, str> {
-                Cow::Owned(format!("[{}]", T::qualified_type_name()))
+                list_type_name(T::qualified_type_name)
             }
 
             fn qualified_type_name() -> String {
-                format!("[{}]!", T::qualified_type_name())
+                list_qualified_type_name(T::qualified_type_name)
             }
 
             fn create_type_info(registry: &mut registry::Registry) -> String {
-                T::create_type_info(registry);
-                Self::qualified_type_name()
+                list_type_info(registry, T::create_type_info, T::qualified_type_name)
             }
 
             fn write_now(
@@ -94,35 +93,21 @@ macro_rules! impl_input_slice_for_smart_ptr {
                 registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
 
             fn type_name() -> Cow<'static, str> {
-                Cow::Owned(format!("[{}]", T::qualified_type_name()))
+                list_type_name(T::qualified_type_name)
             }
 
             fn qualified_type_name() -> String {
-                format!("[{}]!", T::qualified_type_name())
+                list_qualified_type_name(T::qualified_type_name)
             }
 
             fn create_type_info(registry: &mut registry::Registry) -> String {
-                T::create_type_info(registry);
-                Self::qualified_type_name()
+                list_type_info(registry, T::create_type_info, T::qualified_type_name)
             }
 
             fn parse(value: Option<Value>) -> InputValueResult<Self> {
-                match value.unwrap_or_default() {
-                    Value::List(values) => values
-                        .into_iter()
-                        .map(|value| InputType::parse(Some(value)))
-                        .collect::<Result<_, _>>()
-                        .map_err(InputValueError::propagate),
-                    value => {
-                        Ok(
-                            vec![
-                                InputType::parse(Some(value))
-                                    .map_err(InputValueError::propagate)?,
-                            ]
-                            .into(),
-                        )
-                    }
-                }
+                let mut items = Vec::new();
+                parse_list(value, |item| items.push(item))?;
+                Ok(items.into())
             }
 
             fn to_value(&self) -> Value {

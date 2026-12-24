@@ -15,6 +15,9 @@ cargo xtask release        the steps of a release
 Each says more with `--help`.";
 
 fn main() -> ExitCode {
+    if let Some(code) = compile_bench::rustc_wrapper() {
+        return code;
+    }
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("ci") => ci::ci(args),

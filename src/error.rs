@@ -220,42 +220,63 @@ pub type ServerResult<T> = std::result::Result<T, ServerError>;
 /// regular error.
 #[derive(Debug)]
 pub struct InputValueError<T> {
-    message: String,
-    extensions: Option<ErrorExtensionValues>,
+    pub(crate) parts: Box<InputErrorParts>,
     phantom: PhantomData<T>,
 }
 
-/// The message of an input error propagated from type `from` to type `to`.
-/// Not generic, so it is compiled once rather than once per pair of types. The
-/// type names are passed as functions so their bodies are not inlined into
-/// every `propagate` instance either.
-#[inline(never)]
-fn propagated_message(
+/// What an [`InputValueError`] holds. Behind one pointer, because results with
+/// such an error are passed along in code that is compiled for every type.
+#[derive(Debug)]
+pub(crate) struct InputErrorParts {
     message: String,
-    from: fn() -> Cow<'static, str>,
-    to: fn() -> Cow<'static, str>,
-) -> String {
-    let (from, to) = (from(), to());
-    if from != to {
-        format!(r#"{} (occurred while parsing "{}")"#, message, to)
-    } else {
-        message
+    extensions: Option<ErrorExtensionValues>,
+}
+
+impl InputErrorParts {
+    fn new(message: String) -> Box<Self> {
+        Box::new(Self {
+            message,
+            extensions: None,
+        })
     }
 }
 
-impl<T: InputType> InputValueError<T> {
-    fn new(message: String, extensions: Option<ErrorExtensionValues>) -> Self {
+/// Adds the type `to` to the message of an error of the type `from`. Not
+/// generic, so it is compiled once rather than once per pair of types. The type
+/// names are passed as functions so their bodies are not inlined into every
+/// `propagate` instance either.
+#[inline(never)]
+fn propagated(
+    mut parts: Box<InputErrorParts>,
+    from: fn() -> Cow<'static, str>,
+    to: fn() -> Cow<'static, str>,
+) -> Box<InputErrorParts> {
+    let (from, to) = (from(), to());
+    if from != to {
+        parts.message = format!(r#"{} (occurred while parsing "{}")"#, parts.message, to);
+    }
+    parts
+}
+
+impl<T> InputValueError<T> {
+    pub(crate) fn from_parts(parts: Box<InputErrorParts>) -> Self {
         Self {
-            message,
-            extensions,
+            parts,
             phantom: PhantomData,
         }
     }
 
+    /// The same error for a type with the same name.
+    pub(crate) fn retyped<U>(self) -> InputValueError<U> {
+        InputValueError::from_parts(self.parts)
+    }
+}
+
+impl<T: InputType> InputValueError<T> {
     /// The expected input type did not match the actual input type.
     #[must_use]
     pub fn expected_type(actual: Value) -> Self {
-        Self::new(expected_type_message(T::type_name, actual), None)
+        Self::from_parts(expected_type(T::type_name, actual))
     }
 
     /// A custom error message.
@@ -264,24 +285,18 @@ impl<T: InputType> InputValueError<T> {
     /// you use the `?` operator.
     #[must_use]
     pub fn custom(msg: impl Display) -> Self {
-        Self::new(custom_message(T::type_name, &msg), None)
+        Self::from_parts(custom(T::type_name, &msg))
     }
 
     /// Propagate the error message to a different type.
     pub fn propagate<U: InputType>(self) -> InputValueError<U> {
-        InputValueError::new(
-            propagated_message(
-                self.message,
-                <T as InputType>::type_name,
-                <U as InputType>::type_name,
-            ),
-            self.extensions,
-        )
+        InputValueError::from_parts(propagated(self.parts, T::type_name, U::type_name))
     }
 
     /// Set an extension value.
     pub fn with_extension(mut self, name: impl AsRef<str>, value: impl Into<Value>) -> Self {
-        self.extensions
+        self.parts
+            .extensions
             .get_or_insert_with(ErrorExtensionValues::default)
             .set(name, value);
         self
@@ -289,7 +304,7 @@ impl<T: InputType> InputValueError<T> {
 
     /// Convert the error into a server error.
     pub fn into_server_error(self, pos: Pos) -> ServerError {
-        input_server_error(self.message, self.extensions, pos)
+        input_server_error(self.parts, pos)
     }
 }
 
@@ -297,27 +312,23 @@ impl<T: InputType> InputValueError<T> {
 // they are compiled once rather than once per input type (and per message type).
 
 #[inline(never)]
-fn expected_type_message(type_name: fn() -> Cow<'static, str>, actual: Value) -> String {
-    format!(
+fn expected_type(type_name: fn() -> Cow<'static, str>, actual: Value) -> Box<InputErrorParts> {
+    InputErrorParts::new(format!(
         r#"Expected input type "{}", found {}."#,
         type_name(),
         actual
-    )
+    ))
 }
 
 #[inline(never)]
-fn custom_message(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> String {
-    format!(r#"Failed to parse "{}": {}"#, type_name(), msg)
+fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputErrorParts> {
+    InputErrorParts::new(format!(r#"Failed to parse "{}": {}"#, type_name(), msg))
 }
 
 #[inline(never)]
-fn input_server_error(
-    message: String,
-    extensions: Option<ErrorExtensionValues>,
-    pos: Pos,
-) -> ServerError {
-    let mut err = ServerError::new(message, Some(pos));
-    err.extensions = extensions;
+fn input_server_error(parts: Box<InputErrorParts>, pos: Pos) -> ServerError {
+    let mut err = ServerError::new(parts.message, Some(pos));
+    err.extensions = parts.extensions;
     err
 }
 

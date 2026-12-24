@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::future::Future;
 
+use super::{list_qualified_type_name, list_type_info, list_type_name, parse_list};
 use crate::{
     ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
     Positioned, ServerResult, Value,
@@ -13,25 +14,21 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
     type RawValueType = Self;
 
     fn type_name() -> Cow<'static, str> {
-        Cow::Owned(format!("[{}]", T::qualified_type_name()))
+        list_type_name(T::qualified_type_name)
     }
 
     fn qualified_type_name() -> String {
-        format!("[{}]!", T::qualified_type_name())
+        list_qualified_type_name(T::qualified_type_name)
     }
 
     fn create_type_info(registry: &mut registry::Registry) -> String {
-        T::create_type_info(registry);
-        Self::qualified_type_name()
+        list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        if let Some(Value::List(values)) = value {
-            let items: Vec<T> = values
-                .into_iter()
-                .map(|value| InputType::parse(Some(value)))
-                .collect::<Result<_, _>>()
-                .map_err(InputValueError::propagate)?;
+        if let Some(Value::List(_)) = value {
+            let mut items = Vec::new();
+            parse_list(value, |item: T| items.push(item))?;
             let len = items.len();
             items.try_into().map_err(|_| {
                 InputValueError::custom(format!(
@@ -58,16 +55,15 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
 
 impl<T: OutputType, const N: usize> OutputType for [T; N] {
     fn type_name() -> Cow<'static, str> {
-        Cow::Owned(format!("[{}]", T::qualified_type_name()))
+        list_type_name(T::qualified_type_name)
     }
 
     fn qualified_type_name() -> String {
-        format!("[{}]!", T::qualified_type_name())
+        list_qualified_type_name(T::qualified_type_name)
     }
 
     fn create_type_info(registry: &mut registry::Registry) -> String {
-        T::create_type_info(registry);
-        Self::qualified_type_name()
+        list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 
     fn write_now(

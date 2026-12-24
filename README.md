@@ -2,7 +2,7 @@
 > [async-graphql](https://github.com/async-graphql/async-graphql). It exists to
 > take in fixes that wait upstream, to make crates that use the library compile
 > much faster, and to offer [sonic-rs](https://github.com/cloudwego/sonic-rs) as
-> an optional JSON library. That work is in progress. What has changed so far is in the
+> an optional JSON library. What has changed so far is in the
 > [changelog](CHANGELOG.md#fork). The rest of this file comes from async-graphql's
 > README; its links and badges lead to that project.
 >
@@ -150,7 +150,7 @@ Integrations are what glue `graphql-turbo` with your web server, here are provid
 
 ## Crate features
 
-This crate offers the following features. Most are not activated by default, except the integrations of GraphiQL (`graphiql`): 
+This crate offers the following features. Those activated by default are `dynamic-schema`, `graphiql`, `serde_json` and `tempfile`.
 
 | feature                        | enables                                                                                                                                                                                       |
 | :----------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -162,16 +162,32 @@ This crate offers the following features. Most are not activated by default, exc
 | **`decimal`**                  | Integrate with the [`rust_decimal` crate](https://crates.io/crates/rust_decimal).                                                                                                             |
 | **`dynamic-schema`**           | Support dynamic schema                                                                                                                                                                        |
 | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
+| **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
 | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
-| **`rawvalue`**                 | Support raw values from [`serde_json`](https://crates.io/crates/serde_json)                                                                                                                   |
+| **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. Activates `serde_json`.                                                                                   |
+| **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
 | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
+| **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
+| **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |
 | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |
 | **`time`**                     | Integrate with the [`time` crate](https://github.com/time-rs/time).                                                                                                                           |
 | **`tracing`**                  | Enable the [Tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Tracing.html).                                                                            |
 | **`tempfile`**                 | Save the uploaded content in the temporary file.                                                                                                                                              |
-| **`unblock`**                  | Support [Asynchronous reader for Upload](types/struct.Upload.html)                                                                                                                            |
 | **`uuid`**                     | Integrate with the [`uuid` crate](https://crates.io/crates/uuid).                                                                                                                             |
 | **`url`**                      | Integrate with the [`url` crate](https://crates.io/crates/url).                                                                                                                               |
+
+### JSON
+
+One of `serde_json` and `sonic-rs` has to be activated. To use sonic-rs and build without `serde_json`, turn the default features off, and activate the ones you need from them yourself:
+
+```toml
+[dependencies]
+graphql-turbo = { version = "8.0.0-rc.5", default-features = false, features = ["sonic-rs", "dynamic-schema", "graphiql", "tempfile"] }
+graphql-turbo-axum = { version = "8.0.0-rc.5", default-features = false, features = ["sonic-rs"] }
+axum = "0.8"
+```
+
+axum's own `json` feature, one of its defaults, uses `serde_json`. `actix-web` always does.
 
 ### Extra Extensions
 

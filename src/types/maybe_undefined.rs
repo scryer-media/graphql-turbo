@@ -2,7 +2,7 @@ use std::{borrow::Cow, ops::Deref};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{InputType, InputValueError, InputValueResult, Value, registry};
+use crate::{InputType, InputValueResult, Value, registry};
 
 /// Similar to `Option`, but it has three states, `undefined`, `null` and `x`.
 ///
@@ -218,9 +218,10 @@ impl<T: InputType> InputType for MaybeUndefined<T> {
         match value {
             None => Ok(MaybeUndefined::Undefined),
             Some(Value::Null) => Ok(MaybeUndefined::Null),
-            Some(value) => Ok(MaybeUndefined::Value(
-                T::parse(Some(value)).map_err(InputValueError::propagate)?,
-            )),
+            Some(value) => match T::parse(Some(value)) {
+                Ok(value) => Ok(MaybeUndefined::Value(value)),
+                Err(err) => Err(err.retyped()),
+            },
         }
     }
 

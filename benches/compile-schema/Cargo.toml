@@ -12,7 +12,6 @@ publish = false
 graphql-turbo = { path = "../..", default-features = false, features = [
   "chrono",
   "dataloader",
-  "macros",
   "serde_json",
   "tokio",
 ] }

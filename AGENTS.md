@@ -102,6 +102,8 @@ schema, and everything below it from nothing, and prints what that cost.
 - The sizes come first: the lines of LLVM IR, the functions and the rlib of the
   consumer, and the number of units built. They do not depend on what else the
   machine is doing.
+- `cargo xtask compile-bench ir-report` says where the LLVM IR comes from: which
+  functions are copied into the consumer, how often and how large they are.
 - The times come second. Take both runs on the same machine, one after the
   other, with `--runs 3` or more, and give the load averages that are printed.
 - The schema is generated. Change `xtask/src/compile_bench/schema.rs`, run
@@ -124,8 +126,7 @@ added there, after the crates it depends on, or has `publish = false`.
 1. On `main`, set the version in every manifest and in
    `[workspace.dependencies]`, update `Cargo.lock`, and add a
    `## <version> - <YYYY-MM-DD>` section to `CHANGELOG.md` below `## Fork`.
-   `graphql-turbo-extras` has a version of its own, and is published when that
-   changes. Wait until `ci-complete` has passed on that commit.
+   Wait until `ci-complete` has passed on that commit.
 2. Run the workflow on `main` with the version. It is a dry run unless `dry_run`
    is turned off. A dry run makes every check and publishes nothing.
 3. Run it again with `dry_run` off. It publishes the crates, creates the tag
