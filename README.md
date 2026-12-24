@@ -6,6 +6,10 @@
 > [changelog](CHANGELOG.md#fork). The rest of this file comes from async-graphql's
 > README; its links and badges lead to that project.
 >
+> It includes the compile-time and runtime work of the
+> [yaaytravel fork](https://github.com/yaaytravel/async-graphql), with thanks to
+> its authors.
+>
 > The fork supports axum and actix-web. The poem, rocket and warp integrations are
 > not carried by the fork.
 
