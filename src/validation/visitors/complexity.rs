@@ -99,7 +99,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        EmptyMutation, Object, Schema, Subscription, parser::parse_query, validation::visit,
+        EmptyMutation, Object, Schema, SimpleObject, Subscription, parser::parse_query,
+        validation::visit,
     };
 
     struct Query;

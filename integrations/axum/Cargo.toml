@@ -17,6 +17,7 @@ sonic-rs = ["graphql-turbo/sonic-rs"]
 [dependencies]
 graphql-turbo = { workspace = true, features = ["tokio"] }
 
+axum = { version = "0.8.1", default-features = false, features = ["ws"] }
 bytes.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
@@ -27,9 +28,3 @@ tokio-util = { workspace = true, default-features = false, features = [
 ] }
 tower-service = "0.3"
 tracing = { version = "0.1.40", optional = true, default-features = false }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-axum = { version = "0.8.1", default-features = false }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-axum = { version = "0.8.1", default-features = false, features = ["ws"] }

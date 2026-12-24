@@ -22,6 +22,9 @@
 //! </a>
 //! </div>
 //!
+//! `unsafe` is denied by default and allowed only in named modules, where every
+//! block states why it is sound.
+//!
 //! ## Documentation
 //!
 //! * [Book](https://async-graphql.github.io/async-graphql/en/index.html)
@@ -29,7 +32,7 @@
 //! * [Docs](https://docs.rs/graphql-turbo)
 //! * [GitHub repository](https://github.com/async-graphql/async-graphql)
 //! * [Cargo package](https://crates.io/crates/graphql-turbo)
-//! * Minimum supported Rust version: 1.56.1 or later
+//! * Minimum supported Rust version: 1.97
 //!
 //! ## Features
 //!
@@ -243,34 +246,41 @@ pub type FieldError = Error;
 /// compatibility reasons.
 pub type FieldResult<T> = Result<T>;
 
+// The two crates export the same macros. The second one's use output that was
+// generated ahead of time.
+#[cfg(feature = "macros")]
+use graphql_turbo_derive as macros;
+#[cfg(not(feature = "macros"))]
+use graphql_turbo_pregenerated as macros;
+
 #[doc = include_str!("docs/complex_object.md")]
-pub use graphql_turbo_derive::ComplexObject;
+pub use macros::ComplexObject;
 #[doc = include_str!("docs/description.md")]
-pub use graphql_turbo_derive::Description;
+pub use macros::Description;
 #[doc = include_str!("docs/directive.md")]
-pub use graphql_turbo_derive::Directive;
+pub use macros::Directive;
 #[doc = include_str!("docs/enum.md")]
-pub use graphql_turbo_derive::Enum;
+pub use macros::Enum;
 #[doc = include_str!("docs/input_object.md")]
-pub use graphql_turbo_derive::InputObject;
+pub use macros::InputObject;
 #[doc = include_str!("docs/interface.md")]
-pub use graphql_turbo_derive::Interface;
+pub use macros::Interface;
 #[doc = include_str!("docs/merged_object.md")]
-pub use graphql_turbo_derive::MergedObject;
+pub use macros::MergedObject;
 #[doc = include_str!("docs/merged_subscription.md")]
-pub use graphql_turbo_derive::MergedSubscription;
+pub use macros::MergedSubscription;
 #[doc = include_str!("docs/newtype.md")]
-pub use graphql_turbo_derive::NewType;
+pub use macros::NewType;
 #[doc = include_str!("docs/object.md")]
-pub use graphql_turbo_derive::Object;
+pub use macros::Object;
 #[doc = include_str!("docs/oneof_object.md")]
-pub use graphql_turbo_derive::OneofObject;
+pub use macros::OneofObject;
 #[doc = include_str!("docs/scalar.md")]
-pub use graphql_turbo_derive::Scalar;
+pub use macros::Scalar;
 #[doc = include_str!("docs/simple_object.md")]
-pub use graphql_turbo_derive::SimpleObject;
+pub use macros::SimpleObject;
 #[doc = include_str!("docs/subscription.md")]
-pub use graphql_turbo_derive::Subscription;
-pub use graphql_turbo_derive::TypeDirective;
+pub use macros::Subscription;
+pub use macros::TypeDirective;
 #[doc = include_str!("docs/union.md")]
-pub use graphql_turbo_derive::Union;
+pub use macros::Union;

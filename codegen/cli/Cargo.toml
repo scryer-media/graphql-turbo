@@ -1,0 +1,29 @@
+[package]
+authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
+categories = ["network-programming", "development-tools"]
+description = "Generates the output of graphql-turbo's macros ahead of time"
+documentation = "https://docs.rs/graphql-turbo/"
+edition = "2024"
+homepage = "https://github.com/scryer-media/graphql-turbo"
+keywords = ["async", "graphql", "codegen"]
+license = "MIT OR Apache-2.0"
+name = "graphql-turbo-codegen"
+repository = "https://github.com/scryer-media/graphql-turbo"
+version = "8.0.0-rc.5"
+
+[features]
+default = ["generate"]
+# Without it the tool can only `--check`, and builds without a Rust parser.
+generate = ["dep:graphql-turbo-generator", "dep:prettyplease", "dep:quote", "dep:syn"]
+
+[dependencies]
+graphql-turbo-generator = { workspace = true, optional = true }
+graphql-turbo-pregenerated-core.workspace = true
+
+prettyplease = { version = "0.2.37", optional = true }
+proc-macro2 = { version = "1.0.79", features = ["span-locations"] }
+quote = { version = "1.0.35", optional = true }
+syn = { version = "2.0", features = ["full"], optional = true }
+
+[dev-dependencies]
+tempfile = "3.10.1"

@@ -30,11 +30,24 @@ that commit. async-graphql's own changelog continues below.
 - Upstream pull request 1861: Avoid DataLoader stalls under concurrent list resolution
 - Upstream pull request 1864: Pin GraphiQL CDN dependencies to compatible versions
 
+### Compile time
+
+- The macros can use output that was generated ahead of time. The new
+  `graphql-turbo-codegen` tool writes it to `graphql_generated`, to be committed
+  with the crate. A crate that has it turns the new `macros` feature off and
+  then builds without the code generator and its dependencies.
+- `macros` is a default feature. A crate that turns the default features off and
+  has no generated output has to enable it.
+- The code generator is a library, `async-graphql-codegen`.
+  `async-graphql-derive` calls it.
+
 ### Integrations
 
 - The fork supports axum and actix-web.
 - `async-graphql-poem`, `async-graphql-rocket` and `async-graphql-warp` are
   removed; they are not carried by the fork.
+- WebAssembly is not a supported target. `async-graphql-axum` no longer builds
+  without its subscriptions for it.
 
 ### Repository
 
@@ -42,9 +55,13 @@ that commit. async-graphql's own changelog continues below.
   The workspace uses resolver 3, which picks dependency versions that the
   `rust-version` can build where there are any.
 - The compiler the repository is developed with is pinned in
-  `rust-toolchain.toml`. The oldest supported version is still Rust 1.89.
+  `rust-toolchain.toml`. The oldest supported version is Rust 1.97.
 - CI is this repository's own and runs through `cargo xtask ci`. It covers the
   core crates and the axum and actix-web integrations.
+- Releases are made by `.github/workflows/release.yml`, which publishes to
+  crates.io through trusted publishing.
+- `cargo xtask compile-bench` measures what a crate with a large schema costs to
+  build.
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
