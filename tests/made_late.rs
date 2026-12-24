@@ -8,7 +8,9 @@ use std::sync::{
 
 use graphql_turbo::{
     connection::{Connection, Edge, EmptyFields},
-    extensions::{Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo},
+    extensions::{
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
+    },
     *,
 };
 
@@ -192,15 +194,14 @@ impl ExtensionFactory for Hooks {
     }
 }
 
-#[async_trait::async_trait]
 impl Extension for Hooks {
-    async fn resolve(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        info: ResolveInfo<'_>,
-        next: NextResolve<'_>,
-    ) -> ServerResult<Option<Value>> {
-        next.run(ctx, info).await
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move { next.run(ctx, info).await })
     }
 }
 

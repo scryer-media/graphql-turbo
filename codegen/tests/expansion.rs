@@ -1,0 +1,139 @@
+//! What the macros expand to, without building it: that it is Rust, and how
+//! much of it there is.
+//!
+//! Every crate that uses the macros compiles their output, so its size is held
+//! to a limit here. A change that makes an expansion smaller lowers the limit.
+//! `cargo nextest run -p graphql-turbo-codegen --no-capture` prints the sizes.
+
+use graphql_turbo_codegen::{MacroKind, expand};
+use syn::parse_quote;
+
+/// An object with ten fields, each with a description.
+fn simple_object() -> String {
+    let types = [
+        "String",
+        "i32",
+        "Option<String>",
+        "Vec<String>",
+        "bool",
+        "f64",
+        "Option<i32>",
+        "ID",
+        "Option<Kind>",
+        "Vec<Other>",
+    ];
+    let mut item = "/// An object.\npub struct Simple {\n".to_owned();
+    for (at, ty) in types.iter().enumerate() {
+        item += &format!("/// Field {at}.\npub field_{at}: {ty},\n");
+    }
+    item + "}"
+}
+
+/// An object with ten methods: three without arguments, six with, and one that
+/// returns another object.
+const OBJECT: &str = "
+/// An object.
+impl Methods {
+    /// Plain 0.
+    async fn plain_0(&self) -> i32 { 0 }
+    /// Plain 1.
+    async fn plain_1(&self) -> i32 { 1 }
+    /// Plain 2.
+    async fn plain_2(&self) -> i32 { 2 }
+    async fn arg_3(&self, first: i32, #[graphql(default = 3)] second: i32) -> Result<i32> { Ok(first + second) }
+    async fn arg_4(&self, first: i32, #[graphql(default = 3)] second: i32) -> Result<i32> { Ok(first + second) }
+    async fn ctx_5(&self, ctx: &Context<'_>, name: Option<String>) -> Result<String> { todo(ctx, name) }
+    async fn ctx_6(&self, ctx: &Context<'_>, name: Option<String>) -> Result<String> { todo(ctx, name) }
+    async fn list_7(&self, input: Option<Input>) -> Vec<Simple> { todo(input) }
+    async fn list_8(&self, input: Option<Input>) -> Vec<Simple> { todo(input) }
+    async fn one_9(&self) -> Option<Simple> { None }
+}";
+
+const COMPLEX_OBJECT: &str = "
+impl Simple {
+    async fn plain(&self) -> i32 { 0 }
+    #[graphql(guard = \"Admin\")]
+    async fn guarded(&self, ctx: &Context<'_>, first: i32) -> Result<Vec<Simple>> { todo(ctx, first) }
+}";
+
+fn input_object() -> String {
+    let types = [
+        "String",
+        "i32",
+        "Option<String>",
+        "Vec<String>",
+        "bool",
+        "f64",
+        "Option<i32>",
+        "ID",
+    ];
+    let mut item = "pub struct Input {\n".to_owned();
+    for (at, ty) in types.iter().enumerate() {
+        item += &format!("/// Input field {at}.\npub field_{at}: {ty},\n");
+    }
+    item + "}"
+}
+
+fn enumeration() -> String {
+    let items: String = (0..8).map(|at| format!("Item{at},\n")).collect();
+    format!("pub enum Kind {{\n{items}}}")
+}
+
+const INTERFACE: &str = "
+#[graphql(field(name = \"id\", ty = \"&i32\"), field(name = \"name\", ty = \"String\"))]
+pub enum Node { A(A), B(B), C(C) }";
+
+const UNION: &str = "pub enum Any { A(A), B(B), C(C) }";
+
+const MERGED_OBJECT: &str = "pub struct Merged(A, B, C);";
+
+const SUBSCRIPTION: &str = "
+impl Subscription {
+    async fn ticks(&self, count: i32) -> impl Stream<Item = i32> { ticks(count) }
+}";
+
+fn size(kind: MacroKind, item: &str) -> usize {
+    let tokens = expand(kind, Default::default(), item.parse().unwrap(), || {
+        parse_quote!(::graphql_turbo)
+    })
+    .unwrap_or_else(|errors| panic!("{kind:?}: {errors}"));
+    let file: syn::File =
+        syn::parse2(tokens.clone()).unwrap_or_else(|err| panic!("{kind:?}: {err}"));
+    assert!(!file.items.is_empty());
+    tokens.to_string().len()
+}
+
+#[test]
+fn expansions_stay_small() {
+    let mut over = Vec::new();
+    for (kind, item, limit) in [
+        (MacroKind::SimpleObject, &*simple_object(), 11_222),
+        (MacroKind::Object, OBJECT, 18_468),
+        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_326),
+        (MacroKind::InputObject, &*input_object(), 8_453),
+        (MacroKind::Enum, &*enumeration(), 7_642),
+        (MacroKind::Interface, INTERFACE, 11_174),
+        (MacroKind::Union, UNION, 6_922),
+        (MacroKind::MergedObject, MERGED_OBJECT, 7_092),
+        (MacroKind::Subscription, SUBSCRIPTION, 6_766),
+    ] {
+        let size = size(kind, item);
+        println!("{kind:?}: {size} bytes, limit {limit}");
+        if size > limit {
+            over.push((kind, size, limit));
+        }
+    }
+    assert!(over.is_empty(), "larger than their limit: {over:?}");
+}
+
+#[test]
+fn errors_name_what_is_wrong() {
+    let errors = expand(
+        MacroKind::SimpleObject,
+        Default::default(),
+        "struct Unit;".parse().unwrap(),
+        || parse_quote!(::graphql_turbo),
+    )
+    .unwrap_err();
+    assert!(errors.to_string().contains("compile_error"));
+}

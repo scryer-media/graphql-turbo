@@ -2,8 +2,11 @@
 
 #[cfg(feature = "graphiql")]
 mod graphiql_source;
+#[cfg(feature = "multipart")]
 mod multipart;
+mod multipart_options;
 mod multipart_subscribe;
+mod query_string;
 mod websocket;
 
 use std::pin::{Pin, pin};
@@ -15,9 +18,8 @@ use futures_util::{
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
 use graphql_turbo_value::json;
-pub use multipart::MultipartOptions;
+pub use multipart_options::MultipartOptions;
 pub use multipart_subscribe::{create_multipart_mixed_stream, is_accept_multipart_mixed};
-use serde::Deserialize;
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DefaultOnConnInitType, DefaultOnPingType,
     Protocols as WebSocketProtocols, WebSocket, WsMessage, default_on_connection_init,
@@ -28,16 +30,8 @@ use crate::{BatchRequest, ParseRequestError, Request};
 
 /// Parse a GraphQL request from a query string.
 pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
-    #[derive(Deserialize)]
-    struct RequestSerde {
-        #[serde(default)]
-        pub query: String,
-        pub operation_name: Option<String>,
-        pub variables: Option<String>,
-        pub extensions: Option<String>,
-    }
-
-    let request: RequestSerde = serde_urlencoded::from_str(input).map_err(std::io::Error::other)?;
+    let request = query_string::Parameters::parse(input)
+        .map_err(|err| ParseRequestError::InvalidRequest(Box::new(err)))?;
     let variables = request
         .variables
         .map(|data| json::from_str(&data))
@@ -55,7 +49,7 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
         operation_name: request.operation_name,
         variables,
         extensions,
-        ..Request::new(request.query)
+        ..Request::new(request.query.unwrap_or_default())
     })
 }
 
@@ -96,6 +90,12 @@ fn receive<'a>(
 
         // try to use multipart
         if content_type.type_() == mime::MULTIPART {
+            #[cfg(not(feature = "multipart"))]
+            {
+                let _ = opts;
+                Err(ParseRequestError::UnsupportedMultipart)
+            }
+            #[cfg(feature = "multipart")]
             match content_type.get_param("boundary") {
                 Some(boundary) => {
                     multipart::receive_batch_multipart(body, boundary.to_string(), opts).await
@@ -139,6 +139,22 @@ mod tests {
     use super::*;
     use crate::{Variables, value};
 
+    #[cfg(not(feature = "multipart"))]
+    #[tokio::test]
+    async fn test_multipart_needs_its_feature() {
+        for content_type in ["multipart/form-data; boundary=part", "multipart/mixed"] {
+            let err = receive_body(
+                Some(content_type),
+                &b"{\"query\":\"{ a }\"}"[..],
+                MultipartOptions::default(),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, ParseRequestError::UnsupportedMultipart));
+            assert_eq!(err.to_string(), "Multipart requests are not supported");
+        }
+    }
+
     #[test]
     fn test_parse_query_string() {
         let request = parse_query_string("variables=%7B%7D&extensions=%7B%22persistedQuery%22%3A%7B%22sha256Hash%22%3A%22cde5de0a350a19c59f8ddcd9646e5f260b2a7d5649ff6be8e63e9462934542c3%22%2C%22version%22%3A1%7D%7D").unwrap();
@@ -161,13 +177,13 @@ mod tests {
         );
     }
 
-    /// The type of the part does not matter: it is JSON or it is an error.
+    #[cfg(feature = "multipart")]
     #[test]
-    fn operations_of_any_content_type() {
-        let receive = |operations: &str| {
+    fn content_type_of_the_operations() {
+        let receive = |content_type: &str, operations: &str| {
             let body = format!(
                 "--b\r\nContent-Disposition: form-data; name=\"operations\"\r\n\
-                 Content-Type: multipart/mixed\r\n\r\n{operations}\r\n\
+                 Content-Type: {content_type}\r\n\r\n{operations}\r\n\
                  --b\r\nContent-Disposition: form-data; name=\"map\"\r\n\r\n{{}}\r\n--b--\r\n"
             );
             futures_util::future::FutureExt::now_or_never(receive_body(
@@ -177,10 +193,13 @@ mod tests {
             ))
             .expect("the body is there in full")
         };
-        assert_eq!(receive(r#"{"query":"{a}"}"#).unwrap().query, "{a}");
-        assert!(matches!(
-            receive("--c--"),
-            Err(ParseRequestError::InvalidRequest(_))
-        ));
+        let query = r#"{"query":"{a}"}"#;
+        assert_eq!(receive("text/plain", query).unwrap().query, "{a}");
+        for (content_type, operations) in [("multipart/mixed", query), ("text/plain", "{a}")] {
+            assert!(matches!(
+                receive(content_type, operations),
+                Err(ParseRequestError::InvalidRequest(_))
+            ));
+        }
     }
 }

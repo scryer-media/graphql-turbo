@@ -1,11 +1,13 @@
 //! JSON from the bytes of a request to the text of its response, which must be
 //! the same whichever library reads and writes it.
 
+#[cfg(feature = "multipart")]
+use graphql_turbo::http::receive_body;
 use graphql_turbo::{
     futures_util::{FutureExt, Stream, StreamExt, stream},
     http::{
         ClientMessage, MultipartOptions, WebSocket, WebSocketProtocols, WsMessage,
-        receive_batch_body, receive_body, receive_json,
+        receive_batch_body, receive_json,
     },
     *,
 };
@@ -346,6 +348,7 @@ pub async fn test_deep_variables() {
     );
 }
 
+#[cfg(feature = "multipart")]
 async fn receive_multipart(operations: &str, map: &str) -> Result<Request, ParseRequestError> {
     let mut body = String::new();
     for (name, value) in [("operations", operations), ("map", map)] {
@@ -365,6 +368,7 @@ async fn receive_multipart(operations: &str, map: &str) -> Result<Request, Parse
     .await
 }
 
+#[cfg(feature = "multipart")]
 #[tokio::test]
 pub async fn test_multipart() {
     let operations = r#"{"query":"{ a }","variables":{"file":null,"n":2.5}}"#;
@@ -384,6 +388,23 @@ pub async fn test_multipart() {
     let err = receive_multipart("{hunter2", map).await.unwrap_err();
     assert!(matches!(err, ParseRequestError::InvalidRequest(_)));
     assert!(!format!("{err:?}").contains("hunter2"));
+}
+
+#[cfg(feature = "multipart")]
+#[tokio::test]
+pub async fn test_multipart_inside_multipart() {
+    let body = concat!(
+        "--part\r\nContent-Disposition: form-data; name=\"operations\"\r\n",
+        "Content-Type: multipart/form-data; boundary=part\r\n\r\n{}\r\n--part--\r\n",
+    );
+    let options = MultipartOptions::default()
+        .max_file_size(usize::MAX)
+        .max_num_files(2);
+    let content_type = Some("multipart/form-data; boundary=part");
+    let err = receive_body(content_type, body.as_bytes(), options)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ParseRequestError::InvalidRequest(_)));
 }
 
 /// Everything a server answers to these messages, until it has nothing more to

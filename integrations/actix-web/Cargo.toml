@@ -9,27 +9,28 @@ keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo-actix-web"
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["tokio"] }
 
 actix-http = "3.6.0"
-actix-web = { version = "4.5.1", default-features = false, features = ["ws"] }
-actix-ws = "0.4.0"
+actix-web = { version = "4.5.1", default-features = false }
+actix-ws = { version = "0.4.0", optional = true }
 async-channel = "2.2.0"
 futures-util = { version = "0.3.30", default-features = false }
-tokio = { version = "1", features = ["time", "macros"] }
-thiserror.workspace = true
+tokio = { version = "1", features = ["time", "macros"], optional = true }
 
 [features]
 http2 = ["actix-web/http2"]
 default = ["http2", "serde_json"]
 serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
+# Subscriptions over WebSockets.
+ws = ["actix-web/ws", "dep:actix-ws", "dep:tokio"]
 
 [dev-dependencies]
-graphql-turbo = { workspace = true, features = ["graphiql", "macros"] }
+graphql-turbo = { workspace = true, features = ["graphiql"] }
 actix-rt = "2.9.0"
 async-lock = "3.4.0"
 serde = { version = "1", features = ["derive"] }

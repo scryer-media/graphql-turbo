@@ -1,167 +1,147 @@
-# Agent and contributor rules for graphql-turbo
+# Repository instructions
 
-These rules apply to every automated agent and every human contributor.
+Bind every change + review, agent or human. Terse on purpose. Maintainer = the human who owns this repository.
 
-## What this repository is
+## What this is
 
-`graphql-turbo` is a GraphQL server library for Rust. It began as a fork of
-[async-graphql](https://github.com/async-graphql/async-graphql), MIT OR
-Apache-2.0, taken at its commit `82cd1f15` (8.0.0-rc.5). It is a hard fork: it
-is not rebased onto async-graphql and nothing is sent back there. The history
-is kept, so `git log` and `git blame` still name the original authors. The
-fork was made for three reasons:
-
-1. **Maintenance.** Fixes that wait upstream are taken, and bugs are fixed and
-   released here.
-2. **Compile time.** Crates that define a schema with this library should
-   build much faster, on small CI machines above all.
-3. **JSON.** sonic-rs as an optional feature for reading and writing JSON,
-   next to serde_json.
+- `graphql-turbo`: GraphQL server library for Rust. Hard fork of [async-graphql](https://github.com/async-graphql/async-graphql) at commit `82cd1f15` (8.0.0-rc.5), with the work of the [yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) fork. `MIT OR Apache-2.0`.
+- Not rebased onto async-graphql; nothing sent back. History kept: `git log` + `git blame` name the original authors.
+- Goals, in order: consumer compile time, run-time speed, maintenance.
+- Every change is ours to make. No upstream diff to confine. Change what the work needs, where it lives.
 
 ## Layout
 
-- The root is the `graphql-turbo` crate. `derive/`, `parser/` and `value/` are
-  the crates it is built from.
-- `integrations/` holds one crate for each supported web framework, axum and
-  actix-web. Those for poem, rocket and warp are not carried by the fork.
-- `extras/` holds optional extensions.
-- `docs/` is the book, in English and Chinese. `docs/book-tests` compiles its
-  examples.
-- `xtask/` holds the repository tasks.
-- `benches/compile-schema` is what `cargo xtask compile-bench` builds.
-- `parser/src/parse/generated.rs` is generated from `graphql.pest`. The test
-  `parser/tests/codegen.rs` checks that it is up to date, and rewrites it when
-  it is not. Do not edit it by hand.
+- Root = `graphql-turbo` crate. `value/`, `parser/`: crates it is built from. `codegen/`: macro generator as a library. `derive/`: the proc-macro wrapper around it.
+- `integrations/`: axum, actix-web. No others.
+- `extras/`: optional extensions. `docs/`: the book, English + Chinese; `docs/book-tests` compiles its examples.
+- `xtask/`: repository tasks, CI steps, release. `benches/compile-schema`: what `cargo xtask compile-bench` builds; own workspace, generated from `xtask/src/compile_bench/schema.rs`.
+- Generated file: never edited by hand; the test or task that owns it rewrites it.
 
-## Divergence rules
+## Task execution
 
-1. **Every change is ours to make.** There is no upstream to confine a diff
-   for. Change what the work needs, where it lives.
-2. **Bugs are fixed here.** A bug inherited from graphql-turbo is a bug in this
-   library; it is fixed and released here, with a test that fails without the
-   fix.
-3. **Keep the `## Fork` section of `CHANGELOG.md` honest.** It records how this
-   repository differs from the commit it was taken at. A change that adds to
-   that difference is noted there in the same commit.
-4. **Name foreign changes in words.** Write "upstream pull request 1854", not a
-   number sign with the number or a link to it: GitHub would add a reference to
-   the other project's page.
+- Carry a request through edits, focused checks, handoff. Decide routine, reversible choices from repository evidence.
+- Ask only when the answer changes correctness or authorization. Keep doing independent work meanwhile.
+- Change only assigned files + regions. Preserve concurrent work. Unrelated failing check = evidence to report, not licence to rewrite.
+- Handoff: changed scope, checks run, checks deferred, measurements, every break for a consumer, blockers.
+
+## Compatibility
+
+- Before a release line exists: breaking changes are expected. Do the complete change. No shim, alias, deprecated twin or "kept for compatibility" path. List every break in `CHANGELOG.md`, in the terms a consumer must act on.
+- After a version is published: its API is kept within that major. Deprecate, never repurpose.
+- GraphQL results follow the [specification](https://spec.graphql.org/). Library and specification differ: library is wrong.
+- An optional feature never changes the result of a query. Both JSON engines read + write the same; a difference is a defect.
+
+## Compile time
+
+The reason this fork exists. A consumer defining a schema must build fast on a small CI machine. Every change + review.
+
+- **Schema as data, code as shims.** Per GraphQL type the consumer compiles one `static` descriptor and one small shim per field that calls user code. Nothing else.
+- **Constants are data.** What differs between types only by constants (names, flags, nullability, list depth) lives in the descriptor, read by one library function. A per-type function exists only to call user code.
+- **No generic code per consumer type** in the library, except true leaf conversions (scalars). Dispatch, argument decoding, guards, complexity, errors, introspection: non-generic, in the core, over tables.
+- **Nothing in a generic item depends on a parameter it does not use.** Hoist it out: functions, closures, `async` blocks, nested types, constants.
+- **Small bodies.** No generated function holds code for every field of a type. No large `async` body with a future per field.
+- **Futures.** None for a synchronous field. One boxed future per async field at most, boxed at the erasure boundary. No pass-through `async` wrapper; return the inner future. No nested generated `async` blocks.
+- **Expansion is deterministic + local.** Stable order, no counters or random idents, spans from the user's tokens. Descriptors refer to each other by `&'static`, never inline another type's contents. Editing one resolver changes one shim; a test proves it.
+- **Macro output has no waste.** No duplicate `where` bound, repeated import or repeated helper call.
+- **Compile-time errors stay compile-time.** Erasure never turns a type error into a run-time one.
+- **A dependency costs every consumer a build.** Prefer none. One only some consumers need is optional, off by default. One `syn`. A proc-macro crate used a handful of times in our crates is replaced by hand-written code.
+- **Claims come with numbers.** `cargo xtask compile-bench` before + after, `--json` each, `compare` for the difference. Sizes first (LLVM IR lines, functions, rlib, units, expanded bytes per macro): load does not move them. Times second: same machine, back to back, `--runs 3` or more, load averages given. `ir-report` says where IR comes from; `passes` says where rustc's time goes.
+- Benchmark schema changed (`cargo xtask compile-bench generate`, commit both): numbers before and after cannot be compared.
+
+## Run time
+
+- Plan once, execute the plan. One indirect call per field, through the plan node. No central `match` on field kind. Scalar writing inlined inside the library.
+- Responses are written straight to JSON text. No value tree built to serialize.
+- No allocation, clone or lookup per field that one per request or per type would answer.
+- Compile-time change that touches execution: run the run-time benches before + after and report both.
+- Optimisation keeps behaviour: same result, order, errors. Proven with explicit expectations, not by comparing against the old code.
+
+## Requests are hostile
+
+Query, variables, upload, WebSocket message: chosen by whoever sends them.
+
+- No request panics, hangs, overflows the stack, or reserves memory by a number it states. One that does = security bug, gets a regression test.
+- Bound before parse: size, nesting, item count. Limits enforced in the one pass, not by a second walk.
+- Every check over a document is linear. Fragment results remembered; no walk repeated per spread.
+- Guards, visibility, limits: one central path. A test per field kind proves a failing guard stops the resolver.
+- Errors never carry input: no body, excerpt or value. Kind, line, column only.
+- Memory follows use: a limit is a ceiling, not a reservation. Buffers kept between requests are bounded and shrink.
+
+## `unsafe`, SIMD, intrinsics
+
+- `unsafe` denied per crate; allowed only in a named module: today `escape` in the value crate, `registry::static_desc` in the root crate. New module: say why, add it here.
+- Every block: `SAFETY:` comment saying why it is sound.
+- Safe erasure first. `unsafe` erasure only with a measured gain, reported separately. Lifetimes + `Send` stay in shim signatures. Tables are unforgeable: no public constructor that can build an unsound one. Miri in CI for any `unsafe` erasure.
+- SIMD welcome on a hot path the change names. `core::arch` only. Inline assembly: maintainer approval, with a measurement showing it pays.
+- Each kernel has:
+  - a scalar reference doing the same;
+  - run-time detection, cached, of the exact features used, unless the target guarantees them;
+  - a test equal to the reference over: empty, shorter than a vector, straddling vector + chunk edges, every byte needing handling, and every length 0..=200 for masked forms.
+- Tiers: NEON; SSE2 baseline, AVX2, AVX-512 (`avx512f`/`bw`/`vl` as used). AVX-512 never the only x86 path.
+- Every x86 kernel compiles under `--target x86_64-apple-darwin`. CI runs the AVX2 tier, and prints which tiers ran; a runner without AVX-512 is reported loudly, never skipped in silence.
+- A kernel is kept only if it beats the alternative in a measurement. Not measured on its hardware: say so.
+
+## Typed, never stringly
+
+- Status, kind, state, mode, cause: closed enum, exhaustive `match`, no `_` arm hiding new variants. Never a string compared, searched or parsed.
+- Errors: enum variant per cause, typed across crates. No cause in `detail: String` or `to_string()` before the edge. Decide on variant, never message text.
+- Error codes sent to clients (`extensions`): one enum, one conversion each way.
+- Violation in code you write = defect. Legacy = finding: report `file:line` + the typed form; do not fix out of scope unasked.
+
+## Reliability
+
+- No panics in library code: no `unwrap`, `expect`, `panic!`, unchecked index or arithmetic on request values outside tests. Typed error returned, never swallowed.
+- Concurrency owned + bounded: every channel has a bound; every spawned task an owner; a refused or dropped task ends its waiters with an error, never a hang. State cancel-safety for anything raced.
+- Every cache: size bound + eviction. Never cache a failure, or a document before it is validated.
+- Bug fix carries a regression test that fails before the fix. A bug inherited from async-graphql is a bug here.
+
+## Tests
+
+- Explicit expectations. Old code is never the oracle; a one-time differential test is deleted with the old path.
+- Same result on a slow, loaded runner as on an idle workstation. Wait for the asserted condition, never elapsed time. No sleeps. Control time + background work.
+- Flake: remove the race. Never a longer timeout, sleep or retry.
+- Useful tests are never removed to make a change pass.
+
+## Validation cadence
+
+- During work: formatting, `cargo check --locked` of touched crates, focused `cargo nextest run --locked -p <crate> <filter>`. Debug profile. One release-profile timing run when a speed claim needs it.
+- No Clippy, no full workspace run, no cross-target sweep per change. One coordinating run when a body of work comes together: `cargo xtask ci` (`--help` lists the steps; CI runs the same), all JSON engine configurations.
+- Do not re-run a clean result. Record the validated commit.
+- Tests need `cargo-nextest` 0.9.143 as in CI. Doc examples: `cargo test --doc`.
 
 ## Licence and provenance
 
-Every crate is `MIT OR Apache-2.0`.
+- Named sources only: async-graphql, open pull requests to it, the yaaytravel fork, or written here. All `MIT OR Apache-2.0`. Cannot show where code came from: not merged.
+- Taken code keeps its author: merge or cherry-pick with original authorship; message says where from.
+- Notices stay: `LICENSE-MIT` + `LICENSE-APACHE` in every published crate. No licence file, copyright line or `authors` name removed.
+- New dependency: MIT, Apache-2.0, BSD, ISC, Zlib or Unicode; maintained; reason stated. No `path`/`git` dependency outside the repository, no `[patch]`, in a release.
+- Foreign changes named in words: "upstream pull request 1854". No number sign, no link: GitHub would reference the other project.
 
-- **Named sources only.** Code comes from async-graphql, from open pull requests
-  to it, from the
-  [yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) fork,
-  or is written here. All of it is `MIT OR Apache-2.0`. A change that cannot
-  show where its code came from is not merged.
-- **Taken code keeps its author.** Merge it, or cherry-pick it with the original
-  authorship. The commit message says where it came from.
-- **Notices stay.** Every published crate carries `LICENSE-MIT` and
-  `LICENSE-APACHE` in its own directory. Do not remove a licence file, a
-  copyright line or a name from a manifest's `authors`.
-- New dependencies must be MIT, Apache-2.0, BSD, ISC, Zlib or Unicode
-  licensed, and the change says why it needs one. Anything else is refused.
+## Markdown
 
-## Code rules
-
-- **`unsafe` is denied by default.** A crate denies or forbids it as a whole, and
-  allows it only for a named module that needs it: today `escape` in the value
-  crate and `registry::static_desc` in the root crate. Every block carries a
-  `SAFETY:` comment that says why it is sound.
-- **SIMD and intrinsics are welcome where they pay off,** which is on a hot path
-  the change names, such as writing JSON strings. Inline assembly is not used.
-  Each kernel has:
-  - a portable twin that does the same without intrinsics;
-  - detection at run time, unless the target guarantees the feature;
-  - a test that both give the same result over the edge cases: empty input,
-    input shorter than a vector, input that straddles the edge of a vector, and
-    input in which every byte needs handling.
-- **Requests are hostile.** A query, its variables and an upload are chosen by
-  whoever sends them. No request panics, hangs, overflows the stack or reserves
-  memory by a number it states. One that does is a security bug, and gets a
-  regression test.
-- Results follow the [GraphQL specification](https://spec.graphql.org/). Where
-  the library and the specification differ, the library is wrong.
-- An optional feature does not change the result of a query.
-- **A dependency costs every consumer a build.** Prefer none. Make one that only
-  some consumers need optional.
-- A claim about compile time or speed comes with a measurement that names the
-  schema, the machine and the compiler. Raw results stay outside the repository.
-- Wait for a condition in a test, never for time to pass.
-
-## Compile-time work
-
-`cargo xtask compile-bench` builds `benches/compile-schema`, a crate with a large
-schema, and everything below it from nothing, and prints what that cost.
-**Every change made for compile time reports this table before and after it.**
-
-- Write each run to a file with `--json` and print the difference with
-  `cargo xtask compile-bench compare before.json after.json`.
-- The sizes come first: the lines of LLVM IR, the functions and the rlib of the
-  consumer, and the number of units built. They do not depend on what else the
-  machine is doing.
-- `cargo xtask compile-bench ir-report` says where the LLVM IR comes from: which
-  functions are copied into the consumer, how often and how large they are.
-- The times come second. Take both runs on the same machine, one after the
-  other, with `--runs 3` or more, and give the load averages that are printed.
-- The schema is generated. Change `xtask/src/compile_bench/schema.rs`, run
-  `cargo xtask compile-bench generate` and commit both. Numbers from before such
-  a change cannot be compared with those from after it.
-
-The crate is a workspace of its own, so no other command builds it, CI included.
+- `CHANGELOG.md` `## Fork` records how this repository differs from the commit it was taken at. A change that adds to the difference notes it there, same commit. README, crate docs and the book follow a change that makes them wrong, same change.
+- Any other `.md` created, renamed, deleted or restructured: maintainer approval. This file included.
+- Plans, reports, handoffs, raw measurements: conversation or outside the repository. Never committed.
 
 ## Releases
 
-Only the maintainer starts a release. Do not run the `release` workflow, the
-`publish` and `tag` steps of `cargo xtask release` or `cargo publish`, and do not
-create or push a tag.
-
-`.github/workflows/release.yml` makes a release, through the steps that
-`cargo xtask release --help` lists. The crates it publishes, and their order, are
-the `PACKAGES` list in `xtask/src/release.rs` and nowhere else. A new crate is
-added there, after the crates it depends on, or has `publish = false`.
-
-1. On `main`, set the version in every manifest and in
-   `[workspace.dependencies]`, update `Cargo.lock`, and add a
-   `## <version> - <YYYY-MM-DD>` section to `CHANGELOG.md` below `## Fork`.
-   `graphql-turbo-extras` has a version of its own, and is published when that
-   changes. Wait until `ci-complete` has passed on that commit.
-2. Run the workflow on `main` with the version. It is a dry run unless `dry_run`
-   is turned off. A dry run makes every check and publishes nothing.
-3. Run it again with `dry_run` off. It publishes the crates, creates the tag
-   `v<version>` and the GitHub release. `cargo xtask release tag` starts the same
-   from a checkout, with a signed tag.
-
-A release that stopped halfway is run again: it leaves out what is already on
-crates.io.
-
-**The first upload of each crate is manual.** crates.io lets a workflow publish
-only a crate that exists. The maintainer runs
-`cargo xtask release check package publish` with a crates.io token, and then sets
-up trusted publishing for the crate: this repository, the workflow
-`release.yml` and the environment `crates-io`. The same goes for a crate that is
-added later, before the release that first contains it.
+- Only the maintainer starts one. Never run the `release` workflow, `cargo xtask release publish`/`tag`, `cargo publish`; never create or push a tag.
+- One version for every crate. Crates published + their order: `PACKAGES` in `xtask/src/release.rs`, nowhere else. New crate: added there after its dependencies, or `publish = false`.
+- Steps: version in every manifest + `[workspace.dependencies]`, `Cargo.lock`, `## <version> - <YYYY-MM-DD>` in `CHANGELOG.md` below `## Fork`; `ci-complete` green on `main`; workflow as dry run; workflow with `dry_run` off (publishes, tags `v<version>`, GitHub release). Stopped halfway: run again; it skips what crates.io has.
+- First upload of each crate is the maintainer's, by hand, then trusted publishing for it (`release.yml`, environment `crates-io`).
 
 ## Repository hygiene
 
-- Commits are SSH-signed. Never pass `--no-gpg-sign`.
-- Never run destructive git working-tree operations (`checkout --`, `restore`,
-  `reset --hard`, `clean`, `stash`) in a shared checkout.
-- Branch names use gitflow prefixes: `feature/…`, `bugfix/…`, `hotfix/…`.
-- Do not push. The maintainer pushes. Never push a tag fetched from
-  graphql-turbo: this repository's tags are its own releases.
-- No local path, host name, personal detail or secret in a file or a commit
-  message.
-- `cargo xtask ci fmt clippy build test` must pass before a commit is proposed.
-  `cargo xtask ci --help` lists every check; CI runs them through the same
-  command. They cover the core crates and the axum and
-  actix-web integrations.
-- The tests need `cargo-nextest`, version 0.9.143 as in CI. Documentation
-  examples run through `cargo test --doc`.
-- `Cargo.lock` is committed. Pass `--locked` to Cargo, and commit a change to
-  the lock file together with the manifest change that caused it.
-- The `rust-version` in `Cargo.toml` is the oldest Rust that consumers may use,
-  and CI checks it. `rust-toolchain.toml` names the one the repository is
-  developed with.
+- Commits + tags SSH-signed. Never `--no-gpg-sign`. Never another author identity. No agent attribution line.
+- No destructive working-tree operation in a shared checkout: `checkout --`, `restore`, `reset --hard`, `clean`, `stash`.
+- Branches: `feature/…`, `bugfix/…`, `hotfix/…`.
+- No push, issue, comment or pull request without the maintainer's word. Never push a tag fetched from async-graphql: this repository's tags are its own releases.
+- Public text (commits, pull requests): what changed + why, in the project's terms. No process, no local path, host name, personal detail or secret.
+- `Cargo.lock` committed. `--locked` always. Lock change travels with the manifest change that caused it.
+- `rust-version` = oldest Rust a consumer may use; CI checks it. `rust-toolchain.toml` = the one the repository is developed with.
+
+## Code review
+
+- Read `SECURITY.md` + this file first. Name each rule the diff touches, holds or not. Broken rule in new code = blocking.
+- Compile-time or speed claim without numbers = blocking.
+- New `unsafe`, new dependency, new default feature, weaker limit: called out by name.

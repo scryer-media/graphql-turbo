@@ -14,7 +14,7 @@
 - **email** 有效的 email
 - **url** 有效的 url
 - **ip** 有效的 ip 地址
-- **regex=RE** 匹配正则表达式
+- **regex=RE** 匹配正则表达式。需要启用 `regex` 特性，默认不启用
 
 ```rust
 # extern crate graphql_turbo;

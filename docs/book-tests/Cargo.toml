@@ -18,6 +18,7 @@ graphql-turbo = { path = "../..", features = [
     "jiff",
     "log",
     "raw_value",
+    "regex",
     "secrecy",
     "string_number",
     "tempfile",
@@ -29,8 +30,8 @@ graphql-turbo = { path = "../..", features = [
 ] }
 
 # Integration crates
-graphql-turbo-axum = { path = "../../integrations/axum" }
-graphql-turbo-actix-web = { path = "../../integrations/actix-web" }
+graphql-turbo-axum = { path = "../../integrations/axum", features = ["ws"] }
+graphql-turbo-actix-web = { path = "../../integrations/actix-web", features = ["ws"] }
 
 # Crates referenced directly in book examples
 axum = { version = "0.8.1" }

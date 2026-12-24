@@ -9,11 +9,10 @@ keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo-codegen"
 repository = "https://github.com/scryer-media/graphql-turbo"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 
 [dependencies]
 graphql-turbo-parser.workspace = true
-graphql-turbo-pregenerated-core.workspace = true
 
 darling = "0.23.0"
 heck = "0.5.0"

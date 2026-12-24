@@ -10,7 +10,7 @@ use rustc_hash::FxBuildHasher;
 
 use super::{
     BoxFieldResult, ContainerType, GenericContainer, WriteScope,
-    container::{begin_field, note_entity_field},
+    container::{begin_field, note_entity_field, note_size},
     turns::Turns,
 };
 use crate::{
@@ -682,10 +682,7 @@ async fn resolve_objects<'a>(
             },
         );
     }
-    plan.size.store(
-        out.len() / first.len() + 1,
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    note_size(plan, out.len() / first.len() + 1);
     if !late.is_empty() {
         resolve_late(
             objects,

@@ -38,10 +38,11 @@ Default implementation for `request`:
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
-async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-    next.run(ctx).await
+fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        next.run(ctx).await
+    })
 }
 # }
 ```
@@ -54,13 +55,14 @@ async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Re
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
-async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-    // 此处的代码将在执行 prepare_request 之前运行。
-    let result = next.run(ctx).await;
-    // 此处的代码将在把结果发送给客户端之前执行
-    result
+fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        // 此处的代码将在执行 prepare_request 之前运行。
+        let result = next.run(ctx).await;
+        // 此处的代码将在把结果发送给客户端之前执行
+        result
+    })
 }
 # }
 ```
@@ -75,18 +77,19 @@ async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Re
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
-async fn prepare_request(
-    &self,
-    ctx: &ExtensionContext<'_>,
+fn prepare_request<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
     request: Request,
-    next: NextPrepareRequest<'_>,
-) -> ServerResult<Request> {
-    // 此处的代码在 prepare_request 之前执行
-    let result = next.run(ctx, request).await;
-    // 此处的代码在 prepare_request 之后执行
-    result
+    next: NextPrepareRequest<'a>,
+) -> BoxFuture<'a, ServerResult<Request>> {
+    Box::pin(async move {
+        // 此处的代码在 prepare_request 之前执行
+        let result = next.run(ctx, request).await;
+        // 此处的代码在 prepare_request 之后执行
+        result
+    })
 }
 # }
 ```
@@ -101,19 +104,20 @@ async fn prepare_request(
 # use graphql_turbo::extensions::*;
 # use graphql_turbo::parser::types::ExecutableDocument;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
 /// Called at parse query.
-async fn parse_query(
-    &self,
-    ctx: &ExtensionContext<'_>,
+fn parse_query<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
     // The raw query
-    query: &str,
+    query: &'a str,
     // The variables
-    variables: &Variables,
-    next: NextParseQuery<'_>,
-) -> ServerResult<std::sync::Arc<ExecutableDocument>> {
-    next.run(ctx, query, variables).await
+    variables: &'a Variables,
+    next: NextParseQuery<'a>,
+) -> BoxFuture<'a, ServerResult<std::sync::Arc<ExecutableDocument>>> {
+    Box::pin(async move {
+        next.run(ctx, query, variables).await
+    })
 }
 # }
 ```
@@ -127,15 +131,16 @@ async fn parse_query(
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
 /// Called at validation query.
-async fn validation(
-  &self,
-  ctx: &ExtensionContext<'_>,
-  next: NextValidation<'_>,
-) -> Result<ValidationResult, Vec<ServerError>> {
-  next.run(ctx).await
+fn validation<'a>(
+  &'a self,
+  ctx: &'a ExtensionContext<'_>,
+  next: NextValidation<'a>,
+) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+    Box::pin(async move {
+      next.run(ctx).await
+    })
 }
 # }
 ```
@@ -149,19 +154,20 @@ async fn validation(
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
 /// Called at execute query.
-async fn execute(
-    &self,
-    ctx: &ExtensionContext<'_>,
-    operation_name: Option<&str>,
-    next: NextExecute<'_>,
-) -> Response {
-    // 此处的代码在执行完整查询之前执行
-    let result = next.run(ctx, operation_name).await;
-    // 此处的代码在执行完整查询之后执行
-    result
+fn execute<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    operation_name: Option<&'a str>,
+    next: NextExecute<'a>,
+) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        // 此处的代码在执行完整查询之前执行
+        let result = next.run(ctx, operation_name).await;
+        // 此处的代码在执行完整查询之后执行
+        result
+    })
 }
 # }
 ````
@@ -175,19 +181,20 @@ async fn execute(
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware { 
 /// Called at resolve field.
-async fn resolve(
-    &self,
-    ctx: &ExtensionContext<'_>,
-    info: ResolveInfo<'_>,
-    next: NextResolve<'_>,
-) -> ServerResult<Option<Value>> {
-    // resolve 字段之前
-    let result = next.run(ctx, info).await;
-    // resolve 字段之后
-    result
+fn resolve<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    info: ResolveInfo<'a>,
+    next: NextResolve<'a>,
+) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+    Box::pin(async move {
+        // resolve 字段之前
+        let result = next.run(ctx, info).await;
+        // resolve 字段之后
+        result
+    })
 }
 # }
 ```
@@ -202,7 +209,6 @@ async fn resolve(
 # use graphql_turbo::extensions::*;
 # use futures_util::stream::BoxStream;
 # struct MyMiddleware;
-# #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
 /// Called at subscribe request.
 fn subscribe<'s>(

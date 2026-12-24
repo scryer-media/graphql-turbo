@@ -7,7 +7,9 @@ use std::{
 };
 
 use graphql_turbo::{
-    extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery, NextValidation},
+    extensions::{
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextParseQuery, NextValidation,
+    },
     parser::{parse_query, types::ExecutableDocument},
     *,
 };
@@ -109,17 +111,18 @@ async fn test_extensions_see_every_document() {
         }
     }
 
-    #[async_trait::async_trait]
     impl Extension for Count {
-        async fn parse_query(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            query: &str,
-            variables: &Variables,
-            next: NextParseQuery<'_>,
-        ) -> ServerResult<Arc<ExecutableDocument>> {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            next.run(ctx, query, variables).await
+        fn parse_query<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            query: &'a str,
+            variables: &'a Variables,
+            next: NextParseQuery<'a>,
+        ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                next.run(ctx, query, variables).await
+            })
         }
     }
 
@@ -141,20 +144,21 @@ impl ExtensionFactory for Replace {
     }
 }
 
-#[async_trait::async_trait]
 impl Extension for Replace {
-    async fn parse_query(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        query: &str,
-        variables: &Variables,
-        next: NextParseQuery<'_>,
-    ) -> ServerResult<Arc<ExecutableDocument>> {
-        let document = next.run(ctx, query, variables).await?;
-        let other = *self.0.lock().unwrap();
-        Ok(match other {
-            Some(other) => Arc::new(parse_query(other)?),
-            None => document,
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: NextParseQuery<'a>,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        Box::pin(async move {
+            let document = next.run(ctx, query, variables).await?;
+            let other = *self.0.lock().unwrap();
+            Ok(match other {
+                Some(other) => Arc::new(parse_query(other)?),
+                None => document,
+            })
         })
     }
 }
@@ -197,21 +201,22 @@ async fn test_a_document_that_skipped_the_rules_is_not_remembered() {
         }
     }
 
-    #[async_trait::async_trait]
     impl Extension for Trust {
-        async fn validation(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            next: NextValidation<'_>,
-        ) -> Result<ValidationResult, Vec<ServerError>> {
-            if self.0.load(Ordering::Relaxed) {
-                return Ok(ValidationResult {
-                    cache_control: CacheControl::default(),
-                    complexity: 0,
-                    depth: 0,
-                });
-            }
-            next.run(ctx).await
+        fn validation<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            next: NextValidation<'a>,
+        ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+            Box::pin(async move {
+                if self.0.load(Ordering::Relaxed) {
+                    return Ok(ValidationResult {
+                        cache_control: CacheControl::default(),
+                        complexity: 0,
+                        depth: 0,
+                    });
+                }
+                next.run(ctx).await
+            })
         }
     }
 

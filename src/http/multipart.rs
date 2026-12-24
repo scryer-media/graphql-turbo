@@ -10,37 +10,8 @@ use graphql_turbo_value::json;
 use multer::{Constraints, Multipart, SizeLimit};
 use pin_project_lite::pin_project;
 
+use super::MultipartOptions;
 use crate::{BatchRequest, ParseRequestError, UploadValue};
-
-/// Options for `receive_multipart`.
-#[derive(Default, Clone, Copy)]
-#[non_exhaustive]
-pub struct MultipartOptions {
-    /// The maximum file size.
-    pub max_file_size: Option<usize>,
-    /// The maximum number of files.
-    pub max_num_files: Option<usize>,
-}
-
-impl MultipartOptions {
-    /// Set maximum file size.
-    #[must_use]
-    pub fn max_file_size(self, size: usize) -> Self {
-        MultipartOptions {
-            max_file_size: Some(size),
-            ..self
-        }
-    }
-
-    /// Set maximum number of files.
-    #[must_use]
-    pub fn max_num_files(self, n: usize) -> Self {
-        MultipartOptions {
-            max_num_files: Some(n),
-            ..self
-        }
-    }
-}
 
 pub(super) async fn receive_batch_multipart(
     body: super::DynBody<'_>,
@@ -55,7 +26,7 @@ pub(super) async fn receive_batch_multipart(
             if let (Some(max_file_size), Some(max_num_files)) =
                 (opts.max_file_size, opts.max_num_files)
             {
-                limit = limit.whole_stream((max_file_size * max_num_files) as u64);
+                limit = limit.whole_stream(max_file_size.saturating_mul(max_num_files) as u64);
             }
             if let Some(max_file_size) = opts.max_file_size {
                 limit = limit.per_field(max_file_size as u64);
@@ -71,6 +42,14 @@ pub(super) async fn receive_batch_multipart(
     while let Some(field) = multipart.next_field().await? {
         match field.name() {
             Some("operations") => {
+                // A part can have a content type of its own.
+                if let Some(content_type) = field.content_type()
+                    && content_type.type_() == mime::MULTIPART
+                {
+                    return Err(ParseRequestError::InvalidRequest(
+                        "a multipart request inside a multipart request".into(),
+                    ));
+                }
                 let body = field.bytes().await?;
                 request = Some(super::parse_batch(&body)?);
             }

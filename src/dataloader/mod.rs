@@ -57,6 +57,7 @@
 //! ```
 
 mod cache;
+mod error;
 
 use std::{
     any::{Any, TypeId},
@@ -73,6 +74,7 @@ use std::{
 };
 
 pub use cache::{CacheFactory, CacheStorage, HashMapCache, LruCache, NoCache};
+pub use error::LoadError;
 use futures_util::{
     future::BoxFuture,
     task::{FutureObj, Spawn},
@@ -160,7 +162,6 @@ impl Wakers {
     /// which is kept once. `at` is where the last call for the same future put
     /// it.
     fn add(&mut self, waker: &Waker, at: &mut Option<usize>) {
-        assert!(!self.ended, "the load ended without an answer");
         let known = |at: usize| self.wakers.get(at).is_some_and(|it| it.will_wake(waker));
         if at.is_some_and(known) {
             return;
@@ -222,7 +223,7 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Answer<K, T> {
         cx: &Context<'_>,
         at: &mut Option<usize>,
         take: impl FnOnce(&mut HashMap<K, T::Value>, bool) -> R,
-    ) -> Poll<Result<R, T::Error>> {
+    ) -> Poll<Result<R, LoadError<T::Error>>> {
         let mut state = lock(&self.0);
         let AnswerState {
             result,
@@ -231,7 +232,8 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Answer<K, T> {
         } = &mut *state;
         match result {
             Some(Ok(values)) => Poll::Ready(Ok(take(values, *repeated))),
-            Some(Err(err)) => Poll::Ready(Err(err.clone())),
+            Some(Err(err)) => Poll::Ready(Err(LoadError::Loader(err.clone()))),
+            None if waiting.ended => Poll::Ready(Err(LoadError::NotLoaded)),
             None => {
                 waiting.add(cx.waker(), at);
                 Poll::Pending
@@ -368,6 +370,41 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Drop for Loadin
             lock(&self.requests).stop_running(id);
         }
         self.answer.end(None);
+    }
+}
+
+/// The task that fetches a batch after a while. If it is dropped before that,
+/// as when the runtime refuses it, it ends the batch: nobody else would fetch
+/// it, and calls that come later would keep joining it.
+struct Scheduled<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
+    requests: Arc<Mutex<Requests<K, T>>>,
+    /// The answer of the batch. None once the task has run.
+    answer: Option<Arc<Answer<K, T>>>,
+}
+
+impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Scheduled<K, T> {
+    /// The batch to fetch, if there still is one.
+    fn run(mut self) -> Option<Batch<K, T>> {
+        self.answer = None;
+        lock(&self.requests).take()
+    }
+}
+
+impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Drop for Scheduled<K, T> {
+    fn drop(&mut self) {
+        let Some(answer) = self.answer.take() else {
+            return;
+        };
+        // The keys are dropped after the lock is released.
+        let _batch = {
+            let mut requests = lock(&self.requests);
+            match &requests.answer {
+                Some(next) if Arc::ptr_eq(next, &answer) => requests.take(),
+                // It was full before its time and is loaded already.
+                _ => return,
+            }
+        };
+        answer.end(None);
     }
 }
 
@@ -535,7 +572,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
 
     /// Use this `DataLoader` load a data.
     #[cfg_attr(feature = "tracing", instrument(skip_all))]
-    pub async fn load_one<K>(&self, key: K) -> Result<Option<T::Value>, T::Error>
+    pub async fn load_one<K>(&self, key: K) -> Result<Option<T::Value>, LoadError<T::Error>>
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
@@ -555,7 +592,10 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
 
     /// Use this `DataLoader` to load some data.
     #[cfg_attr(feature = "tracing", instrument(skip_all))]
-    pub async fn load_many<K, I>(&self, keys: I) -> Result<HashMap<K, T::Value>, T::Error>
+    pub async fn load_many<K, I>(
+        &self,
+        keys: I,
+    ) -> Result<HashMap<K, T::Value>, LoadError<T::Error>>
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         I: IntoIterator<Item = K>,
@@ -572,7 +612,10 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     ///
     /// This is what a `#[graphql(batch)]` resolver returns.
     #[cfg_attr(feature = "tracing", instrument(skip_all))]
-    pub async fn load_each<K, I>(&self, keys: I) -> Result<Vec<Option<T::Value>>, T::Error>
+    pub async fn load_each<K, I>(
+        &self,
+        keys: I,
+    ) -> Result<Vec<Option<T::Value>>, LoadError<T::Error>>
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         I: IntoIterator<Item = Option<K>>,
@@ -681,11 +724,15 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
             );
             self.spawn(task);
         } else if first_of_batch {
+            let scheduled = Scheduled {
+                requests: requests.clone(),
+                answer: waiting.answer.clone(),
+            };
             drop(waiting);
             let inner = self.inner.clone();
             let requests = requests.clone();
             let fetch = move || {
-                let batch = lock(&requests).take();
+                let batch = scheduled.run();
                 batch.map(|batch| load_batch(inner, requests, disable_cache, batch))
             };
             let task: BoxFuture<'static, ()> =
@@ -697,7 +744,8 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         }
     }
 
-    /// Hands a task to the runtime.
+    /// Hands a task to the runtime. If that refuses it, the task is dropped,
+    /// which ends the load.
     fn spawn(&self, task: BoxFuture<'static, ()>) {
         let _ = self.spawner.spawn_obj(FutureObj::new(task));
     }
@@ -806,7 +854,9 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Submitted<K, T>
     }
 
     /// Waits for the batches, and returns the value of each key.
-    async fn values(mut self) -> Result<impl Iterator<Item = (K, Option<T::Value>)>, T::Error> {
+    async fn values(
+        mut self,
+    ) -> Result<impl Iterator<Item = (K, Option<T::Value>)>, LoadError<T::Error>> {
         for (which, answer) in self.answers.iter().enumerate() {
             let (keys, found) = (&self.keys, &mut self.found);
             let mut at = None;
@@ -1023,6 +1073,77 @@ mod tests {
         );
     }
 
+    /// Refuses or drops the first tasks it is given, and runs the others.
+    struct Refusing {
+        left: std::sync::atomic::AtomicUsize,
+        accept: bool,
+        spawner: TokioSpawner,
+    }
+
+    impl Spawn for Refusing {
+        fn spawn_obj(
+            &self,
+            future: FutureObj<'static, ()>,
+        ) -> Result<(), futures_util::task::SpawnError> {
+            let refuse = |left: usize| left.checked_sub(1);
+            if self
+                .left
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, refuse)
+                .is_err()
+            {
+                return self.spawner.spawn_obj(future);
+            }
+            if self.accept {
+                Ok(())
+            } else {
+                Err(futures_util::task::SpawnError::shutdown())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_task_that_does_not_run_ends_the_load() {
+        // A full batch is loaded by a task of its own.
+        for (accept, max_batch_size) in [(false, 1000), (true, 1000), (false, 1), (true, 1)] {
+            let spawner = Refusing {
+                left: 3.into(),
+                accept,
+                spawner: TokioSpawner::current(),
+            };
+            let loader = DataLoader::new(MyLoader, spawner, TokioTimer::default())
+                .max_batch_size(max_batch_size);
+            let test = async {
+                assert_eq!(loader.load_one(1).await, Err(LoadError::NotLoaded));
+                assert_eq!(loader.load_many([1, 2]).await, Err(LoadError::NotLoaded));
+                let each = loader.load_each([Some(1), None]).await;
+                assert_eq!(each, Err(LoadError::NotLoaded));
+                // The runtime works again.
+                assert_eq!(loader.load_one(1).await, Ok(Some(1)));
+            };
+            tokio::time::timeout(Duration::from_secs(60), test)
+                .await
+                .expect("a load never ended");
+        }
+    }
+
+    #[test]
+    fn test_load_error() {
+        let extended = {
+            use crate::ErrorExtensions;
+            crate::Error::new("no").extend_with(|_, e| e.set("code", "NO"))
+        };
+        assert_eq!(
+            crate::Error::from(LoadError::Loader(extended.clone())),
+            extended
+        );
+        for (err, message) in [
+            (LoadError::Loader("no"), "no"),
+            (LoadError::NotLoaded, "The data was not loaded"),
+        ] {
+            assert_eq!(crate::Error::from(err).message, message);
+        }
+    }
+
     #[tokio::test]
     async fn test_dataloader_with_lru_cache() {
         // The capacity is a limit: no room is reserved for it.
@@ -1233,8 +1354,8 @@ mod tests {
         let (loader, loads) = slow_loader::<true>();
         let (first, second) =
             tokio::join!(loader.load_one(0), after(30, loader.load_many(vec![0, 5])));
-        assert_eq!(first.unwrap_err(), "zero");
-        assert_eq!(second.unwrap_err(), "zero");
+        assert_eq!(first.unwrap_err(), LoadError::Loader("zero".to_string()));
+        assert_eq!(second.unwrap_err(), LoadError::Loader("zero".to_string()));
         assert_eq!(*lock(&loads), vec![vec![0], vec![5]]);
     }
 
@@ -1251,8 +1372,8 @@ mod tests {
             async move { after(30, loader.load_one(-1)).await }
         });
         // Both end, neither waits forever.
-        assert!(first.await.is_err());
-        assert!(joined.await.is_err());
+        assert_eq!(first.await.unwrap(), Err(LoadError::NotLoaded));
+        assert_eq!(joined.await.unwrap(), Err(LoadError::NotLoaded));
         assert_eq!(lock(&loads).len(), 1);
         assert!(lock(&loader.requests::<i32>()).running.is_empty());
     }
@@ -1347,7 +1468,7 @@ mod tests {
 
             assert_eq!(
                 loader.load_each([Some(8), Some(-1)]).await,
-                Err("no such key")
+                Err(LoadError::Loader("no such key"))
             );
         }
     }
