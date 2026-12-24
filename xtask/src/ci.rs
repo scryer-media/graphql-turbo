@@ -7,6 +7,8 @@ use std::{
     process::{Command, ExitCode},
 };
 
+use crate::compile_bench;
+
 const USAGE: &str = "\
 cargo xtask ci <check>...
 
@@ -21,6 +23,8 @@ cargo xtask ci <check>...
           version that Cargo.toml allows, for which that has to be installed
   generated
           the committed macro output belongs to the source it is next to
+  bench   checks the crate that `cargo xtask compile-bench` builds, which is a
+          workspace of its own
 
 The core crates are graphql-turbo, its derive, parser and value crates, and the
 crates that generate the output of its macros ahead of time. The integrations
@@ -124,6 +128,7 @@ pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
             "test" => test(),
             "msrv" => msrv(),
             "generated" => generated(),
+            "bench" => compile_bench::check(),
             other => {
                 eprintln!("ci: unknown check '{other}'\n\n{USAGE}");
                 return ExitCode::from(2);

@@ -142,6 +142,22 @@ fn options(args: &[&str]) -> Option<Options> {
     Some(options)
 }
 
+/// Whether the consumer compiles, for `cargo xtask ci`.
+pub fn check() -> bool {
+    let root = root();
+    let result = lock(&root).and_then(|manifest| {
+        let mut check = cargo("check", &manifest);
+        check
+            .args(["--locked", "--target-dir"])
+            .arg(root.join(IR_SCRATCH));
+        run(check)
+    });
+    if let Err(problem) = &result {
+        eprintln!("compile-bench: {problem}");
+    }
+    result.is_ok()
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
