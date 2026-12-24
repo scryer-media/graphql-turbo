@@ -1313,20 +1313,22 @@ dependencies = [
 name = "graphql-turbo-codegen"
 version = "8.0.0-rc.5"
 dependencies = [
- "graphql-turbo-generator",
+ "darling",
+ "graphql-turbo-parser",
  "graphql-turbo-pregenerated-core",
- "prettyplease",
+ "heck",
  "proc-macro2",
  "quote",
+ "strum",
  "syn 2.0.119",
- "tempfile",
+ "thiserror",
 ]
 
 [[package]]
 name = "graphql-turbo-derive"
 version = "8.0.0-rc.5"
 dependencies = [
- "graphql-turbo-generator",
+ "graphql-turbo-codegen",
  "proc-macro-crate",
  "proc-macro2",
  "syn 2.0.119",
@@ -1350,15 +1352,13 @@ dependencies = [
 name = "graphql-turbo-generator"
 version = "8.0.0-rc.5"
 dependencies = [
- "darling",
- "graphql-turbo-parser",
+ "graphql-turbo-codegen",
  "graphql-turbo-pregenerated-core",
- "heck",
+ "prettyplease",
  "proc-macro2",
  "quote",
- "strum",
  "syn 2.0.119",
- "thiserror",
+ "tempfile",
 ]
 
 [[package]]

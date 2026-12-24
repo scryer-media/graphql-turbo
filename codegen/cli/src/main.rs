@@ -2,12 +2,12 @@
 
 use std::{path::PathBuf, process::ExitCode};
 
-use graphql_turbo_codegen::{Error, Options, Report};
+use graphql_turbo_generator::{Error, Options, Report};
 
 const USAGE: &str = "\
 Generates the output of graphql-turbo's macros into `graphql_generated`.
 
-Usage: graphql-turbo-codegen [OPTIONS] [PATH]...
+Usage: graphql-turbo-generator [OPTIONS] [PATH]...
 
 Arguments:
   [PATH]...  Folders and files of the crate to read [default: src]
@@ -55,7 +55,7 @@ fn arguments() -> Result<Option<Arguments>, String> {
                 return Ok(None);
             }
             Some("-V" | "--version") => {
-                println!("graphql-turbo-codegen {}", env!("CARGO_PKG_VERSION"));
+                println!("graphql-turbo-generator {}", env!("CARGO_PKG_VERSION"));
                 return Ok(None);
             }
             Some("--check") => mode = Mode::Check,
@@ -96,15 +96,15 @@ fn arguments() -> Result<Option<Arguments>, String> {
 #[cfg(feature = "generate")]
 fn run(mode: Mode, options: &Options) -> Result<Report, Error> {
     match mode {
-        Mode::Generate => graphql_turbo_codegen::generate(options),
-        Mode::Check => graphql_turbo_codegen::check(options),
-        Mode::Verify => graphql_turbo_codegen::verify(options),
+        Mode::Generate => graphql_turbo_generator::generate(options),
+        Mode::Check => graphql_turbo_generator::check(options),
+        Mode::Verify => graphql_turbo_generator::verify(options),
     }
 }
 
 #[cfg(not(feature = "generate"))]
 fn run(_: Mode, options: &Options) -> Result<Report, Error> {
-    graphql_turbo_codegen::check(options)
+    graphql_turbo_generator::check(options)
 }
 
 fn main() -> ExitCode {
@@ -155,7 +155,7 @@ fn main() -> ExitCode {
     if is_current {
         ExitCode::SUCCESS
     } else {
-        eprintln!("error: run `graphql-turbo-codegen` and commit the result");
+        eprintln!("error: run `graphql-turbo-generator` and commit the result");
         ExitCode::FAILURE
     }
 }
