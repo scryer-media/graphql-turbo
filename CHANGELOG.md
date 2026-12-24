@@ -56,6 +56,10 @@ Changes made to that work since are listed in the sections below.
   `graphql-turbo-derive`.
 - `registry::TypeRef::new` takes a `&'static TypeRefKind` instead of a raw
   pointer.
+- What a schema, a merged object, a connection, a request body, a WebSocket and
+  the axum and actix-web integrations do is compiled once, in this library, where
+  it does not depend on the types of the crate that uses them.
+- `Schema::execute` and `Schema::execute_batch` return a `BoxFuture`.
 
 ### Memory
 
@@ -64,7 +68,12 @@ Changes made to that work since are listed in the sections below.
 ### Requests
 
 - The limits on recursion depth, directives and aliases go into each fragment
-  once, however many spreads lead to it.
+  once, however many spreads lead to it. So do the calculations of complexity,
+  depth and cache control, for each operation and type it is spread on. What they
+  find wrong in a fragment is reported once for each of these.
+- The complexity of a query stops at the greatest number instead of wrapping
+  around. A complexity expression is given a `child_complexity` of at most
+  `u32::MAX`.
 
 ### JSON
 
@@ -104,14 +113,6 @@ What a crate that uses the library has to change:
 - `graphql-turbo-axum` enables only the feature `ws` of axum. An application
   enables the others it needs, such as `http1`, `tokio` and `json`, itself.
 - `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
-- The macros can use output that was generated ahead of time. The new
-  `graphql-turbo-generator` tool writes it to `graphql_generated`, to be committed
-  with the crate. A crate that has it turns the new `macros` feature off and
-  then builds without the code generator and its dependencies.
-- `macros` is a default feature. A crate that turns the default features off and
-  has no generated output has to enable it.
-- The code generator is a library, `graphql-turbo-codegen`.
-  `graphql-turbo-derive` calls it.
 - The `regex` validator needs the `regex` feature, which is off by default.
 - `dynamic-schema` and `graphiql` are off by default.
 - Uploads need the new `multipart` feature, which is off by default. `tempfile`

@@ -6,13 +6,13 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use futures_util::{
     FutureExt, StreamExt,
     future::{BoxFuture, Ready},
-    stream::Stream,
+    stream::{BoxStream, Stream},
 };
 use graphql_turbo_value::json;
 use pin_project_lite::pin_project;
@@ -115,18 +115,77 @@ pin_project! {
     pub struct WebSocket<S, E, OnInit, OnPing> {
         on_connection_init: Option<OnInit>,
         on_ping: OnPing,
-        init_fut: Option<BoxFuture<'static, Result<Data>>>,
-        ping_fut: Option<BoxFuture<'static, Result<Option<Value>>>>,
-        connection_data: Option<Data>,
-        data: Option<Arc<Data>>,
         executor: E,
-        streams: HashMap<String, Pin<Box<dyn Stream<Item = Response> + Send>>>,
         #[pin]
         stream: S,
-        protocol: Protocols,
-        last_msg_at: Instant,
-        keepalive_timer: Option<Timer>,
-        close: bool,
+        connection: Connection,
+    }
+}
+
+/// What a connection has that does not depend on the types of a [`WebSocket`].
+struct Connection {
+    init_fut: Option<BoxFuture<'static, Result<Data>>>,
+    ping_fut: Option<BoxFuture<'static, Result<Option<Value>>>>,
+    connection_data: Option<Data>,
+    data: Option<Arc<Data>>,
+    streams: HashMap<String, BoxStream<'static, Response>>,
+    protocol: Protocols,
+    keepalive_timer: Option<Timer>,
+    close: bool,
+}
+
+/// What a connection needs of the types of a [`WebSocket`]. All else is
+/// compiled once, in this crate.
+trait Host {
+    fn poll_message(&mut self, cx: &mut Context<'_>) -> Poll<Option<json::Result<ClientMessage>>>;
+
+    /// `None` if the connection was initialised before.
+    fn init(&mut self, payload: Value) -> Option<BoxFuture<'static, Result<Data>>>;
+
+    fn ping(
+        &mut self,
+        data: Option<&Data>,
+        payload: Option<Value>,
+    ) -> BoxFuture<'static, Result<Option<Value>>>;
+
+    fn start(&mut self, request: Request, data: Arc<Data>) -> BoxStream<'static, Response>;
+}
+
+struct Parts<'a, S, E, OnInit, OnPing> {
+    on_connection_init: &'a mut Option<OnInit>,
+    on_ping: &'a mut OnPing,
+    executor: &'a mut E,
+    stream: Pin<&'a mut S>,
+}
+
+impl<S, E, OnInit, InitFut, OnPing, PingFut> Host for Parts<'_, S, E, OnInit, OnPing>
+where
+    E: Executor,
+    S: Stream<Item = json::Result<ClientMessage>>,
+    OnInit: FnOnce(Value) -> InitFut,
+    InitFut: Future<Output = Result<Data>> + Send + 'static,
+    OnPing: FnOnce(Option<&Data>, Option<Value>) -> PingFut + Clone,
+    PingFut: Future<Output = Result<Option<Value>>> + Send + 'static,
+{
+    fn poll_message(&mut self, cx: &mut Context<'_>) -> Poll<Option<json::Result<ClientMessage>>> {
+        self.stream.as_mut().poll_next(cx)
+    }
+
+    fn init(&mut self, payload: Value) -> Option<BoxFuture<'static, Result<Data>>> {
+        let on_connection_init = self.on_connection_init.take()?;
+        Some(Box::pin(on_connection_init(payload)))
+    }
+
+    fn ping(
+        &mut self,
+        data: Option<&Data>,
+        payload: Option<Value>,
+    ) -> BoxFuture<'static, Result<Option<Value>>> {
+        Box::pin(self.on_ping.clone()(data, payload))
+    }
+
+    fn start(&mut self, request: Request, data: Arc<Data>) -> BoxStream<'static, Response> {
+        self.executor.execute_stream(request, Some(data))
     }
 }
 
@@ -159,17 +218,9 @@ where
         WebSocket {
             on_connection_init: Some(default_on_connection_init),
             on_ping: default_on_ping,
-            init_fut: None,
-            ping_fut: None,
-            connection_data: None,
-            data: None,
             executor,
-            streams: HashMap::new(),
             stream,
-            protocol,
-            last_msg_at: Instant::now(),
-            keepalive_timer: None,
-            close: false,
+            connection: Connection::new(protocol),
         }
     }
 }
@@ -201,7 +252,7 @@ where
     /// `with_initializer` into the final subscription context data.
     #[must_use]
     pub fn connection_data(mut self, data: Data) -> Self {
-        self.connection_data = Some(data);
+        self.connection.connection_data = Some(data);
         self
     }
 
@@ -219,17 +270,9 @@ where
         WebSocket {
             on_connection_init: Some(callback),
             on_ping: self.on_ping,
-            init_fut: self.init_fut,
-            ping_fut: self.ping_fut,
-            connection_data: self.connection_data,
-            data: self.data,
             executor: self.executor,
-            streams: self.streams,
             stream: self.stream,
-            protocol: self.protocol,
-            last_msg_at: self.last_msg_at,
-            keepalive_timer: self.keepalive_timer,
-            close: self.close,
+            connection: self.connection,
         }
     }
 
@@ -250,17 +293,9 @@ where
         WebSocket {
             on_connection_init: self.on_connection_init,
             on_ping: callback,
-            init_fut: self.init_fut,
-            ping_fut: self.ping_fut,
-            connection_data: self.connection_data,
-            data: self.data,
             executor: self.executor,
-            streams: self.streams,
             stream: self.stream,
-            protocol: self.protocol,
-            last_msg_at: self.last_msg_at,
-            keepalive_timer: self.keepalive_timer,
-            close: self.close,
+            connection: self.connection,
         }
     }
 
@@ -271,14 +306,12 @@ where
     ///
     /// NOTE: Only used for the `graphql-ws` protocol.
     #[must_use]
-    pub fn keepalive_timeout<T>(self, timer: T, timeout: impl Into<Option<Duration>>) -> Self
+    pub fn keepalive_timeout<T>(mut self, timer: T, timeout: impl Into<Option<Duration>>) -> Self
     where
         T: RtTimer,
     {
-        Self {
-            keepalive_timer: timeout.into().map(|timeout| Timer::new(timer, timeout)),
-            ..self
-        }
+        self.connection.keepalive_timer = timeout.into().map(|timeout| Timer::new(timer, timeout));
+        self
     }
 }
 
@@ -294,29 +327,55 @@ where
     type Item = WsMessage;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Self::Item>> {
-        let mut this = self.project();
+        let this = self.project();
+        this.connection.poll(
+            &mut Parts {
+                on_connection_init: this.on_connection_init,
+                on_ping: this.on_ping,
+                executor: this.executor,
+                stream: this.stream,
+            },
+            cx,
+        )
+    }
+}
 
-        if *this.close {
+impl Connection {
+    fn new(protocol: Protocols) -> Self {
+        Self {
+            init_fut: None,
+            ping_fut: None,
+            connection_data: None,
+            data: None,
+            streams: HashMap::new(),
+            protocol,
+            keepalive_timer: None,
+            close: false,
+        }
+    }
+
+    fn poll(&mut self, host: &mut dyn Host, cx: &mut Context<'_>) -> Poll<Option<WsMessage>> {
+        if self.close {
             return Poll::Ready(None);
         }
 
-        if let Some(keepalive_timer) = this.keepalive_timer
+        if let Some(keepalive_timer) = &mut self.keepalive_timer
             && let Poll::Ready(Some(())) = keepalive_timer.poll_next_unpin(cx)
         {
-            return match this.protocol {
+            return match self.protocol {
                 Protocols::SubscriptionsTransportWS => {
-                    *this.close = true;
+                    self.close = true;
                     Poll::Ready(Some(ServerMessage::ConnectionError("timeout").into()))
                 }
                 Protocols::GraphQLWS => {
-                    *this.close = true;
+                    self.close = true;
                     Poll::Ready(Some(WsMessage::Close(3008, "timeout".to_string())))
                 }
             };
         }
 
-        if this.init_fut.is_none() && this.ping_fut.is_none() {
-            while let Poll::Ready(message) = Pin::new(&mut this.stream).poll_next(cx) {
+        if self.init_fut.is_none() && self.ping_fut.is_none() {
+            while let Poll::Ready(message) = host.poll_message(cx) {
                 let message = match message {
                     Some(message) => message,
                     None => return Poll::Ready(None),
@@ -325,26 +384,23 @@ where
                 let message: ClientMessage = match message {
                     Ok(message) => message,
                     Err(err) => {
-                        *this.close = true;
+                        self.close = true;
                         return Poll::Ready(Some(WsMessage::Close(1002, err.to_string())));
                     }
                 };
 
-                *this.last_msg_at = Instant::now();
-                if let Some(keepalive_timer) = this.keepalive_timer {
+                if let Some(keepalive_timer) = &mut self.keepalive_timer {
                     keepalive_timer.reset();
                 }
 
                 match message {
                     ClientMessage::ConnectionInit { payload } => {
-                        if let Some(on_connection_init) = this.on_connection_init.take() {
-                            *this.init_fut = Some(Box::pin(async move {
-                                on_connection_init(payload.unwrap_or_default()).await
-                            }));
+                        self.init_fut = host.init(payload.unwrap_or_default());
+                        if self.init_fut.is_some() {
                             break;
                         } else {
-                            *this.close = true;
-                            match this.protocol {
+                            self.close = true;
+                            match self.protocol {
                                 Protocols::SubscriptionsTransportWS => {
                                     return Poll::Ready(Some(
                                         ServerMessage::ConnectionError(
@@ -366,13 +422,10 @@ where
                         id,
                         payload: request,
                     } => {
-                        if let Some(data) = this.data.clone() {
-                            this.streams.insert(
-                                id,
-                                Box::pin(this.executor.execute_stream(request, Some(data))),
-                            );
+                        if let Some(data) = self.data.clone() {
+                            self.streams.insert(id, host.start(request, data));
                         } else {
-                            *this.close = true;
+                            self.close = true;
                             return Poll::Ready(Some(WsMessage::Close(
                                 1011,
                                 "The handshake is not completed.".to_string(),
@@ -380,7 +433,7 @@ where
                         }
                     }
                     ClientMessage::Stop { id } => {
-                        if this.streams.remove(&id).is_some() {
+                        if self.streams.remove(&id).is_some() {
                             return Poll::Ready(Some(ServerMessage::Complete(&id).into()));
                         }
                     }
@@ -388,17 +441,12 @@ where
                     // `CONNECTION_TERMINATE` `client -> server` message; rather, disconnection is
                     // handled by disconnecting the websocket
                     ClientMessage::ConnectionTerminate => {
-                        *this.close = true;
+                        self.close = true;
                         return Poll::Ready(None);
                     }
                     // Pong must be sent in response from the receiving party as soon as possible.
                     ClientMessage::Ping { payload } => {
-                        let on_ping = this.on_ping.clone();
-                        let data = this.data.clone();
-                        *this.ping_fut =
-                            Some(Box::pin(
-                                async move { on_ping(data.as_deref(), payload).await },
-                            ));
+                        self.ping_fut = Some(host.ping(self.data.as_deref(), payload));
                         break;
                     }
                     ClientMessage::Pong { .. } => {
@@ -408,19 +456,19 @@ where
             }
         }
 
-        if let Some(init_fut) = this.init_fut {
+        if let Some(init_fut) = &mut self.init_fut {
             return init_fut.poll_unpin(cx).map(|res| {
-                *this.init_fut = None;
+                self.init_fut = None;
                 match res {
                     Ok(data) => {
-                        let mut ctx_data = this.connection_data.take().unwrap_or_default();
+                        let mut ctx_data = self.connection_data.take().unwrap_or_default();
                         ctx_data.merge(data);
-                        *this.data = Some(Arc::new(ctx_data));
+                        self.data = Some(Arc::new(ctx_data));
                         Some(ServerMessage::ConnectionAck.into())
                     }
                     Err(err) => {
-                        *this.close = true;
-                        match this.protocol {
+                        self.close = true;
+                        match self.protocol {
                             Protocols::SubscriptionsTransportWS => {
                                 Some(ServerMessage::ConnectionError(&err.message).into())
                             }
@@ -431,14 +479,14 @@ where
             });
         }
 
-        if let Some(ping_fut) = this.ping_fut {
+        if let Some(ping_fut) = &mut self.ping_fut {
             return ping_fut.poll_unpin(cx).map(|res| {
-                *this.ping_fut = None;
+                self.ping_fut = None;
                 match res {
                     Ok(payload) => Some(ServerMessage::Pong(payload.as_ref()).into()),
                     Err(err) => {
-                        *this.close = true;
-                        match this.protocol {
+                        self.close = true;
+                        match self.protocol {
                             Protocols::SubscriptionsTransportWS => {
                                 Some(ServerMessage::ConnectionError(&err.message).into())
                             }
@@ -449,16 +497,16 @@ where
             });
         }
 
-        for (id, stream) in &mut *this.streams {
+        for (id, stream) in &mut self.streams {
             match Pin::new(stream).poll_next(cx) {
                 Poll::Ready(Some(payload)) => {
                     return Poll::Ready(Some(
-                        ServerMessage::Next(*this.protocol, id, &payload).into(),
+                        ServerMessage::Next(self.protocol, id, &payload).into(),
                     ));
                 }
                 Poll::Ready(None) => {
                     let id = id.clone();
-                    this.streams.remove(&id);
+                    self.streams.remove(&id);
                     return Poll::Ready(Some(ServerMessage::Complete(&id).into()));
                 }
                 Poll::Pending => {}
@@ -555,7 +603,11 @@ impl ClientMessage {
     where
         T: AsRef<[u8]>,
     {
-        json::from_slice(message.as_ref())
+        Self::parse(message.as_ref())
+    }
+
+    fn parse(message: &[u8]) -> json::Result<Self> {
+        json::from_slice(message)
     }
 }
 

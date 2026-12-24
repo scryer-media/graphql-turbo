@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use graphql_turbo_parser::types::{ExecutableDocument, OperationDefinition, VariableDefinition};
 use graphql_turbo_value::Name;
 
@@ -5,12 +7,14 @@ use crate::{
     Positioned,
     parser::types::Field,
     registry::{MetaType, MetaTypeName},
-    validation::visitor::{VisitMode, Visitor, VisitorContext},
+    validation::visitor::{InlinedFragment, VisitMode, Visitor, VisitorContext},
 };
 
 pub struct ComplexityCalculate<'ctx, 'a> {
     pub complexity: &'a mut usize,
     pub complexity_stack: Vec<usize>,
+    /// The complexity of each fragment.
+    fragments: HashMap<InlinedFragment<'ctx>, usize>,
     pub variable_definition: Option<&'ctx [Positioned<VariableDefinition>]>,
     /// Set when a field computes its complexity, which may read variables.
     pub computed: Option<&'a mut bool>,
@@ -21,6 +25,7 @@ impl<'a> ComplexityCalculate<'_, 'a> {
         Self {
             complexity,
             complexity_stack: Default::default(),
+            fragments: Default::default(),
             variable_definition: None,
             computed: None,
         }
@@ -32,6 +37,12 @@ impl<'a> ComplexityCalculate<'_, 'a> {
             computed: Some(computed),
             ..self
         }
+    }
+
+    fn add(&mut self, complexity: usize) {
+        // Fragments that spread others more than once double it with each.
+        let sum = self.complexity_stack.last_mut().unwrap();
+        *sum = sum.saturating_add(complexity);
     }
 }
 
@@ -57,6 +68,22 @@ impl<'ctx> Visitor<'ctx> for ComplexityCalculate<'ctx, '_> {
         self.variable_definition = Some(&operation_definition.node.variable_definitions);
     }
 
+    fn enter_inlined(&mut self, _fragment: InlinedFragment<'ctx>) {
+        self.complexity_stack.push(0);
+    }
+
+    fn exit_inlined(&mut self, fragment: InlinedFragment<'ctx>) {
+        let complexity = self.complexity_stack.pop().unwrap();
+        self.fragments.insert(fragment, complexity);
+        self.add(complexity);
+    }
+
+    fn repeat_inlined(&mut self, fragment: InlinedFragment<'ctx>) {
+        if let Some(complexity) = self.fragments.get(&fragment).copied() {
+            self.add(complexity);
+        }
+    }
+
     fn enter_field(&mut self, _ctx: &mut VisitorContext<'_>, _field: &Positioned<Field>) {
         self.complexity_stack.push(0);
     }
@@ -77,17 +104,18 @@ impl<'ctx> Visitor<'ctx> for ComplexityCalculate<'ctx, '_> {
                 ctx,
                 self.variable_definition.unwrap_or(&[]),
                 &field.node,
-                children_complex,
+                // Leaves the expression of the schema room to calculate.
+                children_complex.min(u32::MAX as usize),
             ) {
                 Ok(n) => {
-                    *self.complexity_stack.last_mut().unwrap() += n;
+                    self.add(n);
                 }
                 Err(err) => ctx.report_error(vec![field.pos], err.to_string()),
             }
             return;
         }
 
-        *self.complexity_stack.last_mut().unwrap() += 1 + children_complex;
+        self.add(children_complex.saturating_add(1));
     }
 }
 
@@ -350,6 +378,73 @@ mod tests {
             }
         }"#,
             20,
+        );
+    }
+
+    /// Counts the fields that are visited.
+    struct Fields(usize);
+
+    impl<'a> Visitor<'a> for Fields {
+        fn mode(&self) -> VisitMode {
+            VisitMode::Inline
+        }
+
+        fn enter_field(&mut self, _ctx: &mut VisitorContext<'a>, _field: &'a Positioned<Field>) {
+            self.0 += 1;
+        }
+    }
+
+    /// A chain of fragments, each of which spreads the next one twice.
+    fn doubling(fragments: usize) -> String {
+        let mut query = "{ obj { ...F1 } } ".to_owned();
+        for n in 1..fragments {
+            let next = n + 1;
+            query += &format!("fragment F{n} on MyObj {{ a ...F{next} ...F{next} }} ");
+        }
+        query + &format!("fragment F{fragments} on MyObj {{ a }}")
+    }
+
+    #[test]
+    fn fragments_are_visited_once() {
+        let query = doubling(10);
+        check_complexity(&query, 1 << 10);
+
+        let registry =
+            Schema::<Query, EmptyMutation, Subscription>::create_registry(Default::default());
+        let doc = parse_query(&query).unwrap();
+        let mut ctx = VisitorContext::new(&registry, &doc, None, None);
+        let mut fields = Fields(0);
+        visit(&mut fields, &mut ctx, &doc);
+        assert_eq!(fields.0, 11);
+    }
+
+    #[test]
+    fn complexity_does_not_overflow() {
+        check_complexity(&doubling(100), usize::MAX);
+        check_complexity(
+            &doubling(100).replacen("obj", "obj2", 1),
+            5 * u32::MAX as usize,
+        );
+    }
+
+    #[test]
+    fn a_fragment_on_two_types() {
+        // Each operation has values of its own for the variables, and what a
+        // field costs is a matter of the type it is selected on.
+        check_complexity(
+            r#"
+        fragment A on Query { obj { a } simpleObjs { c } }
+        query A { ...A ...A }
+        query B { ...A }
+        "#,
+            3 * (2 + 5 * 5 + 2),
+        );
+        check_complexity(
+            r#"
+        fragment A on MyObj { a b }
+        { obj { ...A c { ...A } } d { ...A } simpleObj { ...A } }
+        "#,
+            (1 + 2 + 1 + 2) + 3 + (1 + 0),
         );
     }
 

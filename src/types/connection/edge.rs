@@ -36,7 +36,7 @@ where
     Name: EdgeNameType,
 {
     /// A cursor for use in pagination
-    async fn cursor(&self) -> String {
+    fn cursor(&self) -> String {
         self.cursor.encode_cursor()
     }
 }

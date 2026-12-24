@@ -1,27 +1,53 @@
+use std::collections::HashMap;
+
 use graphql_turbo_parser::types::Field;
 
 use crate::{
     Positioned,
-    validation::visitor::{VisitMode, Visitor, VisitorContext},
+    validation::visitor::{InlinedFragment, VisitMode, Visitor, VisitorContext},
 };
 
-pub struct DepthCalculate<'a> {
+pub struct DepthCalculate<'ctx, 'a> {
     max_depth: &'a mut usize,
     current_depth: usize,
+    /// The greatest depths outside of the fragments that are entered.
+    outside: Vec<usize>,
+    /// How many levels each fragment has.
+    fragments: HashMap<InlinedFragment<'ctx>, usize>,
 }
 
-impl<'a> DepthCalculate<'a> {
+impl<'a> DepthCalculate<'_, 'a> {
     pub fn new(max_depth: &'a mut usize) -> Self {
         Self {
             max_depth,
             current_depth: 0,
+            outside: Default::default(),
+            fragments: Default::default(),
         }
     }
 }
 
-impl<'ctx> Visitor<'ctx> for DepthCalculate<'_> {
+impl<'ctx> Visitor<'ctx> for DepthCalculate<'ctx, '_> {
     fn mode(&self) -> VisitMode {
         VisitMode::Inline
+    }
+
+    fn enter_inlined(&mut self, _fragment: InlinedFragment<'ctx>) {
+        self.outside.push(*self.max_depth);
+        *self.max_depth = self.current_depth;
+    }
+
+    fn exit_inlined(&mut self, fragment: InlinedFragment<'ctx>) {
+        self.fragments
+            .insert(fragment, *self.max_depth - self.current_depth);
+        let outside = self.outside.pop().unwrap_or_default();
+        *self.max_depth = (*self.max_depth).max(outside);
+    }
+
+    fn repeat_inlined(&mut self, fragment: InlinedFragment<'ctx>) {
+        if let Some(levels) = self.fragments.get(&fragment) {
+            *self.max_depth = (*self.max_depth).max(self.current_depth + levels);
+        }
     }
 
     fn enter_field(&mut self, _ctx: &mut VisitorContext<'ctx>, _field: &'ctx Positioned<Field>) {
@@ -83,6 +109,23 @@ mod tests {
         let mut depth_calculate = DepthCalculate::new(&mut depth);
         visit(&mut depth_calculate, &mut ctx, &doc);
         assert_eq!(depth, expect_depth);
+    }
+
+    #[test]
+    fn a_fragment_at_two_depths() {
+        let fragment = "fragment A on MyObj { c { a } }";
+        check_depth(
+            &format!("{fragment} {{ obj {{ ...A c {{ c {{ ...A }} }} }} }}"),
+            5,
+        );
+        check_depth(
+            &format!("{fragment} {{ obj {{ c {{ c {{ ...A }} }} ...A }} }}"),
+            5,
+        );
+        check_depth(
+            &format!("{fragment} {{ obj {{ c {{ c {{ c {{ a }} }} }} ...A }} }}"),
+            5,
+        );
     }
 
     #[test]

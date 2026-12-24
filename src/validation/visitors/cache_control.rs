@@ -9,6 +9,7 @@ pub struct CacheControlCalculate<'a> {
     pub cache_control: &'a mut CacheControl,
 }
 
+// A fragment that is spread again adds nothing: what it has is merged already.
 impl Visitor<'_> for CacheControlCalculate<'_> {
     fn mode(&self) -> VisitMode {
         VisitMode::Inline

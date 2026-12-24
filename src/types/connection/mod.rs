@@ -209,24 +209,17 @@ pub struct DisableNodesField;
 /// }));
 /// # });
 /// ```
-pub async fn query<
-    Name,
-    EdgeName,
-    Cursor,
-    Node,
-    NodesVersion,
-    ConnectionFields,
-    EdgeFields,
-    F,
-    R,
-    E,
->(
+pub fn query<Name, EdgeName, Cursor, Node, NodesVersion, ConnectionFields, EdgeFields, F, R, E>(
     after: Option<String>,
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
     f: F,
-) -> Result<Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesVersion>>
+) -> impl Future<
+    Output = Result<
+        Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesVersion>,
+    >,
+>
 where
     Name: ConnectionNameType,
     EdgeName: EdgeNameType,
@@ -245,7 +238,7 @@ where
     >,
     E: Into<Error>,
 {
-    query_with(after, before, first, last, f).await
+    query_with(after, before, first, last, f)
 }
 
 /// Parses the parameters and executes the query and return a custom
@@ -352,35 +345,44 @@ where
     R: Future<Output = Result<T, E>>,
     E: Into<Error>,
 {
-    let first = match first {
-        Some(first) if first < 0 => {
-            return Err(Error::new(
-                "The \"first\" parameter must be a non-negative number",
-            ));
-        }
-        Some(first) => Some(first as usize),
-        None => None,
-    };
-
-    let last = match last {
-        Some(last) if last < 0 => {
-            return Err(Error::new(
-                "The \"last\" parameter must be a non-negative number",
-            ));
-        }
-        Some(last) => Some(last as usize),
-        None => None,
-    };
-
-    let before = match before {
-        Some(before) => Some(Cursor::decode_cursor(&before).map_err(Error::new_with_source)?),
-        None => None,
-    };
-
-    let after = match after {
-        Some(after) => Some(Cursor::decode_cursor(&after).map_err(Error::new_with_source)?),
-        None => None,
-    };
-
+    let (after, before, first, last) = arguments(after, before, first, last)?;
     f(after, before, first, last).await.map_err(Into::into)
+}
+
+type Arguments<Cursor> = (Option<Cursor>, Option<Cursor>, Option<usize>, Option<usize>);
+
+/// Compiled once for a type of cursor and not again for every connection.
+fn arguments<Cursor>(
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Arguments<Cursor>>
+where
+    Cursor: CursorType,
+    <Cursor as CursorType>::Error: Display + Send + Sync + 'static,
+{
+    let decode = |cursor: Option<String>| {
+        cursor
+            .map(|cursor| Cursor::decode_cursor(&cursor))
+            .transpose()
+            .map_err(Error::new_with_source)
+    };
+    let first = limit("first", first)?;
+    let last = limit("last", last)?;
+    let before = decode(before)?;
+    let after = decode(after)?;
+    Ok((after, before, first, last))
+}
+
+fn limit(name: &str, limit: Option<i32>) -> Result<Option<usize>> {
+    limit
+        .map(|limit| {
+            usize::try_from(limit).map_err(|_| {
+                Error::new(format!(
+                    "The \"{name}\" parameter must be a non-negative number"
+                ))
+            })
+        })
+        .transpose()
 }

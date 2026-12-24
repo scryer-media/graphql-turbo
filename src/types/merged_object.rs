@@ -13,6 +13,53 @@ use crate::{
 #[doc(hidden)]
 pub struct MergedObject<A, B>(pub A, pub B);
 
+fn join(a: &str, b: &str) -> Cow<'static, str> {
+    Cow::Owned(format!("{a}_{b}"))
+}
+
+/// The type of an object that has the fields of these two. Where both have a
+/// field of the same name, the one of the second is taken.
+fn merge(
+    registry: &mut Registry,
+    parts: [fn(&mut Registry) -> MetaType; 2],
+    name: Cow<'static, str>,
+    rust_typename: &'static str,
+) -> MetaType {
+    let mut fields = IndexMap::new();
+    let mut cc = CacheControl::default();
+
+    for part in parts {
+        if let MetaType::Object {
+            fields: part_fields,
+            cache_control: part_cc,
+            ..
+        } = part(registry)
+        {
+            fields.extend(part_fields);
+            cc = cc.merge(&part_cc);
+        }
+    }
+
+    MetaType::Object {
+        name: name.into_owned(),
+        description: None,
+        fields,
+        cache_control: cc,
+        extends: false,
+        shareable: false,
+        resolvable: true,
+        keys: None,
+        visible: None,
+        inaccessible: false,
+        interface_object: false,
+        tags: Default::default(),
+        is_subscription: false,
+        rust_typename: Some(rust_typename),
+        directive_invocations: Default::default(),
+        requires_scopes: Default::default(),
+    }
+}
+
 impl<A, B> ContainerType for MergedObject<A, B>
 where
     A: ContainerType,
@@ -41,52 +88,20 @@ where
     B: OutputType,
 {
     fn type_name() -> Cow<'static, str> {
-        Cow::Owned(format!("{}_{}", A::type_name(), B::type_name()))
+        join(&A::type_name(), &B::type_name())
     }
 
     fn create_type_info(registry: &mut Registry) -> String {
         registry.create_output_type::<Self, _>(MetaTypeId::Object, |registry| {
-            let mut fields = IndexMap::new();
-            let mut cc = CacheControl::default();
-
-            if let MetaType::Object {
-                fields: b_fields,
-                cache_control: b_cc,
-                ..
-            } = registry.create_fake_output_type::<B>()
-            {
-                fields.extend(b_fields);
-                cc = cc.merge(&b_cc);
-            }
-
-            if let MetaType::Object {
-                fields: a_fields,
-                cache_control: a_cc,
-                ..
-            } = registry.create_fake_output_type::<A>()
-            {
-                fields.extend(a_fields);
-                cc = cc.merge(&a_cc);
-            }
-
-            MetaType::Object {
-                name: Self::type_name().to_string(),
-                description: None,
-                fields,
-                cache_control: cc,
-                extends: false,
-                shareable: false,
-                resolvable: true,
-                keys: None,
-                visible: None,
-                inaccessible: false,
-                interface_object: false,
-                tags: Default::default(),
-                is_subscription: false,
-                rust_typename: Some(std::any::type_name::<Self>()),
-                directive_invocations: Default::default(),
-                requires_scopes: Default::default(),
-            }
+            merge(
+                registry,
+                [
+                    Registry::create_fake_output_type::<B>,
+                    Registry::create_fake_output_type::<A>,
+                ],
+                <Self as OutputType>::type_name(),
+                std::any::type_name::<Self>(),
+            )
         })
     }
 
@@ -105,52 +120,20 @@ where
     B: SubscriptionType,
 {
     fn type_name() -> Cow<'static, str> {
-        Cow::Owned(format!("{}_{}", A::type_name(), B::type_name()))
+        join(&A::type_name(), &B::type_name())
     }
 
     fn create_type_info(registry: &mut Registry) -> String {
         registry.create_subscription_type::<Self, _>(|registry| {
-            let mut fields = IndexMap::new();
-            let mut cc = CacheControl::default();
-
-            if let MetaType::Object {
-                fields: b_fields,
-                cache_control: b_cc,
-                ..
-            } = registry.create_fake_subscription_type::<B>()
-            {
-                fields.extend(b_fields);
-                cc = cc.merge(&b_cc);
-            }
-
-            if let MetaType::Object {
-                fields: a_fields,
-                cache_control: a_cc,
-                ..
-            } = registry.create_fake_subscription_type::<A>()
-            {
-                fields.extend(a_fields);
-                cc = cc.merge(&a_cc);
-            }
-
-            MetaType::Object {
-                name: Self::type_name().to_string(),
-                description: None,
-                fields,
-                cache_control: cc,
-                extends: false,
-                shareable: false,
-                resolvable: true,
-                keys: None,
-                visible: None,
-                inaccessible: false,
-                interface_object: false,
-                tags: Default::default(),
-                is_subscription: false,
-                rust_typename: Some(std::any::type_name::<Self>()),
-                directive_invocations: Default::default(),
-                requires_scopes: Default::default(),
-            }
+            merge(
+                registry,
+                [
+                    Registry::create_fake_subscription_type::<B>,
+                    Registry::create_fake_subscription_type::<A>,
+                ],
+                <Self as SubscriptionType>::type_name(),
+                std::any::type_name::<Self>(),
+            )
         })
     }
 

@@ -1,19 +1,20 @@
-use std::{convert::Infallible, future::Future, str::FromStr, time::Duration};
+use std::{convert::Infallible, future::Future, pin::pin, str::FromStr, time::Duration};
 
 use axum::{
     Error,
     body::{Body, HttpBody},
     extract::{
         FromRequestParts, WebSocketUpgrade,
-        ws::{CloseFrame, Message},
+        ws::{CloseFrame, Message, WebSocket},
     },
     http::{self, Request, Response, StatusCode, request::Parts},
     response::IntoResponse,
 };
 use futures_util::{
-    Sink, SinkExt, Stream, StreamExt, future,
+    FutureExt, Sink, SinkExt, Stream, StreamExt,
     future::BoxFuture,
-    stream::{SplitSink, SplitStream},
+    ready,
+    stream::{self, SplitSink, SplitStream},
 };
 use graphql_turbo::{
     Data, Executor, Result, Value,
@@ -96,35 +97,44 @@ where
 
     fn call(&mut self, req: Request<B>) -> Self::Future {
         let executor = self.executor.clone();
-
-        Box::pin(async move {
-            let (mut parts, _body) = req.into_parts();
-
-            let protocol = match GraphQLProtocol::from_request_parts(&mut parts, &()).await {
-                Ok(protocol) => protocol,
-                Err(err) => return Ok(err.into_response()),
-            };
-            let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
-                Ok(upgrade) => upgrade,
-                Err(err) => return Ok(err.into_response()),
-            };
-
-            let executor = executor.clone();
-
-            #[cfg(feature = "tracing")]
-            let span = Span::current();
-
-            let resp = upgrade
-                .protocols(ALL_WEBSOCKET_PROTOCOLS)
-                .on_upgrade(move |stream| {
-                    let task = GraphQLWebSocket::new(stream, executor, protocol).serve();
-                    #[cfg(feature = "tracing")]
-                    let task = task.instrument(span);
-                    task
-                });
-            Ok(resp.into_response())
-        })
+        let serve = move |stream, protocol| {
+            GraphQLWebSocket::new(stream, executor, protocol)
+                .serve()
+                .boxed()
+        };
+        upgrade(req.into_parts().0, Box::new(serve))
     }
+}
+
+type Serve = Box<dyn FnOnce(WebSocket, GraphQLProtocol) -> BoxFuture<'static, ()> + Send>;
+
+fn upgrade(
+    mut parts: Parts,
+    serve: Serve,
+) -> BoxFuture<'static, Result<Response<Body>, Infallible>> {
+    Box::pin(async move {
+        let protocol = match GraphQLProtocol::from_request_parts(&mut parts, &()).await {
+            Ok(protocol) => protocol,
+            Err(err) => return Ok(err.into_response()),
+        };
+        let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+            Ok(upgrade) => upgrade,
+            Err(err) => return Ok(err.into_response()),
+        };
+
+        #[cfg(feature = "tracing")]
+        let span = Span::current();
+
+        let resp = upgrade
+            .protocols(ALL_WEBSOCKET_PROTOCOLS)
+            .on_upgrade(move |stream| {
+                let task = serve(stream, protocol);
+                #[cfg(feature = "tracing")]
+                let task = task.instrument(span);
+                task
+            });
+        Ok(resp.into_response())
+    })
 }
 
 /// A Websocket connection for GraphQL subscription.
@@ -271,40 +281,42 @@ where
 
     /// Processing subscription requests.
     pub async fn serve(self) {
-        let input = self
-            .stream
-            .take_while(|res| future::ready(res.is_ok()))
-            .map(Result::unwrap)
-            .filter_map(|msg| {
-                if let Message::Text(_) | Message::Binary(_) = msg {
-                    future::ready(Some(msg))
-                } else {
-                    future::ready(None)
+        let mut messages = pin!(self.stream);
+        let input = stream::poll_fn(move |cx| {
+            loop {
+                match ready!(messages.as_mut().poll_next(cx)) {
+                    Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
+                        return Poll::Ready(Some(msg.into_data()));
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) | None => return Poll::Ready(None),
                 }
-            })
-            .map(Message::into_data);
+            }
+        });
 
-        let stream =
-            graphql_turbo::http::WebSocket::new(self.executor.clone(), input, self.protocol.0)
+        let mut output = pin!(
+            graphql_turbo::http::WebSocket::new(self.executor, input, self.protocol.0)
                 .connection_data(self.data)
                 .on_connection_init(self.on_connection_init)
-                .on_ping(self.on_ping.clone())
+                .on_ping(self.on_ping)
                 .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout)
-                .map(|msg| match msg {
-                    WsMessage::Text(text) => Message::Text(text.into()),
-                    WsMessage::Close(code, status) => Message::Close(Some(CloseFrame {
-                        code,
-                        reason: status.into(),
-                    })),
-                });
+        );
+        let mut sink = pin!(self.sink);
 
-        let sink = self.sink;
-        futures_util::pin_mut!(stream, sink);
-
-        while let Some(item) = stream.next().await {
-            if sink.send(item).await.is_err() {
+        while let Some(msg) = output.next().await {
+            if sink.send(message(msg)).await.is_err() {
                 break;
             }
         }
+    }
+}
+
+fn message(msg: WsMessage) -> Message {
+    match msg {
+        WsMessage::Text(text) => Message::Text(text.into()),
+        WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        })),
     }
 }

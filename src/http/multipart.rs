@@ -14,8 +14,8 @@ use super::MultipartOptions;
 use crate::{BatchRequest, ParseRequestError, UploadValue};
 
 pub(super) async fn receive_batch_multipart(
-    body: impl AsyncRead + Send,
-    boundary: impl Into<String>,
+    body: super::DynBody<'_>,
+    boundary: String,
     opts: MultipartOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
     let mut multipart = Multipart::with_constraints(
@@ -51,7 +51,7 @@ pub(super) async fn receive_batch_multipart(
                     ));
                 }
                 let body = field.bytes().await?;
-                request = Some(super::receive_batch_json(body.as_ref()).await?)
+                request = Some(super::parse_batch(&body)?);
             }
             Some("map") => {
                 let map_bytes = field.bytes().await?;

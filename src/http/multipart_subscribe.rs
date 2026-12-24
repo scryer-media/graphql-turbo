@@ -20,13 +20,21 @@ static HEARTBEAT: Bytes = Bytes::from_static(b"{}\r\n");
 ///
 /// Reference: <https://www.apollographql.com/docs/router/executing-operations/subscription-multipart-protocol/>
 pub fn create_multipart_mixed_stream<'a, T>(
-    mut input: impl Stream<Item = Response> + Send + Unpin + 'a,
+    input: impl Stream<Item = Response> + Send + Unpin + 'a,
     timer: T,
     heartbeat_interval: Duration,
 ) -> BoxStream<'a, Bytes>
 where
     T: Timer,
 {
+    mixed_stream(input.boxed(), Box::new(timer), heartbeat_interval)
+}
+
+fn mixed_stream<'a>(
+    mut input: BoxStream<'a, Response>,
+    timer: Box<dyn Timer>,
+    heartbeat_interval: Duration,
+) -> BoxStream<'a, Bytes> {
     asynk_strim::stream_fn(move |mut yielder| async move {
         let mut heartbeat = timer.delay(heartbeat_interval);
         loop {
