@@ -1,178 +1,141 @@
-name: CI
+name: ci
 
 on:
+  pull_request:
+  workflow_dispatch:
   push:
     branches:
-      - master
-  pull_request:
-    branches:
-      - master
+      - main
 
+concurrency:
+  group: graphql-turbo-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # What rust-toolchain.toml names.
+  RUST_TOOLCHAIN: 1.97.1
+
+# Every check is a command of `cargo xtask ci`, which runs it the same way on
+# any machine.
 jobs:
-  tests:
-    name: Run tests - Rust (${{ matrix.rust }}) on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rust: stable, os: ubuntu-22.04 }
+  hygiene:
+    name: hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ matrix.rust }}
-          components: rustfmt
-      - name: Extract metadata
-        id: meta
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Secret scanning
         run: |
-          FEATURES=$(cargo metadata --format-version=1 --no-deps | jq -r '.packages[] | select(.name == "async-graphql") | .features | keys | map(select(. != "boxed-trait")) | join(",")')
-          echo "features=$FEATURES" >> "$GITHUB_OUTPUT"
-      - name: Build with all features
-        run: cargo build --all-features
-      - name: Build with all features except boxed-trait
-        run: cargo build --features ${{ steps.meta.outputs.features }}
-      - name: Build
-        run: cargo build --workspace --verbose
-      - name: Run tests
-        run: cargo test --workspace --features ${{ steps.meta.outputs.features }}
-      - name: Clean
-        run: cargo clean
+          docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.30.1 git /repo --redact --config=/repo/.gitleaks.toml
 
-  tests_min_compat:
-    name: Run min rust version tests - Rust (${{ matrix.rust }}) on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rust: 1.89.0, os: ubuntu-22.04 }
+  fmt:
+    name: fmt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: ${{ matrix.rust }}
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
-      - name: Extract metadata
-        id: meta
-        run: |
-          FEATURES=$(cargo metadata --format-version=1 --no-deps | jq -r '.packages[] | select(.name == "async-graphql") | .features | keys | map(select(. != "boxed-trait")) | join(",")')
-          echo "features=$FEATURES" >> "$GITHUB_OUTPUT"
-      - name: Build with all features
-        run: cargo build --all-features
-      - name: Build with all features except boxed-trait
-        run: cargo build --features ${{ steps.meta.outputs.features }}
-      - name: Build
-        run: cargo build --workspace --verbose
-      - name: Run tests
-        run: cargo test --workspace --features ${{ steps.meta.outputs.features }}
-      - name: Clean
-        run: cargo clean
-
-  rustfmt:
-    name: Run rustfmt - Rust (${{ matrix.rust }}) on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rust: nightly-2025-04-09, os: ubuntu-22.04 }
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ matrix.rust }}
-          components: rustfmt
-      - name: Check format
-        run: cargo +${{ matrix.rust }} fmt --all -- --check
-      - name: Check examples format
-        working-directory: ./examples
-        run: cargo +${{ matrix.rust }} fmt --all -- --check
+      - run: cargo xtask ci fmt
 
   clippy:
-    name: Run clippy - Rust (${{ matrix.rust }}) on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rust: stable, os: ubuntu-22.04 }
+    name: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: ${{ matrix.rust }}
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-      - name: Check with clippy
-        run: cargo clippy --all
+      - run: cargo xtask ci clippy
 
-  clippy_wasm:
-    name: Check default on Wasm (no features) - Rust (${{ matrix.rust }})
-    runs-on: ubuntu-22.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rust: stable }
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: ${{ matrix.rust }}
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - run: cargo xtask ci build
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: taiki-e/install-action@b6b84cf49ebfe0176417bdce007c624f0db37f20 # v2.86.2
+        with:
+          tool: cargo-nextest@0.9.143
+      - run: cargo xtask ci test
+
+  wasm:
+    name: wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
-      - name: Check code
-        run: cargo check --no-default-features --target wasm32-unknown-unknown
+      - run: cargo xtask ci wasm
 
-  examples:
-    name: Build examples - Rust (${{ matrix.rust }}) on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { rust: stable, os: ubuntu-22.04 }
+  # The task itself runs on the usual toolchain, and has cargo use the oldest one
+  # Cargo.toml allows.
+  msrv:
+    name: msrv
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true
-      - uses: dtolnay/rust-toolchain@stable
+          persist-credentials: false
+      - id: msrv
+        run: python3 -c 'import tomllib, os; v=tomllib.load(open("Cargo.toml", "rb"))["package"]["rust-version"]; open(os.environ["GITHUB_OUTPUT"], "a").write("version="+v+"\n")'
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
-          toolchain: ${{ matrix.rust }}
-          components: clippy, rustfmt
-      - name: Check examples with clippy
-        run: cargo clippy --all
-        working-directory: ./examples
-      - name: Build examples
-        run: cargo build --workspace --verbose
-        working-directory: ./examples
-      - name: Clean examples
-        run: cargo clean
-        working-directory: ./examples
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - run: cargo xtask ci msrv
 
-  autocorrect:
-    name: AutoCorrect Lint
-    runs-on: ubuntu-latest
+  # The one check that `main` requires. It runs whatever became of the others, and
+  # passes only when every one of them did: a job that failed, was cancelled or
+  # was skipped fails it.
+  ci-complete:
+    name: ci-complete
+    if: always()
+    needs: [hygiene, fmt, clippy, build, test, wasm, msrv]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Check source code
-        uses: actions/checkout@v4
-
-      - name: AutoCorrect
-        uses: huacnlee/autocorrect-action@v2
-        with:
-          args: --lint --no-diff-bg-color docs/
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: python3 -c 'import json, os; assert all(j["result"] == "success" for j in json.loads(os.environ["RESULTS"]).values()), os.environ["RESULTS"]'
