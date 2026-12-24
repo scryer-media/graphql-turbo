@@ -492,7 +492,7 @@ impl JsonWriter {
 
     /// Writes a string, with quotes, escaping what JSON needs escaped.
     pub fn string(&mut self, value: &str) {
-        write_string(value, &mut self.0.0.text);
+        json::write_str(&mut self.0.0.text, value);
     }
 
     /// Writes an integer.
@@ -746,43 +746,6 @@ impl JsonWriter {
     }
 }
 
-/// Whether a byte cannot stand in a JSON string as it is.
-const fn needs_escape(byte: u8) -> bool {
-    byte < 0x20 || byte == b'"' || byte == b'\\'
-}
-
-/// Whether any of sixteen bytes cannot stand in a JSON string as it is.
-#[inline(always)]
-fn chunk_needs_escape(chunk: &[u8; 16]) -> bool {
-    // No early exit, so it compiles to one wide compare.
-    chunk
-        .iter()
-        .fold(false, |bad, byte| bad | needs_escape(*byte))
-}
-
-/// Writes a JSON string. Most strings have nothing to escape, which is found
-/// out sixteen bytes at a time.
-fn write_string(value: &str, out: &mut Vec<u8>) {
-    let bytes = value.as_bytes();
-    let dirty = if let Some(last) = bytes.last_chunk::<16>() {
-        // The last chunk may overlap the one before it.
-        chunk_needs_escape(last) || bytes.as_chunks::<16>().0.iter().any(chunk_needs_escape)
-    } else {
-        // Padded with a byte that needs nothing.
-        let mut chunk = [b' '; 16];
-        chunk[..bytes.len()].copy_from_slice(bytes);
-        chunk_needs_escape(&chunk)
-    };
-    if !dirty {
-        out.reserve(bytes.len() + 2);
-        out.push(b'"');
-        out.extend_from_slice(bytes);
-        out.push(b'"');
-    } else {
-        json::write_str(out, value);
-    }
-}
-
 impl ConstValue {
     /// Writes the value as JSON.
     ///
@@ -794,8 +757,8 @@ impl ConstValue {
             ConstValue::Boolean(true) => out.extend_from_slice(b"true"),
             ConstValue::Boolean(false) => out.extend_from_slice(b"false"),
             ConstValue::Number(number) => json::write_any(out, number),
-            ConstValue::String(text) => write_string(text, out),
-            ConstValue::Enum(name) => write_string(name, out),
+            ConstValue::String(text) => json::write_str(out, text),
+            ConstValue::Enum(name) => json::write_str(out, name),
             ConstValue::Binary(_) => json::write_any(out, self),
             ConstValue::Rendered(rendered) => rendered.write_to(out),
             ConstValue::List(items) => {
@@ -819,7 +782,7 @@ impl ConstValue {
                     if idx > 0 {
                         out.push(b',');
                     }
-                    write_string(name, out);
+                    json::write_str(out, name);
                     out.push(b':');
                     value.write_json(out);
                 }

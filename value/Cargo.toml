@@ -32,5 +32,5 @@ serde_json = { workspace = true, features = ["arbitrary_precision"] }
 
 [features]
 raw_value = ["serde_json/raw_value"]
-# Read requests and write responses with sonic-rs instead of serde_json.
+# Read requests with sonic-rs instead of serde_json.
 sonic-rs = ["dep:sonic-rs"]

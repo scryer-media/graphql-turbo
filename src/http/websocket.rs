@@ -454,7 +454,7 @@ where
                 *this.ping_fut = None;
                 match res {
                     Ok(payload) => Some(WsMessage::Text(
-                        json::any_to_string(&ServerMessage::Pong { payload }).unwrap(),
+                        json::to_string(&ServerMessage::Pong { payload }).unwrap(),
                     )),
                     Err(err) => {
                         *this.close = true;

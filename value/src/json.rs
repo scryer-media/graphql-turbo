@@ -1,10 +1,15 @@
-//! The JSON library that requests are read with and responses are written with:
-//! `serde_json`, or `sonic-rs` when that feature is enabled.
+//! How requests are read and responses are written.
+//!
+//! Requests are read with `serde_json`, or with `sonic-rs` when that feature is
+//! enabled. Strings are written by this crate, and other values by
+//! `serde_json`.
 //!
 //! Errors are `serde_json`'s either way, because public functions return them.
 
 use serde::{Deserialize, Deserializer, Serialize, de::Visitor};
 use serde_json::Result;
+
+use crate::escape;
 
 /// Reads a value from the bytes of a JSON text.
 #[cfg(not(feature = "sonic-rs"))]
@@ -44,27 +49,15 @@ pub(crate) fn visit<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result<V:
         .map_err(|err| read_error(&err))
 }
 
-/// Writes a string of any length, with quotes and escapes.
+/// Writes a string, with quotes and escapes.
 pub fn write_str(out: &mut Vec<u8>, value: &str) {
-    /// `sonic-rs` first makes room for six times the string. For a long one
-    /// that is too much memory to keep beside an answer.
-    #[cfg(feature = "sonic-rs")]
-    const SONIC_MAX: usize = 1024;
-
-    #[cfg(feature = "sonic-rs")]
-    if value.len() <= SONIC_MAX {
-        // A string always serializes, and memory does not fail to take it.
-        let _ = sonic_rs::to_writer(out, value);
-        return;
-    }
-    write_any(out, value);
+    escape::write_string(out, value);
 }
 
 /// Writes any value.
 ///
-/// Always with `serde_json`: its numbers can carry their digits as text and its
-/// raw values are text, and only its own serializer knows how to write those.
-/// Use this for everything that may have one of them in it.
+/// With `serde_json`: its numbers can carry their digits as text and its raw
+/// values are text, and only its own serializer knows how to write those.
 pub fn write_any<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) {
     // What is written here is made of strings, numbers and values, which all
     // serialize, and memory does not fail to take them.
@@ -72,20 +65,8 @@ pub fn write_any<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) {
 }
 
 /// The JSON of any value. See [`write_any`].
-pub fn any_to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
-    serde_json::to_string(value)
-}
-
-/// The JSON of a value that has no `serde_json` number or raw value in it.
-#[cfg(not(feature = "sonic-rs"))]
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
     serde_json::to_string(value)
-}
-
-/// The JSON of a value that has no `serde_json` number or raw value in it.
-#[cfg(feature = "sonic-rs")]
-pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
-    sonic_rs::to_string(value).map_err(serde::ser::Error::custom)
 }
 
 /// Says what went wrong and where, but not what was there: the text of a
