@@ -97,7 +97,7 @@ pub struct OperationDefinition {
     /// The variable definitions.
     pub variable_definitions: Vec<Positioned<VariableDefinition>>,
     /// The operation's directives.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The operation's selection set.
     pub selection_set: Positioned<SelectionSet>,
 }
@@ -113,7 +113,7 @@ pub struct VariableDefinition {
     /// The type of the variable.
     pub var_type: Positioned<Type>,
     /// The variable's directives.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The optional default value of the variable.
     pub default_value: Option<Positioned<ConstValue>>,
 }
@@ -139,7 +139,7 @@ impl VariableDefinition {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct SelectionSet {
     /// The fields to be selected.
-    pub items: Vec<Positioned<Selection>>,
+    pub items: Shared<Positioned<Selection>>,
     /// How the executor runs it.
     #[doc(hidden)]
     #[serde(skip)]
@@ -151,7 +151,7 @@ impl SelectionSet {
     #[must_use]
     pub fn new(items: Vec<Positioned<Selection>>) -> Self {
         Self {
-            items,
+            items: items.into(),
             plans: Plans::default(),
         }
     }
@@ -204,9 +204,9 @@ pub struct Field {
     /// The name of the field.
     pub name: Positioned<Name>,
     /// The arguments to the field, empty if no arguments are provided.
-    pub arguments: Vec<(Positioned<Name>, Positioned<Value>)>,
+    pub arguments: Shared<(Positioned<Name>, Positioned<Value>)>,
     /// The directives in the field selector.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The subfields being selected in this field, if it is an object. Empty if
     /// no fields are being selected.
     pub selection_set: Positioned<SelectionSet>,
@@ -238,7 +238,7 @@ pub struct FragmentSpread {
     /// The name of the fragment being selected.
     pub fragment_name: Positioned<Name>,
     /// The directives in the fragment selector.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
 }
 
 /// An inline fragment selector, such as `... on User { name }`.
@@ -249,7 +249,7 @@ pub struct InlineFragment {
     /// The type condition.
     pub type_condition: Option<Positioned<TypeCondition>>,
     /// The directives in the inline fragment.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The selected fields of the fragment.
     pub selection_set: Positioned<SelectionSet>,
 }
@@ -263,7 +263,7 @@ pub struct FragmentDefinition {
     /// The type this fragment operates on.
     pub type_condition: Positioned<TypeCondition>,
     /// Directives in the fragment.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The fragment's selection set.
     pub selection_set: Positioned<SelectionSet>,
 }

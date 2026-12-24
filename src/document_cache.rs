@@ -1,7 +1,11 @@
 use std::{
     collections::HashMap,
     num::NonZeroUsize,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    ops::Deref,
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use lru::LruCache;
@@ -22,6 +26,10 @@ const MAX_QUERY_LEN: usize = 128 * 1024;
 /// How many ways to run one document are kept. A client picks between a few
 /// with the variables of its `@skip` and `@include`.
 const MAX_PREPARED: usize = 8;
+
+/// How many bytes one document may keep for the ways to run it. A small query
+/// can have a large plan: a fragment is planned again wherever it is used.
+const MAX_PREPARED_SIZE: usize = 1024 * 1024;
 
 /// The documents of the last requests that passed validation, by the query text
 /// they were parsed from.
@@ -100,6 +108,18 @@ impl KnownDocument {
 
     /// The operation to run, made the first time.
     pub(crate) fn prepare(
+        self: Arc<Self>,
+        operation_name: Option<&str>,
+        variables: &Variables,
+    ) -> Result<Prepared, ServerError> {
+        let operation = self.operation(operation_name, variables)?;
+        Ok(Prepared {
+            operation,
+            known: Some(self),
+        })
+    }
+
+    fn operation(
         &self,
         operation_name: Option<&str>,
         variables: &Variables,
@@ -119,12 +139,61 @@ impl KnownDocument {
             return Ok(prepared[last].1.clone());
         }
         let document = ExecutableDocument::clone(&self.document);
+        // Without conditions nothing is taken out, and all of it stays shared.
+        let variables = (!self.conditions.is_empty()).then_some(variables);
         let operation = Arc::new(PreparedOperation::new(document, operation_name, variables)?);
         if prepared.len() == MAX_PREPARED {
             prepared.remove(0);
         }
         prepared.push((key, operation.clone()));
         Ok(operation)
+    }
+
+    /// Lets go of what was used longest ago while all of it is too large.
+    fn trim(&self) {
+        let mut prepared = lock(&self.prepared);
+        let sizes = prepared.iter().map(|(_, operation)| operation.size());
+        let mut size: usize = sizes.sum();
+        let mut gone = 0;
+        while size > MAX_PREPARED_SIZE {
+            size -= prepared[gone].1.size();
+            gone += 1;
+        }
+        prepared.drain(..gone);
+    }
+}
+
+/// The operation of one request. The plans are made while it runs, so what is
+/// too large to keep is let go of when the request is done with it.
+#[doc(hidden)]
+pub struct Prepared {
+    operation: Arc<PreparedOperation>,
+    known: Option<Arc<KnownDocument>>,
+}
+
+impl Prepared {
+    /// An operation that no other request will ask for.
+    pub(crate) fn once(operation: PreparedOperation) -> Self {
+        Self {
+            operation: Arc::new(operation),
+            known: None,
+        }
+    }
+}
+
+impl Deref for Prepared {
+    type Target = PreparedOperation;
+
+    fn deref(&self) -> &Self::Target {
+        &self.operation
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        if let Some(known) = &self.known {
+            known.trim();
+        }
     }
 }
 
@@ -135,13 +204,16 @@ pub struct PreparedOperation {
     pub name: Option<String>,
     pub operation: Positioned<OperationDefinition>,
     pub fragments: HashMap<Name, Positioned<FragmentDefinition>>,
+    /// About how many bytes it takes beside the document it came from.
+    size: AtomicUsize,
 }
 
 impl PreparedOperation {
+    /// With `variables`, takes out what they skip.
     pub(crate) fn new(
         document: ExecutableDocument,
         operation_name: Option<&str>,
-        variables: &Variables,
+        variables: Option<&Variables>,
     ) -> Result<Self, ServerError> {
         let (name, mut operation) = if let Some(name) = operation_name {
             match document.operations {
@@ -170,15 +242,28 @@ impl PreparedOperation {
         };
 
         let mut fragments = document.fragments;
-        for fragment in fragments.values_mut() {
-            remove_skipped_selection(&mut fragment.node.selection_set.node, variables);
+        let mut size = 0;
+        if let Some(variables) = variables {
+            for fragment in fragments.values_mut() {
+                size += remove_skipped_selection(&mut fragment.node.selection_set.node, variables);
+            }
+            size += remove_skipped_selection(&mut operation.node.selection_set.node, variables);
         }
-        remove_skipped_selection(&mut operation.node.selection_set.node, variables);
         Ok(Self {
             name,
             operation,
             fragments,
+            size: AtomicUsize::new(size),
         })
+    }
+
+    /// Counts what the executor keeps with it.
+    pub(crate) fn grew(&self, bytes: usize) {
+        self.size.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    fn size(&self) -> usize {
+        self.size.load(Ordering::Relaxed)
     }
 }
 
@@ -232,7 +317,11 @@ fn is_skipped(directive: &Directive, variables: &Variables) -> bool {
     include != value
 }
 
-fn remove_skipped_selection(selection_set: &mut SelectionSet, variables: &Variables) {
+/// Returns the size of the lists of selections, which are copied for this.
+fn remove_skipped_selection(selection_set: &mut SelectionSet, variables: &Variables) -> usize {
+    if selection_set.items.is_empty() {
+        return 0;
+    }
     selection_set.items.retain(|selection| {
         !selection
             .node
@@ -241,19 +330,23 @@ fn remove_skipped_selection(selection_set: &mut SelectionSet, variables: &Variab
             .any(|directive| is_skipped(&directive.node, variables))
     });
 
+    let mut size = size_of_val(selection_set.items.as_slice());
     for selection in &mut selection_set.items {
-        selection
-            .node
-            .directives_mut()
-            .retain(|directive| !is_condition(&directive.node));
-        match &mut selection.node {
-            Selection::Field(field) => {
-                remove_skipped_selection(&mut field.node.selection_set.node, variables);
-            }
-            Selection::FragmentSpread(_) => {}
-            Selection::InlineFragment(inline_fragment) => {
-                remove_skipped_selection(&mut inline_fragment.node.selection_set.node, variables);
-            }
+        if !selection.node.directives().is_empty() {
+            selection
+                .node
+                .directives_mut()
+                .retain(|directive| !is_condition(&directive.node));
         }
+        size += match &mut selection.node {
+            Selection::Field(field) => {
+                remove_skipped_selection(&mut field.node.selection_set.node, variables)
+            }
+            Selection::FragmentSpread(_) => 0,
+            Selection::InlineFragment(inline_fragment) => {
+                remove_skipped_selection(&mut inline_fragment.node.selection_set.node, variables)
+            }
+        };
     }
+    size
 }

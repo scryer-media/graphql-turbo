@@ -11,6 +11,7 @@ mod executable;
 #[doc(hidden)]
 pub mod plan;
 mod service;
+mod shared;
 
 use std::{
     collections::{HashMap, hash_map},
@@ -22,6 +23,7 @@ pub use executable::*;
 use plan::Plans;
 use serde::{Deserialize, Serialize};
 pub use service::*;
+pub use shared::Shared;
 
 use crate::pos::Positioned;
 
@@ -155,7 +157,7 @@ pub struct Directive {
     /// The name of the directive.
     pub name: Positioned<Name>,
     /// The arguments to the directive.
-    pub arguments: Vec<(Positioned<Name>, Positioned<Value>)>,
+    pub arguments: Shared<(Positioned<Name>, Positioned<Value>)>,
 }
 
 impl Directive {
