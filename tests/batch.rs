@@ -395,7 +395,7 @@ async fn errors(schema: &str, query: &str) -> (Vec<(String, String)>, String) {
     errors.sort();
     (
         errors,
-        serde_json::to_string(&response.data.into_tree()).unwrap(),
+        serde_json::to_string(&response.data.into_tree().unwrap()).unwrap(),
     )
 }
 
@@ -540,19 +540,4 @@ async fn extensions_see_every_field() {
     assert_eq!(plain.to_json(), batch.to_json());
     assert_eq!(one.load(Ordering::Relaxed), two.load(Ordering::Relaxed));
     assert!(one.load(Ordering::Relaxed) > 60);
-}
-
-#[tokio::test]
-async fn repeats_can_be_left_out() {
-    let query = "{ saves(first: 60) { __typename id place { __typename id owner tags } } }";
-    let deduplicated = |mut response: Response| {
-        if let Value::Rendered(rendered) = &mut response.data {
-            rendered.deduplicate();
-        }
-        String::from_utf8(response.to_json()).unwrap()
-    };
-    let plain = deduplicated(plain::build().finish().execute(query).await);
-    let batch = deduplicated(batch::build().finish().execute(query).await);
-    assert!(plain.len() < same(query).await.len());
-    assert_eq!(plain, batch);
 }

@@ -43,17 +43,6 @@ impl Variables {
         }
     }
 
-    /// Get the values from a JSON value.
-    ///
-    /// If the value is not a map or the keys of a map are not valid GraphQL
-    /// names, then no variables will be returned.
-    #[must_use]
-    pub fn from_json(value: serde_json::Value) -> Self {
-        ConstValue::from_json(value)
-            .map(Self::from_value)
-            .unwrap_or_default()
-    }
-
     /// Get the variables as a GraphQL value.
     #[must_use]
     pub fn into_value(self) -> ConstValue {

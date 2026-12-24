@@ -1302,7 +1302,6 @@ dependencies = [
  "bytes",
  "futures-util",
  "graphql-turbo",
- "serde_json",
  "tokio",
  "tokio-util",
  "tower-service",
@@ -1345,7 +1344,6 @@ dependencies = [
  "graphql-turbo-parser",
  "graphql-turbo-value",
  "opentelemetry",
- "serde_json",
 ]
 
 [[package]]
@@ -1394,9 +1392,11 @@ version = "8.0.0-rc.5"
 dependencies = [
  "bytes",
  "indexmap",
+ "itoa",
  "serde",
  "serde_json",
  "sonic-rs",
+ "zmij",
 ]
 
 [[package]]

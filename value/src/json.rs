@@ -1,91 +1,551 @@
-//! How requests are read and responses are written.
+//! JSON as this crate reads and writes it.
 //!
-//! Requests are read with `serde_json`, or with `sonic-rs` when that feature is
-//! enabled. Strings are written by this crate, and other values by
-//! `serde_json`.
+//! It is read with `sonic-rs` when that feature is enabled, and with
+//! `serde_json` otherwise. Which of them it is makes no difference to what is
+//! accepted, to the values, or to the text of an error.
 //!
-//! Errors are `serde_json`'s either way, because public functions return them.
+//! What is read may be at most [`MAX_DEPTH`] lists and objects deep and
+//! [`MAX_LEN`] bytes long.
 
+mod check;
+
+use std::fmt;
+
+pub(crate) use check::check;
 use serde::{Deserialize, Deserializer, Serialize, de::Visitor};
-use serde_json::Result;
 
-use crate::escape;
+use crate::{ConstValue, escape};
 
-/// Reads a value from the bytes of a JSON text.
+/// How many lists and objects may be inside each other in JSON that is read.
+pub const MAX_DEPTH: usize = 127;
+
+/// How many bytes of JSON may be read at once.
+pub const MAX_LEN: usize = u32::MAX as usize;
+
+/// What can go wrong with JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// It is not JSON.
+    Syntax,
+    /// It ends in the middle of a value.
+    UnexpectedEnd,
+    /// More than [`MAX_DEPTH`] lists and objects are inside each other.
+    TooDeep,
+    /// It has more than [`MAX_LEN`] bytes.
+    TooLong,
+    /// It has a number that is too big for an `f64`.
+    NumberOutOfRange,
+    /// It is JSON, but not of the type that is read: for example a field is
+    /// missing, or a string is where a number should be.
+    Structure,
+    /// The value cannot be written as JSON: for example a map has keys that are
+    /// neither strings nor numbers.
+    Unwritable,
+}
+
+/// JSON that could not be read, or a value that could not be written as JSON.
+///
+/// It never holds any of the text or the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Error {
+    kind: ErrorKind,
+    line: usize,
+    column: usize,
+}
+
+/// An alias for `Result<T, Error>`.
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl Error {
+    /// What went wrong.
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+
+    /// The line where it went wrong, counted from 1, or 0 when there is no such
+    /// place.
+    ///
+    /// For [`ErrorKind::Structure`] this is where the JSON library noticed,
+    /// which is at the end of the value or some way after it.
+    #[must_use]
+    pub fn line(&self) -> usize {
+        self.line
+    }
+
+    /// The byte in the line where it went wrong, counted from 1. See
+    /// [`Error::line`].
+    #[must_use]
+    pub fn column(&self) -> usize {
+        self.column
+    }
+
+    fn new(kind: ErrorKind) -> Self {
+        Self {
+            kind,
+            line: 0,
+            column: 0,
+        }
+    }
+
+    fn at(kind: ErrorKind, json: &[u8], at: usize) -> Self {
+        let before = json.get(..at).unwrap_or(json);
+        let start = before
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |newline| newline + 1);
+        Self {
+            kind,
+            line: 1 + before.iter().filter(|byte| **byte == b'\n').count(),
+            column: before.len() - start + 1,
+        }
+    }
+
+    /// Why a library refused `json`. Libraries put parts of the text in their
+    /// errors, and each has its own names for what can be wrong.
+    #[cold]
+    fn refused(json: &[u8], line: usize, column: usize) -> Self {
+        check(json).err().unwrap_or(Self {
+            kind: ErrorKind::Structure,
+            line,
+            column,
+        })
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let what = match self.kind {
+            ErrorKind::Syntax => "invalid JSON",
+            ErrorKind::UnexpectedEnd => "unexpected end of JSON",
+            ErrorKind::TooDeep => "JSON is nested too deep",
+            ErrorKind::NumberOutOfRange => "JSON number is out of range",
+            ErrorKind::TooLong => return f.write_str("JSON is too long"),
+            // Where depends on the library.
+            ErrorKind::Structure => {
+                return f.write_str("JSON does not have the expected structure");
+            }
+            ErrorKind::Unwritable => return f.write_str("value cannot be written as JSON"),
+        };
+        write!(f, "{what} at line {} column {}", self.line, self.column)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Refuses what one library would read and the other would not.
+fn check_limits(json: &[u8]) -> Result<()> {
+    check_len(json.len())?;
+    // Few texts have enough brackets, and counting them is fast.
+    let brackets = json.iter().filter(|byte| **byte | 0x20 == b'{').count();
+    if brackets > MAX_DEPTH && check::is_too_deep(json) {
+        return Err(check(json)
+            .err()
+            .unwrap_or_else(|| Error::new(ErrorKind::TooDeep)));
+    }
+    Ok(())
+}
+
+fn check_len(len: usize) -> Result<()> {
+    if len > MAX_LEN {
+        return Err(Error::new(ErrorKind::TooLong));
+    }
+    Ok(())
+}
+
+/// The JSON library: `sonic-rs`.
+#[cfg(feature = "sonic-rs")]
+mod engine {
+    pub use sonic_rs::{Error, from_slice, from_str, to_string, to_vec};
+
+    pub fn deserializer(json: &[u8]) -> sonic_rs::Deserializer<sonic_rs::Read<'_>> {
+        sonic_rs::Deserializer::from_slice(json)
+    }
+}
+
+/// The JSON library: `serde_json`.
 #[cfg(not(feature = "sonic-rs"))]
-pub fn from_slice<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T> {
-    serde_json::from_slice(json)
+mod engine {
+    pub use serde_json::{Error, from_slice, from_str, to_string, to_vec};
+
+    pub fn deserializer(json: &[u8]) -> serde_json::Deserializer<serde_json::de::SliceRead<'_>> {
+        serde_json::Deserializer::from_slice(json)
+    }
 }
 
 /// Reads a value from the bytes of a JSON text.
-#[cfg(feature = "sonic-rs")]
+///
+/// # Errors
+///
+/// When the text is not JSON or not a `T`.
 pub fn from_slice<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T> {
-    sonic_rs::from_slice(json).map_err(|err| read_error(&err))
+    check_limits(json)?;
+    engine::from_slice(json).map_err(|err| read_error(&err, json))
 }
 
 /// Reads a value from a JSON text.
-#[cfg(not(feature = "sonic-rs"))]
+///
+/// # Errors
+///
+/// When the text is not JSON or not a `T`.
 pub fn from_str<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T> {
-    serde_json::from_str(json)
-}
-
-/// Reads a value from a JSON text.
-#[cfg(feature = "sonic-rs")]
-pub fn from_str<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T> {
-    sonic_rs::from_str(json).map_err(|err| read_error(&err))
+    check_limits(json.as_bytes())?;
+    engine::from_str(json).map_err(|err| read_error(&err, json.as_bytes()))
 }
 
 /// Hands the value that a JSON text starts with to a visitor.
-#[cfg(not(feature = "sonic-rs"))]
 pub(crate) fn visit<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result<V::Value> {
-    serde_json::Deserializer::from_slice(json).deserialize_any(visitor)
-}
-
-/// Hands the value that a JSON text starts with to a visitor.
-#[cfg(feature = "sonic-rs")]
-pub(crate) fn visit<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result<V::Value> {
-    sonic_rs::Deserializer::from_slice(json)
+    check_limits(json)?;
+    engine::deserializer(json)
         .deserialize_any(visitor)
-        .map_err(|err| read_error(&err))
+        .map_err(|err| read_error(&err, json))
+}
+
+// Not generic, so it is there once.
+#[cold]
+#[inline(never)]
+fn read_error(err: &engine::Error, json: &[u8]) -> Error {
+    Error::refused(json, err.line(), err.column())
+}
+
+/// The JSON of any value, as bytes.
+///
+/// For a [`ConstValue`], [`ConstValue::write_json`] is faster.
+///
+/// # Errors
+///
+/// When the value has something in it that JSON has not.
+pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
+    engine::to_vec(value).map_err(|_| Error::new(ErrorKind::Unwritable))
+}
+
+/// The JSON of any value.
+///
+/// # Errors
+///
+/// When the value has something in it that JSON has not.
+pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
+    engine::to_string(value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
 /// Writes a string, with quotes and escapes.
+#[doc(hidden)]
 pub fn write_str(out: &mut Vec<u8>, value: &str) {
     escape::write_string(out, value);
 }
 
-/// Writes any value.
-///
-/// With `serde_json`: its numbers can carry their digits as text and its raw
-/// values are text, and only its own serializer knows how to write those.
-pub fn write_any<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) {
-    // What is written here is made of strings, numbers and values, which all
-    // serialize, and memory does not fail to take them.
-    let _ = serde_json::to_writer(out, value);
+/// Writes an integer.
+#[doc(hidden)]
+pub fn write_int(out: &mut Vec<u8>, value: impl itoa::Integer) {
+    out.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
 }
 
-/// The JSON of any value. See [`write_any`].
-pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String> {
-    serde_json::to_string(value)
+/// Writes a float, or `null` if it is not finite.
+#[doc(hidden)]
+pub fn write_float(out: &mut Vec<u8>, value: f64) {
+    if value.is_finite() {
+        out.extend_from_slice(zmij::Buffer::new().format_finite(value).as_bytes());
+    } else {
+        out.extend_from_slice(b"null");
+    }
 }
 
-/// Says what went wrong and where, but not what was there: the text of a
-/// `sonic-rs` error quotes the JSON around the place.
-#[cfg(feature = "sonic-rs")]
-#[cold]
-fn read_error(err: &sonic_rs::Error) -> serde_json::Error {
-    use sonic_rs::error::Category;
+/// Writes a list.
+#[doc(hidden)]
+pub fn write_list<T>(
+    out: &mut Vec<u8>,
+    items: impl IntoIterator<Item = T>,
+    mut write: impl FnMut(&mut Vec<u8>, T),
+) {
+    out.push(b'[');
+    for (idx, item) in items.into_iter().enumerate() {
+        if idx > 0 {
+            out.push(b',');
+        }
+        write(out, item);
+    }
+    out.push(b']');
+}
 
-    let what = match err.classify() {
-        Category::Eof => "unexpected end of JSON",
-        Category::TypeUnmatched => "JSON does not have the expected structure",
-        _ => "invalid JSON",
-    };
-    // `serde_json` takes the place out of the text again, for `line` and
-    // `column`.
-    serde::de::Error::custom(format_args!(
-        "{what} at line {} column {}",
-        err.line(),
-        err.column()
-    ))
+/// Writes an object.
+#[doc(hidden)]
+pub fn write_object<'a, K: AsRef<str>>(
+    out: &mut Vec<u8>,
+    fields: impl IntoIterator<Item = (K, &'a ConstValue)>,
+) {
+    out.push(b'{');
+    for (idx, (name, value)) in fields.into_iter().enumerate() {
+        if idx > 0 {
+            out.push(b',');
+        }
+        write_str(out, name.as_ref());
+        out.push(b':');
+        value.write_json(out);
+    }
+    out.push(b'}');
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use super::*;
+    use crate::{Name, Number};
+
+    fn read(json: &str) -> Result<ConstValue> {
+        let value = from_str(json);
+        assert_eq!(value, from_slice(json.as_bytes()), "{json}");
+        value
+    }
+
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    struct Point {
+        x: i32,
+    }
+
+    #[test]
+    fn errors_say_what_and_where() {
+        for (json, kind, text) in [
+            (
+                "",
+                ErrorKind::UnexpectedEnd,
+                "unexpected end of JSON at line 1 column 1",
+            ),
+            (
+                "{\"a\": [1,\n 2",
+                ErrorKind::UnexpectedEnd,
+                "unexpected end of JSON at line 2 column 3",
+            ),
+            (
+                "{\n\"secret\": secret}",
+                ErrorKind::Syntax,
+                "invalid JSON at line 2 column 11",
+            ),
+            ("[1,]", ErrorKind::Syntax, "invalid JSON at line 1 column 4"),
+            (
+                "[1] 2",
+                ErrorKind::Syntax,
+                "invalid JSON at line 1 column 5",
+            ),
+            (
+                "[1, -2e999]",
+                ErrorKind::NumberOutOfRange,
+                "JSON number is out of range at line 1 column 5",
+            ),
+        ] {
+            let err = read(json).unwrap_err();
+            assert_eq!(err.kind(), kind, "{json}");
+            assert_eq!(err.to_string(), text, "{json}");
+        }
+
+        for json in ["\"secret\"", "{\"x\":\"secret\"}", "{\"secret\":1}"] {
+            let err = from_str::<Point>(json).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::Structure, "{json}");
+            assert_eq!(err.to_string(), "JSON does not have the expected structure");
+            assert!(!format!("{err:?}").contains("secret"));
+        }
+    }
+
+    #[test]
+    fn negative_zero_is_read_as_zero() {
+        for json in ["-0", "-0.0", "-0e5", "-0.000E-3"] {
+            let ConstValue::Number(number) = read(json).unwrap() else {
+                panic!("{json}");
+            };
+            assert_eq!(number.as_f64().map(f64::to_bits), Some(0), "{json}");
+            assert_eq!(number.to_string(), "0.0", "{json}");
+        }
+        // It can still be written.
+        assert_eq!(to_string(&ConstValue::from(-0.0)).unwrap(), "-0.0");
+    }
+
+    #[test]
+    fn depth_has_a_limit() {
+        let lists = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let objects = |depth: usize| format!("{}1{}", "{\"a\":".repeat(depth), "}".repeat(depth));
+        for deep in [lists, objects] {
+            assert!(read(&deep(MAX_DEPTH)).is_ok());
+            let err = read(&deep(MAX_DEPTH + 1)).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::TooDeep);
+            // Also in what nothing reads.
+            let ignored = |depth| format!("{{\"x\":1,\"y\":{}}}", deep(depth));
+            assert!(from_str::<Point>(&ignored(MAX_DEPTH - 1)).is_ok());
+            assert_eq!(
+                from_str::<Point>(&ignored(MAX_DEPTH)).unwrap_err().kind(),
+                ErrorKind::TooDeep
+            );
+        }
+        let err = read(&lists(MAX_DEPTH + 1)).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "JSON is nested too deep at line 1 column 128"
+        );
+
+        // Many brackets are not a problem, nor are those in strings.
+        let wide = format!("[{}[]]", "[],{},".repeat(1000));
+        assert!(read(&wide).is_ok());
+        let text = format!("[\"\\\"{}\"]", "[{".repeat(1000));
+        assert!(read(&text).is_ok());
+        // What comes first is what is wrong.
+        let err = read(&format!("[x{}", "[".repeat(1000))).unwrap_err();
+        assert_eq!(err.to_string(), "invalid JSON at line 1 column 2");
+    }
+
+    #[test]
+    fn length_has_a_limit() {
+        assert!(check_len(MAX_LEN).is_ok());
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            check_len(MAX_LEN + 1).unwrap_err().to_string(),
+            "JSON is too long"
+        );
+    }
+
+    /// What is valid, and what is not, by RFC 8259.
+    #[test]
+    fn the_library_and_the_check_agree() {
+        let valid: &[&[u8]] = &[
+            b"null",
+            b" [ ] ",
+            b"\t{\r\n}",
+            b"[true,false,null]",
+            b"{\"a\":{\"b\":[1,2,{}]},\"c\":[]}",
+            b"\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u00e9\\ud83d\\ude00\"",
+            "\"é\u{7f}\u{ffff}\"".as_bytes(),
+            b"[0,-1,0.5,1e5,1E+5,1e-5,-0]",
+            b"1e-999",
+        ];
+        let invalid: &[&[u8]] = &[
+            b"",
+            b" ",
+            b"nul",
+            b"nulL",
+            b"tru]",
+            b"[",
+            b"]",
+            b"[1",
+            b"[1 2]",
+            b"[,1]",
+            b"[1,]",
+            b"[1}",
+            b"{\"a\":1]",
+            b"{",
+            b"{\"a\"",
+            b"{\"a\":",
+            b"{\"a\" 1}",
+            b"{\"a\":1,}",
+            b"{,}",
+            b"{a:1}",
+            b"{1:1}",
+            b"01",
+            b"-",
+            b"+1",
+            b"1.",
+            b".5",
+            b"1e",
+            b"1e+",
+            b"-a",
+            b"1a",
+            b"1e999",
+            b"-1e999",
+            b"NaN",
+            b"\"",
+            b"\"a",
+            b"\"\n\"",
+            b"\"\x00\"",
+            b"\"\\x\"",
+            b"\"\\",
+            b"\"\\u12\"",
+            b"\"\\u12g4\"",
+            b"\"\\ud800\"",
+            b"\"\\ud800\\n\"",
+            b"\"\\ud800\\u0041\"",
+            b"\"\\udc00\"",
+            b"\"\xff\"",
+            b"\"\xc3\"",
+            b"\"\xed\xa0\x80\"",
+            b"1 1",
+            b"1\xff",
+            b"\xef\xbb\xbf1",
+            b"/**/1",
+        ];
+        for json in valid {
+            let name = String::from_utf8_lossy(json);
+            assert_eq!(check(json), Ok(()), "{name}");
+            assert!(from_slice::<ConstValue>(json).is_ok(), "{name}");
+        }
+        for json in invalid {
+            let name = String::from_utf8_lossy(json);
+            let expected = check(json).unwrap_err();
+            assert_ne!(expected.kind(), ErrorKind::Structure, "{name}");
+            assert_eq!(from_slice::<ConstValue>(json), Err(expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_start_of_json_ends_too_early() {
+        let json = r#"{"a":[1.5e3,true,"\u00e9\ud83d\ude00é"],"b":{"c":-0}}"#;
+        for end in 0..json.len() {
+            let err = from_slice::<ConstValue>(&json.as_bytes()[..end]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::UnexpectedEnd, "{end}");
+            assert_eq!((err.line(), err.column()), (1, end + 1));
+        }
+    }
+
+    #[test]
+    fn values_are_written() {
+        assert_eq!(to_string(&Point { x: -1 }).unwrap(), "{\"x\":-1}");
+        assert_eq!(to_vec(&Point { x: -1 }).unwrap(), b"{\"x\":-1}");
+        assert_eq!(to_string(&[f64::NAN, 1e300]).unwrap(), "[null,1e+300]");
+        assert_eq!(to_string(&HashMap::from([(1, 2)])).unwrap(), "{\"1\":2}");
+        let err = to_string(&BTreeMap::from([(vec![1], 2)])).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Unwritable);
+        assert_eq!(err.to_string(), "value cannot be written as JSON");
+
+        // The two ways to write a value.
+        let value = ConstValue::Object(
+            [
+                ("max", ConstValue::from(u64::MAX)),
+                ("min", ConstValue::from(i64::MIN)),
+                ("float", ConstValue::from(1e16)),
+                ("bytes", ConstValue::Binary(vec![0, 7, 255].into())),
+                ("list", ConstValue::List(vec![ConstValue::Null])),
+                ("enum", ConstValue::Enum(Name::new("A"))),
+            ]
+            .map(|(name, value)| (Name::new(name), value))
+            .into(),
+        );
+        let mut out = Vec::new();
+        value.write_json(&mut out);
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            text,
+            concat!(
+                r#"{"max":18446744073709551615,"min":-9223372036854775808,"#,
+                r#""float":1e+16,"bytes":[0,7,255],"list":[null],"enum":"A"}"#
+            )
+        );
+        assert_eq!(to_string(&value).unwrap(), text);
+    }
+
+    #[test]
+    fn numbers_are_read_as_they_are_parsed() {
+        for text in [
+            "0",
+            "-1",
+            "9223372036854775808",
+            "18446744073709551615",
+            "18446744073709551616",
+            "-9223372036854775809",
+            "0.30000000000000004",
+            "2.2250738585072011e-308",
+            "1.7976931348623157e308",
+            "123456789012345678901234567890.5",
+        ] {
+            let number: Number = text.parse().unwrap();
+            assert_eq!(read(text).unwrap(), ConstValue::Number(number), "{text}");
+            assert_eq!(from_str::<Number>(text).unwrap(), number, "{text}");
+        }
+    }
 }

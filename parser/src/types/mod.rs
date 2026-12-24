@@ -19,7 +19,7 @@ use std::{
 };
 
 pub use executable::*;
-use graphql_turbo_value::{ConstValue, Name, Value};
+use graphql_turbo_value::{ConstValue, DeserializerError, Name, Value};
 use plan::Plans;
 use serde::{Deserialize, Serialize};
 pub use service::*;
@@ -127,16 +127,22 @@ pub struct ConstDirective {
 
 impl ConstDirective {
     /// Convert this `ConstDirective` into a `Directive`.
-    #[must_use]
-    pub fn into_directive(self) -> Directive {
-        Directive {
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ConstValue::into_value`].
+    pub fn into_directive(self) -> Result<Directive, DeserializerError> {
+        Ok(Directive {
             name: self.name,
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|(name, value)| (name, value.map(ConstValue::into_value)))
-                .collect(),
-        }
+                .map(|(name, value)| {
+                    let value = Positioned::new(value.node.into_value()?, value.pos);
+                    Ok((name, value))
+                })
+                .collect::<Result<_, DeserializerError>>()?,
+        })
     }
 
     /// Get the argument with the given name.
