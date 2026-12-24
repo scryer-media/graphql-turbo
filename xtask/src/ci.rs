@@ -13,7 +13,8 @@ cargo xtask ci <check>...
   fmt     formatting of every crate
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
-          with all of them
+          with all of them, and the root crate and the actix-web integration
+          without their default features
   test    their tests, for which cargo-nextest has to be installed, and their
           documentation examples
   msrv    checks the core crates and the integrations with the oldest Rust
@@ -132,6 +133,21 @@ fn clippy() -> bool {
 fn build() -> bool {
     cargo(&[&["build", "--locked"], CRATES])
         & cargo(&[&["build", "--locked"], CRATES, &["--all-features"]])
+        // One at a time: the integration turns on a feature of the root crate.
+        & cargo(&[&[
+            "build",
+            "--locked",
+            "-p",
+            "async-graphql",
+            "--no-default-features",
+        ]])
+        & cargo(&[&[
+            "build",
+            "--locked",
+            "-p",
+            "async-graphql-actix-web",
+            "--no-default-features",
+        ]])
 }
 
 fn test() -> bool {
