@@ -1,7 +1,9 @@
 //! `cargo xtask compile-bench`: what a crate with a large schema costs to build
 //! with this library.
 
+mod ir;
 mod json;
+mod profile;
 mod schema;
 
 use std::{
@@ -9,10 +11,11 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::{Command, ExitCode, Stdio},
 };
 
 use json::Json;
+use profile::{Activity, Macro, Pass, Stage};
 
 const USAGE: &str = "\
 cargo xtask compile-bench [--runs <n>] [--keep] [--json <file>]
@@ -25,6 +28,19 @@ cargo xtask compile-bench [--runs <n>] [--keep] [--json <file>]
 cargo xtask compile-bench compare <before.json> <after.json>
     Prints how two runs differ.
 
+cargo xtask compile-bench passes [--top <n>] [--json <file>]
+    Prints what rustc does with its time when it builds the consumer: how long
+    each stage takes, the 25 longest activities, the passes as rustc times them,
+    and how much each macro expands to. The times include what profiling costs.
+    The build stays in target/compile-ir.
+
+cargo xtask compile-bench ir-report [--top <n>]
+    Prints what the LLVM IR of the consumer is made of: how many lines come from
+    each function of the source, over all of its copies, and how many of those
+    there are. The first 40 are printed of the consumer, of this library and of
+    all other crates. The build stays in target/compile-ir, so the next report
+    builds only what changed.
+
 cargo xtask compile-bench generate
     Writes the sources of benches/compile-schema.
 
@@ -34,6 +50,8 @@ const CONSUMER: &str = "compile-schema";
 const CONSUMER_DIR: &str = "benches/compile-schema";
 /// Cleared before and after a run.
 const SCRATCH: &str = "target/compile-bench";
+/// Kept from one report to the next.
+const IR_SCRATCH: &str = "target/compile-ir";
 
 /// What the names of this repository's crates start with.
 const OWN: &[&str] = &["graphql-turbo"];
@@ -54,7 +72,60 @@ const CODEGEN: Measure = ("consumer_codegen_s", "consumer: codegen", true);
 const OWN_TIME: Measure = ("own_s", "our crates, summed", true);
 const OTHER_TIME: Measure = ("other_s", "other dependencies, summed", true);
 
-/// In the order of the table.
+const MACRO_USES: Measure = ("macro_uses", "macros: uses", false);
+const MACRO_BYTES: Measure = ("macro_bytes", "macros: bytes they expand to", false);
+
+/// Without the time of other stages that ran inside.
+const STAGES: &[(Stage, Measure)] = &[
+    (
+        Stage::Expansion,
+        ("pass_expansion_s", "rustc: macro expansion", true),
+    ),
+    (
+        Stage::Resolution,
+        ("pass_resolution_s", "rustc: name resolution", true),
+    ),
+    (
+        Stage::Lowering,
+        ("pass_lowering_s", "rustc: lowering to HIR", true),
+    ),
+    (
+        Stage::TypeCheck,
+        ("pass_type_check_s", "rustc: type checking", true),
+    ),
+    (
+        Stage::Traits,
+        ("pass_traits_s", "rustc: trait solving", true),
+    ),
+    (
+        Stage::BorrowCheck,
+        ("pass_borrow_check_s", "rustc: borrow checking", true),
+    ),
+    (
+        Stage::MirBuild,
+        ("pass_mir_build_s", "rustc: building MIR", true),
+    ),
+    (
+        Stage::MirPasses,
+        ("pass_mir_passes_s", "rustc: MIR passes", true),
+    ),
+    (
+        Stage::Collection,
+        ("pass_collection_s", "rustc: monomorphization", true),
+    ),
+    (
+        Stage::CodegenIr,
+        ("pass_codegen_ir_s", "rustc: making LLVM IR", true),
+    ),
+    (Stage::Llvm, ("pass_llvm_s", "rustc: LLVM", true)),
+    (
+        Stage::Metadata,
+        ("pass_metadata_s", "rustc: metadata and link", true),
+    ),
+    (Stage::Other, ("pass_other_s", "rustc: other", true)),
+];
+
+/// In the order of the table. The ones of `STAGES` follow.
 const MEASURES: &[Measure] = &[
     IR_LINES,
     IR_FUNCTIONS,
@@ -67,6 +138,8 @@ const MEASURES: &[Measure] = &[
     CODEGEN,
     OWN_TIME,
     OTHER_TIME,
+    MACRO_USES,
+    MACRO_BYTES,
 ];
 
 /// What two runs have to share for their numbers to be comparable.
@@ -74,6 +147,22 @@ const CONDITIONS: &[&str] = &["rustc", "host", "schema"];
 
 type Step<T = ()> = Result<T, String>;
 type Values = Vec<(Measure, f64)>;
+
+/// What rustc says of one build of the consumer.
+struct Profile {
+    activities: Vec<Activity>,
+    passes: Vec<Pass>,
+    macros: Vec<Macro>,
+}
+
+/// The parts of a file that name their own entries: the name of the part, what
+/// it is in the output of `compare`, and whether it holds times.
+const PARTS: [Measure; 3] = [
+    ("activities_s", "activity of rustc", true),
+    ("passes_s", "pass of rustc, with those inside", true),
+    ("macros_bytes", "macro, bytes it expands to", false),
+];
+type Part = Vec<(String, f64)>;
 
 pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
     let args: Vec<String> = args.collect();
@@ -84,6 +173,18 @@ pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["generate"] => generate(),
+        ["ir-report"] => ir_report(40),
+        ["ir-report", "--top", top] => match top.parse() {
+            Ok(top) => ir_report(top),
+            Err(_) => Err(format!("'{top}' is not a number")),
+        },
+        ["passes", ref rest @ ..] => match pass_options(rest) {
+            Some((top, json)) => passes(top, json.as_deref()),
+            None => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
+        },
         ["compare", before, after] => compare(before, after),
         _ => match options(&args) {
             Some(options) => bench(&options),
@@ -127,6 +228,35 @@ fn options(args: &[&str]) -> Option<Options> {
     Some(options)
 }
 
+fn pass_options(args: &[&str]) -> Option<(usize, Option<PathBuf>)> {
+    let (mut top, mut json) = (25, None);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match *arg {
+            "--top" => top = args.next()?.parse().ok()?,
+            "--json" => json = Some(PathBuf::from(args.next()?)),
+            _ => return None,
+        }
+    }
+    Some((top, json))
+}
+
+/// Whether the consumer compiles, for `cargo xtask ci`.
+pub fn check() -> bool {
+    let root = root();
+    let result = lock(&root).and_then(|manifest| {
+        let mut check = cargo("check", &manifest);
+        check
+            .args(["--locked", "--target-dir"])
+            .arg(root.join(IR_SCRATCH));
+        run(check)
+    });
+    if let Err(problem) = &result {
+        eprintln!("compile-bench: {problem}");
+    }
+    result.is_ok()
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -154,7 +284,7 @@ fn bench(options: &Options) -> Step {
     } else {
         clear(&scratch)?;
     }
-    let values = result?;
+    let (values, profile) = result?;
 
     println!();
     for (name, value) in &conditions {
@@ -169,19 +299,142 @@ fn bench(options: &Options) -> Step {
         println!("{:<28} {:>14}", measure.1, show(*measure, *value));
     }
     if let Some(path) = &options.json {
-        fs::write(path, to_json(&conditions, &values)).map_err(|error| at(path, error))?;
+        fs::write(path, to_json(&conditions, &values, &profile.parts()))
+            .map_err(|error| at(path, error))?;
     }
     Ok(())
 }
 
-fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<Values> {
+fn passes(top: usize, json: Option<&Path>) -> Step {
+    let root = root();
+    let conditions = conditions()?;
+    let profile = profile(&lock(&root)?, &root.join(IR_SCRATCH))?;
+    let values = profile.values();
+    let of = |name: &str| values.iter().find(|((known, ..), _)| *known == name);
+    let all: f64 = profile.activities.iter().map(|one| one.seconds).sum();
+    let percent = |seconds: f64| seconds / all * 100.0;
+
+    println!();
+    for (name, value) in &conditions {
+        println!("{name}: {value}");
+    }
+    if let Some(load) = load() {
+        println!("load averages at the end: {load}");
+    }
+    println!("\n{:<28} {:>9} {:>7}", "stage", "time", "share");
+    for (_, measure) in STAGES {
+        let seconds = of(measure.0).map_or(0.0, |(_, seconds)| *seconds);
+        println!(
+            "{:<28} {:>9} {:>6.1}%",
+            measure.1.trim_start_matches("rustc: "),
+            show(*measure, seconds),
+            percent(seconds)
+        );
+    }
+    println!("{:<28} {all:>7.2} s", "all threads, summed");
+
+    println!("\n{:>9} {:>7} {:>8}  activity", "time", "share", "count");
+    for one in profile.activities.iter().take(top) {
+        println!(
+            "{:>7.2} s {:>6.1}% {:>8}  {}",
+            one.seconds,
+            percent(one.seconds),
+            one.count,
+            one.name
+        );
+    }
+
+    println!("\n{:>9}  pass as rustc times it, with those inside", "time");
+    for pass in profile.passes.iter().filter(|pass| pass.seconds >= 0.01) {
+        println!("{:>7.2} s  {}", pass.seconds, pass.name);
+    }
+
+    println!(
+        "\n{:>6} {:>8} {:>10} {:>10}  macro",
+        "uses", "lines", "bytes", "per use"
+    );
+    for one in &profile.macros {
+        println!(
+            "{:>6} {:>8} {:>10} {:>10.0}  {}",
+            one.uses,
+            one.lines,
+            one.bytes,
+            one.bytes / one.uses,
+            one.name
+        );
+    }
+    if let Some(path) = json {
+        fs::write(path, to_json(&conditions, &values, &profile.parts()))
+            .map_err(|error| at(path, error))?;
+    }
+    Ok(())
+}
+
+fn ir_report(top: usize) -> Step {
+    let root = root();
+    let manifest = lock(&root)?;
+    let file = emit_ir(&manifest, &root.join(IR_SCRATCH))?;
+    let (lines, functions) = count_ir(&file)?;
+    let text = BufReader::new(File::open(&file).map_err(|error| at(&file, error))?);
+    let groups =
+        ir::groups(text, "compile_schema", "graphql_turbo").map_err(|error| at(&file, error))?;
+
+    let percent = |part: u64| part as f64 / lines * 100.0;
+    println!("{} lines, {} functions", show(IR_LINES, lines), functions);
+    for (origin, title) in [
+        (
+            ir::Origin::Consumer,
+            "the consumer, with what the macros made",
+        ),
+        (
+            ir::Origin::Library,
+            "this library, copied into the consumer",
+        ),
+        (
+            ir::Origin::Elsewhere,
+            "other crates, copied into the consumer",
+        ),
+    ] {
+        let groups: Vec<_> = groups
+            .iter()
+            .filter(|group| group.origin == origin)
+            .collect();
+        let lines: u64 = groups.iter().map(|group| group.lines).sum();
+        let copies: u64 = groups.iter().map(|group| group.copies).sum();
+        println!(
+            "\n{title}: {lines} lines ({:.1}%), {copies} functions\n{:>9} {:>6} {:>7}",
+            percent(lines),
+            "lines",
+            "share",
+            "copies"
+        );
+        for group in groups.iter().take(top) {
+            println!(
+                "{:>9} {:>5.1}% {:>7}  {}",
+                group.lines,
+                percent(group.lines),
+                group.copies,
+                group.name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Gives the consumer the versions the repository is tested with, and returns
+/// its manifest.
+fn lock(root: &Path) -> Step<PathBuf> {
     let manifest = root.join(CONSUMER_DIR).join("Cargo.toml");
-    // The versions the repository is tested with. Cargo removes from the copy
-    // what the consumer does not use, so `fetch` cannot have `--locked`.
+    // Cargo removes from the copy what the consumer does not use, so `fetch`
+    // cannot have `--locked`.
     let lock = root.join(CONSUMER_DIR).join("Cargo.lock");
     fs::copy(root.join("Cargo.lock"), &lock).map_err(|error| at(&lock, error))?;
     run(cargo("fetch", &manifest))?;
+    Ok(manifest)
+}
 
+fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<(Values, Profile)> {
+    let manifest = lock(root)?;
     let mut best: Values = Vec::new();
     for _ in 0..runs {
         clear(scratch)?;
@@ -205,28 +458,160 @@ fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<Values> {
         }
     }
 
-    // Once more, the consumer alone. One codegen unit makes one file, and the IR
-    // is taken as rustc hands it to LLVM.
-    let mut emit = cargo("rustc", &manifest);
+    let (lines, functions) = count_ir(&emit_ir(&manifest, scratch)?)?;
+    best.push((IR_LINES, lines));
+    best.push((IR_FUNCTIONS, functions));
+
+    let profile = profile(&manifest, scratch)?;
+    best.extend(profile.values());
+
+    best.sort_by_key(|(measure, _)| measures().position(|known| known == *measure));
+    Ok((best, profile))
+}
+
+fn measures() -> impl Iterator<Item = Measure> {
+    let stages = STAGES.iter().map(|(_, measure)| *measure);
+    MEASURES.iter().copied().chain(stages)
+}
+
+impl Profile {
+    fn values(&self) -> Values {
+        let sum = |of: fn(&Macro) -> f64| self.macros.iter().map(of).sum();
+        let mut values = vec![
+            (MACRO_USES, sum(|one| one.uses)),
+            (MACRO_BYTES, sum(|one| one.bytes)),
+        ];
+        values.extend(STAGES.iter().map(|(stage, measure)| {
+            let activities = self.activities.iter();
+            let of_stage = activities.filter(|one| one.stage == *stage);
+            (*measure, of_stage.map(|one| one.seconds).sum())
+        }));
+        values
+    }
+
+    /// In the order of `PARTS`. What takes less than a millisecond is left out.
+    fn parts(&self) -> [Part; 3] {
+        const LEAST: f64 = 0.001;
+        let activities = self.activities.iter();
+        let passes = self.passes.iter();
+        [
+            activities
+                .filter(|one| one.seconds >= LEAST)
+                .map(|one| (one.name.clone(), one.seconds))
+                .collect(),
+            passes
+                .filter(|one| one.seconds >= LEAST)
+                .map(|one| (one.name.clone(), one.seconds))
+                .collect(),
+            self.macros
+                .iter()
+                .map(|one| (one.name.clone(), one.bytes))
+                .collect(),
+        ]
+    }
+}
+
+/// Builds the consumer once more, with rustc profiling itself. The options for
+/// that are unstable, and `rustc_wrapper` has this toolchain accept them.
+fn profile(manifest: &Path, scratch: &Path) -> Step<Profile> {
+    clean_consumer(manifest, scratch)?;
+    let dir = scratch.join("profile");
+    clear(&dir)?;
+    fs::create_dir_all(&dir).map_err(|error| at(&dir, error))?;
+
+    let this = env::current_exe().map_err(|error| format!("the path of this task: {error}"))?;
+    let mut build = cargo("rustc", manifest);
+    build
+        .args(["--locked", "--lib", "--target-dir"])
+        .arg(scratch)
+        .args(["--", "-Ztime-passes", "-Ztime-passes-format=json"])
+        .arg("-Zmacro-stats")
+        .arg(format!("-Zself-profile={}", dir.display()))
+        // Only the consumer is built through it, so nothing else changes.
+        .env("RUSTC_WORKSPACE_WRAPPER", this)
+        .env(WRAPPER, "1");
+    let output = build
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("{build:?}: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        eprint!("{text}");
+        return Err("Cargo failed".into());
+    }
+
+    let mut files = Vec::new();
+    find("mm_profdata", &dir, &mut files)?;
+    let [file] = &files[..] else {
+        return Err(format!("rustc wrote {} profiles", files.len()));
+    };
+    let file = fs::read(file).map_err(|error| at(file, error))?;
+    let profile = Profile {
+        activities: profile::activities(&file)
+            .ok_or("rustc's profile is not in the form this task knows")?,
+        passes: profile::passes(&text),
+        macros: profile::macros(&text),
+    };
+    // It is large, and nothing reads it again.
+    clear(&dir)?;
+    Ok(profile)
+}
+
+/// Set where Cargo runs this program in place of rustc.
+const WRAPPER: &str = "XTASK_WRAPS_RUSTC";
+
+/// Runs the rustc that Cargo names, with the unstable options of a nightly one.
+/// `None` when Cargo did not start this program for that.
+pub fn rustc_wrapper() -> Option<ExitCode> {
+    env::var_os(WRAPPER)?;
+    let mut args = env::args_os().skip(1);
+    let mut rustc = Command::new(args.next()?);
+    let status = rustc.args(args).env("RUSTC_BOOTSTRAP", "1").status();
+    Some(match status {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("compile-bench: {rustc:?}: {error}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+/// A folder that was used before may hold the consumer built against other
+/// dependencies, under another file name.
+fn clean_consumer(manifest: &Path, scratch: &Path) -> Step {
+    let mut clean = cargo("clean", manifest);
+    clean
+        .args(["--locked", "--package", CONSUMER, "--target-dir"])
+        .arg(scratch);
+    run(clean)
+}
+
+/// Builds the consumer once more, for its LLVM IR. One codegen unit makes one
+/// file, and the IR is taken as rustc hands it to LLVM.
+fn emit_ir(manifest: &Path, scratch: &Path) -> Step<PathBuf> {
+    clean_consumer(manifest, scratch)?;
+    let mut stale = Vec::new();
+    if scratch.exists() {
+        find("ll", scratch, &mut stale)?;
+    }
+    for file in stale {
+        fs::remove_file(&file).map_err(|error| at(&file, error))?;
+    }
+
+    let mut emit = cargo("rustc", manifest);
     emit.args(["--locked", "--lib", "--target-dir"])
         .arg(scratch)
         .args(["--", "--emit=llvm-ir", "-Ccodegen-units=1"])
         .arg("-Cno-prepopulate-passes");
     run(emit)?;
     let mut files = Vec::new();
-    find_ir(scratch, &mut files)?;
-    let [file] = &files[..] else {
-        return Err(format!(
-            "expected one file of LLVM IR, found {}",
-            files.len()
-        ));
-    };
-    let (lines, functions) = count_ir(file)?;
-    best.push((IR_LINES, lines));
-    best.push((IR_FUNCTIONS, functions));
-
-    best.sort_by_key(|(measure, _)| MEASURES.iter().position(|known| known == measure));
-    Ok(best)
+    find("ll", scratch, &mut files)?;
+    match (files.pop(), files.len()) {
+        (Some(file), 0) => Ok(file),
+        (None, _) => Err("rustc wrote no LLVM IR".into()),
+        (Some(_), others) => Err(format!("found {} files of LLVM IR", others + 1)),
+    }
 }
 
 /// Cargo, as it is on a CI runner and whatever the caller's shell sets.
@@ -314,13 +699,13 @@ fn section(unit: &Json, name: &str) -> Option<f64> {
     })
 }
 
-fn find_ir(dir: &Path, files: &mut Vec<PathBuf>) -> Step {
+fn find(extension: &str, dir: &Path, files: &mut Vec<PathBuf>) -> Step {
     for entry in fs::read_dir(dir).map_err(|error| at(dir, error))? {
         let entry = entry.map_err(|error| at(dir, error))?;
         let path = entry.path();
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            find_ir(&path, files)?;
-        } else if path.extension().is_some_and(|extension| extension == "ll") {
+            find(extension, &path, files)?;
+        } else if path.extension().is_some_and(|found| found == extension) {
             files.push(path);
         }
     }
@@ -380,14 +765,21 @@ fn load() -> Option<String> {
     Some(load.trim_start_matches(['s', ':', ' ']).trim().to_owned())
 }
 
-fn to_json(conditions: &[(&str, String)], values: &Values) -> String {
+fn to_json(conditions: &[(&str, String)], values: &Values, parts: &[Part]) -> String {
     let conditions = conditions
         .iter()
         .map(|(name, value)| format!("  {}: {}", json::quote(name), json::quote(value)));
     let values = values
         .iter()
         .map(|((name, ..), value)| format!("  {}: {value}", json::quote(name)));
-    let lines: Vec<String> = conditions.chain(values).collect();
+    let parts = PARTS.iter().zip(parts).map(|((name, ..), part)| {
+        let entries: Vec<String> = part
+            .iter()
+            .map(|(name, value)| format!("    {}: {value}", json::quote(name)))
+            .collect();
+        format!("  {}: {{\n{}\n  }}", json::quote(name), entries.join(",\n"))
+    });
+    let lines: Vec<String> = conditions.chain(values).chain(parts).collect();
     format!("{{\n{}\n}}\n", lines.join(",\n"))
 }
 
@@ -401,6 +793,9 @@ fn compare(before: &str, after: &str) -> Step {
     }
     Ok(())
 }
+
+/// How many lines `compare` prints of each of `PARTS`.
+const CHANGES: usize = 25;
 
 fn differences(before: &Json, after: &Json) -> Vec<String> {
     let mut lines = Vec::new();
@@ -418,10 +813,9 @@ fn differences(before: &Json, after: &Json) -> Vec<String> {
         "{:<28} {:>14} {:>14} {:>14} {:>8}",
         "", "before", "after", "change", ""
     ));
-    for measure in MEASURES {
-        let of = |file: &Json| file.get(measure.0).and_then(Json::number);
-        let line = match (of(before), of(after)) {
-            (None, None) => continue,
+    let columns = |name: &str, measure: Measure, before, after| {
+        Some(match (before, after) {
+            (None, None) => return None,
             (Some(before), Some(after)) => {
                 let change = after - before;
                 let percent = if before == 0.0 {
@@ -431,25 +825,47 @@ fn differences(before: &Json, after: &Json) -> Vec<String> {
                 };
                 format!(
                     "{:<28} {:>14} {:>14} {:>14} {:>8}",
-                    measure.1,
-                    show(*measure, before),
-                    show(*measure, after),
+                    name,
+                    show(measure, before),
+                    show(measure, after),
                     format!(
                         "{}{}",
                         if change > 0.0 { "+" } else { "" },
-                        show(*measure, change)
+                        show(measure, change)
                     ),
                     percent
                 )
             }
             (before, after) => {
                 let show = |value: Option<f64>| {
-                    value.map_or_else(|| "-".to_owned(), |value| show(*measure, value))
+                    value.map_or_else(|| "-".to_owned(), |value| show(measure, value))
                 };
-                format!("{:<28} {:>14} {:>14}", measure.1, show(before), show(after))
+                format!("{:<28} {:>14} {:>14}", name, show(before), show(after))
             }
+        })
+    };
+    for measure in measures() {
+        let of = |file: &Json| file.get(measure.0).and_then(Json::number);
+        lines.extend(columns(measure.1, measure, of(before), of(after)));
+    }
+    for part in PARTS {
+        // In a file from before there were parts, there is nothing to compare.
+        let (Some(before), Some(after)) = (before.get(part.0), after.get(part.0)) else {
+            continue;
         };
-        lines.push(line);
+        let of = |file: &Json, name: &str| file.get(name).and_then(Json::number);
+        let mut names: Vec<(&str, f64)> = Vec::new();
+        for (name, _) in before.entries().iter().chain(after.entries()) {
+            if !names.iter().any(|(known, _)| known == name) {
+                let change = of(after, name).unwrap_or(0.0) - of(before, name).unwrap_or(0.0);
+                names.push((name, change.abs()));
+            }
+        }
+        names.sort_by(|a, b| b.1.total_cmp(&a.1));
+        lines.push(format!("\n{}: the largest changes", part.1));
+        for (name, _) in names.iter().take(CHANGES) {
+            lines.extend(columns(name, part, of(before, name), of(after, name)));
+        }
     }
     lines
 }
@@ -536,6 +952,11 @@ const CONCURRENCY_DATA = [];
             let text = to_json(
                 &[("rustc", rustc.to_owned())],
                 &vec![(IR_LINES, lines), (WALL, wall)],
+                &[
+                    vec![("typeck_root".to_owned(), wall)],
+                    Vec::new(),
+                    Vec::new(),
+                ],
             );
             json::parse(&text).unwrap()
         };
@@ -550,6 +971,10 @@ const CONCURRENCY_DATA = [];
             [
                 "consumer: lines of LLVM IR 2,000,000 1,500,000 -500,000 -25.0%",
                 "wall time 10.00 s 12.50 s +2.50 s +25.0%",
+                "activity of rustc: the largest changes",
+                "typeck_root 10.00 s 12.50 s +2.50 s +25.0%",
+                "pass of rustc, with those inside: the largest changes",
+                "macro, bytes it expands to: the largest changes",
             ]
         );
         let lines = differences(&before, &run("1.98.0", 1.0, 1.0));

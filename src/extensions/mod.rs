@@ -600,21 +600,34 @@ impl Extensions {
         next.run(&self.create_context()).await
     }
 
-    pub async fn execute<'a, 'b, F, T>(
+    pub fn execute<'a, F, T>(
         &'a self,
-        operation_name: Option<&str>,
+        operation_name: Option<&'a str>,
         execute_fut_factory: F,
-    ) -> Response
+    ) -> BoxFuture<'a, Response>
     where
         F: FnOnce(Option<Data>) -> T + Send + 'a,
         T: Future<Output = Response> + Send + 'a,
     {
-        let next = NextExecute {
-            chain: &self.extensions,
-            execute_fut_factory: Box::new(|data| execute_fut_factory(data).boxed()),
-            execute_data: None,
-        };
-        next.run(&self.create_context(), operation_name).await
+        self.execute_boxed(
+            operation_name,
+            Box::new(|data| execute_fut_factory(data).boxed()),
+        )
+    }
+
+    fn execute_boxed<'a>(
+        &'a self,
+        operation_name: Option<&'a str>,
+        execute_fut_factory: ExecuteFutFactory<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let next = NextExecute {
+                chain: &self.extensions,
+                execute_fut_factory,
+                execute_data: None,
+            };
+            next.run(&self.create_context(), operation_name).await
+        })
     }
 
     pub async fn resolve(
