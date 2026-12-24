@@ -328,10 +328,18 @@ const COPY_MAX: usize = 16 * 1024;
 /// most queries.
 const SPARE_MAX: usize = 16;
 
+/// The most memory a kept buffer has for its text. Text that is copied is at
+/// most [`COPY_MAX`] long, and growing to that can take twice as much.
+const SPARE_TEXT: usize = 2 * COPY_MAX;
+
+/// The most memory a kept buffer has for its holes.
+const SPARE_HOLES: usize = 8 * 1024;
+
 thread_local! {
     /// Buffers whose text was copied to where it belongs, for the next object.
     /// A response writes thousands of objects one after the other, and this way
-    /// they share a few buffers. None is longer than [`COPY_MAX`] needs.
+    /// they share a few buffers. A thread keeps at most [`SPARE_MAX`] of them,
+    /// with [`SPARE_TEXT`] and [`SPARE_HOLES`] bytes in each: 640 KiB.
     #[allow(clippy::vec_box)] // The boxes are what is used again.
     static SPARE: RefCell<Vec<Box<Parts>>> = const { RefCell::new(Vec::new()) };
 }
@@ -562,6 +570,11 @@ impl JsonWriter {
             at: at + hole.at,
             value: hole.value,
         }));
+        if parts.text.capacity() > SPARE_TEXT
+            || parts.holes.capacity() * size_of::<Hole>() > SPARE_HOLES
+        {
+            return;
+        }
         parts.text.clear();
         SPARE.with(|spare| {
             let mut spare = spare.borrow_mut();
@@ -834,6 +847,39 @@ mod tests {
             out.raw("]");
         });
         assert_eq!(text, r#"["kept"]"#);
+    }
+
+    #[test]
+    fn a_thread_keeps_a_bounded_amount_of_memory() {
+        let kept = || SPARE.with(|spare| spare.borrow().len());
+        let put = |make: &dyn Fn() -> JsonWriter| {
+            let mut inner = make();
+            inner.raw("1");
+            let mut out = JsonWriter::default();
+            out.put(inner.finish());
+            assert_eq!(out.len(), 1);
+        };
+        // A thread of its own has no buffers yet.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Little text in a lot of memory.
+                put(&|| JsonWriter::with_capacity(SPARE_TEXT + 1));
+                put(&|| {
+                    let mut inner = JsonWriter::default();
+                    inner.reserve_holes(SPARE_HOLES / size_of::<Hole>() + 1);
+                    inner
+                });
+                assert_eq!(kept(), 0);
+
+                put(&|| JsonWriter::with_capacity(SPARE_TEXT));
+                assert_eq!(kept(), 1);
+
+                for _ in 0..2 * SPARE_MAX {
+                    put(&JsonWriter::default);
+                }
+                assert_eq!(kept(), SPARE_MAX);
+            });
+        });
     }
 
     #[test]
