@@ -102,6 +102,8 @@ schema, and everything below it from nothing, and prints what that cost.
 - The sizes come first: the lines of LLVM IR, the functions and the rlib of the
   consumer, and the number of units built. They do not depend on what else the
   machine is doing.
+- `cargo xtask compile-bench ir-report` says where the LLVM IR comes from: which
+  functions are copied into the consumer, how often and how large they are.
 - The times come second. Take both runs on the same machine, one after the
   other, with `--runs 3` or more, and give the load averages that are printed.
 - The schema is generated. Change `xtask/src/compile_bench/schema.rs`, run

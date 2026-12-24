@@ -1,6 +1,7 @@
 //! `cargo xtask compile-bench`: what a crate with a large schema costs to build
 //! with this library.
 
+mod ir;
 mod json;
 mod schema;
 
@@ -25,6 +26,13 @@ cargo xtask compile-bench [--runs <n>] [--keep] [--json <file>]
 cargo xtask compile-bench compare <before.json> <after.json>
     Prints how two runs differ.
 
+cargo xtask compile-bench ir-report [--top <n>]
+    Prints what the LLVM IR of the consumer is made of: how many lines come from
+    each function of the source, over all of its copies, and how many of those
+    there are. The first 40 are printed of the consumer, of this library and of
+    all other crates. The build stays in target/compile-ir, so the next report
+    builds only what changed.
+
 cargo xtask compile-bench generate
     Writes the sources of benches/compile-schema.
 
@@ -34,6 +42,8 @@ const CONSUMER: &str = "compile-schema";
 const CONSUMER_DIR: &str = "benches/compile-schema";
 /// Cleared before and after a run.
 const SCRATCH: &str = "target/compile-bench";
+/// Kept from one report to the next.
+const IR_SCRATCH: &str = "target/compile-ir";
 
 /// What the names of this repository's crates start with.
 const OWN: &[&str] = &["graphql-turbo"];
@@ -84,6 +94,11 @@ pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["generate"] => generate(),
+        ["ir-report"] => ir_report(40),
+        ["ir-report", "--top", top] => match top.parse() {
+            Ok(top) => ir_report(top),
+            Err(_) => Err(format!("'{top}' is not a number")),
+        },
         ["compare", before, after] => compare(before, after),
         _ => match options(&args) {
             Some(options) => bench(&options),
@@ -174,14 +189,71 @@ fn bench(options: &Options) -> Step {
     Ok(())
 }
 
-fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<Values> {
+fn ir_report(top: usize) -> Step {
+    let root = root();
+    let manifest = lock(&root)?;
+    let file = emit_ir(&manifest, &root.join(IR_SCRATCH))?;
+    let (lines, functions) = count_ir(&file)?;
+    let text = BufReader::new(File::open(&file).map_err(|error| at(&file, error))?);
+    let groups =
+        ir::groups(text, "compile_schema", "graphql_turbo").map_err(|error| at(&file, error))?;
+
+    let percent = |part: u64| part as f64 / lines * 100.0;
+    println!("{} lines, {} functions", show(IR_LINES, lines), functions);
+    for (origin, title) in [
+        (
+            ir::Origin::Consumer,
+            "the consumer, with what the macros made",
+        ),
+        (
+            ir::Origin::Library,
+            "this library, copied into the consumer",
+        ),
+        (
+            ir::Origin::Elsewhere,
+            "other crates, copied into the consumer",
+        ),
+    ] {
+        let groups: Vec<_> = groups
+            .iter()
+            .filter(|group| group.origin == origin)
+            .collect();
+        let lines: u64 = groups.iter().map(|group| group.lines).sum();
+        let copies: u64 = groups.iter().map(|group| group.copies).sum();
+        println!(
+            "\n{title}: {lines} lines ({:.1}%), {copies} functions\n{:>9} {:>6} {:>7}",
+            percent(lines),
+            "lines",
+            "share",
+            "copies"
+        );
+        for group in groups.iter().take(top) {
+            println!(
+                "{:>9} {:>5.1}% {:>7}  {}",
+                group.lines,
+                percent(group.lines),
+                group.copies,
+                group.name
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Gives the consumer the versions the repository is tested with, and returns
+/// its manifest.
+fn lock(root: &Path) -> Step<PathBuf> {
     let manifest = root.join(CONSUMER_DIR).join("Cargo.toml");
-    // The versions the repository is tested with. Cargo removes from the copy
-    // what the consumer does not use, so `fetch` cannot have `--locked`.
+    // Cargo removes from the copy what the consumer does not use, so `fetch`
+    // cannot have `--locked`.
     let lock = root.join(CONSUMER_DIR).join("Cargo.lock");
     fs::copy(root.join("Cargo.lock"), &lock).map_err(|error| at(&lock, error))?;
     run(cargo("fetch", &manifest))?;
+    Ok(manifest)
+}
 
+fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<Values> {
+    let manifest = lock(root)?;
     let mut best: Values = Vec::new();
     for _ in 0..runs {
         clear(scratch)?;
@@ -205,9 +277,18 @@ fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<Values> {
         }
     }
 
-    // Once more, the consumer alone. One codegen unit makes one file, and the IR
-    // is taken as rustc hands it to LLVM.
-    let mut emit = cargo("rustc", &manifest);
+    let (lines, functions) = count_ir(&emit_ir(&manifest, scratch)?)?;
+    best.push((IR_LINES, lines));
+    best.push((IR_FUNCTIONS, functions));
+
+    best.sort_by_key(|(measure, _)| MEASURES.iter().position(|known| known == measure));
+    Ok(best)
+}
+
+/// Builds the consumer once more, for its LLVM IR. One codegen unit makes one
+/// file, and the IR is taken as rustc hands it to LLVM.
+fn emit_ir(manifest: &Path, scratch: &Path) -> Step<PathBuf> {
+    let mut emit = cargo("rustc", manifest);
     emit.args(["--locked", "--lib", "--target-dir"])
         .arg(scratch)
         .args(["--", "--emit=llvm-ir", "-Ccodegen-units=1"])
@@ -215,18 +296,11 @@ fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<Values> {
     run(emit)?;
     let mut files = Vec::new();
     find_ir(scratch, &mut files)?;
-    let [file] = &files[..] else {
-        return Err(format!(
-            "expected one file of LLVM IR, found {}",
-            files.len()
-        ));
-    };
-    let (lines, functions) = count_ir(file)?;
-    best.push((IR_LINES, lines));
-    best.push((IR_FUNCTIONS, functions));
-
-    best.sort_by_key(|(measure, _)| MEASURES.iter().position(|known| known == measure));
-    Ok(best)
+    match (files.pop(), files.len()) {
+        (Some(file), 0) => Ok(file),
+        (None, _) => Err("rustc wrote no LLVM IR".into()),
+        (Some(_), others) => Err(format!("found {} files of LLVM IR", others + 1)),
+    }
 }
 
 /// Cargo, as it is on a CI runner and whatever the caller's shell sets.
