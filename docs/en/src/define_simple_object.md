@@ -92,3 +92,39 @@ pub struct Object {
     c: String,
 }
 ```
+
+## Long lists
+
+A resolver that returns thousands of objects usually makes all of them first, and then they are written to the answer. Each has memory of its own, and most of the time goes into finding it, filling it, reading it back and freeing it. `MadeLate` makes an object when it is written, and drops it before the next one is made, so they all use the same little memory:
+
+```rust
+# extern crate async_graphql;
+# use async_graphql::*;
+#[derive(SimpleObject)]
+struct User {
+    name: String,
+}
+
+struct UserRow {
+    name: &'static str,
+}
+
+impl MakeOutput for UserRow {
+    type Output = User; // or `Result<User>`, if making it can fail
+
+    fn make(&self) -> User {
+        User { name: self.name.to_uppercase() }
+    }
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn users(&self) -> Vec<MadeLate<UserRow>> {
+        vec![MadeLate(UserRow { name: "ada" }), MadeLate(UserRow { name: "bo" })]
+    }
+}
+```
+
+The schema has the type that is made, so clients see no difference. It works wherever an object does, such as in the edges of a `Connection`. Two things to know: `make` runs again when an object is selected twice or one of its fields has to wait, so it should only build the object, and when the query selects a `#[graphql(batch)]` field, all objects are made first after all.

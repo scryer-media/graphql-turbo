@@ -37,8 +37,9 @@ impl DerefMut for ID {
 }
 
 impl<T: std::fmt::Display> From<T> for ID {
+    /// Takes over a `String` as it is, and writes anything else as text.
     fn from(value: T) -> Self {
-        ID(value.to_string())
+        ID(castaway::cast!(value, String).unwrap_or_else(|value| value.to_string()))
     }
 }
 
@@ -111,5 +112,28 @@ impl ScalarType for ID {
 
     fn write_json(&self, out: &mut JsonWriter) {
         out.string(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ID;
+
+    #[test]
+    fn a_string_is_taken_over() {
+        let text = String::from("a7b3");
+        let at = text.as_ptr();
+        let id = ID::from(text);
+        assert_eq!(id.0.as_ptr(), at);
+        assert_eq!(id, "a7b3");
+    }
+
+    #[test]
+    fn anything_else_is_written_as_text() {
+        let text = String::from("a7b3");
+        assert_eq!(ID::from(&text), "a7b3");
+        assert_eq!(ID::from(text.as_str()), "a7b3");
+        assert_eq!(ID::from(std::borrow::Cow::Borrowed(text.as_str())), "a7b3");
+        assert_eq!(ID::from(12_u64), "12");
     }
 }

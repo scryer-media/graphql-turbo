@@ -27,7 +27,7 @@ pub use indexmap;
 use indexmap::IndexMap;
 #[doc(hidden)]
 pub use rendered::{EntityMark, Mark};
-pub use rendered::{JsonWriter, Rendered};
+pub use rendered::{JsonPieces, JsonWriter, Rendered};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use serde_json::Number;
 pub use serializer::{SerializerError, to_value};
