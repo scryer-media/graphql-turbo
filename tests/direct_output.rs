@@ -11,7 +11,8 @@ use std::{
 
 use graphql_turbo::{
     extensions::{
-        Extension, ExtensionContext, ExtensionFactory, NextParseQuery, NextResolve, ResolveInfo,
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextParseQuery, NextResolve,
+        ResolveInfo,
     },
     parser::types::{ExecutableDocument, Selection},
     *,
@@ -161,15 +162,14 @@ impl ExtensionFactory for Watch {
     }
 }
 
-#[async_trait::async_trait]
 impl Extension for Watch {
-    async fn resolve(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        info: ResolveInfo<'_>,
-        next: NextResolve<'_>,
-    ) -> ServerResult<Option<Value>> {
-        next.run(ctx, info).await
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move { next.run(ctx, info).await })
     }
 }
 
@@ -356,29 +356,31 @@ impl ExtensionFactory for Shorten {
     }
 }
 
-#[async_trait::async_trait]
 impl Extension for Shorten {
-    async fn parse_query(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        query: &str,
-        variables: &Variables,
-        next: NextParseQuery<'_>,
-    ) -> ServerResult<Arc<ExecutableDocument>> {
-        let mut document = next.run(ctx, query, variables).await?;
-        if query.contains("shorten") {
-            for operation in match &mut Arc::make_mut(&mut document).operations {
-                parser::types::DocumentOperations::Single(operation) => vec![operation],
-                parser::types::DocumentOperations::Multiple(all) => all.values_mut().collect(),
-            } {
-                let Selection::Field(field) = &mut operation.node.selection_set.node.items[0].node
-                else {
-                    continue;
-                };
-                field.node.selection_set.node.items.remove(0);
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: NextParseQuery<'a>,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        Box::pin(async move {
+            let mut document = next.run(ctx, query, variables).await?;
+            if query.contains("shorten") {
+                for operation in match &mut Arc::make_mut(&mut document).operations {
+                    parser::types::DocumentOperations::Single(operation) => vec![operation],
+                    parser::types::DocumentOperations::Multiple(all) => all.values_mut().collect(),
+                } {
+                    let Selection::Field(field) =
+                        &mut operation.node.selection_set.node.items[0].node
+                    else {
+                        continue;
+                    };
+                    field.node.selection_set.node.items.remove(0);
+                }
             }
-        }
-        Ok(document)
+            Ok(document)
+        })
     }
 }
 

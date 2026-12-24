@@ -20,6 +20,14 @@ impl Json {
         }
     }
 
+    /// The entries of an object, and none of anything else.
+    pub fn entries(&self) -> &[(String, Json)] {
+        match self {
+            Json::Object(entries) => entries,
+            _ => &[],
+        }
+    }
+
     pub fn number(&self) -> Option<f64> {
         match self {
             Json::Number(number) => Some(*number),

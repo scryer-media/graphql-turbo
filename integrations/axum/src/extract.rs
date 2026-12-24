@@ -6,7 +6,6 @@ use axum::{
     response::IntoResponse,
 };
 use graphql_turbo::{ParseRequestError, futures_util::TryStreamExt, http::MultipartOptions};
-use tokio_util::compat::TokioAsyncReadCompatExt;
 
 /// Extractor for GraphQL request.
 pub struct GraphQLRequest<R = rejection::GraphQLRejection>(
@@ -41,6 +40,10 @@ pub mod rejection {
                 ParseRequestError::PayloadTooLarge => http::Response::builder()
                     .status(StatusCode::PAYLOAD_TOO_LARGE)
                     .body(Body::empty())
+                    .unwrap(),
+                err @ ParseRequestError::UnsupportedMultipart => http::Response::builder()
+                    .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                    .body(Body::from(err.to_string()))
                     .unwrap(),
                 bad_request => http::Response::builder()
                     .status(StatusCode::BAD_REQUEST)
@@ -117,11 +120,10 @@ where
                 .into_body()
                 .into_data_stream()
                 .map_err(|err| std::io::Error::other(err.to_string()));
-            let body_reader = tokio_util::io::StreamReader::new(body_stream).compat();
             Ok(Self(
                 graphql_turbo::http::receive_batch_body(
                     content_type,
-                    body_reader,
+                    body_stream.into_async_read(),
                     MultipartOptions::default(),
                 )
                 .await?,

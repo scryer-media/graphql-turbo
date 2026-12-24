@@ -79,7 +79,9 @@ impl UploadValue {
 /// **Reference:** <https://github.com/jaydenseric/graphql-multipart-request-spec>
 ///
 ///
-/// Graphql supports file uploads via `multipart/form-data`.
+/// Graphql supports file uploads via `multipart/form-data`, which needs the
+/// `multipart` feature. Files are kept in memory, or in temporary files with
+/// the `tempfile` feature.
 /// Enable this feature by accepting an argument of type `Upload` (single file)
 /// or `Vec<Upload>` (multiple files) in your mutation like in the example blow.
 ///
@@ -118,8 +120,18 @@ pub struct Upload(pub usize);
 
 impl Upload {
     /// Get the upload value.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the request has no such file, or if the file cannot be cloned.
     pub fn value(&self, ctx: &Context<'_>) -> std::io::Result<UploadValue> {
-        ctx.query_env.uploads[self.0].try_clone()
+        match ctx.query_env.uploads.get(self.0) {
+            Some(upload) => upload.try_clone(),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "The request has no such file",
+            )),
+        }
     }
 }
 
@@ -158,9 +170,11 @@ impl InputType for Upload {
         const PREFIX: &str = "#__graphql_file__:";
         let value = value.unwrap_or_default();
         if let Value::String(s) = &value
-            && let Some(filename) = s.strip_prefix(PREFIX)
+            && let Some(index) = s.strip_prefix(PREFIX)
+            // A client can send any string.
+            && let Ok(index) = index.parse()
         {
-            return Ok(Upload(filename.parse::<usize>().unwrap()));
+            return Ok(Upload(index));
         }
         Err(InputValueError::expected_type(value))
     }
@@ -171,5 +185,43 @@ impl InputType for Upload {
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
         Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::*;
+
+    #[tokio::test]
+    async fn test_a_file_that_was_not_sent() {
+        struct Query;
+
+        #[Object(internal)]
+        impl Query {
+            async fn name(&self, ctx: &Context<'_>, file: Upload) -> Result<String> {
+                Ok(file.value(ctx)?.filename)
+            }
+        }
+
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        for (file, message) in [
+            ("#__graphql_file__:0", "The request has no such file"),
+            (
+                "#__graphql_file__:18446744073709551615",
+                "The request has no such file",
+            ),
+            ("#__graphql_file__:x", "Expected input type"),
+            ("#__graphql_file__:-1", "Expected input type"),
+            (
+                "#__graphql_file__:18446744073709551616",
+                "Expected input type",
+            ),
+            ("a.txt", "Expected input type"),
+        ] {
+            let query = format!(r#"{{ name(file: "{file}") }}"#);
+            let errors = schema.execute(query).await.errors;
+            assert_eq!(errors.len(), 1);
+            assert!(errors[0].message.contains(message), "{errors:?}");
+        }
     }
 }

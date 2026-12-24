@@ -1,7 +1,11 @@
-use std::{pin::pin, time::Duration};
+use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::{FutureExt, Stream, StreamExt, stream::BoxStream};
+use futures_util::{
+    Stream, StreamExt,
+    future::{Either, select},
+    stream::BoxStream,
+};
 use mime::Mime;
 
 use crate::{Response, runtime::Timer};
@@ -16,31 +20,26 @@ static HEARTBEAT: Bytes = Bytes::from_static(b"{}\r\n");
 ///
 /// Reference: <https://www.apollographql.com/docs/router/executing-operations/subscription-multipart-protocol/>
 pub fn create_multipart_mixed_stream<'a, T>(
-    input: impl Stream<Item = Response> + Send + Unpin + 'a,
+    mut input: impl Stream<Item = Response> + Send + Unpin + 'a,
     timer: T,
     heartbeat_interval: Duration,
 ) -> BoxStream<'a, Bytes>
 where
     T: Timer,
 {
-    let mut input = input.fuse();
-
     asynk_strim::stream_fn(move |mut yielder| async move {
-        let mut heartbeat_timer = pin!(timer.delay(heartbeat_interval).fuse());
+        let mut heartbeat = timer.delay(heartbeat_interval);
         loop {
-            futures_util::select! {
-                item = input.next() => {
-                    match item {
-                        Some(resp) => {
-                            yielder.yield_item(PART_HEADER.clone()).await;
-                            yielder.yield_item(Bytes::from(resp.to_json())).await;
-                            yielder.yield_item(CRLF.clone()).await;
-                        }
-                        None => break,
-                    }
+            // A response comes first if both are ready.
+            match select(input.next(), &mut heartbeat).await {
+                Either::Left((Some(resp), _)) => {
+                    yielder.yield_item(PART_HEADER.clone()).await;
+                    yielder.yield_item(Bytes::from(resp.to_json())).await;
+                    yielder.yield_item(CRLF.clone()).await;
                 }
-                _ = heartbeat_timer => {
-                    heartbeat_timer.set(timer.delay(heartbeat_interval).fuse());
+                Either::Left((None, _)) => break,
+                Either::Right(_) => {
+                    heartbeat = timer.delay(heartbeat_interval);
                     yielder.yield_item(PART_HEADER.clone()).await;
                     yielder.yield_item(HEARTBEAT.clone()).await;
                 }
@@ -100,4 +99,46 @@ pub fn is_accept_multipart_mixed(accept: &str) -> bool {
     }
 
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use futures_util::future::{BoxFuture, pending, ready};
+
+    use super::*;
+    use crate::Value;
+
+    /// Fires at once the first time, and never again.
+    #[derive(Default)]
+    struct Once(AtomicBool);
+
+    impl Timer for Once {
+        fn delay(&self, _duration: Duration) -> BoxFuture<'static, ()> {
+            if self.0.swap(true, Ordering::Relaxed) {
+                Box::pin(pending())
+            } else {
+                Box::pin(ready(()))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_mixed_stream() {
+        let (sender, input) = futures_channel::mpsc::unbounded();
+        let mut output = create_multipart_mixed_stream(input, Once::default(), Duration::ZERO);
+        assert_eq!(output.next().await, Some(PART_HEADER.clone()));
+        assert_eq!(output.next().await, Some(HEARTBEAT.clone()));
+
+        sender
+            .unbounded_send(Response::new(Value::from(1)))
+            .unwrap();
+        drop(sender);
+        let rest = output.collect::<Vec<_>>().await.concat();
+        assert_eq!(
+            String::from_utf8(rest).unwrap(),
+            "--graphql\r\nContent-Type: application/json\r\n\r\n{\"data\":1}\r\n--graphql--\r\n"
+        );
+    }
 }

@@ -13,14 +13,18 @@ mod tracing;
 
 use std::{
     any::{Any, TypeId},
-    future::Future,
+    future::{Future, ready},
+    marker::PhantomData,
+    pin::Pin,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
+    task::Poll,
 };
 
-use futures_util::{FutureExt, future::BoxFuture, stream::BoxStream};
+pub use futures_util::future::BoxFuture;
+use futures_util::stream::BoxStream;
 
 pub use self::analyzer::Analyzer;
 #[cfg(feature = "apollo_tracing")]
@@ -163,10 +167,72 @@ type ParseFut<'a> =
 type ValidationFut<'a> =
     &'a mut (dyn Future<Output = Result<ValidationResult, Vec<ServerError>>> + Send + Unpin);
 
-type ExecuteFutFactory<'a> = Box<dyn FnOnce(Option<Data>) -> BoxFuture<'a, Response> + Send + 'a>;
+/// A function that starts the execution. Unlike a pointer to the function
+/// itself, one to this also stands for one with a shorter lifetime, which the
+/// hooks need.
+trait ExecuteFutFactory: Send {
+    fn start<'s>(self: Box<Self>, data: Option<Data>) -> BoxFuture<'s, Response>
+    where
+        Self: 's;
+}
+
+struct ExecuteFn<F, T>(F, PhantomData<fn() -> T>);
+
+impl<F, T> ExecuteFutFactory for ExecuteFn<F, T>
+where
+    F: FnOnce(Option<Data>) -> T + Send,
+    T: Future<Output = Response> + Send,
+{
+    fn start<'s>(self: Box<Self>, data: Option<Data>) -> BoxFuture<'s, Response>
+    where
+        Self: 's,
+    {
+        Box::pin((self.0)(data))
+    }
+}
 
 /// A future type used to resolve the field
 pub type ResolveFut<'a> = &'a mut (dyn Future<Output = ServerResult<Option<Value>>> + Send + Unpin);
+
+/// What calling the next extension returns: the future of its hook, or the one
+/// that does the work once no extension is left.
+#[must_use = "futures do nothing unless polled"]
+pub struct NextFuture<'a, T>(NextFutureKind<'a, T>);
+
+enum NextFutureKind<'a, T> {
+    Hook(BoxFuture<'a, T>),
+    Last(&'a mut (dyn Future<Output = T> + Send + Unpin)),
+}
+
+impl<'a, T: 'a> NextFuture<'a, T> {
+    fn hook(fut: BoxFuture<'a, T>) -> Self {
+        NextFuture(NextFutureKind::Hook(fut))
+    }
+
+    fn last(fut: &'a mut (dyn Future<Output = T> + Send + Unpin)) -> Self {
+        NextFuture(NextFutureKind::Last(fut))
+    }
+
+    /// The future as a hook returns it. That of another hook is passed on as it
+    /// is.
+    fn into_boxed(self) -> BoxFuture<'a, T> {
+        match self.0 {
+            NextFutureKind::Hook(fut) => fut,
+            NextFutureKind::Last(fut) => Box::pin(fut),
+        }
+    }
+}
+
+impl<T> Future for NextFuture<'_, T> {
+    type Output = T;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<T> {
+        match &mut self.0 {
+            NextFutureKind::Hook(fut) => fut.as_mut().poll(cx),
+            NextFutureKind::Last(fut) => Pin::new(&mut **fut).poll(cx),
+        }
+    }
+}
 
 /// The remainder of a extension chain for request.
 pub struct NextRequest<'a> {
@@ -174,21 +240,22 @@ pub struct NextRequest<'a> {
     request_fut: RequestFut<'a>,
 }
 
-impl NextRequest<'_> {
+impl<'a> NextRequest<'a> {
     /// Call the [Extension::request] function of next extension.
-    pub async fn run(self, ctx: &ExtensionContext<'_>) -> Response {
+    pub fn run<'s>(self, ctx: &'s ExtensionContext<'_>) -> NextFuture<'s, Response>
+    where
+        'a: 's,
+    {
         if let Some((first, next)) = self.chain.split_first() {
-            first
-                .request(
-                    ctx,
-                    NextRequest {
-                        chain: next,
-                        request_fut: self.request_fut,
-                    },
-                )
-                .await
+            NextFuture::hook(first.request(
+                ctx,
+                NextRequest {
+                    chain: next,
+                    request_fut: self.request_fut,
+                },
+            ))
         } else {
-            self.request_fut.await
+            NextFuture::last(self.request_fut)
         }
     }
 }
@@ -218,15 +285,24 @@ pub struct NextPrepareRequest<'a> {
     chain: &'a [Arc<dyn Extension>],
 }
 
-impl NextPrepareRequest<'_> {
+impl<'a> NextPrepareRequest<'a> {
     /// Call the [Extension::prepare_request] function of next extension.
-    pub async fn run(self, ctx: &ExtensionContext<'_>, request: Request) -> ServerResult<Request> {
+    pub fn run<'s>(
+        self,
+        ctx: &'s ExtensionContext<'_>,
+        request: Request,
+    ) -> NextFuture<'s, ServerResult<Request>>
+    where
+        'a: 's,
+    {
         if let Some((first, next)) = self.chain.split_first() {
-            first
-                .prepare_request(ctx, request, NextPrepareRequest { chain: next })
-                .await
+            NextFuture::hook(first.prepare_request(
+                ctx,
+                request,
+                NextPrepareRequest { chain: next },
+            ))
         } else {
-            Ok(request)
+            NextFuture::hook(Box::pin(ready(Ok(request))))
         }
     }
 }
@@ -237,28 +313,29 @@ pub struct NextParseQuery<'a> {
     parse_query_fut: ParseFut<'a>,
 }
 
-impl NextParseQuery<'_> {
+impl<'a> NextParseQuery<'a> {
     /// Call the [Extension::parse_query] function of next extension.
-    pub async fn run(
+    pub fn run<'s>(
         self,
-        ctx: &ExtensionContext<'_>,
-        query: &str,
-        variables: &Variables,
-    ) -> ServerResult<Arc<ExecutableDocument>> {
+        ctx: &'s ExtensionContext<'_>,
+        query: &'s str,
+        variables: &'s Variables,
+    ) -> NextFuture<'s, ServerResult<Arc<ExecutableDocument>>>
+    where
+        'a: 's,
+    {
         if let Some((first, next)) = self.chain.split_first() {
-            first
-                .parse_query(
-                    ctx,
-                    query,
-                    variables,
-                    NextParseQuery {
-                        chain: next,
-                        parse_query_fut: self.parse_query_fut,
-                    },
-                )
-                .await
+            NextFuture::hook(first.parse_query(
+                ctx,
+                query,
+                variables,
+                NextParseQuery {
+                    chain: next,
+                    parse_query_fut: self.parse_query_fut,
+                },
+            ))
         } else {
-            self.parse_query_fut.await
+            NextFuture::last(self.parse_query_fut)
         }
     }
 }
@@ -269,24 +346,25 @@ pub struct NextValidation<'a> {
     validation_fut: ValidationFut<'a>,
 }
 
-impl NextValidation<'_> {
+impl<'a> NextValidation<'a> {
     /// Call the [Extension::validation] function of next extension.
-    pub async fn run(
+    pub fn run<'s>(
         self,
-        ctx: &ExtensionContext<'_>,
-    ) -> Result<ValidationResult, Vec<ServerError>> {
+        ctx: &'s ExtensionContext<'_>,
+    ) -> NextFuture<'s, Result<ValidationResult, Vec<ServerError>>>
+    where
+        'a: 's,
+    {
         if let Some((first, next)) = self.chain.split_first() {
-            first
-                .validation(
-                    ctx,
-                    NextValidation {
-                        chain: next,
-                        validation_fut: self.validation_fut,
-                    },
-                )
-                .await
+            NextFuture::hook(first.validation(
+                ctx,
+                NextValidation {
+                    chain: next,
+                    validation_fut: self.validation_fut,
+                },
+            ))
         } else {
-            self.validation_fut.await
+            NextFuture::last(self.validation_fut)
         }
     }
 }
@@ -294,17 +372,20 @@ impl NextValidation<'_> {
 /// The remainder of a extension chain for execute.
 pub struct NextExecute<'a> {
     chain: &'a [Arc<dyn Extension>],
-    execute_fut_factory: ExecuteFutFactory<'a>,
+    execute_fut_factory: Box<dyn ExecuteFutFactory + 'a>,
     execute_data: Option<Data>,
 }
 
-impl NextExecute<'_> {
-    async fn internal_run(
+impl<'a> NextExecute<'a> {
+    fn internal_run<'s>(
         self,
-        ctx: &ExtensionContext<'_>,
-        operation_name: Option<&str>,
+        ctx: &'s ExtensionContext<'_>,
+        operation_name: Option<&'s str>,
         data: Option<Data>,
-    ) -> Response {
+    ) -> NextFuture<'s, Response>
+    where
+        'a: 's,
+    {
         let execute_data = match (self.execute_data, data) {
             (Some(mut data1), Some(data2)) => {
                 data1.merge(data2);
@@ -316,36 +397,44 @@ impl NextExecute<'_> {
         };
 
         if let Some((first, next)) = self.chain.split_first() {
-            first
-                .execute(
-                    ctx,
-                    operation_name,
-                    NextExecute {
-                        chain: next,
-                        execute_fut_factory: self.execute_fut_factory,
-                        execute_data,
-                    },
-                )
-                .await
+            NextFuture::hook(first.execute(
+                ctx,
+                operation_name,
+                NextExecute {
+                    chain: next,
+                    execute_fut_factory: self.execute_fut_factory,
+                    execute_data,
+                },
+            ))
         } else {
-            (self.execute_fut_factory)(execute_data).await
+            NextFuture::hook(self.execute_fut_factory.start(execute_data))
         }
     }
 
     /// Call the [Extension::execute] function of next extension.
-    pub async fn run(self, ctx: &ExtensionContext<'_>, operation_name: Option<&str>) -> Response {
-        self.internal_run(ctx, operation_name, None).await
+    pub fn run<'s>(
+        self,
+        ctx: &'s ExtensionContext<'_>,
+        operation_name: Option<&'s str>,
+    ) -> NextFuture<'s, Response>
+    where
+        'a: 's,
+    {
+        self.internal_run(ctx, operation_name, None)
     }
 
     /// Call the [Extension::execute] function of next extension with context
     /// data.
-    pub async fn run_with_data(
+    pub fn run_with_data<'s>(
         self,
-        ctx: &ExtensionContext<'_>,
-        operation_name: Option<&str>,
+        ctx: &'s ExtensionContext<'_>,
+        operation_name: Option<&'s str>,
         data: Data,
-    ) -> Response {
-        self.internal_run(ctx, operation_name, Some(data)).await
+    ) -> NextFuture<'s, Response>
+    where
+        'a: 's,
+    {
+        self.internal_run(ctx, operation_name, Some(data))
     }
 }
 
@@ -361,7 +450,7 @@ pub struct NextResolve<'a> {
     pass_through: &'a AtomicU64,
 }
 
-impl NextResolve<'_> {
+impl<'a> NextResolve<'a> {
     /// Records that the extension before `chain` uses the default
     /// [`Extension::resolve`], which only calls the next one.
     ///
@@ -377,37 +466,65 @@ impl NextResolve<'_> {
     }
 
     /// Call the [Extension::resolve] function of next extension.
-    pub async fn run(
+    pub fn run<'s>(
         self,
-        ctx: &ExtensionContext<'_>,
-        info: ResolveInfo<'_>,
-    ) -> ServerResult<Option<Value>> {
+        ctx: &'s ExtensionContext<'_>,
+        info: ResolveInfo<'s>,
+    ) -> NextFuture<'s, ServerResult<Option<Value>>>
+    where
+        'a: 's,
+    {
         if let Some((first, next)) = self.chain.split_first() {
-            first
-                .resolve(
-                    ctx,
-                    info,
-                    NextResolve {
-                        chain: next,
-                        resolve_fut: self.resolve_fut,
-                        index: self.index + 1,
-                        current: Some(&**first),
-                        pass_through: self.pass_through,
-                    },
-                )
-                .await
+            NextFuture::hook(first.resolve(
+                ctx,
+                info,
+                NextResolve {
+                    chain: next,
+                    resolve_fut: self.resolve_fut,
+                    index: self.index + 1,
+                    current: Some(&**first),
+                    pass_through: self.pass_through,
+                },
+            ))
         } else {
-            self.resolve_fut.await
+            NextFuture::last(self.resolve_fut)
         }
     }
 }
 
 /// Represents a GraphQL extension
-#[async_trait::async_trait]
+///
+/// Every hook has a default that calls the next one. The hooks return boxed
+/// futures, so that an extension can be used through a pointer:
+///
+/// ```
+/// use graphql_turbo::{Response, extensions::*};
+///
+/// struct Timing;
+///
+/// impl Extension for Timing {
+///     fn request<'a>(
+///         &'a self,
+///         ctx: &'a ExtensionContext<'_>,
+///         next: NextRequest<'a>,
+///     ) -> BoxFuture<'a, Response> {
+///         Box::pin(async move {
+///             let start = std::time::Instant::now();
+///             let response = next.run(ctx).await;
+///             println!("{:?}", start.elapsed());
+///             response
+///         })
+///     }
+/// }
+/// ```
 pub trait Extension: Sync + Send + 'static {
     /// Called at start query/mutation request.
-    async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-        next.run(ctx).await
+    fn request<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextRequest<'a>,
+    ) -> BoxFuture<'a, Response> {
+        next.run(ctx).into_boxed()
     }
 
     /// Called at subscribe request.
@@ -421,54 +538,54 @@ pub trait Extension: Sync + Send + 'static {
     }
 
     /// Called at prepare request.
-    async fn prepare_request(
-        &self,
-        ctx: &ExtensionContext<'_>,
+    fn prepare_request<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
         request: Request,
-        next: NextPrepareRequest<'_>,
-    ) -> ServerResult<Request> {
-        next.run(ctx, request).await
+        next: NextPrepareRequest<'a>,
+    ) -> BoxFuture<'a, ServerResult<Request>> {
+        next.run(ctx, request).into_boxed()
     }
 
     /// Called at parse query.
-    async fn parse_query(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        query: &str,
-        variables: &Variables,
-        next: NextParseQuery<'_>,
-    ) -> ServerResult<Arc<ExecutableDocument>> {
-        next.run(ctx, query, variables).await
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: NextParseQuery<'a>,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        next.run(ctx, query, variables).into_boxed()
     }
 
     /// Called at validation query.
-    async fn validation(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        next: NextValidation<'_>,
-    ) -> Result<ValidationResult, Vec<ServerError>> {
-        next.run(ctx).await
+    fn validation<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextValidation<'a>,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        next.run(ctx).into_boxed()
     }
 
     /// Called at execute query.
-    async fn execute(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        operation_name: Option<&str>,
-        next: NextExecute<'_>,
-    ) -> Response {
-        next.run(ctx, operation_name).await
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        operation_name: Option<&'a str>,
+        next: NextExecute<'a>,
+    ) -> BoxFuture<'a, Response> {
+        next.run(ctx, operation_name).into_boxed()
     }
 
     /// Called at resolve field.
-    async fn resolve(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        info: ResolveInfo<'_>,
-        next: NextResolve<'_>,
-    ) -> ServerResult<Option<Value>> {
+    fn resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        info: ResolveInfo<'a>,
+        next: NextResolve<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
         next.mark_pass_through(TypeId::of::<Self>());
-        next.run(ctx, info).await
+        next.run(ctx, info).into_boxed()
     }
 
     /// The type of the extension itself, also behind a `dyn Extension`.
@@ -600,21 +717,34 @@ impl Extensions {
         next.run(&self.create_context()).await
     }
 
-    pub async fn execute<'a, 'b, F, T>(
+    pub fn execute<'a, F, T>(
         &'a self,
-        operation_name: Option<&str>,
+        operation_name: Option<&'a str>,
         execute_fut_factory: F,
-    ) -> Response
+    ) -> BoxFuture<'a, Response>
     where
         F: FnOnce(Option<Data>) -> T + Send + 'a,
         T: Future<Output = Response> + Send + 'a,
     {
-        let next = NextExecute {
-            chain: &self.extensions,
-            execute_fut_factory: Box::new(|data| execute_fut_factory(data).boxed()),
-            execute_data: None,
-        };
-        next.run(&self.create_context(), operation_name).await
+        self.execute_boxed(
+            operation_name,
+            Box::new(ExecuteFn(execute_fut_factory, PhantomData)),
+        )
+    }
+
+    fn execute_boxed<'a>(
+        &'a self,
+        operation_name: Option<&'a str>,
+        execute_fut_factory: Box<dyn ExecuteFutFactory + 'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let next = NextExecute {
+                chain: &self.extensions,
+                execute_fut_factory,
+                execute_data: None,
+            };
+            next.run(&self.create_context(), operation_name).await
+        })
     }
 
     pub async fn resolve(

@@ -288,53 +288,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
-name = "askama"
-version = "0.15.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b8246bcbf8eb97abef10c2d92166449680d41d55c0fc6978a91dec2e3619608"
-dependencies = [
- "askama_macros",
- "itoa",
- "percent-encoding",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "askama_derive"
-version = "0.15.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f9670bc84a28bb3da91821ef74226949ab63f1265aff7c751634f1dd0e6f97c"
-dependencies = [
- "askama_parser",
- "memchr",
- "proc-macro2",
- "quote",
- "rustc-hash",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "askama_macros"
-version = "0.15.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0756b45480437dded0565dfc568af62ccce146fb6cfe902e808ba86e445f44f"
-dependencies = [
- "askama_derive",
-]
-
-[[package]]
-name = "askama_parser"
-version = "0.15.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d0af3691ba3af77949c0b5a3925444b85cb58a0184cc7fec16c68ba2e7be868"
-dependencies = [
- "rustc-hash",
- "unicode-ident",
- "winnow",
-]
-
-[[package]]
 name = "async-channel"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -362,17 +315,6 @@ name = "async-task"
 version = "4.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
-
-[[package]]
-name = "async-trait"
-version = "0.1.92"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
 
 [[package]]
 name = "asynk-strim"
@@ -568,15 +510,6 @@ name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
-
-[[package]]
-name = "castaway"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
-dependencies = [
- "rustversion",
-]
 
 [[package]]
 name = "cc"
@@ -1216,15 +1149,12 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
- "askama",
- "async-trait",
  "asynk-strim",
  "base64 0.22.1",
  "blocking",
  "bytes",
- "castaway",
  "chrono",
  "chrono-tz",
  "criterion",
@@ -1234,7 +1164,6 @@ dependencies = [
  "futures-util",
  "graphql-turbo-derive",
  "graphql-turbo-parser",
- "graphql-turbo-pregenerated",
  "graphql-turbo-value",
  "http 1.6.0",
  "indexmap",
@@ -1253,7 +1182,6 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "serde_urlencoded",
  "sha2",
  "slab",
  "static_assertions_next",
@@ -1269,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-actix-web"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "actix-http",
  "actix-rt",
@@ -1281,31 +1209,27 @@ dependencies = [
  "graphql-turbo",
  "serde",
  "serde_json",
- "thiserror",
  "tokio",
 ]
 
 [[package]]
 name = "graphql-turbo-axum"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "axum",
  "bytes",
  "futures-util",
  "graphql-turbo",
- "tokio",
- "tokio-util",
  "tower-service",
  "tracing",
 ]
 
 [[package]]
 name = "graphql-turbo-codegen"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "darling",
  "graphql-turbo-parser",
- "graphql-turbo-pregenerated-core",
  "heck",
  "proc-macro2",
  "quote",
@@ -1316,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-derive"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "graphql-turbo-codegen",
  "proc-macro-crate",
@@ -1326,9 +1250,8 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-extras"
-version = "0.1.0-rc.5"
+version = "8.0.0"
 dependencies = [
- "async-trait",
  "email_address",
  "futures-util",
  "graphql-turbo",
@@ -1338,21 +1261,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "graphql-turbo-generator"
-version = "8.0.0-rc.5"
-dependencies = [
- "graphql-turbo-codegen",
- "graphql-turbo-pregenerated-core",
- "prettyplease",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "tempfile",
-]
-
-[[package]]
 name = "graphql-turbo-parser"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "graphql-turbo-value",
  "serde",
@@ -1360,23 +1270,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "graphql-turbo-pregenerated"
-version = "8.0.0-rc.5"
-dependencies = [
- "graphql-turbo-pregenerated-core",
- "proc-macro2",
-]
-
-[[package]]
-name = "graphql-turbo-pregenerated-core"
-version = "8.0.0-rc.5"
-dependencies = [
- "proc-macro2",
-]
-
-[[package]]
 name = "graphql-turbo-value"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "bytes",
  "indexmap",
@@ -2178,16 +2073,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "prettyplease"
-version = "0.2.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
-dependencies = [
- "proc-macro2",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2814,15 +2699,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "test-pregenerated"
-version = "0.0.0"
-dependencies = [
- "futures-util",
- "graphql-turbo",
- "tokio",
-]
-
-[[package]]
 name = "thiserror"
 version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2957,7 +2833,6 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
- "futures-io",
  "futures-sink",
  "futures-util",
  "libc",

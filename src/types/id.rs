@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     num::ParseIntError,
     ops::{Deref, DerefMut},
 };
@@ -36,10 +37,41 @@ impl DerefMut for ID {
     }
 }
 
-impl<T: std::fmt::Display> From<T> for ID {
-    /// Takes over a `String` as it is, and writes anything else as text.
-    fn from(value: T) -> Self {
-        ID(castaway::cast!(value, String).unwrap_or_else(|value| value.to_string()))
+impl From<String> for ID {
+    /// Takes over the text as it is.
+    fn from(value: String) -> Self {
+        ID(value)
+    }
+}
+
+macro_rules! from_values {
+    ($($ty:ty),*) => {
+        $(
+            impl From<$ty> for ID {
+                fn from(value: $ty) -> Self {
+                    ID(value.to_string())
+                }
+            }
+         )*
+    };
+}
+
+from_values!(
+    &str, &String, char, i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, isize, usize
+);
+
+#[cfg(feature = "uuid")]
+from_values!(uuid::Uuid);
+
+impl From<Box<str>> for ID {
+    fn from(value: Box<str>) -> Self {
+        ID(value.into_string())
+    }
+}
+
+impl From<Cow<'_, str>> for ID {
+    fn from(value: Cow<'_, str>) -> Self {
+        ID(value.into_owned())
     }
 }
 

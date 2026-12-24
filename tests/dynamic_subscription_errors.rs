@@ -297,7 +297,7 @@ async fn interleaved_root_streams_cannot_drain_each_others_errors() {
     }
     let coordination = Coordination::default();
     use graphql_turbo::extensions::{
-        Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
     };
 
     struct HoldCompletedRoot;
@@ -308,23 +308,24 @@ async fn interleaved_root_streams_cannot_drain_each_others_errors() {
         }
     }
 
-    #[async_trait::async_trait]
     impl Extension for HoldCompletedRoot {
-        async fn resolve(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            info: ResolveInfo<'_>,
-            next: NextResolve<'_>,
-        ) -> graphql_turbo::ServerResult<Option<graphql_turbo::Value>> {
-            let hold = info.name == "broken";
-            let result = next.run(ctx, info).await;
-            if hold {
-                // Child completion has recorded its nullable error before signaling.
-                let coordination = ctx.data::<Coordination>().unwrap();
-                coordination.error_recorded.notify_one();
-                coordination.release_broken.notified().await;
-            }
-            result
+        fn resolve<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            info: ResolveInfo<'a>,
+            next: NextResolve<'a>,
+        ) -> BoxFuture<'a, graphql_turbo::ServerResult<Option<graphql_turbo::Value>>> {
+            Box::pin(async move {
+                let hold = info.name == "broken";
+                let result = next.run(ctx, info).await;
+                if hold {
+                    // Child completion has recorded its nullable error before signaling.
+                    let coordination = ctx.data::<Coordination>().unwrap();
+                    coordination.error_recorded.notify_one();
+                    coordination.release_broken.notified().await;
+                }
+                result
+            })
         }
     }
 

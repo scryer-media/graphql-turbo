@@ -52,14 +52,19 @@ Changes made to that work since are listed in the sections below.
 
 ### Compile time
 
-- The macros can use output that was generated ahead of time. The new
-  `graphql-turbo-generator` tool writes it to `graphql_generated`, to be committed
-  with the crate. A crate that has it turns the new `macros` feature off and
-  then builds without the code generator and its dependencies.
-- `macros` is a default feature. A crate that turns the default features off and
-  has no generated output has to enable it.
-- The code generator is a library, `async-graphql-codegen`.
-  `async-graphql-derive` calls it.
+- The code generator is a library crate, `graphql-turbo-codegen`, wrapped by
+  `graphql-turbo-derive`.
+- `registry::TypeRef::new` takes a `&'static TypeRefKind` instead of a raw
+  pointer.
+
+### Memory
+
+- One huge object no longer makes the small ones after it reserve as much.
+
+### Requests
+
+- The limits on recursion depth, directives and aliases go into each fragment
+  once, however many spreads lead to it.
 
 ### JSON
 
@@ -99,6 +104,60 @@ What a crate that uses the library has to change:
 - `graphql-turbo-axum` enables only the feature `ws` of axum. An application
   enables the others it needs, such as `http1`, `tokio` and `json`, itself.
 - `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
+- The macros can use output that was generated ahead of time. The new
+  `graphql-turbo-generator` tool writes it to `graphql_generated`, to be committed
+  with the crate. A crate that has it turns the new `macros` feature off and
+  then builds without the code generator and its dependencies.
+- `macros` is a default feature. A crate that turns the default features off and
+  has no generated output has to enable it.
+- The code generator is a library, `graphql-turbo-codegen`.
+  `graphql-turbo-derive` calls it.
+- The `regex` validator needs the `regex` feature, which is off by default.
+- `dynamic-schema` and `graphiql` are off by default.
+- Uploads need the new `multipart` feature, which is off by default. `tempfile`
+  turns it on and is off by default as well. Without it a multipart request is
+  refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
+  answer 415.
+- The macros of `futures-util` are not built.
+- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
+  dependencies of the library any more. A few lines of code took their place.
+- The hooks of `Extension` and `CustomDirective` are plain functions that return
+  a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,
+  drop the attribute, turn `async fn resolve(&self, ctx: &ExtensionContext<'_>,
+  info: ResolveInfo<'_>, next: NextResolve<'_>) -> T` into `fn resolve<'a>(&'a
+  self, ctx: &'a ExtensionContext<'_>, info: ResolveInfo<'a>, next:
+  NextResolve<'a>) -> BoxFuture<'a, T>`, and put the body in `Box::pin(async move
+  { .. })`. `CacheStorage` takes an `async fn` without the attribute.
+- `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
+  as it is, without a future of their own around it.
+- An `ID` is made from strings, characters, integers and UUIDs. For another type
+  that implements `Display`, write `ID(value.to_string())`.
+- `pest` is used without `std`, so no C toolchain wrapper is built to measure the
+  stack.
+
+### Behaviour
+
+- `DataLoader` returns `LoadError`, which is the loader's own error or
+  `NotLoaded`. A load whose task the runtime refuses or drops ends with
+  `NotLoaded`; it used to wait forever, along with every later load of the same
+  key type. A load whose loader panicked ends with it as well, where it used to
+  panic. `?` in a resolver works as before.
+- The document cache remembers a document only after the validation rules ran on
+  it, and never under the text of another query. A document that an extension
+  puts in the place of the parsed one is checked in full.
+- An extension that wraps another one keeps getting its `resolve` calls.
+- The parser counts open brackets itself, on every target, and answers more than
+  130 of them with `RecursionLimitExceeded`. List types count too.
+- `LruCache` of the data loader and the document cache reserve no memory for
+  their capacity. `LruCache::new(0)` holds nothing; it used to panic.
+- The query of a URL may say `operationName`, as other servers expect it. It was
+  left out before, and only `operation_name` was read.
+- An `Upload` that names a file the request does not have is an error; it used to
+  panic.
+- The GraphiQL page writes its values as the script reads them: an endpoint with
+  an `&` in it works, and so does a page with both headers and WebSocket
+  connection parameters.
+- The `regex` validator compiles each pattern once instead of for every value.
 
 ### Parser
 
@@ -136,11 +195,17 @@ Documents that are read differently:
 
 ### Integrations
 
+- Subscriptions over WebSockets need the new `ws` feature of the axum and
+  actix-web integrations, which is off by default. The multipart subscriptions
+  over HTTP do not.
 - The fork supports axum and actix-web.
 - `async-graphql-poem`, `async-graphql-rocket` and `async-graphql-warp` are
   removed; they are not carried by the fork.
 - WebAssembly is not a supported target. `async-graphql-axum` no longer builds
   without its subscriptions for it.
+- The axum integration no longer turns on axum's default features. An application
+  that serves with axum has to turn on those it uses, such as `http1`, `json` and
+  `tokio`.
 
 ### Repository
 

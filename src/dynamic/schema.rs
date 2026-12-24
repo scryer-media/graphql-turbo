@@ -851,14 +851,19 @@ mod tests {
             calls: Arc<Mutex<Vec<&'static str>>>,
         }
 
-        #[async_trait::async_trait]
         #[allow(unused_variables)]
         impl Extension for MyExtensionImpl {
-            async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-                self.calls.lock().await.push("request_start");
-                let res = next.run(ctx).await;
-                self.calls.lock().await.push("request_end");
-                res
+            fn request<'a>(
+                &'a self,
+                ctx: &'a ExtensionContext<'_>,
+                next: NextRequest<'a>,
+            ) -> BoxFuture<'a, Response> {
+                Box::pin(async move {
+                    self.calls.lock().await.push("request_start");
+                    let res = next.run(ctx).await;
+                    self.calls.lock().await.push("request_end");
+                    res
+                })
             }
 
             fn subscribe<'s>(
@@ -880,65 +885,75 @@ mod tests {
                 )
             }
 
-            async fn prepare_request(
-                &self,
-                ctx: &ExtensionContext<'_>,
+            fn prepare_request<'a>(
+                &'a self,
+                ctx: &'a ExtensionContext<'_>,
                 request: Request,
-                next: NextPrepareRequest<'_>,
-            ) -> ServerResult<Request> {
-                self.calls.lock().await.push("prepare_request_start");
-                let res = next.run(ctx, request).await;
-                self.calls.lock().await.push("prepare_request_end");
-                res
+                next: NextPrepareRequest<'a>,
+            ) -> BoxFuture<'a, ServerResult<Request>> {
+                Box::pin(async move {
+                    self.calls.lock().await.push("prepare_request_start");
+                    let res = next.run(ctx, request).await;
+                    self.calls.lock().await.push("prepare_request_end");
+                    res
+                })
             }
 
-            async fn parse_query(
-                &self,
-                ctx: &ExtensionContext<'_>,
-                query: &str,
-                variables: &Variables,
-                next: NextParseQuery<'_>,
-            ) -> ServerResult<Arc<ExecutableDocument>> {
-                self.calls.lock().await.push("parse_query_start");
-                let res = next.run(ctx, query, variables).await;
-                self.calls.lock().await.push("parse_query_end");
-                res
+            fn parse_query<'a>(
+                &'a self,
+                ctx: &'a ExtensionContext<'_>,
+                query: &'a str,
+                variables: &'a Variables,
+                next: NextParseQuery<'a>,
+            ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+                Box::pin(async move {
+                    self.calls.lock().await.push("parse_query_start");
+                    let res = next.run(ctx, query, variables).await;
+                    self.calls.lock().await.push("parse_query_end");
+                    res
+                })
             }
 
-            async fn validation(
-                &self,
-                ctx: &ExtensionContext<'_>,
-                next: NextValidation<'_>,
-            ) -> Result<ValidationResult, Vec<ServerError>> {
-                self.calls.lock().await.push("validation_start");
-                let res = next.run(ctx).await;
-                self.calls.lock().await.push("validation_end");
-                res
+            fn validation<'a>(
+                &'a self,
+                ctx: &'a ExtensionContext<'_>,
+                next: NextValidation<'a>,
+            ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+                Box::pin(async move {
+                    self.calls.lock().await.push("validation_start");
+                    let res = next.run(ctx).await;
+                    self.calls.lock().await.push("validation_end");
+                    res
+                })
             }
 
-            async fn execute(
-                &self,
-                ctx: &ExtensionContext<'_>,
-                operation_name: Option<&str>,
-                next: NextExecute<'_>,
-            ) -> Response {
-                assert_eq!(operation_name, Some("Abc"));
-                self.calls.lock().await.push("execute_start");
-                let res = next.run(ctx, operation_name).await;
-                self.calls.lock().await.push("execute_end");
-                res
+            fn execute<'a>(
+                &'a self,
+                ctx: &'a ExtensionContext<'_>,
+                operation_name: Option<&'a str>,
+                next: NextExecute<'a>,
+            ) -> BoxFuture<'a, Response> {
+                Box::pin(async move {
+                    assert_eq!(operation_name, Some("Abc"));
+                    self.calls.lock().await.push("execute_start");
+                    let res = next.run(ctx, operation_name).await;
+                    self.calls.lock().await.push("execute_end");
+                    res
+                })
             }
 
-            async fn resolve(
-                &self,
-                ctx: &ExtensionContext<'_>,
-                info: ResolveInfo<'_>,
-                next: NextResolve<'_>,
-            ) -> ServerResult<Option<Value>> {
-                self.calls.lock().await.push("resolve_start");
-                let res = next.run(ctx, info).await;
-                self.calls.lock().await.push("resolve_end");
-                res
+            fn resolve<'a>(
+                &'a self,
+                ctx: &'a ExtensionContext<'_>,
+                info: ResolveInfo<'a>,
+                next: NextResolve<'a>,
+            ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+                Box::pin(async move {
+                    self.calls.lock().await.push("resolve_start");
+                    let res = next.run(ctx, info).await;
+                    self.calls.lock().await.push("resolve_end");
+                    res
+                })
             }
         }
 

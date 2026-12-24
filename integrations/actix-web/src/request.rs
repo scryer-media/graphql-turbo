@@ -135,6 +135,9 @@ impl FromRequest for GraphQLBatchRequest {
                         ParseRequestError::PayloadTooLarge => {
                             actix_web::error::ErrorPayloadTooLarge(err)
                         }
+                        ParseRequestError::UnsupportedMultipart => {
+                            actix_web::error::ErrorUnsupportedMediaType(err)
+                        }
                         _ => actix_web::error::ErrorBadRequest(err),
                     })?,
                 ))
