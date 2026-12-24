@@ -115,10 +115,11 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// against the schema again.
     ///
     /// The limits, and the rule that checks the values of variables, still run
-    /// for every request. An [`Extension`](crate::extensions::Extension) that
-    /// changes the document in `parse_query` still sees every request's, but the
-    /// changed document is not checked again for a query text that passed
-    /// before. By default nothing is remembered.
+    /// for every request. An [`Extension`](crate::extensions::Extension) still
+    /// sees the document of every request in `parse_query`. If it returns another
+    /// one, that one is checked in full and not remembered. Neither is a document
+    /// for which an extension's `validation` did not call the next one. By
+    /// default nothing is remembered.
     #[must_use]
     pub fn document_cache(mut self, capacity: NonZeroUsize) -> Self {
         self.document_cache = Some(DocumentCache::new(capacity));
@@ -963,10 +964,16 @@ pub(crate) async fn prepare_request(
             .await?
     };
 
+    // An extension may have put another document in its place. That one says
+    // nothing about the query text, and nothing is known about it.
+    let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
+    let parsed = parsed.filter(|parsed| Arc::ptr_eq(parsed, &document));
+
     // check rules
+    let mut passed = false;
     let validation_result = {
         let validation_fut = async {
-            check_rules(
+            let result = check_rules(
                 registry,
                 &document,
                 Some(&request.variables),
@@ -975,20 +982,21 @@ pub(crate) async fn prepare_request(
                 complexity,
                 depth,
                 known.as_deref(),
-            )
+            );
+            passed = result.is_ok();
+            result
         };
         futures_util::pin_mut!(validation_fut);
         extensions.validation(&mut validation_fut).await?
     };
+    // An extension may also have answered without running the rules.
+    let parsed = parsed.filter(|_| passed);
     let known = known.or_else(|| Some(documents?.insert(&request.query, parsed?)));
 
     let operation_name = request.operation_name.as_deref();
     let prepared = match known {
-        // An extension may have put another document in its place.
-        Some(known) if Arc::ptr_eq(&known.document, &document) => {
-            known.prepare(operation_name, &request.variables)
-        }
-        _ => PreparedOperation::new(
+        Some(known) => known.prepare(operation_name, &request.variables),
+        None => PreparedOperation::new(
             Arc::unwrap_or_clone(document),
             operation_name,
             Some(&request.variables),
