@@ -92,6 +92,38 @@ Every crate is `MIT OR Apache-2.0`.
   schema, the machine and the compiler. Raw results stay outside the repository.
 - Wait for a condition in a test, never for time to pass.
 
+## Releases
+
+Only the maintainer starts a release. Do not run the `release` workflow, the
+`publish` and `tag` steps of `cargo xtask release` or `cargo publish`, and do not
+create or push a tag.
+
+`.github/workflows/release.yml` makes a release, through the steps that
+`cargo xtask release --help` lists. The crates it publishes, and their order, are
+the `PACKAGES` list in `xtask/src/release.rs` and nowhere else. A new crate is
+added there, after the crates it depends on, or has `publish = false`.
+
+1. On `main`, set the version in every manifest and in
+   `[workspace.dependencies]`, update `Cargo.lock`, and add a
+   `## <version> - <YYYY-MM-DD>` section to `CHANGELOG.md` below `## Fork`.
+   `async-graphql-extras` has a version of its own, and is published when that
+   changes. Wait until `ci-complete` has passed on that commit.
+2. Run the workflow on `main` with the version. It is a dry run unless `dry_run`
+   is turned off. A dry run makes every check and publishes nothing.
+3. Run it again with `dry_run` off. It publishes the crates, creates the tag
+   `v<version>` and the GitHub release. `cargo xtask release tag` starts the same
+   from a checkout, with a signed tag.
+
+A release that stopped halfway is run again: it leaves out what is already on
+crates.io.
+
+**The first upload of each crate is manual.** crates.io lets a workflow publish
+only a crate that exists. The maintainer runs
+`cargo xtask release check package publish` with a crates.io token, and then sets
+up trusted publishing for the crate: this repository, the workflow
+`release.yml` and the environment `crates-io`. The same goes for a crate that is
+added later, before the release that first contains it.
+
 ## Repository hygiene
 
 - Commits are SSH-signed. Never pass `--no-gpg-sign`.

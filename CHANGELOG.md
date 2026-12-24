@@ -47,6 +47,8 @@ that commit. async-graphql's own changelog continues below.
   `rust-toolchain.toml`. The oldest supported version is Rust 1.97.
 - CI is this repository's own and runs through `cargo xtask ci`. It covers the
   core crates and the axum and actix-web integrations.
+- Releases are made by `.github/workflows/release.yml`, which publishes to
+  crates.io through trusted publishing.
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
