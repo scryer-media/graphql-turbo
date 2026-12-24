@@ -29,12 +29,10 @@ jobs:
       - name: Extract metadata
         id: meta
         run: |
-          FEATURES=$(cargo metadata --format-version=1 --no-deps | jq -r '.packages[] | select(.name == "async-graphql") | .features | keys | map(select(. != "boxed-trait")) | join(",")')
+          FEATURES=$(cargo metadata --format-version=1 --no-deps | jq -r '.packages[] | select(.name == "async-graphql") | .features | keys | join(",")')
           echo "features=$FEATURES" >> "$GITHUB_OUTPUT"
       - name: Build with all features
         run: cargo build --all-features
-      - name: Build with all features except boxed-trait
-        run: cargo build --features ${{ steps.meta.outputs.features }}
       - name: Build
         run: cargo build --workspace --verbose
       - name: Run tests
@@ -62,12 +60,10 @@ jobs:
       - name: Extract metadata
         id: meta
         run: |
-          FEATURES=$(cargo metadata --format-version=1 --no-deps | jq -r '.packages[] | select(.name == "async-graphql") | .features | keys | map(select(. != "boxed-trait")) | join(",")')
+          FEATURES=$(cargo metadata --format-version=1 --no-deps | jq -r '.packages[] | select(.name == "async-graphql") | .features | keys | join(",")')
           echo "features=$FEATURES" >> "$GITHUB_OUTPUT"
       - name: Build with all features
         run: cargo build --all-features
-      - name: Build with all features except boxed-trait
-        run: cargo build --features ${{ steps.meta.outputs.features }}
       - name: Build
         run: cargo build --workspace --verbose
       - name: Run tests
