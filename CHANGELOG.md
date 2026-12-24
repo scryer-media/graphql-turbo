@@ -60,11 +60,17 @@ Changes made to that work since are listed in the sections below.
   has no generated output has to enable it.
 - The code generator is a library, `async-graphql-codegen`.
   `async-graphql-derive` calls it.
+- What a schema, a merged object, a connection, a request body, a WebSocket and
+  the axum and actix-web integrations do is compiled once, in this library, where
+  it does not depend on the types of the crate that uses them.
+- `Schema::execute` and `Schema::execute_batch` return a `BoxFuture`.
 
 ### Requests
 
 - The limits on recursion depth, directives and aliases go into each fragment
   once, however many spreads lead to it.
+- The `operations` part of a multipart request is read as JSON whatever content
+  type it has, and what is not JSON is an error.
 
 ### Integrations
 

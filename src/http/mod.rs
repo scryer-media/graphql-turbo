@@ -6,7 +6,12 @@ mod multipart;
 mod multipart_subscribe;
 mod websocket;
 
-use futures_util::io::{AsyncRead, AsyncReadExt};
+use std::pin::{Pin, pin};
+
+use futures_util::{
+    future::BoxFuture,
+    io::{AsyncRead, AsyncReadExt},
+};
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
 use graphql_turbo_value::json;
@@ -71,39 +76,39 @@ pub async fn receive_batch_body(
     body: impl AsyncRead + Send,
     opts: MultipartOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
-    // if no content-type header is set, we default to json
-    let content_type = content_type
-        .as_ref()
-        .map(AsRef::as_ref)
-        .unwrap_or("application/graphql-response+json");
-
-    let content_type: mime::Mime = content_type.parse()?;
-
-    match (content_type.type_(), content_type.subtype()) {
-        // try to use multipart
-        (mime::MULTIPART, _) => {
-            if let Some(boundary) = content_type.get_param("boundary") {
-                multipart::receive_batch_multipart(body, boundary.to_string(), opts).await
-            } else {
-                Err(ParseRequestError::InvalidMultipart(
-                    multer::Error::NoBoundary,
-                ))
-            }
-        }
-        // application/json (currently)
-        _ => receive_batch_body_no_multipart(&content_type, body).await,
-    }
+    let body = pin!(body);
+    receive(content_type.as_ref().map(AsRef::as_ref), body, opts).await
 }
 
-/// Receives a GraphQL query which is json but NOT multipart
-/// This method is only to avoid recursive calls with [``receive_batch_body``]
-/// and [``multipart::receive_batch_multipart``]
-pub(super) async fn receive_batch_body_no_multipart(
-    content_type: &mime::Mime,
-    body: impl AsyncRead + Send,
-) -> Result<BatchRequest, ParseRequestError> {
-    assert_ne!(content_type.type_(), mime::MULTIPART, "received multipart");
-    receive_batch_json(body).await
+/// A body of any type. What reads one is compiled once, in this crate.
+pub(crate) type DynBody<'a> = Pin<&'a mut (dyn AsyncRead + Send + 'a)>;
+
+fn receive<'a>(
+    content_type: Option<&'a str>,
+    body: DynBody<'a>,
+    opts: MultipartOptions,
+) -> BoxFuture<'a, Result<BatchRequest, ParseRequestError>> {
+    Box::pin(async move {
+        // if no content-type header is set, we default to json
+        let content_type: mime::Mime = content_type
+            .unwrap_or("application/graphql-response+json")
+            .parse()?;
+
+        // try to use multipart
+        if content_type.type_() == mime::MULTIPART {
+            match content_type.get_param("boundary") {
+                Some(boundary) => {
+                    multipart::receive_batch_multipart(body, boundary.to_string(), opts).await
+                }
+                None => Err(ParseRequestError::InvalidMultipart(
+                    multer::Error::NoBoundary,
+                )),
+            }
+        } else {
+            // application/json (currently)
+            receive_batch_json(body).await
+        }
+    })
 }
 
 /// Receive a GraphQL request from a body as JSON.
@@ -114,12 +119,15 @@ pub async fn receive_json(body: impl AsyncRead) -> Result<Request, ParseRequestE
 /// Receive a GraphQL batch request from a body as JSON.
 pub async fn receive_batch_json(body: impl AsyncRead) -> Result<BatchRequest, ParseRequestError> {
     let mut data = Vec::new();
-    futures_util::pin_mut!(body);
-    body.read_to_end(&mut data)
+    pin!(body)
+        .read_to_end(&mut data)
         .await
         .map_err(ParseRequestError::Io)?;
-    json::from_slice::<BatchRequest>(&data)
-        .map_err(|e| ParseRequestError::InvalidRequest(Box::new(e)))
+    parse_batch(&data)
+}
+
+pub(crate) fn parse_batch(data: &[u8]) -> Result<BatchRequest, ParseRequestError> {
+    json::from_slice(data).map_err(|e| ParseRequestError::InvalidRequest(Box::new(e)))
 }
 
 #[cfg(test)]
@@ -151,5 +159,28 @@ mod tests {
             request.variables,
             Variables::from_value(value!({ "a" : 10 }))
         );
+    }
+
+    /// The type of the part does not matter: it is JSON or it is an error.
+    #[test]
+    fn operations_of_any_content_type() {
+        let receive = |operations: &str| {
+            let body = format!(
+                "--b\r\nContent-Disposition: form-data; name=\"operations\"\r\n\
+                 Content-Type: multipart/mixed\r\n\r\n{operations}\r\n\
+                 --b\r\nContent-Disposition: form-data; name=\"map\"\r\n\r\n{{}}\r\n--b--\r\n"
+            );
+            futures_util::future::FutureExt::now_or_never(receive_body(
+                Some("multipart/form-data; boundary=b"),
+                body.as_bytes(),
+                MultipartOptions::default(),
+            ))
+            .expect("the body is there in full")
+        };
+        assert_eq!(receive(r#"{"query":"{a}"}"#).unwrap().query, "{a}");
+        assert!(matches!(
+            receive("--c--"),
+            Err(ParseRequestError::InvalidRequest(_))
+        ));
     }
 }

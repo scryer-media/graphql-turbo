@@ -23,6 +23,14 @@ pub fn create_multipart_mixed_stream<'a, T>(
 where
     T: Timer,
 {
+    mixed_stream(input.boxed(), Box::new(timer), heartbeat_interval)
+}
+
+fn mixed_stream<'a>(
+    input: BoxStream<'a, Response>,
+    timer: Box<dyn Timer>,
+    heartbeat_interval: Duration,
+) -> BoxStream<'a, Bytes> {
     let mut input = input.fuse();
 
     asynk_strim::stream_fn(move |mut yielder| async move {
