@@ -12,6 +12,8 @@ repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0-rc.5"
 
 [features]
+default = ["serde_json"]
+serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
 
 [dependencies]
@@ -20,7 +22,6 @@ graphql-turbo = { workspace = true, features = ["tokio"] }
 axum = { version = "0.8.1", default-features = false, features = ["ws"] }
 bytes.workspace = true
 futures-util.workspace = true
-serde_json.workspace = true
 tokio = { version = "1.36.0", features = ["time"] }
 tokio-util = { workspace = true, default-features = false, features = [
     "io",

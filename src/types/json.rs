@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
-    ServerResult, Value, from_value,
+    ServerResult, Value, from_value, json,
     parser::types::Field,
     registry::{MetaType, MetaTypeId, Registry},
     resolver_utils::WriteScope,
@@ -68,7 +68,7 @@ impl<T: DeserializeOwned + Serialize + Send + Sync> InputType for Json<T> {
     }
 
     fn to_value(&self) -> Value {
-        Value::String(serde_json::to_string(&self.0).unwrap_or_default())
+        Value::String(json::to_string(&self.0).unwrap_or_default())
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -114,6 +114,7 @@ impl<T: Serialize + Send + Sync> OutputType for Json<T> {
     }
 }
 
+#[cfg(feature = "serde_json")]
 impl InputType for serde_json::Value {
     type RawValueType = serde_json::Value;
 
@@ -150,6 +151,7 @@ impl InputType for serde_json::Value {
     }
 }
 
+#[cfg(feature = "serde_json")]
 impl OutputType for serde_json::Value {
     fn type_name() -> Cow<'static, str> {
         Cow::Borrowed("JSON")

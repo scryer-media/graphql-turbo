@@ -2,7 +2,6 @@
 //! These check that nobody can tell.
 
 use std::{
-    collections::HashSet,
     num::NonZeroUsize,
     sync::{
         Arc, Mutex,
@@ -186,7 +185,7 @@ fn text(response: &Response) -> String {
     let json = String::from_utf8(response.to_json()).unwrap();
     assert_eq!(json, serde_json::to_string(response).unwrap());
     // And it is the JSON of the tree of values.
-    let tree = Response::new(response.data.clone().into_tree());
+    let tree = Response::new(response.data.clone().into_tree().unwrap());
     let data = Response::new(response.data.clone());
     assert_eq!(data.to_json(), tree.to_json());
     assert_eq!(
@@ -295,12 +294,9 @@ async fn a_known_query_still_follows_its_variables() {
     for _ in 0..3 {
         for (yes, no) in [(true, false), (true, true), (false, true), (false, false)] {
             let ask = |schema: Schema<Query, Mutation, EmptySubscription>| async move {
-                let request =
-                    Request::new(query)
-                        .operation_name("A")
-                        .variables(Variables::from_json(
-                            serde_json::json!({"yes": yes, "no": no}),
-                        ));
+                let request = Request::new(query)
+                    .operation_name("A")
+                    .variables(Variables::from_value(value!({"yes": yes, "no": no})));
                 text(&schema.execute(request).await)
             };
             let answer = ask(schema.clone()).await;
@@ -331,9 +327,9 @@ async fn a_known_query_still_follows_its_variables() {
 #[tokio::test]
 async fn a_known_query_is_still_measured_and_checked() {
     let schema = cached().limit_complexity(10).finish();
-    let ask = |count: serde_json::Value| {
+    let ask = |count: Value| {
         let request = Request::new("query($n: Int!) { many(count: $n) { id name } }")
-            .variables(Variables::from_json(serde_json::json!({ "n": count })));
+            .variables(Variables::from_value(value!({ "n": count })));
         schema.execute(request)
     };
     for _ in 0..2 {
@@ -397,57 +393,5 @@ async fn an_extension_may_change_a_known_query() {
             text(&response),
             r#"{"data":{"maybePlaces":[{"lat":-9.885121999999999},null,{"lat":-9.885121999999999}]}}"#
         );
-    }
-}
-
-/// What graphql-deduplicator does to a tree of values.
-fn deflate(
-    value: &mut Value,
-    path: &mut Vec<String>,
-    seen: &mut HashSet<(String, String, String)>,
-) {
-    match value {
-        Value::List(items) => {
-            for item in items {
-                deflate(item, path, seen);
-            }
-        }
-        Value::Object(fields) => {
-            if let (Some(Value::String(typename)), Some(Value::String(id))) =
-                (fields.get("__typename"), fields.get("id"))
-                && !id.is_empty()
-                && !seen.insert((path.join(","), typename.clone(), id.clone()))
-            {
-                fields.retain(|name, _| name == "__typename" || name == "id");
-                return;
-            }
-            for (name, value) in fields.iter_mut() {
-                path.push(name.to_string());
-                deflate(value, path, seen);
-                path.pop();
-            }
-        }
-        _ => {}
-    }
-}
-
-#[tokio::test]
-async fn repeated_objects_can_be_left_out() {
-    for query in [
-        EVERYTHING,
-        "{ places { __typename id name near { name id note __typename } } named { id __typename name } }",
-        "{ places { id __typename note } again: places { note __typename id } }",
-        "{ places { id: name __typename } maybePlaces { id __typename: name lat } }",
-        "{ places { id name } }",
-    ] {
-        let mut response = schema().finish().execute(query).await;
-        assert_eq!(response.errors, []);
-        let mut expected = response.data.clone().into_tree();
-        deflate(&mut expected, &mut Vec::new(), &mut HashSet::new());
-        let Value::Rendered(rendered) = &mut response.data else {
-            panic!("not written directly");
-        };
-        rendered.deduplicate();
-        assert_eq!(text(&response), text(&Response::new(expected)), "{query}");
     }
 }

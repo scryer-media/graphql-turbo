@@ -8,7 +8,8 @@ use std::{
 };
 
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Object, Request, Schema, SimpleObject, Variables,
+    EmptyMutation, EmptySubscription, Name, Object, Request, Schema, SimpleObject, Variables,
+    indexmap, value,
 };
 
 struct Counting;
@@ -119,8 +120,8 @@ async fn a_huge_object_does_not_make_the_next_ones_huge() {
         Request::new(
             "query($size: Int!, $after: Int!) { parts(size: $size, after: $after) { waits numbers } }",
         )
-        .variables(Variables::from_json(
-            serde_json::json!({ "size": size, "after": after }),
+        .variables(Variables::from_value(
+            value!({ "size": size, "after": after }),
         ))
     };
     for size in [1, 500_000] {
@@ -183,9 +184,9 @@ async fn plans_take_little_memory() {
     );
     let (_, kept) = run((0..64).map(|bits| {
         let variables = (0..6)
-            .map(|n| (format!("v{n}"), (bits >> n & 1 == 1).into()))
-            .collect::<serde_json::Map<_, _>>();
-        Request::new(&query).variables(Variables::from_json(variables.into()))
+            .map(|n| (Name::new(format!("v{n}")), (bits >> n & 1 == 1).into()))
+            .collect::<indexmap::IndexMap<_, _>>();
+        Request::new(&query).variables(Variables::from_value(variables.into()))
     }))
     .await;
     assert!(kept < 3000 * KB, "skipped fields keep {} KB", kept / KB);
