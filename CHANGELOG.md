@@ -41,7 +41,7 @@ to its authors, Yaai and Christian Kjær. It brings:
   compiles much less code for each of its types.
 - Static registry tables in place of code that builds the registry.
 - An optional document cache (`SchemaBuilder::document_cache`).
-- A fast parser for common queries, with the grammar as the fallback.
+- A fast parser for common queries, which the parser of the fork grew from.
 - Responses written straight to JSON text (`JsonWriter`, `Rendered`) instead of
   through a tree of values.
 - Batch resolvers, `#[graphql(batch)]`.
@@ -99,6 +99,40 @@ What a crate that uses the library has to change:
 - `graphql-turbo-axum` enables only the feature `ws` of axum. An application
   enables the others it needs, such as `http1`, `tokio` and `json`, itself.
 - `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
+
+### Parser
+
+One hand-written parser reads all executable and type system documents in a
+single pass. It grew from the one for common queries in the
+[yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) fork.
+`pest` and its grammar are gone.
+
+What a crate that uses the library has to change:
+
+- `Error::Syntax` has a `kind`, a `SyntaxError`, and a `pos` in place of a
+  message and two positions. `Error::RecursionLimitExceeded` has a `pos`. The
+  messages of syntax errors are different.
+- The first error in the document is the one returned. A duplicate operation, for
+  example, is reported before a syntax error after it.
+
+Documents that are read differently:
+
+- A keyword has to be a whole name: `queryA { a }` and `typeA { b: C }` are
+  refused.
+- A fragment cannot be named `on`.
+- A number in a list cannot begin with a zero that has other digits after it.
+  `[01]` was read as `[0, 1]`.
+- `"""` always begins a block string.
+- `\"""` in a block string stands for `"""`, without the backslash. A blank line
+  that is shorter than the common indent is empty.
+- White space, commas and comments may be anywhere in a type, and a comment
+  directly after the `on` of a type condition.
+- The directives of a variable may be after its default value, where the
+  specification has them. Before it, they are still read.
+- `extend interface A implements B` needs nothing else after it.
+- `DirectiveDefinition::is_repeatable` is only true for directives that are
+  `repeatable`.
+- Lists nest at most 128 deep in every type.
 
 ### Integrations
 
