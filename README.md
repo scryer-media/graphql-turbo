@@ -25,13 +25,12 @@
 
 ![ci status](https://github.com/async-graphql/async-graphql/workflows/CI/badge.svg)
 [![code coverage](https://codecov.io/gh/async-graphql/async-graphql/branch/master/graph/badge.svg)](https://codecov.io/gh/async-graphql/async-graphql/)
-[![Unsafe Rust forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 [![Crates.io version](https://img.shields.io/crates/v/async-graphql.svg)](https://crates.io/crates/async-graphql)
 [![docs.rs docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://docs.rs/async-graphql)
 [![downloads](https://img.shields.io/crates/d/async-graphql.svg)](https://crates.io/crates/async-graphql)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/async-graphql/async-graphql/compare)
 
-_This crate uses `#![forbid(unsafe_code)]` to ensure everything is implemented in 100% safe Rust._
+_`unsafe` is denied by default and allowed only in named modules, where every block states why it is sound._
 
 </div>
 

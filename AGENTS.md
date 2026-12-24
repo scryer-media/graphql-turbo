@@ -67,7 +67,18 @@ Every crate is `MIT OR Apache-2.0`.
 
 ## Code rules
 
-- The crates that forbid `unsafe` keep doing so.
+- **`unsafe` is denied by default.** A crate denies or forbids it as a whole, and
+  allows it only for a named module that needs it: today `escape` in the value
+  crate and `registry::static_desc` in the root crate. Every block carries a
+  `SAFETY:` comment that says why it is sound.
+- **SIMD and intrinsics are welcome where they pay off,** which is on a hot path
+  the change names, such as writing JSON strings. Inline assembly is not used.
+  Each kernel has:
+  - a portable twin that does the same without intrinsics;
+  - detection at run time, unless the target guarantees the feature;
+  - a test that both give the same result over the edge cases: empty input,
+    input shorter than a vector, input that straddles the edge of a vector, and
+    input in which every byte needs handling.
 - **Requests are hostile.** A query, its variables and an upload are chosen by
   whoever sends them. No request panics, hangs, overflows the stack or reserves
   memory by a number it states. One that does is a security bug, and gets a
