@@ -2,7 +2,6 @@
 //! These check that nobody can tell.
 
 use std::{
-    collections::HashSet,
     num::NonZeroUsize,
     sync::{
         Arc, Mutex,
@@ -394,57 +393,5 @@ async fn an_extension_may_change_a_known_query() {
             text(&response),
             r#"{"data":{"maybePlaces":[{"lat":-9.885121999999999},null,{"lat":-9.885121999999999}]}}"#
         );
-    }
-}
-
-/// What graphql-deduplicator does to a tree of values.
-fn deflate(
-    value: &mut Value,
-    path: &mut Vec<String>,
-    seen: &mut HashSet<(String, String, String)>,
-) {
-    match value {
-        Value::List(items) => {
-            for item in items {
-                deflate(item, path, seen);
-            }
-        }
-        Value::Object(fields) => {
-            if let (Some(Value::String(typename)), Some(Value::String(id))) =
-                (fields.get("__typename"), fields.get("id"))
-                && !id.is_empty()
-                && !seen.insert((path.join(","), typename.clone(), id.clone()))
-            {
-                fields.retain(|name, _| name == "__typename" || name == "id");
-                return;
-            }
-            for (name, value) in fields.iter_mut() {
-                path.push(name.to_string());
-                deflate(value, path, seen);
-                path.pop();
-            }
-        }
-        _ => {}
-    }
-}
-
-#[tokio::test]
-async fn repeated_objects_can_be_left_out() {
-    for query in [
-        EVERYTHING,
-        "{ places { __typename id name near { name id note __typename } } named { id __typename name } }",
-        "{ places { id __typename note } again: places { note __typename id } }",
-        "{ places { id: name __typename } maybePlaces { id __typename: name lat } }",
-        "{ places { id name } }",
-    ] {
-        let mut response = schema().finish().execute(query).await;
-        assert_eq!(response.errors, []);
-        let mut expected = response.data.clone().into_tree();
-        deflate(&mut expected, &mut Vec::new(), &mut HashSet::new());
-        let Value::Rendered(rendered) = &mut response.data else {
-            panic!("not written directly");
-        };
-        rendered.deduplicate();
-        assert_eq!(text(&response), text(&Response::new(expected)), "{query}");
     }
 }

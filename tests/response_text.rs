@@ -101,13 +101,8 @@ fn schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
     Schema::new(Query, EmptyMutation, EmptySubscription)
 }
 
-/// The response with extensions, and with each object written once.
-fn changed(mut response: Response, extensions: bool, once: bool) -> Response {
-    if let Value::Rendered(rendered) = &mut response.data
-        && once
-    {
-        rendered.deduplicate();
-    }
+/// The response with extensions.
+fn changed(mut response: Response, extensions: bool) -> Response {
     if extensions {
         response
             .extensions
@@ -120,8 +115,8 @@ fn changed(mut response: Response, extensions: bool, once: bool) -> Response {
 pub async fn test_every_way_gives_the_same_text() {
     let schema = schema();
     for query in QUERIES {
-        for (extensions, once) in [(false, false), (true, false), (false, true), (true, true)] {
-            let response = changed(schema.execute(*query).await, extensions, once);
+        for extensions in [false, true] {
+            let response = changed(schema.execute(*query).await, extensions);
             let text = response.to_json();
             assert_eq!(text, serde_json::to_vec(&response).unwrap(), "{query}");
             let mut slow = Slow(Vec::new());

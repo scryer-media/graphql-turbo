@@ -3,9 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
     fmt,
-    hash::{BuildHasherDefault, Hasher},
     ops::Range,
 };
 
@@ -37,39 +35,12 @@ struct Parts {
     text: Vec<u8>,
     /// Values that belong in the text, by where they go. In order.
     holes: Vec<Hole>,
-    /// The objects in the text that name themselves. In order of `start`.
-    entities: Vec<Entity>,
-    deduplicated: bool,
 }
 
 #[derive(Clone)]
 struct Hole {
     at: usize,
     value: ConstValue,
-}
-
-/// An object with both `__typename` and `id`, which is what it takes to tell
-/// that two objects are the same thing.
-#[derive(Clone)]
-struct Entity {
-    /// Its type and the fields that lead to it. Two objects can only stand in
-    /// for each other when both agree.
-    kind: u64,
-    start: usize,
-    end: usize,
-    /// `"__typename":"..."`.
-    typename: Range<usize>,
-    /// `"id":...`, up to where the value ends, or starts if it is a hole.
-    id: Range<usize>,
-    id_value: IdValue,
-}
-
-#[derive(Clone)]
-enum IdValue {
-    /// Where the value starts in the text.
-    Text(usize),
-    /// Which hole holds the value.
-    Hole(usize),
 }
 
 impl Rendered {
@@ -91,17 +62,6 @@ impl Rendered {
             text,
             ..Parts::default()
         })))
-    }
-
-    /// Leaves out objects that were sent before: an object with a `__typename`
-    /// and an `id` is written once per path, and as just those two fields
-    /// after that.
-    ///
-    /// Applies when the text is written, to everything this value holds. It is
-    /// what [graphql-deduplicator](https://github.com/gajus/graphql-deduplicator)
-    /// does, whose clients put the objects back.
-    pub fn deduplicate(&mut self) {
-        self.0.deduplicated = true;
     }
 
     pub(crate) fn from_value(value: &ConstValue) -> Self {
@@ -148,9 +108,7 @@ impl Rendered {
         let mut rendered = self;
         // What comes after, from the outside in.
         let mut afters = vec![after.to_vec()];
-        while !rendered.0.deduplicated
-            && let Some(at) = rendered.long_hole()
-        {
+        while let Some(at) = rendered.long_hole() {
             let from = rendered.0.holes[at].at;
             rendered.write_range(0..at, 0..from, &mut before);
             let mut after = Vec::new();
@@ -162,7 +120,7 @@ impl Rendered {
             }
         }
         let after_len: usize = afters.iter().map(Vec::len).sum();
-        let mut out = if rendered.0.deduplicated || !rendered.0.holes.is_empty() {
+        let mut out = if !rendered.0.holes.is_empty() {
             before.reserve_exact(rendered.len() + after_len);
             rendered.write_to(&mut before);
             before
@@ -198,82 +156,7 @@ impl Rendered {
     }
 
     pub(crate) fn write_to(&self, out: &mut impl Output) {
-        if self.0.deduplicated {
-            self.write_deduplicated(out, &mut Seen::default());
-        } else {
-            self.write_range(0..self.0.holes.len(), 0..self.0.text.len(), out);
-        }
-    }
-
-    fn write_deduplicated(&self, out: &mut impl Output, seen: &mut Seen) {
-        let mut from = 0;
-        let mut holes = self.0.holes.iter().peekable();
-        let mut entities = self.0.entities.iter().peekable();
-        loop {
-            let hole_at = holes.peek().map_or(usize::MAX, |hole| hole.at);
-            // An object starts at its brace, so no hole shares its place.
-            if let Some(entity) = entities.next_if(|entity| entity.start < hole_at) {
-                let Some(id) = self.id_text(entity) else {
-                    continue;
-                };
-                if seen.insert((entity.kind, id)) {
-                    continue;
-                }
-                out.long(&self.0.text[from..entity.start]);
-                self.write_stub(entity, out.short());
-                from = entity.end;
-                while holes.next_if(|hole| hole.at < from).is_some() {}
-                while entities.next_if(|inner| inner.start < from).is_some() {}
-            } else if let Some(hole) = holes.next() {
-                out.long(&self.0.text[from..hole.at]);
-                match &hole.value {
-                    ConstValue::Rendered(rendered) => rendered.write_deduplicated(out, seen),
-                    value => value.write_json(out.short()),
-                }
-                from = hole.at;
-            } else {
-                break;
-            }
-        }
-        out.long(&self.0.text[from..]);
-    }
-
-    /// The JSON of an object's id, unless JavaScript would call it false.
-    fn id_text(&self, entity: &Entity) -> Option<Box<[u8]>> {
-        let id: Box<[u8]> = match entity.id_value {
-            IdValue::Text(start) => self.0.text[start..entity.id.end].into(),
-            IdValue::Hole(hole) => {
-                let mut id = Vec::new();
-                self.0.holes[hole].value.write_json(&mut id);
-                id.into()
-            }
-        };
-        (!matches!(
-            &*id,
-            b"null" | b"false" | b"\"\"" | b"0" | b"-0" | b"0.0" | b"-0.0"
-        ))
-        .then_some(id)
-    }
-
-    /// Writes only an object's `__typename` and `id`, in the order it has them.
-    fn write_stub(&self, entity: &Entity, out: &mut Vec<u8>) {
-        let id = |out: &mut Vec<u8>| {
-            out.extend_from_slice(&self.0.text[entity.id.clone()]);
-            if let IdValue::Hole(hole) = entity.id_value {
-                self.0.holes[hole].value.write_json(out);
-            }
-        };
-        out.push(b'{');
-        if entity.typename.start < entity.id.start {
-            out.extend_from_slice(&self.0.text[entity.typename.clone()]);
-            out.push(b',');
-            id(out);
-        } else {
-            id(out);
-            out.push(b',');
-            out.extend_from_slice(&self.0.text[entity.typename.clone()]);
-        }
-        out.push(b'}');
+        self.write_range(0..self.0.holes.len(), 0..self.0.text.len(), out);
     }
 }
 
@@ -438,44 +321,6 @@ impl Output for JsonPieces<'_> {
     }
 }
 
-/// The objects written so far.
-type Seen = HashSet<(u64, Box<[u8]>), BuildHasherDefault<IdHasher>>;
-
-/// A quick hash for ids, which are our own and not picked to collide.
-#[derive(Default)]
-struct IdHasher(u64);
-
-impl IdHasher {
-    fn add(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-}
-
-impl Hasher for IdHasher {
-    fn finish(&self) -> u64 {
-        // The map takes its buckets from the low bits, the weakest ones here.
-        self.0.rotate_left(26)
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        let (words, rest) = bytes.as_chunks::<8>();
-        for word in words {
-            self.add(u64::from_le_bytes(*word));
-        }
-        let mut last = [0; 8];
-        last[..rest.len()].copy_from_slice(rest);
-        self.add(u64::from_le_bytes(last));
-    }
-
-    fn write_u64(&mut self, word: u64) {
-        self.add(word);
-    }
-
-    fn write_usize(&mut self, word: usize) {
-        self.add(word as u64);
-    }
-}
-
 /// Text longer than this is not copied into the text around it.
 const COPY_MAX: usize = 16 * 1024;
 
@@ -497,7 +342,6 @@ thread_local! {
 pub struct Mark {
     text: usize,
     holes: usize,
-    entities: usize,
 }
 
 impl Mark {
@@ -505,7 +349,6 @@ impl Mark {
         Self {
             text: parts.text.len(),
             holes: parts.holes.len(),
-            entities: parts.entities.len(),
         }
     }
 
@@ -516,10 +359,10 @@ impl Mark {
     }
 }
 
-/// An object being written that may turn out to have an id and a type name.
+/// Stands for nothing. See [`JsonWriter::begin_entity`].
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct EntityMark(usize);
+pub struct EntityMark(());
 
 /// Writes a value as JSON text.
 ///
@@ -632,7 +475,6 @@ impl JsonWriter {
     pub fn rollback(&mut self, mark: Mark) {
         self.0.0.text.truncate(mark.text);
         self.0.0.holes.truncate(mark.holes);
-        self.0.0.entities.truncate(mark.entities);
     }
 
     /// Leaves a place for a value that is not there yet, and says which.
@@ -663,9 +505,7 @@ impl JsonWriter {
     #[doc(hidden)]
     pub fn put(&mut self, value: ConstValue) {
         match value {
-            ConstValue::Rendered(rendered)
-                if rendered.0.text.len() <= COPY_MAX && !rendered.0.deduplicated =>
-            {
+            ConstValue::Rendered(rendered) if rendered.0.text.len() <= COPY_MAX => {
                 self.append(rendered);
             }
             ConstValue::Rendered(_) | ConstValue::List(_) | ConstValue::Object(_) => {
@@ -680,7 +520,7 @@ impl JsonWriter {
     #[doc(hidden)]
     pub fn copy_value(&mut self, value: &ConstValue) {
         match value {
-            ConstValue::Rendered(Rendered(parts)) if !parts.deduplicated => {
+            ConstValue::Rendered(Rendered(parts)) => {
                 self.copy_parts(parts, Mark::default(), Mark::end(parts));
             }
             value => self.put(value.clone()),
@@ -695,7 +535,7 @@ impl JsonWriter {
 
     fn copy_parts(&mut self, parts: &Parts, from: Mark, to: Mark) {
         let out = &mut *self.0.0;
-        let (text, first_hole) = (out.text.len(), out.holes.len());
+        let text = out.text.len();
         out.text.extend_from_slice(&parts.text[from.text..to.text]);
         if from.holes < to.holes {
             let holes = &parts.holes[from.holes..to.holes];
@@ -704,19 +544,6 @@ impl JsonWriter {
                 value: hole.value.clone(),
             }));
         }
-        let entities = &parts.entities[from.entities..to.entities];
-        let moved = |at: usize| at - from.text + text;
-        out.entities.extend(entities.iter().map(|entity| Entity {
-            kind: entity.kind,
-            start: moved(entity.start),
-            end: moved(entity.end),
-            typename: moved(entity.typename.start)..moved(entity.typename.end),
-            id: moved(entity.id.start)..moved(entity.id.end),
-            id_value: match entity.id_value {
-                IdValue::Text(start) => IdValue::Text(moved(start)),
-                IdValue::Hole(hole) => IdValue::Hole(hole - from.holes + first_hole),
-            },
-        }));
     }
 
     /// Makes a list of values that were written with a comma before each.
@@ -729,25 +556,12 @@ impl JsonWriter {
 
     fn append(&mut self, Rendered(mut parts): Rendered) {
         let out = &mut *self.0.0;
-        let (at, holes) = (out.text.len(), out.holes.len());
+        let at = out.text.len();
         out.text.extend_from_slice(&parts.text);
         out.holes.extend(parts.holes.drain(..).map(|hole| Hole {
             at: at + hole.at,
             value: hole.value,
         }));
-        let moved = |range: Range<usize>| at + range.start..at + range.end;
-        out.entities
-            .extend(parts.entities.drain(..).map(|entity| Entity {
-                kind: entity.kind,
-                start: at + entity.start,
-                end: at + entity.end,
-                typename: moved(entity.typename),
-                id: moved(entity.id),
-                id_value: match entity.id_value {
-                    IdValue::Text(start) => IdValue::Text(at + start),
-                    IdValue::Hole(hole) => IdValue::Hole(holes + hole),
-                },
-            }));
         parts.text.clear();
         SPARE.with(|spare| {
             let mut spare = spare.borrow_mut();
@@ -757,57 +571,26 @@ impl JsonWriter {
         });
     }
 
-    /// Starts an object that has both a `__typename` and an `id`.
+    /// Does nothing, like the three methods below: objects are not told apart
+    /// by their ids any more. Here until the resolvers stop calling them.
     #[doc(hidden)]
-    pub fn begin_entity(&mut self, kind: u64) -> EntityMark {
-        let start = self.0.0.text.len();
-        self.0.0.entities.push(Entity {
-            kind,
-            start,
-            end: start,
-            typename: start..start,
-            id: start..start,
-            id_value: IdValue::Text(start),
-        });
-        EntityMark(self.0.0.entities.len() - 1)
+    pub fn begin_entity(&mut self, _kind: u64) -> EntityMark {
+        EntityMark(())
     }
 
-    /// The object's `__typename`, key and all, was written since `start`.
     #[doc(hidden)]
-    pub fn entity_typename(&mut self, entity: EntityMark, start: usize) {
-        self.0.0.entities[entity.0].typename = start..self.0.0.text.len();
-    }
+    pub fn entity_typename(&mut self, _entity: EntityMark, _start: usize) {}
 
-    /// The object's `id` was written: the key since `start`, the value since
-    /// `value`, or into the hole that was left there.
     #[doc(hidden)]
-    pub fn entity_id(&mut self, entity: EntityMark, start: usize, value: usize) {
-        let end = self.0.0.text.len();
-        let entity = &mut self.0.0.entities[entity.0];
-        entity.id = start..end;
-        entity.id_value = if value == end {
-            IdValue::Hole(self.0.0.holes.len() - 1)
-        } else {
-            IdValue::Text(value)
-        };
-    }
+    pub fn entity_id(&mut self, _entity: EntityMark, _start: usize, _value: usize) {}
 
-    /// The object is closed.
     #[doc(hidden)]
-    pub fn end_entity(&mut self, entity: EntityMark) {
-        self.0.0.entities[entity.0].end = self.0.0.text.len();
-    }
+    pub fn end_entity(&mut self, _entity: EntityMark) {}
 
     /// Closes the object that all of the text is.
     #[doc(hidden)]
     pub fn close(&mut self) {
         self.raw("}");
-        let end = self.0.0.text.len();
-        if let Some(entity) = self.0.0.entities.first_mut()
-            && entity.start == 0
-        {
-            entity.end = end;
-        }
     }
 }
 
@@ -1047,7 +830,6 @@ mod tests {
             let mark = out.mark();
             out.raw(",[");
             out.hole();
-            out.begin_entity(1);
             out.rollback(mark);
             out.raw("]");
         });
