@@ -4,7 +4,7 @@
 
 `Async-graphql`可以完全支持`Apollo Federation`的所有功能，但需要对`Schema`定义做一些小小的改造。
 
-- `async_graphql::Object`和`async_graphql::Interface`的`extends`属性声明这个类别是一个已有类型的扩充。
+- `graphql_turbo::Object`和`graphql_turbo::Interface`的`extends`属性声明这个类别是一个已有类型的扩充。
 
 - 字段的`external`属性声明这个字段定义来自其它服务。
 
@@ -15,8 +15,8 @@
 ## 实体查找函数
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct User { id: ID }
 struct Query;
@@ -63,8 +63,8 @@ impl Query {
 下面的例子中`User`对象的主键是`key { a b }`。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct User { id: i32 }
 #[derive(InputObject)]

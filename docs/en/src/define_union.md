@@ -6,8 +6,8 @@ The implementation is quite similar for `Async-graphql`; from `Async-graphql`'s 
 The following example modified the definition of `Interface` a little bit and removed fields.
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Circle {
     radius: f32,
@@ -55,8 +55,8 @@ into the parent union. This is done by applying `#[graphql(flatten)]` on each
 member we want to flatten.
 
 ```rust
-# extern crate async_graphql;
-#[derive(async_graphql::Union)]
+# extern crate graphql_turbo;
+#[derive(graphql_turbo::Union)]
 pub enum TopLevelUnion {
     A(A),
 
@@ -65,25 +65,25 @@ pub enum TopLevelUnion {
     B(B),
 }
 
-#[derive(async_graphql::SimpleObject)]
+#[derive(graphql_turbo::SimpleObject)]
 pub struct A {
     a: i32,
     // ...
 }
 
-#[derive(async_graphql::Union)]
+#[derive(graphql_turbo::Union)]
 pub enum B {
     C(C),
     D(D),
 }
 
-#[derive(async_graphql::SimpleObject)]
+#[derive(graphql_turbo::SimpleObject)]
 pub struct C {
     c: i32,
     // ...
 }
 
-#[derive(async_graphql::SimpleObject)]
+#[derive(graphql_turbo::SimpleObject)]
 pub struct D {
     d: i32,
     // ...
@@ -93,14 +93,14 @@ pub struct D {
 The above example transforms the top-level union into this equivalent:
 
 ```rust
-# extern crate async_graphql;
-# #[derive(async_graphql::SimpleObject)]
+# extern crate graphql_turbo;
+# #[derive(graphql_turbo::SimpleObject)]
 # struct A { a: i32 }
-# #[derive(async_graphql::SimpleObject)]
+# #[derive(graphql_turbo::SimpleObject)]
 # struct C { c: i32 }
-# #[derive(async_graphql::SimpleObject)]
+# #[derive(graphql_turbo::SimpleObject)]
 # struct D { d: i32 }
-#[derive(async_graphql::Union)]
+#[derive(graphql_turbo::Union)]
 pub enum TopLevelUnion {
     A(A),
     C(C),

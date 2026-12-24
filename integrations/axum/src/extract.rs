@@ -1,36 +1,36 @@
 use std::marker::PhantomData;
 
-use async_graphql::{ParseRequestError, futures_util::TryStreamExt, http::MultipartOptions};
 use axum::{
     extract::{FromRequest, Request},
     http::{self, Method},
     response::IntoResponse,
 };
+use graphql_turbo::{ParseRequestError, futures_util::TryStreamExt, http::MultipartOptions};
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
 /// Extractor for GraphQL request.
 pub struct GraphQLRequest<R = rejection::GraphQLRejection>(
-    pub async_graphql::Request,
+    pub graphql_turbo::Request,
     PhantomData<R>,
 );
 
 impl<R> GraphQLRequest<R> {
-    /// Unwraps the value to `async_graphql::Request`.
+    /// Unwraps the value to `graphql_turbo::Request`.
     #[must_use]
-    pub fn into_inner(self) -> async_graphql::Request {
+    pub fn into_inner(self) -> graphql_turbo::Request {
         self.0
     }
 }
 
 /// Rejection response types.
 pub mod rejection {
-    use async_graphql::ParseRequestError;
     use axum::{
         body::Body,
         http,
         http::StatusCode,
         response::{IntoResponse, Response},
     };
+    use graphql_turbo::ParseRequestError;
 
     /// Rejection used for [`GraphQLRequest`](GraphQLRequest).
     pub struct GraphQLRejection(pub ParseRequestError);
@@ -77,14 +77,14 @@ where
 
 /// Extractor for GraphQL batch request.
 pub struct GraphQLBatchRequest<R = rejection::GraphQLRejection>(
-    pub async_graphql::BatchRequest,
+    pub graphql_turbo::BatchRequest,
     PhantomData<R>,
 );
 
 impl<R> GraphQLBatchRequest<R> {
-    /// Unwraps the value to `async_graphql::BatchRequest`.
+    /// Unwraps the value to `graphql_turbo::BatchRequest`.
     #[must_use]
-    pub fn into_inner(self) -> async_graphql::BatchRequest {
+    pub fn into_inner(self) -> graphql_turbo::BatchRequest {
         self.0
     }
 }
@@ -99,14 +99,14 @@ where
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
         if req.method() == Method::GET {
             let uri = req.uri();
-            let res = async_graphql::http::parse_query_string(uri.query().unwrap_or_default())
+            let res = graphql_turbo::http::parse_query_string(uri.query().unwrap_or_default())
                 .map_err(|err| {
                     ParseRequestError::Io(std::io::Error::other(format!(
                         "failed to parse graphql request from uri query: {}",
                         err
                     )))
                 });
-            Ok(Self(async_graphql::BatchRequest::Single(res?), PhantomData))
+            Ok(Self(graphql_turbo::BatchRequest::Single(res?), PhantomData))
         } else {
             let content_type = req
                 .headers()
@@ -119,7 +119,7 @@ where
                 .map_err(|err| std::io::Error::other(err.to_string()));
             let body_reader = tokio_util::io::StreamReader::new(body_stream).compat();
             Ok(Self(
-                async_graphql::http::receive_batch_body(
+                graphql_turbo::http::receive_batch_body(
                     content_type,
                     body_reader,
                     MultipartOptions::default(),

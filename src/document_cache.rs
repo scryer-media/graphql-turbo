@@ -8,7 +8,7 @@ use std::{
     },
 };
 
-use async_graphql_value::ConstValue;
+use graphql_turbo_value::ConstValue;
 use lru::LruCache;
 
 use crate::{

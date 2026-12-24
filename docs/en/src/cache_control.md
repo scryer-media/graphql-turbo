@@ -15,8 +15,8 @@ when querying multiple resolvers, the results of all cache control parameters wi
 We can use `QueryResponse` to get a merged cache control result from a query result, and call `CacheControl::value` to get the corresponding HTTP header.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 #[Object(cache_control(max_age = 60))]
 impl Query {

@@ -6,7 +6,7 @@ use std::{
     task::Poll,
 };
 
-use async_graphql_value::EntityMark;
+use graphql_turbo_value::EntityMark;
 #[cfg(feature = "dynamic-schema")]
 use indexmap::{IndexMap, map::Entry};
 
@@ -35,7 +35,7 @@ pub trait ContainerType: OutputType {
     }
 
     /// Resolves a field value and outputs it as a json value
-    /// `async_graphql::Value`.
+    /// `graphql_turbo::Value`.
     ///
     /// If the field was not found returns None.
     ///

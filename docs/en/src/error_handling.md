@@ -12,9 +12,9 @@ The following example shows how to parse an input string to an integer. When par
 See the [Error Extensions](error_extensions.md) section of this book for more details.
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # use std::num::ParseIntError;
-use async_graphql::*;
+use graphql_turbo::*;
 
 struct Query;
 

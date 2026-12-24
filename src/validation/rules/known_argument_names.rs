@@ -1,4 +1,4 @@
-use async_graphql_value::Value;
+use graphql_turbo_value::Value;
 use indexmap::map::IndexMap;
 
 use crate::{

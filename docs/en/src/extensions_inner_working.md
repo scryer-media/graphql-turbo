@@ -1,6 +1,6 @@
 # How extensions are defined
 
-An `async-graphql` extension is defined by implementing the trait `Extension` associated. The `Extension` trait allows you to insert custom code to some several steps used to respond to GraphQL's queries through `async-graphql`. With `Extensions`, your application can hook into the GraphQL's requests lifecycle to add behaviors about incoming requests or outgoing response.
+An `graphql-turbo` extension is defined by implementing the trait `Extension` associated. The `Extension` trait allows you to insert custom code to some several steps used to respond to GraphQL's queries through `graphql-turbo`. With `Extensions`, your application can hook into the GraphQL's requests lifecycle to add behaviors about incoming requests or outgoing response.
 
 `Extensions` are a lot like middleware from other frameworks, be careful when using those: when you use an extension **it'll be run for every GraphQL request**.
 
@@ -38,9 +38,9 @@ First, when we receive a request, if it's not a subscription, the first function
 Default implementation for `request`:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -54,9 +54,9 @@ Depending on where you put your logic code, it'll be executed at the beginning o
 
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -74,10 +74,10 @@ async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Re
 Just after the `request`, we will have the `prepare_request` lifecycle, which will be hooked. 
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -97,13 +97,13 @@ async fn prepare_request(
 
 ### parse_query
 
-The `parse_query` will create a GraphQL `ExecutableDocument` on your query, it'll check if the query is valid for the GraphQL Spec. Usually the implemented spec in `async-graphql` tends to be the last stable one (October2021).
+The `parse_query` will create a GraphQL `ExecutableDocument` on your query, it'll check if the query is valid for the GraphQL Spec. Usually the implemented spec in `graphql-turbo` tends to be the last stable one (October2021).
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
-# use async_graphql::parser::types::ExecutableDocument;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# use graphql_turbo::parser::types::ExecutableDocument;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -127,9 +127,9 @@ async fn parse_query(
 The `validation` step will check (depending on your `validation_mode`) rules the query should abide to and give the client data about why the query is not valid.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -149,9 +149,9 @@ async fn validation(
 The `execution` step is a huge one, it'll start the execution of the query by calling each resolver concurrently for a `Query` and serially for a `Mutation`.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -175,9 +175,9 @@ async fn execute(
 The `resolve` step is launched for each field.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware { 
@@ -201,9 +201,9 @@ async fn resolve(
 The `subscribe` lifecycle has the same behavior as the `request` but for a `Subscription`.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # use futures_util::stream::BoxStream;
 # struct MyMiddleware;
 # #[async_trait::async_trait]

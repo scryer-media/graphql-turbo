@@ -5,7 +5,7 @@ Define a GraphQL oneof input object
 | Attribute     | description                                                                                                                                                                      | Type         | Optional |
 |---------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------|----------|
 | name          | Oneof input object name                                                                                                                                                          | string       | Y        |
-| name_type     | If `true`, the object name will be specified from [`async_graphql::TypeName`](https://docs.rs/async-graphql/latest/async_graphql/trait.TypeName.html) trait                      | bool         | Y        |
+| name_type     | If `true`, the object name will be specified from [`graphql_turbo::TypeName`](https://docs.rs/graphql-turbo/latest/graphql_turbo/trait.TypeName.html) trait                      | bool         | Y        |
 | rename_fields | Rename all the fields according to the given case convention. The possible values are "lowercase", "UPPERCASE", "PascalCase", "camelCase", "snake_case", "SCREAMING_SNAKE_CASE". | string       | Y        |
 | visible       | If `false`, it will not be displayed in introspection. *[See also the Book](https://async-graphql.github.io/async-graphql/en/visibility.html).*                                  | bool         | Y        |
 | visible       | Call the specified function. If the return value is `false`, it will not be displayed in introspection.                                                                          | string       | Y        |
@@ -28,7 +28,7 @@ Define a GraphQL oneof input object
 # Examples
 
 ```rust
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(OneofObject)]
 enum MyInputObject {

@@ -15,8 +15,8 @@ You can request the data inside a query by just calling `ctx.data::<TypeOfYourDa
 The following example shows how to borrow data in `Context`.
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -38,8 +38,8 @@ You can put data inside the context at the creation of the schema, it's useful f
 An instance of how it would be written inside an application:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(Default,SimpleObject)]
 # struct Query { version: i32}
 # struct EnvStruct;
@@ -62,15 +62,15 @@ You can put data inside the context at the execution of the request, it's useful
 A little example with an `axum` route:
 
 ```rust
-# extern crate async_graphql;
-# extern crate async_graphql_axum;
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
 # extern crate axum;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Default, SimpleObject)]
 # struct Query { name: String }
 # struct AuthInfo { pub token: Option<String> }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
-use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
+use graphql_turbo_axum::{GraphQLRequest, GraphQLResponse};
 use axum::{Router, extract::State, http::HeaderMap, routing::post};
 
 async fn graphql(
@@ -101,10 +101,10 @@ let app: Router = Router::new()
 With the Context you can also insert and appends headers.
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # extern crate http;
 # use ::http::header::ACCESS_CONTROL_ALLOW_ORIGIN;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # struct Query;
 #[Object]
 impl Query {
@@ -132,8 +132,8 @@ Sometimes you want to know what fields are requested in the subquery to optimize
 If you want to perform a search across the query or the subqueries, you do not have to do this by hand with the `SelectionField`, you can use the `ctx.look_ahead()` to perform a selection
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 #[derive(SimpleObject)]
 struct Detail {

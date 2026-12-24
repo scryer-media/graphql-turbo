@@ -6,8 +6,8 @@ Below are some examples.
 ## Object field
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -31,7 +31,7 @@ impl Query {
 ## Interface field
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # fn my_default() -> i32 { 5 }
 # struct MyObj;
 # #[Object]
@@ -40,7 +40,7 @@ impl Query {
 #    async fn test2(&self, value: i32) -> i32 { todo!() }
 #    async fn test3(&self, value: i32) -> i32 { todo!() }
 # }
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(Interface)]
 #[graphql(
@@ -56,9 +56,9 @@ enum MyInterface {
 ## Input object field
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # fn my_default() -> i32 { 5 }
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(InputObject)]
 struct MyInputObject {

@@ -7,9 +7,9 @@ Relay 定义了一套游标连接规范，以提供一致性的分页查询方�
 下面是一个简单的获取连续整数的数据源：
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
-use async_graphql::types::connection::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+use graphql_turbo::types::connection::*;
 
 struct Query;
 
@@ -39,7 +39,7 @@ impl Query {
                 (start..end).into_iter().map(|n|
                     Edge::with_additional_fields(n, n as i32, EmptyFields)
             ));
-            Ok::<_, async_graphql::Error>(connection)
+            Ok::<_, graphql_turbo::Error>(connection)
         }).await
     }
 }

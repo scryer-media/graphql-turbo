@@ -1,6 +1,6 @@
 use actix_http::Method;
 use actix_web::{App, dev::Service, guard, test, web, web::Data};
-use async_graphql::*;
+use graphql_turbo::*;
 use serde_json::json;
 use test_utils::*;
 

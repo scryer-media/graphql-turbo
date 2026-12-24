@@ -1,14 +1,14 @@
 # 派生字段
 
-有时两个字段有一样的查询逻辑，仅仅是输出的类型不同，在 `async-graphql` 中，你可以为它创建派生字段。
+有时两个字段有一样的查询逻辑，仅仅是输出的类型不同，在 `graphql-turbo` 中，你可以为它创建派生字段。
 
 在以下例子中，你已经有一个`duration_rfc2822`字段输出`RFC2822`格式的时间格式，然后复用它派生一个新的`date_rfc3339`字段。
 
 ```rust
 # extern crate chrono;
 # use chrono::Utc;
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 struct DateRFC3339(chrono::DateTime<Utc>);
 struct DateRFC2822(chrono::DateTime<Utc>);
 
@@ -75,8 +75,8 @@ impl From<Vec<U>> for Vec<T> {
 ```rust
 # extern crate serde;
 # use serde::{Serialize, Deserialize};
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(Serialize, Deserialize, Clone)]
 struct ValueDerived(String);
 

@@ -37,9 +37,9 @@ mod nesting;
 mod service;
 mod utils;
 
-use async_graphql_value::{ConstValue, Name, Number, Value};
 pub use executable::parse_query;
 use generated::Rule;
+use graphql_turbo_value::{ConstValue, Name, Number, Value};
 use nesting::check_nesting;
 pub use service::parse_schema;
 

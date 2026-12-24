@@ -4,8 +4,8 @@ You can export your schema in Schema Definition Language (SDL) by using the `Sch
 
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 

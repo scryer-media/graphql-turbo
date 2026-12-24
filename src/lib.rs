@@ -4,19 +4,19 @@
 //! <!-- CI -->
 //! <img src="https://github.com/async-graphql/async-graphql/workflows/CI/badge.svg" />
 //! <!-- codecov -->
-//! <img src="https://codecov.io/gh/async-graphql/async-graphql/branch/master/graph/badge.svg" />
+//! <img src="https://codecov.io/gh/graphql-turbo/graphql-turbo/branch/master/graph/badge.svg" />
 //! <!-- Crates version -->
-//! <a href="https://crates.io/crates/async-graphql">
-//! <img src="https://img.shields.io/crates/v/async-graphql.svg?style=flat-square"
+//! <a href="https://crates.io/crates/graphql-turbo">
+//! <img src="https://img.shields.io/crates/v/graphql-turbo.svg?style=flat-square"
 //! alt="Crates.io version" />
 //! </a>
 //! <!-- Downloads -->
-//! <a href="https://crates.io/crates/async-graphql">
-//! <img src="https://img.shields.io/crates/d/async-graphql.svg?style=flat-square"
+//! <a href="https://crates.io/crates/graphql-turbo">
+//! <img src="https://img.shields.io/crates/d/graphql-turbo.svg?style=flat-square"
 //! alt="Download" />
 //! </a>
 //! <!-- docs.rs docs -->
-//! <a href="https://docs.rs/async-graphql">
+//! <a href="https://docs.rs/graphql-turbo">
 //! <img src="https://img.shields.io/badge/docs-latest-blue.svg?style=flat-square"
 //! alt="docs.rs docs" />
 //! </a>
@@ -26,9 +26,9 @@
 //!
 //! * [Book](https://async-graphql.github.io/async-graphql/en/index.html)
 //! * [中文文档](https://async-graphql.github.io/async-graphql/zh-CN/index.html)
-//! * [Docs](https://docs.rs/async-graphql)
+//! * [Docs](https://docs.rs/graphql-turbo)
 //! * [GitHub repository](https://github.com/async-graphql/async-graphql)
-//! * [Cargo package](https://crates.io/crates/async-graphql)
+//! * [Cargo package](https://crates.io/crates/graphql-turbo)
 //! * Minimum supported Rust version: 1.56.1 or later
 //!
 //! ## Features
@@ -56,8 +56,8 @@
 //!
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-//! | **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/async-graphql/latest/async_graphql/extensions/struct.ApolloTracing.html).                                                               |
-//! | **`apollo_persisted_queries`** | Enable the [Apollo persisted queries extension](https://docs.rs/async-graphql/latest/async_graphql/extensions/apollo_persisted_queries/struct.ApolloPersistedQueries.html).                   |
+//! | **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |
+//! | **`apollo_persisted_queries`** | Enable the [Apollo persisted queries extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/apollo_persisted_queries/struct.ApolloPersistedQueries.html).                   |
 //! | **`chrono`**                   | Integrate with the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                         |
 //! | **`chrono-tz`**                | Integrate with the [`chrono-tz` crate](https://crates.io/crates/chrono-tz).                                                                                                                   |
 //! | **`dataloader`**               | Support [DataLoader](dataloader/struct.DataLoader.html).                                                                                                                                      |
@@ -65,22 +65,22 @@
 //! | **`dynamic-schema`**           | Support dynamic schema                                                                                                                                                                        |
 //! | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
 //! | **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
-//! | **`log`**                      | Enable the [Logger extension](https://docs.rs/async-graphql/latest/async_graphql/extensions/struct.Logger.html).                                                                              |
+//! | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
 //! | **`raw_value`**                | Support raw values from [`serde_json`](https://crates.io/crates/serde_json)                                                                                                                   |
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
 //! | **`sonic-rs`**                 | Read requests with [`sonic-rs`](https://crates.io/crates/sonic-rs) instead of `serde_json`                                                                                                    |
 //! | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |
 //! | **`time`**                     | Integrate with the [`time` crate](https://github.com/time-rs/time).                                                                                                                           |
-//! | **`tracing`**                  | Enable the [Tracing extension](https://docs.rs/async-graphql/latest/async_graphql/extensions/struct.Tracing.html).                                                                            |
+//! | **`tracing`**                  | Enable the [Tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Tracing.html).                                                                            |
 //! | **`tempfile`**                 | Save the uploaded content in the temporary file.                                                                                                                                              |
 //! | **`uuid`**                     | Integrate with the [`uuid` crate](https://crates.io/crates/uuid).                                                                                                                             |
 //! | **`url`**                      | Integrate with the [`url` crate](https://crates.io/crates/url).                                                                                                                               |
 //!
 //! ## Integrations
 //!
-//! * Actix-web [async-graphql-actix-web](https://crates.io/crates/async-graphql-actix-web)
-//! * Axum [async-graphql-axum](https://github.com/async-graphql/async-graphql/tree/master/integrations/axum)
+//! * Actix-web [graphql-turbo-actix-web](https://crates.io/crates/graphql-turbo-actix-web)
+//! * Axum [graphql-turbo-axum](https://github.com/async-graphql/async-graphql/tree/master/integrations/axum)
 //!
 //! ## License
 //!
@@ -193,11 +193,6 @@ pub mod validators;
 #[doc(hidden)]
 pub mod registry;
 
-pub use async_graphql_parser as parser;
-pub use async_graphql_value::{
-    ConstValue as Value, DeserializerError, Extensions, JsonWriter, Name, Number, Rendered,
-    SerializerError, Variables, from_value, to_value, value,
-};
 #[doc(hidden)]
 pub use async_trait;
 pub use base::{
@@ -216,6 +211,11 @@ pub use executor::Executor;
 pub use extensions::ResolveFut;
 #[doc(hidden)]
 pub use futures_util;
+pub use graphql_turbo_parser as parser;
+pub use graphql_turbo_value::{
+    ConstValue as Value, DeserializerError, Extensions, JsonWriter, Name, Number, Rendered,
+    SerializerError, Variables, from_value, to_value, value,
+};
 pub use guard::{Guard, GuardExt};
 #[doc(hidden)]
 pub use indexmap;
@@ -235,42 +235,42 @@ pub use types::*;
 pub use validation::{ValidationMode, ValidationResult, VisitorContext};
 pub use validators::CustomValidator;
 
-/// An alias of [async_graphql::Error](struct.Error.html). Present for backward
+/// An alias of [graphql_turbo::Error](struct.Error.html). Present for backward
 /// compatibility reasons.
 pub type FieldError = Error;
 
-/// An alias of [async_graphql::Result](type.Result.html). Present for backward
+/// An alias of [graphql_turbo::Result](type.Result.html). Present for backward
 /// compatibility reasons.
 pub type FieldResult<T> = Result<T>;
 
 #[doc = include_str!("docs/complex_object.md")]
-pub use async_graphql_derive::ComplexObject;
+pub use graphql_turbo_derive::ComplexObject;
 #[doc = include_str!("docs/description.md")]
-pub use async_graphql_derive::Description;
+pub use graphql_turbo_derive::Description;
 #[doc = include_str!("docs/directive.md")]
-pub use async_graphql_derive::Directive;
+pub use graphql_turbo_derive::Directive;
 #[doc = include_str!("docs/enum.md")]
-pub use async_graphql_derive::Enum;
+pub use graphql_turbo_derive::Enum;
 #[doc = include_str!("docs/input_object.md")]
-pub use async_graphql_derive::InputObject;
+pub use graphql_turbo_derive::InputObject;
 #[doc = include_str!("docs/interface.md")]
-pub use async_graphql_derive::Interface;
+pub use graphql_turbo_derive::Interface;
 #[doc = include_str!("docs/merged_object.md")]
-pub use async_graphql_derive::MergedObject;
+pub use graphql_turbo_derive::MergedObject;
 #[doc = include_str!("docs/merged_subscription.md")]
-pub use async_graphql_derive::MergedSubscription;
+pub use graphql_turbo_derive::MergedSubscription;
 #[doc = include_str!("docs/newtype.md")]
-pub use async_graphql_derive::NewType;
+pub use graphql_turbo_derive::NewType;
 #[doc = include_str!("docs/object.md")]
-pub use async_graphql_derive::Object;
+pub use graphql_turbo_derive::Object;
 #[doc = include_str!("docs/oneof_object.md")]
-pub use async_graphql_derive::OneofObject;
+pub use graphql_turbo_derive::OneofObject;
 #[doc = include_str!("docs/scalar.md")]
-pub use async_graphql_derive::Scalar;
+pub use graphql_turbo_derive::Scalar;
 #[doc = include_str!("docs/simple_object.md")]
-pub use async_graphql_derive::SimpleObject;
+pub use graphql_turbo_derive::SimpleObject;
 #[doc = include_str!("docs/subscription.md")]
-pub use async_graphql_derive::Subscription;
-pub use async_graphql_derive::TypeDirective;
+pub use graphql_turbo_derive::Subscription;
+pub use graphql_turbo_derive::TypeDirective;
 #[doc = include_str!("docs/union.md")]
-pub use async_graphql_derive::Union;
+pub use graphql_turbo_derive::Union;

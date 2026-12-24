@@ -18,8 +18,8 @@ use std::{
     fmt::{self, Display, Formatter, Write},
 };
 
-use async_graphql_value::{ConstValue, Name, Value};
 pub use executable::*;
+use graphql_turbo_value::{ConstValue, Name, Value};
 use plan::Plans;
 use serde::{Deserialize, Serialize};
 pub use service::*;

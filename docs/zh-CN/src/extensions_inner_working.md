@@ -1,6 +1,6 @@
 # 如何定义扩展
 
-`async-graphql` 扩展是通过实现 `Extension` trait 来定义的。 `Extension` trait 允许你将自定义代码插入到执行 GraphQL 查询的步骤中。
+`graphql-turbo` 扩展是通过实现 `Extension` trait 来定义的。 `Extension` trait 允许你将自定义代码插入到执行 GraphQL 查询的步骤中。
 
 `Extensions` 很像来自其他框架的中间件，使用它们时要小心：当你使用扩展时**它对每个 GraphQL 请求生效**。
 
@@ -34,9 +34,9 @@ async fn middleware(&self, ctx: &ExtensionContext<'_>, next: NextMiddleware<'_>)
 Default implementation for `request`:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -50,9 +50,9 @@ async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Re
 
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -70,10 +70,10 @@ async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Re
 在 `request` 之后，将调用`prepare_request`，你可以在此处对请求做一些转换。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -93,13 +93,13 @@ async fn prepare_request(
 
 ### 解析查询
 
-`parse_query` 将解析查询语句并生成 GraphQL `ExecutableDocument`，并且检查查询是否遵循 GraphQL 规范。通常，`async-graphql` 遵循最后一个稳定的规范（October2021）。
+`parse_query` 将解析查询语句并生成 GraphQL `ExecutableDocument`，并且检查查询是否遵循 GraphQL 规范。通常，`graphql-turbo` 遵循最后一个稳定的规范（October2021）。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
-# use async_graphql::parser::types::ExecutableDocument;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# use graphql_turbo::parser::types::ExecutableDocument;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -123,9 +123,9 @@ async fn parse_query(
 `validation` 步骤将执行查询校验（取决于你指定的 `validation_mode`），并向客户端提供有关查询无效的原因。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -145,9 +145,9 @@ async fn validation(
 `execution` 步骤是一个很大的步骤，它将并发执行`Query`，或者顺序执行`Mutation`。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware {
@@ -171,9 +171,9 @@ async fn execute(
 为每个字段执行`resolve`.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # struct MyMiddleware;
 # #[async_trait::async_trait]
 # impl Extension for MyMiddleware { 
@@ -197,9 +197,9 @@ async fn resolve(
 `subscribe`的行为和`request`很像，只是专门用于订阅查询。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
-# use async_graphql::extensions::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
 # use futures_util::stream::BoxStream;
 # struct MyMiddleware;
 # #[async_trait::async_trait]

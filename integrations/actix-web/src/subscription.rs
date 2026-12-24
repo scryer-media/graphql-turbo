@@ -5,7 +5,8 @@ use std::{
 };
 
 use actix_web::{Error, HttpRequest, HttpResponse, web};
-use async_graphql::{
+use futures_util::StreamExt;
+use graphql_turbo::{
     Data, Executor, Result,
     http::{
         DefaultOnConnInitType, DefaultOnPingType, WebSocket, WebSocketProtocols, WsMessage,
@@ -13,7 +14,6 @@ use async_graphql::{
     },
     runtime::TokioTimer,
 };
-use futures_util::StreamExt;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,7 +48,7 @@ impl<E, OnInit, OnInitFut, OnPing, OnPingFut> GraphQLSubscription<E, OnInit, OnP
 where
     E: Executor,
     OnInit: FnOnce(serde_json::Value) -> OnInitFut + Unpin + Send + 'static,
-    OnInitFut: Future<Output = async_graphql::Result<Data>> + Send + 'static,
+    OnInitFut: Future<Output = graphql_turbo::Result<Data>> + Send + 'static,
     OnPing: FnOnce(Option<&Data>, Option<serde_json::Value>) -> OnPingFut
         + Clone
         + Unpin
@@ -73,7 +73,7 @@ where
     pub fn on_connection_init<F, R>(self, callback: F) -> GraphQLSubscription<E, F, OnPing>
     where
         F: FnOnce(serde_json::Value) -> R + Unpin + Send + 'static,
-        R: Future<Output = async_graphql::Result<Data>> + Send + 'static,
+        R: Future<Output = graphql_turbo::Result<Data>> + Send + 'static,
     {
         GraphQLSubscription {
             executor: self.executor,

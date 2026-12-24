@@ -25,8 +25,8 @@ impl MyObject {
 **提示：** 每个`#[Object]`需要一个唯一的名称，即使在一个`MergedObject`内，所以确保每个对象有单独的名称。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct User { a: i32 }
 # #[derive(SimpleObject)]
@@ -70,8 +70,8 @@ let schema = Schema::new(
 像合并对象一样，每个订阅块都需要一个唯一的名称。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # use futures_util::stream::{Stream};
 # #[derive(Default,SimpleObject)]
 # struct Query { a: i32 }

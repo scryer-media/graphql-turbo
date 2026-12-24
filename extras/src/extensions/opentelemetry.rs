@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use async_graphql::{
+use futures_util::{TryFutureExt, stream::BoxStream};
+use graphql_turbo::{
     Response, ServerError, ServerResult, ValidationResult, Value,
     extensions::{
         Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery, NextRequest,
@@ -8,9 +9,8 @@ use async_graphql::{
     },
     registry::{MetaType, MetaTypeName},
 };
-use async_graphql_parser::types::ExecutableDocument;
-use async_graphql_value::Variables;
-use futures_util::{TryFutureExt, stream::BoxStream};
+use graphql_turbo_parser::types::ExecutableDocument;
+use graphql_turbo_value::Variables;
 use opentelemetry::{
     Context as OpenTelemetryContext, Key, KeyValue,
     trace::{FutureExt, SpanKind, TraceContextExt, Tracer},
@@ -29,7 +29,7 @@ const KEY_DEPTH: Key = Key::from_static_str("graphql.depth");
 /// # Example
 ///
 /// ```ignore
-/// use async_graphql_extras::OpenTelemetry;
+/// use graphql_turbo_extras::OpenTelemetry;
 ///
 /// let tracer = todo!("create your OpenTelemetry tracer");
 ///
@@ -68,8 +68,8 @@ impl<T> OpenTelemetry<T> {
     /// # Example
     ///
     /// ```ignore
-    /// use async_graphql::extensions::OpenTelemetry;
-    /// use async_graphql_extras::OpenTelemetry as ExtrasOpenTelemetry;
+    /// use graphql_turbo::extensions::OpenTelemetry;
+    /// use graphql_turbo_extras::OpenTelemetry as ExtrasOpenTelemetry;
     ///
     /// let tracer = todo!("create your OpenTelemetry tracer");
     ///

@@ -2,7 +2,8 @@
 
 //! Native subscription event-error regressions, not PHP test ports.
 
-use async_graphql::{
+use futures_util::{StreamExt, stream};
+use graphql_turbo::{
     Error, ErrorExtensions, PathSegment,
     dynamic::{
         Field, FieldFuture, FieldValue, Object, Schema, Subscription, SubscriptionField,
@@ -10,7 +11,6 @@ use async_graphql::{
     },
     value,
 };
-use futures_util::{StreamExt, stream};
 
 fn query() -> Object {
     Object::new("Query").field(Field::new(
@@ -260,7 +260,7 @@ async fn concurrent_subscription_requests_keep_context_and_errors_isolated() {
         .register(subscription)
         .finish()
         .unwrap();
-    let request = || async_graphql::Request::new("subscription { visible: changed { value } }");
+    let request = || graphql_turbo::Request::new("subscription { visible: changed { value } }");
     let (broken, clean) = futures_util::join!(
         schema
             .execute_stream(request().data(Subscriber("broken")))
@@ -296,7 +296,7 @@ async fn interleaved_root_streams_cannot_drain_each_others_errors() {
         release_broken: Arc<Notify>,
     }
     let coordination = Coordination::default();
-    use async_graphql::extensions::{
+    use graphql_turbo::extensions::{
         Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
     };
 
@@ -315,7 +315,7 @@ async fn interleaved_root_streams_cannot_drain_each_others_errors() {
             ctx: &ExtensionContext<'_>,
             info: ResolveInfo<'_>,
             next: NextResolve<'_>,
-        ) -> async_graphql::ServerResult<Option<async_graphql::Value>> {
+        ) -> graphql_turbo::ServerResult<Option<graphql_turbo::Value>> {
             let hold = info.name == "broken";
             let result = next.run(ctx, info).await;
             if hold {
@@ -369,7 +369,7 @@ async fn interleaved_root_streams_cannot_drain_each_others_errors() {
         .extension(HoldCompletedRoot)
         .finish()
         .unwrap();
-    let request = async_graphql::Request::new(
+    let request = graphql_turbo::Request::new(
         "subscription { failed: broken { bad } healthy: clean { value } }",
     )
     .data(coordination.clone());

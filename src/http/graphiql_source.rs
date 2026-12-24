@@ -46,7 +46,7 @@ impl fmt::Display for GraphiQLVersion<'_> {
 /// # Example
 ///
 /// ```rust
-/// use async_graphql::http::*;
+/// use graphql_turbo::http::*;
 ///
 /// GraphiQLSource::build()
 ///     .endpoint("/")

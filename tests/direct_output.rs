@@ -10,7 +10,7 @@ use std::{
     },
 };
 
-use async_graphql::{
+use graphql_turbo::{
     extensions::{
         Extension, ExtensionContext, ExtensionFactory, NextParseQuery, NextResolve, ResolveInfo,
     },

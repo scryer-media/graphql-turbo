@@ -8,10 +8,10 @@ The definition of `InputObject` is similar to [SimpleObject](define_simple_objec
 You can add optional `#[graphql]` attributes to add descriptions or rename the field.
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # #[derive(SimpleObject)]
 # struct User { a: i32 }
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(InputObject)]
 struct Coordinate {
@@ -39,8 +39,8 @@ and specify how its concrete types should be implemented.
 In the following example, two `InputObject` types are created:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(InputObject)]
 # struct SomeType { a: i32 }
 # #[derive(InputObject)]
@@ -73,8 +73,8 @@ input SomeOtherName {
 In your resolver method or field of another input object, use as a normal generic type:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(InputObject)]
 # struct SomeType { a: i32 }
 # #[derive(InputObject)]
@@ -98,8 +98,8 @@ You can pass multiple generic types to `params()`, separated by a comma.
 If you also want to implement `OutputType`, then you will need to explicitly declare the input and output type names of the concrete types like so:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject, InputObject)]
 #[graphql(concrete(
     name = "SomeGenericTypeOut",
@@ -117,8 +117,8 @@ pub struct SomeGenericType<T: InputType + OutputType> {
 If any part of your input is considered sensitive and you wish to redact it, you can mark it with `secret` directive. For example:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(InputObject)]
 pub struct CredentialsInput {
     username: String,
@@ -132,8 +132,8 @@ pub struct CredentialsInput {
 You can add `#[graphql(flatten)]` to a field to inline keys from the field type into it's parent. For example:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(InputObject)]
 pub struct ChildInput {
     b: String,

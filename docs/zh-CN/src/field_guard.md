@@ -3,8 +3,8 @@
 你可以为`Object`, `SimpleObject`, `ComplexObject`和`Subscription`的字段定义`守卫`，它将在调用字段的 Resolver 函数前执行，如果失败则返回一个错误。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(Eq, PartialEq, Copy, Clone)]
 enum Role {
     Admin,
@@ -35,8 +35,8 @@ impl Guard for RoleGuard {
 用`guard`属性使用它：
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(Eq, PartialEq, Copy, Clone)]
 # enum Role { Admin, Guest, }
 # struct RoleGuard { role: Role, }
@@ -58,8 +58,8 @@ struct Query {
 有时候守卫需要从字段参数中获取值，你需要像下面这样在创建守卫时传递该参数值：
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 struct EqGuard {
     expect: i32,
     actual: i32,

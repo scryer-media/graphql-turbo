@@ -3,12 +3,12 @@
 //! # Examples
 //!
 //! ```rust
-//! use async_graphql::*;
-//! use async_graphql::dataloader::*;
+//! use graphql_turbo::*;
+//! use graphql_turbo::dataloader::*;
 //! use std::collections::{HashSet, HashMap};
 //! use std::convert::Infallible;
-//! use async_graphql::dataloader::Loader;
-//! use async_graphql::runtime::{TokioSpawner, TokioTimer};
+//! use graphql_turbo::dataloader::Loader;
+//! use graphql_turbo::runtime::{TokioSpawner, TokioTimer};
 //!
 //! /// This loader simply converts the integer key into a string value.
 //! struct MyLoader;

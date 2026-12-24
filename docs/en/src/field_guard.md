@@ -3,8 +3,8 @@
 You can define a `guard` for the fields of `Object`, `SimpleObject`, `ComplexObject` and `Subscription`, it will be executed before calling the resolver function, and an error will be returned if it fails.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(Eq, PartialEq, Copy, Clone)]
 enum Role {
     Admin,
@@ -35,8 +35,8 @@ impl Guard for RoleGuard {
 Use it with the `guard` attribute:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(Eq, PartialEq, Copy, Clone)]
 # enum Role { Admin, Guest, }
 # struct RoleGuard { role: Role, }
@@ -58,8 +58,8 @@ struct Query {
 Sometimes guards need to use field parameters, you need to pass the parameter value when creating the guard like this:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 struct EqGuard {
     expect: i32,
     actual: i32,

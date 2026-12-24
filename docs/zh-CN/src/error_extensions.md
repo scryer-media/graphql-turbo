@@ -17,8 +17,8 @@
 Resolver 函数类似这样：
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query {
@@ -55,8 +55,8 @@ async fn parse_with_extensions(&self) -> Result<i32, Error> {
 这将把任何错误转换为具有给定扩展信息的`Error`。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 use std::num::ParseIntError;
 # #[Object]
@@ -75,9 +75,9 @@ async fn parse_with_extensions(&self) -> Result<i32> {
 
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # extern crate thiserror;
-# use async_graphql::*;
+# use graphql_turbo::*;
 #[derive(Debug, thiserror::Error)]
 pub enum MyError {
     #[error("Could not find resource")]
@@ -106,9 +106,9 @@ impl ErrorExtensions for MyError {
 您只需要对错误调用`extend`即可将错误与其提供的扩展信息一起传递，或者通过`extend_with`进一步扩展错误信息。
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # extern crate thiserror;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Debug, thiserror::Error)]
 # pub enum MyError {
 #     #[error("Could not find resource")]
@@ -152,8 +152,8 @@ async fn parse_with_extensions_result(&self) -> Result<i32> {
 
 ```rust,ignore
 # // @todo figure out why this example does not compile!
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query {
@@ -170,8 +170,8 @@ async fn parse_with_extensions(&self) -> Result<i32> {
 由于对所有`&E where E: std::fmt::Display`实现了`ErrorExtensions`和`ResultsExt`，我们可以将扩展链接在一起。
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query {

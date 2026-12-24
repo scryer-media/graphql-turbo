@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
-use async_graphql::{
+use criterion::{Criterion, criterion_group, criterion_main};
+use graphql_turbo::{
     Context, Enum, Error, Interface, Object, OutputType, Result,
     connection::{Connection, Edge, query},
     *,
 };
-use criterion::{Criterion, criterion_group, criterion_main};
 use slab::Slab;
 
 pub struct StarWarsChar {

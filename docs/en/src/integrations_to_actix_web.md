@@ -5,15 +5,15 @@
 When you define your `actix_web::App` you need to pass in the Schema as data. 
 
 ```rust
-# extern crate async_graphql_actix_web;
-# extern crate async_graphql;
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
 # extern crate actix_web;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Default,SimpleObject)]
 # struct Query { a: i32 }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
 use actix_web::{web, HttpRequest, HttpResponse};
-use async_graphql_actix_web::{GraphQLRequest, GraphQLResponse};
+use graphql_turbo_actix_web::{GraphQLRequest, GraphQLResponse};
 async fn index(
     // Schema now accessible here
     schema: web::Data<Schema<Query, EmptyMutation, EmptySubscription>>,
@@ -26,15 +26,15 @@ async fn index(
 ## Subscription example
 
 ```rust
-# extern crate async_graphql_actix_web;
-# extern crate async_graphql;
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
 # extern crate actix_web;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Default,SimpleObject)]
 # struct Query { a: i32 }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
 use actix_web::{web, HttpRequest, HttpResponse};
-use async_graphql_actix_web::GraphQLSubscription;
+use graphql_turbo_actix_web::GraphQLSubscription;
 async fn index_ws(
     schema: web::Data<Schema<Query, EmptyMutation, EmptySubscription>>,
     req: HttpRequest,

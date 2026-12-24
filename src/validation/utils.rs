@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use async_graphql_value::{ConstValue, Value};
+use graphql_turbo_value::{ConstValue, Value};
 
 use crate::{QueryPathSegment, context::QueryPathNode, registry};
 

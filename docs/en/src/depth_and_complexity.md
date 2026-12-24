@@ -58,8 +58,8 @@ You can limit the depth when creating `Schema`. If the query exceeds this limit,
 message `Query is nested too deep` will be returned.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
@@ -87,8 +87,8 @@ You can limit the complexity when creating the `Schema`. If the query exceeds th
 and `Query is too complex` will be returned.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
@@ -106,8 +106,8 @@ In the following code, the complexity of the `value` field is `5`. The complexit
 used to calculate the complexity of the `values` field, and the type of the return value must be `usize`.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 struct Query;
 
 #[Object]

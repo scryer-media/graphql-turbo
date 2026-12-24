@@ -1,7 +1,7 @@
 //! JSON from the bytes of a request to the text of its response, which must be
 //! the same whichever library reads and writes it.
 
-use async_graphql::{
+use graphql_turbo::{
     futures_util::{FutureExt, Stream, StreamExt, stream},
     http::{
         ClientMessage, MultipartOptions, WebSocket, WebSocketProtocols, WsMessage,

@@ -1,21 +1,21 @@
 [package]
 authors = ["sunli <scott_s829@163.com>"]
 categories = ["network-programming", "asynchronous"]
-description = "async-graphql for axum"
-documentation = "https://docs.rs/async-graphql-axum/"
+description = "graphql-turbo for axum"
+documentation = "https://docs.rs/graphql-turbo-axum/"
 edition = "2024"
-homepage = "https://github.com/async-graphql/async-graphql"
+homepage = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql", "axum"]
 license = "MIT OR Apache-2.0"
-name = "async-graphql-axum"
-repository = "https://github.com/async-graphql/async-graphql"
+name = "graphql-turbo-axum"
+repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0-rc.5"
 
 [features]
-sonic-rs = ["async-graphql/sonic-rs"]
+sonic-rs = ["graphql-turbo/sonic-rs"]
 
 [dependencies]
-async-graphql = { workspace = true, features = ["tokio"] }
+graphql-turbo = { workspace = true, features = ["tokio"] }
 
 bytes.workspace = true
 futures-util.workspace = true

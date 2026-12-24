@@ -5,8 +5,8 @@
 下面的例子定义了一个名称为 MyObject 的对象，包含字段`a`和`b`，`c`由于标记为`#[graphql(skip)]`，所以不会映射到 GraphQL。
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 #[derive(SimpleObject)]
 struct MyObject {
@@ -28,8 +28,8 @@ struct MyObject {
 在下面的示例中，创建了两种`SimpleObject`类型：
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct SomeType { a: i32 }
 # #[derive(SimpleObject)]
@@ -62,8 +62,8 @@ type SomeOtherName {
 在其它`Object`中使用具体的泛型类型：
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct SomeType { a: i32 }
 # #[derive(SimpleObject)]
@@ -92,8 +92,8 @@ pub struct YetAnotherObject {
 一些简单的字段，并使用`ComplexObject`宏来定义其他一些需要计算的字段。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 #[graphql(complex)] // 注意：如果你希望 ComplexObject 宏生效，complex 属性是必须的
 struct MyObj {
@@ -112,8 +112,8 @@ impl MyObj {
 ## 同时用于输入和输出
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject, InputObject)]
 #[graphql(input_name = "MyObjInput")] // 注意：你必须用 input_name 属性为输入类型定义一个新的名称，否则将产生一个运行时错误。
 struct MyObj {

@@ -4,14 +4,14 @@ Different from `SimpleObject`, `Object` must have a resolver defined for each fi
 
 **A resolver function has to be asynchronous. The first argument has to be `&self`, the second is an optional `Context` and it is followed by field arguments.**
 
-The resolver is used to get the value of the field. For example, you can query a database and return the result. **The return type of the function is the type of the field.** You can also return a `async_graphql::Result` to return an error if it occurs. The error message will then be sent as query result.
+The resolver is used to get the value of the field. For example, you can query a database and return the result. **The return type of the function is the type of the field.** You can also return a `graphql_turbo::Result` to return an error if it occurs. The error message will then be sent as query result.
 
 You may need access to global data in your query, for example a database connection pool.
 When creating your `Schema`, you can use `SchemaBuilder::data` to configure the global data, and `Context::data` to configure `Context` data.
 The following `value_from_db` function shows how to retrieve a database connection from `Context`.
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # struct Data { pub name: String }
 # struct DbConn {}
 # impl DbConn {
@@ -21,7 +21,7 @@ The following `value_from_db` function shows how to retrieve a database connecti
 # impl DbPool {
 #   fn take(&self) -> DbConn { DbConn {} }    
 # }
-use async_graphql::*;
+use graphql_turbo::*;
 
 struct MyObject {
     value: i32,
@@ -51,9 +51,9 @@ A resolver runs once for each object. With `#[graphql(batch)]` it runs once for 
 This is for fields that every item of a long list has to wait for. The resolver can load everything they need with one call, there is no future per item to make and wake, and the items are written one field at a time.
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # use std::collections::HashMap;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(SimpleObject, Clone)]
 # struct Author { name: String }
 # async fn load_authors(ids: Vec<i32>) -> Result<HashMap<i32, Author>> { Ok(HashMap::new()) }

@@ -7,8 +7,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use async_graphql::{PathSegment, Request, Value, Variables, dynamic::*, value};
 use futures_util::{StreamExt, stream};
+use graphql_turbo::{PathSegment, Request, Value, Variables, dynamic::*, value};
 
 fn query() -> Object {
     Object::new("Query").field(Field::new(

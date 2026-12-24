@@ -2,12 +2,12 @@
 
 Relay's cursor connection specification is designed to provide a consistent method for query paging. For more details on the specification see the [GraphQL Cursor Connections Specification](https://facebook.github.io/relay/graphql/connections.htm)。
 
-Defining a cursor connection in `async-graphql` is very simple, you just call the `connection::query` function and query data in the closure.
+Defining a cursor connection in `graphql-turbo` is very simple, you just call the `connection::query` function and query data in the closure.
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
-use async_graphql::types::connection::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+use graphql_turbo::types::connection::*;
 
 struct Query;
 
@@ -37,7 +37,7 @@ impl Query {
                 (start..end).into_iter().map(|n|
                     Edge::with_additional_fields(n, n as i32, EmptyFields)
             ));
-            Ok::<_, async_graphql::Error>(connection)
+            Ok::<_, graphql_turbo::Error>(connection)
         }).await
     }
 }

@@ -5,10 +5,10 @@
 你也通过可选的`#[graphql]`属性来给字段添加描述，重命名。
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # #[derive(SimpleObject)]
 # struct User { a: i32 }
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(InputObject)]
 struct Coordinate {
@@ -35,8 +35,8 @@ impl Mutation {
 在下面的示例中，创建了两种`InputObject`类型：
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(InputObject)]
 # struct SomeType { a: i32 }
 # #[derive(InputObject)]
@@ -69,8 +69,8 @@ input SomeOtherName {
 在其它`InputObject`中使用具体的泛型类型：
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(InputObject)]
 # struct SomeType { a: i32 }
 # #[derive(InputObject)]

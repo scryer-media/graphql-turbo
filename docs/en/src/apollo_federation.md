@@ -6,11 +6,11 @@ Apollo Federation is a GraphQL architecture for combining multiple GraphQL servi
 
 ## Enabling federation support
 
-`async-graphql` supports all the functionality of Apollo Federation v2. Support will be enabled automatically if any `#[graphql(entity)]` resolvers are found in the schema. To enable it manually, use the `enable_federation` method on the `SchemaBuilder`.
+`graphql-turbo` supports all the functionality of Apollo Federation v2. Support will be enabled automatically if any `#[graphql(entity)]` resolvers are found in the schema. To enable it manually, use the `enable_federation` method on the `SchemaBuilder`.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query {
@@ -35,8 +35,8 @@ This will define the [`@link` directive](https://www.apollographql.com/docs/fede
 ### Example
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct User { id: ID }
 struct Query;
@@ -89,8 +89,8 @@ A single primary key can consist of multiple fields, and even nested fields, you
 In the following example, the primary key of the `User` object is `key { a b }`.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct User { key: Key }
 # #[derive(SimpleObject)]
@@ -139,8 +139,8 @@ There are certain times when you need to reference an entity, but not add any fi
 If you wanted to implement the [products and reviews subgraphs example](https://www.apollographql.com/docs/federation/entities/#referencing-an-entity-without-contributing-fields) from the Apollo Docs, you would create the following types for the reviews subgraph:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 struct Review {
     product: Product,
@@ -159,8 +159,8 @@ This will add the `@key(fields: "id", resolvable: false)` directive to the `Prod
 For more complex entity keys, such as ones with nested fields in compound keys, you can override the fields in the directive as so:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 #[graphql(unresolvable = "id organization { id }")]
 struct User {
@@ -182,8 +182,8 @@ Apply the [`@shareable` directive](https://www.apollographql.com/docs/federation
 
 ### `@shareable` fields
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 #[graphql(complex)]
 struct Position {
@@ -213,8 +213,8 @@ type Position {
 ### `@shareable` type
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 #[graphql(shareable)]
 struct Position {
@@ -237,8 +237,8 @@ type Position @shareable {
 The [`@inaccessible` directive](https://www.apollographql.com/docs/federation/federated-types/federated-directives#inaccessible) is used to omit something from the supergraph schema (e.g., if it's not yet added to all subgraphs which share a `@shareable` type).
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 #[graphql(shareable)]
 struct Position {
@@ -266,8 +266,8 @@ The [`@override` directive](https://www.apollographql.com/docs/federation/federa
 For example, if you add a new "Inventory" subgraph which should take over responsibility for the `inStock` field currently provided by the "Products" subgraph, you might have something like this:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 struct Product {
   id: ID,
@@ -290,8 +290,8 @@ type Product @key(fields: "id") {
 The [`@external` directive](https://www.apollographql.com/docs/federation/federated-types/federated-directives#external) is used to indicate that a field is usually provided by another subgraph, but is sometimes required by this subgraph (when combined with `@requires`) or provided by this subgraph (when combined with `@provides`).
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 struct Product {
   id: ID,
@@ -316,8 +316,8 @@ type Product {
 The [`@provides` directive](https://www.apollographql.com/docs/federation/federated-types/federated-directives#provides) is used to indicate that a field is provided by this subgraph, but only sometimes.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 struct Product {
     id: ID,
@@ -390,8 +390,8 @@ type Product @key(fields: "id") {
 In order to implement this in Rust, we can use the `#[graphql(requires)]` attribute:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 #[graphql(complex)]
 struct Product {
@@ -415,8 +415,8 @@ impl Product {
 Note that we use the GraphQL field name `weightInPounds`, not the Rust field name `weight_in_pounds` in `requires`. To populate those external fields, we add them as arguments in the entity resolver:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct Product {
 #     id: ID,
@@ -453,8 +453,8 @@ We have to put _something_ in place for `size` and `weight_in_pounds` as they ar
 A case where the `@requires` directive can be confusing is when there are nested entities. For example, if we had an `Order` type which contained a `Product`, then we would need an entity resolver like this:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # pub struct Order { id: ID }
 # struct Query;
@@ -483,8 +483,8 @@ type User @tag(name: "team-accounts") {
 You can write code like this:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 #[graphql(tag = "team-accounts")]
 struct User {
@@ -498,8 +498,8 @@ struct User {
 The [`@composeDirective` directive](https://www.apollographql.com/docs/federation/federation-spec/#composedirective) is used to add a custom type system directive to the supergraph schema. Without `@composeDirective`, and [custom type system directives](./custom_directive#type-system-directives) are omitted from the composed supergraph schema. To include a custom type system directive as a composed directive, just add the `composable` attribute to the `#[TypeDirective]` macro:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[TypeDirective(
     location = "Object",
     composable = "https://custom.spec.dev/extension/v1.0",

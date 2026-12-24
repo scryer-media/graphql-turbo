@@ -1,4 +1,4 @@
-use async_graphql_parser::*;
+use graphql_turbo_parser::*;
 
 #[test]
 fn test_recursion_limit() {

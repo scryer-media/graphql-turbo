@@ -6,17 +6,17 @@ To quote the [graphql-spec](https://spec.graphql.org/June2018/#example-fce18):
 > its contents.
 
 ## Example 
-I would recommend on checking out this [async-graphql example](https://github.com/async-graphql/examples/blob/master/actix-web/error-extensions/src/main.rs) as a quickstart.
+I would recommend on checking out this [graphql-turbo example](https://github.com/async-graphql/examples/blob/master/actix-web/error-extensions/src/main.rs) as a quickstart.
 
 ## General Concept
-In `async-graphql` all user-facing errors are cast to the `Error` type which by default provides
+In `graphql-turbo` all user-facing errors are cast to the `Error` type which by default provides
 the error message exposed by `std::fmt::Display`. However, `Error` actually provides an additional information that can extend the error.
 
 A resolver looks like this:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query {
@@ -45,7 +45,7 @@ may then return a response like this:
 
 
 ## ErrorExtensions
-Constructing new `Error`s by hand quickly becomes tedious. That is why `async-graphql` provides
+Constructing new `Error`s by hand quickly becomes tedious. That is why `graphql-turbo` provides
 two convenience traits for casting your errors to the appropriate `Error` with
 extensions.
 
@@ -53,8 +53,8 @@ The easiest way to provide extensions to any error is by calling `extend_with` o
 This will on the fly convert any error into a `Error` with the given extension.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 use std::num::ParseIntError;
 # #[Object]
@@ -72,9 +72,9 @@ If you find yourself attaching extensions to your errors all over the place you 
 implementing the trait on your custom error type directly.
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # extern crate thiserror;
-# use async_graphql::*;
+# use graphql_turbo::*;
 #[derive(Debug, thiserror::Error)]
 pub enum MyError {
     #[error("Could not find resource")]
@@ -104,9 +104,9 @@ This way you only need to call `extend` on your error to deliver the error messa
 Or further extend your error through `extend_with`.
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # extern crate thiserror;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Debug, thiserror::Error)]
 # pub enum MyError {
 #     #[error("Could not find resource")]
@@ -150,8 +150,8 @@ This trait enables you to call `extend_err` directly on results. So the above co
 
 ```rust,ignore
 # // @todo figure out why this example does not compile!
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query {
@@ -168,8 +168,8 @@ we can chain the extension together.
 
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query {

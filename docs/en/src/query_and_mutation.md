@@ -5,8 +5,8 @@
 The query root object is a GraphQL object with a definition similar to other objects. Resolver functions for all fields of the query object are executed concurrently.
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct User { a: i32 }
 
@@ -29,8 +29,8 @@ The mutation root object is also a GraphQL object, but it executes sequentially.
 The following mutation root object provides an example of user registration and login:
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Mutation;
 

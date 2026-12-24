@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use async_graphql::{
+use graphql_turbo::{
     extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery, NextValidation},
     parser::{parse_query, types::ExecutableDocument},
     *,

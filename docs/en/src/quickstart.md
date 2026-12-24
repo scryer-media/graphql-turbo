@@ -4,9 +4,9 @@
 
 ```toml
 [dependencies]
-async-graphql = "4.0"
-async-graphql-actix-web = "4.0" # If you need to integrate into actix-web
-async-graphql-axum = "4.0" # If you need to integrate into axum
+graphql-turbo = "4.0"
+graphql-turbo-actix-web = "4.0" # If you need to integrate into actix-web
+graphql-turbo-axum = "4.0" # If you need to integrate into axum
 ```
 
 ## Write a Schema
@@ -18,8 +18,8 @@ The Schema of a GraphQL contains a required Query, an optional Mutation, and an 
 Here is a simple example where we provide just one query that returns the sum of `a` and `b`.
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -37,8 +37,8 @@ impl Query {
 In our example, there is only a Query without a Mutation or Subscription, so we create the Schema with `EmptyMutation` and `EmptySubscription`, and then call `Schema::execute` to execute the Query.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #
 # struct Query;
 # #[Object]

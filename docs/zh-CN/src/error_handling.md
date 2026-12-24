@@ -11,9 +11,9 @@ type Result<T> = std::result::Result<T, Error>;
 下面是一个例子，解析一个输入的字符串到整数，当解析失败时返回错误，并且附加额外的错误信息。
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # use std::num::ParseIntError;
-use async_graphql::*;
+use graphql_turbo::*;
 
 struct Query;
 
