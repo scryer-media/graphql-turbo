@@ -22,6 +22,6 @@ visibility rule or a depth or complexity limit that a request can get around.
 Include the schema and the request if you can.
 
 This library is a hard fork of
-[graphql-turbo](https://github.com/async-graphql/async-graphql) and is not kept
+[async-graphql](https://github.com/async-graphql/async-graphql) and is not kept
 in step with it. A bug that exists there too is still fixed and released here; we
 do not hold a fix for it, and we do not disclose on its behalf.

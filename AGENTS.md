@@ -5,9 +5,9 @@ These rules apply to every automated agent and every human contributor.
 ## What this repository is
 
 `graphql-turbo` is a GraphQL server library for Rust. It began as a fork of
-[graphql-turbo](https://github.com/async-graphql/async-graphql), MIT OR
+[async-graphql](https://github.com/async-graphql/async-graphql), MIT OR
 Apache-2.0, taken at its commit `82cd1f15` (8.0.0-rc.5). It is a hard fork: it
-is not rebased onto graphql-turbo and nothing is sent back there. The history
+is not rebased onto async-graphql and nothing is sent back there. The history
 is kept, so `git log` and `git blame` still name the original authors. The
 fork was made for three reasons:
 
@@ -17,8 +17,6 @@ fork was made for three reasons:
    build much faster, on small CI machines above all.
 3. **JSON.** sonic-rs as an optional feature for reading and writing JSON,
    next to serde_json.
-
-The crates still have their `graphql-turbo` names.
 
 ## Layout
 
@@ -54,7 +52,7 @@ Every crate is `MIT OR Apache-2.0`.
 
 - **Named sources only.** Code comes from async-graphql, from open pull requests
   to it, from the
-  [yaaytravel/graphql-turbo](https://github.com/yaaytravel/graphql-turbo) fork,
+  [yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) fork,
   or is written here. All of it is `MIT OR Apache-2.0`. A change that cannot
   show where its code came from is not merged.
 - **Taken code keeps its author.** Merge it, or cherry-pick it with the original
@@ -131,7 +129,7 @@ added later, before the release that first contains it.
   `reset --hard`, `clean`, `stash`) in a shared checkout.
 - Branch names use gitflow prefixes: `feature/…`, `bugfix/…`, `hotfix/…`.
 - Do not push. The maintainer pushes. Never push a tag fetched from
-  graphql-turbo: this repository's tags are its own releases.
+  async-graphql: this repository's tags are its own releases.
 - No local path, host name, personal detail or secret in a file or a commit
   message.
 - `cargo xtask ci fmt clippy build test` must pass before a commit is proposed.
