@@ -66,6 +66,8 @@ that commit. async-graphql's own changelog continues below.
   130 of them with `RecursionLimitExceeded`. List types count too.
 - `LruCache` of the data loader and the document cache reserve no memory for
   their capacity. `LruCache::new(0)` holds nothing; it used to panic.
+- An `Upload` that names a file the request does not have is an error; it used to
+  panic.
 - The GraphiQL page writes its values as the script reads them: an endpoint with
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
