@@ -282,7 +282,7 @@ What a crate that uses the library has to change:
 - Releases are made by `.github/workflows/release.yml`, which publishes to
   crates.io through trusted publishing.
 - `cargo xtask compile-bench` measures what a crate with a large schema costs to
-  build.
+  build, and with `--server` also one that serves it over HTTP and WebSockets.
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.

@@ -13,6 +13,8 @@ pub mod part7;
 pub mod part8;
 pub mod part9;
 pub mod query;
+#[cfg(feature = "server")]
+pub mod server;
 
 use graphql_turbo::{
     Request, Response, Schema,
