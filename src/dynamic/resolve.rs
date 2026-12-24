@@ -1,13 +1,12 @@
 use std::{borrow::Cow, pin::Pin};
 
-use async_graphql_derive::SimpleObject;
 use async_graphql_parser::{Positioned, types::Field};
 use futures_util::{Future, FutureExt, future::BoxFuture};
 use indexmap::IndexMap;
 
 use crate::{
     Context, ContextSelectionSet, Error, IntrospectionMode, Name, SDLExportOptions, ServerError,
-    ServerResult, Value,
+    ServerResult, SimpleObject, Value,
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
         field::FieldValueInner,

@@ -94,12 +94,12 @@ impl<'ctx> Visitor<'ctx> for ComplexityCalculate<'ctx, '_> {
 #[cfg(test)]
 #[allow(clippy::diverging_sub_expression)]
 mod tests {
-    use async_graphql_derive::SimpleObject;
     use futures_util::stream::BoxStream;
 
     use super::*;
     use crate::{
-        EmptyMutation, Object, Schema, Subscription, parser::parse_query, validation::visit,
+        EmptyMutation, Object, Schema, SimpleObject, Subscription, parser::parse_query,
+        validation::visit,
     };
 
     struct Query;
