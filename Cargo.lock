@@ -1302,7 +1302,6 @@ dependencies = [
  "bytes",
  "futures-util",
  "graphql-turbo",
- "serde_json",
  "tokio",
  "tokio-util",
  "tower-service",
@@ -1313,20 +1312,22 @@ dependencies = [
 name = "graphql-turbo-codegen"
 version = "8.0.0-rc.5"
 dependencies = [
- "graphql-turbo-generator",
+ "darling",
+ "graphql-turbo-parser",
  "graphql-turbo-pregenerated-core",
- "prettyplease",
+ "heck",
  "proc-macro2",
  "quote",
+ "strum",
  "syn 2.0.119",
- "tempfile",
+ "thiserror",
 ]
 
 [[package]]
 name = "graphql-turbo-derive"
 version = "8.0.0-rc.5"
 dependencies = [
- "graphql-turbo-generator",
+ "graphql-turbo-codegen",
  "proc-macro-crate",
  "proc-macro2",
  "syn 2.0.119",
@@ -1343,22 +1344,19 @@ dependencies = [
  "graphql-turbo-parser",
  "graphql-turbo-value",
  "opentelemetry",
- "serde_json",
 ]
 
 [[package]]
 name = "graphql-turbo-generator"
 version = "8.0.0-rc.5"
 dependencies = [
- "darling",
- "graphql-turbo-parser",
+ "graphql-turbo-codegen",
  "graphql-turbo-pregenerated-core",
- "heck",
+ "prettyplease",
  "proc-macro2",
  "quote",
- "strum",
  "syn 2.0.119",
- "thiserror",
+ "tempfile",
 ]
 
 [[package]]
@@ -1394,9 +1392,11 @@ version = "8.0.0-rc.5"
 dependencies = [
  "bytes",
  "indexmap",
+ "itoa",
  "serde",
  "serde_json",
  "sonic-rs",
+ "zmij",
 ]
 
 [[package]]

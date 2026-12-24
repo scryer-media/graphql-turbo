@@ -9,23 +9,6 @@ use serde::{
 
 use crate::{ConstValue, Name, Number, Value};
 
-/// The token used by `serde_json` to represent raw values.
-///
-/// It should be kept in sync with the following original until made public:
-/// https://github.com/serde-rs/json/blob/b48b9a3a0c09952579e98c8940fe0d1ee4aae588/src/raw.rs#L292
-#[cfg(feature = "raw_value")]
-pub const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
-
-/// The token used by `serde_json` to represent arbitrary-precision numbers
-/// when its `arbitrary_precision` feature is enabled. Because Cargo unifies
-/// features across the whole dependency graph, this can be active even if
-/// this crate's own `serde_json` dependency does not request it, so the
-/// token is handled unconditionally rather than behind a feature of our own.
-///
-/// It should be kept in sync with the following original until made public:
-/// https://github.com/serde-rs/json/blob/b48b9a3a0c09952579e98c8940fe0d1ee4aae588/src/number.rs#L18
-pub(crate) const NUMBER_TOKEN: &str = "$serde_json::private::Number";
-
 impl Serialize for ConstValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -36,17 +19,9 @@ impl Serialize for ConstValue {
             ConstValue::Binary(v) => serializer.serialize_bytes(v),
             ConstValue::Enum(v) => serializer.serialize_str(v),
             ConstValue::List(v) => v.serialize(serializer),
+            #[cfg(feature = "json")]
             ConstValue::Rendered(v) => v.serialize(serializer),
-            ConstValue::Object(v) => {
-                #[cfg(feature = "raw_value")]
-                if v.len() == 1
-                    && let Some(ConstValue::String(v)) = v.get(RAW_VALUE_TOKEN)
-                    && let Ok(v) = serde_json::value::RawValue::from_string(v.clone())
-                {
-                    return v.serialize(serializer);
-                }
-                v.serialize(serializer)
-            }
+            ConstValue::Object(v) => v.serialize(serializer),
         }
     }
 }
@@ -92,7 +67,7 @@ impl<'de> Deserialize<'de> for ConstValue {
             where
                 E: DeError,
             {
-                Ok(Number::from_f64(v).map_or(ConstValue::Null, ConstValue::Number))
+                Ok(Number::read_f64(v).map_or(ConstValue::Null, ConstValue::Number))
             }
 
             #[inline]
@@ -171,17 +146,12 @@ impl<'de> Deserialize<'de> for ConstValue {
                     map.insert(name, value);
                 }
 
-                // `serde_json`'s `arbitrary_precision` feature represents every
-                // fractional (and out-of-range integer) number as a single-entry
-                // map keyed by `NUMBER_TOKEN` instead of calling
-                // `visit_f64`/`visit_i64`/`visit_u64`, because serde's data model
-                // has no arbitrary-precision-number primitive. Unwrap that shape
-                // back into a `Number` here.
+                #[cfg(feature = "serde_json")]
                 if map.len() == 1
-                    && let Some(ConstValue::String(number)) = map.get(NUMBER_TOKEN)
+                    && let Some(ConstValue::String(number)) =
+                        map.get(crate::serde_json_compat::NUMBER_TOKEN)
                 {
-                    return number
-                        .parse::<Number>()
+                    return crate::serde_json_compat::number(number)
                         .map(ConstValue::Number)
                         .map_err(DeError::custom);
                 }
@@ -262,7 +232,7 @@ impl<'de> Deserialize<'de> for Value {
             where
                 E: DeError,
             {
-                Ok(Number::from_f64(v).map_or(Value::Null, Value::Number))
+                Ok(Number::read_f64(v).map_or(Value::Null, Value::Number))
             }
 
             #[inline]
@@ -348,12 +318,12 @@ impl<'de> Deserialize<'de> for Value {
                     }
                 }
 
-                // See the equivalent check in `ConstValue`'s `visit_map` above.
+                #[cfg(feature = "serde_json")]
                 if map.len() == 1
-                    && let Some(Value::String(number)) = map.get(NUMBER_TOKEN)
+                    && let Some(Value::String(number)) =
+                        map.get(crate::serde_json_compat::NUMBER_TOKEN)
                 {
-                    return number
-                        .parse::<Number>()
+                    return crate::serde_json_compat::number(number)
                         .map(Value::Number)
                         .map_err(DeError::custom);
                 }

@@ -16,9 +16,9 @@ cargo xtask ci <check>...
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
           with all of them, and the root crate and the actix-web integration
-          without their default features
-  test    their tests, for which cargo-nextest has to be installed, and their
-          documentation examples
+          with sonic-rs in place of their default features
+  test    their tests, for which cargo-nextest has to be installed, with each
+          JSON library and with both, and their documentation examples
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
   generated
@@ -37,13 +37,13 @@ const CRATES: &[&str] = &[
     "-p",
     "graphql-turbo-derive",
     "-p",
-    "graphql-turbo-generator",
+    "graphql-turbo-codegen",
     "-p",
     "graphql-turbo-pregenerated",
     "-p",
     "graphql-turbo-pregenerated-core",
     "-p",
-    "graphql-turbo-codegen",
+    "graphql-turbo-generator",
     "-p",
     "graphql-turbo-parser",
     "-p",
@@ -54,28 +54,25 @@ const CRATES: &[&str] = &[
     "graphql-turbo-actix-web",
 ];
 
-/// What `test` runs in one build: `CRATES` without the value crate, with the
-/// schema that guards against overflowing the compiler's recursion limit, and
-/// with the tests of this task.
-///
-/// The value crate is tested on its own. Its tests turn on serde_json's
-/// `arbitrary_precision`, which Cargo would turn on for every crate built with
-/// it, and the others are to be tested as a consumer gets them.
+/// What `test` runs in one build: `CRATES`, with the schema that guards against
+/// overflowing the compiler's recursion limit, and with the tests of this task.
 const TESTED: &[&str] = &[
     "-p",
     "graphql-turbo",
     "-p",
     "graphql-turbo-derive",
     "-p",
-    "graphql-turbo-generator",
+    "graphql-turbo-codegen",
     "-p",
     "graphql-turbo-pregenerated",
     "-p",
     "graphql-turbo-pregenerated-core",
     "-p",
-    "graphql-turbo-codegen",
+    "graphql-turbo-generator",
     "-p",
     "graphql-turbo-parser",
+    "-p",
+    "graphql-turbo-value",
     "-p",
     "graphql-turbo-axum",
     "-p",
@@ -101,6 +98,16 @@ const GENERATED: &[&str] = &[
     "--manifest-dir",
     "tests/pregenerated",
 ];
+
+/// The crates that read or write JSON themselves. `test` runs their tests with
+/// both JSON libraries enabled, and again with only one.
+const JSON_CRATES: &[&str] = &["-p", "graphql-turbo", "-p", "graphql-turbo-value"];
+
+/// The features that need `sonic-rs`.
+const SONIC_FEATURES: &[&str] = &["sonic-rs"];
+
+/// The features that need `serde_json`.
+const SERDE_JSON_FEATURES: &[&str] = &["default", "serde_json", "raw_value"];
 
 pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -181,6 +188,8 @@ fn build() -> bool {
             "-p",
             "graphql-turbo",
             "--no-default-features",
+            "--features",
+            "sonic-rs",
         ]])
         & cargo(&[&[
             "build",
@@ -188,26 +197,36 @@ fn build() -> bool {
             "-p",
             "graphql-turbo-actix-web",
             "--no-default-features",
+            "--features",
+            "sonic-rs",
         ]])
 }
 
 fn test() -> bool {
-    let features = tested_features(&manifest());
+    let manifest = manifest();
+    let features = tested_features(&manifest, &[]);
     let features: &[&str] = &["--features", &features];
+    let serde_json = tested_features(&manifest, SONIC_FEATURES);
+    let sonic = tested_features(&manifest, SERDE_JSON_FEATURES);
     cargo(&[
         &["nextest", "run", "--locked"],
         TESTED,
         features,
         &["--no-fail-fast"],
-    ]) & cargo(&[&[
-        "nextest",
-        "run",
-        "--locked",
-        "-p",
-        "graphql-turbo-value",
-        "--all-features",
-        "--no-fail-fast",
-    ]]) & cargo(&[&["nextest", "run", "--locked"], PREGENERATED])
+    ]) & cargo(&[
+        &["nextest", "run", "--locked"],
+        JSON_CRATES,
+        &["--features", &serde_json, "--no-fail-fast"],
+    ]) & cargo(&[
+        &["nextest", "run", "--locked"],
+        JSON_CRATES,
+        &[
+            "--no-default-features",
+            "--features",
+            &sonic,
+            "--no-fail-fast",
+        ],
+    ]) & cargo(&[&["nextest", "run", "--locked"], PREGENERATED])
         & cargo(&[
             &["nextest", "run", "--locked"],
             PREGENERATED,
@@ -248,7 +267,7 @@ fn generated() -> bool {
             "run",
             "--locked",
             "-p",
-            "graphql-turbo-codegen",
+            "graphql-turbo-generator",
             "--no-default-features",
             "--",
             "--check",
@@ -261,10 +280,10 @@ fn manifest() -> String {
     fs::read_to_string("Cargo.toml").expect("read Cargo.toml")
 }
 
-/// The core crate's features that `test` turns on, for `--features`. They are
-/// read from the manifest so that a new feature is tested without a change
-/// here.
-fn tested_features(manifest: &str) -> String {
+/// The core crate's features that `test` turns on, for `--features`, but for
+/// those in `without`. They are read from the manifest so that a new feature is
+/// tested without a change here.
+fn tested_features(manifest: &str, without: &[&str]) -> String {
     manifest
         .lines()
         .skip_while(|line| line.trim() != "[features]")
@@ -273,6 +292,7 @@ fn tested_features(manifest: &str) -> String {
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
         .map(|(name, _)| name.trim())
+        .filter(|name| !without.contains(name))
         .map(|name| format!("graphql-turbo/{name}"))
         .collect::<Vec<_>>()
         .join(",")
@@ -325,8 +345,12 @@ mime = "0.3.17"
     #[test]
     fn features_come_from_the_manifest() {
         assert_eq!(
-            tested_features(MANIFEST),
+            tested_features(MANIFEST, &[]),
             "graphql-turbo/default,graphql-turbo/tempfile,graphql-turbo/string_number"
+        );
+        assert_eq!(
+            tested_features(MANIFEST, &["default"]),
+            "graphql-turbo/tempfile,graphql-turbo/string_number"
         );
     }
 

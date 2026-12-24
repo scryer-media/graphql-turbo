@@ -79,7 +79,7 @@ async fn grouped_root_fragments_complete_combined_selection_once_with_directives
                 ... on Subscription { visible: changed(start: $start) { second @include(if: $more) } }
             }
             fragment Excluded on Subscription { visible: changed(start: $start) { excluded } }
-        "#).variables(Variables::from_json(serde_json::json!({"more": more, "start": 7}))).data(Subscriber("alice"));
+        "#).variables(Variables::from_value(value!({"more": more, "start": 7}))).data(Subscriber("alice"));
         let responses = schema.execute_stream(request).collect::<Vec<_>>().await;
         assert_eq!(responses.len(), 1);
         assert!(responses[0].errors.is_empty(), "{:?}", responses[0]);

@@ -54,8 +54,9 @@
 //!
 //! ## Crate features
 //!
-//! This crate offers the following features, all of which are not activated by
-//! default:
+//! This crate offers the following features, most of which are not activated by
+//! default. One of `serde_json` and `sonic-rs` has to be; to build without
+//! `serde_json`, turn the default features off and `sonic-rs` on.
 //!
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -69,10 +70,11 @@
 //! | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
 //! | **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
 //! | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
-//! | **`raw_value`**                | Support raw values from [`serde_json`](https://crates.io/crates/serde_json)                                                                                                                   |
+//! | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. For other JSON text there is [Rendered::from_json].                                                       |
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
-//! | **`sonic-rs`**                 | Read requests with [`sonic-rs`](https://crates.io/crates/sonic-rs) instead of `serde_json`                                                                                                    |
+//! | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
+//! | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |
 //! | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |
 //! | **`time`**                     | Integrate with the [`time` crate](https://github.com/time-rs/time).                                                                                                                           |
 //! | **`tracing`**                  | Enable the [Tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Tracing.html).                                                                            |
@@ -164,6 +166,9 @@
 #![deny(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(not(any(feature = "serde_json", feature = "sonic-rs")))]
+compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
+
 mod base;
 mod custom_directive;
 mod document_cache;
@@ -217,7 +222,7 @@ pub use futures_util;
 pub use graphql_turbo_parser as parser;
 pub use graphql_turbo_value::{
     ConstValue as Value, DeserializerError, Extensions, JsonWriter, Name, Number, Rendered,
-    SerializerError, Variables, from_value, to_value, value,
+    SerializerError, Variables, from_value, json, to_value, value,
 };
 pub use guard::{Guard, GuardExt};
 #[doc(hidden)]

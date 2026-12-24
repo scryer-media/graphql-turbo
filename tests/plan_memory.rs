@@ -7,7 +7,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Request, Schema, Variables};
+use graphql_turbo::{
+    EmptyMutation, EmptySubscription, Name, Object, Request, Schema, Variables, indexmap,
+};
 
 struct Counting;
 
@@ -112,9 +114,9 @@ async fn plans_take_little_memory() {
     );
     let (_, kept) = run((0..64).map(|bits| {
         let variables = (0..6)
-            .map(|n| (format!("v{n}"), (bits >> n & 1 == 1).into()))
-            .collect::<serde_json::Map<_, _>>();
-        Request::new(&query).variables(Variables::from_json(variables.into()))
+            .map(|n| (Name::new(format!("v{n}")), (bits >> n & 1 == 1).into()))
+            .collect::<indexmap::IndexMap<_, _>>();
+        Request::new(&query).variables(Variables::from_value(variables.into()))
     }))
     .await;
     assert!(kept < 3000 * KB, "skipped fields keep {} KB", kept / KB);

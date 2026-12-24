@@ -14,7 +14,7 @@ struct Query;
 
 #[Object]
 impl Query {
-    async fn echo(&self, value: serde_json::Value) -> serde_json::Value {
+    async fn echo(&self, value: Json<Value>) -> Json<Value> {
         value
     }
 
@@ -34,7 +34,7 @@ struct Subscription;
 
 #[Subscription]
 impl Subscription {
-    async fn echo(&self, value: serde_json::Value) -> impl Stream<Item = serde_json::Value> {
+    async fn echo(&self, value: Json<Value>) -> impl Stream<Item = Json<Value>> {
         stream::iter([value])
     }
 }
@@ -63,6 +63,10 @@ const NUMBERS: &[(&str, &str)] = &[
     ("-9223372036854775808", "-9223372036854775808"),
     ("9223372036854775808", "9223372036854775808"),
     ("18446744073709551615", "18446744073709551615"),
+    // Not every library keeps the sign.
+    ("-0", "0.0"),
+    ("-0.0", "0.0"),
+    ("-0.5", "-0.5"),
     // Past the bounds of integers they are floats.
     ("18446744073709551616", "1.8446744073709552e+19"),
     ("-9223372036854775809", "-9.223372036854776e+18"),
@@ -78,7 +82,9 @@ const NUMBERS: &[(&str, &str)] = &[
 
 #[test]
 fn test_expected_numbers_are_those_of_serde_json() {
-    for (sent, received) in NUMBERS {
+    // It keeps the sign of a negative zero.
+    let known = NUMBERS.iter().filter(|(_, received)| *received != "0.0");
+    for (sent, received) in known {
         let value: serde_json::Value = serde_json::from_str(sent).unwrap();
         assert_eq!(value.to_string(), *received, "{sent}");
     }
@@ -167,22 +173,74 @@ pub async fn test_batch_keeps_its_order_and_that_of_the_fields() {
     );
 }
 
-#[cfg(feature = "raw_value")]
-#[test]
-fn test_raw_values_are_written_as_they_are() {
-    let raw = serde_json::value::RawValue::from_string(r#"{ "b": 1.00 }"#.to_string()).unwrap();
-    let raw = to_value(&raw).unwrap();
+/// An error and data that both have `raw` in them.
+fn check_raw(raw: &Value) {
     let error = Error::new("raw")
         .extend_with(|_, e| e.set("raw", raw.clone()))
         .into_server_error(Pos { line: 1, column: 1 });
     let mut response = Response::from_errors(vec![error]);
-    response.data = raw;
+    response.data = raw.clone();
     assert_eq!(
         String::from_utf8(response.to_json()).unwrap(),
         concat!(
             r#"{"errors":[{"message":"raw","locations":[{"line":1,"column":1}],"#,
             r#""extensions":{"raw":{ "b": 1.00 }}}],"data":{ "b": 1.00 }}"#
         )
+    );
+}
+
+#[tokio::test]
+pub async fn test_raw_json_is_written_as_it_is() {
+    #[derive(serde::Serialize)]
+    struct Outer {
+        raw: Rendered,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn raw(&self) -> Json<Outer> {
+            let raw = Rendered::from_json(r#"{ "b": 1.00 }"#).unwrap();
+            Json(Outer { raw })
+        }
+    }
+
+    check_raw(&Rendered::from_json(r#"{ "b": 1.00 }"#).unwrap().into());
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    assert_eq!(
+        String::from_utf8(schema.execute("{ raw }").await.to_json()).unwrap(),
+        r#"{"data":{"raw":{"raw":{ "b": 1.00 }}}}"#
+    );
+}
+
+#[cfg(feature = "raw_value")]
+#[test]
+fn test_raw_values_are_written_as_they_are() {
+    let raw = serde_json::value::RawValue::from_string(r#"{ "b": 1.00 }"#.to_string()).unwrap();
+    check_raw(&to_value(&raw).unwrap());
+}
+
+#[cfg(feature = "serde_json")]
+#[tokio::test]
+pub async fn test_serde_json_values_are_scalars() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn echo(&self, value: serde_json::Value) -> serde_json::Value {
+            value
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let request = Request::new("query($v: JSON!) { echo(value: $v) }").variables(
+        Variables::from_json(serde_json::json!({"v": {"a": [1.5, -1, null, "x"]}})),
+    );
+    assert_eq!(
+        String::from_utf8(schema.execute(request).await.to_json()).unwrap(),
+        r#"{"data":{"echo":{"a":[1.5,-1,null,"x"]}}}"#
     );
 }
 
@@ -197,35 +255,76 @@ async fn rejected(body: &[u8]) -> ParseRequestError {
 
 #[tokio::test]
 pub async fn test_bad_bodies() {
-    let deep = format!(
-        r#"{{"query":"hunter2","variables":{{"v":{}{}}}}}"#,
-        "[".repeat(300),
-        "]".repeat(300)
-    );
-    for body in [
-        &b""[..],
-        b"{\"query\":\"hunter2",
-        b"{\"query\":\"{ a }\",\n\"hunter2\": hunter2}",
-        b"{\"query\":\"hunter2\"} hunter2",
-        b"{\"query\":\"hunter2\",}",
-        b"{\"query\":[\"hunter2\"]}",
-        b"{\"query\":\"hunter2\xff\"}",
-        br#"{"query":"hunter2\ud800"}"#,
-        br#"{"query":"hunter2","variables":{"v":1e999}}"#,
-        br#"{"query":"hunter2","variables":{"v":01}}"#,
-        deep.as_bytes(),
+    let deep = |field: &str| {
+        let (open, close) = ("[".repeat(127), "]".repeat(127));
+        format!(r#"{{"query":"hunter2","{field}":{open}{close}}}"#)
+    };
+    let (deep, deep_unknown) = (deep("variables"), deep("other"));
+    for (body, expected) in [
+        (&b""[..], "unexpected end of JSON at line 1 column 1"),
+        (
+            b"{\"query\":\"hunter2",
+            "unexpected end of JSON at line 1 column 18",
+        ),
+        (
+            b"{\"query\":\"{ a }\",\n\"hunter2\": hunter2}",
+            "invalid JSON at line 2 column 12",
+        ),
+        (
+            b"{\"query\":\"hunter2\"} hunter2",
+            "invalid JSON at line 1 column 21",
+        ),
+        (
+            b"{\"query\":\"hunter2\",}",
+            "invalid JSON at line 1 column 20",
+        ),
+        (
+            b"{\"query\":[\"hunter2\"]}",
+            "JSON does not have the expected structure",
+        ),
+        (
+            b"{\"query\":\"hunter2\xff\"}",
+            "invalid JSON at line 1 column 18",
+        ),
+        (
+            br#"{"query":"hunter2\ud800"}"#,
+            "invalid JSON at line 1 column 24",
+        ),
+        (
+            br#"{"query":"hunter2","variables":{"v":1e999}}"#,
+            "JSON number is out of range at line 1 column 37",
+        ),
+        (
+            br#"{"query":"hunter2","variables":{"v":01}}"#,
+            "invalid JSON at line 1 column 38",
+        ),
+        (
+            deep.as_bytes(),
+            "JSON is nested too deep at line 1 column 158",
+        ),
+        (
+            deep_unknown.as_bytes(),
+            "JSON is nested too deep at line 1 column 154",
+        ),
     ] {
         let ParseRequestError::InvalidRequest(err) = rejected(body).await else {
             panic!("{}", String::from_utf8_lossy(body));
         };
         assert!(err.source().is_none());
-        assert!(err.downcast_ref::<serde_json::Error>().is_some());
+        assert!(err.is::<json::Error>());
+        assert_eq!(
+            err.to_string(),
+            expected,
+            "{}",
+            String::from_utf8_lossy(body)
+        );
     }
 
     let ParseRequestError::InvalidRequest(err) = rejected(b"{\n\"hunter2\": hunter2}").await else {
         panic!("not an invalid request");
     };
-    assert_eq!(err.downcast_ref::<serde_json::Error>().unwrap().line(), 2);
+    let err = err.downcast_ref::<json::Error>().unwrap();
+    assert_eq!((err.line(), err.column()), (2, 12));
 }
 
 #[tokio::test]
@@ -236,7 +335,8 @@ pub async fn test_an_empty_list_is_an_empty_request() {
 
 #[tokio::test]
 pub async fn test_deep_variables() {
-    let deep = format!("{}{}", "[".repeat(100), "]".repeat(100));
+    // The body and its variables are two more.
+    let deep = format!("{}{}", "[".repeat(125), "]".repeat(125));
     let body = format!(
         r#"{{"query":"query($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":{deep}}}}}"#
     );
@@ -349,15 +449,14 @@ fn test_bad_websocket_messages() {
     }
 
     let err = ClientMessage::from_bytes("{\n\"type\": }").err().unwrap();
-    assert_eq!(err.line(), 2);
+    assert_eq!(err.to_string(), "invalid JSON at line 2 column 9");
 }
 
-#[cfg(feature = "sonic-rs")]
 #[test]
 fn test_errors_do_not_quote_values() {
     let err = ClientMessage::from_bytes(r#"{"type":"hunter2"}"#)
         .err()
         .unwrap();
     assert!(!err.to_string().contains("hunter2"), "{err}");
-    assert_eq!(err.line(), 1);
+    assert_eq!(err.kind(), json::ErrorKind::Structure);
 }

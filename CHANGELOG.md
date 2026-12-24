@@ -30,10 +30,30 @@ that commit. async-graphql's own changelog continues below.
 - Upstream pull request 1861: Avoid DataLoader stalls under concurrent list resolution
 - Upstream pull request 1864: Pin GraphiQL CDN dependencies to compatible versions
 
+### Taken from the yaaytravel fork
+
+The compile-time and runtime work of
+[yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) is
+merged in full, at its commit `17cd1ae4`, with its authors' history kept. Thanks
+to its authors, Yaai and Christian Kjær. It brings:
+
+- A type-erased executor and a query plan, so a crate that defines a schema
+  compiles much less code for each of its types.
+- Static registry tables in place of code that builds the registry.
+- An optional document cache (`SchemaBuilder::document_cache`).
+- A fast parser for common queries, with the grammar as the fallback.
+- Responses written straight to JSON text (`JsonWriter`, `Rendered`) instead of
+  through a tree of values.
+- Batch resolvers, `#[graphql(batch)]`.
+- A rewritten `DataLoader`.
+- The `boxed-trait` feature is removed.
+
+Changes made to that work since are listed in the sections below.
+
 ### Compile time
 
 - The macros can use output that was generated ahead of time. The new
-  `graphql-turbo-codegen` tool writes it to `graphql_generated`, to be committed
+  `graphql-turbo-generator` tool writes it to `graphql_generated`, to be committed
   with the crate. A crate that has it turns the new `macros` feature off and
   then builds without the code generator and its dependencies.
 - `macros` is a default feature. A crate that turns the default features off and

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use graphql_turbo_codegen::{Error, Options, check, generate, verify};
+use graphql_turbo_generator::{Error, Options, check, generate, verify};
 
 const SOURCE: &str = "
 use graphql_turbo::*;
@@ -130,7 +130,7 @@ fn committed_output_is_up_to_date() {
         let report = verify(&options).unwrap();
         assert!(
             report.is_up_to_date(),
-            "run `cargo run -p graphql-turbo-codegen -- --manifest-dir {dir}`: {report:?}"
+            "run `cargo run -p graphql-turbo-generator -- --manifest-dir {dir}`: {report:?}"
         );
         assert!(check(&options).unwrap().is_up_to_date());
     }
