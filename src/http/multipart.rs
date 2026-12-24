@@ -1,71 +1,48 @@
-use std::{
-    collections::HashMap,
-    io,
-    pin::Pin,
-    task::{Context, Poll},
-};
+use std::collections::HashMap;
 
-use futures_util::{io::AsyncRead, stream::Stream};
 use graphql_turbo_value::json;
-use multer::{Constraints, Multipart, SizeLimit};
-use pin_project_lite::pin_project;
 
-use super::MultipartOptions;
+use super::{MultipartOptions, multipart_reader::MultipartReader};
 use crate::{BatchRequest, ParseRequestError, UploadValue};
 
 pub(super) async fn receive_batch_multipart(
     body: super::DynBody<'_>,
-    boundary: String,
+    boundary: &str,
     opts: MultipartOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
-    let mut multipart = Multipart::with_constraints(
-        ReaderStream::new(body),
-        boundary,
-        Constraints::new().size_limit({
-            let mut limit = SizeLimit::new();
-            if let (Some(max_file_size), Some(max_num_files)) =
-                (opts.max_file_size, opts.max_num_files)
-            {
-                limit = limit.whole_stream(max_file_size.saturating_mul(max_num_files) as u64);
-            }
-            if let Some(max_file_size) = opts.max_file_size {
-                limit = limit.per_field(max_file_size as u64);
-            }
-            limit
-        }),
-    );
+    let mut multipart = MultipartReader::new(body, boundary, opts)?;
 
     let mut request = None;
     let mut map = None;
     let mut files = Vec::new();
 
-    while let Some(field) = multipart.next_field().await? {
-        match field.name() {
+    while let Some(part) = multipart.next_part().await? {
+        match part.name.as_deref() {
             Some("operations") => {
                 // A part can have a content type of its own.
-                if let Some(content_type) = field.content_type()
+                if let Some(content_type) = &part.content_type
                     && content_type.type_() == mime::MULTIPART
                 {
                     return Err(ParseRequestError::InvalidRequest(
                         "a multipart request inside a multipart request".into(),
                     ));
                 }
-                let body = field.bytes().await?;
+                let body = multipart.content().await?;
                 request = Some(super::parse_batch(&body)?);
             }
             Some("map") => {
-                let map_bytes = field.bytes().await?;
-
+                let body = multipart.content().await?;
                 map = Some(
-                    json::from_slice::<HashMap<String, Vec<String>>>(&map_bytes)
+                    json::from_slice::<HashMap<String, Vec<String>>>(&body)
                         .map_err(|e| ParseRequestError::InvalidFilesMap(Box::new(e)))?,
                 );
             }
             _ => {
-                if let Some(name) = field.name().map(ToString::to_string)
-                    && let Some(filename) = field.file_name().map(ToString::to_string)
-                {
-                    let content_type = field.content_type().map(ToString::to_string);
+                if let (Some(name), Some(filename)) = (part.name, part.filename) {
+                    if opts.max_num_files.is_some_and(|max| files.len() >= max) {
+                        return Err(ParseRequestError::PayloadTooLarge);
+                    }
+                    let content_type = part.content_type.map(|mime| mime.to_string());
 
                     #[cfg(feature = "tempfile")]
                     let content = {
@@ -74,23 +51,16 @@ pub(super) async fn receive_batch_multipart(
                         use blocking::Unblock;
                         use futures_util::{AsyncSeekExt, AsyncWriteExt};
 
-                        let mut field = field;
-
-                        let mut file =
-                            Unblock::new(tempfile::tempfile().map_err(ParseRequestError::Io)?);
-                        while let Some(chunk) = field.chunk().await? {
-                            file.write_all(&chunk)
-                                .await
-                                .map_err(ParseRequestError::Io)?;
+                        let mut file = Unblock::new(tempfile::tempfile()?);
+                        while let Some(chunk) = multipart.chunk().await? {
+                            file.write_all(chunk).await?;
                         }
-                        file.seek(SeekFrom::Start(0))
-                            .await
-                            .map_err(ParseRequestError::Io)?;
+                        file.seek(SeekFrom::Start(0)).await?;
                         file.into_inner().await
                     };
 
                     #[cfg(not(feature = "tempfile"))]
-                    let content = field.bytes().await?;
+                    let content = bytes::Bytes::from(multipart.content().await?);
 
                     files.push((name, filename, content_type, content));
                 }
@@ -135,36 +105,4 @@ pub(super) async fn receive_batch_multipart(
     }
 
     Ok(request)
-}
-
-pin_project! {
-    pub(crate) struct ReaderStream<T> {
-        buf: [u8; 2048],
-        #[pin]
-        reader: T,
-    }
-}
-
-impl<T> ReaderStream<T> {
-    pub(crate) fn new(reader: T) -> Self {
-        Self {
-            buf: [0; 2048],
-            reader,
-        }
-    }
-}
-
-impl<T: AsyncRead> Stream for ReaderStream<T> {
-    type Item = io::Result<Vec<u8>>;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Self::Item>> {
-        let this = self.project();
-
-        Poll::Ready(
-            match futures_util::ready!(this.reader.poll_read(cx, this.buf)?) {
-                0 => None,
-                size => Some(Ok(this.buf[..size].to_vec())),
-            },
-        )
-    }
 }

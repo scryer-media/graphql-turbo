@@ -1,13 +1,43 @@
 /// The limits of a multipart request.
 ///
 /// Such requests are accepted with the `multipart` feature only.
-#[derive(Default, Clone, Copy)]
+///
+/// A request that goes past the size or the number of files is refused with
+/// [`ParseRequestError::PayloadTooLarge`](crate::ParseRequestError::PayloadTooLarge),
+/// and one that goes past another limit with the
+/// [`MultipartError`](crate::MultipartError) of that limit.
+#[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct MultipartOptions {
-    /// The maximum file size.
+    /// The maximum file size, in bytes. It holds for every other part as well.
+    /// There is none by default.
     pub max_file_size: Option<usize>,
-    /// The maximum number of files.
+    /// The maximum number of files. There is none by default, but a file is a
+    /// part.
     pub max_num_files: Option<usize>,
+    /// The maximum number of parts, 10,000 by default.
+    pub max_num_parts: usize,
+    /// The maximum size of all headers of one part, in bytes, 64 KiB by default.
+    /// It also bounds what may stand before the first part, and the spaces after
+    /// a boundary.
+    pub max_header_size: usize,
+    /// The maximum number of headers of one part, 64 by default.
+    pub max_num_headers: usize,
+    /// The maximum length of the name of a part, in bytes, 4 KiB by default.
+    pub max_name_length: usize,
+}
+
+impl Default for MultipartOptions {
+    fn default() -> Self {
+        Self {
+            max_file_size: None,
+            max_num_files: None,
+            max_num_parts: 10_000,
+            max_header_size: 64 * 1024,
+            max_num_headers: 64,
+            max_name_length: 4 * 1024,
+        }
+    }
 }
 
 impl MultipartOptions {
@@ -25,6 +55,42 @@ impl MultipartOptions {
     pub fn max_num_files(self, n: usize) -> Self {
         MultipartOptions {
             max_num_files: Some(n),
+            ..self
+        }
+    }
+
+    /// Set maximum number of parts.
+    #[must_use]
+    pub fn max_num_parts(self, n: usize) -> Self {
+        MultipartOptions {
+            max_num_parts: n,
+            ..self
+        }
+    }
+
+    /// Set maximum size of all headers of one part.
+    #[must_use]
+    pub fn max_header_size(self, size: usize) -> Self {
+        MultipartOptions {
+            max_header_size: size,
+            ..self
+        }
+    }
+
+    /// Set maximum number of headers of one part.
+    #[must_use]
+    pub fn max_num_headers(self, n: usize) -> Self {
+        MultipartOptions {
+            max_num_headers: n,
+            ..self
+        }
+    }
+
+    /// Set maximum length of the name of a part.
+    #[must_use]
+    pub fn max_name_length(self, length: usize) -> Self {
+        MultipartOptions {
+            max_name_length: length,
             ..self
         }
     }
