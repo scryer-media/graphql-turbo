@@ -130,3 +130,34 @@ async fn test_extensions_see_every_document() {
     }
     assert_eq!(count.load(Ordering::Relaxed), 3);
 }
+
+#[tokio::test]
+async fn test_repeated_query_uses_variable_defaults() {
+    let schema = schema().finish();
+    let query = "
+        query A($skip: Boolean = true) { double(n: 1) name @skip(if: $skip) }
+        query B($skip: Boolean = false) { double(n: 1) name @skip(if: $skip) }
+    ";
+    let short = value!({ "double": 2 });
+    let long = value!({ "double": 2, "name": "query" });
+    for (operation, variables, expected) in [
+        ("A", value!({}), &short),
+        ("B", value!({}), &long),
+        ("A", value!({ "skip": false }), &long),
+        ("B", value!({ "skip": true }), &short),
+        ("A", value!({}), &short),
+        ("B", value!({}), &long),
+    ] {
+        let data = schema
+            .execute(
+                Request::new(query)
+                    .operation_name(operation)
+                    .variables(Variables::from_value(variables)),
+            )
+            .await
+            .into_result()
+            .unwrap()
+            .data;
+        assert_eq!(&data, expected);
+    }
+}

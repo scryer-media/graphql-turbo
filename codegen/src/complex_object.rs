@@ -15,8 +15,8 @@ use crate::{
     utils::{
         GeneratorResult, extract_input_args, gen_deprecation, gen_directive_calls,
         gen_resolve_field_value, generate_default, generate_guards, get_cfg_attrs, get_crate_path,
-        get_rustdoc, get_type_path_and_name, parse_complexity_expr, parse_graphql_attrs,
-        remove_graphql_attrs, visible_fn,
+        get_rustdoc, get_type_path_and_name, is_option_type, parse_complexity_expr,
+        parse_graphql_attrs, remove_graphql_attrs, visible_fn,
     },
 };
 
@@ -64,7 +64,10 @@ pub fn generate(
 
                     let should_create_context = new_impl.sig.inputs.iter().nth(1).is_none_or(|x| {
                         if let FnArg::Typed(pat) = x
-                            && let Type::Reference(TypeReference { elem, .. }) = &*pat.ty
+                            && let Type::Reference(TypeReference { elem, .. }) = (match &*pat.ty {
+                                Type::Group(group) => &*group.elem,
+                                ty => ty,
+                            })
                             && let Type::Path(path) = elem.as_ref()
                         {
                             return path.path.segments.last().unwrap().ident != "Context";
@@ -625,32 +628,68 @@ pub fn generate(
                 }
             };
 
-            let guard_map_err = quote! {
+            let field_nullable = is_option_type(&schema_ty);
+
+            // For the async case, the guard lives inside `async move { ... }`, so
+            // it must always use the non-nullable `?` form.  Nullable error
+            // catching is done *after* the async block for the async path.
+            let async_guard_map_err = quote! {
                 .map_err(|err| err.into_server_error(ctx.item.pos))
             };
-            let guard = match method_args.guard.as_ref().or(object_args.guard.as_ref()) {
-                Some(code) => Some(generate_guards(&crate_name, code, guard_map_err)?),
+            let async_guard = match method_args.guard.as_ref().or(object_args.guard.as_ref()) {
+                Some(code) => Some(generate_guards(
+                    &crate_name,
+                    code,
+                    async_guard_map_err,
+                    false,
+                )?),
                 None => None,
             };
 
-            let resolve_value = gen_resolve_field_value(&crate_name, quote!(&obj), true);
+            // For the non-async case, the guard is at the resolve_field level,
+            // so the nullable form (if let Err …) works directly.
+            let sync_guard_map_err = quote! {
+                .map_err(|err| ctx.set_error_path(err.into_server_error(ctx.item.pos)))
+            };
+            let sync_guard = match method_args.guard.as_ref().or(object_args.guard.as_ref()) {
+                Some(code) => Some(generate_guards(
+                    &crate_name,
+                    code,
+                    sync_guard_map_err,
+                    field_nullable,
+                )?),
+                None => None,
+            };
+
+            // An async resolver's errors have their paths already.
+            let resolve_value = gen_resolve_field_value(&crate_name, quote!(&obj), !is_async);
+            // Whether a failed guard makes the field null rather than its object.
+            let null_on_error = field_nullable && async_guard.is_some();
             let resolve_block = if is_async {
+                let on_error = if null_on_error {
+                    quote! {{
+                        ctx.add_error(err);
+                        return ::std::result::Result::Ok(::std::option::Option::Some(#crate_name::Value::Null));
+                    }}
+                } else {
+                    quote!(return ::std::result::Result::Err(err))
+                };
                 quote! {
                     let f = async move {
                         #(#get_params)*
-                        #guard
+                        #async_guard
                         #resolve_obj
                     };
-                    let obj = f.await.map_err(|err| ctx.set_error_path(err))?;
-                    let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-                    return #crate_name::OutputType::resolve(&obj, &ctx_obj, ctx.item)
-                        .await
-                        .map(::std::option::Option::Some);
+                    let obj = match f.await.map_err(|err| ctx.set_error_path(err)) {
+                        ::std::result::Result::Ok(obj) => obj,
+                        ::std::result::Result::Err(err) => #on_error,
+                    };
+                    return #resolve_value;
                 }
             } else {
                 quote! {
                     #(#get_params)*
-                    #guard
+                    #sync_guard
                     let obj = #resolve_obj.map_err(|err| ctx.set_error_path(err))?;
                     return #resolve_value;
                 }
@@ -659,15 +698,25 @@ pub fn generate(
             if method_args.batch {
                 let slot = batch_fields.len() as u16;
                 let values = batch_call(quote!(objects));
+                let on_error = if null_on_error {
+                    quote!(::std::result::Result::Ok(
+                        #crate_name::resolver_utils::null_batch_values(ctx, paths, err)
+                    ))
+                } else {
+                    quote!(::std::result::Result::Err(err))
+                };
                 batch_resolvers.push(quote! {
                     #slot => ::std::boxed::Box::pin(async move {
                         let ctx = &ctx;
                         let values = async move {
                             #(#get_params)*
-                            #guard
+                            #async_guard
                             ::std::result::Result::Ok::<_, #crate_name::ServerError>(#values)
                         };
-                        let values = values.await?;
+                        let values = match values.await {
+                            ::std::result::Result::Ok(values) => values,
+                            ::std::result::Result::Err(err) => return #on_error,
+                        };
                         #crate_name::resolver_utils::resolve_batch_values(ctx, paths, values).await
                     }),
                 });

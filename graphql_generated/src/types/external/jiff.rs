@@ -16,7 +16,7 @@ impl crate::InputType for Date {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Date"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -28,7 +28,7 @@ impl crate::InputType for Date {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -59,7 +59,7 @@ impl crate::OutputType for Date {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Date"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -71,7 +71,7 @@ impl crate::OutputType for Date {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -114,7 +114,7 @@ impl crate::InputType for Time {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Time"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -126,7 +126,7 @@ impl crate::InputType for Time {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -157,7 +157,7 @@ impl crate::OutputType for Time {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Time"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -169,7 +169,7 @@ impl crate::OutputType for Time {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -212,7 +212,7 @@ impl crate::InputType for Timestamp {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("DateTime"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -228,7 +228,7 @@ impl crate::InputType for Timestamp {
                             "https://datatracker.ietf.org/doc/html/rfc3339",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -259,7 +259,7 @@ impl crate::OutputType for Timestamp {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("DateTime"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -275,7 +275,7 @@ impl crate::OutputType for Timestamp {
                             "https://datatracker.ietf.org/doc/html/rfc3339",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -318,7 +318,7 @@ impl crate::InputType for Zoned {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("ZonedDateTime"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -334,7 +334,7 @@ impl crate::InputType for Zoned {
                             "https://datatracker.ietf.org/doc/html/rfc8536",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -365,7 +365,7 @@ impl crate::OutputType for Zoned {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("ZonedDateTime"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -381,7 +381,7 @@ impl crate::OutputType for Zoned {
                             "https://datatracker.ietf.org/doc/html/rfc8536",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -424,7 +424,7 @@ impl crate::InputType for Span {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Duration"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -440,7 +440,7 @@ impl crate::InputType for Span {
                             "https://en.wikipedia.org/wiki/ISO_8601#Durations",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -471,7 +471,7 @@ impl crate::OutputType for Span {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Duration"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -487,7 +487,7 @@ impl crate::OutputType for Span {
                             "https://en.wikipedia.org/wiki/ISO_8601#Durations",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

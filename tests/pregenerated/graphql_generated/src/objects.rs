@@ -700,9 +700,15 @@ impl ::async_graphql::ComplexObject for Thing {
                     ::async_graphql::ServerError,
                 >(self.price(ctx, times).await)
             };
-            let obj = f.await.map_err(|err| ctx.set_error_path(err))?;
-            let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-            return ::async_graphql::OutputType::resolve(&obj, &ctx_obj, ctx.item)
+            let obj = match f.await.map_err(|err| ctx.set_error_path(err)) {
+                ::std::result::Result::Ok(obj) => obj,
+                ::std::result::Result::Err(err) => return ::std::result::Result::Err(err),
+            };
+            return ::async_graphql::OutputType::resolve(
+                    &obj,
+                    &ctx.with_selection_set(&ctx.item.node.selection_set),
+                    ctx.item,
+                )
                 .await
                 .map(::std::option::Option::Some);
         }
@@ -716,9 +722,15 @@ impl ::async_graphql::ComplexObject for Thing {
                     })
                 }
             };
-            let obj = f.await.map_err(|err| ctx.set_error_path(err))?;
-            let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-            return ::async_graphql::OutputType::resolve(&obj, &ctx_obj, ctx.item)
+            let obj = match f.await.map_err(|err| ctx.set_error_path(err)) {
+                ::std::result::Result::Ok(obj) => obj,
+                ::std::result::Result::Err(err) => return ::std::result::Result::Err(err),
+            };
+            return ::async_graphql::OutputType::resolve(
+                    &obj,
+                    &ctx.with_selection_set(&ctx.item.node.selection_set),
+                    ctx.item,
+                )
                 .await
                 .map(::std::option::Option::Some);
         }
@@ -732,9 +744,15 @@ impl ::async_graphql::ComplexObject for Thing {
                     })
                 }
             };
-            let obj = f.await.map_err(|err| ctx.set_error_path(err))?;
-            let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-            return ::async_graphql::OutputType::resolve(&obj, &ctx_obj, ctx.item)
+            let obj = match f.await.map_err(|err| ctx.set_error_path(err)) {
+                ::std::result::Result::Ok(obj) => obj,
+                ::std::result::Result::Err(err) => return ::std::result::Result::Err(err),
+            };
+            return ::async_graphql::OutputType::resolve(
+                    &obj,
+                    &ctx.with_selection_set(&ctx.item.node.selection_set),
+                    ctx.item,
+                )
                 .await
                 .map(::std::option::Option::Some);
         }

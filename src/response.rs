@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use async_graphql_value::JsonPieces;
+use async_graphql_value::{JsonPieces, json};
 use serde::{Deserialize, Serialize};
 
 use crate::{CacheControl, Result, ServerError, Value};
@@ -132,9 +132,8 @@ impl Response {
         out.push(b'{');
         if !self.errors.is_empty() {
             out.extend_from_slice(b"\"errors\":");
-            // An error is made of strings, numbers and values, which all
-            // serialize, and memory does not fail to take them.
-            let _ = serde_json::to_writer(&mut *out, &self.errors);
+            // The extensions of an error can hold any value.
+            json::write_any(out, &self.errors);
             out.push(b',');
         }
         out.extend_from_slice(b"\"data\":");
@@ -148,7 +147,7 @@ impl Response {
                 if idx > 0 {
                     out.push(b',');
                 }
-                let _ = serde_json::to_writer(&mut *out, name);
+                json::write_str(out, name);
                 out.push(b':');
                 value.write_json(out);
             }

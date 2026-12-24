@@ -16,7 +16,7 @@ impl crate::InputType for IpAddr {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("IpAddr"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -40,7 +40,7 @@ impl crate::InputType for IpAddr {
                             "https://en.wikipedia.org/wiki/IP_address",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -71,7 +71,7 @@ impl crate::OutputType for IpAddr {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("IpAddr"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -95,7 +95,7 @@ impl crate::OutputType for IpAddr {
                             "https://en.wikipedia.org/wiki/IP_address",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

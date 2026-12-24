@@ -15,8 +15,9 @@ use crate::{
     utils::{
         GeneratorResult, extract_input_args, gen_deprecation, gen_directive_calls,
         gen_erased_container, gen_resolve_field_value, generate_default, generate_guards,
-        get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name, is_trait_object,
-        parse_complexity_expr, parse_graphql_attrs, remove_graphql_attrs, visible_fn,
+        get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name, is_option_type,
+        is_trait_object, parse_complexity_expr, parse_graphql_attrs, remove_graphql_attrs,
+        visible_fn,
     },
     validators::Validators,
 };
@@ -127,7 +128,10 @@ pub fn generate(
 
                     let should_create_context = new_impl.sig.inputs.iter().nth(1).is_none_or(|x| {
                         if let FnArg::Typed(pat) = x
-                            && let Type::Reference(TypeReference { elem, .. }) = &*pat.ty
+                            && let Type::Reference(TypeReference { elem, .. }) = (match &*pat.ty {
+                                Type::Group(group) => &*group.elem,
+                                ty => ty,
+                            })
                             && let Type::Path(path) = elem.as_ref()
                         {
                             return path.path.segments.last().unwrap().ident != "Context";
@@ -735,8 +739,11 @@ pub fn generate(
                 let guard_map_err = quote! {
                     .map_err(|err| ctx.set_error_path(err.into_server_error(ctx.item.pos)))
                 };
+                let field_nullable = is_option_type(&schema_ty);
                 let guard = match method_args.guard.as_ref().or(object_args.guard.as_ref()) {
-                    Some(code) => generate_guards(&crate_name, code, guard_map_err)?,
+                    Some(code) => {
+                        generate_guards(&crate_name, code, guard_map_err, field_nullable)?
+                    }
                     None => Default::default(),
                 };
 

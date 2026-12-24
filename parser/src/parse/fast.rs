@@ -12,7 +12,7 @@ use std::collections::{HashMap, hash_map};
 
 use async_graphql_value::{Name, Number, Value};
 
-use super::executable::MAX_RECURSION_DEPTH;
+use super::MAX_RECURSION_DEPTH;
 use crate::{
     pos::{Pos, Positioned},
     types::*,
@@ -423,13 +423,6 @@ impl<'a> Cursor<'a> {
                 "true" => Value::Boolean(true),
                 "false" => Value::Boolean(false),
                 "null" => Value::Null,
-                // The grammar reads "nullable" as "null" and "able".
-                word if ["true", "false", "null"]
-                    .iter()
-                    .any(|k| word.starts_with(k)) =>
-                {
-                    return None;
-                }
                 word => Value::Enum(Name::new(word)),
             },
         })
@@ -536,6 +529,7 @@ mod tests {
             "{ ...on A{b} ... @include(if:true){c} ...onA ...{d} ... on\tB @x{e} }",
             "{ a(b:{c:[true,false,null,X,\"\u{e6} x\",\"\"],d:{}}) \u{0}}",
             "{ a(b:\"\u{1f600}\") c }",
+            "query($v: E = trueish) { a(b: nullable, c: [falsey, null_], d: {e: true_}) }",
             "query($v: [[Int]!]) { a(b: $v, c: 9223372036854775807, d: 1.0) }",
         ] {
             assert_eq!(check(input), !input.contains('\0'), "{input}");
@@ -567,7 +561,6 @@ mod tests {
             "fragment A on B{c}",
             "{a} fragment on on B{c}",
             "{a} fragment A on B{c} fragment A on B{c}",
-            "{a(b:nullable)}",
             "{a(b:01)}",
             "{a(b:1x)}",
             "{a(b:1.)}",

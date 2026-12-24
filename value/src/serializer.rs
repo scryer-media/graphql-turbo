@@ -6,7 +6,7 @@ use serde::{
     ser::{self, Impossible},
 };
 
-use crate::{ConstValue, Name, Number};
+use crate::{ConstValue, Name, Number, value_serde::NUMBER_TOKEN};
 
 /// This type represents errors that can occur when serializing.
 #[derive(Debug)]
@@ -399,6 +399,14 @@ impl ser::SerializeStruct for SerializeStruct {
 
     #[inline]
     fn end(self) -> Result<Self::Ok, Self::Error> {
+        // With `serde_json`'s `arbitrary_precision` feature, a `Number` serializes
+        // as a struct with this one field.
+        if let Some(ConstValue::String(number)) = self.0.get(NUMBER_TOKEN) {
+            return number
+                .parse()
+                .map(ConstValue::Number)
+                .map_err(ser::Error::custom);
+        }
         Ok(ConstValue::Object(self.0))
     }
 }

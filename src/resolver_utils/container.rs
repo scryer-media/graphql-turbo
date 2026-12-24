@@ -517,13 +517,7 @@ fn merge_value(prev_value: &mut Value, value: Value) {
         }
         (Value::List(target_list), Value::List(list)) => {
             for (prev_value, value) in target_list.iter_mut().zip(list) {
-                if let Value::Object(target_map) = prev_value
-                    && let Value::Object(obj) = value
-                {
-                    for (key, value) in obj {
-                        insert_value(target_map, key, value);
-                    }
-                }
+                merge_value(prev_value, value);
             }
         }
         _ => {}

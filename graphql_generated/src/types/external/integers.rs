@@ -16,7 +16,7 @@ impl crate::InputType for i8 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -36,7 +36,7 @@ impl crate::InputType for i8 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -67,7 +67,7 @@ impl crate::OutputType for i8 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -87,7 +87,7 @@ impl crate::OutputType for i8 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -130,7 +130,7 @@ impl crate::InputType for i16 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -150,7 +150,7 @@ impl crate::InputType for i16 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -181,7 +181,7 @@ impl crate::OutputType for i16 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -201,7 +201,7 @@ impl crate::OutputType for i16 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -244,7 +244,7 @@ impl crate::InputType for i32 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -264,7 +264,7 @@ impl crate::InputType for i32 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -295,7 +295,7 @@ impl crate::OutputType for i32 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -315,7 +315,7 @@ impl crate::OutputType for i32 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -358,7 +358,7 @@ impl crate::InputType for i64 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -378,7 +378,7 @@ impl crate::InputType for i64 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -409,7 +409,7 @@ impl crate::OutputType for i64 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -429,7 +429,7 @@ impl crate::OutputType for i64 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -472,7 +472,7 @@ impl crate::InputType for u8 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -492,7 +492,7 @@ impl crate::InputType for u8 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -523,7 +523,7 @@ impl crate::OutputType for u8 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -543,7 +543,7 @@ impl crate::OutputType for u8 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -586,7 +586,7 @@ impl crate::InputType for u16 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -606,7 +606,7 @@ impl crate::InputType for u16 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -637,7 +637,7 @@ impl crate::OutputType for u16 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -657,7 +657,7 @@ impl crate::OutputType for u16 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -700,7 +700,7 @@ impl crate::InputType for u32 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -720,7 +720,7 @@ impl crate::InputType for u32 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -751,7 +751,7 @@ impl crate::OutputType for u32 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -771,7 +771,7 @@ impl crate::OutputType for u32 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -814,7 +814,7 @@ impl crate::InputType for u64 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -834,7 +834,7 @@ impl crate::InputType for u64 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -865,7 +865,7 @@ impl crate::OutputType for u64 {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -885,7 +885,7 @@ impl crate::OutputType for u64 {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -928,7 +928,7 @@ impl crate::InputType for usize {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -948,7 +948,7 @@ impl crate::InputType for usize {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -979,7 +979,7 @@ impl crate::OutputType for usize {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -999,7 +999,7 @@ impl crate::OutputType for usize {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -1042,7 +1042,7 @@ impl crate::InputType for isize {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -1062,7 +1062,7 @@ impl crate::InputType for isize {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -1093,7 +1093,7 @@ impl crate::OutputType for isize {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Int"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -1113,7 +1113,7 @@ impl crate::OutputType for isize {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

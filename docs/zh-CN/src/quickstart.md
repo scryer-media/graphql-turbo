@@ -6,7 +6,7 @@
 [dependencies]
 async-graphql = "4.0"
 async-graphql-actix-web = "4.0" # 如果你需要集成到 Actix-web
-async-graphql-warp = "4.0" # 如果你需要集成到 Warp
+async-graphql-axum = "4.0" # 如果你需要集成到 Axum
 ```
 
 ## 写一个 Schema

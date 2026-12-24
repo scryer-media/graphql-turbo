@@ -16,6 +16,17 @@ use crate::{
     types::*,
 };
 
+const MAX_RECURSION_DEPTH: usize = 64;
+
+macro_rules! recursion_depth {
+    ($remaining_depth:ident) => {{
+        if $remaining_depth == 0 {
+            return Err(Error::RecursionLimitExceeded);
+        }
+        $remaining_depth - 1
+    }};
+}
+
 mod executable;
 mod fast;
 #[allow(clippy::redundant_static_lifetimes)]
@@ -57,7 +68,7 @@ fn parse_default_value(
 ) -> Result<Positioned<ConstValue>> {
     debug_assert_eq!(pair.as_rule(), Rule::default_value);
 
-    parse_const_value(exactly_one(pair.into_inner()), pc)
+    parse_const_value(exactly_one(pair.into_inner()), pc, MAX_RECURSION_DEPTH)
 }
 
 fn parse_type(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Type>> {
@@ -72,6 +83,7 @@ fn parse_type(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positione
 fn parse_const_value(
     pair: Pair<Rule>,
     pc: &mut PositionCalculator,
+    remaining_depth: usize,
 ) -> Result<Positioned<ConstValue>> {
     debug_assert_eq!(pair.as_rule(), Rule::const_value);
 
@@ -87,7 +99,9 @@ fn parse_const_value(
             Rule::enum_value => ConstValue::Enum(parse_enum_value(pair, pc)?.node),
             Rule::const_list => ConstValue::List(
                 pair.into_inner()
-                    .map(|pair| Ok(parse_const_value(pair, pc)?.node))
+                    .map(|pair| {
+                        Ok(parse_const_value(pair, pc, recursion_depth!(remaining_depth))?.node)
+                    })
                     .collect::<Result<_>>()?,
             ),
             Rule::const_object => ConstValue::Object(
@@ -98,7 +112,11 @@ fn parse_const_value(
                         let mut pairs = pair.into_inner();
 
                         let name = parse_name(pairs.next().unwrap(), pc)?;
-                        let value = parse_const_value(pairs.next().unwrap(), pc)?;
+                        let value = parse_const_value(
+                            pairs.next().unwrap(),
+                            pc,
+                            recursion_depth!(remaining_depth),
+                        )?;
 
                         debug_assert_eq!(pairs.next(), None);
 
@@ -111,7 +129,11 @@ fn parse_const_value(
         pos,
     ))
 }
-fn parse_value(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Value>> {
+fn parse_value(
+    pair: Pair<Rule>,
+    pc: &mut PositionCalculator,
+    remaining_depth: usize,
+) -> Result<Positioned<Value>> {
     debug_assert_eq!(pair.as_rule(), Rule::value);
 
     let pos = pc.step(&pair);
@@ -127,7 +149,7 @@ fn parse_value(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Position
             Rule::enum_value => Value::Enum(parse_enum_value(pair, pc)?.node),
             Rule::list => Value::List(
                 pair.into_inner()
-                    .map(|pair| Ok(parse_value(pair, pc)?.node))
+                    .map(|pair| Ok(parse_value(pair, pc, recursion_depth!(remaining_depth))?.node))
                     .collect::<Result<_>>()?,
             ),
             Rule::object => Value::Object(
@@ -137,7 +159,11 @@ fn parse_value(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Position
                         let mut pairs = pair.into_inner();
 
                         let name = parse_name(pairs.next().unwrap(), pc)?;
-                        let value = parse_value(pairs.next().unwrap(), pc)?;
+                        let value = parse_value(
+                            pairs.next().unwrap(),
+                            pc,
+                            recursion_depth!(remaining_depth),
+                        )?;
 
                         debug_assert_eq!(pairs.next(), None);
 
@@ -293,7 +319,7 @@ fn parse_const_arguments(
             let mut pairs = pair.into_inner();
 
             let name = parse_name(pairs.next().unwrap(), pc)?;
-            let value = parse_const_value(pairs.next().unwrap(), pc)?;
+            let value = parse_const_value(pairs.next().unwrap(), pc, MAX_RECURSION_DEPTH)?;
 
             debug_assert_eq!(pairs.next(), None);
 
@@ -312,7 +338,7 @@ fn parse_arguments(
             let mut pairs = pair.into_inner();
 
             let name = parse_name(pairs.next().unwrap(), pc)?;
-            let value = parse_value(pairs.next().unwrap(), pc)?;
+            let value = parse_value(pairs.next().unwrap(), pc, MAX_RECURSION_DEPTH)?;
 
             debug_assert_eq!(pairs.next(), None);
 
@@ -341,5 +367,81 @@ mod tests {
         assert!(GraphQLParser::parse(Rule::const_list, "[123.0123abc]").is_err());
         assert!(GraphQLParser::parse(Rule::const_list, "[123.0123e7abc]").is_err());
         assert!(GraphQLParser::parse(Rule::const_list, "[123.0123e77abc]").is_err());
+    }
+
+    #[test]
+    fn test_enum_value_may_begin_with_a_literal() {
+        // The specification defines EnumValue as "Name but not `true` or
+        // `false` or `null`" -- the three names, not the three prefixes.
+        for value in [
+            "nullable",
+            "trueish",
+            "falsey",
+            "null_",
+            "nullPrefixTestTable_pkey",
+        ] {
+            let parsed = GraphQLParser::parse(Rule::enum_value, value)
+                .unwrap_or_else(|e| panic!("{value} should be an enum value: {e}"));
+            assert_eq!(parsed.as_str(), value);
+        }
+
+        for value in ["true", "false", "null"] {
+            assert!(
+                GraphQLParser::parse(Rule::enum_value, value).is_err(),
+                "{value} is not an enum value"
+            );
+        }
+    }
+
+    #[test]
+    fn test_enum_value_beginning_with_a_literal_in_a_document() {
+        // In `value` and `const_value` the literals are tried before
+        // `enum_value`, so `null` must not match the front of `nullable`:
+        // a rule that only guards `enum_value` is never reached.
+        for value in [
+            "nullable",
+            "trueish",
+            "falsey",
+            "null_",
+            "nullPrefixTestTable_pkey",
+        ] {
+            for rule in [Rule::value, Rule::const_value] {
+                let parsed = GraphQLParser::parse(rule, value)
+                    .unwrap_or_else(|e| panic!("{value} should be a {rule:?}: {e}"));
+                // Parsing a rule on its own may stop early; the whole name
+                // must be the value, not a literal at its front.
+                assert_eq!(parsed.as_str(), value, "{rule:?}");
+            }
+            parse_query(format!("{{ f(a: {value}) }}"))
+                .unwrap_or_else(|e| panic!("{{ f(a: {value}) }} should parse: {e}"));
+            parse_query(format!("query($v: E = {value}) {{ f(a: $v) }}"))
+                .unwrap_or_else(|e| panic!("a default of {value} should parse: {e}"));
+            parse_schema(format!("enum E {{ {value} }}"))
+                .unwrap_or_else(|e| panic!("enum member {value} should parse: {e}"));
+        }
+
+        // The literals themselves are still literals.
+        for (value, rule) in [
+            ("true", Rule::boolean),
+            ("false", Rule::boolean),
+            ("null", Rule::null),
+        ] {
+            let pair = GraphQLParser::parse(Rule::value, value)
+                .unwrap()
+                .next()
+                .unwrap()
+                .into_inner()
+                .next()
+                .unwrap();
+            assert_eq!(pair.as_rule(), rule, "{value}");
+        }
+
+        // And none of the three may be declared as an enum member.
+        for value in ["true", "false", "null"] {
+            assert!(
+                parse_schema(format!("enum E {{ {value} }}")).is_err(),
+                "{value} is not an enum member"
+            );
+        }
     }
 }

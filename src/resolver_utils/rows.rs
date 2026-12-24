@@ -379,6 +379,27 @@ pub async fn resolve_batch_values<V: OutputType>(
     V::resolve_rows(Rows::new(values.iter().collect(), place)).await
 }
 
+/// What a `#[graphql(batch)]` resolver gives when its guard refuses a field that
+/// may be null: `null` for each object. The guard is asked once for all of them,
+/// so there is one error, at the first one's path. The derive macros call it.
+#[doc(hidden)]
+pub fn null_batch_values(
+    ctx: &Context<'_>,
+    paths: &[QueryPathNode<'_>],
+    err: ServerError,
+) -> Column {
+    let ctx = ContextBase {
+        path_node: paths.first().copied().or(ctx.path_node),
+        ..ctx.clone()
+    };
+    ctx.add_error(ctx.set_error_path(err));
+    Column {
+        out: JsonWriter::default(),
+        cells: vec![Cell::Null],
+        picks: vec![0; paths.len()],
+    }
+}
+
 /// Resolves the value a `#[graphql(batch)]` resolver returned for one object.
 /// The derive macros call it.
 #[doc(hidden)]

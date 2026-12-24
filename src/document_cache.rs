@@ -8,13 +8,14 @@ use std::{
     },
 };
 
+use async_graphql_value::ConstValue;
 use lru::LruCache;
 
 use crate::{
     InputType, Name, Positioned, ServerError, Variables,
     parser::types::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
-        Selection, SelectionSet,
+        Selection, SelectionSet, VariableDefinition,
     },
     validation::ValidationResult,
 };
@@ -124,12 +125,13 @@ impl KnownDocument {
         operation_name: Option<&str>,
         variables: &Variables,
     ) -> Result<Arc<PreparedOperation>, ServerError> {
+        let definitions = variable_definitions(&self.document, operation_name);
         let key = PreparedKey {
             operation_name: operation_name.map(ToString::to_string),
             skipped: self
                 .conditions
                 .iter()
-                .map(|condition| is_skipped(condition, variables))
+                .map(|condition| is_skipped(condition, variables, definitions))
                 .collect(),
         };
         let mut prepared = lock(&self.prepared);
@@ -244,10 +246,17 @@ impl PreparedOperation {
         let mut fragments = document.fragments;
         let mut size = 0;
         if let Some(variables) = variables {
+            let operation = &mut operation.node;
+            let definitions = operation.variable_definitions.as_slice();
             for fragment in fragments.values_mut() {
-                size += remove_skipped_selection(&mut fragment.node.selection_set.node, variables);
+                size += remove_skipped_selection(
+                    &mut fragment.node.selection_set.node,
+                    variables,
+                    definitions,
+                );
             }
-            size += remove_skipped_selection(&mut operation.node.selection_set.node, variables);
+            size +=
+                remove_skipped_selection(&mut operation.selection_set.node, variables, definitions);
         }
         Ok(Self {
             name,
@@ -298,8 +307,30 @@ fn collect_conditions(selection_set: &SelectionSet, conditions: &mut Vec<Directi
     }
 }
 
-/// Whether a directive takes out the selection it is on.
-fn is_skipped(directive: &Directive, variables: &Variables) -> bool {
+/// The variables of the operation a request asks for. None if there is no such
+/// operation, which is an error once it is to be prepared.
+fn variable_definitions<'a>(
+    document: &'a ExecutableDocument,
+    operation_name: Option<&str>,
+) -> &'a [Positioned<VariableDefinition>] {
+    let operation = match (&document.operations, operation_name) {
+        (DocumentOperations::Single(operation), None) => Some(operation),
+        (DocumentOperations::Single(_), Some(_)) => None,
+        (DocumentOperations::Multiple(operations), Some(name)) => operations.get(name),
+        (DocumentOperations::Multiple(operations), None) => operations.values().next(),
+    };
+    operation.map_or(&[], |operation| {
+        operation.node.variable_definitions.as_slice()
+    })
+}
+
+/// Whether a directive takes out the selection it is on. A variable the request
+/// leaves out has the default its operation gives it.
+fn is_skipped(
+    directive: &Directive,
+    variables: &Variables,
+    definitions: &[Positioned<VariableDefinition>],
+) -> bool {
     let include = match &*directive.name.node {
         "skip" => false,
         "include" => true,
@@ -311,14 +342,37 @@ fn is_skipped(directive: &Directive, variables: &Variables) -> bool {
     let value = condition
         .node
         .clone()
-        .into_const_with(|name| variables.get(&name).cloned().ok_or(()))
-        .unwrap_or_default();
-    let value: bool = InputType::parse(Some(value)).unwrap_or_default();
+        .into_const_with(|name| {
+            variables
+                .get(&name)
+                .cloned()
+                .or_else(|| default_condition(definitions, &name))
+                .ok_or(())
+        })
+        .ok();
+    let value: bool = InputType::parse(value).unwrap_or_default();
     include != value
 }
 
+fn default_condition(
+    definitions: &[Positioned<VariableDefinition>],
+    name: &Name,
+) -> Option<ConstValue> {
+    let definition = definitions
+        .iter()
+        .find(|definition| definition.node.name.node == *name)?;
+    match definition.node.default_value.as_ref()?.node {
+        ConstValue::Boolean(value) => Some(ConstValue::Boolean(value)),
+        _ => None,
+    }
+}
+
 /// Returns the size of the lists of selections, which are copied for this.
-fn remove_skipped_selection(selection_set: &mut SelectionSet, variables: &Variables) -> usize {
+fn remove_skipped_selection(
+    selection_set: &mut SelectionSet,
+    variables: &Variables,
+    definitions: &[Positioned<VariableDefinition>],
+) -> usize {
     if selection_set.items.is_empty() {
         return 0;
     }
@@ -327,7 +381,7 @@ fn remove_skipped_selection(selection_set: &mut SelectionSet, variables: &Variab
             .node
             .directives()
             .iter()
-            .any(|directive| is_skipped(&directive.node, variables))
+            .any(|directive| is_skipped(&directive.node, variables, definitions))
     });
 
     let mut size = size_of_val(selection_set.items.as_slice());
@@ -340,12 +394,14 @@ fn remove_skipped_selection(selection_set: &mut SelectionSet, variables: &Variab
         }
         size += match &mut selection.node {
             Selection::Field(field) => {
-                remove_skipped_selection(&mut field.node.selection_set.node, variables)
+                remove_skipped_selection(&mut field.node.selection_set.node, variables, definitions)
             }
             Selection::FragmentSpread(_) => 0,
-            Selection::InlineFragment(inline_fragment) => {
-                remove_skipped_selection(&mut inline_fragment.node.selection_set.node, variables)
-            }
+            Selection::InlineFragment(inline_fragment) => remove_skipped_selection(
+                &mut inline_fragment.node.selection_set.node,
+                variables,
+                definitions,
+            ),
         };
     }
     size

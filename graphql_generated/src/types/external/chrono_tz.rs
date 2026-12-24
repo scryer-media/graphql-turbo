@@ -16,7 +16,7 @@ impl crate::InputType for Tz {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("TimeZone"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -32,7 +32,7 @@ impl crate::InputType for Tz {
                             "http://www.iana.org/time-zones",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -63,7 +63,7 @@ impl crate::OutputType for Tz {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("TimeZone"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -79,7 +79,7 @@ impl crate::OutputType for Tz {
                             "http://www.iana.org/time-zones",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

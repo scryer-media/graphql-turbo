@@ -16,7 +16,7 @@ impl ::async_graphql::InputType for EmailAddress {
                 _,
             >(
                 ::async_graphql::registry::MetaTypeId::Scalar,
-                |_| ::async_graphql::registry::MetaType::Scalar {
+                |registry| ::async_graphql::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("EmailAddress"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -32,7 +32,7 @@ impl ::async_graphql::InputType for EmailAddress {
                             "https://en.wikipedia.org/wiki/Email_address#Syntax",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -63,7 +63,7 @@ impl ::async_graphql::OutputType for EmailAddress {
                 _,
             >(
                 ::async_graphql::registry::MetaTypeId::Scalar,
-                |_| ::async_graphql::registry::MetaType::Scalar {
+                |registry| ::async_graphql::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("EmailAddress"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -79,7 +79,7 @@ impl ::async_graphql::OutputType for EmailAddress {
                             "https://en.wikipedia.org/wiki/Email_address#Syntax",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

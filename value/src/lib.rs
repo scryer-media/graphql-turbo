@@ -2,10 +2,15 @@
 
 #![warn(missing_docs)]
 #![allow(clippy::uninlined_format_args)]
-#![forbid(unsafe_code)]
+// Only the vectors in `escape` need it.
+#![deny(unsafe_code)]
 
 mod deserializer;
+#[allow(unsafe_code)]
+mod escape;
 mod extensions;
+#[doc(hidden)]
+pub mod json;
 mod macros;
 mod rendered;
 mod serializer;

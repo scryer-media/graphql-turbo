@@ -894,6 +894,33 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_lists_share_a_loader() {
+        let loader = Arc::new(DataLoader::new(
+            MyLoader,
+            TokioSpawner::current(),
+            TokioTimer::default(),
+        ));
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..32 {
+            let loader = loader.clone();
+            tasks.spawn(async move {
+                for _ in 0..10 {
+                    let keys = (0..256i32).map(|i| i % 10);
+                    let values = futures_util::future::try_join_all(
+                        keys.clone().map(|key| loader.load_one(key)),
+                    )
+                    .await
+                    .unwrap();
+                    assert!(values.into_iter().eq(keys.map(Some)));
+                }
+            });
+        }
+        tokio::time::timeout(Duration::from_secs(5), tasks.join_all())
+            .await
+            .expect("concurrent lists stalled in DataLoader");
+    }
+
     #[tokio::test]
     async fn test_duplicate_keys() {
         let loader = Arc::new(

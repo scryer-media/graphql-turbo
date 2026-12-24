@@ -16,7 +16,7 @@ impl crate::InputType for char {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Char"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -36,7 +36,7 @@ impl crate::InputType for char {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -67,7 +67,7 @@ impl crate::OutputType for char {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Char"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -87,7 +87,7 @@ impl crate::OutputType for char {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

@@ -42,8 +42,7 @@
 //! * Rustfmt friendly (Procedural Macro)
 //! * Custom scalars
 //! * Minimal overhead
-//! * Easy integration ([poem](https://crates.io/crates/poem), actix_web, warp,
-//!   rocket ...)
+//! * Easy integration ([axum](https://crates.io/crates/axum), [actix-web](https://crates.io/crates/actix-web))
 //! * File upload (Multipart request)
 //! * Subscriptions (WebSocket transport)
 //! * Custom extensions
@@ -75,6 +74,7 @@
 //! | **`opentelemetry`**            | Enable the [OpenTelemetry extension](https://docs.rs/async-graphql/latest/async_graphql/extensions/struct.OpenTelemetry.html).                                                                |
 //! | **`rawvalue`**                 | Support raw values from [`serde_json`](https://crates.io/crates/serde_json)                                                                                                                   |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
+//! | **`sonic-rs`**                 | Read requests with [`sonic-rs`](https://crates.io/crates/sonic-rs) instead of `serde_json`                                                                                                    |
 //! | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |
 //! | **`time`**                     | Integrate with the [`time` crate](https://github.com/time-rs/time).                                                                                                                           |
 //! | **`tracing`**                  | Enable the [Tracing extension](https://docs.rs/async-graphql/latest/async_graphql/extensions/struct.Tracing.html).                                                                            |
@@ -85,10 +85,7 @@
 //!
 //! ## Integrations
 //!
-//! * Poem [async-graphql-poem](https://crates.io/crates/async-graphql-poem)
 //! * Actix-web [async-graphql-actix-web](https://crates.io/crates/async-graphql-actix-web)
-//! * Warp [async-graphql-warp](https://crates.io/crates/async-graphql-warp)
-//! * Rocket [async-graphql-rocket](https://github.com/async-graphql/async-graphql/tree/master/integrations/rocket)
 //! * Axum [async-graphql-axum](https://github.com/async-graphql/async-graphql/tree/master/integrations/axum)
 //!
 //! ## License

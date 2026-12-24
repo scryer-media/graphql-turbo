@@ -15,7 +15,7 @@ use serde::{
     ser::{Error as _, SerializeMap, SerializeSeq},
 };
 
-use crate::{ConstValue, Name};
+use crate::{ConstValue, Name, Number, json, value_serde::NUMBER_TOKEN};
 
 /// A value that is already JSON text.
 ///
@@ -94,7 +94,7 @@ impl Rendered {
     #[must_use]
     pub fn to_value(&self) -> ConstValue {
         // Only a custom scalar can write text that is not JSON.
-        serde_json::from_slice(&self.to_text()).unwrap_or_default()
+        json::from_slice(&self.to_text()).unwrap_or_default()
     }
 
     fn to_text(&self) -> Vec<u8> {
@@ -274,9 +274,7 @@ impl fmt::Debug for Rendered {
 impl Serialize for Rendered {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let text = self.to_text();
-        let mut json = serde_json::Deserializer::from_slice(&text);
-        json.deserialize_any(Transcoder(serializer))
-            .map_err(S::Error::custom)?
+        json::visit(&text, Transcoder(serializer)).map_err(S::Error::custom)?
     }
 }
 
@@ -494,22 +492,22 @@ impl JsonWriter {
 
     /// Writes a string, with quotes, escaping what JSON needs escaped.
     pub fn string(&mut self, value: &str) {
-        write_string(value, &mut self.0.0.text);
+        json::write_str(&mut self.0.0.text, value);
     }
 
     /// Writes an integer.
     pub fn int(&mut self, value: i64) {
-        to_json(&mut self.0.0.text, &value);
+        json::write_any(&mut self.0.0.text, &value);
     }
 
     /// Writes an integer.
     pub fn uint(&mut self, value: u64) {
-        to_json(&mut self.0.0.text, &value);
+        json::write_any(&mut self.0.0.text, &value);
     }
 
     /// Writes a float, or `null` if it is not finite.
     pub fn float(&mut self, value: f64) {
-        to_json(&mut self.0.0.text, &value);
+        json::write_any(&mut self.0.0.text, &value);
     }
 
     /// Writes any value.
@@ -748,49 +746,6 @@ impl JsonWriter {
     }
 }
 
-fn to_json<T: Serialize>(out: &mut Vec<u8>, value: &T) {
-    // Neither numbers nor strings fail to serialize, and memory does not fail
-    // to take them.
-    let _ = serde_json::to_writer(out, value);
-}
-
-/// Whether a byte cannot stand in a JSON string as it is.
-const fn needs_escape(byte: u8) -> bool {
-    byte < 0x20 || byte == b'"' || byte == b'\\'
-}
-
-/// Whether any of sixteen bytes cannot stand in a JSON string as it is.
-#[inline(always)]
-fn chunk_needs_escape(chunk: &[u8; 16]) -> bool {
-    // No early exit, so it compiles to one wide compare.
-    chunk
-        .iter()
-        .fold(false, |bad, byte| bad | needs_escape(*byte))
-}
-
-/// Writes a JSON string. Most strings have nothing to escape, which is found
-/// out sixteen bytes at a time.
-fn write_string(value: &str, out: &mut Vec<u8>) {
-    let bytes = value.as_bytes();
-    let dirty = if let Some(last) = bytes.last_chunk::<16>() {
-        // The last chunk may overlap the one before it.
-        chunk_needs_escape(last) || bytes.as_chunks::<16>().0.iter().any(chunk_needs_escape)
-    } else {
-        // Padded with a byte that needs nothing.
-        let mut chunk = [b' '; 16];
-        chunk[..bytes.len()].copy_from_slice(bytes);
-        chunk_needs_escape(&chunk)
-    };
-    if !dirty {
-        out.reserve(bytes.len() + 2);
-        out.push(b'"');
-        out.extend_from_slice(bytes);
-        out.push(b'"');
-    } else {
-        to_json(out, &value);
-    }
-}
-
 impl ConstValue {
     /// Writes the value as JSON.
     ///
@@ -801,10 +756,10 @@ impl ConstValue {
             ConstValue::Null => out.extend_from_slice(b"null"),
             ConstValue::Boolean(true) => out.extend_from_slice(b"true"),
             ConstValue::Boolean(false) => out.extend_from_slice(b"false"),
-            ConstValue::Number(number) => to_json(out, number),
-            ConstValue::String(text) => write_string(text, out),
-            ConstValue::Enum(name) => write_string(name, out),
-            ConstValue::Binary(_) => to_json(out, self),
+            ConstValue::Number(number) => json::write_any(out, number),
+            ConstValue::String(text) => json::write_str(out, text),
+            ConstValue::Enum(name) => json::write_str(out, name),
+            ConstValue::Binary(_) => json::write_any(out, self),
             ConstValue::Rendered(rendered) => rendered.write_to(out),
             ConstValue::List(items) => {
                 out.push(b'[');
@@ -820,14 +775,14 @@ impl ConstValue {
                 // JSON kept as text inside a value, which `Serialize` knows.
                 #[cfg(feature = "raw_value")]
                 if fields.len() == 1 && fields.contains_key(crate::RAW_VALUE_TOKEN) {
-                    return to_json(out, self);
+                    return json::write_any(out, self);
                 }
                 out.push(b'{');
                 for (idx, (name, value)) in fields.iter().enumerate() {
                     if idx > 0 {
                         out.push(b',');
                     }
-                    write_string(name, out);
+                    json::write_str(out, name);
                     out.push(b':');
                     value.write_json(out);
                 }
@@ -973,15 +928,26 @@ impl<'de, S: Serializer> Visitor<'de> for Transcoder<S> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+        let mut next = fields.next_key::<String>()?;
+        // With `serde_json`'s `arbitrary_precision` feature, this is how it hands
+        // over a number.
+        if next.as_deref() == Some(NUMBER_TOKEN) {
+            let number: Number = fields
+                .next_value::<String>()?
+                .parse()
+                .map_err(A::Error::custom)?;
+            return Ok(number.serialize(self.0));
+        }
         let mut map = match self.0.serialize_map(fields.size_hint()) {
             Ok(map) => map,
             Err(err) => return Ok(Err(err)),
         };
-        while let Some(name) = fields.next_key::<String>()? {
+        while let Some(name) = next {
             map.serialize_key(&name).map_err(A::Error::custom)?;
             fields
                 .next_value_seed(Entry(&mut map))?
                 .map_err(A::Error::custom)?;
+            next = fields.next_key()?;
         }
         Ok(map.end())
     }
@@ -1065,5 +1031,20 @@ mod tests {
         assert_eq!(rendered.to_string(), tree.to_string());
         assert_ne!(rendered, ConstValue::Null);
         assert_eq!(rendered.into_tree(), tree);
+    }
+
+    /// The tests of this crate turn `serde_json`'s `arbitrary_precision` on,
+    /// which hands over most numbers as an object with one field.
+    #[test]
+    fn numbers_inside_serialize_as_numbers() {
+        let json = r#"{"a":[1.5,-0.25,18446744073709551616],"b":{"c":2.5}}"#;
+        let mut out = JsonWriter::default();
+        out.raw(json);
+        let rendered = out.finish();
+        assert_eq!(serde_json::to_string(&rendered).unwrap(), json);
+        assert_eq!(
+            rendered.into_tree(),
+            serde_json::from_str::<ConstValue>(json).unwrap()
+        );
     }
 }

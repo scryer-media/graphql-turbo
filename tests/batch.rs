@@ -467,6 +467,32 @@ async fn what_the_resolver_must_not_do() {
     }
 }
 
+/// A guard on a field that may be null does not take the objects with it.
+#[tokio::test]
+async fn a_failed_guard_makes_the_field_null() {
+    for (query, data, path) in [
+        (
+            "{ saves(first: 2) { id guarded } }",
+            r#"{"saves":[{"id":"s0","guarded":null},{"id":"s1","guarded":null}]}"#,
+            r#"["saves",0,"guarded"]"#,
+        ),
+        (
+            "{ one { id guarded } }",
+            r#"{"one":{"id":"s8","guarded":null}}"#,
+            r#"["one","guarded"]"#,
+        ),
+    ] {
+        let response = batch::build().finish().execute(query).await;
+        assert_eq!(serde_json::to_string(&response.data).unwrap(), data);
+        assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
+        assert_eq!(response.errors[0].message, "never");
+        assert_eq!(
+            serde_json::to_string(&response.errors[0].path).unwrap(),
+            path
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_schema_is_the_same() {
     let fields = |sdl: String| -> Vec<String> {

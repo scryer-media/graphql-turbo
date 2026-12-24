@@ -16,7 +16,7 @@ impl crate::InputType for Url {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Url"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -38,7 +38,7 @@ impl crate::InputType for Url {
                     specified_by_url: ::std::option::Option::Some(
                         ::std::string::ToString::to_string("http://url.spec.whatwg.org/"),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -69,7 +69,7 @@ impl crate::OutputType for Url {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Url"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -91,7 +91,7 @@ impl crate::OutputType for Url {
                     specified_by_url: ::std::option::Option::Some(
                         ::std::string::ToString::to_string("http://url.spec.whatwg.org/"),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

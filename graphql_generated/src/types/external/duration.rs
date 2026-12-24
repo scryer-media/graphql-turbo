@@ -16,7 +16,7 @@ impl crate::InputType for Duration {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Duration"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -40,7 +40,7 @@ impl crate::InputType for Duration {
                             "https://en.wikipedia.org/wiki/ISO_8601#Durations",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -71,7 +71,7 @@ impl crate::OutputType for Duration {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Duration"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -95,7 +95,7 @@ impl crate::OutputType for Duration {
                             "https://en.wikipedia.org/wiki/ISO_8601#Durations",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

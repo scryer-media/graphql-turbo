@@ -16,7 +16,7 @@ impl crate::InputType for Decimal {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Decimal"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -28,7 +28,7 @@ impl crate::InputType for Decimal {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -59,7 +59,7 @@ impl crate::OutputType for Decimal {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Decimal"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -71,7 +71,7 @@ impl crate::OutputType for Decimal {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

@@ -16,7 +16,7 @@ impl crate::InputType for DateTime<FixedOffset> {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("DateTime"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -40,7 +40,7 @@ impl crate::InputType for DateTime<FixedOffset> {
                             "https://datatracker.ietf.org/doc/html/rfc3339",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -71,7 +71,7 @@ impl crate::OutputType for DateTime<FixedOffset> {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("DateTime"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -95,7 +95,7 @@ impl crate::OutputType for DateTime<FixedOffset> {
                             "https://datatracker.ietf.org/doc/html/rfc3339",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -138,7 +138,7 @@ impl crate::InputType for DateTime<Local> {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("DateTime"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -162,7 +162,7 @@ impl crate::InputType for DateTime<Local> {
                             "https://datatracker.ietf.org/doc/html/rfc3339",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -193,7 +193,7 @@ impl crate::OutputType for DateTime<Local> {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("DateTime"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -217,7 +217,7 @@ impl crate::OutputType for DateTime<Local> {
                             "https://datatracker.ietf.org/doc/html/rfc3339",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -260,7 +260,7 @@ impl crate::InputType for DateTime<Utc> {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("DateTime"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -284,7 +284,7 @@ impl crate::InputType for DateTime<Utc> {
                             "https://datatracker.ietf.org/doc/html/rfc3339",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -315,7 +315,7 @@ impl crate::OutputType for DateTime<Utc> {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("DateTime"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -339,7 +339,7 @@ impl crate::OutputType for DateTime<Utc> {
                             "https://datatracker.ietf.org/doc/html/rfc3339",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

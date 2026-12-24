@@ -16,7 +16,7 @@ impl crate::InputType for Uuid {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("UUID"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -40,7 +40,7 @@ impl crate::InputType for Uuid {
                             "http://tools.ietf.org/html/rfc4122",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -71,7 +71,7 @@ impl crate::OutputType for Uuid {
                 _,
             >(
                 crate::registry::MetaTypeId::Scalar,
-                |_| crate::registry::MetaType::Scalar {
+                |registry| crate::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("UUID"),
                     description: ::std::option::Option::Some(
                         ::std::string::ToString::to_string(
@@ -95,7 +95,7 @@ impl crate::OutputType for Uuid {
                             "http://tools.ietf.org/html/rfc4122",
                         ),
                     ),
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )

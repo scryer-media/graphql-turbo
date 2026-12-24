@@ -517,7 +517,7 @@ impl ::async_graphql::InputType for Rgb {
                 _,
             >(
                 ::async_graphql::registry::MetaTypeId::Scalar,
-                |_| ::async_graphql::registry::MetaType::Scalar {
+                |registry| ::async_graphql::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Rgb"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -529,7 +529,7 @@ impl ::async_graphql::InputType for Rgb {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
@@ -560,7 +560,7 @@ impl ::async_graphql::OutputType for Rgb {
                 _,
             >(
                 ::async_graphql::registry::MetaTypeId::Scalar,
-                |_| ::async_graphql::registry::MetaType::Scalar {
+                |registry| ::async_graphql::registry::MetaType::Scalar {
                     name: ::std::string::ToString::to_string("Rgb"),
                     description: ::std::option::Option::None,
                     is_valid: ::std::option::Option::Some(
@@ -572,7 +572,7 @@ impl ::async_graphql::OutputType for Rgb {
                     inaccessible: false,
                     tags: ::std::vec![],
                     specified_by_url: ::std::option::Option::None,
-                    directive_invocations: ::std::vec::Vec::new(),
+                    directive_invocations: ::std::vec![],
                     requires_scopes: ::std::vec![],
                 },
             )
