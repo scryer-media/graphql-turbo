@@ -49,7 +49,7 @@ pub async fn test_extension_ctx() {
             query: &str,
             variables: &Variables,
             next: NextParseQuery<'_>,
-        ) -> ServerResult<ExecutableDocument> {
+        ) -> ServerResult<Arc<ExecutableDocument>> {
             if let Ok(data) = ctx.data::<MyData>() {
                 *data.0.lock().await = 100;
             }
@@ -179,7 +179,7 @@ pub async fn test_extension_call_order() {
             query: &str,
             variables: &Variables,
             next: NextParseQuery<'_>,
-        ) -> ServerResult<ExecutableDocument> {
+        ) -> ServerResult<Arc<ExecutableDocument>> {
             self.calls.lock().await.push("parse_query_start");
             let res = next.run(ctx, query, variables).await;
             self.calls.lock().await.push("parse_query_end");

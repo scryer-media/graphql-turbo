@@ -117,7 +117,7 @@ async fn test_extensions_see_every_document() {
             query: &str,
             variables: &Variables,
             next: NextParseQuery<'_>,
-        ) -> ServerResult<ExecutableDocument> {
+        ) -> ServerResult<Arc<ExecutableDocument>> {
             self.0.fetch_add(1, Ordering::Relaxed);
             next.run(ctx, query, variables).await
         }

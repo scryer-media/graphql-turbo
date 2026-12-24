@@ -10,9 +10,10 @@ use async_graphql_value::ConstValue;
 
 use crate::{
     ContainerType, Context, ContextSelectionSet, Error, InputValueError, InputValueResult,
-    Positioned, Result, ServerResult, Value,
+    JsonWriter, Positioned, Result, ServerResult, Value,
     parser::types::Field,
     registry::{self, Registry},
+    resolver_utils::WriteScope,
 };
 
 #[doc(hidden)]
@@ -100,12 +101,18 @@ pub trait OutputType: Send + Sync {
         <Self as OutputType>::create_type_info,
     ));
 
-    /// Returns the value directly when resolving it needs neither the selection
-    /// set nor any async work, as for scalars and enums. Lists use this to skip
-    /// creating a future for each item.
+    /// Writes the value as JSON if all of it is there already, as for scalars,
+    /// enums, and objects and lists of nothing else. Returns `false` when it has
+    /// to wait for something, or when it is an error: then the caller takes back
+    /// what was written and calls `resolve`.
     #[doc(hidden)]
-    fn resolve_now(&self) -> Option<Value> {
-        None
+    fn write_now(
+        &self,
+        _scope: WriteScope<'_>,
+        _field: &Positioned<Field>,
+        _out: &mut JsonWriter,
+    ) -> bool {
+        false
     }
 
     /// Resolve an output value to `async_graphql::Value`.
@@ -132,8 +139,13 @@ impl<T: OutputType + ?Sized> OutputType for &T {
         T::create_type_info(registry)
     }
 
-    fn resolve_now(&self) -> Option<Value> {
-        T::resolve_now(*self)
+    fn write_now(
+        &self,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        T::write_now(*self, scope, field, out)
     }
 
     // Returns the inner future rather than wrapping it in another state machine.
@@ -158,9 +170,15 @@ impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for 
         T::create_type_info(registry)
     }
 
-    fn resolve_now(&self) -> Option<Value> {
+    fn write_now(
+        &self,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
         // An error goes through `resolve`, which sets its path and position.
-        self.as_ref().ok().and_then(T::resolve_now)
+        self.as_ref()
+            .is_ok_and(|value| value.write_now(scope, field, out))
     }
 
     fn resolve<'a>(
@@ -209,8 +227,13 @@ impl<T: OutputType + ?Sized> OutputType for Box<T> {
         T::create_type_info(registry)
     }
 
-    fn resolve_now(&self) -> Option<Value> {
-        T::resolve_now(self.as_ref())
+    fn write_now(
+        &self,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        T::write_now(self.as_ref(), scope, field, out)
     }
 
     #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -262,8 +285,13 @@ impl<T: OutputType + ?Sized> OutputType for Arc<T> {
         T::create_type_info(registry)
     }
 
-    fn resolve_now(&self) -> Option<Value> {
-        T::resolve_now(&**self)
+    fn write_now(
+        &self,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        T::write_now(&**self, scope, field, out)
     }
 
     // Returns the inner future rather than wrapping it in another state machine.

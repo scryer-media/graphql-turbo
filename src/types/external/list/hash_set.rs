@@ -1,8 +1,11 @@
 use std::{borrow::Cow, collections::HashSet, future::Future, hash::Hash};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    Result, ServerResult, Value, parser::types::Field, registry, resolver_utils::resolve_list,
+    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
+    Positioned, Result, ServerResult, Value,
+    parser::types::Field,
+    registry,
+    resolver_utils::{WriteScope, resolve_list, write_list_now},
 };
 
 impl<T: InputType + Hash + Eq> InputType for HashSet<T> {
@@ -57,6 +60,15 @@ impl<T: OutputType + Hash + Eq> OutputType for HashSet<T> {
     fn create_type_info(registry: &mut registry::Registry) -> String {
         T::create_type_info(registry);
         Self::qualified_type_name()
+    }
+
+    fn write_now(
+        &self,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        write_list_now(self, scope, field, out)
     }
 
     fn resolve<'a>(

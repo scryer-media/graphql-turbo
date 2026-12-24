@@ -57,6 +57,7 @@ impl ConstValue {
             ConstValue::Enum(v) => Unexpected::Str(v),
             ConstValue::List(_) => Unexpected::Seq,
             ConstValue::Object(_) => Unexpected::Map,
+            ConstValue::Rendered(_) => Unexpected::Other("JSON"),
         }
     }
 }
@@ -119,6 +120,7 @@ impl<'de> de::Deserializer<'de> for ConstValue {
             ConstValue::Enum(v) => visitor.visit_str(v.as_str()),
             ConstValue::List(v) => visit_array(v, visitor),
             ConstValue::Object(v) => visit_object(v, visitor),
+            ConstValue::Rendered(v) => v.to_value().deserialize_any(visitor),
         }
     }
 
@@ -153,14 +155,19 @@ impl<'de> de::Deserializer<'de> for ConstValue {
 
     fn deserialize_enum<V>(
         self,
-        _name: &'static str,
-        _variants: &'static [&'static str],
+        name: &'static str,
+        variants: &'static [&'static str],
         visitor: V,
     ) -> Result<<V as Visitor<'de>>::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
         let (variant, value) = match self {
+            ConstValue::Rendered(rendered) => {
+                return rendered
+                    .to_value()
+                    .deserialize_enum(name, variants, visitor);
+            }
             ConstValue::Object(value) => {
                 let mut iter = value.into_iter();
                 let (variant, value) = match iter.next() {

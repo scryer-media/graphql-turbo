@@ -1,12 +1,26 @@
-use std::{borrow::Cow, future::Future, pin::Pin, sync::Arc, task::Poll};
+use std::{
+    borrow::Cow,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, atomic::Ordering},
+    task::Poll,
+};
 
+use async_graphql_value::EntityMark;
+#[cfg(feature = "dynamic-schema")]
 use indexmap::{IndexMap, map::Entry};
 
+#[cfg(feature = "dynamic-schema")]
+use crate::Name;
 use crate::{
-    Context, ContextBase, ContextSelectionSet, Error, Name, OutputType, QueryPathNode,
-    QueryPathSegment, ServerError, ServerResult, Value,
+    Context, ContextBase, ContextSelectionSet, Error, JsonWriter, OutputType, Positioned,
+    QueryPathNode, QueryPathSegment, ServerError, ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
-    parser::types::Selection,
+    parser::types::{
+        Field,
+        plan::{Plan, PlannedField, Role, Source},
+    },
+    resolver_utils::WriteScope,
 };
 
 /// Represents a GraphQL container object.
@@ -41,12 +55,32 @@ pub trait ContainerType: OutputType {
         Box::pin(async move { self.resolve_field(&ctx).await })
     }
 
-    /// Resolves a field without a future, when its value needs neither the
-    /// selection set nor any async work, as for a `SimpleObject` field holding a
-    /// scalar. Returns `None` to resolve it through `resolve_field` instead.
+    /// Whether this is an interface or a union, which has no fields of its own:
+    /// `collect_all_fields` hands over to the object inside.
     #[doc(hidden)]
-    fn resolve_field_now(&self, _ctx: &Context<'_>) -> Option<Value> {
-        None
+    fn is_abstract() -> bool {
+        false
+    }
+
+    /// The fields `write_field_now` may be asked for, such as those of a
+    /// `SimpleObject` without guards.
+    #[doc(hidden)]
+    fn now_fields() -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Writes the field at `slot` of `now_fields`, if its value is there and
+    /// nothing in it has to wait. When it returns `false`, what was written is
+    /// taken back and the field goes through `resolve_field`.
+    #[doc(hidden)]
+    fn write_field_now(
+        &self,
+        _slot: u16,
+        _scope: WriteScope<'_>,
+        _field: &Positioned<Field>,
+        _out: &mut JsonWriter,
+    ) -> bool {
+        false
     }
 
     /// Collect all the fields of the container that are queried in the
@@ -85,6 +119,36 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
         T::resolve_field(*self, ctx)
     }
 
+    fn resolve_field_boxed<'a>(&'a self, ctx: Context<'a>) -> BoxFieldResult<'a> {
+        T::resolve_field_boxed(self, ctx)
+    }
+
+    fn is_abstract() -> bool {
+        T::is_abstract()
+    }
+
+    fn now_fields() -> &'static [&'static str] {
+        T::now_fields()
+    }
+
+    fn write_field_now(
+        &self,
+        slot: u16,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        T::write_field_now(self, slot, scope, field, out)
+    }
+
+    fn collect_all_fields<'a>(
+        &'a self,
+        ctx: &ContextSelectionSet<'a>,
+        fields: &mut Fields<'a>,
+    ) -> ServerResult<()> {
+        T::collect_all_fields(self, ctx, fields)
+    }
+
     async fn find_entity(&self, ctx: &Context<'_>, params: &Value) -> ServerResult<Option<Value>> {
         T::find_entity(*self, ctx, params).await
     }
@@ -98,6 +162,36 @@ impl<T: ContainerType + ?Sized> ContainerType for Arc<T> {
         T::resolve_field(self, ctx)
     }
 
+    fn resolve_field_boxed<'a>(&'a self, ctx: Context<'a>) -> BoxFieldResult<'a> {
+        T::resolve_field_boxed(self, ctx)
+    }
+
+    fn is_abstract() -> bool {
+        T::is_abstract()
+    }
+
+    fn now_fields() -> &'static [&'static str] {
+        T::now_fields()
+    }
+
+    fn write_field_now(
+        &self,
+        slot: u16,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        T::write_field_now(self, slot, scope, field, out)
+    }
+
+    fn collect_all_fields<'a>(
+        &'a self,
+        ctx: &ContextSelectionSet<'a>,
+        fields: &mut Fields<'a>,
+    ) -> ServerResult<()> {
+        T::collect_all_fields(self, ctx, fields)
+    }
+
     async fn find_entity(&self, ctx: &Context<'_>, params: &Value) -> ServerResult<Option<Value>> {
         T::find_entity(self, ctx, params).await
     }
@@ -109,6 +203,36 @@ impl<T: ContainerType + ?Sized> ContainerType for Box<T> {
         ctx: &'a Context<'a>,
     ) -> impl Future<Output = ServerResult<Option<Value>>> + Send + 'a {
         T::resolve_field(self, ctx)
+    }
+
+    fn resolve_field_boxed<'a>(&'a self, ctx: Context<'a>) -> BoxFieldResult<'a> {
+        T::resolve_field_boxed(self, ctx)
+    }
+
+    fn is_abstract() -> bool {
+        T::is_abstract()
+    }
+
+    fn now_fields() -> &'static [&'static str] {
+        T::now_fields()
+    }
+
+    fn write_field_now(
+        &self,
+        slot: u16,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        T::write_field_now(self, slot, scope, field, out)
+    }
+
+    fn collect_all_fields<'a>(
+        &'a self,
+        ctx: &ContextSelectionSet<'a>,
+        fields: &mut Fields<'a>,
+    ) -> ServerResult<()> {
+        T::collect_all_fields(self, ctx, fields)
     }
 
     async fn find_entity(&self, ctx: &Context<'_>, params: &Value) -> ServerResult<Option<Value>> {
@@ -154,11 +278,19 @@ pub trait ErasedContainer<'a>: Send + Sync {
     /// Resolves a field. With `hooks`, the field also runs through the
     /// request's extensions and the field's custom directives.
     fn erased_resolve_field(&self, ctx: Context<'a>, hooks: bool) -> BoxFieldResult<'a>;
-    /// Resolves a field without a future, if the container can. See
-    /// [`ContainerType::resolve_field_now`].
-    fn erased_resolve_field_now(&self, _ctx: &Context<'a>) -> Option<Value> {
-        None
-    }
+    /// See [`ContainerType::is_abstract`].
+    fn erased_is_abstract(&self) -> bool;
+    /// See [`ContainerType::now_fields`].
+    fn erased_now_fields(&self) -> &'static [&'static str];
+    /// Writes a field without a future, if the container can. See
+    /// [`ContainerType::write_field_now`].
+    fn erased_write_field_now(
+        &self,
+        slot: u16,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool;
     /// The container's GraphQL type name.
     fn erased_type_name(&self) -> Cow<'static, str>;
     /// The container's concrete type name for `__typename` and fragments.
@@ -177,8 +309,22 @@ pub trait ErasedContainer<'a>: Send + Sync {
 pub struct GenericContainer<'a, T: ?Sized>(pub &'a T);
 
 impl<'a, T: ContainerType + ?Sized> ErasedContainer<'a> for GenericContainer<'a, T> {
-    fn erased_resolve_field_now(&self, ctx: &Context<'a>) -> Option<Value> {
-        T::resolve_field_now(self.0, ctx)
+    fn erased_is_abstract(&self) -> bool {
+        T::is_abstract()
+    }
+
+    fn erased_now_fields(&self) -> &'static [&'static str] {
+        T::now_fields()
+    }
+
+    fn erased_write_field_now(
+        &self,
+        slot: u16,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        T::write_field_now(self.0, slot, scope, field, out)
     }
 
     fn erased_resolve_field(&self, ctx: Context<'a>, hooks: bool) -> BoxFieldResult<'a> {
@@ -262,6 +408,7 @@ pub fn resolve_container_dyn<'a>(
     join_fields(fields, parallel)
 }
 
+#[cfg(feature = "dynamic-schema")]
 pub(crate) fn create_value_object(values: Vec<(Name, Value)>) -> Value {
     let mut map = IndexMap::with_capacity(values.len());
     for (name, value) in values {
@@ -270,6 +417,7 @@ pub(crate) fn create_value_object(values: Vec<(Name, Value)>) -> Value {
     Value::Object(map)
 }
 
+#[cfg(feature = "dynamic-schema")]
 fn insert_value(target: &mut IndexMap<Name, Value>, name: Name, value: Value) {
     match target.entry(name) {
         Entry::Vacant(entry) => {
@@ -280,6 +428,7 @@ fn insert_value(target: &mut IndexMap<Name, Value>, name: Name, value: Value) {
 }
 
 /// Merges the value of a field that was selected twice into the first one.
+#[cfg(feature = "dynamic-schema")]
 #[cold]
 fn merge_value(prev_value: &mut Value, value: Value) {
     match (prev_value, value) {
@@ -303,46 +452,55 @@ fn merge_value(prev_value: &mut Value, value: Value) {
     }
 }
 
-/// Above this many fields, `try_join_all` (which only polls the fields that
-/// were woken) is used instead of polling every pending field on each wake.
+/// Above this many fields that wait, `try_join_all` (which only polls the ones
+/// that were woken) is used instead of polling every one of them on each wake.
 const JOIN_IN_PLACE_MAX: usize = 32;
 
 async fn join_fields(fields: ServerResult<Fields<'_>>, parallel: bool) -> ServerResult<Value> {
-    let fields = fields?.futures;
-    if parallel && fields.len() > JOIN_IN_PLACE_MAX {
-        let res = futures_util::future::try_join_all(fields.into_iter().map(|field| async move {
-            let value = match field.state {
-                FieldState::Pending(fut) => fut.await?.unwrap_or_default(),
-                FieldState::Done(value) => value,
-            };
-            Ok::<_, ServerError>((field.name, value))
-        }))
-        .await?;
-        return Ok(create_value_object(res));
+    let (mut out, waiting) = fields?.close();
+    if parallel && waiting.len() > JOIN_IN_PLACE_MAX {
+        let values =
+            futures_util::future::try_join_all(waiting.into_iter().map(|field| async move {
+                Ok::<_, ServerError>((field.hole, field.value.await?))
+            }))
+            .await?;
+        for (hole, value) in values {
+            out.fill(hole, value.unwrap_or_default());
+        }
+        return Ok(out.finish());
     }
-    JoinFields { fields, parallel }.await
+    if !waiting.is_empty() {
+        JoinFields {
+            out: &mut out,
+            waiting: waiting.into_iter().map(Some).collect(),
+            parallel,
+        }
+        .await?;
+    }
+    Ok(out.finish())
 }
 
-/// Waits for every field of a container in place: each slot's future is
-/// replaced by its value, and the values are moved into the result object, so
-/// no other list is allocated. Serially, a field is only polled once every
-/// field before it has its value.
-struct JoinFields<'a> {
-    fields: Vec<FieldFuture<'a>>,
+/// Waits for every field of a container in place and puts each value where it
+/// belongs in the text. Serially, a field is only polled once every field
+/// before it has its value.
+struct JoinFields<'w, 'a> {
+    out: &'w mut JsonWriter,
+    waiting: Vec<Option<WaitingField<'a>>>,
     parallel: bool,
 }
 
-impl Future for JoinFields<'_> {
-    type Output = ServerResult<Value>;
+impl Future for JoinFields<'_, '_> {
+    type Output = ServerResult<()>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         let mut done = true;
-        for field in &mut this.fields {
-            if let FieldState::Pending(fut) = &mut field.state {
-                match fut.as_mut().poll(cx) {
+        for slot in &mut this.waiting {
+            if let Some(field) = slot {
+                match field.value.as_mut().poll(cx) {
                     Poll::Ready(Ok(value)) => {
-                        field.state = FieldState::Done(value.unwrap_or_default())
+                        this.out.fill(field.hole, value.unwrap_or_default());
+                        *slot = None;
                     }
                     Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
                     Poll::Pending if this.parallel => done = false,
@@ -350,16 +508,11 @@ impl Future for JoinFields<'_> {
                 }
             }
         }
-        if !done {
-            return Poll::Pending;
+        if done {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
         }
-        let mut map = IndexMap::with_capacity(this.fields.len());
-        for field in this.fields.drain(..) {
-            if let FieldState::Done(value) = field.state {
-                insert_value(&mut map, field.name, value);
-            }
-        }
-        Poll::Ready(Ok(Value::Object(map)))
     }
 }
 
@@ -448,38 +601,43 @@ pub async fn resolve_field_with_hooks(
     extensions.resolve(resolve_info, &mut resolve_fut).await
 }
 
-/// A selected field: its response key, and the future that resolves its value
-/// until the value is there.
-struct FieldFuture<'a> {
-    name: Name,
-    state: FieldState<'a>,
+/// A field whose value is not there yet: where it goes in the text, and the
+/// future that resolves it.
+struct WaitingField<'a> {
+    hole: usize,
+    value: BoxFieldResult<'a>,
 }
 
-enum FieldState<'a> {
-    Pending(BoxFieldResult<'a>),
-    Done(Value),
-}
-
-/// A set of fields on an container that are being selected.
+/// The fields of a container that are being selected.
+///
+/// Fields that hold their value already are written straight away. The others
+/// leave a hole in the text and a future to fill it.
 pub struct Fields<'a> {
-    futures: Vec<FieldFuture<'a>>,
+    out: JsonWriter,
+    waiting: Vec<WaitingField<'a>>,
+    entity: Option<EntityMark>,
     /// Path of the container. Every field context points at this node rather
-    /// than at the `ContextSelectionSet` it was collected from, because
-    /// fragment selection sets are collected through temporary contexts that
-    /// carry a copy of the same path.
+    /// than at the `ContextSelectionSet` it was collected from, because an
+    /// interface or a union collects through a temporary context that carries a
+    /// copy of the same path.
     parent_path: Option<&'a QueryPathNode<'a>>,
-    /// Whether a field that resolves without a future may get its value while
-    /// the fields are collected. Not for serial containers, where a field must
-    /// only resolve once every field before it has.
+    /// Whether a field may be written while the fields are collected. Not for
+    /// serial containers, where a field must only resolve once every field
+    /// before it has.
     eager: bool,
+    /// The plan of the object, which remembers what room the next one needs.
+    plan: Option<&'a Plan>,
 }
 
 impl<'a> Fields<'a> {
     fn new(ctx: &'a ContextSelectionSet<'a>, eager: bool) -> Self {
         Fields {
-            futures: Vec::with_capacity(ctx.item.node.items.len()),
+            out: JsonWriter::default(),
+            waiting: Vec::new(),
+            entity: None,
             parent_path: ctx.path_node.as_ref(),
             eager,
+            plan: None,
         }
     }
 
@@ -493,11 +651,26 @@ impl<'a> Fields<'a> {
         Ok(fields)
     }
 
-    fn push(&mut self, name: Name, value: BoxFieldResult<'a>) {
-        self.futures.push(FieldFuture {
-            name,
-            state: FieldState::Pending(value),
-        });
+    /// Ends the object.
+    fn close(self) -> (JsonWriter, Vec<WaitingField<'a>>) {
+        let mut out = self.out;
+        if out.is_empty() {
+            out.raw("{");
+        }
+        out.raw("}");
+        if let Some(entity) = self.entity {
+            out.end_entity(entity);
+        }
+        if let Some(plan) = self.plan {
+            // Room for the larger ones: growing copies what is there.
+            let (len, before) = (out.len(), plan.size.load(Ordering::Relaxed));
+            plan.size.store(
+                len.max(before - before.saturating_sub(len) / 8),
+                Ordering::Relaxed,
+            );
+            plan.waiting.store(self.waiting.len(), Ordering::Relaxed);
+        }
+        (out, self.waiting)
     }
 
     /// Add another set of fields to this set of fields using the given
@@ -518,101 +691,134 @@ impl<'a> Fields<'a> {
         ctx: &ContextSelectionSet<'a>,
         root: &dyn ErasedContainer<'a>,
     ) -> ServerResult<()> {
-        for selection in &ctx.item.node.items {
-            match &selection.node {
-                Selection::Field(field) => {
-                    let ctx_field = ContextBase {
-                        path_node: Some(QueryPathNode {
-                            parent: self.parent_path,
-                            segment: QueryPathSegment::Name(&field.node.response_key().node),
-                        }),
-                        is_for_introspection: ctx.is_for_introspection,
-                        item: field,
-                        schema_env: ctx.schema_env,
-                        query_env: ctx.query_env,
-                        execute_data: ctx.execute_data,
-                    };
-                    let field_name = ctx_field.item.node.response_key().node.clone();
+        if root.erased_is_abstract() {
+            return root.erased_collect_all_fields(ctx, self);
+        }
 
-                    if field.node.name.node == "__typename" {
-                        let typename = root.erased_introspection_type_name().into_owned();
-                        self.futures.push(FieldFuture {
-                            name: field_name,
-                            state: FieldState::Done(Value::String(typename)),
-                        });
-                        continue;
-                    }
+        let scope = WriteScope::new(ctx);
+        let plan = scope.plan(&ctx.item.node, root)?;
+        if self.out.is_empty() {
+            self.out = JsonWriter::with_capacity(plan.size.load(Ordering::Relaxed));
+            self.plan = Some(plan);
+            let waiting = plan.waiting.load(Ordering::Relaxed);
+            self.waiting.reserve_exact(waiting);
+            self.out.reserve_holes(waiting);
+            self.entity = plan.entity.map(|kind| self.out.begin_entity(kind));
+            self.out.raw("{");
+        }
 
+        for planned in &plan.fields {
+            let start = begin_field(planned, &mut self.out);
+            let value = self.out.len();
+            let field = &planned.field;
+            match planned.source {
+                Source::Typename => self.out.string(&plan.type_name),
+                source => {
                     let hooks = ctx.query_env.extensions.has_resolve_hooks()
                         || !field.node.directives.is_empty();
-                    if self.eager
-                        && !hooks
-                        && let Some(value) = root.erased_resolve_field_now(&ctx_field)
-                    {
-                        self.futures.push(FieldFuture {
-                            name: field_name,
-                            state: FieldState::Done(value),
-                        });
-                        continue;
-                    }
-                    self.push(field_name, root.erased_resolve_field(ctx_field, hooks));
-                }
-                selection => {
-                    let (type_condition, selection_set) = match selection {
-                        Selection::Field(_) => unreachable!(),
-                        Selection::FragmentSpread(spread) => {
-                            let fragment =
-                                ctx.query_env.fragments.get(&spread.node.fragment_name.node);
-                            let fragment = match fragment {
-                                Some(fragment) => fragment,
-                                None => {
-                                    return Err(ServerError::new(
-                                        format!(
-                                            r#"Unknown fragment "{}"."#,
-                                            spread.node.fragment_name.node
-                                        ),
-                                        Some(spread.pos),
-                                    ));
-                                }
-                            };
-                            (
-                                Some(&fragment.node.type_condition),
-                                &fragment.node.selection_set,
-                            )
+                    let written = match source {
+                        Source::Now(slot) if self.eager && !hooks => {
+                            let mark = self.out.mark();
+                            let written =
+                                root.erased_write_field_now(slot, scope, field, &mut self.out);
+                            if !written {
+                                self.out.rollback(mark);
+                            }
+                            written
                         }
-                        Selection::InlineFragment(fragment) => (
-                            fragment.node.type_condition.as_ref(),
-                            &fragment.node.selection_set,
-                        ),
+                        _ => false,
                     };
-                    let type_condition =
-                        type_condition.map(|condition| condition.node.on.node.as_str());
-
-                    let introspection_type_name = root.erased_introspection_type_name();
-
-                    let applies_concrete_object = type_condition.is_some_and(|condition| {
-                        introspection_type_name == condition
-                            || ctx
-                                .schema_env
-                                .registry
-                                .implements
-                                .get(&*introspection_type_name)
-                                .is_some_and(|interfaces| interfaces.contains(condition))
-                    });
-                    if applies_concrete_object {
-                        root.erased_collect_all_fields(
-                            &ctx.with_selection_set(selection_set),
-                            self,
-                        )?;
-                    } else if type_condition
-                        .is_none_or(|condition| root.erased_type_name() == condition)
-                    {
-                        // The fragment applies to an interface type.
-                        self.add_set_erased(&ctx.with_selection_set(selection_set), root)?;
+                    if !written {
+                        let ctx_field = ContextBase {
+                            path_node: Some(QueryPathNode {
+                                parent: self.parent_path,
+                                segment: QueryPathSegment::Name(&field.node.response_key().node),
+                            }),
+                            is_for_introspection: ctx.is_for_introspection,
+                            item: field,
+                            schema_env: ctx.schema_env,
+                            query_env: ctx.query_env,
+                            execute_data: ctx.execute_data,
+                        };
+                        self.waiting.push(WaitingField {
+                            hole: self.out.hole(),
+                            value: root.erased_resolve_field(ctx_field, hooks),
+                        });
                     }
                 }
+            }
+            if let Some(entity) = self.entity {
+                note_entity_field(planned, entity, start, value, &mut self.out);
             }
         }
         Ok(())
     }
+}
+
+/// Writes a field's key, and the comma before it unless it is the first.
+/// Returns where the key starts.
+fn begin_field(planned: &PlannedField, out: &mut JsonWriter) -> usize {
+    if out.ends_with(b'{') {
+        out.raw(&planned.key[1..]);
+        out.len() - planned.key.len() + 1
+    } else {
+        out.raw(&planned.key);
+        out.len() - planned.key.len() + 1
+    }
+}
+
+/// Remembers where the two fields that identify an object are.
+fn note_entity_field(
+    planned: &PlannedField,
+    entity: EntityMark,
+    start: usize,
+    value: usize,
+    out: &mut JsonWriter,
+) {
+    match planned.role {
+        Role::Typename => out.entity_typename(entity, start),
+        Role::Id => out.entity_id(entity, start, value),
+        Role::Other => {}
+    }
+}
+
+/// Writes a whole object if none of its fields has to wait. The derive macros
+/// call this for the types whose fields may all be there already. When it
+/// returns `false`, the caller takes back what was written.
+#[doc(hidden)]
+pub fn write_container_now<'a>(
+    root: &dyn ErasedContainer<'a>,
+    scope: WriteScope<'_>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> bool {
+    // An error is reported by the resolver that then runs instead.
+    let Ok(plan) = scope.plan(&field.node.selection_set.node, root) else {
+        return false;
+    };
+    if !plan.immediate.load(Ordering::Relaxed) {
+        return false;
+    }
+    let entity = plan.entity.map(|kind| out.begin_entity(kind));
+    out.raw("{");
+    for planned in &plan.fields {
+        let start = begin_field(planned, out);
+        let value = out.len();
+        match planned.source {
+            Source::Typename => out.string(&plan.type_name),
+            Source::Now(slot) if root.erased_write_field_now(slot, scope, &planned.field, out) => {}
+            _ => {
+                plan.immediate.store(false, Ordering::Relaxed);
+                return false;
+            }
+        }
+        if let Some(entity) = entity {
+            note_entity_field(planned, entity, start, value, out);
+        }
+    }
+    out.raw("}");
+    if let Some(entity) = entity {
+        out.end_entity(entity);
+    }
+    true
 }

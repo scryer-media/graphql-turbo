@@ -1,8 +1,11 @@
 use std::{borrow::Cow, future::Future, sync::Arc};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    ServerResult, Value, parser::types::Field, registry, resolver_utils::resolve_list,
+    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
+    Positioned, ServerResult, Value,
+    parser::types::Field,
+    registry,
+    resolver_utils::{WriteScope, resolve_list, write_list_now},
 };
 
 impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
@@ -20,6 +23,15 @@ impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
     fn create_type_info(registry: &mut registry::Registry) -> String {
         T::create_type_info(registry);
         Self::qualified_type_name()
+    }
+
+    fn write_now(
+        &self,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        write_list_now(self.iter(), scope, field, out)
     }
 
     fn resolve<'r>(
@@ -48,6 +60,15 @@ macro_rules! impl_output_slice_for_smart_ptr {
             fn create_type_info(registry: &mut registry::Registry) -> String {
                 T::create_type_info(registry);
                 Self::qualified_type_name()
+            }
+
+            fn write_now(
+                &self,
+                scope: WriteScope<'_>,
+                field: &Positioned<Field>,
+                out: &mut JsonWriter,
+            ) -> bool {
+                write_list_now(self.iter(), scope, field, out)
             }
 
             fn resolve<'a>(

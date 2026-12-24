@@ -73,6 +73,43 @@ impl Response {
         }
     }
 
+    /// The response as JSON.
+    ///
+    /// The same text as serializing it gives, but faster: what the resolvers
+    /// wrote is copied as it is.
+    #[must_use]
+    pub fn to_json(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.data.json_size_hint() + 64);
+        self.write_json(&mut out);
+        out
+    }
+
+    fn write_json(&self, out: &mut Vec<u8>) {
+        out.push(b'{');
+        if !self.errors.is_empty() {
+            out.extend_from_slice(b"\"errors\":");
+            // An error is made of strings, numbers and values, which all
+            // serialize, and memory does not fail to take them.
+            let _ = serde_json::to_writer(&mut *out, &self.errors);
+            out.push(b',');
+        }
+        out.extend_from_slice(b"\"data\":");
+        self.data.write_json(out);
+        if !self.extensions.is_empty() {
+            out.extend_from_slice(b",\"extensions\":{");
+            for (idx, (name, value)) in self.extensions.iter().enumerate() {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                let _ = serde_json::to_writer(&mut *out, name);
+                out.push(b':');
+                value.write_json(out);
+            }
+            out.push(b'}');
+        }
+        out.push(b'}');
+    }
+
     /// Returns `true` if the response is ok.
     #[inline]
     pub fn is_ok(&self) -> bool {
@@ -110,6 +147,25 @@ pub enum BatchResponse {
 }
 
 impl BatchResponse {
+    /// The response as JSON. See [`Response::to_json`].
+    #[must_use]
+    pub fn to_json(&self) -> Vec<u8> {
+        match self {
+            BatchResponse::Single(response) => response.to_json(),
+            BatchResponse::Batch(responses) => {
+                let mut out = vec![b'['];
+                for (idx, response) in responses.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(b',');
+                    }
+                    response.write_json(&mut out);
+                }
+                out.push(b']');
+                out
+            }
+        }
+    }
+
     /// Gets cache control value
     pub fn cache_control(&self) -> CacheControl {
         match self {
@@ -188,6 +244,27 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&resp).unwrap(),
             r#"[{"data":true},{"data":"1"}]"#
+        );
+    }
+
+    #[test]
+    fn test_to_json_is_what_serializing_gives() {
+        let mut full = Response::new(crate::value!({"a": [1, 2.5, null, "x\"y"]}))
+            .extension("cost", Value::from(3))
+            .extension("a \"name\"", Value::Null);
+        full.errors.push(ServerError::new("Test error", None));
+        let plain = Response::new(Value::Boolean(true));
+
+        for response in [&full, &plain] {
+            assert_eq!(
+                String::from_utf8(response.to_json()).unwrap(),
+                serde_json::to_string(response).unwrap()
+            );
+        }
+        let batch = BatchResponse::Batch(vec![full, plain]);
+        assert_eq!(
+            String::from_utf8(batch.to_json()).unwrap(),
+            serde_json::to_string(&batch).unwrap()
         );
     }
 

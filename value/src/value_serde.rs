@@ -26,6 +26,7 @@ impl Serialize for ConstValue {
             ConstValue::Binary(v) => serializer.serialize_bytes(v),
             ConstValue::Enum(v) => serializer.serialize_str(v),
             ConstValue::List(v) => v.serialize(serializer),
+            ConstValue::Rendered(v) => v.serialize(serializer),
             ConstValue::Object(v) => {
                 #[cfg(feature = "raw_value")]
                 if v.len() == 1

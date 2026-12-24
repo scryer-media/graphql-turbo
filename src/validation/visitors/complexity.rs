@@ -12,6 +12,8 @@ pub struct ComplexityCalculate<'ctx, 'a> {
     pub complexity: &'a mut usize,
     pub complexity_stack: Vec<usize>,
     pub variable_definition: Option<&'ctx [Positioned<VariableDefinition>]>,
+    /// Set when a field computes its complexity, which may read variables.
+    pub computed: Option<&'a mut bool>,
 }
 
 impl<'a> ComplexityCalculate<'_, 'a> {
@@ -20,6 +22,15 @@ impl<'a> ComplexityCalculate<'_, 'a> {
             complexity,
             complexity_stack: Default::default(),
             variable_definition: None,
+            computed: None,
+        }
+    }
+
+    /// Notes in `computed` whether a field computes its complexity.
+    pub fn note_computed(self, computed: &'a mut bool) -> Self {
+        Self {
+            computed: Some(computed),
+            ..self
         }
     }
 }
@@ -59,6 +70,9 @@ impl<'ctx> Visitor<'ctx> for ComplexityCalculate<'ctx, '_> {
             ))
             && let Some(f) = &meta_field.compute_complexity
         {
+            if let Some(computed) = &mut self.computed {
+                **computed = true;
+            }
             match f(
                 ctx,
                 self.variable_definition.unwrap_or(&[]),

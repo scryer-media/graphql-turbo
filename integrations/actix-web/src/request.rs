@@ -13,7 +13,6 @@ use actix_http::{
 use actix_web::{
     Error, FromRequest, HttpRequest, HttpResponse, Responder, Result,
     dev::Payload,
-    error::JsonPayloadError,
     http,
     http::{Method, StatusCode},
 };
@@ -180,15 +179,9 @@ impl Responder for GraphQLResponse {
             builder.append_header((http::header::CACHE_CONTROL, cache_control));
         }
 
-        let (ct, body) = (
-            "application/graphql-response+json",
-            match serde_json::to_vec(&self.0) {
-                Ok(body) => body,
-                Err(e) => return HttpResponse::from_error(JsonPayloadError::Serialize(e)),
-            },
-        );
-
-        let mut resp = builder.content_type(ct).body(body);
+        let mut resp = builder
+            .content_type("application/graphql-response+json")
+            .body(self.0.to_json());
 
         for (name, value) in self.0.http_headers_iter() {
             if let (Ok(name), Ok(value)) = (

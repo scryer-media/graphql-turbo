@@ -115,6 +115,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
     let mut possible_types = Vec::new();
     let mut get_introspection_typename = Vec::new();
     let mut collect_all_fields = Vec::new();
+    let mut write_now = Vec::new();
 
     for variant in s {
         let enum_name = &variant.ident;
@@ -179,6 +180,9 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
 
             collect_all_fields.push(quote! {
                 #ident::#enum_name(obj) => obj.collect_all_fields(ctx, fields)
+            });
+            write_now.push(quote! {
+                #ident::#enum_name(obj) => #crate_name::OutputType::write_now(obj, scope, field, out)
             });
         } else {
             return Err(Error::new_spanned(ty, "Invalid type").into());
@@ -512,7 +516,11 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                 ::std::result::Result::Ok(::std::option::Option::None)
             }
 
-            fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
+                fn is_abstract() -> bool {
+                    true
+                }
+
+                fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
                 match self {
                     #(#collect_all_fields),*
                 }
@@ -557,6 +565,17 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                     }
                 })
             }
+
+                fn write_now(
+                    &self,
+                    scope: #crate_name::resolver_utils::WriteScope<'_>,
+                    field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                    out: &mut #crate_name::JsonWriter,
+                ) -> bool {
+                    match self {
+                        #(#write_now),*
+                    }
+                }
 
             #resolve_erased
         }

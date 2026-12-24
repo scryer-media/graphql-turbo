@@ -66,6 +66,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
     }
 
     let mut collect_all_fields = Vec::new();
+    let mut write_now = Vec::new();
 
     for variant in s {
         let enum_name = &variant.ident;
@@ -142,6 +143,9 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
 
             collect_all_fields.push(quote! {
                 #ident::#enum_name(obj) => obj.collect_all_fields(ctx, fields)
+            });
+            write_now.push(quote! {
+                #ident::#enum_name(obj) => #crate_name::OutputType::write_now(obj, scope, field, out)
             });
         } else {
             return Err(Error::new_spanned(ty, "Invalid type").into());
@@ -288,6 +292,10 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                     ::std::result::Result::Ok(::std::option::Option::None)
                 }
 
+                fn is_abstract() -> bool {
+                    true
+                }
+
                 fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
                     match self {
                         #(#collect_all_fields),*
@@ -310,6 +318,17 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                 #static_desc
 
                 #create_type_info
+
+                fn write_now(
+                    &self,
+                    scope: #crate_name::resolver_utils::WriteScope<'_>,
+                    field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                    out: &mut #crate_name::JsonWriter,
+                ) -> bool {
+                    match self {
+                        #(#write_now),*
+                    }
+                }
 
                 #resolve_erased
             }
@@ -419,7 +438,11 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                         ::std::result::Result::Ok(::std::option::Option::None)
                     }
 
-                    fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
+                    fn is_abstract() -> bool {
+                    true
+                }
+
+                fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
                         match self {
                             #(#collect_all_fields),*
                         }
@@ -458,6 +481,17 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                             }
                         })
                     }
+
+                fn write_now(
+                    &self,
+                    scope: #crate_name::resolver_utils::WriteScope<'_>,
+                    field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                    out: &mut #crate_name::JsonWriter,
+                ) -> bool {
+                    match self {
+                        #(#write_now),*
+                    }
+                }
 
                     async fn resolve(&self, ctx: &#crate_name::ContextSelectionSet<'_>, _field: &#crate_name::Positioned<#crate_name::parser::types::Field>) -> #crate_name::ServerResult<#crate_name::Value> {
                         #crate_name::resolver_utils::resolve_container(ctx, self).await

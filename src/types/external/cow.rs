@@ -2,7 +2,10 @@ use std::borrow::Cow;
 
 use async_graphql_parser::types::Field;
 
-use crate::{ContextSelectionSet, OutputType, Positioned, ServerResult, Value, registry};
+use crate::{
+    ContextSelectionSet, JsonWriter, OutputType, Positioned, ServerResult, Value, registry,
+    resolver_utils::WriteScope,
+};
 
 impl<T> OutputType for Cow<'_, T>
 where
@@ -17,8 +20,13 @@ where
         <T as OutputType>::create_type_info(registry)
     }
 
-    fn resolve_now(&self) -> Option<Value> {
-        self.as_ref().resolve_now()
+    fn write_now(
+        &self,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        self.as_ref().write_now(scope, field, out)
     }
 
     // Returns the inner future rather than wrapping it in another state machine.

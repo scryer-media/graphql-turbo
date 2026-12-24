@@ -6,7 +6,7 @@ use std::{
 use async_graphql_value::ConstValue;
 use serde::{Deserialize, Serialize};
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 /// ID scalar
 ///
@@ -107,5 +107,9 @@ impl ScalarType for ID {
 
     fn to_value(&self) -> Value {
         Value::String(self.0.clone())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.string(&self.0);
     }
 }

@@ -1,8 +1,11 @@
 use std::{borrow::Cow, collections::VecDeque, future::Future};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    ServerResult, Value, parser::types::Field, registry, resolver_utils::resolve_list,
+    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
+    Positioned, ServerResult, Value,
+    parser::types::Field,
+    registry,
+    resolver_utils::{WriteScope, resolve_list, write_list_now},
 };
 
 impl<T: InputType> InputType for VecDeque<T> {
@@ -58,6 +61,15 @@ impl<T: OutputType> OutputType for VecDeque<T> {
     fn create_type_info(registry: &mut registry::Registry) -> String {
         T::create_type_info(registry);
         Self::qualified_type_name()
+    }
+
+    fn write_now(
+        &self,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        write_list_now(self, scope, field, out)
     }
 
     fn resolve<'a>(

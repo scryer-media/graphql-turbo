@@ -80,6 +80,10 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
             fn to_value(&self) -> #crate_name::Value {
                 <#inner_ty as #crate_name::ScalarType>::to_value(&self.0)
             }
+
+            fn write_json(&self, out: &mut #crate_name::JsonWriter) {
+                <#inner_ty as #crate_name::ScalarType>::write_json(&self.0, out)
+            }
         }
 
         impl #impl_generics ::std::convert::From<#inner_ty> for #ident #ty_generics #where_clause {
@@ -130,8 +134,14 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 #create_type_info
             }
 
-            fn resolve_now(&self) -> ::std::option::Option<#crate_name::Value> {
-                ::std::option::Option::Some(#crate_name::ScalarType::to_value(self))
+            fn write_now(
+                &self,
+                _: #crate_name::resolver_utils::WriteScope<'_>,
+                _: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                out: &mut #crate_name::JsonWriter,
+            ) -> bool {
+                #crate_name::ScalarType::write_json(self, out);
+                true
             }
 
             #ready_resolve

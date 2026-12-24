@@ -89,7 +89,7 @@ pub async fn test_list_type() {
             "#,
         json_value
     );
-    let mut res = schema.execute(&query).await.data;
+    let mut res = schema.execute(&query).await.data.into_tree();
 
     if let Value::Object(obj) = &mut res
         && let Some(Value::List(array)) = obj.get_mut("valueHashSet")

@@ -476,7 +476,7 @@ where
             match Pin::new(stream).poll_next(cx) {
                 Poll::Ready(Some(payload)) => {
                     return Poll::Ready(Some(WsMessage::Text(
-                        serde_json::to_string(&this.protocol.next_message(id, payload)).unwrap(),
+                        this.protocol.next_message(id, &payload),
                     )));
                 }
                 Poll::Ready(None) => {
@@ -512,12 +512,15 @@ impl Protocols {
         }
     }
 
-    #[inline]
-    fn next_message<'s>(&self, id: &'s str, payload: Response) -> ServerMessage<'s> {
-        match self {
-            Protocols::SubscriptionsTransportWS => ServerMessage::Data { id, payload },
-            Protocols::GraphQLWS => ServerMessage::Next { id, payload },
-        }
+    /// The message that carries the next response of a subscription.
+    fn next_message(&self, id: &str, payload: &Response) -> String {
+        let kind = match self {
+            Protocols::SubscriptionsTransportWS => "data",
+            Protocols::GraphQLWS => "next",
+        };
+        let id = serde_json::to_string(id).unwrap();
+        let payload = String::from_utf8(payload.to_json()).unwrap();
+        format!(r#"{{"type":"{kind}","id":{id},"payload":{payload}}}"#)
     }
 }
 
@@ -599,16 +602,6 @@ enum ServerMessage<'a> {
         payload: Error,
     },
     ConnectionAck,
-    /// subscriptions-transport-ws protocol next payload
-    Data {
-        id: &'a str,
-        payload: Response,
-    },
-    /// graphql-ws protocol next payload
-    Next {
-        id: &'a str,
-        payload: Response,
-    },
     // Not used by this library, as it's not necessary to send
     // Error {
     //     id: &'a str,
