@@ -46,6 +46,11 @@ that commit. async-graphql's own changelog continues below.
 
 ### Behaviour
 
+- `DataLoader` returns `LoadError`, which is the loader's own error or
+  `NotLoaded`. A load whose task the runtime refuses or drops ends with
+  `NotLoaded`; it used to wait forever, along with every later load of the same
+  key type. A load whose loader panicked ends with it as well, where it used to
+  panic. `?` in a resolver works as before.
 - The document cache remembers a document only after the validation rules ran on
   it, and never under the text of another query. A document that an extension
   puts in the place of the parsed one is checked in full.
