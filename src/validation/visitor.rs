@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::{self, Display, Formatter},
 };
 
@@ -24,6 +24,19 @@ pub struct VisitorContext<'a> {
     type_stack: Vec<Option<&'a registry::MetaType>>,
     input_type: Vec<Option<MetaTypeName<'a>>>,
     fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+    /// How many operations were entered.
+    operations: usize,
+    /// The fragments that were visited in the place of a spread.
+    inlined: HashSet<InlinedFragment<'a>>,
+}
+
+/// A fragment where it is spread. The visitors make the same of it wherever
+/// this is equal.
+#[derive(Copy, Clone, Eq, PartialEq, Hash)]
+pub(crate) struct InlinedFragment<'a> {
+    name: &'a str,
+    parent_type: Option<*const registry::MetaType>,
+    operation: usize,
 }
 
 impl<'a> VisitorContext<'a> {
@@ -41,6 +54,8 @@ impl<'a> VisitorContext<'a> {
             type_stack: Default::default(),
             input_type: Default::default(),
             fragments: &doc.fragments,
+            operations: 0,
+            inlined: Default::default(),
         }
     }
 
@@ -153,6 +168,8 @@ impl<'a> VisitorContext<'a> {
 #[derive(Copy, Clone, Eq, PartialEq)]
 pub(crate) enum VisitMode {
     Normal,
+    /// Visits a fragment where it is spread. One that is spread again, on the
+    /// same type of the same operation, is not visited again.
     Inline,
 }
 
@@ -276,6 +293,14 @@ pub(crate) trait Visitor<'a> {
         _fragment_spread: &'a Positioned<FragmentSpread>,
     ) {
     }
+
+    /// The selections of a fragment follow, up to
+    /// [`exit_inlined`](Self::exit_inlined).
+    fn enter_inlined(&mut self, _fragment: InlinedFragment<'a>) {}
+    fn exit_inlined(&mut self, _fragment: InlinedFragment<'a>) {}
+
+    /// Stands for the visit of a fragment that was visited before.
+    fn repeat_inlined(&mut self, _fragment: InlinedFragment<'a>) {}
 
     fn enter_inline_fragment(
         &mut self,
@@ -513,6 +538,21 @@ where
         self.1.exit_fragment_spread(ctx, fragment_spread);
     }
 
+    fn enter_inlined(&mut self, fragment: InlinedFragment<'a>) {
+        self.0.enter_inlined(fragment);
+        self.1.enter_inlined(fragment);
+    }
+
+    fn exit_inlined(&mut self, fragment: InlinedFragment<'a>) {
+        self.0.exit_inlined(fragment);
+        self.1.exit_inlined(fragment);
+    }
+
+    fn repeat_inlined(&mut self, fragment: InlinedFragment<'a>) {
+        self.0.repeat_inlined(fragment);
+        self.1.repeat_inlined(fragment);
+    }
+
     fn enter_inline_fragment(
         &mut self,
         ctx: &mut VisitorContext<'a>,
@@ -561,6 +601,7 @@ fn visit_operation_definition<'a, V: Visitor<'a>>(
     name: Option<&'a Name>,
     operation: &'a Positioned<OperationDefinition>,
 ) {
+    ctx.operations += 1;
     v.enter_operation_definition(ctx, name, operation);
     let root_name = match &operation.node.ty {
         OperationType::Query => Some(&*ctx.registry.query_type),
@@ -792,7 +833,18 @@ fn visit_fragment_spread<'a, V: Visitor<'a>>(
             .fragments
             .get(fragment_spread.node.fragment_name.node.as_str())
     {
-        visit_selection_set(v, ctx, &fragment.node.selection_set);
+        let inlined = InlinedFragment {
+            name: &fragment_spread.node.fragment_name.node,
+            parent_type: ctx.current_type().map(std::ptr::from_ref),
+            operation: ctx.operations,
+        };
+        if ctx.inlined.insert(inlined) {
+            v.enter_inlined(inlined);
+            visit_selection_set(v, ctx, &fragment.node.selection_set);
+            v.exit_inlined(inlined);
+        } else {
+            v.repeat_inlined(inlined);
+        }
     }
     v.exit_fragment_spread(ctx, fragment_spread);
 }

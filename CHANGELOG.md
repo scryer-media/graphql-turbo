@@ -68,7 +68,12 @@ Changes made to that work since are listed in the sections below.
 ### Requests
 
 - The limits on recursion depth, directives and aliases go into each fragment
-  once, however many spreads lead to it.
+  once, however many spreads lead to it. So do the calculations of complexity,
+  depth and cache control, for each operation and type it is spread on. What they
+  find wrong in a fragment is reported once for each of these.
+- The complexity of a query stops at the greatest number instead of wrapping
+  around. A complexity expression is given a `child_complexity` of at most
+  `u32::MAX`.
 - The `operations` part of a multipart request is read as JSON whatever content
   type it has, and what is not JSON is an error.
 
