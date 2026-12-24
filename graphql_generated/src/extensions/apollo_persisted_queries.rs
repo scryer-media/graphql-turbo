@@ -97,7 +97,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            crate::registry::TypeRef::new(&raw const DESC)
+            crate::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut crate::registry::Registry,

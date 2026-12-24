@@ -402,7 +402,7 @@ impl crate::InputType for __DirectiveLocation {
                 requires_scopes: &[],
             }),
         });
-        crate::registry::TypeRef::new(&raw const DESC)
+        crate::registry::TypeRef::new(&DESC)
     };
     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
         Self::__type_name()

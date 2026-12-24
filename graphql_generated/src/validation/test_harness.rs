@@ -36,7 +36,7 @@ impl crate::InputType for TestInput {
                 tags: &[],
             }),
         });
-        crate::registry::TypeRef::new(&raw const DESC)
+        crate::registry::TypeRef::new(&DESC)
     };
     fn create_type_info(
         registry: &mut crate::registry::Registry,
@@ -195,7 +195,7 @@ impl crate::InputType for DogCommand {
                 requires_scopes: &[],
             }),
         });
-        crate::registry::TypeRef::new(&raw const DESC)
+        crate::registry::TypeRef::new(&DESC)
     };
     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
         Self::__type_name()
@@ -536,7 +536,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            crate::registry::TypeRef::new(&raw const DESC)
+            crate::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut crate::registry::Registry,
@@ -750,7 +750,7 @@ impl crate::InputType for FurColor {
                 requires_scopes: &[],
             }),
         });
-        crate::registry::TypeRef::new(&raw const DESC)
+        crate::registry::TypeRef::new(&DESC)
     };
     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
         Self::__type_name()
@@ -993,7 +993,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            crate::registry::TypeRef::new(&raw const DESC)
+            crate::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut crate::registry::Registry,
@@ -1155,7 +1155,7 @@ impl crate::OutputType for CatOrDog {
                 tags: &[],
             }),
         });
-        crate::registry::TypeRef::new(&raw const DESC)
+        crate::registry::TypeRef::new(&DESC)
     };
     fn create_type_info(
         registry: &mut crate::registry::Registry,
@@ -1425,7 +1425,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            crate::registry::TypeRef::new(&raw const DESC)
+            crate::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut crate::registry::Registry,
@@ -1668,7 +1668,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            crate::registry::TypeRef::new(&raw const DESC)
+            crate::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut crate::registry::Registry,
@@ -1830,7 +1830,7 @@ impl crate::OutputType for DogOrHuman {
                 tags: &[],
             }),
         });
-        crate::registry::TypeRef::new(&raw const DESC)
+        crate::registry::TypeRef::new(&DESC)
     };
     fn create_type_info(
         registry: &mut crate::registry::Registry,
@@ -2002,7 +2002,7 @@ impl crate::OutputType for HumanOrAlien {
                 tags: &[],
             }),
         });
-        crate::registry::TypeRef::new(&raw const DESC)
+        crate::registry::TypeRef::new(&DESC)
     };
     fn create_type_info(
         registry: &mut crate::registry::Registry,
@@ -3314,7 +3314,7 @@ impl crate::InputType for ComplexInput {
                 tags: &[],
             }),
         });
-        crate::registry::TypeRef::new(&raw const DESC)
+        crate::registry::TypeRef::new(&DESC)
     };
     fn create_type_info(
         registry: &mut crate::registry::Registry,
@@ -4014,7 +4014,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            crate::registry::TypeRef::new(&raw const DESC)
+            crate::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut crate::registry::Registry,
@@ -4147,7 +4147,7 @@ impl crate::InputType for OneofArg {
                 tags: &[],
             }),
         });
-        crate::registry::TypeRef::new(&raw const DESC)
+        crate::registry::TypeRef::new(&DESC)
     };
     fn create_type_info(
         registry: &mut crate::registry::Registry,
@@ -4544,7 +4544,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            crate::registry::TypeRef::new(&raw const DESC)
+            crate::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut crate::registry::Registry,
@@ -4762,7 +4762,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            crate::registry::TypeRef::new(&raw const DESC)
+            crate::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut crate::registry::Registry,

@@ -110,7 +110,7 @@ impl ::graphql_turbo::InputType for Size {
                 requires_scopes: &[],
             }),
         });
-        ::graphql_turbo::registry::TypeRef::new(&raw const DESC)
+        ::graphql_turbo::registry::TypeRef::new(&DESC)
     };
     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
         Self::__type_name()
@@ -221,7 +221,7 @@ impl ::graphql_turbo::InputType for Filter {
                 tags: &[],
             }),
         });
-        ::graphql_turbo::registry::TypeRef::new(&raw const DESC)
+        ::graphql_turbo::registry::TypeRef::new(&DESC)
     };
     fn create_type_info(
         registry: &mut ::graphql_turbo::registry::Registry,
@@ -358,7 +358,7 @@ impl ::graphql_turbo::InputType for Key {
                 tags: &[],
             }),
         });
-        ::graphql_turbo::registry::TypeRef::new(&raw const DESC)
+        ::graphql_turbo::registry::TypeRef::new(&DESC)
     };
     fn create_type_info(
         registry: &mut ::graphql_turbo::registry::Registry,

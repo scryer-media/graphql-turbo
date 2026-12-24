@@ -390,7 +390,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            ::graphql_turbo::registry::TypeRef::new(&raw const DESC)
+            ::graphql_turbo::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut ::graphql_turbo::registry::Registry,
@@ -597,7 +597,7 @@ const _: () = {
                     requires_scopes: &[],
                 }),
             });
-            ::graphql_turbo::registry::TypeRef::new(&raw const DESC)
+            ::graphql_turbo::registry::TypeRef::new(&DESC)
         };
         fn create_type_info(
             registry: &mut ::graphql_turbo::registry::Registry,
@@ -797,7 +797,7 @@ impl ::graphql_turbo::OutputType for Unused {
                 requires_scopes: &[],
             }),
         });
-        ::graphql_turbo::registry::TypeRef::new(&raw const DESC)
+        ::graphql_turbo::registry::TypeRef::new(&DESC)
     };
     fn create_type_info(
         registry: &mut ::graphql_turbo::registry::Registry,

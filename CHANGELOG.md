@@ -38,8 +38,14 @@ that commit. async-graphql's own changelog continues below.
   then builds without the code generator and its dependencies.
 - `macros` is a default feature. A crate that turns the default features off and
   has no generated output has to enable it.
-- The code generator is a library, `async-graphql-codegen`.
+- The code generator is a library, `graphql-turbo-generator`.
   `async-graphql-derive` calls it.
+- `registry::TypeRef::new` takes a `&'static TypeRefKind` instead of a raw
+  pointer.
+
+### Memory
+
+- One huge object no longer makes the small ones after it reserve as much.
 
 ### Integrations
 
