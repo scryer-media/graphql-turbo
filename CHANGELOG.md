@@ -146,8 +146,6 @@ What a crate that uses the library has to change:
   it, and never under the text of another query. A document that an extension
   puts in the place of the parsed one is checked in full.
 - An extension that wraps another one keeps getting its `resolve` calls.
-- The parser counts open brackets itself, on every target, and answers more than
-  130 of them with `RecursionLimitExceeded`. List types count too.
 - `LruCache` of the data loader and the document cache reserve no memory for
   their capacity. `LruCache::new(0)` holds nothing; it used to panic.
 - The query of a URL may say `operationName`, as other servers expect it. It was
@@ -191,7 +189,7 @@ Documents that are read differently:
 - `extend interface A implements B` needs nothing else after it.
 - `DirectiveDefinition::is_repeatable` is only true for directives that are
   `repeatable`.
-- Lists nest at most 128 deep in every type.
+- Lists nest at most 128 deep in every type, on every target.
 
 ### Integrations
 
