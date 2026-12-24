@@ -33,12 +33,14 @@ mod fast;
 #[rustfmt::skip]
 #[allow(dead_code)]
 mod generated;
+mod nesting;
 mod service;
 mod utils;
 
 use async_graphql_value::{ConstValue, Name, Number, Value};
 pub use executable::parse_query;
 use generated::Rule;
+use nesting::check_nesting;
 pub use service::parse_schema;
 
 struct GraphQLParser;
