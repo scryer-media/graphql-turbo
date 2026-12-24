@@ -42,6 +42,10 @@ that commit. async-graphql's own changelog continues below.
   `async-graphql-derive` calls it.
 - The `regex` validator needs the `regex` feature, which is off by default.
 - `dynamic-schema` and `graphiql` are off by default.
+- Uploads need the new `multipart` feature, which is off by default. `tempfile`
+  turns it on and is off by default as well. Without it a multipart request is
+  refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
+  answer 415.
 - The macros of `futures-util` are not built.
 - `askama` is gone. The GraphiQL page is filled in by a few lines of code.
 - `pest` is used without `std`, so no C toolchain wrapper is built to measure the

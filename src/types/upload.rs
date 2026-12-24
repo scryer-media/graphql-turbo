@@ -79,7 +79,9 @@ impl UploadValue {
 /// **Reference:** <https://github.com/jaydenseric/graphql-multipart-request-spec>
 ///
 ///
-/// Graphql supports file uploads via `multipart/form-data`.
+/// Graphql supports file uploads via `multipart/form-data`, which needs the
+/// `multipart` feature. Files are kept in memory, or in temporary files with
+/// the `tempfile` feature.
 /// Enable this feature by accepting an argument of type `Upload` (single file)
 /// or `Vec<Upload>` (multiple files) in your mutation like in the example blow.
 ///

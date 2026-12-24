@@ -20,15 +20,18 @@ chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono", "dep:iso8601"]
 dataloader = ["dep:foldhash"]
 decimal = ["dep:rust_decimal"]
-default = ["tempfile", "macros"]
+default = ["macros"]
 log = ["dep:log"]
 # Expand the macros while compiling. Without it they use the output of the
 # `graphql-turbo-codegen` tool, and nothing they need to run is built.
 macros = ["dep:graphql-turbo-derive"]
 
 jiff = ["dep:jiff"]
+# Accept multipart requests, which carry uploaded files.
+multipart = ["dep:multer"]
 string_number = []
-tempfile = ["dep:blocking", "dep:tempfile"]
+# Keep uploaded files in temporary files instead of in memory.
+tempfile = ["multipart", "dep:blocking", "dep:tempfile"]
 secrecy = ["dep:secrecy"]
 time = ["dep:time"]
 tokio = ["dep:tokio"]
@@ -64,7 +67,7 @@ futures-util = { workspace = true, features = [
 indexmap.workspace = true
 lru = "0.19.0"
 mime = "0.3.17"
-multer = "3.0.0"
+multer = { version = "3.0.0", optional = true }
 num-traits = "0.2.18"
 pin-project-lite = "0.2.14"
 serde.workspace = true

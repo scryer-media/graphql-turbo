@@ -391,6 +391,8 @@ pub enum ParseRequestError {
     InvalidFilesMap(Box<dyn std::error::Error + Send + Sync>),
 
     /// The request's multipart data was invalid.
+    #[cfg(feature = "multipart")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
     #[error("Invalid multipart data")]
     InvalidMultipart(multer::Error),
 
@@ -418,8 +420,13 @@ pub enum ParseRequestError {
     /// requests.
     #[error("Batch requests are not supported")]
     UnsupportedBatch,
+
+    /// The request is a multipart request, but the `multipart` feature is off.
+    #[error("Multipart requests are not supported")]
+    UnsupportedMultipart,
 }
 
+#[cfg(feature = "multipart")]
 impl From<multer::Error> for ParseRequestError {
     fn from(err: multer::Error) -> Self {
         match err {

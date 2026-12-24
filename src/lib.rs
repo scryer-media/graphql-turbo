@@ -54,7 +54,7 @@
 //!
 //! ## Crate features
 //!
-//! This crate offers the following features, all of which are not activated by
+//! This crate offers the following features. Only `macros` is activated by
 //! default:
 //!
 //! | feature                        | enables                                                                                                                                                                                       |
@@ -69,6 +69,8 @@
 //! | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
 //! | **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
 //! | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
+//! | **`macros`**                   | Expand the macros while compiling, instead of using generated code.                                                                                                                           |
+//! | **`multipart`**                | Accept [uploaded files](types/struct.Upload.html), and keep them in memory.                                                                                                                   |
 //! | **`raw_value`**                | Support raw values from [`serde_json`](https://crates.io/crates/serde_json)                                                                                                                   |
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
@@ -76,7 +78,7 @@
 //! | **`string_number`**            | Enable the [StringNumber](types/struct.StringNumber.html).                                                                                                                                    |
 //! | **`time`**                     | Integrate with the [`time` crate](https://github.com/time-rs/time).                                                                                                                           |
 //! | **`tracing`**                  | Enable the [Tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Tracing.html).                                                                            |
-//! | **`tempfile`**                 | Save the uploaded content in the temporary file.                                                                                                                                              |
+//! | **`tempfile`**                 | Accept uploaded files, and save them in temporary files. Includes `multipart`.                                                                                                                |
 //! | **`uuid`**                     | Integrate with the [`uuid` crate](https://crates.io/crates/uuid).                                                                                                                             |
 //! | **`url`**                      | Integrate with the [`url` crate](https://crates.io/crates/url).                                                                                                                               |
 //!

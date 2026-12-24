@@ -42,6 +42,10 @@ pub mod rejection {
                     .status(StatusCode::PAYLOAD_TOO_LARGE)
                     .body(Body::empty())
                     .unwrap(),
+                err @ ParseRequestError::UnsupportedMultipart => http::Response::builder()
+                    .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                    .body(Body::from(err.to_string()))
+                    .unwrap(),
                 bad_request => http::Response::builder()
                     .status(StatusCode::BAD_REQUEST)
                     .body(Body::from(format!("{:?}", bad_request)))
