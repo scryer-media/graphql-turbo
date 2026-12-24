@@ -356,14 +356,22 @@ pub struct NextResolve<'a> {
     /// Index of the first extension in `chain` among all of the request's
     /// extensions.
     index: usize,
+    /// The extension before `chain`, which this is given to.
+    current: Option<&'a dyn Extension>,
     pass_through: &'a AtomicU64,
 }
 
 impl NextResolve<'_> {
-    /// Records that the extension calling this, the one before `chain`, uses
-    /// the default [`Extension::resolve`], which only calls the next one.
-    fn mark_pass_through(&self) {
-        if let Some(bit) = self.index.checked_sub(1).filter(|bit| *bit < 64) {
+    /// Records that the extension before `chain` uses the default
+    /// [`Extension::resolve`], which only calls the next one.
+    ///
+    /// `caller` is the type whose default this is called from. It is another one
+    /// than the extension's if that wraps an extension and hands this on to it.
+    /// Then nothing is known about what the wrapper does.
+    fn mark_pass_through(&self, caller: TypeId) {
+        if self.current.map(Extension::extension_type) == Some(caller)
+            && let Some(bit) = self.index.checked_sub(1).filter(|bit| *bit < 64)
+        {
             self.pass_through.fetch_or(1 << bit, Ordering::Relaxed);
         }
     }
@@ -383,6 +391,7 @@ impl NextResolve<'_> {
                         chain: next,
                         resolve_fut: self.resolve_fut,
                         index: self.index + 1,
+                        current: Some(&**first),
                         pass_through: self.pass_through,
                     },
                 )
@@ -458,8 +467,14 @@ pub trait Extension: Sync + Send + 'static {
         info: ResolveInfo<'_>,
         next: NextResolve<'_>,
     ) -> ServerResult<Option<Value>> {
-        next.mark_pass_through();
+        next.mark_pass_through(TypeId::of::<Self>());
         next.run(ctx, info).await
+    }
+
+    /// The type of the extension itself, also behind a `dyn Extension`.
+    #[doc(hidden)]
+    fn extension_type(&self) -> TypeId {
+        TypeId::of::<Self>()
     }
 }
 
@@ -611,6 +626,7 @@ impl Extensions {
             chain: &self.extensions,
             resolve_fut,
             index: 0,
+            current: None,
             pass_through: &self.pass_through_resolve,
         };
         next.run(&self.create_context(), info).await

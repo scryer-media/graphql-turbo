@@ -1304,7 +1304,6 @@ dependencies = [
  "graphql-turbo",
  "serde_json",
  "tokio",
- "tokio-stream",
  "tokio-util",
  "tower-service",
  "tracing",

@@ -42,7 +42,7 @@ pub enum ValidationMode {
 
 /// Checks a document against the schema.
 ///
-/// `known` is for a document that passed before (see
+/// `known` is for when `doc` is a document that passed before (see
 /// [`SchemaBuilder::document_cache`](crate::SchemaBuilder::document_cache)):
 /// only what depends on the values of variables, and the limits, run.
 #[allow(clippy::too_many_arguments)]
@@ -64,14 +64,12 @@ pub(crate) fn check_rules(
     let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
     let errors = match (mode, known) {
         (_, Some(known)) => {
-            // An extension may have put another document in its place.
-            let unchanged = std::ptr::eq(doc, &*known.document);
-            if matches!(mode, ValidationMode::Strict) && (!unchanged || known.has_variables) {
+            if matches!(mode, ValidationMode::Strict) && known.has_variables {
                 // The one rule that reads the values of variables.
                 let mut visitor = VisitorNil.with(rules::ArgumentsOfCorrectType::default());
                 visit(&mut visitor, &mut ctx, doc);
             }
-            if let Some(costs) = known.costs.get().filter(|_| unchanged) {
+            if let Some(costs) = known.costs.get() {
                 ValidationResult {
                     cache_control,
                     complexity,
@@ -146,7 +144,6 @@ pub(crate) fn check_rules(
         depth,
     };
     if let Some(known) = known
-        && std::ptr::eq(doc, &*known.document)
         && !computed
         && errors.is_empty()
     {
