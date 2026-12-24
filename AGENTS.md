@@ -28,6 +28,7 @@ fork was made for three reasons:
 - `docs/` is the book, in English and Chinese. `docs/book-tests` compiles its
   examples.
 - `xtask/` holds the repository tasks.
+- `benches/compile-schema` is what `cargo xtask compile-bench` builds.
 - `parser/src/parse/generated.rs` is generated from `graphql.pest`. The test
   `parser/tests/codegen.rs` checks that it is up to date, and rewrites it when
   it is not. Do not edit it by hand.
@@ -36,7 +37,7 @@ fork was made for three reasons:
 
 1. **Every change is ours to make.** There is no upstream to confine a diff
    for. Change what the work needs, where it lives.
-2. **Bugs are fixed here.** A bug inherited from async-graphql is a bug in this
+2. **Bugs are fixed here.** A bug inherited from graphql-turbo is a bug in this
    library; it is fixed and released here, with a test that fails without the
    fix.
 3. **Keep the `## Fork` section of `CHANGELOG.md` honest.** It records how this
@@ -90,6 +91,25 @@ Every crate is `MIT OR Apache-2.0`.
   schema, the machine and the compiler. Raw results stay outside the repository.
 - Wait for a condition in a test, never for time to pass.
 
+## Compile-time work
+
+`cargo xtask compile-bench` builds `benches/compile-schema`, a crate with a large
+schema, and everything below it from nothing, and prints what that cost.
+**Every change made for compile time reports this table before and after it.**
+
+- Write each run to a file with `--json` and print the difference with
+  `cargo xtask compile-bench compare before.json after.json`.
+- The sizes come first: the lines of LLVM IR, the functions and the rlib of the
+  consumer, and the number of units built. They do not depend on what else the
+  machine is doing.
+- The times come second. Take both runs on the same machine, one after the
+  other, with `--runs 3` or more, and give the load averages that are printed.
+- The schema is generated. Change `xtask/src/compile_bench/schema.rs`, run
+  `cargo xtask compile-bench generate` and commit both. Numbers from before such
+  a change cannot be compared with those from after it.
+
+The crate is a workspace of its own, so no other command builds it, CI included.
+
 ## Releases
 
 Only the maintainer starts a release. Do not run the `release` workflow, the
@@ -129,7 +149,7 @@ added later, before the release that first contains it.
   `reset --hard`, `clean`, `stash`) in a shared checkout.
 - Branch names use gitflow prefixes: `feature/…`, `bugfix/…`, `hotfix/…`.
 - Do not push. The maintainer pushes. Never push a tag fetched from
-  async-graphql: this repository's tags are its own releases.
+  graphql-turbo: this repository's tags are its own releases.
 - No local path, host name, personal detail or secret in a file or a commit
   message.
 - `cargo xtask ci fmt clippy build test` must pass before a commit is proposed.

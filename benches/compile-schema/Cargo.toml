@@ -1,0 +1,30 @@
+# What `cargo xtask compile-bench` builds. It is a workspace of its own, so that
+# no other command builds it. The sources are generated, see
+# `cargo xtask compile-bench --help`. The lock file is made from the one of the
+# repository on every run.
+[package]
+name = "compile-schema"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+graphql-turbo = { path = "../..", default-features = false, features = [
+  "chrono",
+  "dataloader",
+  "tokio",
+] }
+chrono = { version = "0.4.37", default-features = false, features = [
+  "clock",
+  "std",
+] }
+
+# The parts all start with the same imports.
+[lints.rust]
+unused_imports = "allow"
+
+# As in the repository.
+[profile.dev]
+debug = false
+
+[workspace]

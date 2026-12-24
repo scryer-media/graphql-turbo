@@ -18,7 +18,7 @@
 
 </samp>
 
-[Book](https://async-graphql.github.io/graphql-turbo/en/index.html) • [中文文档](https://async-graphql.github.io/graphql-turbo/zh-CN/index.html) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/async-graphql/async-graphql) • [Cargo package](https://crates.io/crates/graphql-turbo)
+[Book](https://async-graphql.github.io/async-graphql/en/index.html) • [中文文档](https://async-graphql.github.io/async-graphql/zh-CN/index.html) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/async-graphql/async-graphql) • [Cargo package](https://crates.io/crates/graphql-turbo)
 
 ---
 
@@ -106,7 +106,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 ## ⚠️Security
 
-I strongly recommend limiting the [complexity and depth](https://async-graphql.github.io/graphql-turbo/en/depth_and_complexity.html?highlight=complex#limiting-query-complexity) of queries in a production environment to avoid possible DDos attacks.
+I strongly recommend limiting the [complexity and depth](https://async-graphql.github.io/async-graphql/en/depth_and_complexity.html?highlight=complex#limiting-query-complexity) of queries in a production environment to avoid possible DDos attacks.
 
 - [SchemaBuilder.limit_complexity](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_complexity)
 - [SchemaBuilder.limit_depth](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_depth)

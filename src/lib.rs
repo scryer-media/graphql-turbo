@@ -27,12 +27,12 @@
 //!
 //! ## Documentation
 //!
-//! * [Book](https://async-graphql.github.io/graphql-turbo/en/index.html)
-//! * [中文文档](https://async-graphql.github.io/graphql-turbo/zh-CN/index.html)
+//! * [Book](https://async-graphql.github.io/async-graphql/en/index.html)
+//! * [中文文档](https://async-graphql.github.io/async-graphql/zh-CN/index.html)
 //! * [Docs](https://docs.rs/graphql-turbo)
 //! * [GitHub repository](https://github.com/async-graphql/async-graphql)
 //! * [Cargo package](https://crates.io/crates/graphql-turbo)
-//! * Minimum supported Rust version: 1.56.1 or later
+//! * Minimum supported Rust version: 1.97
 //!
 //! ## Features
 //!

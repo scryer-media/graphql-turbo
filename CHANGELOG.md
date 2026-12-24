@@ -60,6 +60,8 @@ that commit. async-graphql's own changelog continues below.
   core crates and the axum and actix-web integrations.
 - Releases are made by `.github/workflows/release.yml`, which publishes to
   crates.io through trusted publishing.
+- `cargo xtask compile-bench` measures what a crate with a large schema costs to
+  build.
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
