@@ -20,7 +20,7 @@ use crate::{
         Field,
         plan::{Plan, PlannedField, Role, Source},
     },
-    resolver_utils::WriteScope,
+    resolver_utils::{WriteScope, turns::Turns},
 };
 
 /// Represents a GraphQL container object.
@@ -379,33 +379,72 @@ pub fn resolve_field_value<'a, T: OutputType + ?Sized>(
 
 /// Resolve an container by executing each of the fields concurrently.
 pub fn resolve_container<'a, T: ContainerType + ?Sized>(
-    ctx: &ContextSelectionSet<'a>,
+    ctx: &'a ContextSelectionSet<'a>,
     root: &'a T,
 ) -> impl Future<Output = ServerResult<Value>> + Send {
-    join_fields(Fields::collect(ctx, root, true), true)
+    resolve_generic(ctx, root, true)
 }
 
 /// Resolve an container by executing each of the fields serially.
 pub fn resolve_container_serial<'a, T: ContainerType + ?Sized>(
-    ctx: &ContextSelectionSet<'a>,
+    ctx: &'a ContextSelectionSet<'a>,
     root: &'a T,
 ) -> impl Future<Output = ServerResult<Value>> + Send {
-    join_fields(Fields::collect(ctx, root, false), false)
+    resolve_generic(ctx, root, false)
+}
+
+fn resolve_generic<'a, T: ContainerType + ?Sized>(
+    ctx: &'a ContextSelectionSet<'a>,
+    root: &'a T,
+    parallel: bool,
+) -> impl Future<Output = ServerResult<Value>> + Send {
+    let mut fields = Fields::new(ctx, parallel);
+    std::future::poll_fn(move |cx| fields.poll(cx, &mut |fields| fields.add_set(ctx, root)))
+}
+
+/// A container that can say what its fields are, again and again. The derive
+/// macros implement it for every type they generate: unlike
+/// [`ErasedContainer`], a reference to the type itself is one of these.
+#[doc(hidden)]
+pub trait ErasedRoot<'a>: Send + Sync {
+    /// Calls [`Fields::add_set_erased`] for the container.
+    fn erased_add_to(
+        &'a self,
+        ctx: &'a ContextSelectionSet<'a>,
+        fields: &mut Fields<'a>,
+    ) -> ServerResult<()>;
 }
 
 /// Resolve an erased container, concurrently or serially. The derive macros
-/// call this with their generated [`ErasedContainer`] impl.
+/// call this with their generated [`ErasedRoot`] impl.
 #[doc(hidden)]
 pub fn resolve_container_dyn<'a>(
     ctx: &'a ContextSelectionSet<'a>,
-    root: &dyn ErasedContainer<'a>,
+    root: &'a dyn ErasedRoot<'a>,
     parallel: bool,
-) -> impl Future<Output = ServerResult<Value>> + Send + use<'a> {
-    // `root` is only used to collect the fields, so the future does not
-    // borrow it, and a derived `resolve` can pass a reference to its local.
-    let mut fields = Fields::new(ctx, parallel);
-    let fields = fields.add_set_erased(ctx, root).map(|()| fields);
-    join_fields(fields, parallel)
+) -> ResolveContainer<'a> {
+    ResolveContainer {
+        ctx,
+        root,
+        fields: Fields::new(ctx, parallel),
+    }
+}
+
+/// What [`resolve_container_dyn`] returns.
+#[doc(hidden)]
+pub struct ResolveContainer<'a> {
+    ctx: &'a ContextSelectionSet<'a>,
+    root: &'a dyn ErasedRoot<'a>,
+    fields: Fields<'a>,
+}
+
+impl Future for ResolveContainer<'_> {
+    type Output = ServerResult<Value>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+        let Self { ctx, root, fields } = self.get_mut();
+        fields.poll(cx, &mut |fields| root.erased_add_to(ctx, fields))
+    }
 }
 
 #[cfg(feature = "dynamic-schema")]
@@ -449,70 +488,6 @@ fn merge_value(prev_value: &mut Value, value: Value) {
             }
         }
         _ => {}
-    }
-}
-
-/// Above this many fields that wait, `try_join_all` (which only polls the ones
-/// that were woken) is used instead of polling every one of them on each wake.
-const JOIN_IN_PLACE_MAX: usize = 32;
-
-async fn join_fields(fields: ServerResult<Fields<'_>>, parallel: bool) -> ServerResult<Value> {
-    let (mut out, waiting) = fields?.close();
-    if parallel && waiting.len() > JOIN_IN_PLACE_MAX {
-        let values =
-            futures_util::future::try_join_all(waiting.into_iter().map(|field| async move {
-                Ok::<_, ServerError>((field.hole, field.value.await?))
-            }))
-            .await?;
-        for (hole, value) in values {
-            out.fill(hole, value.unwrap_or_default());
-        }
-        return Ok(out.finish());
-    }
-    if !waiting.is_empty() {
-        JoinFields {
-            out: &mut out,
-            waiting: waiting.into_iter().map(Some).collect(),
-            parallel,
-        }
-        .await?;
-    }
-    Ok(out.finish())
-}
-
-/// Waits for every field of a container in place and puts each value where it
-/// belongs in the text. Serially, a field is only polled once every field
-/// before it has its value.
-struct JoinFields<'w, 'a> {
-    out: &'w mut JsonWriter,
-    waiting: Vec<Option<WaitingField<'a>>>,
-    parallel: bool,
-}
-
-impl Future for JoinFields<'_, '_> {
-    type Output = ServerResult<()>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        let mut done = true;
-        for slot in &mut this.waiting {
-            if let Some(field) = slot {
-                match field.value.as_mut().poll(cx) {
-                    Poll::Ready(Ok(value)) => {
-                        this.out.fill(field.hole, value.unwrap_or_default());
-                        *slot = None;
-                    }
-                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-                    Poll::Pending if this.parallel => done = false,
-                    Poll::Pending => return Poll::Pending,
-                }
-            }
-        }
-        if done {
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Pending
-        }
     }
 }
 
@@ -601,76 +576,197 @@ pub async fn resolve_field_with_hooks(
     extensions.resolve(resolve_info, &mut resolve_fut).await
 }
 
-/// A field whose value is not there yet: where it goes in the text, and the
-/// future that resolves it.
-struct WaitingField<'a> {
+/// A field that turned out to have to wait after the text around it was
+/// written: where it goes in the text, and the future that resolves it.
+struct LateField<'a> {
     hole: usize,
     value: BoxFieldResult<'a>,
 }
 
+/// A field that needs more than writing what the object holds.
+enum Slot<'a> {
+    /// Its resolver has not been polled yet.
+    New(BoxFieldResult<'a>),
+    /// Its resolver waits for something.
+    Waiting(BoxFieldResult<'a>),
+    /// Its value is there.
+    Done(Value),
+    /// The object holds it, and it is written with the rest unless something in
+    /// it has to wait.
+    Held,
+}
+
+/// How far a container is. Every step but the waiting goes over its fields.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Make the futures of the fields with a resolver.
+    Start,
+    /// Wait for them.
+    Wait,
+    /// Something has to wait. So start on the objects this one holds as well,
+    /// which may have to wait too, rather than when the text is written.
+    StartHeld,
+    /// Every value is there: write the text.
+    Write,
+    /// The text is there but for a few fields.
+    WaitLate,
+}
+
 /// The fields of a container that are being selected.
 ///
-/// Fields that hold their value already are written straight away. The others
-/// leave a hole in the text and a future to fill it.
+/// Resolvers run first, and the text is only written once all of their values
+/// are there. Until then an object that waits is no more than their futures,
+/// and what it writes is still at hand when it is copied to where it belongs.
 pub struct Fields<'a> {
-    out: JsonWriter,
-    waiting: Vec<WaitingField<'a>>,
-    entity: Option<EntityMark>,
+    step: Step,
+    /// Whether the fields may run side by side. Otherwise a field must only
+    /// resolve once every field before it has.
+    parallel: bool,
+    slots: Vec<Slot<'a>>,
+    /// How many slots are `New` or `Waiting`.
+    unresolved: usize,
+    /// How many slots are `Held`.
+    held: usize,
+    /// The next slot, in the steps that go over the fields.
+    next: usize,
+    turns: Turns,
     /// Path of the container. Every field context points at this node rather
     /// than at the `ContextSelectionSet` it was collected from, because an
     /// interface or a union collects through a temporary context that carries a
     /// copy of the same path.
     parent_path: Option<&'a QueryPathNode<'a>>,
-    /// Whether a field may be written while the fields are collected. Not for
-    /// serial containers, where a field must only resolve once every field
-    /// before it has.
-    eager: bool,
-    /// The plan of the object, which remembers what room the next one needs.
-    plan: Option<&'a Plan>,
+    /// The text, from the step that writes it.
+    out: Option<JsonWriter>,
+    late: Vec<LateField<'a>>,
 }
 
 impl<'a> Fields<'a> {
-    fn new(ctx: &'a ContextSelectionSet<'a>, eager: bool) -> Self {
+    fn new(ctx: &'a ContextSelectionSet<'a>, parallel: bool) -> Self {
         Fields {
-            out: JsonWriter::default(),
-            waiting: Vec::new(),
-            entity: None,
+            step: Step::Start,
+            parallel,
+            slots: Vec::new(),
+            unresolved: 0,
+            held: 0,
+            next: 0,
+            turns: Turns::default(),
             parent_path: ctx.path_node.as_ref(),
-            eager,
-            plan: None,
+            out: None,
+            late: Vec::new(),
         }
     }
 
-    fn collect<T: ContainerType + ?Sized>(
-        ctx: &'a ContextSelectionSet<'a>,
-        root: &'a T,
-        eager: bool,
-    ) -> ServerResult<Self> {
-        let mut fields = Fields::new(ctx, eager);
-        fields.add_set(ctx, root)?;
-        Ok(fields)
+    /// Takes the container as far as it gets. `collect` adds its fields, the
+    /// same ones each time.
+    fn poll(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        collect: &mut dyn FnMut(&mut Self) -> ServerResult<()>,
+    ) -> Poll<ServerResult<Value>> {
+        if self.step == Step::Start {
+            collect(self)?;
+            self.step = Step::Wait;
+            self.poll_new(cx)?;
+        } else if self.step == Step::Wait {
+            self.poll_woken(cx)?;
+        }
+        if self.step == Step::Wait {
+            if self.unresolved > 0 && self.held > 0 {
+                self.go_over(Step::StartHeld, collect)?;
+                self.step = Step::Wait;
+                self.poll_new(cx)?;
+            }
+            if self.unresolved > 0 {
+                return Poll::Pending;
+            }
+            self.go_over(Step::Write, collect)?;
+            self.out.get_or_insert_with(start_object).close();
+            self.step = Step::WaitLate;
+        }
+        let out = self.out.get_or_insert_with(start_object);
+        let mut waiting = Vec::new();
+        for mut field in std::mem::take(&mut self.late) {
+            match field.value.as_mut().poll(cx)? {
+                Poll::Ready(value) => out.fill(field.hole, value.unwrap_or_default()),
+                Poll::Pending => waiting.push(field),
+            }
+        }
+        self.late = waiting;
+        if self.late.is_empty()
+            && let Some(out) = self.out.take()
+        {
+            Poll::Ready(Ok(out.finish()))
+        } else {
+            Poll::Pending
+        }
     }
 
-    /// Ends the object.
-    fn close(self) -> (JsonWriter, Vec<WaitingField<'a>>) {
-        let mut out = self.out;
-        if out.is_empty() {
-            out.raw("{");
+    fn go_over(
+        &mut self,
+        step: Step,
+        collect: &mut dyn FnMut(&mut Self) -> ServerResult<()>,
+    ) -> ServerResult<()> {
+        self.step = step;
+        self.next = 0;
+        collect(self)
+    }
+
+    /// Polls the resolvers that were just made.
+    fn poll_new(&mut self, cx: &mut std::task::Context<'_>) -> ServerResult<()> {
+        if !self.parallel {
+            return self.poll_in_order(cx);
         }
-        out.raw("}");
-        if let Some(entity) = self.entity {
-            out.end_entity(entity);
+        for (at, slot) in self.slots.iter_mut().enumerate() {
+            if let Slot::New(future) = slot {
+                let mut cx = std::task::Context::from_waker(self.turns.waker(at, cx.waker()));
+                match future.as_mut().poll(&mut cx)? {
+                    Poll::Ready(value) => {
+                        self.unresolved -= 1;
+                        *slot = Slot::Done(value.unwrap_or_default());
+                    }
+                    Poll::Pending => {
+                        if let Slot::New(future) = std::mem::replace(slot, Slot::Held) {
+                            *slot = Slot::Waiting(future);
+                        }
+                    }
+                }
+            }
         }
-        if let Some(plan) = self.plan {
-            // Room for the larger ones: growing copies what is there.
-            let (len, before) = (out.len(), plan.size.load(Ordering::Relaxed));
-            plan.size.store(
-                len.max(before - before.saturating_sub(len) / 8),
-                Ordering::Relaxed,
-            );
-            plan.waiting.store(self.waiting.len(), Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Polls the resolvers that wait and may go on.
+    fn poll_woken(&mut self, cx: &mut std::task::Context<'_>) -> ServerResult<()> {
+        if !self.parallel {
+            return self.poll_in_order(cx);
         }
-        (out, self.waiting)
+        let (slots, unresolved) = (&mut self.slots, &mut self.unresolved);
+        self.turns.begin(cx.waker());
+        self.turns.each(0, slots.len(), cx.waker(), |at, cx| {
+            if let Slot::Waiting(future) = &mut slots[at]
+                && let Poll::Ready(value) = future.as_mut().poll(cx)?
+            {
+                *unresolved -= 1;
+                slots[at] = Slot::Done(value.unwrap_or_default());
+            }
+            Ok(())
+        })
+    }
+
+    /// Polls the resolvers up to the first one that waits.
+    fn poll_in_order(&mut self, cx: &mut std::task::Context<'_>) -> ServerResult<()> {
+        for slot in &mut self.slots {
+            if let Slot::New(future) | Slot::Waiting(future) = slot {
+                match future.as_mut().poll(cx)? {
+                    Poll::Ready(value) => {
+                        self.unresolved -= 1;
+                        *slot = Slot::Done(value.unwrap_or_default());
+                    }
+                    Poll::Pending => break,
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Add another set of fields to this set of fields using the given
@@ -685,6 +781,8 @@ impl<'a> Fields<'a> {
 
     /// Add another set of fields using an erased container. The derive macros
     /// call this from their generated `collect_all_fields`.
+    ///
+    /// It is called once in each step, which decides what adding means.
     #[doc(hidden)]
     pub fn add_set_erased(
         &mut self,
@@ -694,65 +792,178 @@ impl<'a> Fields<'a> {
         if root.erased_is_abstract() {
             return root.erased_collect_all_fields(ctx, self);
         }
-
-        let scope = WriteScope::new(ctx);
-        let plan = scope.plan(&ctx.item.node, root)?;
-        if self.out.is_empty() {
-            self.out = JsonWriter::with_capacity(plan.size.load(Ordering::Relaxed));
-            self.plan = Some(plan);
-            let waiting = plan.waiting.load(Ordering::Relaxed);
-            self.waiting.reserve_exact(waiting);
-            self.out.reserve_holes(waiting);
-            self.entity = plan.entity.map(|kind| self.out.begin_entity(kind));
-            self.out.raw("{");
+        let set = Set {
+            scope: WriteScope::new(ctx),
+            plan: WriteScope::new(ctx).plan(&ctx.item.node, root)?,
+            hooks: ctx.query_env.extensions.has_resolve_hooks(),
+            ctx,
+            root,
+        };
+        match self.step {
+            Step::Start => self.start(&set),
+            Step::StartHeld => self.start_held(&set),
+            Step::Write => self.write(&set),
+            Step::Wait | Step::WaitLate => {}
         }
+        Ok(())
+    }
 
+    fn start(&mut self, set: &Set<'_, 'a>) {
+        let hooks = set.hooks || !self.parallel;
+        self.slots.reserve_exact(if hooks {
+            set.plan.fields.len()
+        } else {
+            set.plan.slots
+        });
+        let start_held = set.plan.nested_waits.load(Ordering::Relaxed);
+        for planned in &set.plan.fields {
+            let slot = match planned.source {
+                Source::Typename => continue,
+                Source::Now(_) if !hooks => continue,
+                Source::Nested(slot) if !hooks => {
+                    if start_held {
+                        self.held_slot(set, planned, slot)
+                    } else {
+                        self.held += 1;
+                        Slot::Held
+                    }
+                }
+                _ => {
+                    self.unresolved += 1;
+                    Slot::New(self.resolve(set, planned))
+                }
+            };
+            self.slots.push(slot);
+        }
+    }
+
+    fn start_held(&mut self, set: &Set<'_, 'a>) {
+        for planned in &set.plan.fields {
+            if !self.has_slot(set, planned) {
+                continue;
+            }
+            if let (Source::Nested(slot), Slot::Held) = (planned.source, &self.slots[self.next]) {
+                self.held -= 1;
+                self.slots[self.next] = self.held_slot(set, planned, slot);
+            }
+            self.next += 1;
+        }
+    }
+
+    /// Writes a field the object holds beside the text, or starts its resolver
+    /// if it has to wait.
+    fn held_slot(&mut self, set: &Set<'_, 'a>, planned: &'a PlannedField, slot: u16) -> Slot<'a> {
+        let mut out = JsonWriter::default();
+        if set
+            .root
+            .erased_write_field_now(slot, set.scope, &planned.field, &mut out)
+        {
+            Slot::Done(out.finish())
+        } else {
+            self.unresolved += 1;
+            Slot::New(self.resolve(set, planned))
+        }
+    }
+
+    fn write(&mut self, set: &Set<'_, 'a>) {
+        let plan = set.plan;
+        let mut entity = None;
+        let mut out = self.out.take().unwrap_or_else(|| {
+            let mut out = JsonWriter::with_capacity(plan.size.load(Ordering::Relaxed));
+            entity = plan.entity.map(|kind| out.begin_entity(kind));
+            out.raw("{");
+            out
+        });
         for planned in &plan.fields {
-            let start = begin_field(planned, &mut self.out);
-            let value = self.out.len();
-            let field = &planned.field;
-            match planned.source {
-                Source::Typename => self.out.string(&plan.type_name),
-                source => {
-                    let hooks = ctx.query_env.extensions.has_resolve_hooks()
-                        || !field.node.directives.is_empty();
+            let start = begin_field(planned, &mut out);
+            let value = out.len();
+            let mut resolved = None;
+            if self.has_slot(set, planned) {
+                if let Slot::Done(value) = std::mem::replace(&mut self.slots[self.next], Slot::Held)
+                {
+                    resolved = Some(value);
+                }
+                self.next += 1;
+            }
+            match (resolved, planned.source) {
+                (Some(value), _) => out.put(value),
+                (None, Source::Typename) => out.string(&plan.type_name),
+                (None, source) => {
+                    let mark = out.mark();
                     let written = match source {
-                        Source::Now(slot) if self.eager && !hooks => {
-                            let mark = self.out.mark();
-                            let written =
-                                root.erased_write_field_now(slot, scope, field, &mut self.out);
-                            if !written {
-                                self.out.rollback(mark);
-                            }
-                            written
-                        }
+                        Source::Now(slot) | Source::Nested(slot) => set
+                            .root
+                            .erased_write_field_now(slot, set.scope, &planned.field, &mut out),
                         _ => false,
                     };
                     if !written {
-                        let ctx_field = ContextBase {
-                            path_node: Some(QueryPathNode {
-                                parent: self.parent_path,
-                                segment: QueryPathSegment::Name(&field.node.response_key().node),
-                            }),
-                            is_for_introspection: ctx.is_for_introspection,
-                            item: field,
-                            schema_env: ctx.schema_env,
-                            query_env: ctx.query_env,
-                            execute_data: ctx.execute_data,
-                        };
-                        self.waiting.push(WaitingField {
-                            hole: self.out.hole(),
-                            value: root.erased_resolve_field(ctx_field, hooks),
+                        out.rollback(mark);
+                        if matches!(source, Source::Nested(_)) {
+                            plan.nested_waits.store(true, Ordering::Relaxed);
+                        }
+                        self.late.push(LateField {
+                            hole: out.hole(),
+                            value: self.resolve(set, planned),
                         });
                     }
                 }
             }
-            if let Some(entity) = self.entity {
-                note_entity_field(planned, entity, start, value, &mut self.out);
+            if let Some(entity) = entity {
+                note_entity_field(planned, entity, start, value, &mut out);
             }
         }
-        Ok(())
+        // Room for the larger ones: growing copies what is there.
+        let (len, before) = (out.len() + 1, plan.size.load(Ordering::Relaxed));
+        plan.size.store(
+            len.max(before - before.saturating_sub(len) / 8),
+            Ordering::Relaxed,
+        );
+        self.out = Some(out);
     }
+
+    /// Whether [`Fields::start`] made a slot for the field.
+    fn has_slot(&self, set: &Set<'_, 'a>, planned: &PlannedField) -> bool {
+        match planned.source {
+            Source::Typename => false,
+            Source::Now(_) => set.hooks || !self.parallel,
+            Source::Nested(_) | Source::Resolver => true,
+        }
+    }
+
+    /// The future of a field's resolver.
+    fn resolve(&self, set: &Set<'_, 'a>, planned: &'a PlannedField) -> BoxFieldResult<'a> {
+        let field = &planned.field;
+        let ctx = ContextBase {
+            path_node: Some(QueryPathNode {
+                parent: self.parent_path,
+                segment: QueryPathSegment::Name(&field.node.response_key().node),
+            }),
+            is_for_introspection: set.ctx.is_for_introspection,
+            item: field,
+            schema_env: set.ctx.schema_env,
+            query_env: set.ctx.query_env,
+            execute_data: set.ctx.execute_data,
+        };
+        let hooks = set.hooks || !field.node.directives.is_empty();
+        set.root.erased_resolve_field(ctx, hooks)
+    }
+}
+
+/// An object and the fields that are asked of it.
+struct Set<'r, 'a> {
+    ctx: &'r ContextSelectionSet<'a>,
+    root: &'r dyn ErasedContainer<'a>,
+    scope: WriteScope<'a>,
+    plan: &'a Plan,
+    /// Whether extensions want to see each field resolve.
+    hooks: bool,
+}
+
+/// The text of an object that has no fields yet.
+fn start_object() -> JsonWriter {
+    let mut out = JsonWriter::default();
+    out.raw("{");
+    out
 }
 
 /// Writes a field's key, and the comma before it unless it is the first.
@@ -806,7 +1017,8 @@ pub fn write_container_now<'a>(
         let value = out.len();
         match planned.source {
             Source::Typename => out.string(&plan.type_name),
-            Source::Now(slot) if root.erased_write_field_now(slot, scope, &planned.field, out) => {}
+            Source::Now(slot) | Source::Nested(slot)
+                if root.erased_write_field_now(slot, scope, &planned.field, out) => {}
             _ => {
                 plan.immediate.store(false, Ordering::Relaxed);
                 return false;

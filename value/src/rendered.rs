@@ -2,7 +2,7 @@
 //! bytes that are sent instead of building a tree of values first.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashSet,
     fmt,
     hash::{BuildHasherDefault, Hasher},
@@ -27,7 +27,13 @@ use crate::{ConstValue, Name};
 /// JSON stands for. [`ConstValue::write_json`] is the fast way to get the text;
 /// [`Rendered::to_value`] gives the tree.
 #[derive(Clone, Default)]
-pub struct Rendered {
+pub struct Rendered(Box<Parts>);
+
+/// What a [`Rendered`] is made of. In a box, because values are moved a lot
+/// between the futures that resolve them, and because it is used again as a
+/// whole, see [`SPARE`].
+#[derive(Clone, Default)]
+struct Parts {
     text: Vec<u8>,
     /// Values that belong in the text, by where they go. In order.
     holes: Vec<Hole>,
@@ -75,7 +81,7 @@ impl Rendered {
     /// what [graphql-deduplicator](https://github.com/gajus/graphql-deduplicator)
     /// does, whose clients put the objects back.
     pub fn deduplicate(&mut self) {
-        self.deduplicated = true;
+        self.0.deduplicated = true;
     }
 
     pub(crate) fn from_value(value: &ConstValue) -> Self {
@@ -99,8 +105,9 @@ impl Rendered {
 
     /// How long the text is, or a little less when some values are not text.
     fn len(&self) -> usize {
-        self.text.len()
+        self.0.text.len()
             + self
+                .0
                 .holes
                 .iter()
                 .map(|hole| match &hole.value {
@@ -112,23 +119,23 @@ impl Rendered {
     }
 
     pub(crate) fn write_to(&self, out: &mut Vec<u8>) {
-        if self.deduplicated {
+        if self.0.deduplicated {
             self.write_deduplicated(out, &mut Seen::default());
         } else {
             let mut from = 0;
-            for hole in &self.holes {
-                out.extend_from_slice(&self.text[from..hole.at]);
+            for hole in &self.0.holes {
+                out.extend_from_slice(&self.0.text[from..hole.at]);
                 hole.value.write_json(out);
                 from = hole.at;
             }
-            out.extend_from_slice(&self.text[from..]);
+            out.extend_from_slice(&self.0.text[from..]);
         }
     }
 
     fn write_deduplicated(&self, out: &mut Vec<u8>, seen: &mut Seen) {
         let mut from = 0;
-        let mut holes = self.holes.iter().peekable();
-        let mut entities = self.entities.iter().peekable();
+        let mut holes = self.0.holes.iter().peekable();
+        let mut entities = self.0.entities.iter().peekable();
         loop {
             let hole_at = holes.peek().map_or(usize::MAX, |hole| hole.at);
             // An object starts at its brace, so no hole shares its place.
@@ -139,13 +146,13 @@ impl Rendered {
                 if seen.insert((entity.kind, id)) {
                     continue;
                 }
-                out.extend_from_slice(&self.text[from..entity.start]);
+                out.extend_from_slice(&self.0.text[from..entity.start]);
                 self.write_stub(entity, out);
                 from = entity.end;
                 while holes.next_if(|hole| hole.at < from).is_some() {}
                 while entities.next_if(|inner| inner.start < from).is_some() {}
             } else if let Some(hole) = holes.next() {
-                out.extend_from_slice(&self.text[from..hole.at]);
+                out.extend_from_slice(&self.0.text[from..hole.at]);
                 match &hole.value {
                     ConstValue::Rendered(rendered) => rendered.write_deduplicated(out, seen),
                     value => value.write_json(out),
@@ -155,16 +162,16 @@ impl Rendered {
                 break;
             }
         }
-        out.extend_from_slice(&self.text[from..]);
+        out.extend_from_slice(&self.0.text[from..]);
     }
 
     /// The JSON of an object's id, unless JavaScript would call it false.
     fn id_text(&self, entity: &Entity) -> Option<Box<[u8]>> {
         let id: Box<[u8]> = match entity.id_value {
-            IdValue::Text(start) => self.text[start..entity.id.end].into(),
+            IdValue::Text(start) => self.0.text[start..entity.id.end].into(),
             IdValue::Hole(hole) => {
                 let mut id = Vec::new();
-                self.holes[hole].value.write_json(&mut id);
+                self.0.holes[hole].value.write_json(&mut id);
                 id.into()
             }
         };
@@ -178,20 +185,20 @@ impl Rendered {
     /// Writes only an object's `__typename` and `id`, in the order it has them.
     fn write_stub(&self, entity: &Entity, out: &mut Vec<u8>) {
         let id = |out: &mut Vec<u8>| {
-            out.extend_from_slice(&self.text[entity.id.clone()]);
+            out.extend_from_slice(&self.0.text[entity.id.clone()]);
             if let IdValue::Hole(hole) = entity.id_value {
-                self.holes[hole].value.write_json(out);
+                self.0.holes[hole].value.write_json(out);
             }
         };
         out.push(b'{');
         if entity.typename.start < entity.id.start {
-            out.extend_from_slice(&self.text[entity.typename.clone()]);
+            out.extend_from_slice(&self.0.text[entity.typename.clone()]);
             out.push(b',');
             id(out);
         } else {
             id(out);
             out.push(b',');
-            out.extend_from_slice(&self.text[entity.typename.clone()]);
+            out.extend_from_slice(&self.0.text[entity.typename.clone()]);
         }
         out.push(b'}');
     }
@@ -258,6 +265,21 @@ impl Hasher for IdHasher {
     }
 }
 
+/// Text longer than this is not copied into the text around it.
+const COPY_MAX: usize = 16 * 1024;
+
+/// How many buffers a thread keeps: more than objects are inside each other in
+/// most queries.
+const SPARE_MAX: usize = 16;
+
+thread_local! {
+    /// Buffers whose text was copied to where it belongs, for the next object.
+    /// A response writes thousands of objects one after the other, and this way
+    /// they share a few buffers. None is longer than [`COPY_MAX`] needs.
+    #[allow(clippy::vec_box)] // The boxes are what is used again.
+    static SPARE: RefCell<Vec<Box<Parts>>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Where a [`JsonWriter`] was, to go back to.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
@@ -283,16 +305,17 @@ impl JsonWriter {
     /// Makes room for `holes` more values that are not there yet.
     #[doc(hidden)]
     pub fn reserve_holes(&mut self, holes: usize) {
-        self.0.holes.reserve_exact(holes);
+        self.0.0.holes.reserve_exact(holes);
     }
 
     /// A writer with room for `capacity` bytes.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        Self(Rendered {
-            text: Vec::with_capacity(capacity),
-            ..Rendered::default()
-        })
+        let mut parts = SPARE
+            .with(|spare| spare.borrow_mut().pop())
+            .unwrap_or_default();
+        parts.text.reserve_exact(capacity);
+        Self(Rendered(parts))
     }
 
     /// Writes `null`.
@@ -307,37 +330,37 @@ impl JsonWriter {
 
     /// Writes a string, with quotes, escaping what JSON needs escaped.
     pub fn string(&mut self, value: &str) {
-        write_string(value, &mut self.0.text);
+        write_string(value, &mut self.0.0.text);
     }
 
     /// Writes an integer.
     pub fn int(&mut self, value: i64) {
-        to_json(&mut self.0.text, &value);
+        to_json(&mut self.0.0.text, &value);
     }
 
     /// Writes an integer.
     pub fn uint(&mut self, value: u64) {
-        to_json(&mut self.0.text, &value);
+        to_json(&mut self.0.0.text, &value);
     }
 
     /// Writes a float, or `null` if it is not finite.
     pub fn float(&mut self, value: f64) {
-        to_json(&mut self.0.text, &value);
+        to_json(&mut self.0.0.text, &value);
     }
 
     /// Writes any value.
     pub fn value(&mut self, value: &ConstValue) {
-        value.write_json(&mut self.0.text);
+        value.write_json(&mut self.0.0.text);
     }
 
     /// Writes text that is a string's content and needs no escaping, such as a
     /// number, a date or a uuid.
     pub fn display(&mut self, value: impl fmt::Display) {
         use std::io::Write;
-        self.0.text.push(b'"');
+        self.0.0.text.push(b'"');
         // Writing to memory does not fail.
-        let _ = write!(self.0.text, "{value}");
-        self.0.text.push(b'"');
+        let _ = write!(self.0.0.text, "{value}");
+        self.0.0.text.push(b'"');
     }
 
     /// The text and everything beside it.
@@ -350,70 +373,121 @@ impl JsonWriter {
     #[doc(hidden)]
     #[inline]
     pub fn raw(&mut self, json: &str) {
-        self.0.text.extend_from_slice(json.as_bytes());
+        self.0.0.text.extend_from_slice(json.as_bytes());
     }
 
     #[doc(hidden)]
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.text.len()
+        self.0.0.text.len()
     }
 
     #[doc(hidden)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.text.is_empty()
+        self.0.0.text.is_empty()
     }
 
     #[doc(hidden)]
     #[must_use]
     pub fn ends_with(&self, byte: u8) -> bool {
-        self.0.text.last() == Some(&byte)
+        self.0.0.text.last() == Some(&byte)
     }
 
     #[doc(hidden)]
     #[must_use]
     pub fn mark(&self) -> Mark {
         Mark {
-            text: self.0.text.len(),
-            holes: self.0.holes.len(),
-            entities: self.0.entities.len(),
+            text: self.0.0.text.len(),
+            holes: self.0.0.holes.len(),
+            entities: self.0.0.entities.len(),
         }
     }
 
     /// Takes back everything written since `mark`.
     #[doc(hidden)]
     pub fn rollback(&mut self, mark: Mark) {
-        self.0.text.truncate(mark.text);
-        self.0.holes.truncate(mark.holes);
-        self.0.entities.truncate(mark.entities);
+        self.0.0.text.truncate(mark.text);
+        self.0.0.holes.truncate(mark.holes);
+        self.0.0.entities.truncate(mark.entities);
     }
 
     /// Leaves a place for a value that is not there yet, and says which.
     #[doc(hidden)]
     pub fn hole(&mut self) -> usize {
-        self.0.holes.push(Hole {
-            at: self.0.text.len(),
+        self.0.0.holes.push(Hole {
+            at: self.0.0.text.len(),
             value: ConstValue::Null,
         });
-        self.0.holes.len() - 1
+        self.0.0.holes.len() - 1
     }
 
     /// Puts a value in the place left for it.
     #[doc(hidden)]
     pub fn fill(&mut self, hole: usize, value: ConstValue) {
-        self.0.holes[hole].value = value;
+        self.0.0.holes[hole].value = value;
+    }
+
+    /// Makes room for `bytes` more.
+    #[doc(hidden)]
+    pub fn reserve(&mut self, bytes: usize) {
+        self.0.0.text.reserve(bytes);
+    }
+
+    /// Writes a value that is not needed any more. Text is copied, so that the
+    /// memory it was in can be used again at once, unless it is long: that is
+    /// kept beside, and copied once when the whole answer is written.
+    #[doc(hidden)]
+    pub fn put(&mut self, value: ConstValue) {
+        match value {
+            ConstValue::Rendered(rendered)
+                if rendered.0.text.len() <= COPY_MAX && !rendered.0.deduplicated =>
+            {
+                self.append(rendered);
+            }
+            ConstValue::Rendered(_) | ConstValue::List(_) | ConstValue::Object(_) => {
+                let hole = self.hole();
+                self.fill(hole, value);
+            }
+            value => value.write_json(&mut self.0.0.text),
+        }
+    }
+
+    fn append(&mut self, Rendered(mut parts): Rendered) {
+        let out = &mut *self.0.0;
+        let (at, holes) = (out.text.len(), out.holes.len());
+        out.text.extend_from_slice(&parts.text);
+        out.holes.extend(parts.holes.drain(..).map(|hole| Hole {
+            at: at + hole.at,
+            value: hole.value,
+        }));
+        let moved = |range: Range<usize>| at + range.start..at + range.end;
+        out.entities
+            .extend(parts.entities.drain(..).map(|entity| Entity {
+                kind: entity.kind,
+                start: at + entity.start,
+                end: at + entity.end,
+                typename: moved(entity.typename),
+                id: moved(entity.id),
+                id_value: match entity.id_value {
+                    IdValue::Text(start) => IdValue::Text(at + start),
+                    IdValue::Hole(hole) => IdValue::Hole(holes + hole),
+                },
+            }));
+        parts.text.clear();
+        SPARE.with(|spare| {
+            let mut spare = spare.borrow_mut();
+            if spare.len() < SPARE_MAX {
+                spare.push(parts);
+            }
+        });
     }
 
     /// Starts an object that has both a `__typename` and an `id`.
     #[doc(hidden)]
     pub fn begin_entity(&mut self, kind: u64) -> EntityMark {
-        let start = self.0.text.len();
-        if self.0.entities.capacity() == 0 && start == 0 {
-            // Often the only one: the objects inside are in holes.
-            self.0.entities.reserve_exact(1);
-        }
-        self.0.entities.push(Entity {
+        let start = self.0.0.text.len();
+        self.0.0.entities.push(Entity {
             kind,
             start,
             end: start,
@@ -421,24 +495,24 @@ impl JsonWriter {
             id: start..start,
             id_value: IdValue::Text(start),
         });
-        EntityMark(self.0.entities.len() - 1)
+        EntityMark(self.0.0.entities.len() - 1)
     }
 
     /// The object's `__typename`, key and all, was written since `start`.
     #[doc(hidden)]
     pub fn entity_typename(&mut self, entity: EntityMark, start: usize) {
-        self.0.entities[entity.0].typename = start..self.0.text.len();
+        self.0.0.entities[entity.0].typename = start..self.0.0.text.len();
     }
 
     /// The object's `id` was written: the key since `start`, the value since
     /// `value`, or into the hole that was left there.
     #[doc(hidden)]
     pub fn entity_id(&mut self, entity: EntityMark, start: usize, value: usize) {
-        let end = self.0.text.len();
-        let entity = &mut self.0.entities[entity.0];
+        let end = self.0.0.text.len();
+        let entity = &mut self.0.0.entities[entity.0];
         entity.id = start..end;
         entity.id_value = if value == end {
-            IdValue::Hole(self.0.holes.len() - 1)
+            IdValue::Hole(self.0.0.holes.len() - 1)
         } else {
             IdValue::Text(value)
         };
@@ -447,7 +521,19 @@ impl JsonWriter {
     /// The object is closed.
     #[doc(hidden)]
     pub fn end_entity(&mut self, entity: EntityMark) {
-        self.0.entities[entity.0].end = self.0.text.len();
+        self.0.0.entities[entity.0].end = self.0.0.text.len();
+    }
+
+    /// Closes the object that all of the text is.
+    #[doc(hidden)]
+    pub fn close(&mut self) {
+        self.raw("}");
+        let end = self.0.0.text.len();
+        if let Some(entity) = self.0.0.entities.first_mut()
+            && entity.start == 0
+        {
+            entity.end = end;
+        }
     }
 }
 
