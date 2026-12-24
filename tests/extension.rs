@@ -627,3 +627,67 @@ pub async fn test_resolve_hook_runs_behind_pass_through_extensions() {
         assert_eq!(count.load(Ordering::SeqCst), request * 14);
     }
 }
+
+#[tokio::test]
+pub async fn test_resolve_hook_runs_around_a_wrapped_extension() {
+    // An extension that keeps the default `resolve`, which only calls the next one.
+    struct PassThrough;
+
+    impl Extension for PassThrough {}
+
+    // An extension that counts the fields and hands each on to the one it wraps.
+    struct Wrapper {
+        count: Arc<AtomicI32>,
+        inner: PassThrough,
+    }
+
+    impl ExtensionFactory for Wrapper {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(Wrapper {
+                count: self.count.clone(),
+                inner: PassThrough,
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Extension for Wrapper {
+        async fn resolve(
+            &self,
+            ctx: &ExtensionContext<'_>,
+            info: ResolveInfo<'_>,
+            next: NextResolve<'_>,
+        ) -> ServerResult<Option<ConstValue>> {
+            self.count.fetch_add(1, Ordering::SeqCst);
+            self.inner.resolve(ctx, info, next).await
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn numbers(&self) -> Vec<i32> {
+            vec![1, 2, 3]
+        }
+
+        async fn value(&self) -> i32 {
+            4
+        }
+    }
+
+    let count = Arc::new(AtomicI32::new(0));
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .extension(Wrapper {
+            count: count.clone(),
+            inner: PassThrough,
+        })
+        .finish();
+    let response = schema.execute("{ numbers value }").await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "numbers": [1, 2, 3], "value": 4 })
+    );
+    // Two fields and three items.
+    assert_eq!(count.load(Ordering::SeqCst), 5);
+}

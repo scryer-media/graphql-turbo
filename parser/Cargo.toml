@@ -13,10 +13,12 @@ version = "8.0.0-rc.5"
 
 [dependencies]
 graphql-turbo-value.workspace = true
-pest = "2.7.11"
+# Without `std`, which only adds a check of the stack that is left and compiles a
+# C toolchain wrapper for it. `parse::nesting` bounds the nesting instead.
+pest = { version = "2.7.11", default-features = false, features = ["memchr"] }
 serde.workspace = true
-serde_json.workspace = true
 
 [dev-dependencies]
 pest_generator = "2.7.8"
 proc-macro2 = "1.0.79"
+serde_json.workspace = true
