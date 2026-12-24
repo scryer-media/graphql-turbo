@@ -61,6 +61,11 @@ Changes made to that work since are listed in the sections below.
 
 - One huge object no longer makes the small ones after it reserve as much.
 
+### Requests
+
+- The limits on recursion depth, directives and aliases go into each fragment
+  once, however many spreads lead to it.
+
 ### Integrations
 
 - The fork supports axum and actix-web.

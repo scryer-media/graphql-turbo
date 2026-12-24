@@ -1,10 +1,13 @@
-use std::{borrow::Cow, future::Future};
-
-use futures_util::{FutureExt, future::Either};
+use std::{
+    borrow::Cow,
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
-    Positioned, ServerResult, Value,
+    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
+    ServerResult, Value,
     parser::types::Field,
     registry,
     resolver_utils::{BoxColumn, Rows, WriteScope},
@@ -30,11 +33,12 @@ impl<T: InputType> InputType for Option<T> {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        match value.unwrap_or_default() {
-            Value::Null => Ok(None),
-            value => Ok(Some(
-                T::parse(Some(value)).map_err(InputValueError::propagate)?,
-            )),
+        let Some(value) = not_null(value) else {
+            return Ok(None);
+        };
+        match T::parse(Some(value)) {
+            Ok(value) => Ok(Some(value)),
+            Err(err) => Err(err.retyped()),
         }
     }
 
@@ -95,30 +99,65 @@ impl<T: OutputType + Sync> OutputType for Option<T> {
         }
     }
 
-    // A combinator rather than an `async fn`, so `Option<T>` adds no state
-    // machine of its own around `T`'s future.
+    // Not an `async fn`, so `Option<T>` adds no state machine of its own around
+    // `T`'s future, and types with the same future share this one.
     fn resolve<'a>(
         &'a self,
         ctx: &'a ContextSelectionSet<'a>,
         field: &'a Positioned<Field>,
     ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
         match self {
-            Some(inner) => Either::Left(
-                OutputType::resolve(inner, ctx, field)
-                    .map(move |result| Ok(null_on_error(ctx, result))),
-            ),
-            None => Either::Right(std::future::ready(Ok(Value::Null))),
+            Some(inner) => Nullable::Value {
+                inner: OutputType::resolve(inner, ctx, field),
+                ctx,
+            },
+            None => Nullable::Null,
         }
     }
+}
+
+pin_project_lite::pin_project! {
+    /// The future of a nullable value.
+    #[project = NullableProjection]
+    enum Nullable<'a, F> {
+        Value {
+            #[pin]
+            inner: F,
+            ctx: &'a ContextSelectionSet<'a>,
+        },
+        Null,
+    }
+}
+
+impl<F: Future<Output = ServerResult<Value>>> Future for Nullable<'_, F> {
+    type Output = ServerResult<Value>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.project() {
+            NullableProjection::Value { inner, ctx } => null_on_error(ctx, inner.poll(cx)),
+            NullableProjection::Null => Poll::Ready(Ok(Value::Null)),
+        }
+    }
+}
+
+/// The value unless it is `null` or left out.
+#[inline(never)]
+fn not_null(value: Option<Value>) -> Option<Value> {
+    value.filter(|value| !matches!(value, Value::Null))
 }
 
 /// A nullable field's value: an error is recorded on the request and becomes
 /// `null`. Not generic, so it is compiled once rather than once per type.
 #[inline(never)]
-fn null_on_error(ctx: &ContextSelectionSet<'_>, result: ServerResult<Value>) -> Value {
-    result.unwrap_or_else(|err| {
-        ctx.add_error(err);
-        Value::Null
+fn null_on_error(
+    ctx: &ContextSelectionSet<'_>,
+    result: Poll<ServerResult<Value>>,
+) -> Poll<ServerResult<Value>> {
+    result.map(|result| {
+        Ok(result.unwrap_or_else(|err| {
+            ctx.add_error(err);
+            Value::Null
+        }))
     })
 }
 
