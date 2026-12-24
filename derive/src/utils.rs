@@ -416,7 +416,8 @@ pub fn gen_resolve_field_value(
     }
 }
 
-/// Generates an `ErasedContainer` impl for `&Self`, the `OutputType::resolve`
+/// Generates an `ErasedContainer` impl for `&Self` with an `ErasedRoot` impl for
+/// `Self`, the `OutputType::resolve`
 /// body that resolves through it, and a `ContainerType::collect_all_fields`
 /// that collects through it rather than through the generic default.
 ///
@@ -497,6 +498,18 @@ pub fn gen_erased_container(
                 #crate_name::resolver_utils::ContainerType::collect_all_fields(*self, ctx, fields)
             }
         }
+
+        #[doc(hidden)]
+        #[allow(clippy::all, clippy::pedantic)]
+        impl #impl_generics #crate_name::resolver_utils::ErasedRoot<'__erased> for #self_ty #where_clause {
+            fn erased_add_to(
+                &'__erased self,
+                ctx: &'__erased #crate_name::ContextSelectionSet<'__erased>,
+                fields: &mut #crate_name::resolver_utils::Fields<'__erased>,
+            ) -> #crate_name::ServerResult<()> {
+                fields.add_set_erased(ctx, &self)
+            }
+        }
     };
     let parallel = !serial;
     // Returns the container's future directly: `OutputType::resolve` gives
@@ -507,7 +520,7 @@ pub fn gen_erased_container(
             ctx: &'__resolve #crate_name::ContextSelectionSet<'__resolve>,
             _field: &'__resolve #crate_name::Positioned<#crate_name::parser::types::Field>,
         ) -> impl ::std::future::Future<Output = #crate_name::ServerResult<#crate_name::Value>> + ::std::marker::Send + '__resolve {
-            #crate_name::resolver_utils::resolve_container_dyn(ctx, &self, #parallel)
+            #crate_name::resolver_utils::resolve_container_dyn(ctx, self, #parallel)
         }
     };
     let collect_all_fields = quote! {

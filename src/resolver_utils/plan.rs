@@ -78,7 +78,13 @@ impl<'a> WriteScope<'a> {
                         .position(|now| *now == name)
                         .and_then(|slot| u16::try_from(slot).ok())
                         .filter(|_| field.node.directives.is_empty())
-                        .map_or(Source::Resolver, Source::Now)
+                        .map_or(Source::Resolver, |slot| {
+                            if field.node.selection_set.node.items.is_empty() {
+                                Source::Now(slot)
+                            } else {
+                                Source::Nested(slot)
+                            }
+                        })
                 };
                 PlannedField {
                     // A name has nothing in it that JSON escapes.
@@ -104,7 +110,11 @@ impl<'a> WriteScope<'a> {
             entity: (has(Role::Typename) && has(Role::Id)).then(|| hash(&(route, type_name))),
             immediate: AtomicBool::new(fields.iter().all(|field| field.source != Source::Resolver)),
             size: AtomicUsize::new(0),
-            waiting: AtomicUsize::new(0),
+            slots: fields
+                .iter()
+                .filter(|field| matches!(field.source, Source::Nested(_) | Source::Resolver))
+                .count(),
+            nested_waits: AtomicBool::new(false),
             fields,
         })
     }

@@ -45,8 +45,11 @@ pub struct Plan {
     pub immediate: AtomicBool,
     /// How many bytes to make room for: about what the last objects took.
     pub size: AtomicUsize,
-    /// How many fields of the last object had to wait.
-    pub waiting: AtomicUsize,
+    /// How many fields need more than writing what the object holds.
+    pub slots: usize,
+    /// Whether an object inside one of these had to wait. Turns true for good
+    /// when one had to, since the next one is likely the same.
+    pub nested_waits: AtomicBool,
 }
 
 /// One field of a [`Plan`].
@@ -69,6 +72,9 @@ pub enum Source {
     Typename,
     /// The object can write this one of its fields without waiting.
     Now(u16),
+    /// The object holds this one of its fields, but there are objects in it,
+    /// which may have to wait.
+    Nested(u16),
     /// It has a resolver that may wait.
     Resolver,
 }
@@ -158,7 +164,8 @@ mod tests {
             entity: None,
             immediate: AtomicBool::new(true),
             size: AtomicUsize::new(0),
-            waiting: AtomicUsize::new(0),
+            slots: 0,
+            nested_waits: AtomicBool::new(false),
         })
     }
 
