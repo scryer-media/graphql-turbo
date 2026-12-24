@@ -3,7 +3,7 @@
 
 extern crate proc_macro;
 
-use graphql_turbo_codegen::{Expansion, MacroKind};
+use graphql_turbo_codegen::MacroKind;
 use proc_macro::TokenStream;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::Span;
@@ -11,7 +11,7 @@ use syn::{Ident, parse_quote};
 
 fn expand(kind: MacroKind, args: TokenStream, item: TokenStream) -> TokenStream {
     graphql_turbo_codegen::expand(kind, args.into(), item.into(), crate_path)
-        .map_or_else(|errors| errors, Expansion::into_tokens)
+        .unwrap_or_else(|errors| errors)
         .into()
 }
 

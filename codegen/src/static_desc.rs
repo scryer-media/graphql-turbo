@@ -180,7 +180,7 @@ pub fn type_ref_const(crate_name: &syn::Path, rust_name: &str, desc: TokenStream
                     #desc
                 },
             );
-            #crate_name::registry::TypeRef::new(&raw const DESC)
+            #crate_name::registry::TypeRef::new(&DESC)
         };
     }
 }

@@ -8,7 +8,8 @@ use std::{
 };
 
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Name, Object, Request, Schema, Variables, indexmap,
+    EmptyMutation, EmptySubscription, Name, Object, Request, Schema, SimpleObject, Variables,
+    indexmap, value,
 };
 
 struct Counting;
@@ -47,6 +48,45 @@ impl Node {
     }
 }
 
+/// An object that has a buffer of its own until those before it are done.
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Part {
+    #[graphql(skip)]
+    turns: usize,
+    numbers: Vec<i32>,
+}
+
+#[graphql_turbo::ComplexObject]
+impl Part {
+    async fn waits(&self) -> bool {
+        for _ in 0..self.turns {
+            tokio::task::yield_now().await;
+        }
+        true
+    }
+}
+
+struct Parts;
+
+#[Object]
+impl Parts {
+    /// One of `size` numbers that is done last, and `after` empty ones.
+    async fn parts(&self, size: i32, after: usize) -> Vec<Part> {
+        let first = Part {
+            turns: 5,
+            numbers: (0..size).collect(),
+        };
+        let empty = || Part {
+            turns: 1,
+            numbers: Vec::new(),
+        };
+        std::iter::once(first)
+            .chain(std::iter::repeat_with(empty).take(after))
+            .collect()
+    }
+}
+
 /// Runs the requests on a schema of their own. Returns the most memory they
 /// took at once, and what the schema still holds after them.
 async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
@@ -66,6 +106,36 @@ async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
 }
 
 #[tokio::test]
+async fn memory_stays_small() {
+    plans_take_little_memory().await;
+    a_huge_object_does_not_make_the_next_ones_huge().await;
+}
+
+async fn a_huge_object_does_not_make_the_next_ones_huge() {
+    // The document is kept, and with it what the last objects took.
+    let schema = Schema::build(Parts, EmptyMutation, EmptySubscription)
+        .document_cache(NonZeroUsize::new(4).unwrap())
+        .finish();
+    let request = |size: i32, after: usize| {
+        Request::new(
+            "query($size: Int!, $after: Int!) { parts(size: $size, after: $after) { waits numbers } }",
+        )
+        .variables(Variables::from_value(
+            value!({ "size": size, "after": after }),
+        ))
+    };
+    for size in [1, 500_000] {
+        let response = schema.execute(request(size, 0)).await;
+        assert_eq!(response.errors, []);
+    }
+    let before = LIVE.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    let response = schema.execute(request(1, 500)).await;
+    assert_eq!(response.errors, []);
+    let peak = PEAK.load(Ordering::Relaxed) - before;
+    assert!(peak < 2000 * KB, "500 small objects take {} KB", peak / KB);
+}
+
 async fn plans_take_little_memory() {
     let text = "x".repeat(100 * KB);
 

@@ -16,6 +16,8 @@
 //! type's reference. Every other type keeps a function pointer to its own
 //! `create_type_info`.
 
+use std::mem::MaybeUninit;
+
 use indexmap::{IndexMap, IndexSet};
 
 use super::{
@@ -26,26 +28,20 @@ use super::{
 
 /// A reference to a type's description, as found in a table.
 ///
-/// It is a raw pointer rather than a reference so that two types can refer to
-/// each other: the compiler does not follow a raw pointer to evaluate what it
-/// points at, so a table can point at a static that points back at it.
+/// Two types can refer to each other, so a table can point at a static that
+/// points back at it. The compiler refuses that for a constant that holds a
+/// plain reference, as it checks what a reference in a constant points at, and
+/// goes round in circles. It does not look into a `MaybeUninit`.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 #[repr(transparent)]
-pub struct TypeRef(*const TypeRefKind);
-
-// SAFETY: a `TypeRef` only ever points at an immutable `'static` value (a
-// static or a promoted constant), which is `Sync` itself.
-unsafe impl Send for TypeRef {}
-// SAFETY: see above.
-unsafe impl Sync for TypeRef {}
+pub struct TypeRef(MaybeUninit<&'static TypeRefKind>);
 
 impl TypeRef {
-    /// Points at a description. Only for `'static` values: the derive macros
-    /// pass a static or a promoted constant.
+    /// Points at a description: a static or a promoted constant.
     #[inline]
-    pub const fn new(kind: *const TypeRefKind) -> Self {
-        Self(kind)
+    pub const fn new(kind: &'static TypeRefKind) -> Self {
+        Self(MaybeUninit::new(kind))
     }
 
     /// Whether this refers to a type described by a table.
@@ -55,8 +51,9 @@ impl TypeRef {
 
     #[inline]
     fn kind(self) -> &'static TypeRefKind {
-        // SAFETY: built by `new` from a `'static` value.
-        unsafe { &*self.0 }
+        // SAFETY: `new` is the only place that makes a `TypeRef`, and it puts a
+        // reference in.
+        unsafe { self.0.assume_init() }
     }
 }
 

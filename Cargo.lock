@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "askama",
  "async-trait",
@@ -1243,7 +1243,6 @@ dependencies = [
  "futures-util",
  "graphql-turbo-derive",
  "graphql-turbo-parser",
- "graphql-turbo-pregenerated",
  "graphql-turbo-value",
  "http 1.6.0",
  "indexmap",
@@ -1278,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-actix-web"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "actix-http",
  "actix-rt",
@@ -1296,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-axum"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "axum",
  "bytes",
@@ -1310,11 +1309,10 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-codegen"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "darling",
  "graphql-turbo-parser",
- "graphql-turbo-pregenerated-core",
  "heck",
  "proc-macro2",
  "quote",
@@ -1325,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-derive"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "graphql-turbo-codegen",
  "proc-macro-crate",
@@ -1335,7 +1333,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-turbo-extras"
-version = "0.1.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "async-trait",
  "email_address",
@@ -1347,21 +1345,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "graphql-turbo-generator"
-version = "8.0.0-rc.5"
-dependencies = [
- "graphql-turbo-codegen",
- "graphql-turbo-pregenerated-core",
- "prettyplease",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "tempfile",
-]
-
-[[package]]
 name = "graphql-turbo-parser"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "graphql-turbo-value",
  "pest",
@@ -1372,23 +1357,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "graphql-turbo-pregenerated"
-version = "8.0.0-rc.5"
-dependencies = [
- "graphql-turbo-pregenerated-core",
- "proc-macro2",
-]
-
-[[package]]
-name = "graphql-turbo-pregenerated-core"
-version = "8.0.0-rc.5"
-dependencies = [
- "proc-macro2",
-]
-
-[[package]]
 name = "graphql-turbo-value"
-version = "8.0.0-rc.5"
+version = "8.0.0"
 dependencies = [
  "bytes",
  "indexmap",
@@ -2242,16 +2212,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "prettyplease"
-version = "0.2.37"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
-dependencies = [
- "proc-macro2",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2898,15 +2858,6 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "test-pregenerated"
-version = "0.0.0"
-dependencies = [
- "futures-util",
- "graphql-turbo",
- "tokio",
 ]
 
 [[package]]
