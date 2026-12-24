@@ -16,7 +16,6 @@ cargo xtask ci <check>...
           with all of them
   test    their tests, for which cargo-nextest has to be installed, and their
           documentation examples
-  wasm    checks the core crate for WebAssembly, without its default features
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
 
@@ -91,7 +90,6 @@ pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
             "clippy" => clippy(),
             "build" => build(),
             "test" => test(),
-            "wasm" => wasm(),
             "msrv" => msrv(),
             other => {
                 eprintln!("ci: unknown check '{other}'\n\n{USAGE}");
@@ -158,18 +156,6 @@ fn test() -> bool {
         features,
         &["--no-fail-fast"],
     ])
-}
-
-fn wasm() -> bool {
-    cargo(&[&[
-        "check",
-        "--locked",
-        "-p",
-        "async-graphql",
-        "--no-default-features",
-        "--target",
-        "wasm32-unknown-unknown",
-    ]])
 }
 
 fn msrv() -> bool {

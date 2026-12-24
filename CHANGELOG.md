@@ -35,6 +35,8 @@ that commit. async-graphql's own changelog continues below.
 - The fork supports axum and actix-web.
 - `async-graphql-poem`, `async-graphql-rocket` and `async-graphql-warp` are
   removed; they are not carried by the fork.
+- WebAssembly is not a supported target. `async-graphql-axum` no longer builds
+  without its subscriptions for it.
 
 ### Repository
 
@@ -42,7 +44,7 @@ that commit. async-graphql's own changelog continues below.
   The workspace uses resolver 3, which picks dependency versions that the
   `rust-version` can build where there are any.
 - The compiler the repository is developed with is pinned in
-  `rust-toolchain.toml`. The oldest supported version is still Rust 1.89.
+  `rust-toolchain.toml`. The oldest supported version is Rust 1.97.
 - CI is this repository's own and runs through `cargo xtask ci`. It covers the
   core crates and the axum and actix-web integrations.
 - Development and test builds carry no debug information.
