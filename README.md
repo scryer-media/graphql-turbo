@@ -1,3 +1,12 @@
+> **graphql-turbo** is a maintained fork of
+> [async-graphql](https://github.com/async-graphql/async-graphql). It exists to
+> take in fixes that wait upstream, to make crates that use the library compile
+> much faster, and to offer [sonic-rs](https://github.com/cloudwego/sonic-rs) as
+> an optional JSON library. That work is in progress, and the crates still have
+> their `async-graphql` names. What has changed so far is in the
+> [changelog](CHANGELOG.md#fork). Everything below is async-graphql's own README;
+> its links and badges lead to that project.
+
 <div align="center">
 <samp>
 

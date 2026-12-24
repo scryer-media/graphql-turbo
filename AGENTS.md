@@ -1,0 +1,102 @@
+# Agent and contributor rules for graphql-turbo
+
+These rules apply to every automated agent and every human contributor.
+
+## What this repository is
+
+`graphql-turbo` is a GraphQL server library for Rust. It began as a fork of
+[async-graphql](https://github.com/async-graphql/async-graphql), MIT OR
+Apache-2.0, taken at its commit `82cd1f15` (8.0.0-rc.5). It is a hard fork: it
+is not rebased onto async-graphql and nothing is sent back there. The history
+is kept, so `git log` and `git blame` still name the original authors. The
+fork was made for three reasons:
+
+1. **Maintenance.** Fixes that wait upstream are taken, and bugs are fixed and
+   released here.
+2. **Compile time.** Crates that define a schema with this library should
+   build much faster, on small CI machines above all.
+3. **JSON.** sonic-rs as an optional feature for reading and writing JSON,
+   next to serde_json.
+
+The crates still have their `async-graphql` names.
+
+## Layout
+
+- The root is the `async-graphql` crate. `derive/`, `parser/` and `value/` are
+  the crates it is built from.
+- `integrations/` holds one crate for each web framework, and `extras/`
+  optional extensions.
+- `docs/` is the book, in English and Chinese. `docs/book-tests` compiles its
+  examples.
+- `xtask/` holds the repository tasks.
+- `parser/src/parse/generated.rs` is generated from `graphql.pest`. The test
+  `parser/tests/codegen.rs` checks that it is up to date, and rewrites it when
+  it is not. Do not edit it by hand.
+
+## Divergence rules
+
+1. **Every change is ours to make.** There is no upstream to confine a diff
+   for. Change what the work needs, where it lives.
+2. **Bugs are fixed here.** A bug inherited from async-graphql is a bug in this
+   library; it is fixed and released here, with a test that fails without the
+   fix.
+3. **Keep the `## Fork` section of `CHANGELOG.md` honest.** It records how this
+   repository differs from the commit it was taken at. A change that adds to
+   that difference is noted there in the same commit.
+4. **Name foreign changes in words.** Write "upstream pull request 1854", not a
+   number sign with the number or a link to it: GitHub would add a reference to
+   the other project's page.
+
+## Licence and provenance
+
+Every crate is `MIT OR Apache-2.0`.
+
+- **Named sources only.** Code comes from async-graphql, from open pull requests
+  to it, from the
+  [yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) fork,
+  or is written here. All of it is `MIT OR Apache-2.0`. A change that cannot
+  show where its code came from is not merged.
+- **Taken code keeps its author.** Merge it, or cherry-pick it with the original
+  authorship. The commit message says where it came from.
+- **Notices stay.** Every published crate carries `LICENSE-MIT` and
+  `LICENSE-APACHE` in its own directory. Do not remove a licence file, a
+  copyright line or a name from a manifest's `authors`.
+- New dependencies must be MIT, Apache-2.0, BSD, ISC, Zlib or Unicode
+  licensed, and the change says why it needs one. Anything else is refused.
+
+## Code rules
+
+- The crates that forbid `unsafe` keep doing so.
+- **Requests are hostile.** A query, its variables and an upload are chosen by
+  whoever sends them. No request panics, hangs, overflows the stack or reserves
+  memory by a number it states. One that does is a security bug, and gets a
+  regression test.
+- Results follow the [GraphQL specification](https://spec.graphql.org/). Where
+  the library and the specification differ, the library is wrong.
+- An optional feature does not change the result of a query.
+- **A dependency costs every consumer a build.** Prefer none. Make one that only
+  some consumers need optional.
+- A claim about compile time or speed comes with a measurement that names the
+  schema, the machine and the compiler. Raw results stay outside the repository.
+- Wait for a condition in a test, never for time to pass.
+
+## Repository hygiene
+
+- Commits are SSH-signed. Never pass `--no-gpg-sign`.
+- Never run destructive git working-tree operations (`checkout --`, `restore`,
+  `reset --hard`, `clean`, `stash`) in a shared checkout.
+- Branch names use gitflow prefixes: `feature/…`, `bugfix/…`, `hotfix/…`.
+- Do not push. The maintainer pushes. Never push a tag fetched from
+  async-graphql: this repository's tags are its own releases.
+- No local path, host name, personal detail or secret in a file or a commit
+  message.
+- `cargo xtask ci fmt clippy build test` must pass before a commit is proposed.
+  `cargo xtask ci --help` lists every check; CI runs them through the same
+  command. They cover the core crates and the axum integration.
+- The tests need `cargo-nextest`, version 0.9.143 as in CI. Documentation
+  examples run through `cargo test --doc`.
+- `Cargo.lock` is committed. Pass `--locked` to Cargo, and commit a change to
+  the lock file together with the manifest change that caused it.
+- The `rust-version` in `Cargo.toml` is the oldest Rust that consumers may use,
+  and CI checks it. `rust-toolchain.toml` names the one the repository is
+  developed with.
