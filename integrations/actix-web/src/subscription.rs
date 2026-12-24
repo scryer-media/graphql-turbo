@@ -18,9 +18,16 @@ use graphql_turbo::{
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(thiserror::Error, Debug)]
-#[error("failed to parse graphql protocol")]
+#[derive(Debug)]
 pub struct ParseGraphQLProtocolError;
+
+impl std::fmt::Display for ParseGraphQLProtocolError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("failed to parse graphql protocol")
+    }
+}
+
+impl std::error::Error for ParseGraphQLProtocolError {}
 
 /// A builder for websocket subscription handler.
 pub struct GraphQLSubscription<E, OnInit, OnPing> {

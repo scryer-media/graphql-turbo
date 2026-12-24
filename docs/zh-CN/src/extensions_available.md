@@ -17,12 +17,11 @@
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
-#[async_trait::async_trait]
 pub trait CacheStorage: Send + Sync + Clone + 'static {
     /// Load the query by `key`.
-    async fn get(&self, key: String) -> Option<String>;
+    fn get(&self, key: String) -> impl Future<Output = Option<String>> + Send;
     /// Save the query by `key`.
-    async fn set(&self, key: String, query: String);
+    fn set(&self, key: String, query: String) -> impl Future<Output = ()> + Send;
 }
 ```
 

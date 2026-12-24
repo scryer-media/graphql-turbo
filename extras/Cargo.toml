@@ -28,7 +28,6 @@ graphql-turbo.workspace = true
 graphql-turbo-parser.workspace = true
 graphql-turbo-value.workspace = true
 
-async-trait.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 
 # Feature dependencies

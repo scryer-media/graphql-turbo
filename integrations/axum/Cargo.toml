@@ -15,17 +15,14 @@ version = "8.0.0"
 default = ["serde_json"]
 serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
+# Subscriptions over WebSockets.
+ws = ["axum/ws"]
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["tokio"] }
 
-axum = { version = "0.8.1", default-features = false, features = ["ws"] }
+axum = { version = "0.8.1", default-features = false }
 bytes.workspace = true
 futures-util.workspace = true
-tokio = { version = "1.36.0", features = ["time"] }
-tokio-util = { workspace = true, default-features = false, features = [
-    "io",
-    "compat",
-] }
 tower-service = "0.3"
 tracing = { version = "0.1.40", optional = true, default-features = false }

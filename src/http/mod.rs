@@ -2,17 +2,19 @@
 
 #[cfg(feature = "graphiql")]
 mod graphiql_source;
+#[cfg(feature = "multipart")]
 mod multipart;
+mod multipart_options;
 mod multipart_subscribe;
+mod query_string;
 mod websocket;
 
 use futures_util::io::{AsyncRead, AsyncReadExt};
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
 use graphql_turbo_value::json;
-pub use multipart::MultipartOptions;
+pub use multipart_options::MultipartOptions;
 pub use multipart_subscribe::{create_multipart_mixed_stream, is_accept_multipart_mixed};
-use serde::Deserialize;
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DefaultOnConnInitType, DefaultOnPingType,
     Protocols as WebSocketProtocols, WebSocket, WsMessage, default_on_connection_init,
@@ -23,16 +25,8 @@ use crate::{BatchRequest, ParseRequestError, Request};
 
 /// Parse a GraphQL request from a query string.
 pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
-    #[derive(Deserialize)]
-    struct RequestSerde {
-        #[serde(default)]
-        pub query: String,
-        pub operation_name: Option<String>,
-        pub variables: Option<String>,
-        pub extensions: Option<String>,
-    }
-
-    let request: RequestSerde = serde_urlencoded::from_str(input).map_err(std::io::Error::other)?;
+    let request = query_string::Parameters::parse(input)
+        .map_err(|err| ParseRequestError::InvalidRequest(Box::new(err)))?;
     let variables = request
         .variables
         .map(|data| json::from_str(&data))
@@ -50,7 +44,7 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
         operation_name: request.operation_name,
         variables,
         extensions,
-        ..Request::new(request.query)
+        ..Request::new(request.query.unwrap_or_default())
     })
 }
 
@@ -81,6 +75,7 @@ pub async fn receive_batch_body(
 
     match (content_type.type_(), content_type.subtype()) {
         // try to use multipart
+        #[cfg(feature = "multipart")]
         (mime::MULTIPART, _) => {
             if let Some(boundary) = content_type.get_param("boundary") {
                 multipart::receive_batch_multipart(body, boundary.to_string(), opts).await
@@ -90,20 +85,14 @@ pub async fn receive_batch_body(
                 ))
             }
         }
+        #[cfg(not(feature = "multipart"))]
+        (mime::MULTIPART, _) => {
+            let _ = opts;
+            Err(ParseRequestError::UnsupportedMultipart)
+        }
         // application/json (currently)
-        _ => receive_batch_body_no_multipart(&content_type, body).await,
+        _ => receive_batch_json(body).await,
     }
-}
-
-/// Receives a GraphQL query which is json but NOT multipart
-/// This method is only to avoid recursive calls with [``receive_batch_body``]
-/// and [``multipart::receive_batch_multipart``]
-pub(super) async fn receive_batch_body_no_multipart(
-    content_type: &mime::Mime,
-    body: impl AsyncRead + Send,
-) -> Result<BatchRequest, ParseRequestError> {
-    assert_ne!(content_type.type_(), mime::MULTIPART, "received multipart");
-    receive_batch_json(body).await
 }
 
 /// Receive a GraphQL request from a body as JSON.
@@ -130,6 +119,22 @@ mod tests {
 
     use super::*;
     use crate::{Variables, value};
+
+    #[cfg(not(feature = "multipart"))]
+    #[tokio::test]
+    async fn test_multipart_needs_its_feature() {
+        for content_type in ["multipart/form-data; boundary=part", "multipart/mixed"] {
+            let err = receive_body(
+                Some(content_type),
+                &b"{\"query\":\"{ a }\"}"[..],
+                MultipartOptions::default(),
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(err, ParseRequestError::UnsupportedMultipart));
+            assert_eq!(err.to_string(), "Multipart requests are not supported");
+        }
+    }
 
     #[test]
     fn test_parse_query_string() {

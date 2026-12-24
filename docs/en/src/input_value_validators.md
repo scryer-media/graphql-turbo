@@ -14,7 +14,7 @@
 - **email** is valid email.
 - **url** is valid url.
 - **ip** is valid ip address.
-- **regex=RE** is match for the regex.
+- **regex=RE** is match for the regex. It needs the `regex` feature, which is off by default.
 - **uuid=V** the string or ID is a valid UUID with version `V`. You may omit `V` to accept any UUID version. 
 
 ```rust

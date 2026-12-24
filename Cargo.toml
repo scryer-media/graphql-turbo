@@ -20,11 +20,14 @@ chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono", "dep:iso8601"]
 dataloader = ["dep:foldhash"]
 decimal = ["dep:rust_decimal"]
-default = ["dynamic-schema", "tempfile", "graphiql", "serde_json"]
+default = ["serde_json"]
 log = ["dep:log"]
 jiff = ["dep:jiff"]
+# Accept multipart requests, which carry uploaded files.
+multipart = ["dep:multer"]
 string_number = []
-tempfile = ["dep:blocking", "dep:tempfile"]
+# Keep uploaded files in temporary files instead of in memory.
+tempfile = ["multipart", "dep:blocking", "dep:tempfile"]
 secrecy = ["dep:secrecy"]
 time = ["dep:time"]
 tokio = ["dep:tokio"]
@@ -32,7 +35,7 @@ url = ["dep:url"]
 uuid = ["dep:uuid"]
 tracing = ["dep:tracing", "dep:tracing-futures"]
 dynamic-schema = []
-graphiql = ["dep:askama"]
+graphiql = []
 raw_value = ["serde_json", "graphql-turbo-value/raw_value"]
 # JSON is read and written with one of these two, and with sonic-rs if both are
 # enabled. The first one also brings the conversions from and to its types.
@@ -51,27 +54,22 @@ graphql-turbo-value.workspace = true
 
 
 asynk-strim = "0.1.5"
-async-trait.workspace = true
 bytes.workspace = true
-castaway = "0.2.4"
 futures-util = { workspace = true, features = [
   "std",
   "io",
   "sink",
-  "async-await-macro",
 ] }
 indexmap.workspace = true
 lru = "0.19.0"
 mime = "0.3.17"
-multer = "3.0.0"
+multer = { version = "3.0.0", optional = true }
 num-traits = "0.2.18"
 pin-project-lite = "0.2.14"
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
 static_assertions_next = "1.1.2"
-thiserror.workspace = true
 base64 = "0.22.0"
-serde_urlencoded = "0.7.1"
 http.workspace = true
 rustc-hash = "2.1.1"
 
@@ -104,10 +102,6 @@ uuid = { version = "1.8.0", optional = true, features = ["v4", "serde"] }
 tempfile = { version = "3.10.1", optional = true }
 
 # Non-feature optional dependencies
-askama = { version = "0.15.1", default-features = false, features = [
-  "derive",
-  "std",
-], optional = true }
 blocking = { version = "1.6.1", optional = true }
 foldhash = { version = "0.2.0", optional = true, features = ["std"] }
 sha2 = { version = "0.10.8", optional = true }
@@ -115,6 +109,7 @@ scc = { version = "3.4.13", optional = true }
 
 [dev-dependencies]
 futures-channel = { version = "0.3.30", features = ["sink"] }
+futures-util = { workspace = true, features = ["async-await-macro"] }
 tokio = { version = "1.37.0", features = [
   "macros",
   "rt-multi-thread",
@@ -125,6 +120,7 @@ criterion = { version = "0.8.1", features = ["html_reports", "async_tokio"] }
 slab = "0.4.9"
 uuid = { version = "1.8.0", features = ["serde", "v4"] }
 expect-test = "1.5.1"
+thiserror.workspace = true
 serde_json.workspace = true
 
 [package.metadata.docs.rs]
@@ -161,7 +157,6 @@ serde_json = "1.0.115"
 indexmap = { version = "2", features = ["serde"] }
 bytes = { version = "1.6.0", features = ["serde"] }
 thiserror = "2.0.17"
-async-trait = "0.1.79"
 futures-util = { version = "0.3.30", default-features = false }
 tokio-util = { version = "0.7.10", default-features = false }
 http = { package = "http", version = "1.1.0" }
