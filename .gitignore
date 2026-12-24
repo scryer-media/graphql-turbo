@@ -1,5 +1,5 @@
 /target
-Cargo.lock
+parser/fuzz/Cargo.lock
 .idea
 .vscode
 .DS_Store

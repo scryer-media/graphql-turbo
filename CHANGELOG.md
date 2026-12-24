@@ -5,6 +5,50 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Fork
+
+`graphql-turbo` is a fork of
+[async-graphql](https://github.com/async-graphql/async-graphql), taken at its
+commit `82cd1f15` (8.0.0-rc.5). This section is the record of how it differs from
+that commit. async-graphql's own changelog continues below.
+
+### Taken from upstream pull requests
+
+- Upstream pull request 1720: Extend `FieldValue` type handling for `WithType` variants
+- Upstream pull request 1737: Add iterate support for ErrorExtensionValues
+- Upstream pull request 1820: Guard on nullable field returns null instead of bubbling up
+- Upstream pull request 1827: Fix `@skip`/`@include` handling for defaulted variables
+- Upstream pull request 1828: support `directive` on `#[Scalar]` attribute macro
+- Upstream pull request 1829: fix dynamic fragment type matching
+- Upstream pull request 1830: detect `&Context<'_>` in macro-generated resolvers
+- Upstream pull request 1834: Fix numeric GraphQL variables under serde_json's `arbitrary_precision`
+- Upstream pull request 1838: an enum value may begin with true, false or null
+- Upstream pull request 1841: Merge repeated sub-selections on nested list fields
+- Upstream pull request 1848: Limit the nesting depth of values in the parser
+- Upstream pull request 1854: Correct dynamic output completion
+- Upstream pull request 1855: Satisfy stable Clippy checks
+- Upstream pull request 1861: Avoid DataLoader stalls under concurrent list resolution
+- Upstream pull request 1864: Pin GraphiQL CDN dependencies to compatible versions
+
+### Integrations
+
+- The fork supports axum and actix-web.
+- `async-graphql-poem`, `async-graphql-rocket` and `async-graphql-warp` are
+  removed; they are not carried by the fork.
+
+### Repository
+
+- `Cargo.lock` is committed (upstream ignores it), and CI builds with `--locked`.
+  The workspace uses resolver 3, which picks dependency versions that the
+  `rust-version` can build where there are any.
+- The compiler the repository is developed with is pinned in
+  `rust-toolchain.toml`. The oldest supported version is still Rust 1.89.
+- CI is this repository's own and runs through `cargo xtask ci`. It covers the
+  core crates and the axum and actix-web integrations.
+- Development and test builds carry no debug information.
+- The `examples` submodule is removed. It pointed to a separate repository of
+  upstream's.
+
 # [Unreleased]
 
 - Merge repeated sub-selections on nested list (`[[T]]`) fields, which previously kept only the first selection [#1841](https://github.com/async-graphql/async-graphql/pull/1841)

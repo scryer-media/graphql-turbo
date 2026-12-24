@@ -57,35 +57,41 @@ let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
 
 你可以在执行请求时将数据放入上下文中，它对于身份验证数据很有用。
 
-一个使用`warp`的小例子：
+一个使用`axum`的小例子：
 
 ```rust
 # extern crate async_graphql;
-# extern crate async_graphql_warp;
-# extern crate warp;
+# extern crate async_graphql_axum;
+# extern crate axum;
 # use async_graphql::*;
-# use warp::{Filter, Reply};
-# use std::convert::Infallible;
 # #[derive(Default, SimpleObject)]
 # struct Query { name: String }
 # struct AuthInfo { pub token: Option<String> }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
-# let schema_filter = async_graphql_warp::graphql(schema);
-let graphql_post = warp::post()
-  .and(warp::path("graphql"))
-  .and(warp::header::optional("Authorization"))
-  .and(schema_filter)
-  .and_then( |auth: Option<String>, (schema, mut request): (Schema<Query, EmptyMutation, EmptySubscription>, async_graphql::Request)| async move {
+use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
+use axum::{Router, extract::State, http::HeaderMap, routing::post};
+
+async fn graphql(
+    State(schema): State<Schema<Query, EmptyMutation, EmptySubscription>>,
+    headers: HeaderMap,
+    request: GraphQLRequest,
+) -> GraphQLResponse {
     // Do something to get auth data from the header
-    let your_auth_data = AuthInfo { token: auth };
-    let response = schema
-      .execute(
-        request
-         .data(your_auth_data)
-      ).await;
-      
-    Ok::<_, Infallible>(async_graphql_warp::GraphQLResponse::from(response))
-  });
+    let token = headers
+        .get("Authorization")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    let your_auth_data = AuthInfo { token };
+
+    schema
+        .execute(request.into_inner().data(your_auth_data))
+        .await
+        .into()
+}
+
+let app: Router = Router::new()
+    .route("/graphql", post(graphql))
+    .with_state(schema);
 ```
 
 ## HTTP 头

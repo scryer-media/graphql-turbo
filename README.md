@@ -1,3 +1,15 @@
+> **graphql-turbo** is a maintained fork of
+> [async-graphql](https://github.com/async-graphql/async-graphql). It exists to
+> take in fixes that wait upstream, to make crates that use the library compile
+> much faster, and to offer [sonic-rs](https://github.com/cloudwego/sonic-rs) as
+> an optional JSON library. That work is in progress, and the crates still have
+> their `async-graphql` names. What has changed so far is in the
+> [changelog](CHANGELOG.md#fork). The rest of this file comes from async-graphql's
+> README; its links and badges lead to that project.
+>
+> The fork supports axum and actix-web. The poem, rocket and warp integrations are
+> not carried by the fork.
+
 <div align="center">
 <samp>
 
@@ -29,8 +41,9 @@ _This crate uses `#![forbid(unsafe_code)]` to ensure everything is implemented i
 use std::error::Error;
 
 use async_graphql::{http::GraphiQLSource, EmptyMutation, EmptySubscription, Object, Schema};
-use async_graphql_poem::*;
-use poem::{listener::TcpListener, web::Html, *};
+use async_graphql_axum::GraphQL;
+use axum::{Router, response::{Html, IntoResponse}, routing::get};
+use tokio::net::TcpListener;
 
 struct Query;
 
@@ -41,7 +54,6 @@ impl Query {
     }
 }
 
-#[handler]
 async fn graphiql() -> impl IntoResponse {
     Html(GraphiQLSource::build().finish())
 }
@@ -52,11 +64,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
 
     // start the http server
-    let app = Route::new().at("/", get(graphiql).post(GraphQL::new(schema)));
+    let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
     println!("GraphiQL: http://localhost:8000");
-    Server::new(TcpListener::bind("0.0.0.0:8000"))
-        .run(app)
-        .await?;
+    axum::serve(TcpListener::bind("0.0.0.0:8000").await?, app).await?;
     Ok(())
 }
 ```
@@ -69,10 +79,10 @@ Requires the `dynamic-schema` feature to be enabled.
 use std::error::Error;
 
 use async_graphql::{dynamic::*, http::GraphiQLSource};
-use async_graphql_poem::*;
-use poem::{listener::TcpListener, web::Html, *};
+use async_graphql_axum::GraphQL;
+use axum::{Router, response::{Html, IntoResponse}, routing::get};
+use tokio::net::TcpListener;
 
-#[handler]
 async fn graphiql() -> impl IntoResponse {
     Html(GraphiQLSource::build().finish())
 }
@@ -86,14 +96,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     ));
 
     // create the schema
-    let schema = Schema::build(query, None, None).register(query).finish()?;
+    let schema = Schema::build(query.type_name(), None, None).register(query).finish()?;
 
     // start the http server
-    let app = Route::new().at("/", get(graphiql).post(GraphQL::new(schema)));
+    let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
     println!("GraphiQL: http://localhost:8000");
-    Server::new(TcpListener::bind("0.0.0.0:8000"))
-        .run(app)
-        .await?;
+    axum::serve(TcpListener::bind("0.0.0.0:8000").await?, app).await?;
     Ok(())
 }
 ```
@@ -114,7 +122,7 @@ I strongly recommend limiting the [complexity and depth](https://async-graphql.g
 - Rustfmt friendly (Procedural Macro)
 - Custom scalars
 - Minimal overhead
-- Easy integration ([poem](https://crates.io/crates/poem), [axum](https://crates.io/crates/axum), [actix-web](https://crates.io/crates/actix-web), [warp](https://crates.io/crates/warp), [rocket](https://crates.io/crates/rocket) ...)
+- Easy integration ([axum](https://crates.io/crates/axum), [actix-web](https://crates.io/crates/actix-web))
 - Upload files (Multipart request)
 - Subscriptions (WebSocket transport)
 - Custom extensions
@@ -125,27 +133,17 @@ I strongly recommend limiting the [complexity and depth](https://async-graphql.g
 - Apollo Tracing extension
 - Apollo Federation(v2)
 
-> **Note**: Minimum supported Rust version: 1.86.0 or later
+> **Note**: Minimum supported Rust version: 1.89.0 or later
 
 ## Examples
 
-All examples are in the [sub-repository](https://github.com/async-graphql/examples), located in the examples directory.
-
-```shell
-git submodule update # update the examples repo
-cd examples && cargo run --bin [name]
-```
-
-For more information, see the [sub-repository](https://github.com/async-graphql/examples) README.md.
+Upstream keeps examples in [a repository of its own](https://github.com/async-graphql/examples). They use async-graphql's published crates.
 
 ## Integrations
 
 Integrations are what glue `async-graphql` with your web server, here are provided ones, or you can build your own!
 
-- Poem [async-graphql-poem](https://crates.io/crates/async-graphql-poem)
 - Actix-web [async-graphql-actix-web](https://crates.io/crates/async-graphql-actix-web)
-- Warp [async-graphql-warp](https://crates.io/crates/async-graphql-warp)
-- Rocket [async-graphql-rocket](https://github.com/async-graphql/async-graphql/tree/master/integrations/rocket)
 - Axum [async-graphql-axum](https://github.com/async-graphql/async-graphql/tree/master/integrations/axum)
 
 ## Crate features

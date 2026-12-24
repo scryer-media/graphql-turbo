@@ -70,12 +70,10 @@ mod en {
     mod extensions_available {}
     #[doc = include_str!("../../en/src/extensions_inner_working.md")]
     mod extensions_inner_working {}
-    #[doc = include_str!("../../en/src/integrations_to_warp.md")]
-    mod integrations_to_warp {}
+    #[doc = include_str!("../../en/src/integrations_to_axum.md")]
+    mod integrations_to_axum {}
     #[doc = include_str!("../../en/src/integrations_to_actix_web.md")]
     mod integrations_to_actix_web {}
-    #[doc = include_str!("../../en/src/integrations_to_poem.md")]
-    mod integrations_to_poem {}
     #[doc = include_str!("../../en/src/sdl_export.md")]
     mod sdl_export {}
     #[doc = include_str!("../../en/src/generic.md")]
@@ -144,10 +142,8 @@ mod zh_cn {
     mod extensions_available {}
     #[doc = include_str!("../../zh-CN/src/extensions_inner_working.md")]
     mod extensions_inner_working {}
-    #[doc = include_str!("../../zh-CN/src/integrations_to_warp.md")]
-    mod integrations_to_warp {}
+    #[doc = include_str!("../../zh-CN/src/integrations_to_axum.md")]
+    mod integrations_to_axum {}
     #[doc = include_str!("../../zh-CN/src/integrations_to_actix_web.md")]
     mod integrations_to_actix_web {}
-    #[doc = include_str!("../../zh-CN/src/integrations_to_poem.md")]
-    mod integrations_to_poem {}
 }

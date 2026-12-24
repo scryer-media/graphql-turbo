@@ -42,8 +42,7 @@
 //! * Rustfmt friendly (Procedural Macro)
 //! * Custom scalars
 //! * Minimal overhead
-//! * Easy integration ([poem](https://crates.io/crates/poem), actix_web, warp,
-//!   rocket ...)
+//! * Easy integration ([axum](https://crates.io/crates/axum), [actix-web](https://crates.io/crates/actix-web))
 //! * File upload (Multipart request)
 //! * Subscriptions (WebSocket transport)
 //! * Custom extensions
@@ -85,10 +84,7 @@
 //!
 //! ## Integrations
 //!
-//! * Poem [async-graphql-poem](https://crates.io/crates/async-graphql-poem)
 //! * Actix-web [async-graphql-actix-web](https://crates.io/crates/async-graphql-actix-web)
-//! * Warp [async-graphql-warp](https://crates.io/crates/async-graphql-warp)
-//! * Rocket [async-graphql-rocket](https://github.com/async-graphql/async-graphql/tree/master/integrations/rocket)
 //! * Axum [async-graphql-axum](https://github.com/async-graphql/async-graphql/tree/master/integrations/axum)
 //!
 //! ## License
