@@ -6,8 +6,8 @@ If you don't require automatic mapping of fields, see [Object](define_complex_ob
 The example below defines an object `MyObject` which includes the fields `a` and `b`. `c` will be not mapped to GraphQL as it is labelled as `#[graphql(skip)]`
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 #[derive(SimpleObject)]
 struct MyObject {
@@ -33,8 +33,8 @@ the non-calculated fields, where as the `ComplexObject` macro let's you write us
 Resolvers added to `ComplexObject` adhere to the same rules as resolvers of [Object](define_complex_object.html).
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 #[graphql(complex)] // NOTE: If you want the `ComplexObject` macro to take effect, this `complex` attribute is required.
 struct MyObj {
@@ -53,8 +53,8 @@ impl MyObj {
 ## Used for both input and output
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject, InputObject)]
 #[graphql(input_name = "MyObjInput")] // Note: You must use the input_name attribute to define a new name for the input type, otherwise a runtime error will occur.
 struct MyObj {
@@ -68,8 +68,8 @@ struct MyObj {
 You can flatten fields by adding `#[graphql(flatten)]`, i.e.:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 pub struct ChildObject {
     b: String,
@@ -98,8 +98,8 @@ pub struct Object {
 A resolver that returns thousands of objects usually makes all of them first, and then they are written to the answer. Each has memory of its own, and most of the time goes into finding it, filling it, reading it back and freeing it. `MadeLate` makes an object when it is written, and drops it before the next one is made, so they all use the same little memory:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(SimpleObject)]
 struct User {
     name: String,

@@ -2,15 +2,15 @@
 authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
 categories = ["network-programming", "asynchronous"]
 description = "A GraphQL server library implemented in Rust"
-documentation = "https://docs.rs/async-graphql/"
+documentation = "https://docs.rs/graphql-turbo/"
 edition = "2024"
 rust-version = "1.97.0"
-homepage = "https://github.com/async-graphql/async-graphql"
+homepage = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
-name = "async-graphql"
+name = "graphql-turbo"
 readme = "README.md"
-repository = "https://github.com/async-graphql/async-graphql"
+repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0-rc.5"
 
 [features]
@@ -34,20 +34,20 @@ uuid = ["dep:uuid"]
 tracing = ["dep:tracing", "dep:tracing-futures"]
 dynamic-schema = []
 graphiql = ["dep:askama"]
-raw_value = ["serde_json", "async-graphql-value/raw_value"]
+raw_value = ["serde_json", "graphql-turbo-value/raw_value"]
 # JSON is read and written with one of these two, and with sonic-rs if both are
 # enabled. The first one also brings the conversions from and to its types.
-serde_json = ["dep:serde_json", "async-graphql-value/serde_json"]
-sonic-rs = ["async-graphql-value/sonic-rs"]
+serde_json = ["dep:serde_json", "graphql-turbo-value/serde_json"]
+sonic-rs = ["graphql-turbo-value/sonic-rs"]
 
 [[bench]]
 harness = false
 name = "static_schema"
 
 [dependencies]
-async-graphql-derive.workspace = true
-async-graphql-parser.workspace = true
-async-graphql-value.workspace = true
+graphql-turbo-derive.workspace = true
+graphql-turbo-parser.workspace = true
+graphql-turbo-value.workspace = true
 
 
 asynk-strim = "0.1.5"
@@ -148,10 +148,10 @@ members = [
 ]
 
 [workspace.dependencies]
-async-graphql = { path = ".", version = "8.0.0-rc.5", default-features = false }
-async-graphql-derive = { path = "derive", version = "8.0.0-rc.5" }
-async-graphql-parser = { path = "parser", version = "8.0.0-rc.5" }
-async-graphql-value = { path = "value", version = "8.0.0-rc.5", default-features = false }
+graphql-turbo = { path = ".", version = "8.0.0-rc.5", default-features = false }
+graphql-turbo-derive = { path = "derive", version = "8.0.0-rc.5" }
+graphql-turbo-parser = { path = "parser", version = "8.0.0-rc.5" }
+graphql-turbo-value = { path = "value", version = "8.0.0-rc.5", default-features = false }
 
 
 serde = { version = "1.0.197", features = ["derive"] }

@@ -2,7 +2,7 @@
 //! (`registry::TypeDesc`), and the schema built from them is the same as the
 //! one built by the generated `create_type_info` functions they replace.
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 /// An enum.
 #[derive(Enum, Copy, Clone, Eq, PartialEq)]

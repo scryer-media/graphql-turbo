@@ -17,8 +17,8 @@
 - **regex=RE** 匹配正则表达式
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -36,8 +36,8 @@ impl Query {
 你可以打开`list`属性表示校验器作用于一个列表内的所有成员：
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -52,8 +52,8 @@ impl Query {
 ## 自定义校验器
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 struct MyValidator {
     expect: i32,
 }

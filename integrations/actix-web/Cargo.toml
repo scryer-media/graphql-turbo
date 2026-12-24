@@ -1,18 +1,18 @@
 [package]
 authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
 categories = ["network-programming", "asynchronous"]
-description = "async-graphql for actix-web"
-documentation = "https://docs.rs/async-graphql-actix-web/"
+description = "graphql-turbo for actix-web"
+documentation = "https://docs.rs/graphql-turbo-actix-web/"
 edition = "2024"
-homepage = "https://github.com/async-graphql/async-graphql"
+homepage = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
-name = "async-graphql-actix-web"
-repository = "https://github.com/async-graphql/async-graphql"
+name = "graphql-turbo-actix-web"
+repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0-rc.5"
 
 [dependencies]
-async-graphql = { workspace = true, features = ["tokio"] }
+graphql-turbo = { workspace = true, features = ["tokio"] }
 
 actix-http = "3.6.0"
 actix-web = { version = "4.5.1", default-features = false, features = ["ws"] }
@@ -25,11 +25,11 @@ thiserror.workspace = true
 [features]
 http2 = ["actix-web/http2"]
 default = ["http2", "serde_json"]
-serde_json = ["async-graphql/serde_json"]
-sonic-rs = ["async-graphql/sonic-rs"]
+serde_json = ["graphql-turbo/serde_json"]
+sonic-rs = ["graphql-turbo/sonic-rs"]
 
 [dev-dependencies]
-async-graphql = { workspace = true, features = ["graphiql"] }
+graphql-turbo = { workspace = true, features = ["graphiql"] }
 actix-rt = "2.9.0"
 async-lock = "3.4.0"
 serde = { version = "1", features = ["derive"] }

@@ -1,7 +1,7 @@
 use std::{any::Any, collections::HashMap, fmt::Debug, sync::Arc};
 
-use async_graphql_parser::types::OperationType;
 use futures_util::{StreamExt, TryFutureExt, stream::BoxStream};
+use graphql_turbo_parser::types::OperationType;
 use indexmap::IndexMap;
 
 use crate::{
@@ -547,9 +547,9 @@ fn update_interface_possible_types(types: &mut IndexMap<String, Type>, registry:
 mod tests {
     use std::sync::Arc;
 
-    use async_graphql_parser::{Pos, types::ExecutableDocument};
-    use async_graphql_value::Variables;
     use futures_util::{StreamExt, stream::BoxStream};
+    use graphql_turbo_parser::{Pos, types::ExecutableDocument};
+    use graphql_turbo_value::Variables;
     use tokio::sync::Mutex;
 
     use crate::{

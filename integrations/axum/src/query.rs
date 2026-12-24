@@ -4,11 +4,6 @@ use std::{
     time::Duration,
 };
 
-use async_graphql::{
-    Executor,
-    http::{create_multipart_mixed_stream, is_accept_multipart_mixed},
-    runtime::TokioTimer,
-};
 use axum::{
     BoxError,
     body::{Body, HttpBody},
@@ -18,6 +13,11 @@ use axum::{
 };
 use bytes::Bytes;
 use futures_util::{StreamExt, future::BoxFuture};
+use graphql_turbo::{
+    Executor,
+    http::{create_multipart_mixed_stream, is_accept_multipart_mixed},
+    runtime::TokioTimer,
+};
 use tower_service::Service;
 
 use crate::{

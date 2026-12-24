@@ -72,8 +72,8 @@ We need to group queries and exclude duplicate queries. `Dataloader` can do this
 The following is a simplified example of using `DataLoader` to optimize queries. 
 
 ```rust,ignore
-use async_graphql::*;
-use async_graphql::dataloader::*;
+use graphql_turbo::*;
+use graphql_turbo::dataloader::*;
 use std::sync::Arc;
 
 struct UserNameLoader {
@@ -148,8 +148,8 @@ impl Todo {
 You can implement multiple data types for the same `Loader`, like this:
 
 ```rust,ignore
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 struct PostgresLoader {
     pool: sqlx::PgPool,
 }

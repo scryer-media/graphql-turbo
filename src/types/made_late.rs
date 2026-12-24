@@ -29,7 +29,7 @@ pub trait MakeOutput: Send + Sync {
 /// To the schema it is the value that is made:
 ///
 /// ```
-/// use async_graphql::*;
+/// use graphql_turbo::*;
 ///
 /// #[derive(SimpleObject)]
 /// struct User {

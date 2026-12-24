@@ -5,8 +5,8 @@ It's easy to define an `Enum`, here we have an example:
 **Async-graphql will automatically change the name of each item to GraphQL's CONSTANT_CASE convention. You can use `name` to rename.**
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 /// One of the films in the Star Wars Trilogy
 #[derive(Enum, Copy, Clone, Eq, PartialEq)]
@@ -31,9 +31,9 @@ expose remote enumeration types to GraphQL. In order to provide an `Enum` type, 
 enum that has parity with the existing, remote enum type.
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # mod remote_crate { pub enum RemoteEnum { A, B, C } }
-use async_graphql::*;
+use graphql_turbo::*;
 
 /// Provides parity with a remote enum type
 #[derive(Enum, Copy, Clone, Eq, PartialEq)]
@@ -58,8 +58,8 @@ impl From<remote_crate::RemoteEnum> for LocalEnum {
 The process is tedious and requires multiple steps to keep the local and remote enums in sync. `Async_graphql` provides a handy feature to generate the `From<remote_crate::RemoteEnum> for LocalEnum` as well as an opposite direction of `From<LocalEnum> for remote_crate::RemoteEnum` via an additional attribute after deriving `Enum`:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # mod remote_crate { pub enum RemoteEnum { A, B, C } }
 #[derive(Enum, Copy, Clone, Eq, PartialEq)]
 #[graphql(remote = "remote_crate::RemoteEnum")]

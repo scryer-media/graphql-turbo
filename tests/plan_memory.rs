@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use async_graphql::{
+use graphql_turbo::{
     EmptyMutation, EmptySubscription, Name, Object, Request, Schema, Variables, indexmap,
 };
 

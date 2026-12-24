@@ -6,10 +6,10 @@ mod multipart;
 mod multipart_subscribe;
 mod websocket;
 
-use async_graphql_value::json;
 use futures_util::io::{AsyncRead, AsyncReadExt};
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
+use graphql_turbo_value::json;
 pub use multipart::MultipartOptions;
 pub use multipart_subscribe::{create_multipart_mixed_stream, is_accept_multipart_mixed};
 use serde::Deserialize;
@@ -126,7 +126,7 @@ pub async fn receive_batch_json(body: impl AsyncRead) -> Result<BatchRequest, Pa
 mod tests {
     use std::collections::HashMap;
 
-    use async_graphql_value::Extensions;
+    use graphql_turbo_value::Extensions;
 
     use super::*;
     use crate::{Variables, value};

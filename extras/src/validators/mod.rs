@@ -1,4 +1,4 @@
-//! Validator newtypes for `async-graphql`
+//! Validator newtypes for `graphql-turbo`
 
 #[cfg(feature = "email-address")]
 mod email_address;

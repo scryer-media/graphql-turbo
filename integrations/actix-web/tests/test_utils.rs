@@ -1,12 +1,12 @@
 #![allow(dead_code)]
 
 use actix_web::{HttpRequest, HttpResponse, web};
-use async_graphql::{
+use async_lock::Mutex;
+use graphql_turbo::{
     Context, EmptyMutation, EmptySubscription, Object, ObjectType, Schema, SubscriptionType,
     http::GraphiQLSource,
 };
-use async_graphql_actix_web::{GraphQLRequest, GraphQLResponse};
-use async_lock::Mutex;
+use graphql_turbo_actix_web::{GraphQLRequest, GraphQLResponse};
 
 pub async fn gql_playgound() -> HttpResponse {
     HttpResponse::Ok()

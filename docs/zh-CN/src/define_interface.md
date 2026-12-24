@@ -14,8 +14,8 @@
 
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Circle {
     radius: f32,
@@ -75,8 +75,8 @@ enum Shape {
 即使`MyObject`实现了`MyInterface`，但由于`Schema`中并没有引用`MyInterface`，类型注册表中将不会存在`MyInterface`类型的信息。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(Interface)]
 #[graphql(
     field(name = "name", ty = "String"),
@@ -106,8 +106,8 @@ type MySchema = Schema<Query, EmptyMutation, EmptySubscription>;
 你需要在构造 Schema 时手工注册`MyInterface`类型：
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(Interface)]
 # #[graphql(field(name = "name", ty = "String"))]
 # enum MyInterface { MyObject(MyObject) }

@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use async_graphql::{
+use graphql_turbo::{
     Error, ErrorExtensions, PathSegment, Value,
     dynamic::{
         Field, FieldFuture, FieldValue, Interface, InterfaceField, Object, Schema, TypeRef, Union,
@@ -250,8 +250,8 @@ async fn grouping_uses_runtime_fragment_applicability_and_prepared_directives() 
     let query = "query($skip: Boolean!, $include: Boolean!) { node { ...Good ...Good ...Skipped @skip(if: $skip) ... on Other { same: bad } ... on Parent { same: good @include(if: $include) } ... on Result { kind: __typename } } } fragment Good on Parent { same: good } fragment Skipped on Parent { boom: bad }";
 
     let response = schema
-        .execute(async_graphql::Request::new(query).variables(
-            async_graphql::Variables::from_value(value!({"skip": true, "include": false})),
+        .execute(graphql_turbo::Request::new(query).variables(
+            graphql_turbo::Variables::from_value(value!({"skip": true, "include": false})),
         ))
         .await;
     assert!(response.errors.is_empty(), "{response:?}");
@@ -263,8 +263,8 @@ async fn grouping_uses_runtime_fragment_applicability_and_prepared_directives() 
     assert_eq!(bad_calls.load(Ordering::SeqCst), 0);
 
     let response = schema
-        .execute(async_graphql::Request::new(query).variables(
-            async_graphql::Variables::from_value(value!({"skip": false, "include": true})),
+        .execute(graphql_turbo::Request::new(query).variables(
+            graphql_turbo::Variables::from_value(value!({"skip": false, "include": true})),
         ))
         .await;
     assert_eq!(response.data, Value::Null);

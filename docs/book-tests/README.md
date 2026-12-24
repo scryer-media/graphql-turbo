@@ -8,7 +8,7 @@ Each markdown chapter is included as a doc comment via `#[doc = include_str!("..
 
 ## Why not `mdbook test`?
 
-`mdbook test -L target/debug/deps` fails in this workspace because Cargo resolver v2 produces multiple `.rlib` files for the same crate when different workspace members use different feature sets. This causes `rustc` to error with E0464 ("multiple candidates for rlib dependency"). See [mdBook#394](https://github.com/rust-lang/mdBook/issues/394) and [async-graphql#1794](https://github.com/async-graphql/async-graphql/issues/1794).
+`mdbook test -L target/debug/deps` fails in this workspace because Cargo resolver v2 produces multiple `.rlib` files for the same crate when different workspace members use different feature sets. This causes `rustc` to error with E0464 ("multiple candidates for rlib dependency"). See [mdBook#394](https://github.com/rust-lang/mdBook/issues/394) and [graphql-turbo#1794](https://github.com/async-graphql/async-graphql/issues/1794).
 
 `cargo test --doc` doesn't have this problem because it uses `--extern` with specific paths rather than `-L` with a flat directory scan.
 

@@ -1,8 +1,8 @@
 use std::{borrow::Cow, collections::HashSet, pin::Pin};
 
-use async_graphql_derive::SimpleObject;
-use async_graphql_parser::{Positioned, types::Field};
 use futures_util::{Future, FutureExt, future::BoxFuture};
+use graphql_turbo_derive::SimpleObject;
+use graphql_turbo_parser::{Positioned, types::Field};
 use indexmap::IndexMap;
 
 use crate::{

@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use async_graphql::{
+use graphql_turbo::{
     connection::{Connection, Edge, EmptyFields},
     extensions::{Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo},
     *,

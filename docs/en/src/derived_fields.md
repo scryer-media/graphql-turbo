@@ -1,14 +1,14 @@
 # Derived fields
 
-Sometimes two fields have the same query logic, but the output type is different. In `async-graphql`, you can create a derived field for it.
+Sometimes two fields have the same query logic, but the output type is different. In `graphql-turbo`, you can create a derived field for it.
 
 In the following example, you already have a `date_rfc2822` field outputting the time format in `RFC2822` format, and then reuse it to derive a new `date_rfc3339` field.
 
 ```rust
 # extern crate chrono;
 # use chrono::Utc;
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 struct DateRFC3339(chrono::DateTime<Utc>);
 struct DateRFC2822(chrono::DateTime<Utc>);
 
@@ -76,8 +76,8 @@ We included a `with` parameter to help you define a function to call instead of 
 ```rust
 # extern crate serde;
 # use serde::{Serialize, Deserialize};
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #[derive(Serialize, Deserialize, Clone)]
 struct ValueDerived(String);
 

@@ -7,8 +7,8 @@
 下面的例子定义一个 64 位整数标量，但它的输入输出都是字符串。 (`Async-graphql`已经内置了对 64 位整数的支持，正是采用字符串作为输入输出)
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 
 struct StringNumber(i64);
@@ -37,9 +37,9 @@ impl ScalarType for StringNumber {
 如果你的类型实现了`serde :: Serialize`和`serde :: Deserialize`，那么可以使用此宏更简单地定义标量。
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # extern crate serde;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # use serde::{Serialize, Deserialize};
 # use std::collections::HashMap;
 #[derive(Serialize, Deserialize)]

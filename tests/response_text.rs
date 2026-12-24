@@ -2,7 +2,7 @@
 
 use std::io;
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(SimpleObject, Clone)]
 struct Item {

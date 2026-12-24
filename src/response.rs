@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use async_graphql_value::{JsonPieces, json};
+use graphql_turbo_value::{JsonPieces, json};
 use serde::{Deserialize, Serialize};
 
 use crate::{CacheControl, Result, ServerError, Value};

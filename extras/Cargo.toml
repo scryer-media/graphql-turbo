@@ -1,16 +1,16 @@
 [package]
-name = "async-graphql-extras"
+name = "graphql-turbo-extras"
 version = "0.1.0-rc.5"
 edition = "2024"
 rust-version = "1.97.0"
 authors = ["Aumetra Weisman <aumetra@cryptolab.net>"]
 categories = ["network-programming", "asynchronous"]
-description = "Extra extensions for async-graphql"
-documentation = "https://docs.rs/async-graphql-extras/"
-homepage = "https://github.com/async-graphql/async-graphql"
+description = "Extra extensions for graphql-turbo"
+documentation = "https://docs.rs/graphql-turbo-extras/"
+homepage = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/async-graphql/async-graphql"
+repository = "https://github.com/scryer-media/graphql-turbo"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -18,15 +18,15 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["email-address", "serde_json"]
-serde_json = ["async-graphql/serde_json"]
-sonic-rs = ["async-graphql/sonic-rs"]
+serde_json = ["graphql-turbo/serde_json"]
+sonic-rs = ["graphql-turbo/sonic-rs"]
 email-address = ["dep:email_address"]
 opentelemetry = ["dep:opentelemetry"]
 
 [dependencies]
-async-graphql.workspace = true
-async-graphql-parser.workspace = true
-async-graphql-value.workspace = true
+graphql-turbo.workspace = true
+graphql-turbo-parser.workspace = true
+graphql-turbo-value.workspace = true
 
 async-trait.workspace = true
 futures-util = { workspace = true, features = ["std"] }

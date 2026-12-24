@@ -7,7 +7,7 @@ Define a merged object with multiple object types.
 | Attribute     | description                                                                                                                                                 | Type                                       | Optional |
 |---------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------|----------|
 | name          | Object name                                                                                                                                                 | string                                     | Y        |
-| name_type     | If `true`, the object name will be specified from [`async_graphql::TypeName`](https://docs.rs/async-graphql/latest/async_graphql/trait.TypeName.html) trait | bool                                       | Y        |
+| name_type     | If `true`, the object name will be specified from [`graphql_turbo::TypeName`](https://docs.rs/graphql-turbo/latest/graphql_turbo/trait.TypeName.html) trait | bool                                       | Y        |
 | cache_control | Object cache control                                                                                                                                        | [`CacheControl`](struct.CacheControl.html) | Y        |
 | extends       | Add fields to an entity that's defined in another service                                                                                                   | bool                                       | Y        |
 | visible       | If `false`, it will not be displayed in introspection. *[See also the Book](https://async-graphql.github.io/async-graphql/en/visibility.html).*             | bool                                       | Y        |
@@ -20,7 +20,7 @@ Define a merged object with multiple object types.
 # Examples
 
 ```rust
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(SimpleObject)]
  struct Object1 {
@@ -45,7 +45,7 @@ let obj = MyObj(Object1 { a: 10 }, Object2 { b: 20 }, Object3 { c: 30 });
 
 If you run into compilation errors like `error: queries overflow the depth limit!`, consider splitting the root object into smaller sets of objects merged with `MergedObject`:
 ```
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(SimpleObject)]
 struct Object1 {

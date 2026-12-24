@@ -12,7 +12,7 @@ The filter function should be synchronous.
 | Attribute            | description                                                                                                                                                                         | Type   | Optional |
 |----------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------|----------|
 | name                 | Object name                                                                                                                                                                         | string | Y        |
-| name_type            | If `true`, the object name will be specified from [`async_graphql::TypeName`](https://docs.rs/async-graphql/latest/async_graphql/trait.TypeName.html) trait                         | bool   | Y        |
+| name_type            | If `true`, the object name will be specified from [`graphql_turbo::TypeName`](https://docs.rs/graphql-turbo/latest/graphql_turbo/trait.TypeName.html) trait                         | bool   | Y        |
 | rename_fields        | Rename all the fields according to the given case convention. The possible values are "lowercase", "UPPERCASE", "PascalCase", "camelCase", "snake_case", "SCREAMING_SNAKE_CASE".    | string | Y        |
 | rename_args          | Rename all the arguments according to the given case convention. The possible values are "lowercase", "UPPERCASE", "PascalCase", "camelCase", "snake_case", "SCREAMING_SNAKE_CASE". | string | Y        |
 | extends              | Add fields to an entity that's defined in another service                                                                                                                           | bool   | Y        |
@@ -56,7 +56,7 @@ The filter function should be synchronous.
 # Examples
 
 ```rust
-use async_graphql::*;
+use graphql_turbo::*;
 use futures_util::stream::{Stream, StreamExt};
 
 struct Subscription;

@@ -7,8 +7,8 @@
 目前`Async-graphql`仅支持添加`FIELD`位置的指令。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 struct ConcatDirective {
     value: String,
 }
@@ -34,8 +34,8 @@ fn concat(value: String) -> impl CustomDirective {
 创建模式时注册指令：
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }

@@ -1,5 +1,5 @@
 use ::http::HeaderValue;
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_schema_default() {

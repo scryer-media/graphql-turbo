@@ -1,8 +1,8 @@
-use async_graphql::{EmptyMutation, EmptySubscription, SDLExportOptions, Schema, Subscription};
-use async_graphql_derive::{
+use futures_util::{Stream, stream};
+use graphql_turbo::{EmptyMutation, EmptySubscription, SDLExportOptions, Schema, Subscription};
+use graphql_turbo_derive::{
     ComplexObject, Enum, InputObject, Interface, Object, OneofObject, SimpleObject, TypeDirective,
 };
-use futures_util::{Stream, stream};
 
 #[test]
 pub fn test_type_directive_1() {
@@ -255,7 +255,7 @@ fn test_type_directive_2() {
 
 #[test]
 fn test_type_directive_on_scalar() {
-    use async_graphql::{InputValueResult, Scalar, ScalarType, Value};
+    use graphql_turbo::{InputValueResult, Scalar, ScalarType, Value};
 
     #[TypeDirective(location = "Scalar")]
     fn type_directive_scalar(description: String) {}
@@ -269,7 +269,7 @@ fn test_type_directive_on_scalar() {
         fn parse(value: Value) -> InputValueResult<Self> {
             match value {
                 Value::String(s) => Ok(MyScalar(s)),
-                _ => Err(async_graphql::InputValueError::expected_type(value)),
+                _ => Err(graphql_turbo::InputValueError::expected_type(value)),
             }
         }
 
@@ -304,7 +304,7 @@ fn test_type_directive_on_scalar() {
 /// Some module docs
 #[deny(missing_docs)]
 pub mod test_type_directive_docs {
-    use async_graphql_derive::TypeDirective;
+    use graphql_turbo_derive::TypeDirective;
 
     /// Some directive docs
     #[TypeDirective(

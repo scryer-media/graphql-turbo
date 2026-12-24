@@ -1,14 +1,5 @@
 use std::{convert::Infallible, future::Future, str::FromStr, time::Duration};
 
-use async_graphql::{
-    Data, Executor, Result, Value,
-    futures_util::task::{Context, Poll},
-    http::{
-        ALL_WEBSOCKET_PROTOCOLS, DefaultOnConnInitType, DefaultOnPingType, WebSocketProtocols,
-        WsMessage, default_on_connection_init, default_on_ping,
-    },
-    runtime::TokioTimer,
-};
 use axum::{
     Error,
     body::{Body, HttpBody},
@@ -23,6 +14,15 @@ use futures_util::{
     Sink, SinkExt, Stream, StreamExt, future,
     future::BoxFuture,
     stream::{SplitSink, SplitStream},
+};
+use graphql_turbo::{
+    Data, Executor, Result, Value,
+    futures_util::task::{Context, Poll},
+    http::{
+        ALL_WEBSOCKET_PROTOCOLS, DefaultOnConnInitType, DefaultOnPingType, WebSocketProtocols,
+        WsMessage, default_on_connection_init, default_on_ping,
+    },
+    runtime::TokioTimer,
 };
 use tower_service::Service;
 #[cfg(feature = "tracing")]
@@ -191,9 +191,9 @@ where
     Stream: futures_util::stream::Stream<Item = Result<Message, Error>>,
     E: Executor,
     OnConnInit: FnOnce(Value) -> OnConnInitFut + Send + 'static,
-    OnConnInitFut: Future<Output = async_graphql::Result<Data>> + Send + 'static,
+    OnConnInitFut: Future<Output = graphql_turbo::Result<Data>> + Send + 'static,
     OnPing: FnOnce(Option<&Data>, Option<Value>) -> OnPingFut + Clone + Send + 'static,
-    OnPingFut: Future<Output = async_graphql::Result<Option<Value>>> + Send + 'static,
+    OnPingFut: Future<Output = graphql_turbo::Result<Option<Value>>> + Send + 'static,
 {
     /// Specify the initial subscription context data, usually you can get
     /// something from the incoming request to create it.
@@ -215,7 +215,7 @@ where
     ) -> GraphQLWebSocket<Sink, Stream, E, F, OnPing>
     where
         F: FnOnce(Value) -> R + Send + 'static,
-        R: Future<Output = async_graphql::Result<Data>> + Send + 'static,
+        R: Future<Output = graphql_turbo::Result<Data>> + Send + 'static,
     {
         GraphQLWebSocket {
             sink: self.sink,
@@ -285,7 +285,7 @@ where
             .map(Message::into_data);
 
         let stream =
-            async_graphql::http::WebSocket::new(self.executor.clone(), input, self.protocol.0)
+            graphql_turbo::http::WebSocket::new(self.executor.clone(), input, self.protocol.0)
                 .connection_data(self.data)
                 .on_connection_init(self.on_connection_init)
                 .on_ping(self.on_ping.clone())

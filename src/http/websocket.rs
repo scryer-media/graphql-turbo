@@ -9,12 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use async_graphql_value::json;
 use futures_util::{
     FutureExt, StreamExt,
     future::{BoxFuture, Ready},
     stream::Stream,
 };
+use graphql_turbo_value::json;
 use pin_project_lite::pin_project;
 use serde::Deserialize;
 

@@ -299,7 +299,7 @@ impl fmt::Debug for Rendered {
 
 /// Under this name a [`Rendered`] tells [`to_value`](crate::to_value) that it
 /// can be taken as it is. To every other serializer the name means nothing.
-pub(crate) const TOKEN: &str = "$async_graphql::private::Rendered";
+pub(crate) const TOKEN: &str = "$graphql_turbo::private::Rendered";
 
 enum HandOver {
     No,

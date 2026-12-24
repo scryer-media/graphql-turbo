@@ -18,11 +18,11 @@ fork was made for three reasons:
 3. **JSON.** sonic-rs as an optional feature for reading and writing JSON,
    next to serde_json.
 
-The crates still have their `async-graphql` names.
+The crates still have their `graphql-turbo` names.
 
 ## Layout
 
-- The root is the `async-graphql` crate. `derive/`, `parser/` and `value/` are
+- The root is the `graphql-turbo` crate. `derive/`, `parser/` and `value/` are
   the crates it is built from.
 - `integrations/` holds one crate for each supported web framework, axum and
   actix-web. Those for poem, rocket and warp are not carried by the fork.
@@ -38,7 +38,7 @@ The crates still have their `async-graphql` names.
 
 1. **Every change is ours to make.** There is no upstream to confine a diff
    for. Change what the work needs, where it lives.
-2. **Bugs are fixed here.** A bug inherited from async-graphql is a bug in this
+2. **Bugs are fixed here.** A bug inherited from graphql-turbo is a bug in this
    library; it is fixed and released here, with a test that fails without the
    fix.
 3. **Keep the `## Fork` section of `CHANGELOG.md` honest.** It records how this
@@ -88,7 +88,7 @@ Every crate is `MIT OR Apache-2.0`.
   `reset --hard`, `clean`, `stash`) in a shared checkout.
 - Branch names use gitflow prefixes: `feature/…`, `bugfix/…`, `hotfix/…`.
 - Do not push. The maintainer pushes. Never push a tag fetched from
-  async-graphql: this repository's tags are its own releases.
+  graphql-turbo: this repository's tags are its own releases.
 - No local path, host name, personal detail or secret in a file or a commit
   message.
 - `cargo xtask ci fmt clippy build test` must pass before a commit is proposed.

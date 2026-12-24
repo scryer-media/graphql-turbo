@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use async_graphql_value::json;
+use graphql_turbo_value::json;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -141,7 +141,7 @@ impl ServerError {
     /// ```rust
     /// use std::io::ErrorKind;
     ///
-    /// use async_graphql::*;
+    /// use graphql_turbo::*;
     ///
     /// struct Query;
     ///

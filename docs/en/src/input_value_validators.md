@@ -18,8 +18,8 @@
 - **uuid=V** the string or ID is a valid UUID with version `V`. You may omit `V` to accept any UUID version. 
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -37,8 +37,8 @@ impl Query {
 You can enable the `list` attribute, and the validator will check all members in list:
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -53,8 +53,8 @@ impl Query {
 ## Custom validator
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 struct MyValidator {
     expect: i32,
 }

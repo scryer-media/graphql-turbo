@@ -1,4 +1,4 @@
-use async_graphql::{InputValueError, Scalar, ScalarType, Value};
+use graphql_turbo::{InputValueError, Scalar, ScalarType, Value};
 
 /// Email addresss newtype
 ///

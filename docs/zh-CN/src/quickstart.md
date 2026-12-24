@@ -4,9 +4,9 @@
 
 ```toml
 [dependencies]
-async-graphql = "4.0"
-async-graphql-actix-web = "4.0" # 如果你需要集成到 Actix-web
-async-graphql-axum = "4.0" # 如果你需要集成到 Axum
+graphql-turbo = "4.0"
+graphql-turbo-actix-web = "4.0" # 如果你需要集成到 Actix-web
+graphql-turbo-axum = "4.0" # 如果你需要集成到 Axum
 ```
 
 ## 写一个 Schema
@@ -18,8 +18,8 @@ Async-graphql 实现了常用数据类型到 GraphQL 类型的映射，例如`i3
 下面是一个简单的例子，我们只提供一个查询，返回`a`和`b`的和。
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -38,8 +38,8 @@ impl Query {
 在我们这个例子里面，只有 Query，没有 Mutation 和 Subscription，所以我们用`EmptyMutation`和`EmptySubscription`来创建 Schema，然后调用`Schema::execute`来执行查询。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 #
 # struct Query;
 # #[Object]

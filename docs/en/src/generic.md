@@ -9,8 +9,8 @@ There are two ways of specifying these concrete names: concrete instantiation an
 In the following example, two `SimpleObject` types are created:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct SomeType { a: i32 }
 # #[derive(SimpleObject)]
@@ -45,8 +45,8 @@ type SomeOtherName {
 In your resolver method or field of another object, use as a normal generic type:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct SomeType { a: i32 }
 # #[derive(SimpleObject)]
@@ -72,8 +72,8 @@ You can pass multiple generic types to `params()`, separated by a comma.
 Some type names can be derived.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # use std::borrow::Cow;
 #[derive(SimpleObject)]
 #[graphql(name_type)] // Use `TypeName` trait

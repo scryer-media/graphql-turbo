@@ -20,40 +20,40 @@ cargo xtask ci <check>...
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
 
-The core crates are async-graphql and its derive, parser and value crates. The
+The core crates are graphql-turbo and its derive, parser and value crates. The
 integrations are those for axum and actix-web.";
 
 /// The core crates and the integrations.
 const CRATES: &[&str] = &[
     "-p",
-    "async-graphql",
+    "graphql-turbo",
     "-p",
-    "async-graphql-derive",
+    "graphql-turbo-derive",
     "-p",
-    "async-graphql-parser",
+    "graphql-turbo-parser",
     "-p",
-    "async-graphql-value",
+    "graphql-turbo-value",
     "-p",
-    "async-graphql-axum",
+    "graphql-turbo-axum",
     "-p",
-    "async-graphql-actix-web",
+    "graphql-turbo-actix-web",
 ];
 
 /// What `test` runs in one build: `CRATES`, with the schema that guards against
 /// overflowing the compiler's recursion limit, and with the tests of this task.
 const TESTED: &[&str] = &[
     "-p",
-    "async-graphql",
+    "graphql-turbo",
     "-p",
-    "async-graphql-derive",
+    "graphql-turbo-derive",
     "-p",
-    "async-graphql-parser",
+    "graphql-turbo-parser",
     "-p",
-    "async-graphql-value",
+    "graphql-turbo-value",
     "-p",
-    "async-graphql-axum",
+    "graphql-turbo-axum",
     "-p",
-    "async-graphql-actix-web",
+    "graphql-turbo-actix-web",
     "-p",
     "merge-recursion-merged-schema",
     "-p",
@@ -66,7 +66,7 @@ const UNTESTED_FEATURES: &[&str] = &["boxed-trait"];
 
 /// The crates that read or write JSON themselves. `test` runs their tests with
 /// both JSON libraries enabled, and again with only one.
-const JSON_CRATES: &[&str] = &["-p", "async-graphql", "-p", "async-graphql-value"];
+const JSON_CRATES: &[&str] = &["-p", "graphql-turbo", "-p", "graphql-turbo-value"];
 
 /// The features that need `sonic-rs`.
 const SONIC_FEATURES: &[&str] = &["sonic-rs"];
@@ -180,7 +180,7 @@ fn wasm() -> bool {
         "check",
         "--locked",
         "-p",
-        "async-graphql",
+        "graphql-turbo",
         "--no-default-features",
         "--features",
         "serde_json",
@@ -224,7 +224,7 @@ fn tested_features(manifest: &str, without: &[&str]) -> String {
         .filter_map(|line| line.split_once('='))
         .map(|(name, _)| name.trim())
         .filter(|name| !UNTESTED_FEATURES.contains(name) && !without.contains(name))
-        .map(|name| format!("async-graphql/{name}"))
+        .map(|name| format!("graphql-turbo/{name}"))
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -256,7 +256,7 @@ mod tests {
     use super::{rust_version, tested_features};
 
     const MANIFEST: &str = r#"[package]
-name = "async-graphql"
+name = "graphql-turbo"
 rust-version = "1.89.0"
 
 [features]
@@ -268,7 +268,7 @@ tempfile = [
 ]
 
 string_number = []
-boxed-trait = ["async-graphql-derive/boxed-trait"]
+boxed-trait = ["graphql-turbo-derive/boxed-trait"]
 
 [dependencies]
 mime = "0.3.17"
@@ -278,11 +278,11 @@ mime = "0.3.17"
     fn features_come_from_the_manifest() {
         assert_eq!(
             tested_features(MANIFEST, &[]),
-            "async-graphql/default,async-graphql/tempfile,async-graphql/string_number"
+            "graphql-turbo/default,graphql-turbo/tempfile,graphql-turbo/string_number"
         );
         assert_eq!(
             tested_features(MANIFEST, &["default"]),
-            "async-graphql/tempfile,async-graphql/string_number"
+            "graphql-turbo/tempfile,graphql-turbo/string_number"
         );
     }
 

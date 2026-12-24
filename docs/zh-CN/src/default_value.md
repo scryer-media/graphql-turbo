@@ -5,8 +5,8 @@
 ## 对象字段参数
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -30,7 +30,7 @@ impl Query {
 ## 接口字段参数
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # fn my_default() -> i32 { 5 }
 # struct MyObj;
 # #[Object]
@@ -39,7 +39,7 @@ impl Query {
 #    async fn test2(&self, value: i32) -> i32 { todo!() }
 #    async fn test3(&self, value: i32) -> i32 { todo!() }
 # }
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(Interface)]
 #[graphql(
@@ -55,9 +55,9 @@ enum MyInterface {
 ## 输入对象 (InputObject)
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # fn my_default() -> i32 { 5 }
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(InputObject)]
 struct MyInputObject {

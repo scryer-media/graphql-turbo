@@ -1,5 +1,5 @@
-use async_graphql_parser::types::{ExecutableDocument, OperationDefinition, VariableDefinition};
-use async_graphql_value::Name;
+use graphql_turbo_parser::types::{ExecutableDocument, OperationDefinition, VariableDefinition};
+use graphql_turbo_value::Name;
 
 use crate::{
     Positioned,
@@ -94,8 +94,8 @@ impl<'ctx> Visitor<'ctx> for ComplexityCalculate<'ctx, '_> {
 #[cfg(test)]
 #[allow(clippy::diverging_sub_expression)]
 mod tests {
-    use async_graphql_derive::SimpleObject;
     use futures_util::stream::BoxStream;
+    use graphql_turbo_derive::SimpleObject;
 
     use super::*;
     use crate::{
