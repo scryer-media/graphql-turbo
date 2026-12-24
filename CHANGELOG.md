@@ -42,6 +42,7 @@ that commit. async-graphql's own changelog continues below.
   `async-graphql-derive` calls it.
 - The `regex` validator needs the `regex` feature, which is off by default.
 - The macros of `futures-util` are not built.
+- `askama` is gone. The GraphiQL page is filled in by a few lines of code.
 - `pest` is used without `std`, so no C toolchain wrapper is built to measure the
   stack.
 
@@ -60,6 +61,9 @@ that commit. async-graphql's own changelog continues below.
   130 of them with `RecursionLimitExceeded`. List types count too.
 - `LruCache` of the data loader and the document cache reserve no memory for
   their capacity. `LruCache::new(0)` holds nothing; it used to panic.
+- The GraphiQL page writes its values as the script reads them: an endpoint with
+  an `&` in it works, and so does a page with both headers and WebSocket
+  connection parameters.
 - The `regex` validator compiles each pattern once instead of for every value.
 
 ### Integrations

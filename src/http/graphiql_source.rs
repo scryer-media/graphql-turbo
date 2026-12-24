@@ -1,6 +1,4 @@
-use std::{collections::HashMap, fmt};
-
-use askama::Template;
+use std::{collections::HashMap, fmt, fmt::Write};
 
 /// Indicates whether the user agent should send or receive user credentials
 /// (cookies, basic http auth, etc.) from the other domain in the case of
@@ -35,9 +33,41 @@ impl Default for GraphiQLVersion<'_> {
     }
 }
 
-impl fmt::Display for GraphiQLVersion<'_> {
+/// The page. A name in double braces stands for a value.
+const PAGE: &str = include_str!("graphiql.html");
+
+/// Text between or inside the quotes of HTML.
+struct Html<'a>(&'a str);
+
+impl fmt::Display for Html<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        for c in self.0.chars() {
+            match c {
+                '&' | '<' | '>' | '"' | '\'' => write!(f, "&#{};", u32::from(c))?,
+                _ => f.write_char(c)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Text inside the quotes of a string in a script, or in JSON in a script.
+///
+/// The browser does not read character references there, and looks for the end
+/// of the script before it looks at the string.
+struct Script<'a>(&'a str);
+
+impl fmt::Display for Script<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for c in self.0.chars() {
+            match c {
+                '\0'..='\x1f' | '\\' | '"' | '\'' | '&' | '<' | '>' | '\u{2028}' | '\u{2029}' => {
+                    write!(f, "\\u{:04x}", u32::from(c))?
+                }
+                _ => f.write_char(c)?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -56,8 +86,7 @@ impl fmt::Display for GraphiQLVersion<'_> {
 ///     .credentials(Credentials::Include)
 ///     .finish();
 /// ```
-#[derive(Default, Template)]
-#[template(path = "graphiql_source.jinja")]
+#[derive(Default)]
 pub struct GraphiQLSource<'a> {
     endpoint: &'a str,
     subscription_endpoint: Option<&'a str>,
@@ -134,7 +163,55 @@ impl<'a> GraphiQLSource<'a> {
 
     /// Returns a GraphiQL (v2) HTML page.
     pub fn finish(self) -> String {
-        self.render().expect("Failed to render template")
+        let mut page = String::with_capacity(PAGE.len() + 512);
+        let mut parts = PAGE.split("{{");
+        page.push_str(parts.next().unwrap_or_default());
+        for part in parts {
+            let (name, text) = part.split_once("}}").unwrap_or((part, ""));
+            // Writing to a `String` does not fail.
+            let _ = self.write_value(&mut page, name);
+            page.push_str(text);
+        }
+        page
+    }
+
+    /// Writes what a name in [`PAGE`] stands for.
+    fn write_value(&self, page: &mut String, name: &str) -> fmt::Result {
+        match name {
+            "title" => write!(page, "{}", Html(self.title.unwrap_or("GraphiQL"))),
+            "html_version" => write!(page, "{}", Html(self.version.0)),
+            "version" => write!(page, "{}", Script(self.version.0)),
+            "credentials" => write!(page, "{}", self.credentials),
+            "endpoint" => write!(page, "{}", Script(self.endpoint)),
+            "options" => self.write_options(page),
+            _ => {
+                debug_assert!(false, "the page has no value for {name}");
+                Ok(())
+            }
+        }
+    }
+
+    /// Writes the options of the fetcher that are not always there.
+    fn write_options(&self, page: &mut String) -> fmt::Result {
+        if let Some(endpoint) = self.subscription_endpoint {
+            let endpoint = Script(endpoint);
+            writeln!(page, "        subscriptionUrl: createUrl('{endpoint}'),")?;
+        }
+        for (name, values) in [
+            ("headers", &self.headers),
+            ("wsConnectionParams", &self.ws_connection_params),
+        ] {
+            let Some(values) = values else { continue };
+            // In the same order every time.
+            let mut values: Vec<_> = values.iter().collect();
+            values.sort_unstable();
+            writeln!(page, "        {name}: {{")?;
+            for (key, value) in values {
+                writeln!(page, "          '{}': '{}',", Script(key), Script(value))?;
+            }
+            writeln!(page, "        }},")?;
+        }
+        Ok(())
     }
 }
 
@@ -156,10 +233,7 @@ mod tests {
     <meta name="robots" content="noindex">
     <meta name="referrer" content="origin">
 
-    
-      <title>GraphiQL</title>
-    
-    
+    <title>GraphiQL</title>
     <style>
       body {
         margin: 0;
@@ -238,9 +312,6 @@ mod tests {
       const fetcher = createGraphiQLFetcher({
         url: createUrl('/'),
         fetch: customFetch,
-        
-        
-        
       });
       const plugins = [HISTORY_PLUGIN, explorerPlugin()];
 
@@ -262,7 +333,8 @@ mod tests {
       <div class="loading">Loading…</div>
     </div>
   </body>
-</html>"#]];
+</html>
+"#]];
 
         expected.indent(false);
         expected.assert_eq(&graphiql_source);
@@ -284,10 +356,7 @@ mod tests {
     <meta name="robots" content="noindex">
     <meta name="referrer" content="origin">
 
-    
-      <title>GraphiQL</title>
-    
-    
+    <title>GraphiQL</title>
     <style>
       body {
         margin: 0;
@@ -366,11 +435,7 @@ mod tests {
       const fetcher = createGraphiQLFetcher({
         url: createUrl('/'),
         fetch: customFetch,
-        
         subscriptionUrl: createUrl('/ws'),
-        
-        
-        
       });
       const plugins = [HISTORY_PLUGIN, explorerPlugin()];
 
@@ -392,7 +457,8 @@ mod tests {
       <div class="loading">Loading…</div>
     </div>
   </body>
-</html>"#]];
+</html>
+"#]];
 
         expected.indent(false);
         expected.assert_eq(&graphiql_source);
@@ -419,10 +485,7 @@ mod tests {
     <meta name="robots" content="noindex">
     <meta name="referrer" content="origin">
 
-    
-      <title>Awesome GraphiQL IDE Test</title>
-    
-    
+    <title>Awesome GraphiQL IDE Test</title>
     <style>
       body {
         margin: 0;
@@ -501,23 +564,13 @@ mod tests {
       const fetcher = createGraphiQLFetcher({
         url: createUrl('/'),
         fetch: customFetch,
-        
         subscriptionUrl: createUrl('/ws'),
-        
-        
         headers: {
-          
           'Authorization': 'Bearer [token]',
-          
-        }
-        
-        
+        },
         wsConnectionParams: {
-          
           'token': '[token]',
-          
-        }
-        
+        },
       });
       const plugins = [HISTORY_PLUGIN, explorerPlugin()];
 
@@ -539,9 +592,33 @@ mod tests {
       <div class="loading">Loading…</div>
     </div>
   </body>
-</html>"#]];
+</html>
+"#]];
 
         expected.indent(false);
         expected.assert_eq(&graphiql_source);
+    }
+
+    #[test]
+    fn test_values_stay_values() {
+        let page = GraphiQLSource::build()
+            .endpoint("/graphql?a=1&b='</script>\\\n")
+            .title("<b>&\"{{endpoint}}")
+            .version("1\"</script>")
+            .header("it's", "{{title}}\u{2028}")
+            .finish();
+        for expected in [
+            "<title>&#60;b&#62;&#38;&#34;{{endpoint}}</title>",
+            r"url: createUrl('/graphql?a=1\u0026b=\u0027\u003c/script\u003e\u005c\u000a'),",
+            r"'it\u0027s': '{{title}}\u2028',",
+            r#""graphiql": "https://esm.sh/graphiql@1\u0022\u003c/script\u003e?standalone"#,
+            r#"href="https://esm.sh/graphiql@1&#34;&#60;/script&#62;/dist/style.css""#,
+        ] {
+            assert!(page.contains(expected), "{expected} is not in {page}");
+        }
+        assert_eq!(
+            page.matches("</script>").count(),
+            PAGE.matches("</script>").count()
+        );
     }
 }
