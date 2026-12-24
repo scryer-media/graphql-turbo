@@ -282,3 +282,25 @@ fn result_body(body: &Group) -> Group {
         [braces(inner)].into_iter().collect::<TokenStream>(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `macro_rules!` puts an invisible group around a type it was given.
+    #[test]
+    fn a_context_in_an_invisible_group_is_found() {
+        let ty: TokenStream = "&Context<'_>".parse().unwrap();
+        let mut params: TokenStream = "&self, ctx:".parse().unwrap();
+        params.extend([TokenTree::Group(Group::new(Delimiter::None, ty))]);
+        let mut method: TokenStream = "async fn a".parse().unwrap();
+        method.extend([TokenTree::Group(Group::new(Delimiter::Parenthesis, params))]);
+        method.extend("-> i32 { 1 }".parse::<TokenStream>().unwrap());
+        let mut item: TokenStream = "impl Query".parse().unwrap();
+        item.extend([TokenTree::Group(Group::new(Delimiter::Brace, method))]);
+
+        let before = item.to_string();
+        let after = rewrite_item(MacroKind::Object, &"crate".parse().unwrap(), item);
+        assert_eq!(after.to_string(), before);
+    }
+}
