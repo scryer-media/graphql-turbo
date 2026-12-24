@@ -6,10 +6,11 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueResult, OutputType, Positioned, ServerResult, Value,
-    from_value,
+    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
+    ServerResult, Value, from_value,
     parser::types::Field,
     registry::{MetaType, MetaTypeId, Registry},
+    resolver_utils::WriteScope,
     to_value,
 };
 
@@ -94,6 +95,16 @@ impl<T: Serialize + Send + Sync> OutputType for Json<T> {
         })
     }
 
+    fn write_now(
+        &self,
+        _scope: WriteScope<'_>,
+        _field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        out.value(&to_value(&self.0).ok().unwrap_or_default());
+        true
+    }
+
     async fn resolve(
         &self,
         _ctx: &ContextSelectionSet<'_>,
@@ -158,6 +169,16 @@ impl OutputType for serde_json::Value {
                 requires_scopes: Default::default(),
             }
         })
+    }
+
+    fn write_now(
+        &self,
+        _scope: WriteScope<'_>,
+        _field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        out.value(&to_value(self).ok().unwrap_or_default());
+        true
     }
 
     async fn resolve(

@@ -1,6 +1,6 @@
 use uuid::Uuid;
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 #[Scalar(
     internal,
@@ -25,5 +25,9 @@ impl ScalarType for Uuid {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self);
     }
 }

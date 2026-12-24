@@ -388,8 +388,14 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
                 Self::__create_type_info(registry)
             }
 
-            fn resolve_now(&self) -> ::std::option::Option<#crate_name::Value> {
-                ::std::option::Option::Some(#crate_name::resolver_utils::enum_name_value(self.__gql_name()))
+            fn write_now(
+                &self,
+                _: #crate_name::resolver_utils::WriteScope<'_>,
+                _: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                out: &mut #crate_name::JsonWriter,
+            ) -> bool {
+                out.string(self.__gql_name());
+                true
             }
 
             #resolve

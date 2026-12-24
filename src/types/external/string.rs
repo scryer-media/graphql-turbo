@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    Scalar, ScalarType, ServerResult, Value, parser::types::Field, registry, registry::Registry,
+    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
+    Positioned, Scalar, ScalarType, ServerResult, Value, parser::types::Field, registry,
+    registry::Registry, resolver_utils::WriteScope,
 };
 
 /// The `String` scalar type represents textual data, represented as UTF-8
@@ -23,6 +24,10 @@ impl ScalarType for String {
 
     fn to_value(&self) -> Value {
         Value::String(self.clone())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.string(self);
     }
 }
 
@@ -70,8 +75,14 @@ impl OutputType for str {
         <String as OutputType>::create_type_info(registry)
     }
 
-    fn resolve_now(&self) -> Option<Value> {
-        Some(Value::String(self.to_string()))
+    fn write_now(
+        &self,
+        _scope: WriteScope<'_>,
+        _field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
+        out.string(self);
+        true
     }
 
     async fn resolve(

@@ -128,11 +128,17 @@ async fn fetch_after(
     }
 }
 
+/// The answer to one `load_one` call.
+type LoadOneResult<K, T> = Result<Option<<T as Loader<K>>::Value>, <T as Loader<K>>::Error>;
+
 /// Someone waiting for a batch: the keys they asked it for, and where to send
 /// the answer.
-struct Waiter<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
-    keys: Vec<K>,
-    tx: oneshot::Sender<LoadResult<K, T>>,
+///
+/// Most fields load one key, thousands of them in a large answer, so that has a
+/// way of its own that needs no collections.
+enum Waiter<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
+    One(K, oneshot::Sender<LoadOneResult<K, T>>),
+    Many(Vec<K>, oneshot::Sender<LoadResult<K, T>>),
 }
 
 /// A load that others may still join, see [Loader::SHARE_RUNNING].
@@ -191,10 +197,25 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Requests<K, T> 
             *keys = rest;
             if !joined.is_empty() {
                 let (tx, rx) = oneshot::channel();
-                running.joined.push(Waiter { keys: joined, tx });
+                running.joined.push(Waiter::Many(joined, tx));
                 pending.push(rx);
             }
         }
+    }
+
+    /// Joins a load already running for `key`, if there is one.
+    fn join_running_one(
+        &mut self,
+        key: &K,
+        max_age: Duration,
+    ) -> Option<oneshot::Receiver<LoadOneResult<K, T>>> {
+        let running = self
+            .running
+            .iter_mut()
+            .find(|running| running.started.elapsed() <= max_age && running.keys.contains(key))?;
+        let (tx, rx) = oneshot::channel();
+        running.joined.push(Waiter::One(key.clone(), tx));
+        Some(rx)
     }
 
     /// Notes a load that others may join from now on.
@@ -285,18 +306,32 @@ fn answer<K, T>(
             }
 
             for waiter in waiters {
-                let mut res = HashMap::with_capacity(waiter.keys.len());
-                for key in waiter.keys {
-                    if let Some(value) = values.get(&key) {
-                        res.insert(key, value.clone());
+                match waiter {
+                    Waiter::One(key, tx) => {
+                        tx.send(Ok(values.get(&key).cloned())).ok();
+                    }
+                    Waiter::Many(keys, tx) => {
+                        let mut res = HashMap::with_capacity(keys.len());
+                        for key in keys {
+                            if let Some(value) = values.get(&key) {
+                                res.insert(key, value.clone());
+                            }
+                        }
+                        tx.send(Ok(res)).ok();
                     }
                 }
-                waiter.tx.send(Ok(res)).ok();
             }
         }
         Err(err) => {
             for waiter in waiters {
-                waiter.tx.send(Err(err.clone())).ok();
+                match waiter {
+                    Waiter::One(_, tx) => {
+                        tx.send(Err(err.clone())).ok();
+                    }
+                    Waiter::Many(_, tx) => {
+                        tx.send(Err(err.clone())).ok();
+                    }
+                }
             }
         }
     }
@@ -443,8 +478,10 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let mut values = self.submit(vec![key.clone()]).values().await?;
-        Ok(values.remove(&key))
+        match self.submit_one(key) {
+            Ok(cached) => Ok(Some(cached)),
+            Err(pending) => pending.await.unwrap(),
+        }
     }
 
     /// Use this `DataLoader` to load some data.
@@ -456,6 +493,35 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         T: Loader<K>,
     {
         self.submit(keys.into_iter().collect()).values().await
+    }
+
+    /// The value of a key if the cache has it, or else what waits for it.
+    fn submit_one<K>(&self, key: K) -> Result<T::Value, oneshot::Receiver<LoadOneResult<K, T>>>
+    where
+        K: Send + Sync + Hash + Eq + Clone + 'static,
+        T: Loader<K>,
+    {
+        let disable_cache = self.disable_cache.load(Ordering::SeqCst);
+        let requests = self.requests::<K>();
+        let mut waiting = lock(&requests);
+        if !waiting.disable_cache
+            && !disable_cache
+            && let Some(value) = waiting.cache_storage.get(&key)
+        {
+            return Ok(value);
+        }
+        if let Some(max_age) = T::SHARE_RUNNING
+            && let Some(rx) = waiting.join_running_one(&key, max_age)
+        {
+            return Err(rx);
+        }
+
+        let first_of_batch = waiting.keys.is_empty();
+        waiting.keys.insert(key.clone());
+        let (tx, rx) = oneshot::channel();
+        waiting.pending.push(Waiter::One(key, tx));
+        self.start(&requests, waiting, first_of_batch, disable_cache);
+        Err(rx)
     }
 
     /// Adds keys to the current batch, and starts or schedules its fetch when
@@ -498,12 +564,26 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         waiting.keys.extend(missing.iter().cloned());
         let (tx, rx) = oneshot::channel();
         submitted.pending.push(rx);
-        waiting.pending.push(Waiter { keys: missing, tx });
+        waiting.pending.push(Waiter::Many(missing, tx));
+        self.start(&requests, waiting, first_of_batch, disable_cache);
+        submitted
+    }
 
+    /// Fetches the batch if it is full, or schedules that when it is new.
+    fn start<K>(
+        &self,
+        requests: &Arc<Mutex<Requests<K, T>>>,
+        mut waiting: MutexGuard<'_, Requests<K, T>>,
+        first_of_batch: bool,
+        disable_cache: bool,
+    ) where
+        K: Send + Sync + Hash + Eq + Clone + 'static,
+        T: Loader<K>,
+    {
         if waiting.keys.len() >= self.max_batch_size {
             let batch = waiting.take();
             drop(waiting);
-            let task = load_batch(self.inner.clone(), requests, disable_cache, batch);
+            let task = load_batch(self.inner.clone(), requests.clone(), disable_cache, batch);
             #[cfg(feature = "tracing")]
             let task: BoxFuture<'static, ()> = Box::pin(
                 task.instrument(info_span!("immediate_load"))
@@ -513,6 +593,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         } else if first_of_batch {
             drop(waiting);
             let inner = self.inner.clone();
+            let requests = requests.clone();
             let fetch = move || {
                 let batch = lock(&requests).take();
                 (!batch.0.is_empty()).then(|| load_batch(inner, requests, disable_cache, batch))
@@ -524,8 +605,6 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
                 Box::pin(task.instrument(info_span!("start_fetch")).in_current_span());
             self.spawn(task);
         }
-
-        submitted
     }
 
     /// Hands a task to the runtime.

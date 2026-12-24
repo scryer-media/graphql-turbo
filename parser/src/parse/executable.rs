@@ -251,12 +251,11 @@ fn parse_selection_set(
     let pos = pc.step(&pair);
 
     Ok(Positioned::new(
-        SelectionSet {
-            items: pair
-                .into_inner()
+        SelectionSet::new(
+            pair.into_inner()
                 .map(|pair| parse_selection(pair, pc, remaining_depth))
                 .collect::<Result<_>>()?,
-        },
+        ),
         pos,
     ))
 }

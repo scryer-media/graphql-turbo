@@ -3,37 +3,37 @@ use std::{borrow::Cow, future::Future};
 use futures_util::TryFutureExt;
 
 use crate::{
-    ContextSelectionSet, OutputType, Positioned, ServerResult, Value,
+    ContextSelectionSet, JsonWriter, OutputType, Positioned, ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
     parser::types::Field,
+    resolver_utils::WriteScope,
 };
 
 type BoxValueFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = ServerResult<Value>> + Send + 'a>>;
 
-/// Waits for the items that needed a future and puts each result in its place.
+/// Waits for the items that needed a future and puts each value in its place.
 /// Not generic, so `try_join_all` is compiled once instead of once per item type.
 #[inline(never)]
 async fn join_list(
-    mut values: Vec<Value>,
-    pending: Vec<(usize, BoxValueFuture<'_>)>,
+    mut out: JsonWriter,
+    waiting: Vec<(usize, BoxValueFuture<'_>)>,
 ) -> ServerResult<Value> {
-    if !pending.is_empty() {
-        let futures = pending
+    if !waiting.is_empty() {
+        let futures = waiting
             .into_iter()
-            .map(|(idx, fut)| fut.map_ok(move |value| (idx, value)));
-        for (idx, value) in futures_util::future::try_join_all(futures).await? {
-            values[idx] = value;
+            .map(|(hole, fut)| fut.map_ok(move |value| (hole, value)));
+        for (hole, value) in futures_util::future::try_join_all(futures).await? {
+            out.fill(hole, value);
         }
     }
-    Ok(Value::List(values))
+    Ok(out.finish())
 }
 
 /// Resolve an list by executing each of the items concurrently.
 ///
-/// Items that resolve without the selection set or async work (scalars and
-/// enums) are stored directly, without a future, unless extensions need to see
-/// each item resolve.
+/// Items that need nothing they do not hold are written directly, without a
+/// future, unless extensions need to see each item resolve.
 ///
 /// A plain function rather than an `async fn`: it starts every item before
 /// returning, and the future it returns is the same type for every `T`, so no
@@ -45,17 +45,24 @@ pub fn resolve_list<'b, T: OutputType + 'b>(
     len: Option<usize>,
 ) -> impl Future<Output = ServerResult<Value>> + Send + 'b {
     let hooks = ctx.query_env.extensions.has_resolve_hooks();
-    let mut values: Vec<Value> = len.map(Vec::with_capacity).unwrap_or_default();
-    let mut pending: Vec<(usize, BoxValueFuture<'_>)> = Vec::new();
+    let scope = WriteScope::new(ctx);
+    let mut out = JsonWriter::default();
+    let mut waiting: Vec<(usize, BoxValueFuture<'_>)> = Vec::new();
+    out.raw("[");
     for (idx, item) in iter.into_iter().enumerate() {
-        if !hooks && let Some(value) = item.resolve_now() {
-            values.push(value);
-            continue;
+        if idx > 0 {
+            out.raw(",");
         }
-        values.push(Value::Null);
-        if pending.capacity() == 0 {
+        if !hooks {
+            let mark = out.mark();
+            if item.write_now(scope, field, &mut out) {
+                continue;
+            }
+            out.rollback(mark);
+        }
+        if waiting.capacity() == 0 {
             // Items of one type usually all need a future, or none do.
-            pending.reserve(len.unwrap_or_default());
+            waiting.reserve(len.unwrap_or_default());
         }
         let ctx_idx = ctx.with_index(idx);
         let resolve_fut: BoxValueFuture<'_> = Box::pin(async move {
@@ -63,8 +70,8 @@ pub fn resolve_list<'b, T: OutputType + 'b>(
                 .await
                 .map_err(|err| ctx_idx.set_error_path(err))
         });
-        pending.push((
-            idx,
+        waiting.push((
+            out.hole(),
             if hooks {
                 resolve_boxed_item_with_hooks(
                     ctx.with_index(idx),
@@ -78,7 +85,30 @@ pub fn resolve_list<'b, T: OutputType + 'b>(
             },
         ));
     }
-    join_list(values, pending)
+    out.raw("]");
+    join_list(out, waiting)
+}
+
+/// Writes a whole list if none of its items has to wait. When it returns
+/// `false`, the caller takes back what was written.
+#[doc(hidden)]
+pub fn write_list_now<T: OutputType>(
+    iter: impl IntoIterator<Item = T>,
+    scope: WriteScope<'_>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> bool {
+    out.raw("[");
+    for (idx, item) in iter.into_iter().enumerate() {
+        if idx > 0 {
+            out.raw(",");
+        }
+        if !item.write_now(scope, field, out) {
+            return false;
+        }
+    }
+    out.raw("]");
+    true
 }
 
 /// Wraps a list item's boxed future so that it runs through the request's

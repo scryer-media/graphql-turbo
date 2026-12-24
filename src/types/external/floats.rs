@@ -1,4 +1,4 @@
-use crate::{InputValueError, InputValueResult, Number, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Number, Scalar, ScalarType, Value};
 
 /// The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).
 #[Scalar(internal, name = "Float")]
@@ -22,6 +22,10 @@ impl ScalarType for f32 {
             Some(n) => Value::Number(n),
             None => Value::Null,
         }
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.float(*self as f64);
     }
 }
 
@@ -47,5 +51,9 @@ impl ScalarType for f64 {
             Some(n) => Value::Number(n),
             None => Value::Null,
         }
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.float(*self);
     }
 }

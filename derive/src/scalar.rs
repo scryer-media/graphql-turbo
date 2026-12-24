@@ -125,8 +125,14 @@ pub fn generate(
                 })
             }
 
-            fn resolve_now(&self) -> ::std::option::Option<#crate_name::Value> {
-                ::std::option::Option::Some(#crate_name::ScalarType::to_value(self))
+            fn write_now(
+                &self,
+                _: #crate_name::resolver_utils::WriteScope<'_>,
+                _: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                out: &mut #crate_name::JsonWriter,
+            ) -> bool {
+                #crate_name::ScalarType::write_json(self, out);
+                true
             }
 
             #ready_resolve

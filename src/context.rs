@@ -20,10 +20,9 @@ use serde::{
 use crate::{
     Error, InputType, Lookahead, Name, OneofObjectType, PathSegment, Pos, Positioned, Result,
     ServerError, ServerResult, UploadValue, Value,
+    document_cache::PreparedOperation,
     extensions::Extensions,
-    parser::types::{
-        Directive, Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet,
-    },
+    parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
 };
 
@@ -251,8 +250,7 @@ pub struct QueryEnvInner {
     pub extensions: Extensions,
     pub variables: Variables,
     pub operation_name: Option<String>,
-    pub operation: Positioned<OperationDefinition>,
-    pub fragments: HashMap<Name, Positioned<FragmentDefinition>>,
+    pub prepared: Arc<PreparedOperation>,
     pub uploads: Vec<UploadValue>,
     pub session_data: Arc<Data>,
     pub query_data: Arc<Data>,
@@ -558,6 +556,7 @@ impl<'a, T> ContextBase<'a, T> {
     fn var_value(&self, name: &str, pos: Pos) -> ServerResult<Option<Value>> {
         let def = self
             .query_env
+            .prepared
             .operation
             .node
             .variable_definitions
@@ -747,7 +746,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     /// }
     /// ```
     pub fn look_ahead(&self) -> Lookahead<'_> {
-        Lookahead::new(&self.query_env.fragments, &self.item.node, self)
+        Lookahead::new(&self.query_env.prepared.fragments, &self.item.node, self)
     }
 
     /// Get the current field.
@@ -793,7 +792,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     /// ```
     pub fn field(&self) -> SelectionField<'_> {
         SelectionField {
-            fragments: &self.query_env.fragments,
+            fragments: &self.query_env.prepared.fragments,
             field: &self.item.node,
             context: self,
         }

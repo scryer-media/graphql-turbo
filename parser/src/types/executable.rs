@@ -140,6 +140,21 @@ impl VariableDefinition {
 pub struct SelectionSet {
     /// The fields to be selected.
     pub items: Vec<Positioned<Selection>>,
+    /// How the executor runs it.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub plans: Plans,
+}
+
+impl SelectionSet {
+    /// A set of these fields.
+    #[must_use]
+    pub fn new(items: Vec<Positioned<Selection>>) -> Self {
+        Self {
+            items,
+            plans: Plans::default(),
+        }
+    }
 }
 
 /// A part of an object to be selected; a single field, a fragment spread or an

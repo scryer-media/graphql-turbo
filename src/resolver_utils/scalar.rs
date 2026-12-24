@@ -1,4 +1,4 @@
-use crate::{InputValueResult, Value};
+use crate::{InputValueResult, JsonWriter, Value};
 
 /// A GraphQL scalar.
 ///
@@ -41,6 +41,12 @@ pub trait ScalarType: Sized + Send {
 
     /// Convert the scalar to `Value`.
     fn to_value(&self) -> Value;
+
+    /// Write the scalar as JSON: what `to_value` gives, unless it can be written
+    /// without making a `Value` first.
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.value(&self.to_value());
+    }
 }
 
 /// Define a scalar
@@ -223,8 +229,14 @@ macro_rules! scalar_internal_output {
                 })
             }
 
-            fn resolve_now(&self) -> ::std::option::Option<$crate::Value> {
-                ::std::option::Option::Some($crate::ScalarType::to_value(self))
+            fn write_now(
+                &self,
+                _: $crate::resolver_utils::WriteScope<'_>,
+                _: &$crate::Positioned<$crate::parser::types::Field>,
+                out: &mut $crate::JsonWriter,
+            ) -> bool {
+                $crate::ScalarType::write_json(self, out);
+                true
             }
 
             async fn resolve(

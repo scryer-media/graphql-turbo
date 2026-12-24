@@ -6,6 +6,7 @@ mod r#enum;
 mod field_return;
 mod list;
 mod object;
+mod plan;
 mod scalar;
 
 pub use container::*;
@@ -14,4 +15,6 @@ pub use r#enum::*;
 pub use field_return::*;
 pub use list::*;
 pub use object::*;
+#[doc(hidden)]
+pub use plan::WriteScope;
 pub use scalar::*;

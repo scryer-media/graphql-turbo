@@ -112,7 +112,7 @@ async fn parse_query(
     // The variables
     variables: &Variables,
     next: NextParseQuery<'_>,
-) -> ServerResult<ExecutableDocument> {
+) -> ServerResult<std::sync::Arc<ExecutableDocument>> {
     next.run(ctx, query, variables).await
 }
 # }

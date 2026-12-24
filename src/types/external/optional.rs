@@ -3,8 +3,8 @@ use std::{borrow::Cow, future::Future};
 use futures_util::{FutureExt, future::Either};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    ServerResult, Value, parser::types::Field, registry,
+    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
+    Positioned, ServerResult, Value, parser::types::Field, registry, resolver_utils::WriteScope,
 };
 
 impl<T: InputType> InputType for Option<T> {
@@ -67,10 +67,18 @@ impl<T: OutputType + Sync> OutputType for Option<T> {
         T::type_name().to_string()
     }
 
-    fn resolve_now(&self) -> Option<Value> {
+    fn write_now(
+        &self,
+        scope: WriteScope<'_>,
+        field: &Positioned<Field>,
+        out: &mut JsonWriter,
+    ) -> bool {
         match self {
-            Some(inner) => inner.resolve_now(),
-            None => Some(Value::Null),
+            Some(inner) => inner.write_now(scope, field, out),
+            None => {
+                out.null();
+                true
+            }
         }
     }
 

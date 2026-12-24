@@ -8,6 +8,8 @@
 //! This follows the [June 2018 edition of the GraphQL spec](https://spec.graphql.org/October2021/).
 
 mod executable;
+#[doc(hidden)]
+pub mod plan;
 mod service;
 
 use std::{
@@ -17,6 +19,7 @@ use std::{
 
 use async_graphql_value::{ConstValue, Name, Value};
 pub use executable::*;
+use plan::Plans;
 use serde::{Deserialize, Serialize};
 pub use service::*;
 

@@ -12,14 +12,14 @@ use futures_util::stream::{self, BoxStream, FuturesOrdered, StreamExt};
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, EmptySubscription,
     Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response, ServerError,
-    ServerResult, SubscriptionType, Variables,
+    ServerResult, SubscriptionType,
     context::{Data, QueryEnvInner},
     custom_directive::CustomDirectiveFactory,
-    document_cache::DocumentCache,
+    document_cache::{DocumentCache, PreparedOperation},
     extensions::{ExtensionFactory, Extensions},
     parser::{
         Positioned, parse_query,
-        types::{Directive, DocumentOperations, OperationType, Selection, SelectionSet},
+        types::{OperationType, Selection, SelectionSet},
     },
     registry::{Registry, SDLExportOptions},
     resolver_utils::{resolve_container, resolve_container_serial},
@@ -513,13 +513,13 @@ where
         let ctx = ContextBase {
             path_node: None,
             is_for_introspection: false,
-            item: &env.operation.node.selection_set,
+            item: &env.prepared.operation.node.selection_set,
             schema_env: &self.0.env,
             query_env: &env,
             execute_data,
         };
 
-        let res = match &env.operation.node.ty {
+        let res = match &env.prepared.operation.node.ty {
             OperationType::Query => resolve_container(&ctx, &self.0.query).await,
             OperationType::Mutation => {
                 if self.0.env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
@@ -640,7 +640,7 @@ where
                     }
                 };
 
-                if env.operation.node.ty != OperationType::Subscription {
+                if env.prepared.operation.node.ty != OperationType::Subscription {
                     let f = |execute_data: Option<Data>| {
                         let env = env.clone();
                         let schema = schema.clone();
@@ -665,7 +665,7 @@ where
                 let ctx = env.create_context(
                     &schema.0.env,
                     None,
-                    &env.operation.node.selection_set,
+                    &env.prepared.operation.node.selection_set,
                     None,
                 );
 
@@ -905,54 +905,6 @@ fn check_recursive_depth(doc: &ExecutableDocument, max_depth: usize) -> ServerRe
     Ok(())
 }
 
-fn remove_skipped_selection(selection_set: &mut SelectionSet, variables: &Variables) {
-    fn is_skipped(directives: &[Positioned<Directive>], variables: &Variables) -> bool {
-        for directive in directives {
-            let include = match &*directive.node.name.node {
-                "skip" => false,
-                "include" => true,
-                _ => continue,
-            };
-
-            if let Some(condition_input) = directive.node.get_argument("if") {
-                let value = condition_input
-                    .node
-                    .clone()
-                    .into_const_with(|name| variables.get(&name).cloned().ok_or(()))
-                    .unwrap_or_default();
-                let value: bool = InputType::parse(Some(value)).unwrap_or_default();
-                if include != value {
-                    return true;
-                }
-            }
-        }
-
-        false
-    }
-
-    selection_set
-        .items
-        .retain(|selection| !is_skipped(selection.node.directives(), variables));
-
-    for selection in &mut selection_set.items {
-        selection.node.directives_mut().retain(|directive| {
-            directive.node.name.node != "skip" && directive.node.name.node != "include"
-        });
-    }
-
-    for selection in &mut selection_set.items {
-        match &mut selection.node {
-            Selection::Field(field) => {
-                remove_skipped_selection(&mut field.node.selection_set.node, variables);
-            }
-            Selection::FragmentSpread(_) => {}
-            Selection::InlineFragment(inline_fragment) => {
-                remove_skipped_selection(&mut inline_fragment.node.selection_set.node, variables);
-            }
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare_request(
     mut extensions: Extensions,
@@ -974,17 +926,17 @@ pub(crate) async fn prepare_request(
     // A document the client parsed itself says nothing about the query text.
     let documents = documents.filter(|_| request.parsed_query.is_none());
     let known = documents.and_then(|documents| documents.get(&request.query));
-    let known_valid = known.is_some();
+    let known_document = known.as_ref().map(|known| known.document.clone());
     // What to remember if this one turns out valid.
     let mut parsed = None;
 
-    let mut document = {
+    let document = {
         let query = &request.query;
         let parsed_doc = request.parsed_query.take();
         let parsed = &mut parsed;
         let fut_parse = async move {
-            if let Some(known) = known {
-                return Ok(ExecutableDocument::clone(&known));
+            if let Some(known) = known_document {
+                return Ok(known);
             }
             let doc = match parsed_doc {
                 Some(parsed_doc) => parsed_doc,
@@ -998,6 +950,7 @@ pub(crate) async fn prepare_request(
             if let Some(max_aliases) = max_aliases {
                 check_alias_count(&doc, max_aliases)?;
             }
+            let doc = Arc::new(doc);
             if documents.is_some() {
                 *parsed = Some(doc.clone());
             }
@@ -1021,57 +974,34 @@ pub(crate) async fn prepare_request(
                 validation_mode,
                 complexity,
                 depth,
-                known_valid,
+                known.as_deref(),
             )
         };
         futures_util::pin_mut!(validation_fut);
         extensions.validation(&mut validation_fut).await?
     };
-    if let (Some(documents), Some(parsed)) = (documents, parsed) {
-        documents.insert(&request.query, parsed);
-    }
+    let known = known.or_else(|| Some(documents?.insert(&request.query, parsed?)));
 
-    let operation = if let Some(operation_name) = &request.operation_name {
-        match document.operations {
-            DocumentOperations::Single(_) => None,
-            DocumentOperations::Multiple(mut operations) => operations
-                .remove(operation_name.as_str())
-                .map(|operation| (Some(operation_name.clone()), operation)),
+    let operation_name = request.operation_name.as_deref();
+    let prepared = match known {
+        // An extension may have put another document in its place.
+        Some(known) if Arc::ptr_eq(&known.document, &document) => {
+            known.prepare(operation_name, &request.variables)
         }
-        .ok_or_else(|| {
-            ServerError::new(
-                format!(r#"Unknown operation named "{}""#, operation_name),
-                None,
-            )
-        })
-    } else {
-        match document.operations {
-            DocumentOperations::Single(operation) => Ok((None, operation)),
-            DocumentOperations::Multiple(map) if map.len() == 1 => {
-                let (operation_name, operation) = map.into_iter().next().unwrap();
-                Ok((Some(operation_name.to_string()), operation))
-            }
-            DocumentOperations::Multiple(_) => Err(ServerError::new(
-                "Operation name required in request.",
-                None,
-            )),
-        }
-    };
-
-    let (operation_name, mut operation) = operation.map_err(|err| vec![err])?;
-
-    // remove skipped fields
-    for fragment in document.fragments.values_mut() {
-        remove_skipped_selection(&mut fragment.node.selection_set.node, &request.variables);
+        _ => PreparedOperation::new(
+            Arc::unwrap_or_clone(document),
+            operation_name,
+            &request.variables,
+        )
+        .map(Arc::new),
     }
-    remove_skipped_selection(&mut operation.node.selection_set.node, &request.variables);
+    .map_err(|err| vec![err])?;
 
     let env = QueryEnvInner {
         extensions,
         variables: request.variables,
-        operation_name,
-        operation,
-        fragments: document.fragments,
+        operation_name: prepared.name.clone(),
+        prepared,
         uploads: request.uploads,
         session_data,
         query_data,

@@ -12,7 +12,8 @@ pub use visitor::VisitorContext;
 use visitor::{VisitorNil, visit};
 
 use crate::{
-    CacheControl, ServerError, Variables, parser::types::ExecutableDocument, registry::Registry,
+    CacheControl, ServerError, Variables, document_cache::KnownDocument,
+    parser::types::ExecutableDocument, registry::Registry,
 };
 
 /// Validation results.
@@ -41,9 +42,9 @@ pub enum ValidationMode {
 
 /// Checks a document against the schema.
 ///
-/// `known_valid` is for a document that passed before (see
+/// `known` is for a document that passed before (see
 /// [`SchemaBuilder::document_cache`](crate::SchemaBuilder::document_cache)):
-/// only the rules that look at the values of variables, and the limits, run.
+/// only what depends on the values of variables, and the limits, run.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_rules(
     registry: &Registry,
@@ -53,30 +54,44 @@ pub(crate) fn check_rules(
     mode: ValidationMode,
     limit_complexity: Option<usize>,
     limit_depth: Option<usize>,
-    known_valid: bool,
+    known: Option<&KnownDocument>,
 ) -> Result<ValidationResult, Vec<ServerError>> {
     let mut cache_control = CacheControl::default();
     let mut complexity = 0;
     let mut depth = 0;
+    let mut computed = false;
 
     let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
-    let errors = match mode {
-        _ if known_valid => {
-            if matches!(mode, ValidationMode::Strict) {
+    let errors = match (mode, known) {
+        (_, Some(known)) => {
+            // An extension may have put another document in its place.
+            let unchanged = std::ptr::eq(doc, &*known.document);
+            if matches!(mode, ValidationMode::Strict) && (!unchanged || known.has_variables) {
                 // The one rule that reads the values of variables.
                 let mut visitor = VisitorNil.with(rules::ArgumentsOfCorrectType::default());
                 visit(&mut visitor, &mut ctx, doc);
             }
-            let mut visitor = VisitorNil
-                .with(visitors::CacheControlCalculate {
-                    cache_control: &mut cache_control,
-                })
-                .with(visitors::ComplexityCalculate::new(&mut complexity))
-                .with(visitors::DepthCalculate::new(&mut depth));
-            visit(&mut visitor, &mut ctx, doc);
+            if let Some(costs) = known.costs.get().filter(|_| unchanged) {
+                ValidationResult {
+                    cache_control,
+                    complexity,
+                    depth,
+                } = *costs;
+            } else {
+                let mut visitor = VisitorNil
+                    .with(visitors::CacheControlCalculate {
+                        cache_control: &mut cache_control,
+                    })
+                    .with(
+                        visitors::ComplexityCalculate::new(&mut complexity)
+                            .note_computed(&mut computed),
+                    )
+                    .with(visitors::DepthCalculate::new(&mut depth));
+                visit(&mut visitor, &mut ctx, doc);
+            }
             ctx.errors
         }
-        ValidationMode::Strict => {
+        (ValidationMode::Strict, None) => {
             let mut visitor = VisitorNil
                 .with(rules::ArgumentsOfCorrectType::default())
                 .with(rules::DefaultValuesOfCorrectType)
@@ -111,7 +126,7 @@ pub(crate) fn check_rules(
             visit(&mut visitor, &mut ctx, doc);
             ctx.errors
         }
-        ValidationMode::Fast => {
+        (ValidationMode::Fast, None) => {
             let mut visitor = VisitorNil
                 .with(rules::NoFragmentCycles::default())
                 .with(rules::UploadFile)
@@ -124,6 +139,19 @@ pub(crate) fn check_rules(
             ctx.errors
         }
     };
+
+    let result = ValidationResult {
+        cache_control,
+        complexity,
+        depth,
+    };
+    if let Some(known) = known
+        && std::ptr::eq(doc, &*known.document)
+        && !computed
+        && errors.is_empty()
+    {
+        let _ = known.costs.set(result);
+    }
 
     // check limit
     if let Some(limit_complexity) = limit_complexity
@@ -142,9 +170,5 @@ pub(crate) fn check_rules(
         return Err(errors.into_iter().map(Into::into).collect());
     }
 
-    Ok(ValidationResult {
-        cache_control,
-        complexity,
-        depth,
-    })
+    Ok(result)
 }

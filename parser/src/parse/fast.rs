@@ -328,7 +328,7 @@ impl<'a> Cursor<'a> {
         loop {
             items.push(self.selection(remaining_depth)?);
             if self.eat(b'}') {
-                return Some(Positioned::new(SelectionSet { items }, pos));
+                return Some(Positioned::new(SelectionSet::new(items), pos));
             }
         }
     }

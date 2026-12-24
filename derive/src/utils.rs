@@ -463,11 +463,22 @@ pub fn gen_erased_container(
                 }
             }
 
-            fn erased_resolve_field_now(
+            fn erased_is_abstract(&self) -> bool {
+                <#self_ty as #crate_name::resolver_utils::ContainerType>::is_abstract()
+            }
+
+            fn erased_now_fields(&self) -> &'static [&'static ::std::primitive::str] {
+                <#self_ty as #crate_name::resolver_utils::ContainerType>::now_fields()
+            }
+
+            fn erased_write_field_now(
                 &self,
-                ctx: &#crate_name::Context<'__erased>,
-            ) -> ::std::option::Option<#crate_name::Value> {
-                #crate_name::resolver_utils::ContainerType::resolve_field_now(*self, ctx)
+                slot: ::std::primitive::u16,
+                scope: #crate_name::resolver_utils::WriteScope<'_>,
+                field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                out: &mut #crate_name::JsonWriter,
+            ) -> bool {
+                #crate_name::resolver_utils::ContainerType::write_field_now(*self, slot, scope, field, out)
             }
 
             fn erased_type_name(&self) -> ::std::borrow::Cow<'static, ::std::primitive::str> {
