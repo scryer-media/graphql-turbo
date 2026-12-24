@@ -11,6 +11,9 @@ name = "async-graphql-axum"
 repository = "https://github.com/async-graphql/async-graphql"
 version = "8.0.0-rc.5"
 
+[features]
+sonic-rs = ["async-graphql/sonic-rs"]
+
 [dependencies]
 async-graphql = { workspace = true, features = ["tokio"] }
 

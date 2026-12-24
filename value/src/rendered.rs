@@ -15,7 +15,7 @@ use serde::{
     ser::{Error as _, SerializeMap, SerializeSeq},
 };
 
-use crate::{ConstValue, Name, Number, value_serde::NUMBER_TOKEN};
+use crate::{ConstValue, Name, Number, json, value_serde::NUMBER_TOKEN};
 
 /// A value that is already JSON text.
 ///
@@ -94,7 +94,7 @@ impl Rendered {
     #[must_use]
     pub fn to_value(&self) -> ConstValue {
         // Only a custom scalar can write text that is not JSON.
-        serde_json::from_slice(&self.to_text()).unwrap_or_default()
+        json::from_slice(&self.to_text()).unwrap_or_default()
     }
 
     fn to_text(&self) -> Vec<u8> {
@@ -274,9 +274,7 @@ impl fmt::Debug for Rendered {
 impl Serialize for Rendered {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let text = self.to_text();
-        let mut json = serde_json::Deserializer::from_slice(&text);
-        json.deserialize_any(Transcoder(serializer))
-            .map_err(S::Error::custom)?
+        json::visit(&text, Transcoder(serializer)).map_err(S::Error::custom)?
     }
 }
 
@@ -499,17 +497,17 @@ impl JsonWriter {
 
     /// Writes an integer.
     pub fn int(&mut self, value: i64) {
-        to_json(&mut self.0.0.text, &value);
+        json::write_any(&mut self.0.0.text, &value);
     }
 
     /// Writes an integer.
     pub fn uint(&mut self, value: u64) {
-        to_json(&mut self.0.0.text, &value);
+        json::write_any(&mut self.0.0.text, &value);
     }
 
     /// Writes a float, or `null` if it is not finite.
     pub fn float(&mut self, value: f64) {
-        to_json(&mut self.0.0.text, &value);
+        json::write_any(&mut self.0.0.text, &value);
     }
 
     /// Writes any value.
@@ -748,12 +746,6 @@ impl JsonWriter {
     }
 }
 
-fn to_json<T: Serialize>(out: &mut Vec<u8>, value: &T) {
-    // Neither numbers nor strings fail to serialize, and memory does not fail
-    // to take them.
-    let _ = serde_json::to_writer(out, value);
-}
-
 /// Whether a byte cannot stand in a JSON string as it is.
 const fn needs_escape(byte: u8) -> bool {
     byte < 0x20 || byte == b'"' || byte == b'\\'
@@ -787,7 +779,7 @@ fn write_string(value: &str, out: &mut Vec<u8>) {
         out.extend_from_slice(bytes);
         out.push(b'"');
     } else {
-        to_json(out, &value);
+        json::write_str(out, value);
     }
 }
 
@@ -801,10 +793,10 @@ impl ConstValue {
             ConstValue::Null => out.extend_from_slice(b"null"),
             ConstValue::Boolean(true) => out.extend_from_slice(b"true"),
             ConstValue::Boolean(false) => out.extend_from_slice(b"false"),
-            ConstValue::Number(number) => to_json(out, number),
+            ConstValue::Number(number) => json::write_any(out, number),
             ConstValue::String(text) => write_string(text, out),
             ConstValue::Enum(name) => write_string(name, out),
-            ConstValue::Binary(_) => to_json(out, self),
+            ConstValue::Binary(_) => json::write_any(out, self),
             ConstValue::Rendered(rendered) => rendered.write_to(out),
             ConstValue::List(items) => {
                 out.push(b'[');
@@ -820,7 +812,7 @@ impl ConstValue {
                 // JSON kept as text inside a value, which `Serialize` knows.
                 #[cfg(feature = "raw_value")]
                 if fields.len() == 1 && fields.contains_key(crate::RAW_VALUE_TOKEN) {
-                    return to_json(out, self);
+                    return json::write_any(out, self);
                 }
                 out.push(b'{');
                 for (idx, (name, value)) in fields.iter().enumerate() {

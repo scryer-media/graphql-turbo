@@ -1,0 +1,363 @@
+//! JSON from the bytes of a request to the text of its response, which must be
+//! the same whichever library reads and writes it.
+
+use async_graphql::{
+    futures_util::{FutureExt, Stream, StreamExt, stream},
+    http::{
+        ClientMessage, MultipartOptions, WebSocket, WebSocketProtocols, WsMessage,
+        receive_batch_body, receive_body, receive_json,
+    },
+    *,
+};
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn echo(&self, value: serde_json::Value) -> serde_json::Value {
+        value
+    }
+
+    async fn text(&self, value: String) -> String {
+        value
+    }
+
+    async fn fails(&self) -> Result<i32> {
+        Err(Error::new("no \"such\"\nthing").extend_with(|_, e| {
+            e.set("code", u64::MAX);
+            e.set("ratio", 2.5);
+        }))
+    }
+}
+
+struct Subscription;
+
+#[Subscription]
+impl Subscription {
+    async fn echo(&self, value: serde_json::Value) -> impl Stream<Item = serde_json::Value> {
+        stream::iter([value])
+    }
+}
+
+fn schema() -> Schema<Query, EmptyMutation, Subscription> {
+    Schema::new(Query, EmptyMutation, Subscription)
+}
+
+/// What a client gets for a body it sends.
+async fn post(body: &str) -> String {
+    let request = receive_batch_body(
+        Some("application/json"),
+        body.as_bytes(),
+        MultipartOptions::default(),
+    )
+    .await
+    .unwrap();
+    String::from_utf8(schema().execute_batch(request).await.to_json()).unwrap()
+}
+
+/// Numbers as they are sent, and as they come back.
+const NUMBERS: &[(&str, &str)] = &[
+    ("0", "0"),
+    ("-1", "-1"),
+    ("9223372036854775807", "9223372036854775807"),
+    ("-9223372036854775808", "-9223372036854775808"),
+    ("9223372036854775808", "9223372036854775808"),
+    ("18446744073709551615", "18446744073709551615"),
+    // Past the bounds of integers they are floats.
+    ("18446744073709551616", "1.8446744073709552e+19"),
+    ("-9223372036854775809", "-9.223372036854776e+18"),
+    ("1.0", "1.0"),
+    ("2.5", "2.5"),
+    ("-9.885121999999999", "-9.885121999999999"),
+    ("0.30000000000000004", "0.30000000000000004"),
+    ("1.5e3", "1500.0"),
+    ("1E-7", "1e-7"),
+    ("1e300", "1e+300"),
+    ("5e-324", "5e-324"),
+];
+
+#[test]
+fn test_expected_numbers_are_those_of_serde_json() {
+    for (sent, received) in NUMBERS {
+        let value: serde_json::Value = serde_json::from_str(sent).unwrap();
+        assert_eq!(value.to_string(), *received, "{sent}");
+    }
+}
+
+#[tokio::test]
+pub async fn test_numbers_over_http() {
+    for (sent, received) in NUMBERS {
+        let body = format!(
+            r#"{{"query":"query($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":[{sent}]}}}}"#
+        );
+        let expected = format!(r#"{{"data":{{"echo":[{received}]}}}}"#);
+        assert_eq!(post(&body).await, expected, "{sent}");
+    }
+}
+
+#[tokio::test]
+pub async fn test_strings_over_http() {
+    let ascii: String = (0..0x80_u8).map(char::from).collect();
+    for text in [
+        String::new(),
+        "\"\\/".to_string(),
+        ascii.clone(),
+        "ção 🇵🇹 \u{2028}\u{7f}\u{ffff}".to_string(),
+        ascii.repeat(100),
+        "long and clean ".repeat(1000),
+    ] {
+        let json = serde_json::to_string(&text).unwrap();
+        let body = format!(
+            r#"{{"query":"query($v: String!) {{ text(value: $v) }}","variables":{{"v":{json}}}}}"#
+        );
+        assert_eq!(
+            post(&body).await,
+            format!(r#"{{"data":{{"text":{json}}}}}"#)
+        );
+    }
+    // Escapes that nothing has to be written with.
+    let body = r#"{"query":"query($v: String!) { text(value: $v) }","variables":{"v":"\u0041\/\ud83d\ude00"}}"#;
+    assert_eq!(post(body).await, r#"{"data":{"text":"A/😀"}}"#);
+}
+
+#[test]
+fn test_escapes_at_every_place() {
+    let check = |text: &str| {
+        let expected = serde_json::to_string(text).unwrap();
+        let response = Response::new(Value::from(text)).extension(text, Value::Null);
+        assert_eq!(
+            String::from_utf8(response.to_json()).unwrap(),
+            format!(r#"{{"data":{expected},"extensions":{{{expected}:null}}}}"#)
+        );
+    };
+    let escaped: Vec<char> = ('\0'..' ').chain(['"', '\\']).collect();
+    for len in 0..70 {
+        for at in 0..=len {
+            let escaped = escaped[(len + at) % escaped.len()];
+            check(&format!(
+                "{}{escaped}{}",
+                "a".repeat(at),
+                "é".repeat(len - at)
+            ));
+        }
+        check(&escaped.iter().cycle().take(len).collect::<String>());
+    }
+    for len in 1020..1030 {
+        check(&format!("{}\n", "a".repeat(len)));
+        check(&"\"".repeat(len));
+    }
+}
+
+#[tokio::test]
+pub async fn test_batch_keeps_its_order_and_that_of_the_fields() {
+    let body = r#"[
+        {"query":"{ z: text(value: \"1\") a: text(value: \"2\") m: echo(value: 3) }"},
+        {"query":"query A { text(value: \"a\") } query B { text(value: \"b\") }","operationName":"B"},
+        {"query":"{ fails }","extensions":{"any":[null,true]},"unknown":{"a":[{}]}}
+    ]"#;
+    assert_eq!(
+        post(body).await,
+        concat!(
+            r#"[{"data":{"z":"1","a":"2","m":3}},"#,
+            r#"{"data":{"text":"b"}},"#,
+            r#"{"errors":[{"message":"no \"such\"\nthing","locations":[{"line":1,"column":3}],"#,
+            r#""path":["fails"],"extensions":{"code":18446744073709551615,"ratio":2.5}}],"#,
+            r#""data":null}]"#
+        )
+    );
+}
+
+#[cfg(feature = "raw_value")]
+#[test]
+fn test_raw_values_are_written_as_they_are() {
+    let raw = serde_json::value::RawValue::from_string(r#"{ "b": 1.00 }"#.to_string()).unwrap();
+    let raw = to_value(&raw).unwrap();
+    let error = Error::new("raw")
+        .extend_with(|_, e| e.set("raw", raw.clone()))
+        .into_server_error(Pos { line: 1, column: 1 });
+    let mut response = Response::from_errors(vec![error]);
+    response.data = raw;
+    assert_eq!(
+        String::from_utf8(response.to_json()).unwrap(),
+        concat!(
+            r#"{"errors":[{"message":"raw","locations":[{"line":1,"column":1}],"#,
+            r#""extensions":{"raw":{ "b": 1.00 }}}],"data":{ "b": 1.00 }}"#
+        )
+    );
+}
+
+/// The error for a body that has `hunter2` in it.
+async fn rejected(body: &[u8]) -> ParseRequestError {
+    let err = receive_json(body).await.unwrap_err();
+    for text in [err.to_string(), format!("{err:?}")] {
+        assert!(!text.contains("hunter2"), "{text}");
+    }
+    err
+}
+
+#[tokio::test]
+pub async fn test_bad_bodies() {
+    let deep = format!(
+        r#"{{"query":"hunter2","variables":{{"v":{}{}}}}}"#,
+        "[".repeat(300),
+        "]".repeat(300)
+    );
+    for body in [
+        &b""[..],
+        b"{\"query\":\"hunter2",
+        b"{\"query\":\"{ a }\",\n\"hunter2\": hunter2}",
+        b"{\"query\":\"hunter2\"} hunter2",
+        b"{\"query\":\"hunter2\",}",
+        b"{\"query\":[\"hunter2\"]}",
+        b"{\"query\":\"hunter2\xff\"}",
+        br#"{"query":"hunter2\ud800"}"#,
+        br#"{"query":"hunter2","variables":{"v":1e999}}"#,
+        br#"{"query":"hunter2","variables":{"v":01}}"#,
+        deep.as_bytes(),
+    ] {
+        let ParseRequestError::InvalidRequest(err) = rejected(body).await else {
+            panic!("{}", String::from_utf8_lossy(body));
+        };
+        assert!(err.source().is_none());
+        assert!(err.downcast_ref::<serde_json::Error>().is_some());
+    }
+
+    let ParseRequestError::InvalidRequest(err) = rejected(b"{\n\"hunter2\": hunter2}").await else {
+        panic!("not an invalid request");
+    };
+    assert_eq!(err.downcast_ref::<serde_json::Error>().unwrap().line(), 2);
+}
+
+#[tokio::test]
+pub async fn test_an_empty_list_is_an_empty_request() {
+    let request = receive_json(&b"[]"[..]).await.unwrap();
+    assert!(request.query.is_empty());
+}
+
+#[tokio::test]
+pub async fn test_deep_variables() {
+    let deep = format!("{}{}", "[".repeat(100), "]".repeat(100));
+    let body = format!(
+        r#"{{"query":"query($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":{deep}}}}}"#
+    );
+    assert_eq!(
+        post(&body).await,
+        format!(r#"{{"data":{{"echo":{deep}}}}}"#)
+    );
+}
+
+async fn receive_multipart(operations: &str, map: &str) -> Result<Request, ParseRequestError> {
+    let mut body = String::new();
+    for (name, value) in [("operations", operations), ("map", map)] {
+        body.push_str(&format!(
+            "--part\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+    body.push_str(concat!(
+        "--part\r\nContent-Disposition: form-data; name=\"0\"; filename=\"a.txt\"\r\n\r\n",
+        "hi\r\n--part--\r\n",
+    ));
+    receive_body(
+        Some("multipart/form-data; boundary=part"),
+        body.as_bytes(),
+        MultipartOptions::default(),
+    )
+    .await
+}
+
+#[tokio::test]
+pub async fn test_multipart() {
+    let operations = r#"{"query":"{ a }","variables":{"file":null,"n":2.5}}"#;
+    let map = r#"{"0":["variables.file"]}"#;
+
+    let request = receive_multipart(operations, map).await.unwrap();
+    assert_eq!(request.uploads.len(), 1);
+    assert_eq!(request.uploads[0].filename, "a.txt");
+    assert_eq!(request.variables["n"], value!(2.5));
+
+    let err = receive_multipart(operations, r#"{"0": hunter2}"#)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ParseRequestError::InvalidFilesMap(_)));
+    assert!(!format!("{err:?}").contains("hunter2"));
+
+    let err = receive_multipart("{hunter2", map).await.unwrap_err();
+    assert!(matches!(err, ParseRequestError::InvalidRequest(_)));
+    assert!(!format!("{err:?}").contains("hunter2"));
+}
+
+/// Everything a server answers to these messages, until it has nothing more to
+/// say.
+fn talk(protocol: WebSocketProtocols, messages: Vec<String>) -> Vec<WsMessage> {
+    let messages = stream::iter(messages).chain(stream::pending());
+    let mut socket = WebSocket::new(schema(), messages, protocol)
+        .on_ping(|_, payload| async move { Ok(payload) });
+    let mut answers = Vec::new();
+    while let Some(Some(answer)) = socket.next().now_or_never() {
+        answers.push(answer);
+    }
+    answers
+}
+
+#[test]
+fn test_websocket_messages() {
+    let sent: Vec<_> = NUMBERS.iter().map(|(sent, _)| *sent).collect();
+    let received: Vec<_> = NUMBERS.iter().map(|(_, received)| *received).collect();
+    let (sent, received) = (sent.join(","), received.join(","));
+
+    for (protocol, kind) in [
+        (WebSocketProtocols::GraphQLWS, "next"),
+        (WebSocketProtocols::SubscriptionsTransportWS, "data"),
+    ] {
+        let answers = talk(
+            protocol,
+            vec![
+                r#"{"type":"connection_init","payload":{"token":1.5}}"#.to_string(),
+                format!(r#"{{"type":"ping","payload":[{sent},"\"\n"]}}"#),
+                // The kind of a message may come last.
+                format!(
+                    r#"{{"id":"a\"1","payload":{{"query":"subscription($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":[{sent}]}}}},"type":"start"}}"#
+                ),
+            ],
+        );
+        let expected = [
+            r#"{"type":"connection_ack"}"#.to_string(),
+            format!(r#"{{"type":"pong","payload":[{received},"\"\n"]}}"#),
+            format!(
+                r#"{{"type":"{kind}","id":"a\"1","payload":{{"data":{{"echo":[{received}]}}}}}}"#
+            ),
+            r#"{"type":"complete","id":"a\"1"}"#.to_string(),
+        ];
+        assert_eq!(answers, expected.map(WsMessage::Text));
+    }
+}
+
+#[test]
+fn test_bad_websocket_messages() {
+    for message in [
+        r#"{"type":"start","id":hunter2}"#,
+        r#"{"type":"ping","payload":"hunter2"#,
+        r#"{"type":"ping"} hunter2"#,
+    ] {
+        let answers = talk(WebSocketProtocols::GraphQLWS, vec![message.to_string()]);
+        let [WsMessage::Close(1002, reason)] = &answers[..] else {
+            panic!("{answers:?}");
+        };
+        assert!(!reason.contains("hunter2"), "{reason}");
+        // More does not fit in the frame that closes a connection.
+        assert!(reason.len() <= 123, "{reason}");
+    }
+
+    let err = ClientMessage::from_bytes("{\n\"type\": }").err().unwrap();
+    assert_eq!(err.line(), 2);
+}
+
+#[cfg(feature = "sonic-rs")]
+#[test]
+fn test_errors_do_not_quote_values() {
+    let err = ClientMessage::from_bytes(r#"{"type":"hunter2"}"#)
+        .err()
+        .unwrap();
+    assert!(!err.to_string().contains("hunter2"), "{err}");
+    assert_eq!(err.line(), 1);
+}
