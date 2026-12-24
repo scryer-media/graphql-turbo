@@ -695,20 +695,34 @@ mod tests {
                 })
                 .collect()
         };
+        // Lengths that cannot be foreseen, as in a response.
+        let mut state = 1_u32;
+        let mixed = (0..512)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                "a".repeat(1 + (state >> 16) as usize % 48)
+            })
+            .collect();
+        let clean = |len: usize| vec!["a".repeat(len)];
         let cases = [
-            ("3 clean", "a".repeat(3)),
-            ("7 clean", "a".repeat(7)),
-            ("12 clean", "a".repeat(12)),
-            ("16 clean", "a".repeat(16)),
-            ("40 clean", "a".repeat(40)),
-            ("256 clean", "a".repeat(256)),
-            ("64 KiB clean", "a".repeat(64 * 1024)),
-            ("256, 1% escapes", every(100)),
-            ("256, 10% escapes", every(10)),
-            ("256, all escapes", every(1)),
+            ("3 clean", clean(3)),
+            ("7 clean", clean(7)),
+            ("12 clean", clean(12)),
+            ("16 clean", clean(16)),
+            ("24 clean", clean(24)),
+            ("40 clean", clean(40)),
+            ("64 clean", clean(64)),
+            ("100 clean", clean(100)),
+            ("256 clean", clean(256)),
+            ("64 KiB clean", clean(64 * 1024)),
+            ("1 to 48 clean", mixed),
+            ("256, 1% escapes", vec![every(100)]),
+            ("256, 10% escapes", vec![every(10)]),
+            ("256, all escapes", vec![every(1)]),
         ];
-        for (case, value) in &cases {
-            let times = (4 * 1024 * 1024 / value.len()).max(1);
+        for (case, values) in &cases {
+            let len: usize = values.iter().map(String::len).sum();
+            let times = (4 * 1024 * 1024 / len).max(1);
             let mut best = vec![Duration::MAX; kernels.len()];
             let mut out = Vec::new();
             // By turns, so that a busy moment does not fall on one of them.
@@ -716,15 +730,17 @@ mod tests {
                 for ((_, write), best) in kernels.iter().zip(&mut best) {
                     let start = Instant::now();
                     for _ in 0..times {
-                        out.clear();
-                        write(&mut out, black_box(value));
-                        black_box(&out);
+                        for value in values {
+                            out.clear();
+                            write(&mut out, black_box(value));
+                            black_box(&out);
+                        }
                     }
                     *best = start.elapsed().min(*best);
                 }
             }
             for ((name, _), best) in kernels.iter().zip(best) {
-                let speed = (times * value.len()) as f64 / best.as_secs_f64() / 1e9;
+                let speed = (times * len) as f64 / best.as_secs_f64() / 1e9;
                 println!("{case:>17} | {name:>10} | {speed:7.2} GB/s");
             }
         }
