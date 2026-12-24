@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Error, Pos};
 
 /// Parse a GraphQL schema document.
 ///
@@ -6,428 +7,274 @@ use super::*;
 ///
 /// Fails if the schema is not a valid GraphQL document.
 pub fn parse_schema<T: AsRef<str>>(input: T) -> Result<ServiceDocument> {
-    check_nesting(input.as_ref())?;
-    let mut pc = PositionCalculator::new(input.as_ref());
-    Ok(parse_service_document(
-        exactly_one(GraphQLParser::parse(
-            Rule::service_document,
-            input.as_ref(),
-        )?),
-        &mut pc,
-    )?)
+    service_document(&mut Cursor::new(input.as_ref()))
 }
 
-fn parse_service_document(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<ServiceDocument> {
-    debug_assert_eq!(pair.as_rule(), Rule::service_document);
-
-    Ok(ServiceDocument {
-        definitions: pair
-            .into_inner()
-            .filter(|pair| pair.as_rule() != Rule::EOI)
-            .map(|pair| parse_type_system_definition(pair, pc))
-            .collect::<Result<_>>()?,
-    })
-}
-
-fn parse_type_system_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<TypeSystemDefinition> {
-    debug_assert_eq!(pair.as_rule(), Rule::type_system_definition);
-
-    let pair = exactly_one(pair.into_inner());
-    Ok(match pair.as_rule() {
-        Rule::schema_definition => TypeSystemDefinition::Schema(parse_schema_definition(pair, pc)?),
-        Rule::type_definition => TypeSystemDefinition::Type(parse_type_definition(pair, pc)?),
-        Rule::directive_definition => {
-            TypeSystemDefinition::Directive(parse_directive_definition(pair, pc)?)
+fn service_document(cursor: &mut Cursor<'_>) -> Result<ServiceDocument> {
+    let mut definitions = Vec::new();
+    loop {
+        definitions.push(cursor.type_system_definition()?);
+        if cursor.peek().is_none() {
+            return Ok(ServiceDocument { definitions });
         }
-        _ => unreachable!(),
-    })
+    }
 }
 
-fn parse_schema_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<SchemaDefinition>> {
-    debug_assert_eq!(pair.as_rule(), Rule::schema_definition);
-
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let extend = next_if_rule(&mut pairs, Rule::extend).is_some();
-    let directives = parse_opt_const_directives(&mut pairs, pc)?;
-
-    let mut query = None;
-    let mut mutation = None;
-    let mut subscription = None;
-
-    for pair in pairs {
-        debug_assert_eq!(pair.as_rule(), Rule::operation_type_definition);
-
-        let mut pairs = pair.into_inner();
-
-        let operation_type = parse_operation_type(pairs.next().unwrap(), pc)?;
-        let name = parse_name(pairs.next().unwrap(), pc)?;
-
-        match operation_type.node {
-            OperationType::Query if query.is_none() => query = Some(name),
-            OperationType::Mutation if mutation.is_none() => mutation = Some(name),
-            OperationType::Subscription if subscription.is_none() => subscription = Some(name),
+impl Cursor<'_> {
+    fn type_system_definition(&mut self) -> Result<TypeSystemDefinition> {
+        let pos = self.pos();
+        let description = self.description()?;
+        let extend = description.is_none() && self.eat_keyword("extend");
+        Ok(match self.peek_word() {
+            "schema" if description.is_none() => {
+                self.word()?;
+                TypeSystemDefinition::Schema(Positioned::new(
+                    self.schema_definition(pos, extend)?,
+                    pos,
+                ))
+            }
+            "directive" if !extend => {
+                self.word()?;
+                TypeSystemDefinition::Directive(Positioned::new(
+                    self.directive_definition(description)?,
+                    pos,
+                ))
+            }
+            kind @ ("scalar" | "type" | "interface" | "union" | "enum" | "input") => {
+                self.word()?;
+                TypeSystemDefinition::Type(Positioned::new(
+                    self.type_definition(kind, extend, description)?,
+                    pos,
+                ))
+            }
             _ => {
-                return Err(Error::MultipleRoots {
-                    root: operation_type.node,
-                    schema: pos,
-                    pos: operation_type.pos,
-                });
+                return Err(self.unexpected(match (extend, description) {
+                    (true, _) => Expected::ExtendedDefinition,
+                    (false, Some(_)) => Expected::DescribedDefinition,
+                    (false, None) => Expected::TypeSystemDefinition,
+                }));
+            }
+        })
+    }
+
+    fn description(&mut self) -> Result<Option<Positioned<String>>> {
+        if self.peek() != Some(b'"') {
+            return Ok(None);
+        }
+        let pos = self.pos();
+        Ok(Some(Positioned::new(self.string()?, pos)))
+    }
+
+    fn const_directives(&mut self) -> Result<Vec<Positioned<ConstDirective>>> {
+        let mut directives = Vec::new();
+        for directive in self.directives(Variables::Refused)? {
+            // Variables were refused, so there is one.
+            if let Some(node) = directive.node.into_const() {
+                directives.push(Positioned::new(node, directive.pos));
             }
         }
-
-        debug_assert_eq!(pairs.next(), None);
+        Ok(directives)
     }
 
-    if !extend && query.is_none() {
-        return Err(Error::MissingQueryRoot { pos });
-    }
-
-    Ok(Positioned::new(
-        SchemaDefinition {
+    fn schema_definition(&mut self, pos: Pos, extend: bool) -> Result<SchemaDefinition> {
+        let mut schema = SchemaDefinition {
             extend,
-            directives,
-            query,
-            mutation,
-            subscription,
-        },
-        pos,
-    ))
-}
-
-fn parse_type_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<TypeDefinition>> {
-    debug_assert_eq!(pair.as_rule(), Rule::type_definition);
-
-    let pos = pc.step(&pair);
-    let pair = exactly_one(pair.into_inner());
-    let rule = pair.as_rule();
-    let mut pairs = pair.into_inner();
-
-    let description = parse_if_rule(&mut pairs, Rule::string, |pair| parse_string(pair, pc))?;
-    let extend = next_if_rule(&mut pairs, Rule::extend).is_some();
-    let name = parse_name(pairs.next().unwrap(), pc)?;
-
-    let (directives, kind) = match rule {
-        Rule::scalar_type => {
-            let directives = parse_opt_const_directives(&mut pairs, pc)?;
-            (directives, TypeKind::Scalar)
+            directives: self.const_directives()?,
+            query: None,
+            mutation: None,
+            subscription: None,
+        };
+        if self.peek() != Some(b'{') {
+            return match (extend, schema.directives.is_empty()) {
+                (true, false) => Ok(schema),
+                (true, true) => Err(self.unexpected(Expected::Extension)),
+                (false, _) => Err(self.unexpected(Expected::Punctuator('{'))),
+            };
         }
-        Rule::object_type => {
-            let implements = parse_if_rule(&mut pairs, Rule::implements_interfaces, |pair| {
-                debug_assert_eq!(pair.as_rule(), Rule::implements_interfaces);
-
-                pair.into_inner()
-                    .map(|pair| parse_name(pair, pc))
-                    .collect::<Result<_>>()
-            })?;
-
-            let directives = parse_opt_const_directives(&mut pairs, pc)?;
-
-            let fields = parse_if_rule(&mut pairs, Rule::fields_definition, |pair| {
-                parse_fields_definition(pair, pc)
-            })?
-            .unwrap_or_default();
-
-            (
-                directives,
-                TypeKind::Object(ObjectType {
-                    implements: implements.unwrap_or_default(),
-                    fields,
+        self.many(b'{', b'}', |cursor| {
+            let root_pos = cursor.pos();
+            let (ty, root) = match cursor.peek_word() {
+                "query" => (OperationType::Query, &mut schema.query),
+                "mutation" => (OperationType::Mutation, &mut schema.mutation),
+                "subscription" => (OperationType::Subscription, &mut schema.subscription),
+                _ => return Err(cursor.unexpected(Expected::OperationType)),
+            };
+            cursor.word()?;
+            cursor.expect(b':')?;
+            match root.replace(cursor.name()?) {
+                None => Ok(()),
+                Some(_) => Err(Error::MultipleRoots {
+                    root: ty,
+                    schema: pos,
+                    pos: root_pos,
                 }),
-            )
+            }
+        })?;
+        if !extend && schema.query.is_none() {
+            return Err(Error::MissingQueryRoot { pos });
         }
-        Rule::interface_type => {
-            let implements = parse_if_rule(&mut pairs, Rule::implements_interfaces, |pair| {
-                debug_assert_eq!(pair.as_rule(), Rule::implements_interfaces);
+        Ok(schema)
+    }
 
-                pair.into_inner()
-                    .map(|pair| parse_name(pair, pc))
-                    .collect::<Result<_>>()
-            })?;
-
-            let directives = parse_opt_const_directives(&mut pairs, pc)?;
-            let fields = parse_if_rule(&mut pairs, Rule::fields_definition, |pair| {
-                parse_fields_definition(pair, pc)
-            })?
-            .unwrap_or_default();
-            (
-                directives,
-                TypeKind::Interface(InterfaceType {
-                    implements: implements.unwrap_or_default(),
-                    fields,
-                }),
-            )
+    /// Reads what comes after the keyword for the kind of a type.
+    fn type_definition(
+        &mut self,
+        kind: &str,
+        extend: bool,
+        description: Option<Positioned<String>>,
+    ) -> Result<TypeDefinition> {
+        let name = self.name()?;
+        let implements = match kind {
+            "type" | "interface" if self.eat_keyword("implements") => self.names(b'&')?,
+            _ => Vec::new(),
+        };
+        let directives = self.const_directives()?;
+        let mut is_empty = implements.is_empty() && directives.is_empty();
+        let kind = match kind {
+            "type" | "interface" => {
+                let fields = self.many(b'{', b'}', Self::field_definition)?;
+                is_empty &= fields.is_empty();
+                match kind {
+                    "type" => TypeKind::Object(ObjectType { implements, fields }),
+                    _ => TypeKind::Interface(InterfaceType { implements, fields }),
+                }
+            }
+            "union" => {
+                let members = match self.eat(b'=') {
+                    true => self.names(b'|')?,
+                    false => Vec::new(),
+                };
+                is_empty &= members.is_empty();
+                TypeKind::Union(UnionType { members })
+            }
+            "enum" => {
+                let values = self.many(b'{', b'}', Self::enum_value_definition)?;
+                is_empty &= values.is_empty();
+                TypeKind::Enum(EnumType { values })
+            }
+            "input" => {
+                let fields = self.many(b'{', b'}', Self::input_value_definition)?;
+                is_empty &= fields.is_empty();
+                TypeKind::InputObject(InputObjectType { fields })
+            }
+            _ => TypeKind::Scalar,
+        };
+        if extend && is_empty {
+            return Err(self.unexpected(Expected::Extension));
         }
-        Rule::union_type => {
-            let directives = parse_opt_const_directives(&mut pairs, pc)?;
-            let members = parse_if_rule(&mut pairs, Rule::union_member_types, |pair| {
-                debug_assert_eq!(pair.as_rule(), Rule::union_member_types);
-
-                pair.into_inner().map(|pair| parse_name(pair, pc)).collect()
-            })?
-            .unwrap_or_default();
-            (directives, TypeKind::Union(UnionType { members }))
-        }
-        Rule::enum_type => {
-            let directives = parse_opt_const_directives(&mut pairs, pc)?;
-            let values = parse_if_rule(&mut pairs, Rule::enum_values, |pair| {
-                debug_assert_eq!(pair.as_rule(), Rule::enum_values);
-
-                pair.into_inner()
-                    .map(|pair| {
-                        debug_assert_eq!(pair.as_rule(), Rule::enum_value_definition);
-
-                        let pos = pc.step(&pair);
-                        let mut pairs = pair.into_inner();
-
-                        let description =
-                            parse_if_rule(&mut pairs, Rule::string, |pair| parse_string(pair, pc))?;
-                        let value = parse_enum_value(pairs.next().unwrap(), pc)?;
-                        let directives = parse_opt_const_directives(&mut pairs, pc)?;
-
-                        debug_assert_eq!(pairs.next(), None);
-
-                        Ok(Positioned::new(
-                            EnumValueDefinition {
-                                description,
-                                value,
-                                directives,
-                            },
-                            pos,
-                        ))
-                    })
-                    .collect()
-            })?
-            .unwrap_or_default();
-            (directives, TypeKind::Enum(EnumType { values }))
-        }
-        Rule::input_object_type => {
-            let directives = parse_opt_const_directives(&mut pairs, pc)?;
-            let fields = parse_if_rule(&mut pairs, Rule::input_fields_definition, |pair| {
-                debug_assert_eq!(pair.as_rule(), Rule::input_fields_definition);
-
-                pair.into_inner()
-                    .map(|pair| parse_input_value_definition(pair, pc))
-                    .collect()
-            })?
-            .unwrap_or_default();
-
-            (
-                directives,
-                TypeKind::InputObject(InputObjectType { fields }),
-            )
-        }
-        _ => unreachable!(),
-    };
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        TypeDefinition {
+        Ok(TypeDefinition {
             extend,
             description,
             name,
             directives,
             kind,
-        },
-        pos,
-    ))
-}
+        })
+    }
 
-fn parse_fields_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<Positioned<FieldDefinition>>> {
-    debug_assert_eq!(pair.as_rule(), Rule::fields_definition);
+    /// Reads names with `separator` between them, and maybe before the first.
+    fn names(&mut self, separator: u8) -> Result<Vec<Positioned<Name>>> {
+        self.eat(separator);
+        let mut names = vec![self.name()?];
+        while self.eat(separator) {
+            names.push(self.name()?);
+        }
+        Ok(names)
+    }
 
-    pair.into_inner()
-        .map(|pair| parse_field_definition(pair, pc))
-        .collect()
-}
-
-fn parse_field_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<FieldDefinition>> {
-    debug_assert_eq!(pair.as_rule(), Rule::field_definition);
-
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let description = parse_if_rule(&mut pairs, Rule::string, |pair| parse_string(pair, pc))?;
-    let name = parse_name(pairs.next().unwrap(), pc)?;
-    let arguments = parse_if_rule(&mut pairs, Rule::arguments_definition, |pair| {
-        parse_arguments_definition(pair, pc)
-    })?
-    .unwrap_or_default();
-    let ty = parse_type(pairs.next().unwrap(), pc)?;
-    let directives = parse_opt_const_directives(&mut pairs, pc)?;
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        FieldDefinition {
+    fn field_definition(&mut self) -> Result<Positioned<FieldDefinition>> {
+        let pos = self.pos();
+        let description = self.description()?;
+        let name = self.name()?;
+        let arguments = self.many(b'(', b')', Self::input_value_definition)?;
+        self.expect(b':')?;
+        let definition = FieldDefinition {
             description,
             name,
             arguments,
-            ty,
-            directives,
-        },
-        pos,
-    ))
-}
+            ty: self.ty()?,
+            directives: self.const_directives()?,
+        };
+        Ok(Positioned::new(definition, pos))
+    }
 
-fn parse_directive_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<DirectiveDefinition>> {
-    debug_assert_eq!(pair.as_rule(), Rule::directive_definition);
+    fn enum_value_definition(&mut self) -> Result<Positioned<EnumValueDefinition>> {
+        let pos = self.pos();
+        let description = self.description()?;
+        if matches!(self.peek_word(), "true" | "false" | "null") {
+            return Err(self.reserved_name());
+        }
+        let definition = EnumValueDefinition {
+            description,
+            value: self.name()?,
+            directives: self.const_directives()?,
+        };
+        Ok(Positioned::new(definition, pos))
+    }
 
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
+    fn input_value_definition(&mut self) -> Result<Positioned<InputValueDefinition>> {
+        let pos = self.pos();
+        let description = self.description()?;
+        let name = self.name()?;
+        self.expect(b':')?;
+        let definition = InputValueDefinition {
+            description,
+            name,
+            ty: self.ty()?,
+            default_value: self.default_value()?,
+            directives: self.const_directives()?,
+        };
+        Ok(Positioned::new(definition, pos))
+    }
 
-    let description = parse_if_rule(&mut pairs, Rule::string, |pair| parse_string(pair, pc))?;
-    let name = parse_name(pairs.next().unwrap(), pc)?;
-    let arguments = parse_if_rule(&mut pairs, Rule::arguments_definition, |pair| {
-        debug_assert_eq!(pair.as_rule(), Rule::arguments_definition);
-        pair.into_inner()
-            .map(|pair| parse_input_value_definition(pair, pc))
-            .collect()
-    })?
-    .unwrap_or_default();
-    let is_repeatable = parse_if_rule(&mut pairs, Rule::repeatable, |pair| {
-        debug_assert_eq!(pair.as_rule(), Rule::repeatable);
-        Ok(())
-    })
-    .unwrap_or_default()
-    .is_some();
-    let locations = {
-        let pair = pairs.next().unwrap();
-        debug_assert_eq!(pair.as_rule(), Rule::directive_locations);
-        pair.into_inner()
-            .map(|pair| {
-                let pos = pc.step(&pair);
-                debug_assert_eq!(pair.as_rule(), Rule::directive_location);
-                Positioned::new(
-                    match pair.as_str() {
-                        "QUERY" => DirectiveLocation::Query,
-                        "MUTATION" => DirectiveLocation::Mutation,
-                        "SUBSCRIPTION" => DirectiveLocation::Subscription,
-                        "FIELD" => DirectiveLocation::Field,
-                        "FRAGMENT_DEFINITION" => DirectiveLocation::FragmentDefinition,
-                        "FRAGMENT_SPREAD" => DirectiveLocation::FragmentSpread,
-                        "INLINE_FRAGMENT" => DirectiveLocation::InlineFragment,
-                        "VARIABLE_DEFINITION" => DirectiveLocation::VariableDefinition,
-                        "SCHEMA" => DirectiveLocation::Schema,
-                        "SCALAR" => DirectiveLocation::Scalar,
-                        "OBJECT" => DirectiveLocation::Object,
-                        "FIELD_DEFINITION" => DirectiveLocation::FieldDefinition,
-                        "ARGUMENT_DEFINITION" => DirectiveLocation::ArgumentDefinition,
-                        "INTERFACE" => DirectiveLocation::Interface,
-                        "UNION" => DirectiveLocation::Union,
-                        "ENUM" => DirectiveLocation::Enum,
-                        "ENUM_VALUE" => DirectiveLocation::EnumValue,
-                        "INPUT_OBJECT" => DirectiveLocation::InputObject,
-                        "INPUT_FIELD_DEFINITION" => DirectiveLocation::InputFieldDefinition,
-                        _ => unreachable!(),
-                    },
-                    pos,
-                )
-            })
-            .collect()
-    };
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        DirectiveDefinition {
+    /// Reads what comes after the keyword `directive`.
+    fn directive_definition(
+        &mut self,
+        description: Option<Positioned<String>>,
+    ) -> Result<DirectiveDefinition> {
+        self.expect(b'@')?;
+        let name = self.name()?;
+        let arguments = self.many(b'(', b')', Self::input_value_definition)?;
+        let is_repeatable = self.eat_keyword("repeatable");
+        self.expect_keyword("on")?;
+        self.eat(b'|');
+        let mut locations = vec![self.directive_location()?];
+        while self.eat(b'|') {
+            locations.push(self.directive_location()?);
+        }
+        Ok(DirectiveDefinition {
             description,
             name,
             arguments,
             is_repeatable,
             locations,
-        },
-        pos,
-    ))
-}
-
-fn parse_arguments_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<Positioned<InputValueDefinition>>> {
-    debug_assert_eq!(pair.as_rule(), Rule::arguments_definition);
-
-    pair.into_inner()
-        .map(|pair| parse_input_value_definition(pair, pc))
-        .collect()
-}
-
-fn parse_input_value_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<InputValueDefinition>> {
-    debug_assert_eq!(pair.as_rule(), Rule::input_value_definition);
-
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let description = parse_if_rule(&mut pairs, Rule::string, |pair| parse_string(pair, pc))?;
-    let name = parse_name(pairs.next().unwrap(), pc)?;
-    let ty = parse_type(pairs.next().unwrap(), pc)?;
-    let default_value = parse_if_rule(&mut pairs, Rule::default_value, |pair| {
-        parse_default_value(pair, pc)
-    })?;
-    let directives = parse_opt_const_directives(&mut pairs, pc)?;
-
-    Ok(Positioned::new(
-        InputValueDefinition {
-            description,
-            name,
-            ty,
-            default_value,
-            directives,
-        },
-        pos,
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use super::*;
-
-    #[test]
-    fn test_parser() {
-        for entry in fs::read_dir("tests/services").unwrap() {
-            let entry = entry.unwrap();
-            eprintln!("Parsing file {}", entry.path().display());
-            GraphQLParser::parse(
-                Rule::service_document,
-                &fs::read_to_string(entry.path()).unwrap(),
-            )
-            .unwrap();
-        }
+        })
     }
 
-    #[test]
-    fn test_parser_ast() {
-        for entry in fs::read_dir("tests/services").unwrap() {
-            let entry = entry.unwrap();
-            parse_schema(fs::read_to_string(entry.path()).unwrap()).unwrap();
-        }
+    fn directive_location(&mut self) -> Result<Positioned<DirectiveLocation>> {
+        let pos = self.pos();
+        let location = match self.peek_word() {
+            "QUERY" => DirectiveLocation::Query,
+            "MUTATION" => DirectiveLocation::Mutation,
+            "SUBSCRIPTION" => DirectiveLocation::Subscription,
+            "FIELD" => DirectiveLocation::Field,
+            "FRAGMENT_DEFINITION" => DirectiveLocation::FragmentDefinition,
+            "FRAGMENT_SPREAD" => DirectiveLocation::FragmentSpread,
+            "INLINE_FRAGMENT" => DirectiveLocation::InlineFragment,
+            "VARIABLE_DEFINITION" => DirectiveLocation::VariableDefinition,
+            "SCHEMA" => DirectiveLocation::Schema,
+            "SCALAR" => DirectiveLocation::Scalar,
+            "OBJECT" => DirectiveLocation::Object,
+            "FIELD_DEFINITION" => DirectiveLocation::FieldDefinition,
+            "ARGUMENT_DEFINITION" => DirectiveLocation::ArgumentDefinition,
+            "INTERFACE" => DirectiveLocation::Interface,
+            "UNION" => DirectiveLocation::Union,
+            "ENUM" => DirectiveLocation::Enum,
+            "ENUM_VALUE" => DirectiveLocation::EnumValue,
+            "INPUT_OBJECT" => DirectiveLocation::InputObject,
+            "INPUT_FIELD_DEFINITION" => DirectiveLocation::InputFieldDefinition,
+            _ => return Err(self.unexpected(Expected::DirectiveLocation)),
+        };
+        self.word()?;
+        Ok(Positioned::new(location, pos))
     }
 }

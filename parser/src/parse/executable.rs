@@ -1,4 +1,7 @@
+use std::collections::{HashMap, hash_map::Entry};
+
 use super::*;
+use crate::Error;
 
 /// Parse a GraphQL query document.
 ///
@@ -6,447 +9,228 @@ use super::*;
 ///
 /// Fails if the query is not a valid GraphQL document.
 pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
-    let input = input.as_ref();
-    match fast::parse_query(input) {
-        Some(document) => Ok(document),
-        None => parse_query_with_grammar(input),
-    }
+    executable_document(&mut Cursor::new(input.as_ref()))
 }
 
-/// Parse a GraphQL query document with the pest grammar.
-pub(super) fn parse_query_with_grammar(input: &str) -> Result<ExecutableDocument> {
-    check_nesting(input)?;
-    let mut pc = PositionCalculator::new(input);
+fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
+    let mut anonymous: Option<Positioned<OperationDefinition>> = None;
+    let mut named: HashMap<Name, Positioned<OperationDefinition>> = HashMap::new();
+    let mut fragments: HashMap<Name, Positioned<FragmentDefinition>> = HashMap::new();
 
-    let pairs = GraphQLParser::parse(Rule::executable_document, input)?;
-    let items = parse_definition_items(exactly_one(pairs), &mut pc)?;
-
-    let mut operations = None;
-    let mut fragments: HashMap<_, Positioned<FragmentDefinition>> = HashMap::new();
-
-    for item in items {
-        match item {
-            DefinitionItem::Operation(item) => {
-                if let Some(name) = item.node.name {
-                    let operations = operations
-                        .get_or_insert_with(|| DocumentOperations::Multiple(HashMap::new()));
-                    let operations = match operations {
-                        DocumentOperations::Single(anonymous) => {
-                            return Err(Error::MultipleOperations {
-                                anonymous: anonymous.pos,
-                                operation: item.pos,
-                            });
-                        }
-                        DocumentOperations::Multiple(operations) => operations,
-                    };
-
-                    match operations.entry(name.node) {
-                        hash_map::Entry::Occupied(entry) => {
-                            let (name, first) = entry.remove_entry();
-                            return Err(Error::OperationDuplicated {
-                                operation: name,
-                                first: first.pos,
-                                second: item.pos,
-                            });
-                        }
-                        hash_map::Entry::Vacant(entry) => {
-                            entry.insert(Positioned::new(item.node.definition, item.pos));
-                        }
+    loop {
+        let pos = cursor.pos();
+        let ty = match cursor.peek_word() {
+            "query" => OperationType::Query,
+            "mutation" => OperationType::Mutation,
+            "subscription" => OperationType::Subscription,
+            "fragment" => {
+                cursor.word()?;
+                let (name, fragment) = cursor.fragment_definition()?;
+                match fragments.entry(name) {
+                    Entry::Occupied(first) => {
+                        return Err(Error::FragmentDuplicated {
+                            fragment: first.key().clone(),
+                            first: first.get().pos,
+                            second: pos,
+                        });
                     }
-                } else {
-                    match operations {
-                        Some(operations) => {
-                            return Err(Error::MultipleOperations {
-                                anonymous: item.pos,
-                                operation: match operations {
-                                    DocumentOperations::Single(single) => single.pos,
-                                    DocumentOperations::Multiple(map) => {
-                                        map.values().next().unwrap().pos
-                                    }
-                                },
-                            });
-                        }
-                        None => {
-                            operations = Some(DocumentOperations::Single(Positioned::new(
-                                item.node.definition,
-                                item.pos,
-                            )));
-                        }
+                    Entry::Vacant(entry) => {
+                        entry.insert(Positioned::new(fragment, pos));
                     }
                 }
+                if cursor.peek().is_none() {
+                    break;
+                }
+                continue;
             }
-            DefinitionItem::Fragment(item) => match fragments.entry(item.node.name.node) {
-                hash_map::Entry::Occupied(entry) => {
-                    let (name, first) = entry.remove_entry();
-                    return Err(Error::FragmentDuplicated {
-                        fragment: name,
-                        first: first.pos,
-                        second: item.pos,
-                    });
-                }
-                hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Positioned::new(item.node.definition, item.pos));
-                }
-            },
+            _ if cursor.peek() == Some(b'{') => OperationType::Query,
+            _ => return Err(cursor.unexpected(Expected::ExecutableDefinition)),
+        };
+
+        let (name, definition) = cursor.operation_definition(ty)?;
+        let operation = Positioned::new(definition, pos);
+        // The first of the operations that cannot be there next to this one.
+        let other = match name {
+            Some(_) => anonymous.as_ref().map(|other| other.pos),
+            None => anonymous
+                .iter()
+                .chain(named.values())
+                .map(|other| other.pos)
+                .min(),
+        };
+        if let Some(other) = other {
+            let (anonymous, operation) = match name {
+                Some(_) => (other, pos),
+                None => (pos, other),
+            };
+            return Err(Error::MultipleOperations {
+                anonymous,
+                operation,
+            });
+        }
+        match name.map(|name| named.entry(name)) {
+            None => anonymous = Some(operation),
+            Some(Entry::Occupied(first)) => {
+                return Err(Error::OperationDuplicated {
+                    operation: first.key().clone(),
+                    first: first.get().pos,
+                    second: pos,
+                });
+            }
+            Some(Entry::Vacant(entry)) => {
+                entry.insert(operation);
+            }
+        }
+        if cursor.peek().is_none() {
+            break;
         }
     }
 
     Ok(ExecutableDocument {
-        operations: operations.ok_or(Error::MissingOperation)?,
+        operations: match anonymous {
+            Some(operation) => DocumentOperations::Single(operation),
+            None if named.is_empty() => return Err(Error::MissingOperation),
+            None => DocumentOperations::Multiple(named),
+        },
         fragments,
     })
 }
 
-fn parse_definition_items(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<DefinitionItem>> {
-    debug_assert_eq!(pair.as_rule(), Rule::executable_document);
-
-    Ok(pair
-        .into_inner()
-        .filter(|pair| pair.as_rule() != Rule::EOI)
-        .map(|pair| parse_definition_item(pair, pc))
-        .collect::<Result<_>>()?)
-}
-
-enum DefinitionItem {
-    Operation(Positioned<OperationDefinitionItem>),
-    Fragment(Positioned<FragmentDefinitionItem>),
-}
-
-fn parse_definition_item(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<DefinitionItem> {
-    debug_assert_eq!(pair.as_rule(), Rule::executable_definition);
-
-    let pair = exactly_one(pair.into_inner());
-    Ok(match pair.as_rule() {
-        Rule::operation_definition => {
-            DefinitionItem::Operation(parse_operation_definition_item(pair, pc)?)
+impl Cursor<'_> {
+    /// Reads an operation. The keyword that gave its type is still next, unless
+    /// there is none.
+    fn operation_definition(
+        &mut self,
+        ty: OperationType,
+    ) -> Result<(Option<Name>, OperationDefinition)> {
+        let mut name = None;
+        let mut variable_definitions = Vec::new();
+        let mut directives = Vec::new();
+        if self.at_name() {
+            self.word()?;
+            if self.at_name() {
+                name = Some(self.name()?.node);
+            }
+            variable_definitions = self.variable_definitions()?;
+            directives = self.directives(Variables::Allowed)?;
         }
-        Rule::fragment_definition => {
-            DefinitionItem::Fragment(parse_fragment_definition_item(pair, pc)?)
-        }
-        _ => unreachable!(),
-    })
-}
-
-struct OperationDefinitionItem {
-    name: Option<Positioned<Name>>,
-    definition: OperationDefinition,
-}
-
-fn parse_operation_definition_item(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<OperationDefinitionItem>> {
-    debug_assert_eq!(pair.as_rule(), Rule::operation_definition);
-
-    let pos = pc.step(&pair);
-    let pair = exactly_one(pair.into_inner());
-    Ok(Positioned::new(
-        match pair.as_rule() {
-            Rule::named_operation_definition => parse_named_operation_definition(pair, pc)?,
-            Rule::selection_set => OperationDefinitionItem {
-                name: None,
-                definition: OperationDefinition {
-                    ty: OperationType::Query,
-                    variable_definitions: Vec::new(),
-                    directives: Shared::default(),
-                    selection_set: parse_selection_set(pair, pc, MAX_RECURSION_DEPTH)?,
-                },
-            },
-            _ => unreachable!(),
-        },
-        pos,
-    ))
-}
-
-fn parse_named_operation_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<OperationDefinitionItem> {
-    debug_assert_eq!(pair.as_rule(), Rule::named_operation_definition);
-
-    let mut pairs = pair.into_inner();
-
-    let ty = parse_operation_type(pairs.next().unwrap(), pc)?;
-    let name = parse_if_rule(&mut pairs, Rule::name, |pair| parse_name(pair, pc))?;
-    let variable_definitions = parse_if_rule(&mut pairs, Rule::variable_definitions, |pair| {
-        parse_variable_definitions(pair, pc)
-    })?;
-    let directives = parse_opt_directives(&mut pairs, pc)?;
-    let selection_set = parse_selection_set(pairs.next().unwrap(), pc, MAX_RECURSION_DEPTH)?;
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(OperationDefinitionItem {
-        name,
-        definition: OperationDefinition {
-            ty: ty.node,
-            variable_definitions: variable_definitions.unwrap_or_default(),
+        let definition = OperationDefinition {
+            ty,
+            variable_definitions,
             directives: directives.into(),
-            selection_set,
-        },
-    })
-}
+            selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
+        };
+        Ok((name, definition))
+    }
 
-fn parse_variable_definitions(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<Positioned<VariableDefinition>>> {
-    debug_assert_eq!(pair.as_rule(), Rule::variable_definitions);
+    fn fragment_definition(&mut self) -> Result<(Name, FragmentDefinition)> {
+        if self.peek_word() == "on" {
+            return Err(self.reserved_name());
+        }
+        let name = self.name()?.node;
+        let pos = self.pos();
+        self.expect_keyword("on")?;
+        let on = self.name()?;
+        let definition = FragmentDefinition {
+            type_condition: Positioned::new(TypeCondition { on }, pos),
+            directives: self.directives(Variables::Allowed)?.into(),
+            selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
+        };
+        Ok((name, definition))
+    }
 
-    pair.into_inner()
-        .map(|pair| parse_variable_definition(pair, pc))
-        .collect()
-}
+    fn variable_definitions(&mut self) -> Result<Vec<Positioned<VariableDefinition>>> {
+        let mut definitions = Vec::new();
+        if self.eat(b'(') {
+            while !self.eat(b')') {
+                definitions.push(self.variable_definition()?);
+            }
+        }
+        Ok(definitions)
+    }
 
-fn parse_variable_definition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<VariableDefinition>> {
-    debug_assert_eq!(pair.as_rule(), Rule::variable_definition);
-
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let variable = parse_variable(pairs.next().unwrap(), pc)?;
-    let var_type = parse_type(pairs.next().unwrap(), pc)?;
-
-    let directives = parse_opt_directives(&mut pairs, pc)?;
-    let default_value = parse_if_rule(&mut pairs, Rule::default_value, |pair| {
-        parse_default_value(pair, pc)
-    })?;
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        VariableDefinition {
-            name: variable,
+    fn variable_definition(&mut self) -> Result<Positioned<VariableDefinition>> {
+        let pos = self.pos();
+        let name = self.variable()?;
+        self.expect(b':')?;
+        let var_type = self.ty()?;
+        // Directives belong after the default value, but may also be before it.
+        let mut directives = self.directives(Variables::Allowed)?;
+        let default_value = self.default_value()?;
+        if directives.is_empty() {
+            directives = self.directives(Variables::Allowed)?;
+        }
+        let definition = VariableDefinition {
+            name,
             var_type,
             directives: directives.into(),
             default_value,
-        },
-        pos,
-    ))
-}
+        };
+        Ok(Positioned::new(definition, pos))
+    }
 
-fn parse_selection_set(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-    remaining_depth: usize,
-) -> Result<Positioned<SelectionSet>> {
-    debug_assert_eq!(pair.as_rule(), Rule::selection_set);
+    fn selection_set(&mut self, remaining_depth: usize) -> Result<Positioned<SelectionSet>> {
+        let pos = self.pos();
+        if self.peek() != Some(b'{') {
+            return Err(self.unexpected(Expected::Punctuator('{')));
+        }
+        let items = self.many(b'{', b'}', |cursor| cursor.selection(remaining_depth))?;
+        Ok(Positioned::new(SelectionSet::new(items), pos))
+    }
 
-    let pos = pc.step(&pair);
+    /// Reads a selection set in another one.
+    fn nested_selection_set(&mut self, remaining_depth: usize) -> Result<Positioned<SelectionSet>> {
+        match remaining_depth.checked_sub(1) {
+            Some(remaining_depth) => self.selection_set(remaining_depth),
+            None if self.peek() == Some(b'{') => Err(self.too_deep()),
+            None => Err(self.unexpected(Expected::Punctuator('{'))),
+        }
+    }
 
-    Ok(Positioned::new(
-        SelectionSet::new(
-            pair.into_inner()
-                .map(|pair| parse_selection(pair, pc, remaining_depth))
-                .collect::<Result<_>>()?,
-        ),
-        pos,
-    ))
-}
-
-fn parse_selection(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-    remaining_depth: usize,
-) -> Result<Positioned<Selection>> {
-    debug_assert_eq!(pair.as_rule(), Rule::selection);
-
-    let pos = pc.step(&pair);
-    let pair = exactly_one(pair.into_inner());
-
-    Ok(Positioned::new(
-        match pair.as_rule() {
-            Rule::field => Selection::Field(parse_field(pair, pc, remaining_depth)?),
-            Rule::fragment_spread => Selection::FragmentSpread(parse_fragment_spread(pair, pc)?),
-            Rule::inline_fragment => {
-                Selection::InlineFragment(parse_inline_fragment(pair, pc, remaining_depth)?)
+    fn selection(&mut self, remaining_depth: usize) -> Result<Positioned<Selection>> {
+        let pos = self.pos();
+        let selection = if self.at_name() {
+            Selection::Field(Positioned::new(self.field(remaining_depth)?, pos))
+        } else {
+            self.ellipsis()?;
+            if self.at_name() && self.peek_word() != "on" {
+                let spread = FragmentSpread {
+                    fragment_name: self.name()?,
+                    directives: self.directives(Variables::Allowed)?.into(),
+                };
+                Selection::FragmentSpread(Positioned::new(spread, pos))
+            } else {
+                let on = self.pos();
+                let type_condition = match self.eat_keyword("on") {
+                    true => Some(Positioned::new(TypeCondition { on: self.name()? }, on)),
+                    false => None,
+                };
+                let fragment = InlineFragment {
+                    type_condition,
+                    directives: self.directives(Variables::Allowed)?.into(),
+                    selection_set: self.nested_selection_set(remaining_depth)?,
+                };
+                Selection::InlineFragment(Positioned::new(fragment, pos))
             }
-            _ => unreachable!(),
-        },
-        pos,
-    ))
-}
+        };
+        Ok(Positioned::new(selection, pos))
+    }
 
-fn parse_field(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-    remaining_depth: usize,
-) -> Result<Positioned<Field>> {
-    debug_assert_eq!(pair.as_rule(), Rule::field);
-
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let alias = parse_if_rule(&mut pairs, Rule::alias, |pair| parse_alias(pair, pc))?;
-    let name = parse_name(pairs.next().unwrap(), pc)?;
-    let arguments = parse_if_rule(&mut pairs, Rule::arguments, |pair| {
-        parse_arguments(pair, pc)
-    })?;
-    let directives = parse_opt_directives(&mut pairs, pc)?;
-    let selection_set = parse_if_rule(&mut pairs, Rule::selection_set, |pair| {
-        parse_selection_set(pair, pc, recursion_depth!(remaining_depth))
-    })?;
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        Field {
+    fn field(&mut self, remaining_depth: usize) -> Result<Field> {
+        let mut name = self.name()?;
+        let mut alias = None;
+        if self.eat(b':') {
+            alias = Some(std::mem::replace(&mut name, self.name()?));
+        }
+        Ok(Field {
             alias,
             name,
-            arguments: arguments.unwrap_or_default().into(),
-            directives: directives.into(),
-            selection_set: selection_set.unwrap_or_default(),
-        },
-        pos,
-    ))
-}
-
-fn parse_alias(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Name>> {
-    debug_assert_eq!(pair.as_rule(), Rule::alias);
-    parse_name(exactly_one(pair.into_inner()), pc)
-}
-
-fn parse_fragment_spread(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<FragmentSpread>> {
-    debug_assert_eq!(pair.as_rule(), Rule::fragment_spread);
-
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let fragment_name = parse_name(pairs.next().unwrap(), pc)?;
-    let directives = parse_opt_directives(&mut pairs, pc)?;
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        FragmentSpread {
-            fragment_name,
-            directives: directives.into(),
-        },
-        pos,
-    ))
-}
-
-fn parse_inline_fragment(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-    remaining_depth: usize,
-) -> Result<Positioned<InlineFragment>> {
-    debug_assert_eq!(pair.as_rule(), Rule::inline_fragment);
-
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let type_condition = parse_if_rule(&mut pairs, Rule::type_condition, |pair| {
-        parse_type_condition(pair, pc)
-    })?;
-    let directives = parse_opt_directives(&mut pairs, pc)?;
-    let selection_set =
-        parse_selection_set(pairs.next().unwrap(), pc, recursion_depth!(remaining_depth))?;
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        InlineFragment {
-            type_condition,
-            directives: directives.into(),
-            selection_set,
-        },
-        pos,
-    ))
-}
-
-struct FragmentDefinitionItem {
-    name: Positioned<Name>,
-    definition: FragmentDefinition,
-}
-
-fn parse_fragment_definition_item(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<FragmentDefinitionItem>> {
-    debug_assert_eq!(pair.as_rule(), Rule::fragment_definition);
-
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let name = parse_name(pairs.next().unwrap(), pc)?;
-    let type_condition = parse_type_condition(pairs.next().unwrap(), pc)?;
-    let directives = parse_opt_directives(&mut pairs, pc)?;
-    let selection_set = parse_selection_set(pairs.next().unwrap(), pc, MAX_RECURSION_DEPTH)?;
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        FragmentDefinitionItem {
-            name,
-            definition: FragmentDefinition {
-                type_condition,
-                directives: directives.into(),
-                selection_set,
+            arguments: self.arguments(Variables::Allowed)?.into(),
+            directives: self.directives(Variables::Allowed)?.into(),
+            selection_set: match self.peek() {
+                Some(b'{') => self.nested_selection_set(remaining_depth)?,
+                _ => Default::default(),
             },
-        },
-        pos,
-    ))
-}
-
-fn parse_type_condition(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<TypeCondition>> {
-    debug_assert_eq!(pair.as_rule(), Rule::type_condition);
-
-    let pos = pc.step(&pair);
-    Ok(Positioned::new(
-        TypeCondition {
-            on: parse_name(exactly_one(pair.into_inner()), pc)?,
-        },
-        pos,
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use super::*;
-
-    #[test]
-    fn test_parser() {
-        for entry in fs::read_dir("tests/executables").unwrap() {
-            let entry = entry.unwrap();
-            eprintln!("Parsing file {}", entry.path().display());
-
-            GraphQLParser::parse(
-                Rule::executable_document,
-                &fs::read_to_string(entry.path()).unwrap(),
-            )
-            .unwrap();
-        }
-    }
-
-    #[test]
-    fn test_parser_ast() {
-        for entry in fs::read_dir("tests/executables").unwrap() {
-            let entry = entry.unwrap();
-            eprintln!("Parsing and transforming file {}", entry.path().display());
-            parse_query(fs::read_to_string(entry.path()).unwrap()).unwrap();
-        }
-    }
-
-    #[test]
-    fn test_parse_overflowing_int() {
-        let query_ok = format!("mutation {{ add(big: {}) }} ", i32::MAX);
-        let query_overflow = format!("mutation {{ add(big: {}0000) }} ", i32::MAX);
-        assert!(parse_query(query_ok).is_ok());
-        assert!(parse_query(query_overflow).is_ok());
+        })
     }
 }
