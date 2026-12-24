@@ -945,12 +945,7 @@ impl<'a> Fields<'a> {
                 note_entity_field(planned, entity, start, value, &mut out);
             }
         }
-        // Room for the larger ones: growing copies what is there.
-        let (len, before) = (out.len() + 1, plan.size.load(Ordering::Relaxed));
-        plan.size.store(
-            len.max(before - before.saturating_sub(len) / 8),
-            Ordering::Relaxed,
-        );
+        note_size(plan, out.len() + 1);
         self.out = Some(out);
     }
 
@@ -990,6 +985,22 @@ struct Set<'r, 'a> {
     plan: &'a Plan,
     /// Whether extensions want to see each field resolve.
     hooks: bool,
+}
+
+/// Notes how long the text of an object is, for the room the next one gets.
+///
+/// It follows what is typical. One huge object may at most double the room, as
+/// each of the many small ones that come after it would get that much, and may
+/// hold it until the whole response is written. A few large ones in a row reach
+/// their size soon enough.
+pub(super) fn note_size(plan: &Plan, len: usize) {
+    let before = plan.size.load(Ordering::Relaxed);
+    let next = if len < before {
+        before - (before - len) / 2
+    } else {
+        len.min((before * 2).max(512))
+    };
+    plan.size.store(next, Ordering::Relaxed);
 }
 
 /// The text of an object that has no fields yet.
