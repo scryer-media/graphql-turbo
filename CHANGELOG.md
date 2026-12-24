@@ -32,14 +32,8 @@ that commit. async-graphql's own changelog continues below.
 
 ### Compile time
 
-- The macros can use output that was generated ahead of time. The new
-  `graphql-turbo-generator` tool writes it to `graphql_generated`, to be committed
-  with the crate. A crate that has it turns the new `macros` feature off and
-  then builds without the code generator and its dependencies.
-- `macros` is a default feature. A crate that turns the default features off and
-  has no generated output has to enable it.
-- The code generator is a library, `graphql-turbo-codegen`.
-  `async-graphql-derive` calls it.
+- The code generator is a library crate, `graphql-turbo-codegen`, wrapped by
+  `graphql-turbo-derive`.
 - `registry::TypeRef::new` takes a `&'static TypeRefKind` instead of a raw
   pointer.
 

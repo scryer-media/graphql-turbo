@@ -20,12 +20,8 @@ chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono", "dep:iso8601"]
 dataloader = ["dep:foldhash"]
 decimal = ["dep:rust_decimal"]
-default = ["dynamic-schema", "tempfile", "graphiql", "macros"]
+default = ["dynamic-schema", "tempfile", "graphiql"]
 log = ["dep:log"]
-# Expand the macros while compiling. Without it they use the output of the
-# `graphql-turbo-generator` tool, and nothing they need to run is built.
-macros = ["dep:graphql-turbo-derive"]
-
 jiff = ["dep:jiff"]
 string_number = []
 tempfile = ["dep:blocking", "dep:tempfile"]
@@ -46,9 +42,8 @@ harness = false
 name = "static_schema"
 
 [dependencies]
-graphql-turbo-derive = { workspace = true, optional = true }
+graphql-turbo-derive.workspace = true
 graphql-turbo-parser.workspace = true
-graphql-turbo-pregenerated.workspace = true
 graphql-turbo-value.workspace = true
 
 
@@ -140,16 +135,12 @@ members = [
   "parser",
   "derive",
   "codegen",
-  "codegen/cli",
-  "pregenerated",
-  "pregenerated/core",
   "integrations/actix-web",
   "integrations/axum",
   "extras",
   "docs/book-tests",
   "tests/merge_recursion_depth/member_types",
   "tests/merge_recursion_depth/merged_schema",
-  "tests/pregenerated",
   "xtask",
 ]
 
@@ -158,8 +149,6 @@ graphql-turbo = { path = ".", version = "8.0.0-rc.5", default-features = false }
 graphql-turbo-codegen = { path = "codegen", version = "8.0.0-rc.5" }
 graphql-turbo-derive = { path = "derive", version = "8.0.0-rc.5" }
 graphql-turbo-parser = { path = "parser", version = "8.0.0-rc.5" }
-graphql-turbo-pregenerated = { path = "pregenerated", version = "8.0.0-rc.5" }
-graphql-turbo-pregenerated-core = { path = "pregenerated/core", version = "8.0.0-rc.5" }
 graphql-turbo-value = { path = "value", version = "8.0.0-rc.5" }
 
 

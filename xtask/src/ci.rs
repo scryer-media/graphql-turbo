@@ -19,12 +19,9 @@ cargo xtask ci <check>...
           documentation examples
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
-  generated
-          the committed macro output belongs to the source it is next to
 
-The core crates are graphql-turbo, its derive, parser and value crates, and the
-crates that generate the output of its macros ahead of time. The integrations
-are those for axum and actix-web.";
+The core crates are graphql-turbo and its derive, codegen, parser and value
+crates. The integrations are those for axum and actix-web.";
 
 /// The core crates and the integrations.
 const CRATES: &[&str] = &[
@@ -34,12 +31,6 @@ const CRATES: &[&str] = &[
     "graphql-turbo-derive",
     "-p",
     "graphql-turbo-codegen",
-    "-p",
-    "graphql-turbo-pregenerated",
-    "-p",
-    "graphql-turbo-pregenerated-core",
-    "-p",
-    "graphql-turbo-generator",
     "-p",
     "graphql-turbo-parser",
     "-p",
@@ -65,12 +56,6 @@ const TESTED: &[&str] = &[
     "-p",
     "graphql-turbo-codegen",
     "-p",
-    "graphql-turbo-pregenerated",
-    "-p",
-    "graphql-turbo-pregenerated-core",
-    "-p",
-    "graphql-turbo-generator",
-    "-p",
     "graphql-turbo-parser",
     "-p",
     "graphql-turbo-axum",
@@ -80,22 +65,6 @@ const TESTED: &[&str] = &[
     "merge-recursion-merged-schema",
     "-p",
     "xtask",
-];
-
-/// The crate whose schema uses macro output that was generated ahead of time.
-///
-/// It is built on its own. The other crates turn on the core crate's `macros`
-/// feature, and with it these macros would be expanded like any others.
-const PREGENERATED: &[&str] = &["-p", "test-pregenerated"];
-
-/// The crates with committed macro output.
-const GENERATED: &[&str] = &[
-    "--manifest-dir",
-    ".",
-    "--manifest-dir",
-    "extras",
-    "--manifest-dir",
-    "tests/pregenerated",
 ];
 
 pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
@@ -123,7 +92,6 @@ pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
             "build" => build(),
             "test" => test(),
             "msrv" => msrv(),
-            "generated" => generated(),
             other => {
                 eprintln!("ci: unknown check '{other}'\n\n{USAGE}");
                 return ExitCode::from(2);
@@ -159,10 +127,6 @@ fn clippy() -> bool {
         &["clippy", "--locked"],
         CRATES,
         &["-p", "xtask", "--no-deps", "--", "-D", "warnings"],
-    ]) & cargo(&[
-        &["clippy", "--locked"],
-        PREGENERATED,
-        &["--no-deps", "--", "-D", "warnings"],
     ])
 }
 
@@ -202,18 +166,12 @@ fn test() -> bool {
         "graphql-turbo-value",
         "--all-features",
         "--no-fail-fast",
-    ]]) & cargo(&[&["nextest", "run", "--locked"], PREGENERATED])
-        & cargo(&[
-            &["nextest", "run", "--locked"],
-            PREGENERATED,
-            &["--all-features"],
-        ])
-        & cargo(&[
-            &["test", "--doc", "--locked"],
-            CRATES,
-            features,
-            &["--no-fail-fast"],
-        ])
+    ]]) & cargo(&[
+        &["test", "--doc", "--locked"],
+        CRATES,
+        features,
+        &["--no-fail-fast"],
+    ])
 }
 
 fn msrv() -> bool {
@@ -232,24 +190,6 @@ fn msrv() -> bool {
         &mut command,
         &[&["check", "--locked"], CRATES, &["--all-features"]],
     )
-}
-
-// Without its default features the tool can only check, and builds in the time a
-// consumer's CI needs for it. That generating again gives the same files is one
-// of its tests.
-fn generated() -> bool {
-    cargo(&[
-        &[
-            "run",
-            "--locked",
-            "-p",
-            "graphql-turbo-generator",
-            "--no-default-features",
-            "--",
-            "--check",
-        ],
-        GENERATED,
-    ])
 }
 
 fn manifest() -> String {

@@ -36,15 +36,10 @@ const fn package(name: &'static str, dir: &'static str) -> Package {
 const PACKAGES: &[Package] = &[
     package("graphql-turbo-value", "value"),
     package("graphql-turbo-parser", "parser"),
-    package("graphql-turbo-pregenerated-core", "pregenerated/core"),
     package("graphql-turbo-codegen", "codegen"),
     Package {
         api: false,
         ..package("graphql-turbo-derive", "derive")
-    },
-    Package {
-        api: false,
-        ..package("graphql-turbo-pregenerated", "pregenerated")
     },
     package(ROOT, "."),
     package("graphql-turbo-axum", "integrations/axum"),
@@ -52,10 +47,6 @@ const PACKAGES: &[Package] = &[
     Package {
         own_version: true,
         ..package("graphql-turbo-extras", "extras")
-    },
-    Package {
-        api: false,
-        ..package("graphql-turbo-generator", "codegen/cli")
     },
 ];
 
