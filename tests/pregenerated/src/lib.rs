@@ -1,7 +1,7 @@
 //! A schema whose macro output is committed in `graphql_generated`.
 //!
 //! After a change here or in the code generator, run
-//! `cargo run -p graphql-turbo-codegen -- --manifest-dir tests/pregenerated`.
+//! `cargo run -p graphql-turbo-generator -- --manifest-dir tests/pregenerated`.
 
 pub mod inputs;
 pub mod objects;

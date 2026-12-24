@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use graphql_turbo_generator::{Expansion, expand};
+use graphql_turbo_codegen::{Expansion, expand};
 use graphql_turbo_pregenerated_core::{
     Section, SectionHeader, fingerprint, parse_file, render_file, rewrite_item, tokens::flatten,
 };

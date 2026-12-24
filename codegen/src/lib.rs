@@ -1,6 +1,6 @@
 //! The code generator behind the macros of graphql-turbo, as a library.
 //!
-//! The macros in `graphql-turbo-derive` and the `graphql-turbo-codegen` tool
+//! The macros in `graphql-turbo-derive` and the `graphql-turbo-generator` tool
 //! both call [`expand`], so they produce the same code.
 
 #![allow(clippy::cognitive_complexity)]

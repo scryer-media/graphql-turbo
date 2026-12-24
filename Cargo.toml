@@ -23,7 +23,7 @@ decimal = ["dep:rust_decimal"]
 default = ["dynamic-schema", "tempfile", "graphiql", "macros", "serde_json"]
 log = ["dep:log"]
 # Expand the macros while compiling. Without it they use the output of the
-# `graphql-turbo-codegen` tool, and nothing they need to run is built.
+# `graphql-turbo-generator` tool, and nothing they need to run is built.
 macros = ["dep:graphql-turbo-derive"]
 
 jiff = ["dep:jiff"]
@@ -159,7 +159,7 @@ members = [
 
 [workspace.dependencies]
 graphql-turbo = { path = ".", version = "8.0.0-rc.5", default-features = false }
-graphql-turbo-generator = { path = "codegen", version = "8.0.0-rc.5" }
+graphql-turbo-codegen = { path = "codegen", version = "8.0.0-rc.5" }
 graphql-turbo-derive = { path = "derive", version = "8.0.0-rc.5" }
 graphql-turbo-parser = { path = "parser", version = "8.0.0-rc.5" }
 graphql-turbo-pregenerated = { path = "pregenerated", version = "8.0.0-rc.5" }

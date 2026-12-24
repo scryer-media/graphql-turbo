@@ -37,7 +37,7 @@ const PACKAGES: &[Package] = &[
     package("graphql-turbo-value", "value"),
     package("graphql-turbo-parser", "parser"),
     package("graphql-turbo-pregenerated-core", "pregenerated/core"),
-    package("graphql-turbo-generator", "codegen"),
+    package("graphql-turbo-codegen", "codegen"),
     Package {
         api: false,
         ..package("graphql-turbo-derive", "derive")
@@ -55,7 +55,7 @@ const PACKAGES: &[Package] = &[
     },
     Package {
         api: false,
-        ..package("graphql-turbo-codegen", "codegen/cli")
+        ..package("graphql-turbo-generator", "codegen/cli")
     },
 ];
 
