@@ -20,7 +20,7 @@ use crate::{
         Field,
         plan::{Plan, PlannedField, Role, Source},
     },
-    resolver_utils::{WriteScope, turns::Turns},
+    resolver_utils::{BoxColumn, WriteScope, turns::Turns},
 };
 
 /// Represents a GraphQL container object.
@@ -83,6 +83,27 @@ pub trait ContainerType: OutputType {
         false
     }
 
+    /// The fields with a `#[graphql(batch)]` resolver.
+    #[doc(hidden)]
+    fn batch_fields() -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Resolves the field at `slot` of `batch_fields` for many objects at once.
+    /// `paths` are those of the field in each object, and `ctx` has the first.
+    #[doc(hidden)]
+    fn resolve_batch<'a>(
+        _objects: &'a [&'a Self],
+        _slot: u16,
+        ctx: Context<'a>,
+        _paths: &'a [QueryPathNode<'a>],
+    ) -> BoxColumn<'a> {
+        Box::pin(std::future::ready(Err(ServerError::new(
+            "There is no such batch resolver.",
+            Some(ctx.item.pos),
+        ))))
+    }
+
     /// Collect all the fields of the container that are queried in the
     /// selection set.
     ///
@@ -131,6 +152,10 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
         T::now_fields()
     }
 
+    fn batch_fields() -> &'static [&'static str] {
+        T::batch_fields()
+    }
+
     fn write_field_now(
         &self,
         slot: u16,
@@ -174,6 +199,10 @@ impl<T: ContainerType + ?Sized> ContainerType for Arc<T> {
         T::now_fields()
     }
 
+    fn batch_fields() -> &'static [&'static str] {
+        T::batch_fields()
+    }
+
     fn write_field_now(
         &self,
         slot: u16,
@@ -215,6 +244,10 @@ impl<T: ContainerType + ?Sized> ContainerType for Box<T> {
 
     fn now_fields() -> &'static [&'static str] {
         T::now_fields()
+    }
+
+    fn batch_fields() -> &'static [&'static str] {
+        T::batch_fields()
     }
 
     fn write_field_now(
@@ -282,6 +315,8 @@ pub trait ErasedContainer<'a>: Send + Sync {
     fn erased_is_abstract(&self) -> bool;
     /// See [`ContainerType::now_fields`].
     fn erased_now_fields(&self) -> &'static [&'static str];
+    /// See [`ContainerType::batch_fields`].
+    fn erased_batch_fields(&self) -> &'static [&'static str];
     /// Writes a field without a future, if the container can. See
     /// [`ContainerType::write_field_now`].
     fn erased_write_field_now(
@@ -315,6 +350,10 @@ impl<'a, T: ContainerType + ?Sized> ErasedContainer<'a> for GenericContainer<'a,
 
     fn erased_now_fields(&self) -> &'static [&'static str] {
         T::now_fields()
+    }
+
+    fn erased_batch_fields(&self) -> &'static [&'static str] {
+        T::batch_fields()
     }
 
     fn erased_write_field_now(
@@ -926,7 +965,7 @@ impl<'a> Fields<'a> {
         match planned.source {
             Source::Typename => false,
             Source::Now(_) => set.hooks || !self.parallel,
-            Source::Nested(_) | Source::Resolver => true,
+            Source::Nested(_) | Source::Resolver | Source::Batch(_) => true,
         }
     }
 
@@ -968,7 +1007,7 @@ fn start_object() -> JsonWriter {
 
 /// Writes a field's key, and the comma before it unless it is the first.
 /// Returns where the key starts.
-fn begin_field(planned: &PlannedField, out: &mut JsonWriter) -> usize {
+pub(super) fn begin_field(planned: &PlannedField, out: &mut JsonWriter) -> usize {
     if out.ends_with(b'{') {
         out.raw(&planned.key[1..]);
         out.len() - planned.key.len() + 1
@@ -979,7 +1018,7 @@ fn begin_field(planned: &PlannedField, out: &mut JsonWriter) -> usize {
 }
 
 /// Remembers where the two fields that identify an object are.
-fn note_entity_field(
+pub(super) fn note_entity_field(
     planned: &PlannedField,
     entity: EntityMark,
     start: usize,

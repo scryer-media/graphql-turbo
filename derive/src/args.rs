@@ -1028,6 +1028,7 @@ pub struct ComplexObjectField {
     #[darling(multiple)]
     pub derived: Vec<DerivedField>,
     pub flatten: bool,
+    pub batch: bool,
     #[darling(default, multiple, rename = "directive")]
     pub directives: Vec<Expr>,
     #[darling(default, multiple)]

@@ -626,6 +626,53 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         }
     };
 
+    // Fields with a resolver for many objects at once, which are all in the
+    // `ComplexObject` impl.
+    let (container_batch, output_batch) = if object_args.complex && !object_args.serial {
+        (
+            quote! {
+                fn batch_fields() -> &'static [&'static ::std::primitive::str] {
+                    <Self as #crate_name::ComplexObject>::BATCH_FIELDS
+                }
+
+                fn resolve_batch<'__batch>(
+                    objects: &'__batch [&'__batch Self],
+                    slot: ::std::primitive::u16,
+                    ctx: #crate_name::Context<'__batch>,
+                    paths: &'__batch [#crate_name::QueryPathNode<'__batch>],
+                ) -> #crate_name::resolver_utils::BoxColumn<'__batch> {
+                    <Self as #crate_name::ComplexObject>::resolve_batch(objects, slot, ctx, paths)
+                }
+            },
+            quote! {
+                const MAY_BATCH: ::std::primitive::bool =
+                    !<Self as #crate_name::ComplexObject>::BATCH_FIELDS.is_empty();
+
+                fn batches(
+                    &self,
+                    scope: #crate_name::resolver_utils::WriteScope<'_>,
+                    field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
+                ) -> ::std::option::Option<bool> {
+                    ::std::option::Option::Some(
+                        Self::MAY_BATCH && #crate_name::resolver_utils::selects_batch(self, scope, field)
+                    )
+                }
+
+                fn resolve_rows<'__batch>(
+                    rows: #crate_name::resolver_utils::Rows<'__batch, Self>,
+                ) -> #crate_name::resolver_utils::BoxColumn<'__batch> {
+                    if Self::MAY_BATCH {
+                        rows.resolve_objects()
+                    } else {
+                        rows.resolve_each()
+                    }
+                }
+            },
+        )
+    } else {
+        (quote!(), quote!())
+    };
+
     // Fields resolve through `resolve_field_boxed`, a plain function returning
     // each field's boxed future, rather than through one `async fn` per type
     // holding every field's future in its state machine.
@@ -757,6 +804,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             impl #impl_generics #crate_name::resolver_utils::ContainerType for #ident #ty_generics #where_clause {
                 #collect_erased
                 #write_field_now
+                #container_batch
 
                 #resolve_field_boxed
             }
@@ -772,6 +820,8 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                 #create_type_info
 
                 #write_now
+
+                #output_batch
 
                 #resolve_erased
             }

@@ -285,41 +285,20 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Requests<K, T> 
         }
     }
 
-    /// Adds keys to the next batch, and returns its answer.
-    fn add(&mut self, keys: impl Iterator<Item = K>) -> Arc<Answer<K, T>> {
-        let mut repeated = false;
-        for key in keys {
-            repeated |= !self.keys.insert(key);
-        }
+    /// Adds a key to the next batch, and returns its answer.
+    fn add(&mut self, key: K) -> &Arc<Answer<K, T>> {
+        let repeated = !self.keys.insert(key);
         let answer = self.answer.get_or_insert_with(Answer::new);
         if repeated {
             answer.repeat();
         }
-        answer.clone()
+        answer
     }
 
     /// The next batch, if there are keys for it.
     fn take(&mut self) -> Option<Batch<K, T>> {
         let answer = self.answer.take()?;
         Some((std::mem::take(&mut self.keys).into_iter().collect(), answer))
-    }
-
-    /// Joins the loads already running for some of `keys`, and leaves only the
-    /// others in it.
-    fn join_running(&mut self, keys: &mut Vec<K>, max_age: Duration, pending: &mut Pending<K, T>) {
-        for running in &self.running {
-            if running.started.elapsed() > max_age {
-                continue;
-            }
-            let (joined, rest) = std::mem::take(keys)
-                .into_iter()
-                .partition::<Vec<_>, _>(|key| running.keys.contains(key));
-            *keys = rest;
-            if !joined.is_empty() {
-                running.answer.repeat();
-                pending.push((joined, running.answer.clone()));
-            }
-        }
     }
 
     /// Joins a load already running for `key`, if there is one.
@@ -582,7 +561,33 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         I: IntoIterator<Item = K>,
         T: Loader<K>,
     {
-        self.submit(keys.into_iter().collect()).values().await
+        let values = self.submit(keys.into_iter().collect()).values().await?;
+        Ok(values
+            .filter_map(|(key, value)| Some((key, value?)))
+            .collect())
+    }
+
+    /// Use this `DataLoader` to load one value for each key, in the order of
+    /// the keys, and `None` for those that are `None` or have no value.
+    ///
+    /// This is what a `#[graphql(batch)]` resolver returns.
+    #[cfg_attr(feature = "tracing", instrument(skip_all))]
+    pub async fn load_each<K, I>(&self, keys: I) -> Result<Vec<Option<T::Value>>, T::Error>
+    where
+        K: Send + Sync + Hash + Eq + Clone + 'static,
+        I: IntoIterator<Item = Option<K>>,
+        T: Loader<K>,
+    {
+        let mut some = Vec::new();
+        let asked: Vec<bool> = keys
+            .into_iter()
+            .map(|key| key.map(|key| some.push(key)).is_some())
+            .collect();
+        let mut values = self.submit(some).values().await?;
+        Ok(asked
+            .into_iter()
+            .map(|asked| if asked { values.next()?.1 } else { None })
+            .collect())
     }
 
     /// The value of a key if the cache has it, or else what waits for it.
@@ -607,7 +612,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         }
 
         let first_of_batch = waiting.keys.is_empty();
-        let answer = waiting.add(std::iter::once(key.clone()));
+        let answer = waiting.add(key.clone()).clone();
         self.start(&requests, waiting, first_of_batch, disable_cache);
         Err(answer)
     }
@@ -624,34 +629,31 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         let mut waiting = lock(&requests);
 
         let mut submitted = Submitted {
-            cached: HashMap::new(),
-            pending: Vec::new(),
+            found: Vec::with_capacity(keys.len()),
+            keys: Vec::new(),
+            answers: Vec::new(),
         };
-        let mut missing = if waiting.disable_cache || disable_cache {
-            keys
-        } else {
-            let mut missing = Vec::with_capacity(keys.len());
-            for key in keys {
-                if let Some(value) = waiting.cache_storage.get(&key) {
-                    // Already in cache
-                    submitted.cached.insert(key, value);
-                } else {
-                    missing.push(key);
-                }
-            }
-            missing
-        };
-        if let Some(max_age) = T::SHARE_RUNNING {
-            waiting.join_running(&mut missing, max_age, &mut submitted.pending);
-        }
-        if missing.is_empty() {
-            return submitted;
-        }
-
+        let use_cache = !waiting.disable_cache && !disable_cache;
         let first_of_batch = waiting.keys.is_empty();
-        let answer = waiting.add(missing.iter().cloned());
-        submitted.pending.push((missing, answer));
-        self.start(&requests, waiting, first_of_batch, disable_cache);
+        let mut added = false;
+        for key in &keys {
+            if use_cache && let Some(value) = waiting.cache_storage.get(key) {
+                submitted.found.push(Found::Value(Some(value)));
+                continue;
+            }
+            if let Some(max_age) = T::SHARE_RUNNING
+                && let Some(answer) = waiting.join_running_one(key, max_age)
+            {
+                submitted.wait_for(&answer);
+                continue;
+            }
+            submitted.wait_for(waiting.add(key.clone()));
+            added = true;
+        }
+        submitted.keys = keys;
+        if added {
+            self.start(&requests, waiting, first_of_batch, disable_cache);
+        }
         submitted
     }
 
@@ -778,35 +780,55 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     }
 }
 
-/// The keys a call waits for, by the answer they will be in.
-type Pending<K, T> = Vec<(Vec<K>, Arc<Answer<K, T>>)>;
-
-/// What a call of `load_many` gets: the values the cache had, and the answers
-/// its other keys are in.
+/// What a call with many keys gets: where the value of each is.
 struct Submitted<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
-    cached: HashMap<K, T::Value>,
-    pending: Pending<K, T>,
+    keys: Vec<K>,
+    found: Vec<Found<T::Value>>,
+    answers: Vec<Arc<Answer<K, T>>>,
+}
+
+/// Where the value of a key is.
+enum Found<V> {
+    Value(Option<V>),
+    /// It will be in this one of the answers.
+    In(usize),
 }
 
 impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Submitted<K, T> {
-    /// Waits for the batches, and returns every value there is.
-    async fn values(self) -> LoadResult<K, T> {
-        let mut values = self.cached;
-        for (mut keys, answer) in self.pending {
+    /// Finds out which of the answers a key will be in.
+    fn wait_for(&mut self, answer: &Arc<Answer<K, T>>) {
+        let known = |it: &Arc<_>| Arc::ptr_eq(it, answer);
+        let at = self.answers.iter().rposition(known).unwrap_or_else(|| {
+            self.answers.push(answer.clone());
+            self.answers.len() - 1
+        });
+        self.found.push(Found::In(at));
+    }
+
+    /// Waits for the batches, and returns the value of each key.
+    async fn values(mut self) -> Result<impl Iterator<Item = (K, Option<T::Value>)>, T::Error> {
+        for (which, answer) in self.answers.iter().enumerate() {
+            let (keys, found) = (&self.keys, &mut self.found);
             let mut at = None;
             poll_fn(|cx| {
-                answer.poll(cx, &mut at, |loaded, repeated| {
-                    values.reserve(keys.len());
-                    for key in keys.drain(..) {
-                        if let Some(value) = take_value(loaded, &key, repeated) {
-                            values.insert(key, value);
+                answer.poll(cx, &mut at, |values, repeated| {
+                    for (key, found) in keys.iter().zip(&mut *found) {
+                        if matches!(found, Found::In(at) if *at == which) {
+                            *found = Found::Value(take_value(values, key, repeated));
                         }
                     }
                 })
             })
             .await?;
         }
-        Ok(values)
+        Ok(self
+            .keys
+            .into_iter()
+            .zip(self.found)
+            .map(|(key, found)| match found {
+                Found::Value(value) => (key, value),
+                Found::In(_) => (key, None),
+            }))
     }
 }
 
@@ -1231,6 +1253,75 @@ mod tests {
         );
         assert!(one.unwrap().is_some() && again.unwrap().is_some());
         assert_eq!(many.unwrap().len(), 2);
+    }
+
+    /// Every third key has no value.
+    struct SomeLoader(Arc<std::sync::Mutex<Vec<usize>>>);
+
+    impl Loader<i32> for SomeLoader {
+        type Value = i32;
+        type Error = &'static str;
+
+        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, i32>, &'static str> {
+            self.0.lock().unwrap().push(keys.len());
+            if keys.contains(&-1) {
+                return Err("no such key");
+            }
+            Ok(keys
+                .iter()
+                .filter(|key| *key % 3 != 0)
+                .map(|key| (*key, key * 10))
+                .collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn test_load_each_keeps_the_order() {
+        for cache in [false, true] {
+            let loads = Arc::default();
+            let some = SomeLoader(Arc::clone(&loads));
+            let (spawner, timer) = (TokioSpawner::current(), TokioTimer::default());
+            let loader = DataLoader::with_cache(some, spawner, timer, HashMapCache::default());
+            loader.enable_all_cache(cache);
+            let keys = [Some(5), None, Some(1), Some(3), Some(5), None, Some(2)];
+            let values = vec![Some(50), None, Some(10), None, Some(50), None, Some(20)];
+            assert_eq!(loader.load_each(keys).await, Ok(values.clone()));
+            assert_eq!(*loads.lock().unwrap(), [4]);
+
+            // The key without a value is asked for again, and new ones.
+            assert_eq!(
+                loader.load_each([Some(4), Some(3), Some(5)]).await,
+                Ok(vec![Some(40), None, Some(50)])
+            );
+            let expected = if cache { [4, 2] } else { [4, 3] };
+            assert_eq!(*loads.lock().unwrap(), expected);
+
+            // Nothing to load.
+            assert_eq!(loader.load_each([None, None]).await, Ok(vec![None, None]));
+            assert_eq!(loader.load_each::<i32, _>([]).await, Ok(vec![]));
+            assert_eq!(loads.lock().unwrap().len(), 2);
+
+            assert_eq!(
+                loader.load_each([Some(8), Some(-1)]).await,
+                Err("no such key")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_load_each_shares_a_batch() {
+        let loads = Arc::default();
+        let some = SomeLoader(Arc::clone(&loads));
+        let loader = DataLoader::new(some, TokioSpawner::current(), TokioTimer::default());
+        let (each, one, many) = futures_util::join!(
+            loader.load_each([Some(2), None, Some(1)]),
+            loader.load_one(1),
+            loader.load_many([2, 4])
+        );
+        assert_eq!(each, Ok(vec![Some(20), None, Some(10)]));
+        assert_eq!(one, Ok(Some(10)));
+        assert_eq!(many, Ok(HashMap::from_iter([(2, 20), (4, 40)])));
+        assert_eq!(*loads.lock().unwrap(), [3]);
     }
 
     /// Waits from tasks of their own, some of which give up.

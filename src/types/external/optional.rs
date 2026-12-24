@@ -4,7 +4,10 @@ use futures_util::{FutureExt, future::Either};
 
 use crate::{
     ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
-    Positioned, ServerResult, Value, parser::types::Field, registry, resolver_utils::WriteScope,
+    Positioned, ServerResult, Value,
+    parser::types::Field,
+    registry,
+    resolver_utils::{BoxColumn, Rows, WriteScope},
 };
 
 impl<T: InputType> InputType for Option<T> {
@@ -65,6 +68,16 @@ impl<T: OutputType + Sync> OutputType for Option<T> {
     fn create_type_info(registry: &mut registry::Registry) -> String {
         T::create_type_info(registry);
         T::type_name().to_string()
+    }
+
+    const MAY_BATCH: bool = T::MAY_BATCH;
+
+    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
+        self.as_ref()?.batches(scope, field)
+    }
+
+    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
+        T::resolve_rows(rows.some(Option::as_ref))
     }
 
     fn write_now(

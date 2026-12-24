@@ -282,11 +282,27 @@ thread_local! {
 
 /// Where a [`JsonWriter`] was, to go back to.
 #[doc(hidden)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Mark {
     text: usize,
     holes: usize,
     entities: usize,
+}
+
+impl Mark {
+    fn end(parts: &Parts) -> Self {
+        Self {
+            text: parts.text.len(),
+            holes: parts.holes.len(),
+            entities: parts.entities.len(),
+        }
+    }
+
+    /// How much text was before it.
+    #[must_use]
+    pub fn at(&self) -> usize {
+        self.text
+    }
 }
 
 /// An object being written that may turn out to have an id and a type name.
@@ -397,11 +413,7 @@ impl JsonWriter {
     #[doc(hidden)]
     #[must_use]
     pub fn mark(&self) -> Mark {
-        Mark {
-            text: self.0.0.text.len(),
-            holes: self.0.0.holes.len(),
-            entities: self.0.0.entities.len(),
-        }
+        Mark::end(&self.0.0)
     }
 
     /// Takes back everything written since `mark`.
@@ -451,6 +463,57 @@ impl JsonWriter {
             }
             value => value.write_json(&mut self.0.0.text),
         }
+    }
+
+    /// Writes a value that is needed again.
+    #[doc(hidden)]
+    pub fn copy_value(&mut self, value: &ConstValue) {
+        match value {
+            ConstValue::Rendered(Rendered(parts)) if !parts.deduplicated => {
+                self.copy_parts(parts, Mark::default(), Mark::end(parts));
+            }
+            value => self.put(value.clone()),
+        }
+    }
+
+    /// Writes what another writer has from one place to another.
+    #[doc(hidden)]
+    pub fn copy(&mut self, other: &JsonWriter, from: Mark, to: Mark) {
+        self.copy_parts(&other.0.0, from, to);
+    }
+
+    fn copy_parts(&mut self, parts: &Parts, from: Mark, to: Mark) {
+        let out = &mut *self.0.0;
+        let (text, first_hole) = (out.text.len(), out.holes.len());
+        out.text.extend_from_slice(&parts.text[from.text..to.text]);
+        if from.holes < to.holes {
+            let holes = &parts.holes[from.holes..to.holes];
+            out.holes.extend(holes.iter().map(|hole| Hole {
+                at: hole.at - from.text + text,
+                value: hole.value.clone(),
+            }));
+        }
+        let entities = &parts.entities[from.entities..to.entities];
+        let moved = |at: usize| at - from.text + text;
+        out.entities.extend(entities.iter().map(|entity| Entity {
+            kind: entity.kind,
+            start: moved(entity.start),
+            end: moved(entity.end),
+            typename: moved(entity.typename.start)..moved(entity.typename.end),
+            id: moved(entity.id.start)..moved(entity.id.end),
+            id_value: match entity.id_value {
+                IdValue::Text(start) => IdValue::Text(moved(start)),
+                IdValue::Hole(hole) => IdValue::Hole(hole - from.holes + first_hole),
+            },
+        }));
+    }
+
+    /// Makes a list of values that were written with a comma before each.
+    #[doc(hidden)]
+    pub fn make_list(&mut self) {
+        debug_assert_eq!(self.0.0.text.first(), Some(&b','));
+        self.0.0.text[0] = b'[';
+        self.raw("]");
     }
 
     fn append(&mut self, Rendered(mut parts): Rendered) {

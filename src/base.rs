@@ -10,10 +10,10 @@ use async_graphql_value::ConstValue;
 
 use crate::{
     ContainerType, Context, ContextSelectionSet, Error, InputValueError, InputValueResult,
-    JsonWriter, Positioned, Result, ServerResult, Value,
+    JsonWriter, Positioned, QueryPathNode, Result, ServerError, ServerResult, Value,
     parser::types::Field,
     registry::{self, Registry},
-    resolver_utils::WriteScope,
+    resolver_utils::{BoxColumn, Rows, WriteScope},
 };
 
 #[doc(hidden)]
@@ -115,6 +115,24 @@ pub trait OutputType: Send + Sync {
         false
     }
 
+    /// Whether this is an object with a `#[graphql(batch)]` resolver, or holds
+    /// one.
+    #[doc(hidden)]
+    const MAY_BATCH: bool = false;
+
+    /// Whether the query selects a field with such a resolver. `None` for a
+    /// value that does not tell.
+    #[doc(hidden)]
+    fn batches(&self, _scope: WriteScope<'_>, _field: &Positioned<Field>) -> Option<bool> {
+        Some(false)
+    }
+
+    /// Resolves the values one field has in many rows together.
+    #[doc(hidden)]
+    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
+        rows.resolve_each()
+    }
+
     /// Resolve an output value to `async_graphql::Value`.
     ///
     /// The value, the context and the field share one lifetime, so an
@@ -137,6 +155,16 @@ impl<T: OutputType + ?Sized> OutputType for &T {
 
     fn create_type_info(registry: &mut Registry) -> String {
         T::create_type_info(registry)
+    }
+
+    const MAY_BATCH: bool = T::MAY_BATCH;
+
+    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
+        T::batches(*self, scope, field)
+    }
+
+    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
+        T::resolve_rows(rows.map(|value| *value))
     }
 
     fn write_now(
@@ -227,6 +255,16 @@ impl<T: OutputType + ?Sized> OutputType for Box<T> {
         T::create_type_info(registry)
     }
 
+    const MAY_BATCH: bool = T::MAY_BATCH;
+
+    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
+        T::batches(self.as_ref(), scope, field)
+    }
+
+    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
+        T::resolve_rows(rows.map(|value| value.as_ref()))
+    }
+
     fn write_now(
         &self,
         scope: WriteScope<'_>,
@@ -283,6 +321,16 @@ impl<T: OutputType + ?Sized> OutputType for Arc<T> {
 
     fn create_type_info(registry: &mut Registry) -> String {
         T::create_type_info(registry)
+    }
+
+    const MAY_BATCH: bool = T::MAY_BATCH;
+
+    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
+        T::batches(self.as_ref(), scope, field)
+    }
+
+    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
+        T::resolve_rows(rows.shared(|value| value.as_ref()))
     }
 
     fn write_now(
@@ -363,4 +411,22 @@ pub trait ComplexObject {
         &self,
         ctx: &Context<'_>,
     ) -> impl Future<Output = ServerResult<Option<Value>>> + Send;
+
+    /// The fields with a `#[graphql(batch)]` resolver.
+    #[doc(hidden)]
+    const BATCH_FIELDS: &'static [&'static str] = &[];
+
+    /// See `ContainerType::resolve_batch`.
+    #[doc(hidden)]
+    fn resolve_batch<'a>(
+        _objects: &'a [&'a Self],
+        _slot: u16,
+        ctx: Context<'a>,
+        _paths: &'a [QueryPathNode<'a>],
+    ) -> BoxColumn<'a> {
+        Box::pin(std::future::ready(Err(ServerError::new(
+            "There is no such batch resolver.",
+            Some(ctx.item.pos),
+        ))))
+    }
 }

@@ -47,6 +47,7 @@ impl<'a> WriteScope<'a> {
                     &type_name,
                     &root.erased_type_name(),
                     now_fields,
+                    root.erased_batch_fields(),
                 )
             })
     }
@@ -60,6 +61,7 @@ impl<'a> WriteScope<'a> {
         type_name: &str,
         static_type_name: &str,
         now_fields: &'static [&'static str],
+        batch_fields: &'static [&'static str],
     ) -> ServerResult<Plan> {
         let route = selection_set.plans.route;
         let mut selected = IndexMap::new();
@@ -73,18 +75,24 @@ impl<'a> WriteScope<'a> {
                 let source = if name == "__typename" {
                     Source::Typename
                 } else {
-                    now_fields
-                        .iter()
-                        .position(|now| *now == name)
-                        .and_then(|slot| u16::try_from(slot).ok())
-                        .filter(|_| field.node.directives.is_empty())
-                        .map_or(Source::Resolver, |slot| {
-                            if field.node.selection_set.node.items.is_empty() {
-                                Source::Now(slot)
-                            } else {
-                                Source::Nested(slot)
-                            }
-                        })
+                    let slot_in = |names: &[&str]| {
+                        names
+                            .iter()
+                            .position(|it| *it == name)
+                            .and_then(|slot| u16::try_from(slot).ok())
+                            .filter(|_| field.node.directives.is_empty())
+                    };
+                    if let Some(slot) = slot_in(batch_fields) {
+                        Source::Batch(slot)
+                    } else if let Some(slot) = slot_in(now_fields) {
+                        if field.node.selection_set.node.items.is_empty() {
+                            Source::Now(slot)
+                        } else {
+                            Source::Nested(slot)
+                        }
+                    } else {
+                        Source::Resolver
+                    }
                 };
                 PlannedField {
                     // A name has nothing in it that JSON escapes.
@@ -108,11 +116,18 @@ impl<'a> WriteScope<'a> {
             type_name: type_name.into(),
             now_fields,
             entity: (has(Role::Typename) && has(Role::Id)).then(|| hash(&(route, type_name))),
-            immediate: AtomicBool::new(fields.iter().all(|field| field.source != Source::Resolver)),
+            immediate: AtomicBool::new(
+                fields
+                    .iter()
+                    .all(|field| !matches!(field.source, Source::Resolver | Source::Batch(_))),
+            ),
+            batches: fields
+                .iter()
+                .any(|field| matches!(field.source, Source::Batch(_))),
             size: AtomicUsize::new(0),
             slots: fields
                 .iter()
-                .filter(|field| matches!(field.source, Source::Nested(_) | Source::Resolver))
+                .filter(|field| !matches!(field.source, Source::Typename | Source::Now(_)))
                 .count(),
             nested_waits: AtomicBool::new(false),
             fields,
