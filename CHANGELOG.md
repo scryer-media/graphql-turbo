@@ -76,6 +76,8 @@ Changes made to that work since are listed in the sections below.
   self, ctx: &'a ExtensionContext<'_>, info: ResolveInfo<'a>, next:
   NextResolve<'a>) -> BoxFuture<'a, T>`, and put the body in `Box::pin(async move
   { .. })`. `CacheStorage` takes an `async fn` without the attribute.
+- `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
+  as it is, without a future of their own around it.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
   that implements `Display`, write `ID(value.to_string())`.
 - `pest` is used without `std`, so no C toolchain wrapper is built to measure the

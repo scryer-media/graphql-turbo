@@ -711,3 +711,68 @@ pub async fn test_resolve_hook_runs_around_a_wrapped_extension() {
     // Two fields and three items.
     assert_eq!(count.load(Ordering::SeqCst), 5);
 }
+
+#[tokio::test]
+pub async fn test_a_hook_passes_on_a_query_of_its_own() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            10
+        }
+    }
+
+    /// Notes the query it gets, and passes on a longer one.
+    #[derive(Clone)]
+    struct Comment(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl Extension for Comment {
+        fn parse_query<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            query: &'a str,
+            variables: &'a Variables,
+            next: NextParseQuery<'a>,
+        ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push(query.to_string());
+                let query = format!("{query} #");
+                next.run(ctx, &query, variables).await
+            })
+        }
+    }
+
+    impl ExtensionFactory for Comment {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(self.clone())
+        }
+    }
+
+    /// Uses the default of every hook.
+    struct Nothing;
+
+    impl Extension for Nothing {}
+
+    impl ExtensionFactory for Nothing {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(Nothing)
+        }
+    }
+
+    let comment = Comment(Default::default());
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .extension(comment.clone())
+        .extension(Nothing)
+        .extension(comment.clone())
+        .extension(Nothing)
+        .finish();
+    let data = schema
+        .execute("{ value }")
+        .await
+        .into_result()
+        .unwrap()
+        .data;
+    assert_eq!(data, value!({ "value": 10 }));
+    assert_eq!(*comment.0.lock().unwrap(), ["{ value }", "{ value } #"]);
+}
