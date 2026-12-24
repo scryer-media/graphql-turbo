@@ -2,18 +2,23 @@
 //! dependencies, so every task runs wherever `cargo` does.
 
 mod ci;
+mod compile_bench;
 mod release;
 
 use std::{env, process::ExitCode};
 
 const TASKS: &str = "\
-cargo xtask ci       run what CI runs; see `cargo xtask ci --help`
-cargo xtask release  the steps of a release; see `cargo xtask release --help`";
+cargo xtask ci             run what CI runs
+cargo xtask compile-bench  measure what a large schema costs to build
+cargo xtask release        the steps of a release
+
+Each says more with `--help`.";
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
         Some("ci") => ci::ci(args),
+        Some("compile-bench") => compile_bench::compile_bench(args),
         Some("release") => release::release(args),
         Some("-h" | "--help") | None => {
             println!("{TASKS}");

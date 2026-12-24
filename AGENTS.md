@@ -30,6 +30,7 @@ The crates still have their `async-graphql` names.
 - `docs/` is the book, in English and Chinese. `docs/book-tests` compiles its
   examples.
 - `xtask/` holds the repository tasks.
+- `benches/compile-schema` is what `cargo xtask compile-bench` builds.
 - `parser/src/parse/generated.rs` is generated from `graphql.pest`. The test
   `parser/tests/codegen.rs` checks that it is up to date, and rewrites it when
   it is not. Do not edit it by hand.
@@ -91,6 +92,25 @@ Every crate is `MIT OR Apache-2.0`.
 - A claim about compile time or speed comes with a measurement that names the
   schema, the machine and the compiler. Raw results stay outside the repository.
 - Wait for a condition in a test, never for time to pass.
+
+## Compile-time work
+
+`cargo xtask compile-bench` builds `benches/compile-schema`, a crate with a large
+schema, and everything below it from nothing, and prints what that cost.
+**Every change made for compile time reports this table before and after it.**
+
+- Write each run to a file with `--json` and print the difference with
+  `cargo xtask compile-bench compare before.json after.json`.
+- The sizes come first: the lines of LLVM IR, the functions and the rlib of the
+  consumer, and the number of units built. They do not depend on what else the
+  machine is doing.
+- The times come second. Take both runs on the same machine, one after the
+  other, with `--runs 3` or more, and give the load averages that are printed.
+- The schema is generated. Change `xtask/src/compile_bench/schema.rs`, run
+  `cargo xtask compile-bench generate` and commit both. Numbers from before such
+  a change cannot be compared with those from after it.
+
+The crate is a workspace of its own, so no other command builds it, CI included.
 
 ## Releases
 
