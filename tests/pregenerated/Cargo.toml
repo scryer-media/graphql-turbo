@@ -1,0 +1,18 @@
+[package]
+name = "test-pregenerated"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[features]
+extra = []
+
+[dependencies]
+# Without the `macros` feature.
+graphql-turbo = { path = "../..", default-features = false, features = [
+  "serde_json",
+] }
+futures-util = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1.37.0", features = ["macros", "rt"] }

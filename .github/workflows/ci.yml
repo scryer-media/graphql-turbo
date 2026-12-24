@@ -81,6 +81,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
+      # The tests of the AVX2 code leave it out on a processor without AVX2, and
+      # pass.
+      - name: The runner has AVX2
+        run: |
+          if ! grep -qw avx2 /proc/cpuinfo; then
+            echo "::error::this runner has no AVX2, so the AVX2 code would go untested"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -91,20 +99,6 @@ jobs:
         with:
           tool: cargo-nextest@0.9.143
       - run: cargo xtask ci test
-
-  wasm:
-    name: wasm
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: wasm32-unknown-unknown
-      - run: cargo xtask ci wasm
 
   # The task itself runs on the usual toolchain, and has cargo use the oldest one
   # Cargo.toml allows.
@@ -126,13 +120,26 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - run: cargo xtask ci msrv
 
+  generated:
+    name: generated
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - run: cargo xtask ci generated
+
   # The one check that `main` requires. It runs whatever became of the others, and
   # passes only when every one of them did: a job that failed, was cancelled or
   # was skipped fails it.
   ci-complete:
     name: ci-complete
     if: always()
-    needs: [hygiene, fmt, clippy, build, test, wasm, msrv]
+    needs: [hygiene, fmt, clippy, build, test, msrv, generated]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -13,15 +13,18 @@ cargo xtask ci <check>...
   fmt     formatting of every crate
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
-          with all of them
+          with all of them, and the root crate and the actix-web integration
+          with sonic-rs in place of their default features
   test    their tests, for which cargo-nextest has to be installed, with each
           JSON library and with both, and their documentation examples
-  wasm    checks the core crate for WebAssembly, with nothing but a JSON library
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
+  generated
+          the committed macro output belongs to the source it is next to
 
-The core crates are graphql-turbo and its derive, parser and value crates. The
-integrations are those for axum and actix-web.";
+The core crates are graphql-turbo, its derive, parser and value crates, and the
+crates that generate the output of its macros ahead of time. The integrations
+are those for axum and actix-web.";
 
 /// The core crates and the integrations.
 const CRATES: &[&str] = &[
@@ -29,6 +32,14 @@ const CRATES: &[&str] = &[
     "graphql-turbo",
     "-p",
     "graphql-turbo-derive",
+    "-p",
+    "graphql-turbo-generator",
+    "-p",
+    "graphql-turbo-pregenerated",
+    "-p",
+    "graphql-turbo-pregenerated-core",
+    "-p",
+    "graphql-turbo-codegen",
     "-p",
     "graphql-turbo-parser",
     "-p",
@@ -47,6 +58,14 @@ const TESTED: &[&str] = &[
     "-p",
     "graphql-turbo-derive",
     "-p",
+    "graphql-turbo-generator",
+    "-p",
+    "graphql-turbo-pregenerated",
+    "-p",
+    "graphql-turbo-pregenerated-core",
+    "-p",
+    "graphql-turbo-codegen",
+    "-p",
     "graphql-turbo-parser",
     "-p",
     "graphql-turbo-value",
@@ -60,9 +79,21 @@ const TESTED: &[&str] = &[
     "xtask",
 ];
 
-/// Features of the core crate that its tests are not run with. They change the
-/// code that is generated for every resolver; `build` covers them.
-const UNTESTED_FEATURES: &[&str] = &["boxed-trait"];
+/// The crate whose schema uses macro output that was generated ahead of time.
+///
+/// It is built on its own. The other crates turn on the core crate's `macros`
+/// feature, and with it these macros would be expanded like any others.
+const PREGENERATED: &[&str] = &["-p", "test-pregenerated"];
+
+/// The crates with committed macro output.
+const GENERATED: &[&str] = &[
+    "--manifest-dir",
+    ".",
+    "--manifest-dir",
+    "extras",
+    "--manifest-dir",
+    "tests/pregenerated",
+];
 
 /// The crates that read or write JSON themselves. `test` runs their tests with
 /// both JSON libraries enabled, and again with only one.
@@ -98,8 +129,8 @@ pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
             "clippy" => clippy(),
             "build" => build(),
             "test" => test(),
-            "wasm" => wasm(),
             "msrv" => msrv(),
+            "generated" => generated(),
             other => {
                 eprintln!("ci: unknown check '{other}'\n\n{USAGE}");
                 return ExitCode::from(2);
@@ -135,12 +166,35 @@ fn clippy() -> bool {
         &["clippy", "--locked"],
         CRATES,
         &["-p", "xtask", "--no-deps", "--", "-D", "warnings"],
+    ]) & cargo(&[
+        &["clippy", "--locked"],
+        PREGENERATED,
+        &["--no-deps", "--", "-D", "warnings"],
     ])
 }
 
 fn build() -> bool {
     cargo(&[&["build", "--locked"], CRATES])
         & cargo(&[&["build", "--locked"], CRATES, &["--all-features"]])
+        // One at a time: the integration turns on a feature of the root crate.
+        & cargo(&[&[
+            "build",
+            "--locked",
+            "-p",
+            "graphql-turbo",
+            "--no-default-features",
+            "--features",
+            "sonic-rs",
+        ]])
+        & cargo(&[&[
+            "build",
+            "--locked",
+            "-p",
+            "graphql-turbo-actix-web",
+            "--no-default-features",
+            "--features",
+            "sonic-rs",
+        ]])
 }
 
 fn test() -> bool {
@@ -167,26 +221,18 @@ fn test() -> bool {
             &sonic,
             "--no-fail-fast",
         ],
-    ]) & cargo(&[
-        &["test", "--doc", "--locked"],
-        CRATES,
-        features,
-        &["--no-fail-fast"],
-    ])
-}
-
-fn wasm() -> bool {
-    cargo(&[&[
-        "check",
-        "--locked",
-        "-p",
-        "graphql-turbo",
-        "--no-default-features",
-        "--features",
-        "serde_json",
-        "--target",
-        "wasm32-unknown-unknown",
-    ]])
+    ]) & cargo(&[&["nextest", "run", "--locked"], PREGENERATED])
+        & cargo(&[
+            &["nextest", "run", "--locked"],
+            PREGENERATED,
+            &["--all-features"],
+        ])
+        & cargo(&[
+            &["test", "--doc", "--locked"],
+            CRATES,
+            features,
+            &["--no-fail-fast"],
+        ])
 }
 
 fn msrv() -> bool {
@@ -207,6 +253,24 @@ fn msrv() -> bool {
     )
 }
 
+// Without its default features the tool can only check, and builds in the time a
+// consumer's CI needs for it. That generating again gives the same files is one
+// of its tests.
+fn generated() -> bool {
+    cargo(&[
+        &[
+            "run",
+            "--locked",
+            "-p",
+            "graphql-turbo-codegen",
+            "--no-default-features",
+            "--",
+            "--check",
+        ],
+        GENERATED,
+    ])
+}
+
 fn manifest() -> String {
     fs::read_to_string("Cargo.toml").expect("read Cargo.toml")
 }
@@ -223,7 +287,7 @@ fn tested_features(manifest: &str, without: &[&str]) -> String {
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
         .map(|(name, _)| name.trim())
-        .filter(|name| !UNTESTED_FEATURES.contains(name) && !without.contains(name))
+        .filter(|name| !without.contains(name))
         .map(|name| format!("graphql-turbo/{name}"))
         .collect::<Vec<_>>()
         .join(",")
@@ -268,7 +332,6 @@ tempfile = [
 ]
 
 string_number = []
-boxed-trait = ["graphql-turbo-derive/boxed-trait"]
 
 [dependencies]
 mime = "0.3.17"

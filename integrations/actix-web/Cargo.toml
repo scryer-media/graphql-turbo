@@ -29,7 +29,7 @@ serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
 
 [dev-dependencies]
-graphql-turbo = { workspace = true, features = ["graphiql"] }
+graphql-turbo = { workspace = true, features = ["graphiql", "macros"] }
 actix-rt = "2.9.0"
 async-lock = "3.4.0"
 serde = { version = "1", features = ["derive"] }

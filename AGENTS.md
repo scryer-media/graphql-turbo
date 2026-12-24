@@ -18,8 +18,6 @@ fork was made for three reasons:
 3. **JSON.** sonic-rs as an optional feature for reading and writing JSON,
    next to serde_json.
 
-The crates still have their `graphql-turbo` names.
-
 ## Layout
 
 - The root is the `graphql-turbo` crate. `derive/`, `parser/` and `value/` are
@@ -30,6 +28,7 @@ The crates still have their `graphql-turbo` names.
 - `docs/` is the book, in English and Chinese. `docs/book-tests` compiles its
   examples.
 - `xtask/` holds the repository tasks.
+- `benches/compile-schema` is what `cargo xtask compile-bench` builds.
 - `parser/src/parse/generated.rs` is generated from `graphql.pest`. The test
   `parser/tests/codegen.rs` checks that it is up to date, and rewrites it when
   it is not. Do not edit it by hand.
@@ -67,7 +66,18 @@ Every crate is `MIT OR Apache-2.0`.
 
 ## Code rules
 
-- The crates that forbid `unsafe` keep doing so.
+- **`unsafe` is denied by default.** A crate denies or forbids it as a whole, and
+  allows it only for a named module that needs it: today `escape` in the value
+  crate and `registry::static_desc` in the root crate. Every block carries a
+  `SAFETY:` comment that says why it is sound.
+- **SIMD and intrinsics are welcome where they pay off,** which is on a hot path
+  the change names, such as writing JSON strings. Inline assembly is not used.
+  Each kernel has:
+  - a portable twin that does the same without intrinsics;
+  - detection at run time, unless the target guarantees the feature;
+  - a test that both give the same result over the edge cases: empty input,
+    input shorter than a vector, input that straddles the edge of a vector, and
+    input in which every byte needs handling.
 - **Requests are hostile.** A query, its variables and an upload are chosen by
   whoever sends them. No request panics, hangs, overflows the stack or reserves
   memory by a number it states. One that does is a security bug, and gets a
@@ -80,6 +90,57 @@ Every crate is `MIT OR Apache-2.0`.
 - A claim about compile time or speed comes with a measurement that names the
   schema, the machine and the compiler. Raw results stay outside the repository.
 - Wait for a condition in a test, never for time to pass.
+
+## Compile-time work
+
+`cargo xtask compile-bench` builds `benches/compile-schema`, a crate with a large
+schema, and everything below it from nothing, and prints what that cost.
+**Every change made for compile time reports this table before and after it.**
+
+- Write each run to a file with `--json` and print the difference with
+  `cargo xtask compile-bench compare before.json after.json`.
+- The sizes come first: the lines of LLVM IR, the functions and the rlib of the
+  consumer, and the number of units built. They do not depend on what else the
+  machine is doing.
+- The times come second. Take both runs on the same machine, one after the
+  other, with `--runs 3` or more, and give the load averages that are printed.
+- The schema is generated. Change `xtask/src/compile_bench/schema.rs`, run
+  `cargo xtask compile-bench generate` and commit both. Numbers from before such
+  a change cannot be compared with those from after it.
+
+The crate is a workspace of its own, so no other command builds it, CI included.
+
+## Releases
+
+Only the maintainer starts a release. Do not run the `release` workflow, the
+`publish` and `tag` steps of `cargo xtask release` or `cargo publish`, and do not
+create or push a tag.
+
+`.github/workflows/release.yml` makes a release, through the steps that
+`cargo xtask release --help` lists. The crates it publishes, and their order, are
+the `PACKAGES` list in `xtask/src/release.rs` and nowhere else. A new crate is
+added there, after the crates it depends on, or has `publish = false`.
+
+1. On `main`, set the version in every manifest and in
+   `[workspace.dependencies]`, update `Cargo.lock`, and add a
+   `## <version> - <YYYY-MM-DD>` section to `CHANGELOG.md` below `## Fork`.
+   `graphql-turbo-extras` has a version of its own, and is published when that
+   changes. Wait until `ci-complete` has passed on that commit.
+2. Run the workflow on `main` with the version. It is a dry run unless `dry_run`
+   is turned off. A dry run makes every check and publishes nothing.
+3. Run it again with `dry_run` off. It publishes the crates, creates the tag
+   `v<version>` and the GitHub release. `cargo xtask release tag` starts the same
+   from a checkout, with a signed tag.
+
+A release that stopped halfway is run again: it leaves out what is already on
+crates.io.
+
+**The first upload of each crate is manual.** crates.io lets a workflow publish
+only a crate that exists. The maintainer runs
+`cargo xtask release check package publish` with a crates.io token, and then sets
+up trusted publishing for the crate: this repository, the workflow
+`release.yml` and the environment `crates-io`. The same goes for a crate that is
+added later, before the release that first contains it.
 
 ## Repository hygiene
 

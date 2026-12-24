@@ -2,8 +2,7 @@
 > [async-graphql](https://github.com/async-graphql/async-graphql). It exists to
 > take in fixes that wait upstream, to make crates that use the library compile
 > much faster, and to offer [sonic-rs](https://github.com/cloudwego/sonic-rs) as
-> an optional JSON library. That work is in progress, and the crates still have
-> their `graphql-turbo` names. What has changed so far is in the
+> an optional JSON library. That work is in progress. What has changed so far is in the
 > [changelog](CHANGELOG.md#fork). The rest of this file comes from async-graphql's
 > README; its links and badges lead to that project.
 >
@@ -25,13 +24,12 @@
 
 ![ci status](https://github.com/async-graphql/async-graphql/workflows/CI/badge.svg)
 [![code coverage](https://codecov.io/gh/graphql-turbo/graphql-turbo/branch/master/graph/badge.svg)](https://codecov.io/gh/graphql-turbo/graphql-turbo/)
-[![Unsafe Rust forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 [![Crates.io version](https://img.shields.io/crates/v/graphql-turbo.svg)](https://crates.io/crates/graphql-turbo)
 [![docs.rs docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://docs.rs/graphql-turbo)
 [![downloads](https://img.shields.io/crates/d/graphql-turbo.svg)](https://crates.io/crates/graphql-turbo)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/async-graphql/async-graphql/compare)
 
-_This crate uses `#![forbid(unsafe_code)]` to ensure everything is implemented in 100% safe Rust._
+_`unsafe` is denied by default and allowed only in named modules, where every block states why it is sound._
 
 </div>
 

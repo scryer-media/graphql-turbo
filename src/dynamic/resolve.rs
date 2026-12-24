@@ -1,13 +1,12 @@
 use std::{borrow::Cow, collections::HashSet, pin::Pin};
 
 use futures_util::{Future, FutureExt, future::BoxFuture};
-use graphql_turbo_derive::SimpleObject;
 use graphql_turbo_parser::{Positioned, types::Field};
 use indexmap::IndexMap;
 
 use crate::{
     Context, ContextSelectionSet, Error, IntrospectionMode, Name, SDLExportOptions, ServerError,
-    ServerResult, Value,
+    ServerResult, SimpleObject, Value,
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
         field::FieldValueInner,
