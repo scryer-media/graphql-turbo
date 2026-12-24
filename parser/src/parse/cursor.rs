@@ -7,12 +7,42 @@ use crate::{
     pos::{Pos, Positioned},
 };
 
-fn is_name_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
+/// What a byte can be. A byte is in as many classes as it has bits.
+mod class {
+    /// Begins a name.
+    pub(super) const NAME_START: u8 = 1;
+    /// Is in a name.
+    pub(super) const NAME: u8 = 2;
+    /// Is ignored between tokens, and one column wide.
+    pub(super) const BLANK: u8 = 4;
+    /// Is one column wide in a string or comment, and does not end it.
+    pub(super) const PLAIN: u8 = 8;
+
+    pub(super) static OF: [u8; 256] = {
+        let mut of = [0; 256];
+        let mut byte = 0;
+        while byte < 128 {
+            let char = byte as u8;
+            if char.is_ascii_alphabetic() || char == b'_' {
+                of[byte] |= NAME_START | NAME;
+            }
+            if char.is_ascii_digit() {
+                of[byte] |= NAME;
+            }
+            if matches!(char, b' ' | b',' | b'\t') {
+                of[byte] |= BLANK;
+            }
+            if !matches!(char, b'"' | b'\\' | b'\n' | b'\r') {
+                of[byte] |= PLAIN;
+            }
+            byte += 1;
+        }
+        of
+    };
 }
 
-fn is_name_continue(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+fn is(byte: u8, class: u8) -> bool {
+    class::OF[usize::from(byte)] & class != 0
 }
 
 /// Whether this is one of the later bytes of a character, which counts as one
@@ -69,6 +99,16 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Goes over the bytes of a class that are next. All of the class have to be
+    /// one column wide.
+    fn skip(&mut self, class: u8) {
+        let bytes = self.input.as_bytes().get(self.at..).unwrap_or_default();
+        self.at += bytes
+            .iter()
+            .position(|&byte| !is(byte, class))
+            .unwrap_or(bytes.len());
+    }
+
     /// Goes one byte on in something that may have line ends and characters of
     /// more than one byte.
     fn advance(&mut self, byte: u8) {
@@ -88,13 +128,14 @@ impl<'a> Cursor<'a> {
     fn skip_ignored(&mut self) {
         while let Some(byte) = self.peek() {
             match byte {
-                b' ' | b',' | b'\t' => self.at += 1,
+                b' ' | b',' | b'\t' => self.skip(class::BLANK),
                 b'\n' | b'\r' => self.advance(byte),
                 b'#' => {
                     while let Some(byte) = self.peek()
                         && !matches!(byte, b'\n' | b'\r')
                     {
                         self.advance(byte);
+                        self.skip(class::PLAIN);
                     }
                 }
                 0xEF if self.rest().starts_with("\u{feff}") => {
@@ -140,7 +181,7 @@ impl<'a> Cursor<'a> {
     }
 
     pub(super) fn at_name(&self) -> bool {
-        self.peek().is_some_and(is_name_start)
+        self.peek().is_some_and(|byte| is(byte, class::NAME_START))
     }
 
     /// The next token if it is a name, and nothing otherwise.
@@ -149,7 +190,7 @@ impl<'a> Cursor<'a> {
             return "";
         }
         let bytes = self.input.as_bytes().get(self.at..).unwrap_or_default();
-        let len = bytes.iter().position(|&byte| !is_name_continue(byte));
+        let len = bytes.iter().position(|&byte| !is(byte, class::NAME));
         self.input
             .get(self.at..self.at + len.unwrap_or(bytes.len()))
             .unwrap_or_default()
@@ -267,7 +308,10 @@ impl<'a> Cursor<'a> {
                 None | Some(b'\n' | b'\r') => {
                     return Err(syntax_error(SyntaxError::UnterminatedString, start));
                 }
-                Some(byte) => self.advance(byte),
+                Some(byte) => {
+                    self.advance(byte);
+                    self.skip(class::PLAIN);
+                }
             }
         }
     }
@@ -314,7 +358,10 @@ impl<'a> Cursor<'a> {
                     has_escape = true;
                     self.at += 4;
                 }
-                Some(byte) => self.advance(byte),
+                Some(byte) => {
+                    self.advance(byte);
+                    self.skip(class::PLAIN);
+                }
                 None => {
                     return Err(syntax_error(SyntaxError::UnterminatedBlockString, start));
                 }
