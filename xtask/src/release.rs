@@ -36,9 +36,15 @@ const fn package(name: &'static str, dir: &'static str) -> Package {
 const PACKAGES: &[Package] = &[
     package("async-graphql-value", "value"),
     package("async-graphql-parser", "parser"),
+    package("async-graphql-pregenerated-core", "pregenerated/core"),
+    package("async-graphql-codegen", "codegen"),
     Package {
         api: false,
         ..package("async-graphql-derive", "derive")
+    },
+    Package {
+        api: false,
+        ..package("async-graphql-pregenerated", "pregenerated")
     },
     package(ROOT, "."),
     package("async-graphql-axum", "integrations/axum"),
@@ -46,6 +52,10 @@ const PACKAGES: &[Package] = &[
     Package {
         own_version: true,
         ..package("async-graphql-extras", "extras")
+    },
+    Package {
+        api: false,
+        ..package("graphql-turbo-codegen", "codegen/cli")
     },
 ];
 

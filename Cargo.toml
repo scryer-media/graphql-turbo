@@ -20,8 +20,11 @@ chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono", "dep:iso8601"]
 dataloader = ["dep:foldhash"]
 decimal = ["dep:rust_decimal"]
-default = ["dynamic-schema", "tempfile", "graphiql"]
+default = ["dynamic-schema", "tempfile", "graphiql", "macros"]
 log = ["dep:log"]
+# Expand the macros while compiling. Without it they use the output of the
+# `graphql-turbo-codegen` tool, and nothing they need to run is built.
+macros = ["dep:async-graphql-derive"]
 
 jiff = ["dep:jiff"]
 string_number = []
@@ -42,8 +45,9 @@ harness = false
 name = "static_schema"
 
 [dependencies]
-async-graphql-derive.workspace = true
+async-graphql-derive = { workspace = true, optional = true }
 async-graphql-parser.workspace = true
+async-graphql-pregenerated.workspace = true
 async-graphql-value.workspace = true
 
 
@@ -134,19 +138,27 @@ members = [
   "value",
   "parser",
   "derive",
+  "codegen",
+  "codegen/cli",
+  "pregenerated",
+  "pregenerated/core",
   "integrations/actix-web",
   "integrations/axum",
   "extras",
   "docs/book-tests",
   "tests/merge_recursion_depth/member_types",
   "tests/merge_recursion_depth/merged_schema",
+  "tests/pregenerated",
   "xtask",
 ]
 
 [workspace.dependencies]
 async-graphql = { path = ".", version = "8.0.0-rc.5", default-features = false }
+async-graphql-codegen = { path = "codegen", version = "8.0.0-rc.5" }
 async-graphql-derive = { path = "derive", version = "8.0.0-rc.5" }
 async-graphql-parser = { path = "parser", version = "8.0.0-rc.5" }
+async-graphql-pregenerated = { path = "pregenerated", version = "8.0.0-rc.5" }
+async-graphql-pregenerated-core = { path = "pregenerated/core", version = "8.0.0-rc.5" }
 async-graphql-value = { path = "value", version = "8.0.0-rc.5" }
 
 

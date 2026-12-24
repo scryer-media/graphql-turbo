@@ -362,6 +362,7 @@ dependencies = [
  "askama",
  "async-graphql-derive",
  "async-graphql-parser",
+ "async-graphql-pregenerated",
  "async-graphql-value",
  "async-trait",
  "asynk-strim",
@@ -442,18 +443,28 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-graphql-derive"
+name = "async-graphql-codegen"
 version = "8.0.0-rc.5"
 dependencies = [
  "async-graphql-parser",
+ "async-graphql-pregenerated-core",
  "darling",
  "heck",
- "proc-macro-crate",
  "proc-macro2",
  "quote",
  "strum",
  "syn 2.0.119",
  "thiserror",
+]
+
+[[package]]
+name = "async-graphql-derive"
+version = "8.0.0-rc.5"
+dependencies = [
+ "async-graphql-codegen",
+ "proc-macro-crate",
+ "proc-macro2",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -480,6 +491,21 @@ dependencies = [
  "proc-macro2",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "async-graphql-pregenerated"
+version = "8.0.0-rc.5"
+dependencies = [
+ "async-graphql-pregenerated-core",
+ "proc-macro2",
+]
+
+[[package]]
+name = "async-graphql-pregenerated-core"
+version = "8.0.0-rc.5"
+dependencies = [
+ "proc-macro2",
 ]
 
 [[package]]
@@ -1362,6 +1388,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphql-turbo-codegen"
+version = "8.0.0-rc.5"
+dependencies = [
+ "async-graphql-codegen",
+ "async-graphql-pregenerated-core",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "tempfile",
+]
+
+[[package]]
 name = "h2"
 version = "0.3.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2204,6 +2243,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prettyplease"
+version = "0.2.37"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2850,6 +2899,15 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "test-pregenerated"
+version = "0.0.0"
+dependencies = [
+ "async-graphql",
+ "futures-util",
+ "tokio",
 ]
 
 [[package]]

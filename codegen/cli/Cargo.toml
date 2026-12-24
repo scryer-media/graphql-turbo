@@ -1,0 +1,29 @@
+[package]
+authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
+categories = ["network-programming", "development-tools"]
+description = "Generates the output of async-graphql's macros ahead of time"
+documentation = "https://docs.rs/async-graphql/"
+edition = "2024"
+homepage = "https://github.com/async-graphql/async-graphql"
+keywords = ["async", "graphql", "codegen"]
+license = "MIT OR Apache-2.0"
+name = "graphql-turbo-codegen"
+repository = "https://github.com/async-graphql/async-graphql"
+version = "8.0.0-rc.5"
+
+[features]
+default = ["generate"]
+# Without it the tool can only `--check`, and builds without a Rust parser.
+generate = ["dep:async-graphql-codegen", "dep:prettyplease", "dep:quote", "dep:syn"]
+
+[dependencies]
+async-graphql-codegen = { workspace = true, optional = true }
+async-graphql-pregenerated-core.workspace = true
+
+prettyplease = { version = "0.2.37", optional = true }
+proc-macro2 = { version = "1.0.79", features = ["span-locations"] }
+quote = { version = "1.0.35", optional = true }
+syn = { version = "2.0", features = ["full"], optional = true }
+
+[dev-dependencies]
+tempfile = "3.10.1"

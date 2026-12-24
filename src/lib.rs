@@ -248,34 +248,41 @@ pub type FieldError = Error;
 /// compatibility reasons.
 pub type FieldResult<T> = Result<T>;
 
+// The two crates export the same macros. The second one's use output that was
+// generated ahead of time.
+#[cfg(feature = "macros")]
+use async_graphql_derive as macros;
+#[cfg(not(feature = "macros"))]
+use async_graphql_pregenerated as macros;
+
 #[doc = include_str!("docs/complex_object.md")]
-pub use async_graphql_derive::ComplexObject;
+pub use macros::ComplexObject;
 #[doc = include_str!("docs/description.md")]
-pub use async_graphql_derive::Description;
+pub use macros::Description;
 #[doc = include_str!("docs/directive.md")]
-pub use async_graphql_derive::Directive;
+pub use macros::Directive;
 #[doc = include_str!("docs/enum.md")]
-pub use async_graphql_derive::Enum;
+pub use macros::Enum;
 #[doc = include_str!("docs/input_object.md")]
-pub use async_graphql_derive::InputObject;
+pub use macros::InputObject;
 #[doc = include_str!("docs/interface.md")]
-pub use async_graphql_derive::Interface;
+pub use macros::Interface;
 #[doc = include_str!("docs/merged_object.md")]
-pub use async_graphql_derive::MergedObject;
+pub use macros::MergedObject;
 #[doc = include_str!("docs/merged_subscription.md")]
-pub use async_graphql_derive::MergedSubscription;
+pub use macros::MergedSubscription;
 #[doc = include_str!("docs/newtype.md")]
-pub use async_graphql_derive::NewType;
+pub use macros::NewType;
 #[doc = include_str!("docs/object.md")]
-pub use async_graphql_derive::Object;
+pub use macros::Object;
 #[doc = include_str!("docs/oneof_object.md")]
-pub use async_graphql_derive::OneofObject;
+pub use macros::OneofObject;
 #[doc = include_str!("docs/scalar.md")]
-pub use async_graphql_derive::Scalar;
+pub use macros::Scalar;
 #[doc = include_str!("docs/simple_object.md")]
-pub use async_graphql_derive::SimpleObject;
+pub use macros::SimpleObject;
 #[doc = include_str!("docs/subscription.md")]
-pub use async_graphql_derive::Subscription;
-pub use async_graphql_derive::TypeDirective;
+pub use macros::Subscription;
+pub use macros::TypeDirective;
 #[doc = include_str!("docs/union.md")]
-pub use async_graphql_derive::Union;
+pub use macros::Union;

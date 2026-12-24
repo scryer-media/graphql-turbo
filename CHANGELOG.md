@@ -30,6 +30,17 @@ that commit. async-graphql's own changelog continues below.
 - Upstream pull request 1861: Avoid DataLoader stalls under concurrent list resolution
 - Upstream pull request 1864: Pin GraphiQL CDN dependencies to compatible versions
 
+### Compile time
+
+- The macros can use output that was generated ahead of time. The new
+  `graphql-turbo-codegen` tool writes it to `graphql_generated`, to be committed
+  with the crate. A crate that has it turns the new `macros` feature off and
+  then builds without the code generator and its dependencies.
+- `macros` is a default feature. A crate that turns the default features off and
+  has no generated output has to enable it.
+- The code generator is a library, `async-graphql-codegen`.
+  `async-graphql-derive` calls it.
+
 ### Integrations
 
 - The fork supports axum and actix-web.

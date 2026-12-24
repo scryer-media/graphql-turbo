@@ -17,13 +17,8 @@ proc-macro = true
 [features]
 
 [dependencies]
-async-graphql-parser.workspace = true
+async-graphql-codegen.workspace = true
 
-darling = "0.23.0"
-heck = "0.5.0"
 proc-macro-crate = "3.1.0"
 proc-macro2 = "1.0.79"
-quote = "1.0.35"
-syn = { version = "2.0", features = ["extra-traits", "visit-mut", "visit"] }
-thiserror.workspace = true
-strum = { version = "0.27.2", features = ["derive"] }
+syn = "2.0"
