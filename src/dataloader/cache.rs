@@ -162,6 +162,9 @@ pub struct LruCache {
 
 impl LruCache {
     /// Creates a new LRU Cache that holds at most `cap` items.
+    ///
+    /// Its memory grows with the items it holds. With a `cap` of zero it holds
+    /// none, like [`NoCache`].
     pub fn new(cap: usize) -> Self {
         Self { cap }
     }
@@ -173,9 +176,10 @@ impl CacheFactory for LruCache {
         K: Send + Sync + Clone + Eq + Hash + 'static,
         V: Send + Sync + Clone + 'static,
     {
-        Box::new(LruCacheImpl(lru::LruCache::new(
-            NonZeroUsize::new(self.cap).unwrap(),
-        )))
+        match NonZeroUsize::new(self.cap) {
+            Some(cap) => Box::new(LruCacheImpl(lru::LruCache::sparse(cap))),
+            None => NoCache.create(),
+        }
     }
 }
 

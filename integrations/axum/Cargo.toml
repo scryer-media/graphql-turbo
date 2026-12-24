@@ -27,6 +27,5 @@ tokio-util = { workspace = true, default-features = false, features = [
     "io",
     "compat",
 ] }
-tokio-stream = "0.1.15"
 tower-service = "0.3"
 tracing = { version = "0.1.40", optional = true, default-features = false }

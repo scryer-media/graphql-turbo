@@ -1,14 +1,14 @@
 use std::{
     num::NonZeroUsize,
     sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
 use graphql_turbo::{
-    extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery},
-    parser::types::ExecutableDocument,
+    extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery, NextValidation},
+    parser::{parse_query, types::ExecutableDocument},
     *,
 };
 
@@ -129,6 +129,101 @@ async fn test_extensions_see_every_document() {
         assert!(schema.execute("{ name }").await.is_ok());
     }
     assert_eq!(count.load(Ordering::Relaxed), 3);
+}
+
+/// Puts another document in the place of the one that was parsed, for as long as
+/// there is one.
+struct Replace(Arc<Mutex<Option<&'static str>>>);
+
+impl ExtensionFactory for Replace {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Replace(self.0.clone()))
+    }
+}
+
+#[async_trait::async_trait]
+impl Extension for Replace {
+    async fn parse_query(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        query: &str,
+        variables: &Variables,
+        next: NextParseQuery<'_>,
+    ) -> ServerResult<Arc<ExecutableDocument>> {
+        let document = next.run(ctx, query, variables).await?;
+        let other = *self.0.lock().unwrap();
+        Ok(match other {
+            Some(other) => Arc::new(parse_query(other)?),
+            None => document,
+        })
+    }
+}
+
+#[tokio::test]
+async fn test_a_replaced_document_does_not_vouch_for_the_query() {
+    let replacement = Arc::new(Mutex::new(Some("{ name }")));
+    let schema = schema().extension(Replace(replacement.clone())).finish();
+    let query = "{ missing }";
+    let replaced = schema.execute(query).await.into_result().unwrap();
+    assert_eq!(replaced.data, value!({ "name": "query" }));
+
+    *replacement.lock().unwrap() = None;
+    let expected = schema_without_cache().execute(query).await.errors;
+    assert!(!expected.is_empty());
+    assert_eq!(schema.execute(query).await.errors, expected);
+}
+
+#[tokio::test]
+async fn test_a_replacement_for_a_remembered_document_is_checked() {
+    let replacement = Arc::new(Mutex::new(None));
+    let schema = schema().extension(Replace(replacement.clone())).finish();
+    assert!(schema.execute("{ name }").await.is_ok());
+
+    let other = "{ missing }";
+    *replacement.lock().unwrap() = Some(other);
+    let expected = schema_without_cache().execute(other).await.errors;
+    assert!(!expected.is_empty());
+    assert_eq!(schema.execute("{ name }").await.errors, expected);
+}
+
+#[tokio::test]
+async fn test_a_document_that_skipped_the_rules_is_not_remembered() {
+    /// Answers for the rules, for as long as it is on.
+    struct Trust(Arc<AtomicBool>);
+
+    impl ExtensionFactory for Trust {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(Trust(self.0.clone()))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Extension for Trust {
+        async fn validation(
+            &self,
+            ctx: &ExtensionContext<'_>,
+            next: NextValidation<'_>,
+        ) -> Result<ValidationResult, Vec<ServerError>> {
+            if self.0.load(Ordering::Relaxed) {
+                return Ok(ValidationResult {
+                    cache_control: CacheControl::default(),
+                    complexity: 0,
+                    depth: 0,
+                });
+            }
+            next.run(ctx).await
+        }
+    }
+
+    let trust = Arc::new(AtomicBool::new(true));
+    let schema = schema().extension(Trust(trust.clone())).finish();
+    let query = "{ name missing }";
+    schema.execute(query).await;
+
+    trust.store(false, Ordering::Relaxed);
+    let expected = schema_without_cache().execute(query).await.errors;
+    assert!(!expected.is_empty());
+    assert_eq!(schema.execute(query).await.errors, expected);
 }
 
 #[tokio::test]

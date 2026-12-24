@@ -15,6 +15,7 @@ pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
 
 /// Parse a GraphQL query document with the pest grammar.
 pub(super) fn parse_query_with_grammar(input: &str) -> Result<ExecutableDocument> {
+    check_nesting(input)?;
     let mut pc = PositionCalculator::new(input);
 
     let pairs = GraphQLParser::parse(Rule::executable_document, input)?;

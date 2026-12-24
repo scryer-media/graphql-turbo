@@ -1303,7 +1303,6 @@ dependencies = [
  "futures-util",
  "graphql-turbo",
  "tokio",
- "tokio-stream",
  "tokio-util",
  "tower-service",
  "tracing",
