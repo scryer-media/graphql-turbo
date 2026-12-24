@@ -29,13 +29,11 @@ async-graphql = { path = "../..", features = [
 ] }
 
 # Integration crates
-async-graphql-warp = { path = "../../integrations/warp" }
-async-graphql-poem = { path = "../../integrations/poem" }
+async-graphql-axum = { path = "../../integrations/axum" }
 async-graphql-actix-web = { path = "../../integrations/actix-web" }
 
 # Crates referenced directly in book examples
-warp = { version = "0.4", features = ["server", "websocket"] }
-poem = { version = "3.1.10" }
+axum = { version = "0.8.1" }
 actix-web = { version = "4.5.1" }
 tokio = { version = "1.37.0", features = ["rt", "time", "macros", "rt-multi-thread"] }
 tokio-stream = "0.1.15"

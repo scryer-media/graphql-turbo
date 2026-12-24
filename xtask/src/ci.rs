@@ -11,18 +11,19 @@ const USAGE: &str = "\
 cargo xtask ci <check>...
 
   fmt     formatting of every crate
-  clippy  lints of the core crates, the axum integration and this task
-  build   the core crates and the axum integration, with their default features
-          and with all of them
+  clippy  lints of the core crates, the integrations and this task
+  build   the core crates and the integrations, with their default features and
+          with all of them
   test    their tests, for which cargo-nextest has to be installed, and their
           documentation examples
   wasm    checks the core crate for WebAssembly, without its default features
-  msrv    checks the core crates and the axum integration with the oldest Rust
+  msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
 
-The core crates are async-graphql and its derive, parser and value crates.";
+The core crates are async-graphql and its derive, parser and value crates. The
+integrations are those for axum and actix-web.";
 
-/// The core crates and the axum integration.
+/// The core crates and the integrations.
 const CRATES: &[&str] = &[
     "-p",
     "async-graphql",
@@ -34,6 +35,8 @@ const CRATES: &[&str] = &[
     "async-graphql-value",
     "-p",
     "async-graphql-axum",
+    "-p",
+    "async-graphql-actix-web",
 ];
 
 /// What `test` runs in one build: `CRATES` without the value crate, with the
@@ -52,6 +55,8 @@ const TESTED: &[&str] = &[
     "async-graphql-parser",
     "-p",
     "async-graphql-axum",
+    "-p",
+    "async-graphql-actix-web",
     "-p",
     "merge-recursion-merged-schema",
     "-p",

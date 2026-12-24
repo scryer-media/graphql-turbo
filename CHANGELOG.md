@@ -30,6 +30,12 @@ that commit. async-graphql's own changelog continues below.
 - Upstream pull request 1861: Avoid DataLoader stalls under concurrent list resolution
 - Upstream pull request 1864: Pin GraphiQL CDN dependencies to compatible versions
 
+### Integrations
+
+- The fork supports axum and actix-web.
+- `async-graphql-poem`, `async-graphql-rocket` and `async-graphql-warp` are
+  removed; they are not carried by the fork.
+
 ### Repository
 
 - `Cargo.lock` is committed (upstream ignores it), and CI builds with `--locked`.
@@ -38,7 +44,7 @@ that commit. async-graphql's own changelog continues below.
 - The compiler the repository is developed with is pinned in
   `rust-toolchain.toml`. The oldest supported version is still Rust 1.89.
 - CI is this repository's own and runs through `cargo xtask ci`. It covers the
-  core crates and the axum integration.
+  core crates and the axum and actix-web integrations.
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.

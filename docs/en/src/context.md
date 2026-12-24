@@ -59,35 +59,41 @@ let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
 
 You can put data inside the context at the execution of the request, it's useful for authentication data for instance.
 
-A little example with a `warp` route:
+A little example with an `axum` route:
 
 ```rust
 # extern crate async_graphql;
-# extern crate async_graphql_warp;
-# extern crate warp;
+# extern crate async_graphql_axum;
+# extern crate axum;
 # use async_graphql::*;
-# use warp::{Filter, Reply};
-# use std::convert::Infallible;
 # #[derive(Default, SimpleObject)]
 # struct Query { name: String }
 # struct AuthInfo { pub token: Option<String> }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
-# let schema_filter = async_graphql_warp::graphql(schema);
-let graphql_post = warp::post()
-  .and(warp::path("graphql"))
-  .and(warp::header::optional("Authorization"))
-  .and(schema_filter)
-  .and_then( |auth: Option<String>, (schema, mut request): (Schema<Query, EmptyMutation, EmptySubscription>, async_graphql::Request)| async move {
-    // Do something to get auth data from the header
-    let your_auth_data = AuthInfo { token: auth };
-    let response = schema
-      .execute(
-        request
-         .data(your_auth_data)
-      ).await;
+use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
+use axum::{Router, extract::State, http::HeaderMap, routing::post};
 
-    Ok::<_, Infallible>(async_graphql_warp::GraphQLResponse::from(response))
-  });
+async fn graphql(
+    State(schema): State<Schema<Query, EmptyMutation, EmptySubscription>>,
+    headers: HeaderMap,
+    request: GraphQLRequest,
+) -> GraphQLResponse {
+    // Do something to get auth data from the header
+    let token = headers
+        .get("Authorization")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    let your_auth_data = AuthInfo { token };
+
+    schema
+        .execute(request.into_inner().data(your_auth_data))
+        .await
+        .into()
+}
+
+let app: Router = Router::new()
+    .route("/graphql", post(graphql))
+    .with_state(schema);
 ```
 
 ## Headers

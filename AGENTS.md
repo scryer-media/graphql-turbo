@@ -24,8 +24,9 @@ The crates still have their `async-graphql` names.
 
 - The root is the `async-graphql` crate. `derive/`, `parser/` and `value/` are
   the crates it is built from.
-- `integrations/` holds one crate for each web framework, and `extras/`
-  optional extensions.
+- `integrations/` holds one crate for each supported web framework, axum and
+  actix-web. Those for poem, rocket and warp are not carried by the fork.
+- `extras/` holds optional extensions.
 - `docs/` is the book, in English and Chinese. `docs/book-tests` compiles its
   examples.
 - `xtask/` holds the repository tasks.
@@ -92,7 +93,8 @@ Every crate is `MIT OR Apache-2.0`.
   message.
 - `cargo xtask ci fmt clippy build test` must pass before a commit is proposed.
   `cargo xtask ci --help` lists every check; CI runs them through the same
-  command. They cover the core crates and the axum integration.
+  command. They cover the core crates and the axum and
+  actix-web integrations.
 - The tests need `cargo-nextest`, version 0.9.143 as in CI. Documentation
   examples run through `cargo test --doc`.
 - `Cargo.lock` is committed. Pass `--locked` to Cargo, and commit a change to
