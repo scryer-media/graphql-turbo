@@ -726,11 +726,17 @@ where
     }
 }
 
+// The checks below follow fragment spreads. Each remembers what it found in a
+// fragment: spreads that lead to the same one can multiply with every fragment on
+// the way, so to go every way takes exponential time.
+
 fn check_max_directives(doc: &ExecutableDocument, max_directives: usize) -> ServerResult<()> {
-    fn check_selection_set(
-        doc: &ExecutableDocument,
-        selection_set: &Positioned<SelectionSet>,
+    fn check_selection_set<'a>(
+        doc: &'a ExecutableDocument,
+        selection_set: &'a Positioned<SelectionSet>,
         limit_directives: usize,
+        // The fragments that were gone into.
+        seen: &mut HashSet<&'a str>,
     ) -> ServerResult<()> {
         for selection in &selection_set.node.items {
             match &selection.node {
@@ -744,13 +750,19 @@ fn check_max_directives(doc: &ExecutableDocument, max_directives: usize) -> Serv
                             Some(field.pos),
                         ));
                     }
-                    check_selection_set(doc, &field.node.selection_set, limit_directives)?;
+                    check_selection_set(doc, &field.node.selection_set, limit_directives, seen)?;
                 }
                 Selection::FragmentSpread(fragment_spread) => {
-                    if let Some(fragment) =
-                        doc.fragments.get(&fragment_spread.node.fragment_name.node)
+                    let name = &fragment_spread.node.fragment_name.node;
+                    if let Some(fragment) = doc.fragments.get(name)
+                        && seen.insert(name)
                     {
-                        check_selection_set(doc, &fragment.node.selection_set, limit_directives)?;
+                        check_selection_set(
+                            doc,
+                            &fragment.node.selection_set,
+                            limit_directives,
+                            seen,
+                        )?;
                     }
                 }
                 Selection::InlineFragment(inline_fragment) => {
@@ -758,6 +770,7 @@ fn check_max_directives(doc: &ExecutableDocument, max_directives: usize) -> Serv
                         doc,
                         &inline_fragment.node.selection_set,
                         limit_directives,
+                        seen,
                     )?;
                 }
             }
@@ -766,19 +779,27 @@ fn check_max_directives(doc: &ExecutableDocument, max_directives: usize) -> Serv
         Ok(())
     }
 
+    let mut seen = HashSet::new();
     for (_, operation) in doc.operations.iter() {
-        check_selection_set(doc, &operation.node.selection_set, max_directives)?;
+        check_selection_set(
+            doc,
+            &operation.node.selection_set,
+            max_directives,
+            &mut seen,
+        )?;
     }
 
     Ok(())
 }
 
 fn check_alias_count(doc: &ExecutableDocument, max_aliases: usize) -> ServerResult<()> {
-    fn check_selection_set(
-        doc: &ExecutableDocument,
-        selection_set: &Positioned<SelectionSet>,
+    fn check_selection_set<'a>(
+        doc: &'a ExecutableDocument,
+        selection_set: &'a Positioned<SelectionSet>,
         current_aliases: &mut usize,
         max_aliases: usize,
+        // The aliases in each fragment, with those in the fragments it spreads.
+        counts: &mut HashMap<&'a str, usize>,
     ) -> ServerResult<()> {
         for selection in &selection_set.node.items {
             match &selection.node {
@@ -792,19 +813,32 @@ fn check_alias_count(doc: &ExecutableDocument, max_aliases: usize) -> ServerResu
                             &field.node.selection_set,
                             current_aliases,
                             max_aliases,
+                            counts,
                         )?;
                     }
                 }
                 Selection::FragmentSpread(fragment_spread) => {
-                    if let Some(fragment) =
-                        doc.fragments.get(&fragment_spread.node.fragment_name.node)
-                    {
-                        check_selection_set(
-                            doc,
-                            &fragment.node.selection_set,
-                            current_aliases,
-                            max_aliases,
-                        )?;
+                    let name = &fragment_spread.node.fragment_name.node;
+                    if let Some(fragment) = doc.fragments.get(name) {
+                        let before = *current_aliases;
+                        match counts
+                            .get(name.as_str())
+                            .and_then(|count| before.checked_add(*count))
+                            .filter(|after| *after <= max_aliases)
+                        {
+                            Some(after) => *current_aliases = after,
+                            // Also when it does not fit, for where that is.
+                            None => {
+                                check_selection_set(
+                                    doc,
+                                    &fragment.node.selection_set,
+                                    current_aliases,
+                                    max_aliases,
+                                    counts,
+                                )?;
+                                counts.insert(name, *current_aliases - before);
+                            }
+                        }
                     }
                 }
                 Selection::InlineFragment(inline_fragment) => {
@@ -813,6 +847,7 @@ fn check_alias_count(doc: &ExecutableDocument, max_aliases: usize) -> ServerResu
                         &inline_fragment.node.selection_set,
                         current_aliases,
                         max_aliases,
+                        counts,
                     )?;
                 }
             }
@@ -832,12 +867,14 @@ fn check_alias_count(doc: &ExecutableDocument, max_aliases: usize) -> ServerResu
     }
 
     let mut current_aliases = 0;
+    let mut counts = HashMap::new();
     for (_, operation) in doc.operations.iter() {
         check_selection_set(
             doc,
             &operation.node.selection_set,
             &mut current_aliases,
             max_aliases,
+            &mut counts,
         )?;
     }
 
@@ -845,12 +882,15 @@ fn check_alias_count(doc: &ExecutableDocument, max_aliases: usize) -> ServerResu
 }
 
 fn check_recursive_depth(doc: &ExecutableDocument, max_depth: usize) -> ServerResult<()> {
-    fn check_selection_set(
-        doc: &ExecutableDocument,
-        selection_set: &Positioned<SelectionSet>,
+    /// Returns how many levels are under the selection set.
+    fn check_selection_set<'a>(
+        doc: &'a ExecutableDocument,
+        selection_set: &'a Positioned<SelectionSet>,
         current_depth: usize,
         max_depth: usize,
-    ) -> ServerResult<()> {
+        // What this returned for each fragment.
+        levels: &mut HashMap<&'a str, usize>,
+    ) -> ServerResult<usize> {
         if current_depth > max_depth {
             return Err(ServerError::new(
                 format!(
@@ -861,46 +901,52 @@ fn check_recursive_depth(doc: &ExecutableDocument, max_depth: usize) -> ServerRe
             ));
         }
 
+        let mut deepest = 0;
         for selection in &selection_set.node.items {
-            match &selection.node {
+            let (inner, fragment) = match &selection.node {
                 Selection::Field(field) => {
-                    if !field.node.selection_set.node.items.is_empty() {
-                        check_selection_set(
-                            doc,
-                            &field.node.selection_set,
-                            current_depth + 1,
-                            max_depth,
-                        )?;
+                    if field.node.selection_set.node.items.is_empty() {
+                        continue;
                     }
+                    (&field.node.selection_set, None)
                 }
                 Selection::FragmentSpread(fragment_spread) => {
-                    if let Some(fragment) =
-                        doc.fragments.get(&fragment_spread.node.fragment_name.node)
-                    {
-                        check_selection_set(
-                            doc,
-                            &fragment.node.selection_set,
-                            current_depth + 1,
-                            max_depth,
-                        )?;
-                    }
+                    let name = &fragment_spread.node.fragment_name.node;
+                    let Some(fragment) = doc.fragments.get(name) else {
+                        continue;
+                    };
+                    (&fragment.node.selection_set, Some(name.as_str()))
                 }
                 Selection::InlineFragment(inline_fragment) => {
-                    check_selection_set(
-                        doc,
-                        &inline_fragment.node.selection_set,
-                        current_depth + 1,
-                        max_depth,
-                    )?;
+                    (&inline_fragment.node.selection_set, None)
                 }
+            };
+            let known = fragment
+                .and_then(|name| levels.get(name).copied())
+                .filter(|under| current_depth + 1 + under <= max_depth);
+            let under = match known {
+                Some(under) => under,
+                // Also when it is too deep here, for where that is.
+                None => check_selection_set(doc, inner, current_depth + 1, max_depth, levels)?,
+            };
+            if let Some(name) = fragment {
+                levels.insert(name, under);
             }
+            deepest = deepest.max(under + 1);
         }
 
-        Ok(())
+        Ok(deepest)
     }
 
+    let mut levels = HashMap::new();
     for (_, operation) in doc.operations.iter() {
-        check_selection_set(doc, &operation.node.selection_set, 0, max_depth)?;
+        check_selection_set(
+            doc,
+            &operation.node.selection_set,
+            0,
+            max_depth,
+            &mut levels,
+        )?;
     }
 
     Ok(())
@@ -1018,4 +1064,87 @@ pub(crate) async fn prepare_request(
         errors: Default::default(),
     };
     Ok((QueryEnv::new(env), validation_result.cache_control))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    use super::*;
+
+    /// Each fragment but the last spreads the next one twice, so there are
+    /// `2 ^ (length - 1)` ways to the last one.
+    fn chain(length: usize, last: &str) -> ExecutableDocument {
+        let mut query = "{ ...F1 }".to_string();
+        for n in 1..length {
+            query += &format!(" fragment F{n} on Query {{ ...F{0} ...F{0} }}", n + 1);
+        }
+        query += &format!(" fragment F{length} on Query {{ {last} }}");
+        parse_query(query).unwrap()
+    }
+
+    /// Runs a check that takes no time unless it goes every way.
+    fn finishes(
+        doc: ExecutableDocument,
+        check: fn(&ExecutableDocument) -> ServerResult<()>,
+    ) -> ServerResult<()> {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || sender.send(check(&doc)));
+        receiver
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the check to finish")
+    }
+
+    #[test]
+    fn recursive_depth_of_chained_fragments() {
+        let check = |doc: &ExecutableDocument| check_recursive_depth(doc, 40);
+        assert!(finishes(chain(40, "a"), check).is_ok());
+        let err = finishes(chain(40, "a { b }"), check).unwrap_err();
+        assert_eq!(
+            err.message,
+            "The recursion depth of the query cannot be greater than `40`"
+        );
+    }
+
+    #[test]
+    fn directives_of_chained_fragments() {
+        let check = |doc: &ExecutableDocument| check_max_directives(doc, 1);
+        assert!(finishes(chain(40, "a @x"), check).is_ok());
+        let err = finishes(chain(40, "a @x @y"), check).unwrap_err();
+        assert_eq!(
+            err.message,
+            "The number of directives on the field `a` cannot be greater than `1`"
+        );
+    }
+
+    #[test]
+    fn aliases_of_chained_fragments() {
+        let check = |doc: &ExecutableDocument| check_alias_count(doc, 1 << 39);
+        assert!(finishes(chain(40, "a"), check).is_ok());
+        // One alias for each way to the last fragment.
+        assert!(finishes(chain(40, "b: a"), check).is_ok());
+        let err = finishes(chain(41, "b: a"), check).unwrap_err();
+        assert_eq!(
+            err.message,
+            format!(
+                "The amount of aliases of the query cannot be greater than `{}`",
+                1_u64 << 39
+            )
+        );
+    }
+
+    #[test]
+    fn a_fragment_that_fits_once_may_not_fit_deeper() {
+        let doc = parse_query("{ ...F a { b { ...F } } } fragment F on Query { c { d } }").unwrap();
+        assert!(check_recursive_depth(&doc, 4).is_ok());
+        assert!(check_recursive_depth(&doc, 3).is_err());
+    }
+
+    #[test]
+    fn an_alias_error_is_where_the_limit_is_passed() {
+        let doc = parse_query("{ ...F\n...F }\nfragment F on Query { x: a y: b }").unwrap();
+        assert!(check_alias_count(&doc, 4).is_ok());
+        let err = check_alias_count(&doc, 3).unwrap_err();
+        assert_eq!(err.locations, [doc.fragments["F"].node.selection_set.pos]);
+    }
 }

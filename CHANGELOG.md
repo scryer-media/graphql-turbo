@@ -41,6 +41,11 @@ that commit. async-graphql's own changelog continues below.
 - The code generator is a library, `async-graphql-codegen`.
   `async-graphql-derive` calls it.
 
+### Requests
+
+- The limits on recursion depth, directives and aliases go into each fragment
+  once, however many spreads lead to it.
+
 ### Integrations
 
 - The fork supports axum and actix-web.
