@@ -1,4 +1,4 @@
-//! What the `graphql-turbo-codegen` tool and the macros that read its output
+//! What the `graphql-turbo-generator` tool and the macros that read its output
 //! have to agree on: which macros there are, how an item is identified, how an
 //! annotated `impl` block is rewritten, and what a generated file looks like.
 //!

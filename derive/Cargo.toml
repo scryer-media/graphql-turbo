@@ -17,7 +17,7 @@ proc-macro = true
 [features]
 
 [dependencies]
-graphql-turbo-generator.workspace = true
+graphql-turbo-codegen.workspace = true
 
 proc-macro-crate = "3.1.0"
 proc-macro2 = "1.0.79"
