@@ -55,17 +55,47 @@ pub async fn test_all_validator() {
         ) -> i32 {
             todo!()
         }
+    }
+}
 
-        async fn regex(&self, #[graphql(validator(regex = "^[0-9]+$"))] n: String) -> i32 {
-            todo!()
+#[cfg(feature = "regex")]
+#[tokio::test]
+pub async fn test_regex_validator() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn number(&self, #[graphql(validator(regex = "^[0-9]+$"))] n: String) -> String {
+            n
         }
 
         async fn list_numbers(
             &self,
             #[graphql(validator(list, regex = "^[0-9]+$"))] n: Vec<String>,
-        ) -> i32 {
-            todo!()
+        ) -> Vec<String> {
+            n
         }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let data = schema
+        .execute(r#"{ number(n: "12") listNumbers(n: ["1", "2"]) }"#)
+        .await
+        .into_result()
+        .unwrap()
+        .data;
+    assert_eq!(data, value!({ "number": "12", "listNumbers": ["1", "2"] }));
+    for query in [
+        r#"{ number(n: "1a") }"#,
+        r#"{ listNumbers(n: ["1", "a"]) }"#,
+    ] {
+        let errors = schema.execute(query).await.errors;
+        assert!(
+            errors[0]
+                .message
+                .contains(r#"value doesn't match expected format '^[0-9]+$'"#),
+            "{errors:?}"
+        );
     }
 }
 
