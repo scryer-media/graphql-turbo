@@ -5,8 +5,8 @@
 查询根对象是一个 GraphQL 对象，定义类似其它对象。查询对象的所有字段 Resolver 函数是并发执行的。
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct User { a: i32 }
 
@@ -29,8 +29,8 @@ impl Query {
 下面的变更根对象提供用户注册和登录操作：
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Mutation;
 

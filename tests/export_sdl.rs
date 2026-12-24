@@ -1,4 +1,4 @@
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[tokio::test]
 async fn test_spaces() {

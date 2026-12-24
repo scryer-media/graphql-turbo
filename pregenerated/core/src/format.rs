@@ -21,7 +21,7 @@ pub struct SectionHeader {
     /// Only there for people: which item it is for.
     pub item: String,
     pub fingerprint: String,
-    /// The path the output reaches async-graphql by.
+    /// The path the output reaches graphql-turbo by.
     pub crate_path: String,
 }
 
@@ -105,7 +105,7 @@ mod tests {
                     kind: MacroKind::Object,
                     item: item.to_owned(),
                     fingerprint: item.repeat(32),
-                    crate_path: "::async_graphql".to_owned(),
+                    crate_path: "::graphql_turbo".to_owned(),
                 },
                 code: code.to_owned(),
             });
@@ -131,6 +131,6 @@ mod tests {
     fn other_files_are_not_ours() {
         assert!(parse_file("").is_none());
         assert!(parse_file("// my file\n").is_none());
-        assert!(parse_file("// @item Object A 00 ::async_graphql\n").is_none());
+        assert!(parse_file("// @item Object A 00 ::graphql_turbo\n").is_none());
     }
 }

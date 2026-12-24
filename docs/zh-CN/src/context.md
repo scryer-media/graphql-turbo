@@ -15,8 +15,8 @@
 下面的例子展示了如何从`Context`中借用数据。
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Query;
 
@@ -36,8 +36,8 @@ impl Query {
 你可以在创建`Schema`时将数据放入上下文中，这对于不会更改的数据非常有用，例如连接池。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(Default,SimpleObject)]
 # struct Query { version: i32}
 # struct EnvStruct;
@@ -60,15 +60,15 @@ let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
 一个使用`axum`的小例子：
 
 ```rust
-# extern crate async_graphql;
-# extern crate async_graphql_axum;
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
 # extern crate axum;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Default, SimpleObject)]
 # struct Query { name: String }
 # struct AuthInfo { pub token: Option<String> }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
-use async_graphql_axum::{GraphQLRequest, GraphQLResponse};
+use graphql_turbo_axum::{GraphQLRequest, GraphQLResponse};
 use axum::{Router, extract::State, http::HeaderMap, routing::post};
 
 async fn graphql(
@@ -99,10 +99,10 @@ let app: Router = Router::new()
 使用`Context`你还可以插入或添加 HTTP 头。
 
 ```rust
-# extern crate async_graphql;
+# extern crate graphql_turbo;
 # extern crate http;
 # use ::http::header::ACCESS_CONTROL_ALLOW_ORIGIN;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # struct Query;
 #[Object]
 impl Query {
@@ -130,8 +130,8 @@ impl Query {
 如果要跨查询或子查询执行搜索，则不必使用 `SelectionField` 手动执行此操作，可以使用 `ctx.look_ahead()` 来执行选择。
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 #[derive(SimpleObject)]
 struct Detail {

@@ -4,8 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use async_graphql_codegen::{Expansion, expand};
-use async_graphql_pregenerated_core::{
+use graphql_turbo_generator::{Expansion, expand};
+use graphql_turbo_pregenerated_core::{
     Section, SectionHeader, fingerprint, parse_file, render_file, rewrite_item, tokens::flatten,
 };
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -163,10 +163,10 @@ fn crate_path(item: &MacroUse, form: &TokenStream, default_path: &syn::Path) -> 
     // the path only if they have none.
     let mut options = flatten(item.args.clone());
     let form = flatten(form.clone());
-    let attributes = async_graphql_pregenerated_core::tokens::attributes_len(&form);
+    let attributes = graphql_turbo_pregenerated_core::tokens::attributes_len(&form);
     for at in (0..attributes).step_by(2) {
-        if let Some(content) = async_graphql_pregenerated_core::tokens::attribute_at(&form, at)
-            && async_graphql_pregenerated_core::tokens::attribute_is(content, "graphql")
+        if let Some(content) = graphql_turbo_pregenerated_core::tokens::attribute_at(&form, at)
+            && graphql_turbo_pregenerated_core::tokens::attribute_is(content, "graphql")
             && let Some(TokenTree::Group(group)) = flatten(content.stream()).get(1)
             && group.delimiter() == Delimiter::Parenthesis
         {
@@ -177,7 +177,7 @@ fn crate_path(item: &MacroUse, form: &TokenStream, default_path: &syn::Path) -> 
             )));
         }
     }
-    for option in async_graphql_pregenerated_core::tokens::split_commas(&options) {
+    for option in graphql_turbo_pregenerated_core::tokens::split_commas(&options) {
         match option {
             [TokenTree::Ident(name)] if name == "internal" => return quote!(crate),
             [TokenTree::Ident(name), _, value @ ..] if name == "crate_path" => {
@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn the_output_is_what_the_macro_expands_to() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let default_path: syn::Path = syn::parse_quote!(::async_graphql);
+        let default_path: syn::Path = syn::parse_quote!(::graphql_turbo);
         let mut with_added_items = 0;
         let mut items = 0;
         for dir in [".", "extras", "tests/pregenerated"] {

@@ -3,14 +3,14 @@
 ## Request example
 
 ```rust
-# extern crate async_graphql_axum;
-# extern crate async_graphql;
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
 # extern crate axum;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Default, SimpleObject)]
 # struct Query { a: i32 }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
-use async_graphql_axum::GraphQL;
+use graphql_turbo_axum::GraphQL;
 use axum::Router;
 
 let app: Router = Router::new()
@@ -20,14 +20,14 @@ let app: Router = Router::new()
 ## Subscription example
 
 ```rust
-# extern crate async_graphql_axum;
-# extern crate async_graphql;
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
 # extern crate axum;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Default, SimpleObject)]
 # struct Query { a: i32 }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
-use async_graphql_axum::GraphQLSubscription;
+use graphql_turbo_axum::GraphQLSubscription;
 use axum::Router;
 
 let app: Router = Router::new()

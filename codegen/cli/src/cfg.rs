@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use async_graphql_pregenerated_core::tokens::{
+use graphql_turbo_pregenerated_core::tokens::{
     attribute_at, attribute_is, attributes_len, flatten, group_of, is_ident, split_commas,
 };
 use proc_macro2::{Delimiter, Group, Punct, Spacing, TokenStream, TokenTree};

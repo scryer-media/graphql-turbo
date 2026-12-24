@@ -5,9 +5,9 @@ These rules apply to every automated agent and every human contributor.
 ## What this repository is
 
 `graphql-turbo` is a GraphQL server library for Rust. It began as a fork of
-[async-graphql](https://github.com/async-graphql/async-graphql), MIT OR
+[graphql-turbo](https://github.com/async-graphql/async-graphql), MIT OR
 Apache-2.0, taken at its commit `82cd1f15` (8.0.0-rc.5). It is a hard fork: it
-is not rebased onto async-graphql and nothing is sent back there. The history
+is not rebased onto graphql-turbo and nothing is sent back there. The history
 is kept, so `git log` and `git blame` still name the original authors. The
 fork was made for three reasons:
 
@@ -18,11 +18,11 @@ fork was made for three reasons:
 3. **JSON.** sonic-rs as an optional feature for reading and writing JSON,
    next to serde_json.
 
-The crates still have their `async-graphql` names.
+The crates still have their `graphql-turbo` names.
 
 ## Layout
 
-- The root is the `async-graphql` crate. `derive/`, `parser/` and `value/` are
+- The root is the `graphql-turbo` crate. `derive/`, `parser/` and `value/` are
   the crates it is built from.
 - `integrations/` holds one crate for each supported web framework, axum and
   actix-web. Those for poem, rocket and warp are not carried by the fork.
@@ -54,7 +54,7 @@ Every crate is `MIT OR Apache-2.0`.
 
 - **Named sources only.** Code comes from async-graphql, from open pull requests
   to it, from the
-  [yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) fork,
+  [yaaytravel/graphql-turbo](https://github.com/yaaytravel/graphql-turbo) fork,
   or is written here. All of it is `MIT OR Apache-2.0`. A change that cannot
   show where its code came from is not merged.
 - **Taken code keeps its author.** Merge it, or cherry-pick it with the original
@@ -106,7 +106,7 @@ added there, after the crates it depends on, or has `publish = false`.
 1. On `main`, set the version in every manifest and in
    `[workspace.dependencies]`, update `Cargo.lock`, and add a
    `## <version> - <YYYY-MM-DD>` section to `CHANGELOG.md` below `## Fork`.
-   `async-graphql-extras` has a version of its own, and is published when that
+   `graphql-turbo-extras` has a version of its own, and is published when that
    changes. Wait until `ci-complete` has passed on that commit.
 2. Run the workflow on `main` with the version. It is a dry run unless `dry_run`
    is turned off. A dry run makes every check and publishes nothing.
@@ -131,7 +131,7 @@ added later, before the release that first contains it.
   `reset --hard`, `clean`, `stash`) in a shared checkout.
 - Branch names use gitflow prefixes: `feature/…`, `bugfix/…`, `hotfix/…`.
 - Do not push. The maintainer pushes. Never push a tag fetched from
-  async-graphql: this repository's tags are its own releases.
+  graphql-turbo: this repository's tags are its own releases.
 - No local path, host name, personal detail or secret in a file or a commit
   message.
 - `cargo xtask ci fmt clippy build test` must pass before a commit is proposed.

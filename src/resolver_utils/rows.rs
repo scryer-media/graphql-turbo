@@ -5,7 +5,7 @@ use std::{
     task::{Context as TaskContext, Poll},
 };
 
-use async_graphql_value::Mark;
+use graphql_turbo_value::Mark;
 use rustc_hash::FxBuildHasher;
 
 use super::{

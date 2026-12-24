@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use async_graphql::*;
+    use graphql_turbo::*;
 
     #[derive(InputObject)]
     struct MyInput {

@@ -5,14 +5,14 @@
 //! not descend into object children or manufacture non-null child errors. Root
 //! fragment selection must execute the same real subscription field as a direct
 //! selection.
-use async_graphql::{
+use futures_util::{StreamExt, stream};
+use graphql_turbo::{
     Value,
     dynamic::{
         Field, FieldFuture, FieldValue, Object, Schema, Subscription, SubscriptionField,
         SubscriptionFieldFuture, TypeRef,
     },
 };
-use futures_util::{StreamExt, stream};
 
 #[tokio::test]
 async fn native_nullable_object_subscription_event_completes_as_null() {
@@ -45,7 +45,7 @@ async fn native_nullable_object_subscription_event_completes_as_null() {
     );
     assert_eq!(
         response.data,
-        async_graphql::value!({"visible":Value::Null})
+        graphql_turbo::value!({"visible":Value::Null})
     );
 }
 
@@ -80,13 +80,13 @@ async fn native_subscription_root_fragments_deliver_selected_event() {
         );
         let response = response.unwrap();
         assert!(response.errors.is_empty(), "{:?}", response.errors);
-        assert_eq!(response.data, async_graphql::value!({"visible":"received"}));
+        assert_eq!(response.data, graphql_turbo::value!({"visible":"received"}));
     }
 }
 
 #[tokio::test]
 async fn nullable_root_object_completion_error_keeps_alias_and_following_event() {
-    use async_graphql::{Error, ErrorExtensions, PathSegment, value};
+    use graphql_turbo::{Error, ErrorExtensions, PathSegment, value};
 
     let query = Object::new("Query").field(Field::new(
         "ready",
@@ -155,7 +155,7 @@ async fn nullable_root_object_completion_error_keeps_alias_and_following_event()
 
 #[tokio::test]
 async fn non_null_root_object_completion_error_nullifies_only_failed_event() {
-    use async_graphql::{Error, ErrorExtensions, PathSegment, value};
+    use graphql_turbo::{Error, ErrorExtensions, PathSegment, value};
 
     let query = Object::new("Query").field(Field::new(
         "ready",
@@ -224,7 +224,7 @@ async fn non_null_root_object_completion_error_nullifies_only_failed_event() {
 
 #[tokio::test]
 async fn nullable_root_non_null_item_list_error_keeps_index_and_following_event() {
-    use async_graphql::{Error, ErrorExtensions, PathSegment, value};
+    use graphql_turbo::{Error, ErrorExtensions, PathSegment, value};
 
     let query = Object::new("Query").field(Field::new(
         "ready",

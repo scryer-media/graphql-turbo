@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use async_graphql::{
+use graphql_turbo::{
     Error, ErrorExtensions, PathSegment, Value,
     dynamic::{
         Field, FieldFuture, FieldValue, Interface, InterfaceField, Object, Schema, TypeRef, Union,
@@ -251,7 +251,7 @@ async fn grouping_uses_runtime_fragment_applicability_and_prepared_directives() 
 
     let response = schema
         .execute(
-            async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(
+            graphql_turbo::Request::new(query).variables(graphql_turbo::Variables::from_json(
                 serde_json::json!({"skip": true, "include": false}),
             )),
         )
@@ -266,7 +266,7 @@ async fn grouping_uses_runtime_fragment_applicability_and_prepared_directives() 
 
     let response = schema
         .execute(
-            async_graphql::Request::new(query).variables(async_graphql::Variables::from_json(
+            graphql_turbo::Request::new(query).variables(graphql_turbo::Variables::from_json(
                 serde_json::json!({"skip": false, "include": true}),
             )),
         )

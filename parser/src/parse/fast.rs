@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, hash_map};
 
-use async_graphql_value::{Name, Number, Value};
+use graphql_turbo_value::{Name, Number, Value};
 
 use super::MAX_RECURSION_DEPTH;
 use crate::{

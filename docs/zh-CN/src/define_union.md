@@ -5,8 +5,8 @@
 下面把接口定义的例子做一个小小的修改，去掉字段的定义。
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
 
 struct Circle {
     radius: f32,
@@ -50,8 +50,8 @@ enum Shape {
 GraphQL 的有个限制是`Union`类型内不能包含其它联合类型。所有成员必须为`Object`。 
 位置支持嵌套`Union`，我们可以用`#graphql(flatten)`，是它们合并到上级`Union`类型。
 ```rust
-# extern crate async_graphql;
-#[derive(async_graphql::Union)]
+# extern crate graphql_turbo;
+#[derive(graphql_turbo::Union)]
 pub enum TopLevelUnion {
     A(A),
 
@@ -60,25 +60,25 @@ pub enum TopLevelUnion {
     B(B),
 }
 
-#[derive(async_graphql::SimpleObject)]
+#[derive(graphql_turbo::SimpleObject)]
 pub struct A {
     a: i32,
     // ...
 }
 
-#[derive(async_graphql::Union)]
+#[derive(graphql_turbo::Union)]
 pub enum B {
     C(C),
     D(D),
 }
 
-#[derive(async_graphql::SimpleObject)]
+#[derive(graphql_turbo::SimpleObject)]
 pub struct C {
     c: i32,
     // ...
 }
 
-#[derive(async_graphql::SimpleObject)]
+#[derive(graphql_turbo::SimpleObject)]
 pub struct D {
     d: i32,
     // ...
@@ -88,14 +88,14 @@ pub struct D {
 上面的示例将顶级`Union`转换为以下等效形式：
 
 ```rust
-# extern crate async_graphql;
-# #[derive(async_graphql::SimpleObject)]
+# extern crate graphql_turbo;
+# #[derive(graphql_turbo::SimpleObject)]
 # struct A { a: i32 }
-# #[derive(async_graphql::SimpleObject)]
+# #[derive(graphql_turbo::SimpleObject)]
 # struct C { c: i32 }
-# #[derive(async_graphql::SimpleObject)]
+# #[derive(graphql_turbo::SimpleObject)]
 # struct D { d: i32 }
-#[derive(async_graphql::Union)]
+#[derive(graphql_turbo::Union)]
 pub enum TopLevelUnion {
     A(A),
     C(C),

@@ -34,24 +34,24 @@ const fn package(name: &'static str, dir: &'static str) -> Package {
 /// Every crate that a release publishes, in the order they are uploaded: a
 /// crate comes after those it depends on. This is the only list of them.
 const PACKAGES: &[Package] = &[
-    package("async-graphql-value", "value"),
-    package("async-graphql-parser", "parser"),
-    package("async-graphql-pregenerated-core", "pregenerated/core"),
-    package("async-graphql-codegen", "codegen"),
+    package("graphql-turbo-value", "value"),
+    package("graphql-turbo-parser", "parser"),
+    package("graphql-turbo-pregenerated-core", "pregenerated/core"),
+    package("graphql-turbo-generator", "codegen"),
     Package {
         api: false,
-        ..package("async-graphql-derive", "derive")
+        ..package("graphql-turbo-derive", "derive")
     },
     Package {
         api: false,
-        ..package("async-graphql-pregenerated", "pregenerated")
+        ..package("graphql-turbo-pregenerated", "pregenerated")
     },
     package(ROOT, "."),
-    package("async-graphql-axum", "integrations/axum"),
-    package("async-graphql-actix-web", "integrations/actix-web"),
+    package("graphql-turbo-axum", "integrations/axum"),
+    package("graphql-turbo-actix-web", "integrations/actix-web"),
     Package {
         own_version: true,
-        ..package("async-graphql-extras", "extras")
+        ..package("graphql-turbo-extras", "extras")
     },
     Package {
         api: false,
@@ -60,7 +60,7 @@ const PACKAGES: &[Package] = &[
 ];
 
 /// The crate whose version is the version of the release.
-const ROOT: &str = "async-graphql";
+const ROOT: &str = "graphql-turbo";
 
 const CHANGELOG: &str = "CHANGELOG.md";
 const USER_AGENT: &str = "graphql-turbo release (https://github.com/scryer-media/graphql-turbo)";
@@ -350,7 +350,7 @@ fn quoted(text: &str) -> Option<&str> {
 }
 
 /// The heading of a version and what stands below it. Headings of releases are
-/// `## 9.0.0 - 2027-01-31`. Those of async-graphql's own releases, which come
+/// `## 9.0.0 - 2027-01-31`. Those of graphql-turbo's own releases, which come
 /// after them, have a single number sign.
 fn section<'a>(changelog: &'a str, version: &str) -> Option<(&'a str, &'a str)> {
     let mut at = 0;

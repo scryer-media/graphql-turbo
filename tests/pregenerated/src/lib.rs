@@ -7,7 +7,7 @@ pub mod inputs;
 pub mod objects;
 pub mod query;
 
-use async_graphql::{EmptyMutation, Schema};
+use graphql_turbo::{EmptyMutation, Schema};
 
 pub type TestSchema = Schema<query::Query, EmptyMutation, query::Events>;
 

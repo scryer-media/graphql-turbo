@@ -1,8 +1,8 @@
-//! Generates the output of async-graphql's macros ahead of time.
+//! Generates the output of graphql-turbo's macros ahead of time.
 //!
 //! For each source file with items that use a macro, the output goes to a file
 //! with the same path under `graphql_generated`. A crate that depends on
-//! async-graphql without its `macros` feature takes it from there instead of
+//! graphql-turbo without its `macros` feature takes it from there instead of
 //! running the code generator while it is compiled.
 
 #![forbid(unsafe_code)]
@@ -32,7 +32,7 @@ pub struct Options {
     pub crate_dir: PathBuf,
     /// The folders and files to read, relative to `crate_dir`.
     pub roots: Vec<PathBuf>,
-    /// The path of async-graphql in that crate.
+    /// The path of graphql-turbo in that crate.
     pub crate_path: String,
 }
 
@@ -41,7 +41,7 @@ impl Options {
         Self {
             crate_dir: crate_dir.into(),
             roots: vec![PathBuf::from("src")],
-            crate_path: "::async_graphql".to_owned(),
+            crate_path: "::graphql_turbo".to_owned(),
         }
     }
 }

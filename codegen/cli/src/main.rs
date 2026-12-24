@@ -5,7 +5,7 @@ use std::{path::PathBuf, process::ExitCode};
 use graphql_turbo_codegen::{Error, Options, Report};
 
 const USAGE: &str = "\
-Generates the output of async-graphql's macros into `graphql_generated`.
+Generates the output of graphql-turbo's macros into `graphql_generated`.
 
 Usage: graphql-turbo-codegen [OPTIONS] [PATH]...
 
@@ -15,8 +15,8 @@ Arguments:
 Options:
       --manifest-dir <DIR>  The folder with the crate's Cargo.toml; repeat it
                             for more crates [default: .]
-      --crate-path <PATH>   The path of async-graphql in the crate, if the
-                            dependency is renamed [default: ::async_graphql]
+      --crate-path <PATH>   The path of graphql-turbo in the crate, if the
+                            dependency is renamed [default: ::graphql_turbo]
       --check               Write nothing, and fail if the source changed since
                             the files were generated
       --verify              Write nothing, and fail if generating would change

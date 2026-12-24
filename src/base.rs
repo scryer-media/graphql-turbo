@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use async_graphql_value::ConstValue;
+use graphql_turbo_value::ConstValue;
 
 use crate::{
     ContainerType, Context, ContextSelectionSet, Error, InputValueError, InputValueResult,
@@ -133,7 +133,7 @@ pub trait OutputType: Send + Sync {
         rows.resolve_each()
     }
 
-    /// Resolve an output value to `async_graphql::Value`.
+    /// Resolve an output value to `graphql_turbo::Value`.
     ///
     /// The value, the context and the field share one lifetime, so an
     /// implementation can return another value's future directly instead of

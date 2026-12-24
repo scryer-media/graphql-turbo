@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-async-graphql = { path = "../..", features = [
+graphql-turbo = { path = "../..", features = [
     "apollo_persisted_queries",
     "apollo_tracing",
     "chrono",
@@ -29,8 +29,8 @@ async-graphql = { path = "../..", features = [
 ] }
 
 # Integration crates
-async-graphql-axum = { path = "../../integrations/axum" }
-async-graphql-actix-web = { path = "../../integrations/actix-web" }
+graphql-turbo-axum = { path = "../../integrations/axum" }
+graphql-turbo-actix-web = { path = "../../integrations/actix-web" }
 
 # Crates referenced directly in book examples
 axum = { version = "0.8.1" }

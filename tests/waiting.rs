@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use async_graphql::{
+use graphql_turbo::{
     dataloader::{DataLoader, Loader},
     runtime::{TokioSpawner, TokioTimer},
     *,

@@ -9,15 +9,15 @@
 你需要把 Schema 传入`actix_web::App`作为全局数据。
 
 ```rust
-# extern crate async_graphql_actix_web;
-# extern crate async_graphql;
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
 # extern crate actix_web;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Default,SimpleObject)]
 # struct Query { a: i32 }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
 use actix_web::{web, HttpRequest, HttpResponse};
-use async_graphql_actix_web::{GraphQLRequest, GraphQLResponse};
+use graphql_turbo_actix_web::{GraphQLRequest, GraphQLResponse};
 async fn index(
     schema: web::Data<Schema<Query, EmptyMutation, EmptySubscription>>,
     request: GraphQLRequest,
@@ -29,15 +29,15 @@ async fn index(
 ## 订阅例子
 
 ```rust
-# extern crate async_graphql_actix_web;
-# extern crate async_graphql;
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
 # extern crate actix_web;
-# use async_graphql::*;
+# use graphql_turbo::*;
 # #[derive(Default,SimpleObject)]
 # struct Query { a: i32 }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
 use actix_web::{web, HttpRequest, HttpResponse};
-use async_graphql_actix_web::GraphQLSubscription;
+use graphql_turbo_actix_web::GraphQLSubscription;
 async fn index_ws(
     schema: web::Data<Schema<Query, EmptyMutation, EmptySubscription>>,
     req: HttpRequest,

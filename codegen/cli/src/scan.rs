@@ -1,11 +1,11 @@
-//! Finds the items that use a macro of async-graphql in source files.
+//! Finds the items that use a macro of graphql-turbo in source files.
 
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-use async_graphql_pregenerated_core::{
+use graphql_turbo_pregenerated_core::{
     MacroKind, MacroStyle,
     tokens::{
         attribute_at, attributes_len, flatten, group_of, is_ident, is_punct, item_len, split_commas,
@@ -206,7 +206,7 @@ fn path_name(tokens: &[TokenTree]) -> Option<String> {
     }
 }
 
-/// The macros of async-graphql an attribute applies, with their arguments.
+/// The macros of graphql-turbo an attribute applies, with their arguments.
 fn macros_in(content: &Group) -> Vec<(MacroKind, TokenStream)> {
     let tokens = flatten(content.stream());
     if is_ident(tokens.first(), "derive") {
@@ -233,7 +233,7 @@ fn macros_in(content: &Group) -> Vec<(MacroKind, TokenStream)> {
         .collect()
 }
 
-/// Whether it is a `cfg_attr` that applies a macro of async-graphql.
+/// Whether it is a `cfg_attr` that applies a macro of graphql-turbo.
 fn conditional_macro(content: &Group) -> bool {
     let tokens = flatten(content.stream());
     let Some(options) = group_of(tokens.get(1), Delimiter::Parenthesis) else {
@@ -271,7 +271,7 @@ fn item_name(item: &TokenStream) -> String {
 
 /// The type an `impl` block is for, without spaces.
 fn self_type_name(tokens: &[TokenTree]) -> String {
-    let mut angle = async_graphql_pregenerated_core::tokens::AngleDepth::default();
+    let mut angle = graphql_turbo_pregenerated_core::tokens::AngleDepth::default();
     let mut name = String::new();
     let generics = is_punct(tokens.first(), '<');
     let mut in_generics = generics;

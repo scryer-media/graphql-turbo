@@ -9,7 +9,7 @@ pub async fn test_object() {
                 value: i32,
             }
 
-            #[async_graphql::Object]
+            #[graphql_turbo::Object]
             impl $test_name {
                 async fn value(&self) -> i32 {
                     self.value
@@ -23,14 +23,14 @@ pub async fn test_object() {
 
 #[tokio::test]
 pub async fn test_object_with_context_arg() {
-    use async_graphql::{Context, EmptyMutation, EmptySubscription, Result, Schema};
+    use graphql_turbo::{Context, EmptyMutation, EmptySubscription, Result, Schema};
 
     macro_rules! test_data {
         ($test_name:ident { $($arg:ident: $arg_ty:ty),* $(,)? } -> $ret_ty:ty) => {
             #[derive(Debug, Clone)]
             pub struct $test_name;
 
-            #[async_graphql::Object]
+            #[graphql_turbo::Object]
             impl $test_name {
                 async fn echo(&self, $($arg: $arg_ty),*) -> $ret_ty {
                     echo($($arg),*)
@@ -56,7 +56,7 @@ pub async fn test_object_with_context_arg() {
             .into_result()
             .unwrap()
             .data,
-        async_graphql::value!({ "echo": 42 }),
+        graphql_turbo::value!({ "echo": 42 }),
     );
 }
 
@@ -69,7 +69,7 @@ pub async fn test_subscription() {
                 value: i32,
             }
 
-            #[async_graphql::Subscription]
+            #[graphql_turbo::Subscription]
             impl $test_name {
                 async fn value(&self) -> impl futures_util::stream::Stream<Item = i32> + 'static {
                     let value = self.value;
@@ -89,18 +89,18 @@ pub async fn test_scalar() {
             #[derive(Debug, Clone)]
             pub struct $test_name(i64);
 
-            #[async_graphql::Scalar]
-            impl async_graphql::ScalarType for $test_name {
-                fn parse(value: async_graphql::Value) -> async_graphql::InputValueResult<Self> {
+            #[graphql_turbo::Scalar]
+            impl graphql_turbo::ScalarType for $test_name {
+                fn parse(value: graphql_turbo::Value) -> graphql_turbo::InputValueResult<Self> {
                     match value {
-                        async_graphql::Value::Number(n) if n.is_i64() => {
+                        graphql_turbo::Value::Number(n) if n.is_i64() => {
                             Ok($test_name(n.as_i64().unwrap()))
                         }
-                        _ => Err(async_graphql::InputValueError::expected_type(value)),
+                        _ => Err(graphql_turbo::InputValueError::expected_type(value)),
                     }
                 }
 
-                fn to_value(&self) -> async_graphql::Value {
+                fn to_value(&self) -> graphql_turbo::Value {
                     self.0.to_value()
                 }
             }
@@ -114,7 +114,7 @@ pub async fn test_scalar() {
 pub async fn test_oneof_object_type() {
     macro_rules! test_data {
         ($test_name:ident, $type1:ty, $type2:ty) => {
-            #[derive(async_graphql::OneofObject)]
+            #[derive(graphql_turbo::OneofObject)]
             enum $test_name {
                 Type1($type1),
                 Type2($type2),
@@ -122,12 +122,12 @@ pub async fn test_oneof_object_type() {
         };
     }
 
-    #[derive(async_graphql::InputObject)]
+    #[derive(graphql_turbo::InputObject)]
     struct A {
         a: i32,
     }
 
-    #[derive(async_graphql::InputObject)]
+    #[derive(graphql_turbo::InputObject)]
     struct B {
         b: i32,
     }

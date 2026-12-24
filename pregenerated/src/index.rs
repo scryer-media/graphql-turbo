@@ -6,7 +6,7 @@ use std::{
     time::SystemTime,
 };
 
-use async_graphql_pregenerated_core::{OUTPUT_DIR, SectionHeader, VERSION, parse_file};
+use graphql_turbo_pregenerated_core::{OUTPUT_DIR, SectionHeader, VERSION, parse_file};
 
 /// The generated files of one crate.
 pub struct Index {

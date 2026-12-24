@@ -22,32 +22,32 @@ cargo xtask ci <check>...
   generated
           the committed macro output belongs to the source it is next to
 
-The core crates are async-graphql, its derive, parser and value crates, and the
+The core crates are graphql-turbo, its derive, parser and value crates, and the
 crates that generate the output of its macros ahead of time. The integrations
 are those for axum and actix-web.";
 
 /// The core crates and the integrations.
 const CRATES: &[&str] = &[
     "-p",
-    "async-graphql",
+    "graphql-turbo",
     "-p",
-    "async-graphql-derive",
+    "graphql-turbo-derive",
     "-p",
-    "async-graphql-codegen",
+    "graphql-turbo-generator",
     "-p",
-    "async-graphql-pregenerated",
+    "graphql-turbo-pregenerated",
     "-p",
-    "async-graphql-pregenerated-core",
+    "graphql-turbo-pregenerated-core",
     "-p",
     "graphql-turbo-codegen",
     "-p",
-    "async-graphql-parser",
+    "graphql-turbo-parser",
     "-p",
-    "async-graphql-value",
+    "graphql-turbo-value",
     "-p",
-    "async-graphql-axum",
+    "graphql-turbo-axum",
     "-p",
-    "async-graphql-actix-web",
+    "graphql-turbo-actix-web",
 ];
 
 /// What `test` runs in one build: `CRATES` without the value crate, with the
@@ -59,23 +59,23 @@ const CRATES: &[&str] = &[
 /// it, and the others are to be tested as a consumer gets them.
 const TESTED: &[&str] = &[
     "-p",
-    "async-graphql",
+    "graphql-turbo",
     "-p",
-    "async-graphql-derive",
+    "graphql-turbo-derive",
     "-p",
-    "async-graphql-codegen",
+    "graphql-turbo-generator",
     "-p",
-    "async-graphql-pregenerated",
+    "graphql-turbo-pregenerated",
     "-p",
-    "async-graphql-pregenerated-core",
+    "graphql-turbo-pregenerated-core",
     "-p",
     "graphql-turbo-codegen",
     "-p",
-    "async-graphql-parser",
+    "graphql-turbo-parser",
     "-p",
-    "async-graphql-axum",
+    "graphql-turbo-axum",
     "-p",
-    "async-graphql-actix-web",
+    "graphql-turbo-actix-web",
     "-p",
     "merge-recursion-merged-schema",
     "-p",
@@ -178,14 +178,14 @@ fn build() -> bool {
             "build",
             "--locked",
             "-p",
-            "async-graphql",
+            "graphql-turbo",
             "--no-default-features",
         ]])
         & cargo(&[&[
             "build",
             "--locked",
             "-p",
-            "async-graphql-actix-web",
+            "graphql-turbo-actix-web",
             "--no-default-features",
         ]])
 }
@@ -203,7 +203,7 @@ fn test() -> bool {
         "run",
         "--locked",
         "-p",
-        "async-graphql-value",
+        "graphql-turbo-value",
         "--all-features",
         "--no-fail-fast",
     ]]) & cargo(&[&["nextest", "run", "--locked"], PREGENERATED])
@@ -273,7 +273,7 @@ fn tested_features(manifest: &str) -> String {
         .filter_map(|line| line.split_once('='))
         .map(|(name, _)| name.trim())
         .filter(|name| !UNTESTED_FEATURES.contains(name))
-        .map(|name| format!("async-graphql/{name}"))
+        .map(|name| format!("graphql-turbo/{name}"))
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -305,7 +305,7 @@ mod tests {
     use super::{rust_version, tested_features};
 
     const MANIFEST: &str = r#"[package]
-name = "async-graphql"
+name = "graphql-turbo"
 rust-version = "1.89.0"
 
 [features]
@@ -317,7 +317,7 @@ tempfile = [
 ]
 
 string_number = []
-boxed-trait = ["async-graphql-derive/boxed-trait"]
+boxed-trait = ["graphql-turbo-derive/boxed-trait"]
 
 [dependencies]
 mime = "0.3.17"
@@ -327,7 +327,7 @@ mime = "0.3.17"
     fn features_come_from_the_manifest() {
         assert_eq!(
             tested_features(MANIFEST),
-            "async-graphql/default,async-graphql/tempfile,async-graphql/string_number"
+            "graphql-turbo/default,graphql-turbo/tempfile,graphql-turbo/string_number"
         );
     }
 

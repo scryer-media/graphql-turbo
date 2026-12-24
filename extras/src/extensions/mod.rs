@@ -1,4 +1,4 @@
-//! Extra extensions for async-graphql services
+//! Extra extensions for graphql-turbo services
 
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry;

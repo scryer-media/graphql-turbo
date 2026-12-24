@@ -11,7 +11,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use async_graphql::{dynamic::*, value, Value};
+/// use graphql_turbo::{dynamic::*, value, Value};
 ///
 /// let obj_a = Object::new("MyObjA")
 ///     .implement("MyInterface")
@@ -285,7 +285,7 @@ impl Interface {
 
 #[cfg(test)]
 mod tests {
-    use async_graphql_parser::Pos;
+    use graphql_turbo_parser::Pos;
 
     use crate::{PathSegment, ServerError, Value, dynamic::*, value};
 

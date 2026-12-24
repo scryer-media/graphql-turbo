@@ -9,7 +9,7 @@ extra = []
 
 [dependencies]
 # Without the `macros` feature.
-async-graphql = { path = "../..", default-features = false }
+graphql-turbo = { path = "../..", default-features = false }
 futures-util = { workspace = true, features = ["std"] }
 
 [dev-dependencies]

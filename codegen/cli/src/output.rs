@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use async_graphql_pregenerated_core::{OUTPUT_DIR, parse_file};
+use graphql_turbo_pregenerated_core::{OUTPUT_DIR, parse_file};
 
 use crate::{Error, Options, scan::rust_files};
 

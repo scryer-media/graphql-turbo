@@ -3,7 +3,7 @@
 //! annotated `impl` block is rewritten, and what a generated file looks like.
 //!
 //! It works on tokens only. The macros are built by every crate that uses
-//! async-graphql, so nothing here needs a Rust parser.
+//! graphql-turbo, so nothing here needs a Rust parser.
 
 #![forbid(unsafe_code)]
 

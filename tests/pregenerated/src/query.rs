@@ -1,5 +1,5 @@
-use async_graphql::*;
 use futures_util::{Stream, stream};
+use graphql_turbo::*;
 
 use crate::{
     inputs::{Filter, Key, Rgb},
@@ -98,7 +98,7 @@ struct Shout {
     mark: String,
 }
 
-#[async_graphql::async_trait::async_trait]
+#[graphql_turbo::async_trait::async_trait]
 impl CustomDirective for Shout {
     async fn resolve_field(
         &self,

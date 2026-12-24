@@ -1,6 +1,6 @@
-//! The code generator behind the macros of async-graphql, as a library.
+//! The code generator behind the macros of graphql-turbo, as a library.
 //!
-//! The macros in `async-graphql-derive` and the `graphql-turbo-codegen` tool
+//! The macros in `graphql-turbo-derive` and the `graphql-turbo-codegen` tool
 //! both call [`expand`], so they produce the same code.
 
 #![allow(clippy::cognitive_complexity)]
@@ -30,8 +30,8 @@ mod union;
 mod utils;
 mod validators;
 
-pub use async_graphql_pregenerated_core::{MacroKind, MacroStyle};
 use darling::{FromDeriveInput, FromMeta};
+pub use graphql_turbo_pregenerated_core::{MacroKind, MacroStyle};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, ImplItem, ItemFn, ItemImpl};
@@ -68,7 +68,7 @@ impl Expansion {
 
 /// Runs a macro.
 ///
-/// `crate_path` is asked for the path to async-graphql if the item does not
+/// `crate_path` is asked for the path to graphql-turbo if the item does not
 /// say it. An error is the `compile_error!` calls that report it.
 pub fn expand(
     kind: MacroKind,

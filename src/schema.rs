@@ -6,8 +6,8 @@ use std::{
     sync::Arc,
 };
 
-use async_graphql_parser::types::ExecutableDocument;
 use futures_util::stream::{self, BoxStream, FuturesOrdered, StreamExt};
+use graphql_turbo_parser::types::ExecutableDocument;
 
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, EmptySubscription,
@@ -154,7 +154,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// # Examples
     ///
     /// ```rust
-    /// use async_graphql::*;
+    /// use graphql_turbo::*;
     ///
     /// struct Query;
     ///

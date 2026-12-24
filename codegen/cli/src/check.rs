@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use async_graphql_pregenerated_core::{MacroStyle, VERSION, fingerprint, parse_file};
+use graphql_turbo_pregenerated_core::{MacroStyle, VERSION, fingerprint, parse_file};
 use proc_macro2::TokenStream;
 
 use crate::{

@@ -15,8 +15,8 @@
 我们可以从查询结果`QueryResponse`中获取缓存控制合并结果，并且调用`CacheControl::value`来获取对应的 HTTP 头。
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # struct Query;
 #[Object(cache_control(max_age = 60))]
 impl Query {

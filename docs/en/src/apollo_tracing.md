@@ -5,9 +5,9 @@ Apollo Tracing provides performance analysis results for each step of query. Thi
 To enable the Apollo Tracing extension, add the extension when the `Schema` is created.
 
 ```rust
-# extern crate async_graphql;
-use async_graphql::*;
-use async_graphql::extensions::ApolloTracing;
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+use graphql_turbo::extensions::ApolloTracing;
 
 # struct Query;
 # #[Object]

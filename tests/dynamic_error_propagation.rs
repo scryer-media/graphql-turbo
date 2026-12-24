@@ -5,7 +5,7 @@
 //! and `testReturnsPartialDataIfNullableFieldFails` in nuwave/lighthouse
 //! tests/Integration/ErrorTest.php, v6.72.5, commit
 //! 574cdcfe20331cb8bb8c3a82288a3d78f9656561. Aliases and extensions are Rust
-//! regression additions; async-graphql retains its `data: null` envelope.
+//! regression additions; graphql-turbo retains its `data: null` envelope.
 //!
 //! Adapted portions: MIT License, Copyright (c) 2018 Christopher Moore.
 //!
@@ -29,7 +29,7 @@
 
 #![cfg(feature = "dynamic-schema")]
 
-use async_graphql::{
+use graphql_turbo::{
     Error, ErrorExtensions, PathSegment, Value,
     dynamic::{Field, FieldFuture, FieldValue, Object, Schema, TypeRef},
     value,

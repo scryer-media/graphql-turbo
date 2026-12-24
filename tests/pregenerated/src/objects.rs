@@ -1,4 +1,4 @@
-use async_graphql::*;
+use graphql_turbo::*;
 
 use crate::inputs::{Meters, Rgb, Size};
 

@@ -1,5 +1,5 @@
-use async_graphql::{Value, value};
 use futures_util::StreamExt;
+use graphql_turbo::{Value, value};
 use test_pregenerated::schema;
 
 async fn run(query: &str) -> Value {

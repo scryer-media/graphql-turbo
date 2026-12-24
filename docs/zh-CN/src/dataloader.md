@@ -64,8 +64,8 @@ SELECT name FROM user WHERE id = $1
 下面是使用`DataLoader`来优化查询请求的例子：
 
 ```rust,ignore
-use async_graphql::*;
-use async_graphql::dataloader::*;
+use graphql_turbo::*;
+use graphql_turbo::dataloader::*;
 use itertools::Itertools;
 use std::sync::Arc;
 

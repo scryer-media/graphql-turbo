@@ -3,7 +3,7 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-use async_graphql_value::ConstValue;
+use graphql_turbo_value::ConstValue;
 use serde::{Deserialize, Serialize};
 
 use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};

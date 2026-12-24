@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_variables() {

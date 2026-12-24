@@ -1,5 +1,5 @@
-use async_graphql_parser::types::{ExecutableDocument, OperationDefinition, VariableDefinition};
-use async_graphql_value::Name;
+use graphql_turbo_parser::types::{ExecutableDocument, OperationDefinition, VariableDefinition};
+use graphql_turbo_value::Name;
 
 use crate::{
     Positioned,

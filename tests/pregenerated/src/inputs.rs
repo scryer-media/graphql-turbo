@@ -1,4 +1,4 @@
-use async_graphql::*;
+use graphql_turbo::*;
 
 /// The size of a "thing".
 #[derive(Enum, Debug, Clone, Copy, PartialEq, Eq)]

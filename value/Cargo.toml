@@ -1,13 +1,13 @@
 [package]
-name = "async-graphql-value"
+name = "graphql-turbo-value"
 version = "8.0.0-rc.5"
 authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
 edition = "2024"
-description = "GraphQL value for async-graphql"
+description = "GraphQL value for graphql-turbo"
 license = "MIT OR Apache-2.0"
-documentation = "https://docs.rs/async-graphql/"
-homepage = "https://github.com/async-graphql/async-graphql"
-repository = "https://github.com/async-graphql/async-graphql"
+documentation = "https://docs.rs/graphql-turbo/"
+homepage = "https://github.com/scryer-media/graphql-turbo"
+repository = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 categories = ["network-programming", "asynchronous"]
 
@@ -27,7 +27,7 @@ sonic-rs = { version = "0.5.12", optional = true }
 # `cargo test --workspace` run, this also turns `arbitrary_precision` on for
 # every other workspace member's use of `serde_json` for the duration of
 # that command — the same feature-unification behavior that causes the bug
-# itself. `cargo test -p async-graphql-value` is unaffected by this concern.
+# itself. `cargo test -p graphql-turbo-value` is unaffected by this concern.
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
 
 [features]

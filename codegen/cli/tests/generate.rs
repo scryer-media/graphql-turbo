@@ -8,7 +8,7 @@ use std::{
 use graphql_turbo_codegen::{Error, Options, check, generate, verify};
 
 const SOURCE: &str = "
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[derive(SimpleObject)]
 pub struct A {

@@ -3,23 +3,23 @@
 
 extern crate proc_macro;
 
-use async_graphql_codegen::{Expansion, MacroKind};
+use graphql_turbo_generator::{Expansion, MacroKind};
 use proc_macro::TokenStream;
 use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::Span;
 use syn::{Ident, parse_quote};
 
 fn expand(kind: MacroKind, args: TokenStream, item: TokenStream) -> TokenStream {
-    async_graphql_codegen::expand(kind, args.into(), item.into(), crate_path)
+    graphql_turbo_generator::expand(kind, args.into(), item.into(), crate_path)
         .map_or_else(|errors| errors, Expansion::into_tokens)
         .into()
 }
 
-/// The path to async-graphql in the crate being compiled.
+/// The path to graphql-turbo in the crate being compiled.
 fn crate_path() -> syn::Path {
-    let name = match crate_name("async-graphql") {
+    let name = match crate_name("graphql-turbo") {
         Ok(FoundCrate::Name(name)) => name,
-        Ok(FoundCrate::Itself) | Err(_) => "async_graphql".to_string(),
+        Ok(FoundCrate::Itself) | Err(_) => "graphql_turbo".to_string(),
     };
     let ident = Ident::new(&name, Span::call_site());
     parse_quote! { ::#ident }

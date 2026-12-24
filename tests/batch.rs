@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use async_graphql::{
+use graphql_turbo::{
     dataloader::{DataLoader, Loader},
     extensions::{Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo},
     runtime::{TokioSpawner, TokioTimer},

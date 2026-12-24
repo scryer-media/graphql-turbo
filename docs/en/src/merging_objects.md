@@ -25,8 +25,8 @@ Instead, the `#[derive(MergedObject)]` macro allows you to split an object's res
 **Note:** This works for queries and mutations. For subscriptions, see "Merging Subscriptions" below.
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # #[derive(SimpleObject)]
 # struct User { a: i32 }
 # #[derive(SimpleObject)]
@@ -72,8 +72,8 @@ Like merging Objects, each subscription block requires a unique name.
 Example:
 
 ```rust
-# extern crate async_graphql;
-# use async_graphql::*;
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
 # use futures_util::stream::{Stream};
 # #[derive(Default,SimpleObject)]
 # struct Query { a: i32 }

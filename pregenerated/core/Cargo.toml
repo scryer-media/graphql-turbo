@@ -1,14 +1,14 @@
 [package]
 authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
 categories = ["network-programming", "asynchronous"]
-description = "Shared format of pre-generated async-graphql macro output"
-documentation = "https://docs.rs/async-graphql/"
+description = "Shared format of pre-generated graphql-turbo macro output"
+documentation = "https://docs.rs/graphql-turbo/"
 edition = "2024"
-homepage = "https://github.com/async-graphql/async-graphql"
+homepage = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
-name = "async-graphql-pregenerated-core"
-repository = "https://github.com/async-graphql/async-graphql"
+name = "graphql-turbo-pregenerated-core"
+repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0-rc.5"
 
 [dependencies]

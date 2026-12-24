@@ -3,7 +3,7 @@
 /// # Examples
 ///
 /// ```rust
-/// use async_graphql::*;
+/// use graphql_turbo::*;
 ///
 /// struct Query;
 ///

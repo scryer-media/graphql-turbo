@@ -7,7 +7,7 @@ use crate::{InputValueResult, JsonWriter, Value};
 /// # Examples
 ///
 /// ```rust
-/// use async_graphql::*;
+/// use graphql_turbo::*;
 ///
 /// struct MyInt(i32);
 ///
@@ -60,7 +60,7 @@ pub trait ScalarType: Sized + Send {
 /// # Examples
 ///
 /// ```rust
-/// use async_graphql::*;
+/// use graphql_turbo::*;
 /// use serde::{Serialize, Deserialize};
 /// use std::collections::HashMap;
 ///

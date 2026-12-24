@@ -1,4 +1,4 @@
-/// A macro of async-graphql.
+/// A macro of graphql-turbo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MacroKind {
     ComplexObject,

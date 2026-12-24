@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use async_graphql::{EmptyMutation, EmptySubscription, Object, Request, Schema, Variables};
+use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Request, Schema, Variables};
 
 struct Counting;
 

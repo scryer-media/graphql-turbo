@@ -39,7 +39,7 @@ pub fn get_crate_path(crate_path: &Option<syn::Path>, internal: bool) -> syn::Pa
     } else if let Some(path) = crate_path {
         path.clone()
     } else {
-        parse_quote! { ::async_graphql }
+        parse_quote! { ::graphql_turbo }
     }
 }
 
