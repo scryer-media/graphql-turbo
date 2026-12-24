@@ -41,6 +41,7 @@ that commit. async-graphql's own changelog continues below.
 - The code generator is a library, `async-graphql-codegen`.
   `async-graphql-derive` calls it.
 - The `regex` validator needs the `regex` feature, which is off by default.
+- `dynamic-schema` and `graphiql` are off by default.
 - The macros of `futures-util` are not built.
 - `askama` is gone. The GraphiQL page is filled in by a few lines of code.
 - `pest` is used without `std`, so no C toolchain wrapper is built to measure the
