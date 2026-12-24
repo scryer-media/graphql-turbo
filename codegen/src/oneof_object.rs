@@ -1,5 +1,5 @@
 use darling::ast::{Data, Style};
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, Type};
 
@@ -65,12 +65,11 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
     let mut put_fields = Vec::new();
     // The static table's fields, `None` once one cannot be static.
     let self_type: Type = syn::parse_quote!(#ident);
-    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
-        (object_args.generics.params.is_empty()
-            && object_args.concretes.is_empty()
-            && !object_args.name_type
-            && object_args.directives.is_empty())
-        .then(Vec::new);
+    let mut static_fields: Option<Vec<TokenStream>> = (object_args.generics.params.is_empty()
+        && object_args.concretes.is_empty()
+        && !object_args.name_type
+        && object_args.directives.is_empty())
+    .then(Vec::new);
 
     for variant in s {
         let enum_name = &variant.ident;
@@ -417,5 +416,5 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
         quote!(#(#code)*)
     };
 
-    Ok(expanded.into())
+    Ok(expanded)
 }

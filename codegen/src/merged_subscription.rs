@@ -1,6 +1,6 @@
 use darling::ast::Data;
-use proc_macro::TokenStream;
 use proc_macro2::Span;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, LitInt};
 
@@ -50,7 +50,7 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
 
     let types: Vec<_> = s.fields.iter().map(|field| &field.ty).collect();
 
-    let create_field_stream: proc_macro2::TokenStream = (0..types.len())
+    let create_field_stream: TokenStream = (0..types.len())
         .map(|i| {
             let n = LitInt::new(&i.to_string(), Span::call_site());
             quote!(.or_else(|| #crate_name::SubscriptionType::create_field_stream(&self.#n, ctx)))
@@ -111,5 +111,5 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
             }
         }
     };
-    Ok(expanded.into())
+    Ok(expanded)
 }

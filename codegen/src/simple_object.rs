@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use darling::ast::Data;
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, Ident, LifetimeParam, Path, Type, ext::IdentExt, visit::Visit};
 
@@ -106,12 +106,11 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
 
     // The static table's fields, `None` once something cannot be static.
     let self_type: Type = syn::parse_quote!(#ident);
-    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
-        (object_args.generics.params.is_empty()
-            && object_args.concretes.is_empty()
-            && !object_args.name_type
-            && object_args.directives.is_empty())
-        .then(Vec::new);
+    let mut static_fields: Option<Vec<TokenStream>> = (object_args.generics.params.is_empty()
+        && object_args.concretes.is_empty()
+        && !object_args.name_type
+        && object_args.directives.is_empty())
+    .then(Vec::new);
 
     // Before processing the fields, we generate the derived fields
     for field in &s.fields {
@@ -124,7 +123,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             if derived.name.is_some() && derived.into.is_some() {
                 let name = derived.name.clone().unwrap();
                 let into = match syn::parse2::<Type>(
-                    proc_macro2::TokenStream::from_str(&derived.into.clone().unwrap()).unwrap(),
+                    TokenStream::from_str(&derived.into.clone().unwrap()).unwrap(),
                 ) {
                     Ok(e) => e,
                     _ => {
@@ -937,5 +936,5 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         quote!(#(#code)*)
     };
 
-    Ok(expanded.into())
+    Ok(expanded)
 }

@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
-use proc_macro::TokenStream;
 use proc_macro2::Ident;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
     Block, Error, FnArg, GenericArgument, ImplItem, ImplItemFn, ItemImpl, Pat, PathArguments,
@@ -38,7 +38,7 @@ pub fn generate(
         Type::Path(_) => Some(item_impl.self_ty.as_ref().clone()),
         _ => None,
     };
-    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
+    let mut static_fields: Option<Vec<TokenStream>> =
         (generics.params.is_empty() && self_type.is_some()).then(Vec::new);
 
     // Computation of the derived fields
@@ -54,7 +54,7 @@ pub fn generate(
                 {
                     let base_function_name = &method.sig.ident;
                     let with = derived.with;
-                    let into = Type::Verbatim(proc_macro2::TokenStream::from_str(&into).unwrap());
+                    let into = Type::Verbatim(TokenStream::from_str(&into).unwrap());
 
                     let mut new_impl = method.clone();
                     new_impl.sig.ident = name;
@@ -575,7 +575,7 @@ pub fn generate(
             let field_ident = &method.sig.ident;
             // A method returning a plain value is called as written and its value wrapped
             // here, rather than rewriting its body into a nested async block.
-            let batch_call = |objects: proc_macro2::TokenStream| {
+            let batch_call = |objects: TokenStream| {
                 let call = quote!(Self::#field_ident(#objects, ctx, #(#use_params),*).await);
                 match &ty {
                     OutputType::Value(_) => quote!(#call),
@@ -722,8 +722,6 @@ pub fn generate(
     });
 
     let expanded = quote! {
-        #item_impl
-
         #[allow(clippy::all, clippy::pedantic)]
         impl #generics #crate_name::ComplexObject for #self_ty #where_clause {
             #field_list
@@ -737,7 +735,7 @@ pub fn generate(
         }
     };
 
-    Ok(expanded.into())
+    Ok(expanded)
 }
 
 /// Takes the first parameter of a `batch` resolver, the objects, and puts a

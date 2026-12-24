@@ -1,7 +1,6 @@
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use darling::FromMeta;
-use proc_macro_crate::{FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{
@@ -40,12 +39,7 @@ pub fn get_crate_path(crate_path: &Option<syn::Path>, internal: bool) -> syn::Pa
     } else if let Some(path) = crate_path {
         path.clone()
     } else {
-        let name = match crate_name("async-graphql") {
-            Ok(FoundCrate::Name(name)) => name,
-            Ok(FoundCrate::Itself) | Err(_) => "async_graphql".to_string(),
-        };
-        let ident = Ident::new(&name, Span::call_site());
-        parse_quote! { ::#ident }
+        parse_quote! { ::async_graphql }
     }
 }
 
@@ -222,10 +216,10 @@ pub fn visible_fn(visible: &Option<Visible>) -> TokenStream {
     }
 }
 
-pub fn parse_complexity_expr(expr: Expr) -> GeneratorResult<(HashSet<String>, Expr)> {
+pub fn parse_complexity_expr(expr: Expr) -> GeneratorResult<(BTreeSet<String>, Expr)> {
     #[derive(Default)]
     struct VisitComplexityExpr {
-        variables: HashSet<String>,
+        variables: BTreeSet<String>,
     }
 
     impl<'a> Visit<'a> for VisitComplexityExpr {

@@ -1,4 +1,4 @@
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use quote::quote;
 
 use crate::{
@@ -18,5 +18,5 @@ pub fn generate(desc_args: &args::Description) -> GeneratorResult<TokenStream> {
             }
         }
     };
-    Ok(expanded.into())
+    Ok(expanded)
 }

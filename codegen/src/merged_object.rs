@@ -1,6 +1,6 @@
 use darling::ast::Data;
-use proc_macro::TokenStream;
 use proc_macro2::Span;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, LitInt};
 
@@ -14,9 +14,9 @@ use crate::{
 
 /// Build a balanced binary tree of `MergedObject` type expressions.
 pub(crate) fn build_merge_tree_type(
-    crate_name: &proc_macro2::TokenStream,
-    items: &[proc_macro2::TokenStream],
-) -> proc_macro2::TokenStream {
+    crate_name: &TokenStream,
+    items: &[TokenStream],
+) -> TokenStream {
     match items.len() {
         0 => quote! { #crate_name::MergedObjectTail },
         1 => {
@@ -205,5 +205,5 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
 
         impl #impl_generics #crate_name::ObjectType for #ident #ty_generics #where_clause {}
     };
-    Ok(expanded.into())
+    Ok(expanded)
 }

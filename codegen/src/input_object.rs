@@ -1,5 +1,5 @@
 use darling::ast::Data;
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, ext::IdentExt};
 
@@ -77,12 +77,11 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
     let mut federation_fields = Vec::new();
     // The static table's fields, `None` once one cannot be static.
     let self_type: syn::Type = syn::parse_quote!(#ident);
-    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
-        (object_args.generics.params.is_empty()
-            && object_args.concretes.is_empty()
-            && !object_args.name_type
-            && object_args.directives.is_empty())
-        .then(Vec::new);
+    let mut static_fields: Option<Vec<TokenStream>> = (object_args.generics.params.is_empty()
+        && object_args.concretes.is_empty()
+        && !object_args.name_type
+        && object_args.directives.is_empty())
+    .then(Vec::new);
 
     // Without flattened fields, which read the whole object, each field's
     // value is moved out of the object rather than cloned.
@@ -545,5 +544,5 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
         quote!(#(#code)*)
     };
 
-    Ok(expanded.into())
+    Ok(expanded)
 }

@@ -1,4 +1,4 @@
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{FnArg, ItemFn, Pat, ext::IdentExt};
 
@@ -202,5 +202,5 @@ pub fn generate(
         }
     };
 
-    Ok(expanded.into())
+    Ok(expanded)
 }

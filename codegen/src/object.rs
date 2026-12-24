@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
-use proc_macro::TokenStream;
 use proc_macro2::Ident;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
     Block, Error, Expr, FnArg, ImplItem, ItemImpl, Pat, PatIdent, ReturnType, Token, Type,
@@ -96,14 +96,13 @@ pub fn generate(
         Type::Path(_) => Some(item_impl.self_ty.as_ref().clone()),
         _ => None,
     };
-    let mut static_fields: Option<Vec<proc_macro2::TokenStream>> =
-        (item_impl.generics.params.is_empty()
-            && self_type.is_some()
-            && object_args.concretes.is_empty()
-            && !object_args.name_type
-            && object_args.directives.is_empty()
-            && !object_args.use_type_description)
-            .then(Vec::new);
+    let mut static_fields: Option<Vec<TokenStream>> = (item_impl.generics.params.is_empty()
+        && self_type.is_some()
+        && object_args.concretes.is_empty()
+        && !object_args.name_type
+        && object_args.directives.is_empty()
+        && !object_args.use_type_description)
+        .then(Vec::new);
 
     // Computation of the derived fields
     let mut derived_impls = vec![];
@@ -118,7 +117,7 @@ pub fn generate(
                 {
                     let base_function_name = &method.sig.ident;
                     let with = derived.with;
-                    let into = Type::Verbatim(proc_macro2::TokenStream::from_str(&into).unwrap());
+                    let into = Type::Verbatim(TokenStream::from_str(&into).unwrap());
 
                     let mut new_impl = method.clone();
                     new_impl.sig.ident = name;
@@ -1004,8 +1003,6 @@ pub fn generate(
 
     let expanded = if object_args.concretes.is_empty() {
         quote! {
-            #item_impl
-
             #[doc(hidden)]
             #[allow(non_upper_case_globals, unused_attributes, unused_qualifications)]
             const _: () = {
@@ -1062,8 +1059,6 @@ pub fn generate(
         let mut codes = Vec::new();
 
         codes.push(quote! {
-            #item_impl
-
             #[doc(hidden)]
             #[allow(non_upper_case_globals, unused_attributes, unused_qualifications)]
             const _: () = {
@@ -1159,12 +1154,10 @@ pub fn generate(
         quote!(#(#codes)*)
     };
 
-    Ok(expanded.into())
+    Ok(expanded)
 }
 
-fn generate_field_match(
-    resolvers: Vec<proc_macro2::TokenStream>,
-) -> GeneratorResult<proc_macro2::TokenStream> {
+fn generate_field_match(resolvers: Vec<TokenStream>) -> GeneratorResult<TokenStream> {
     if resolvers.is_empty() {
         return Ok(quote!());
     }
@@ -1180,7 +1173,7 @@ fn generate_field_match(
 fn generate_parameter_extraction(
     crate_name: &syn::Path,
     parameter: &FieldResolverParameter,
-) -> GeneratorResult<proc_macro2::TokenStream> {
+) -> GeneratorResult<TokenStream> {
     let FieldResolverParameter {
         ty,
         name,
@@ -1229,5 +1222,5 @@ struct FieldResolverParameter<'a> {
     validator: &'a Option<Validators>,
     ident: PatIdent,
     name: String,
-    default: Option<proc_macro2::TokenStream>,
+    default: Option<TokenStream>,
 }

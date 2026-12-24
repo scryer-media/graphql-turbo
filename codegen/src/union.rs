@@ -2,7 +2,7 @@ use core::panic;
 use std::collections::HashSet;
 
 use darling::ast::{Data, Style};
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, LifetimeParam, Type, visit::Visit, visit_mut::VisitMut};
 
@@ -506,5 +506,5 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
         quote!(#(#code)*)
     };
 
-    Ok(expanded.into())
+    Ok(expanded)
 }

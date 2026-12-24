@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use darling::ast::{Data, Style};
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use proc_macro2::{Ident, Span};
 use quote::quote;
 use syn::{Error, Type, visit_mut::VisitMut};
@@ -24,7 +24,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
     let type_params = interface_args.generics.type_params().collect::<Vec<_>>();
     let (impl_generics, ty_generics, where_clause) = interface_args.generics.split_for_impl();
 
-    let type_params_with_bounds: Vec<proc_macro2::TokenStream> = type_params
+    let type_params_with_bounds: Vec<TokenStream> = type_params
         .iter()
         .map(|tp| {
             let ident = &tp.ident;
@@ -584,5 +584,5 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
 
         impl #impl_generics #crate_name::InterfaceType for #ident #ty_generics #where_clause {}
     };
-    Ok(expanded.into())
+    Ok(expanded)
 }

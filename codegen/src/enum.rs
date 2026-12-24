@@ -1,5 +1,5 @@
 use darling::ast::Data;
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, ext::IdentExt};
 
@@ -65,7 +65,7 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
     let mut schema_enum_items = Vec::new();
     let mut schema_enum_directives = Vec::new();
     // The static table's values, `None` once one cannot be static.
-    let mut static_values: Option<Vec<proc_macro2::TokenStream>> =
+    let mut static_values: Option<Vec<TokenStream>> =
         (!enum_args.name_type && enum_args.directives.is_empty()).then(Vec::new);
 
     for variant in e {
@@ -410,5 +410,5 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
         #remote_conversion
         #display
     };
-    Ok(expanded.into())
+    Ok(expanded)
 }

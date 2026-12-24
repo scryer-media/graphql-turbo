@@ -132,6 +132,8 @@ members = [
   "value",
   "parser",
   "derive",
+  "codegen",
+  "pregenerated/core",
   "integrations/poem",
   "integrations/actix-web",
   "integrations/rocket",
@@ -145,8 +147,10 @@ members = [
 
 [workspace.dependencies]
 async-graphql = { path = ".", version = "8.0.0-rc.5", default-features = false }
+async-graphql-codegen = { path = "codegen", version = "8.0.0-rc.5" }
 async-graphql-derive = { path = "derive", version = "8.0.0-rc.5" }
 async-graphql-parser = { path = "parser", version = "8.0.0-rc.5" }
+async-graphql-pregenerated-core = { path = "pregenerated/core", version = "8.0.0-rc.5" }
 async-graphql-value = { path = "value", version = "8.0.0-rc.5" }
 
 

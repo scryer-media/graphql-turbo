@@ -1,4 +1,4 @@
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ItemImpl;
 
@@ -68,8 +68,6 @@ pub fn generate(
     let ready_resolve =
         gen_ready_resolve(&crate_name, quote!(#crate_name::ScalarType::to_value(self)));
     let expanded = quote! {
-        #item_impl
-
         #[allow(clippy::all, clippy::pedantic)]
         impl #generic #crate_name::InputType for #self_ty #where_clause {
             type RawValueType = Self;
@@ -138,5 +136,5 @@ pub fn generate(
             #ready_resolve
         }
     };
-    Ok(expanded.into())
+    Ok(expanded)
 }

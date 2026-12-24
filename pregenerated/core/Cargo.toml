@@ -1,0 +1,15 @@
+[package]
+authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
+categories = ["network-programming", "asynchronous"]
+description = "Shared format of pre-generated async-graphql macro output"
+documentation = "https://docs.rs/async-graphql/"
+edition = "2024"
+homepage = "https://github.com/async-graphql/async-graphql"
+keywords = ["futures", "async", "graphql"]
+license = "MIT OR Apache-2.0"
+name = "async-graphql-pregenerated-core"
+repository = "https://github.com/async-graphql/async-graphql"
+version = "8.0.0-rc.5"
+
+[dependencies]
+proc-macro2 = "1.0.79"

@@ -1,4 +1,4 @@
-use proc_macro::TokenStream;
+use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
     Block, Error, ImplItem, ItemImpl, ReturnType, Type, TypeImplTrait, TypeParamBound,
@@ -440,8 +440,6 @@ pub fn generate(
     let field_count = schema_fields.len();
 
     let expanded = quote! {
-        #item_impl
-
         #[allow(clippy::all, clippy::pedantic)]
         #[allow(unused_braces, unused_variables)]
         impl #generics #crate_name::SubscriptionType for #self_ty #where_clause {
@@ -485,5 +483,5 @@ pub fn generate(
         }
     };
 
-    Ok(expanded.into())
+    Ok(expanded)
 }
