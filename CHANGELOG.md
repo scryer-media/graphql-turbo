@@ -75,6 +75,9 @@ that commit. async-graphql's own changelog continues below.
 
 ### Integrations
 
+- Subscriptions over WebSockets need the new `ws` feature of the axum and
+  actix-web integrations, which is off by default. The multipart subscriptions
+  over HTTP do not.
 - The fork supports axum and actix-web.
 - `async-graphql-poem`, `async-graphql-rocket` and `async-graphql-warp` are
   removed; they are not carried by the fork.
