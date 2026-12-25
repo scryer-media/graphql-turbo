@@ -46,9 +46,21 @@ let app: Router = Router::new()
 
 ## Status and content type
 
-The header `Accept` of the request decides on both. A client that names `application/graphql-response+json` gets that type, and status 400 for a request that is refused before it is executed, such as one with a syntax error, an unknown field or a wrong variable. Every other client gets `application/json`, and status 200 for these requests. A request that was executed has status 200 in both, also if some of its fields failed. A client that takes neither type is refused with status 406.
+A request that was executed has status 200, also if some of its fields failed. One that is refused before that has the same status for every client:
 
-What is no GraphQL request at all has the status of its error in both types, such as 400 for a body that is not JSON. The response is a GraphQL response with the error, and `extensions.code` says which one it is.
+| Status | When |
+| --- | --- |
+| 400 | The body is not JSON, or the document does not parse. |
+| 422 | The JSON is no GraphQL request, for example because it has no `query`, or the document, the variables or the name of the operation do not fit the schema. |
+| 405, 406, 415 | The method, the `Accept` header or the content type of the request is not supported. |
+
+The response is always a GraphQL response, and `extensions.code` says which error it is. A batch has status 200 with a result for each of its requests, unless all of it is refused.
+
+The header `Accept` decides on the content type. A client that names `application/graphql-response+json` gets that type if it does not prefer `application/json`, which is what every other client gets for a response with status 200. An error is sent as `application/graphql-response+json` to every client that accepts it, also with `*/*` or without the header, and as `application/json` only to the others.
+
+Status 200 for a response with both `data` and `errors` is deliberate: the draft of GraphQL over HTTP also names 294 for these, but that status is not registered, and the draft itself has examples with 200.
+
+Some clients take any status but 200 for a failure of the network, and do not show the errors in the body. For these, `RequestOptions::default().legacy_status(true)` answers every GraphQL request that could be read with status 200 if the response is `application/json`.
 
 ## Subscription example
 

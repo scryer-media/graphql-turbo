@@ -725,6 +725,10 @@ pub enum ParseRequestError {
     /// The request's syntax was invalid.
     InvalidRequest(Box<dyn std::error::Error + Send + Sync>),
 
+    /// The syntax is right, but it is not a GraphQL request: for example it has no
+    /// `query`, or the `query` is not a string.
+    NotARequest(Box<dyn std::error::Error + Send + Sync>),
+
     /// The request's files map was invalid.
     InvalidFilesMap(Box<dyn std::error::Error + Send + Sync>),
 
@@ -798,6 +802,10 @@ impl ParseRequestError {
                 http::StatusCode::UNSUPPORTED_MEDIA_TYPE
             }
             Self::UnsupportedMethod => http::StatusCode::METHOD_NOT_ALLOWED,
+            // These could be read, but are nothing that the server takes.
+            Self::NotARequest(_) | Self::UnsupportedBatch | Self::BatchTooLarge(_) => {
+                http::StatusCode::UNPROCESSABLE_ENTITY
+            }
             Self::Io(_)
             | Self::InvalidRequest(_)
             | Self::InvalidFilesMap(_)
@@ -805,8 +813,6 @@ impl ParseRequestError {
             | Self::MissingMapPart
             | Self::NotUpload
             | Self::MissingFiles
-            | Self::UnsupportedBatch
-            | Self::BatchTooLarge(_)
             | Self::MissingPreflightHeader => http::StatusCode::BAD_REQUEST,
             #[cfg(feature = "multipart")]
             Self::InvalidMultipart(_) => http::StatusCode::BAD_REQUEST,
@@ -817,7 +823,7 @@ impl ParseRequestError {
     #[must_use]
     pub fn code(&self) -> ErrorCode {
         match self {
-            Self::Io(_) | Self::InvalidRequest(_) => ErrorCode::BadRequest,
+            Self::Io(_) | Self::InvalidRequest(_) | Self::NotARequest(_) => ErrorCode::BadRequest,
             Self::InvalidFilesMap(_)
             | Self::MissingOperatorsPart
             | Self::MissingMapPart
@@ -906,7 +912,9 @@ impl Display for ParseRequestError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Io(err) => return Display::fmt(err, f),
-            Self::InvalidRequest(err) => return write!(f, "Invalid request: {err}"),
+            Self::InvalidRequest(err) | Self::NotARequest(err) => {
+                return write!(f, "Invalid request: {err}");
+            }
             Self::InvalidFilesMap(err) => return write!(f, "Invalid files map: {err}"),
             #[cfg(feature = "multipart")]
             Self::InvalidMultipart(err) => return write!(f, "Invalid multipart data: {err}"),

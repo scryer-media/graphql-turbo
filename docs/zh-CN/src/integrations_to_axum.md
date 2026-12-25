@@ -46,9 +46,21 @@ let app: Router = Router::new()
 
 ## 状态码和内容类型
 
-两者都由请求头 `Accept` 决定。写明 `application/graphql-response+json` 的客户端会得到该类型；如果请求在执行之前就被拒绝，例如语法错误、未知字段或变量错误，状态码为 400。其它客户端得到 `application/json`，此类请求的状态码为 200。已经执行的请求在两种类型下状态码都是 200，即使其中一些字段失败。两种类型都不接受的客户端会以状态码 406 拒绝。
+已经执行的请求状态码为 200，即使其中一些字段失败。在执行之前就被拒绝的请求，对所有客户端使用相同的状态码：
 
-根本不是 GraphQL 请求的内容，在两种类型下都使用该错误自己的状态码，例如请求体不是 JSON 时为 400。响应是包含该错误的 GraphQL 响应，`extensions.code` 说明是哪一种错误。
+| 状态码 | 情况 |
+| --- | --- |
+| 400 | 请求体不是 JSON，或者文档无法解析。 |
+| 422 | JSON 不是 GraphQL 请求，例如没有 `query`；或者文档、变量或操作名称与 schema 不符。 |
+| 405、406、415 | 不支持请求的方法、`Accept` 请求头或内容类型。 |
+
+响应始终是 GraphQL 响应，`extensions.code` 说明是哪一种错误。批次的状态码为 200，其中每个请求都有自己的结果，除非整个批次被拒绝。
+
+内容类型由请求头 `Accept` 决定。写明 `application/graphql-response+json` 且不更偏好 `application/json` 的客户端会得到该类型；其它客户端在状态码为 200 时得到 `application/json`。只要客户端接受 `application/graphql-response+json`，包括使用 `*/*` 或没有该请求头的情况，错误就以该类型发送；只有不接受它的客户端才会得到 `application/json`。
+
+同时包含 `data` 和 `errors` 的响应有意使用状态码 200：GraphQL over HTTP 草案还为此提到了 294，但该状态码没有注册，而且草案自己的示例使用 200。
+
+有些客户端把 200 以外的状态码都当作网络故障，不显示响应体中的错误。对于这些客户端，`RequestOptions::default().legacy_status(true)` 会在响应为 `application/json` 时，以状态码 200 回应每个能够读取的 GraphQL 请求。
 
 ## 订阅例子
 

@@ -1,28 +1,43 @@
 use super::{RequestOptions, is_accept_multipart_mixed};
 use crate::{ParseRequestError, Response};
 
-/// The content type of a GraphQL response, which also decides on its status.
+const GRAPHQL_RESPONSE: &str = "application/graphql-response+json; charset=utf-8";
+const JSON: &str = "application/json; charset=utf-8";
+
+/// Which content type a GraphQL response has.
 ///
-/// See the [specification](https://graphql.github.io/graphql-over-http/draft/).
+/// The one of a response with a status from 200 to 299 is what the client prefers.
+/// For any other status it is `application/graphql-response+json` if the client
+/// accepts that at all, as the
+/// [specification](https://graphql.github.io/graphql-over-http/draft/) wants it: with
+/// `application/json` such a response could be one of a proxy that knows nothing
+/// of GraphQL.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ResponseFormat {
-    /// `application/graphql-response+json`. The status is 400 if the request
-    /// was refused before it was executed, so the response has no `data`.
+    /// `application/graphql-response+json`, whatever the status is.
     GraphqlResponse,
-    /// `application/json`, for the clients that do not know the other type. The
-    /// status is 200 for every GraphQL request, also if it was refused, because
-    /// such a client may not read the body of anything else.
+    /// `application/json`, but `application/graphql-response+json` if the status
+    /// is that of an error. This is for a client that accepts both and does not
+    /// prefer the second one.
     #[default]
     Json,
+    /// `application/json`, whatever the status is, for a client that does not
+    /// accept the other type.
+    JsonOnly,
+    /// `application/json`, and status 200 for every GraphQL request that could be
+    /// read, also if it was refused. See
+    /// [`RequestOptions::legacy_status`](super::RequestOptions::legacy_status).
+    LegacyJson,
 }
 
 impl ResponseFormat {
-    /// The value of the header `Content-Type`.
+    /// The value of the header `Content-Type` for a response with this status.
     #[must_use]
-    pub const fn content_type(self) -> &'static str {
+    pub fn content_type(self, status: http::StatusCode) -> &'static str {
         match self {
-            Self::GraphqlResponse => "application/graphql-response+json",
-            Self::Json => "application/json",
+            Self::Json if status.is_success() => JSON,
+            Self::Json | Self::GraphqlResponse => GRAPHQL_RESPONSE,
+            Self::JsonOnly | Self::LegacyJson => JSON,
         }
     }
 }
@@ -35,7 +50,7 @@ impl ResponseFormat {
 /// have the same one, it is `application/graphql-response+json` if the client
 /// names that type, and otherwise `application/json`: a client that takes
 /// anything does not say that it knows the newer type. That is also what a request
-/// without the header gets.
+/// without the header gets. [`ResponseFormat`] says what is different for errors.
 ///
 /// # Errors
 ///
@@ -69,7 +84,8 @@ fn decide<'a>(
         }
     }
     if !any {
-        return Ok(ResponseFormat::Json);
+        graphql.weight = 1;
+        json.weight = 1;
     }
     if graphql.weight == 0 && json.weight == 0 {
         return if mixed || !opts.accept_check {
@@ -82,6 +98,10 @@ fn decide<'a>(
     Ok(
         if graphql.weight > json.weight || (graphql.weight == json.weight && named) {
             ResponseFormat::GraphqlResponse
+        } else if opts.legacy_status {
+            ResponseFormat::LegacyJson
+        } else if graphql.weight == 0 {
+            ResponseFormat::JsonOnly
         } else {
             ResponseFormat::Json
         },
@@ -215,6 +235,7 @@ mod tests {
 
     const GRAPHQL: Option<ResponseFormat> = Some(ResponseFormat::GraphqlResponse);
     const JSON: Option<ResponseFormat> = Some(ResponseFormat::Json);
+    const JSON_ONLY: Option<ResponseFormat> = Some(ResponseFormat::JsonOnly);
 
     fn format(accept: &[&str]) -> Option<ResponseFormat> {
         match response_format(accept.iter().copied(), &RequestOptions::default()) {
@@ -229,7 +250,7 @@ mod tests {
         for (accept, expected) in [
             ("", JSON),
             (" , ", JSON),
-            ("application/json", JSON),
+            ("application/json", JSON_ONLY),
             ("application/graphql-response+json", GRAPHQL),
             ("Application/GraphQL-Response+JSON", GRAPHQL),
             ("application/graphql-response+json; charset=utf-8", GRAPHQL),
@@ -258,13 +279,14 @@ mod tests {
             ),
             ("application/graphql-response+json;q=0.1, */*", JSON),
             ("application/json;q=0.1, */*;q=0.2", GRAPHQL),
-            ("application/json;q=0.001", JSON),
+            ("application/json;q=0.001", JSON_ONLY),
             // Wildcards.
             ("*/*", JSON),
             ("application/*", JSON),
             ("text/html,application/xml;q=0.9,*/*;q=0.8", JSON),
             ("*/*, application/json;q=0", GRAPHQL),
-            ("application/*;q=0, application/json", JSON),
+            ("application/*;q=0, application/json", JSON_ONLY),
+            ("*/*, application/graphql-response+json;q=0", JSON_ONLY),
             // Neither is accepted.
             ("text/html", None),
             ("text/*", None),
@@ -299,9 +321,47 @@ mod tests {
             response_format(["text/event-stream"], &off).ok(),
             Some(ResponseFormat::GraphqlResponse)
         );
-        assert_eq!(
-            response_format(["application/json"], &off).ok(),
-            Some(ResponseFormat::Json)
-        );
+        assert_eq!(response_format(["application/json"], &off).ok(), JSON_ONLY);
+    }
+
+    #[test]
+    fn a_server_can_keep_the_old_status() {
+        let legacy = RequestOptions::default().legacy_status(true);
+        for (accept, expected) in [
+            ("application/json", Some(ResponseFormat::LegacyJson)),
+            ("*/*", Some(ResponseFormat::LegacyJson)),
+            ("", Some(ResponseFormat::LegacyJson)),
+            ("application/graphql-response+json", GRAPHQL),
+            ("text/html", None),
+        ] {
+            assert_eq!(
+                response_format([accept], &legacy).ok(),
+                expected,
+                "{accept}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_type_of_an_error_is_the_newer_one_where_it_is_accepted() {
+        for (format, ok, error) in [
+            (
+                ResponseFormat::GraphqlResponse,
+                GRAPHQL_RESPONSE,
+                GRAPHQL_RESPONSE,
+            ),
+            (ResponseFormat::Json, super::JSON, GRAPHQL_RESPONSE),
+            (ResponseFormat::JsonOnly, super::JSON, super::JSON),
+            (ResponseFormat::LegacyJson, super::JSON, super::JSON),
+        ] {
+            assert_eq!(format.content_type(http::StatusCode::OK), ok);
+            for status in [
+                http::StatusCode::BAD_REQUEST,
+                http::StatusCode::UNPROCESSABLE_ENTITY,
+                http::StatusCode::INTERNAL_SERVER_ERROR,
+            ] {
+                assert_eq!(format.content_type(status), error, "{format:?}");
+            }
+        }
     }
 }

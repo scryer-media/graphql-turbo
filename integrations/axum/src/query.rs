@@ -193,10 +193,10 @@ mod tests {
     #[test]
     fn get_only_executes_queries() {
         for (accept, content_type) in [
-            ("application/json", "application/json"),
+            ("application/json", "application/json; charset=utf-8"),
             (
                 r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#,
-                "application/graphql-response+json",
+                "application/graphql-response+json; charset=utf-8",
             ),
         ] {
             assert_eq!(call(accept, "%7Bvalue%7D").status(), 200);
@@ -210,6 +210,7 @@ mod tests {
     /// Calls the service and returns the status, the content type, whether there
     /// is `data` and the code of the first error.
     fn exchange(
+        options: &[RequestOptions],
         accept: Option<&str>,
         method: &str,
         content_type: &str,
@@ -223,6 +224,9 @@ mod tests {
             request = request.header("accept", accept);
         }
         let mut service = GraphQL::new(Schema::new(Query, Mutation, EmptySubscription));
+        if let [options] = options {
+            service = service.options(options.clone());
+        }
         let response = service
             .call(request.body(Body::from(body)).unwrap())
             .now_or_never()
@@ -252,71 +256,88 @@ mod tests {
 
     #[test]
     fn status_and_type_follow_accept() {
-        const NEW: &str = "application/graphql-response+json";
-        const OLD: &str = "application/json";
-        for (accept, content_type) in [
-            (Some(NEW), NEW),
+        const NEW: &str = "application/graphql-response+json; charset=utf-8";
+        const OLD: &str = "application/json; charset=utf-8";
+        const SENT: &str = "application/json";
+        // The type of a response with data, and of an error.
+        for (accept, data_type, error_type) in [
+            (Some("application/graphql-response+json"), NEW, NEW),
             (
                 Some("application/graphql-response+json, application/json;q=0.9"),
                 NEW,
+                NEW,
             ),
-            (Some(OLD), OLD),
-            (Some("*/*"), OLD),
-            (None, OLD),
+            (Some("application/json"), OLD, OLD),
+            (
+                Some("application/json, application/graphql-response+json;q=0.9"),
+                OLD,
+                NEW,
+            ),
+            (Some("*/*"), OLD, NEW),
+            (None, OLD, NEW),
         ] {
-            let refused = if content_type == NEW { 400 } else { 200 };
-            for (method, sent, body, status, data, code) in [
-                ("POST", OLD, r#"{"query":"{ value }"}"#, 200, true, None),
-                ("POST", OLD, r#"{"query":"{ fails }"}"#, 200, true, None),
+            for (method, sent, body, status, code) in [
+                ("POST", SENT, r#"{"query":"{ value }"}"#, 200, None),
                 (
                     "POST",
-                    OLD,
+                    SENT,
+                    r#"{"query":"{ value }","more":[{}]}"#,
+                    200,
+                    None,
+                ),
+                ("POST", SENT, r#"{"query":"{ fails }"}"#, 200, None),
+                (
+                    "POST",
+                    SENT,
                     r#"{"query":"{"}"#,
-                    refused,
-                    false,
+                    400,
                     Some("GRAPHQL_PARSE_FAILED"),
                 ),
                 (
                     "POST",
-                    OLD,
+                    SENT,
                     r#"{"query":"{ no }"}"#,
-                    refused,
-                    false,
+                    422,
                     Some("GRAPHQL_VALIDATION_FAILED"),
                 ),
                 (
                     "POST",
-                    OLD,
+                    SENT,
                     r#"{"query":"query($a:Int!){ value(a:$a) }"}"#,
-                    refused,
-                    false,
+                    422,
                     Some("BAD_USER_INPUT"),
                 ),
                 (
                     "POST",
-                    OLD,
+                    SENT,
                     r#"{"query":"{ value }","operationName":"A"}"#,
-                    refused,
-                    false,
+                    422,
                     Some("OPERATION_RESOLUTION_FAILURE"),
                 ),
-                ("POST", OLD, "{", 400, false, Some("BAD_REQUEST")),
-                ("PUT", OLD, "{}", 405, false, Some("METHOD_NOT_ALLOWED")),
+                ("POST", SENT, "{", 400, Some("BAD_REQUEST")),
+                ("POST", SENT, "{}", 422, Some("BAD_REQUEST")),
+                ("POST", SENT, r#"{"query":1}"#, 422, Some("BAD_REQUEST")),
+                ("POST", SENT, "[]", 422, Some("BAD_REQUEST")),
+                ("PUT", SENT, "{}", 405, Some("METHOD_NOT_ALLOWED")),
                 (
                     "POST",
                     "text/plain",
                     "{}",
                     415,
-                    false,
                     Some("UNSUPPORTED_MEDIA_TYPE"),
                 ),
             ] {
+                let content_type = if code.is_none() {
+                    data_type
+                } else {
+                    error_type
+                };
                 assert_eq!(
-                    exchange(accept, method, sent, body),
+                    exchange(&[], accept, method, sent, body),
                     (
                         status,
                         content_type.to_string(),
-                        data,
+                        code.is_none(),
                         code.map(ToString::to_string)
                     ),
                     "{accept:?} {method} {body}"
@@ -324,13 +345,67 @@ mod tests {
             }
         }
         assert_eq!(
-            exchange(Some("text/html"), "POST", OLD, r#"{"query":"{ value }"}"#),
+            exchange(
+                &[],
+                Some("text/html"),
+                "POST",
+                SENT,
+                r#"{"query":"{ value }"}"#
+            ),
             (
                 406,
                 NEW.to_string(),
                 false,
                 Some("NOT_ACCEPTABLE".to_string())
             )
+        );
+    }
+
+    #[test]
+    fn a_server_can_keep_the_old_status() {
+        const SENT: &str = "application/json";
+        let options = [RequestOptions::default()
+            .legacy_status(true)
+            .max_batch_size(1)];
+        for (accept, body, status, code) in [
+            ("*/*", r#"{"query":"{"}"#, 200, "GRAPHQL_PARSE_FAILED"),
+            (
+                SENT,
+                r#"{"query":"{ no }"}"#,
+                200,
+                "GRAPHQL_VALIDATION_FAILED",
+            ),
+            // These are no GraphQL requests.
+            (SENT, "{", 400, "BAD_REQUEST"),
+            (SENT, "{}", 422, "BAD_REQUEST"),
+            (
+                SENT,
+                r#"[{"query":"{ value }"},{"query":"{ value }"}]"#,
+                422,
+                "BATCH_TOO_LARGE",
+            ),
+        ] {
+            assert_eq!(
+                exchange(&options, Some(accept), "POST", SENT, body),
+                (
+                    status,
+                    "application/json; charset=utf-8".to_string(),
+                    false,
+                    Some(code.to_string())
+                ),
+                "{body}"
+            );
+        }
+        // The client knows the newer type.
+        let new = "application/graphql-response+json";
+        let (status, ..) = exchange(&options, Some(new), "POST", SENT, r#"{"query":"{"}"#);
+        assert_eq!(status, 400);
+        // Each request of a list has its own outcome.
+        let list = r#"[{"query":"{ no }"}]"#;
+        let (status, content_type, ..) = exchange(&[], Some("*/*"), "POST", SENT, list);
+        assert_eq!(
+            (status, content_type.as_str()),
+            (200, "application/json; charset=utf-8")
         );
     }
 

@@ -1,5 +1,7 @@
 use std::fmt::{self, Display, Formatter};
 
+use http::StatusCode;
+
 use crate::Value;
 
 macro_rules! error_codes {
@@ -134,6 +136,43 @@ error_codes! {
     PersistedQueryNotFound = "PERSISTED_QUERY_NOT_FOUND",
     /// The server has no persisted queries.
     PersistedQueryNotSupported = "PERSISTED_QUERY_NOT_SUPPORTED",
+}
+
+impl ErrorCode {
+    /// The status of the HTTP response to a GraphQL request that was read, but is
+    /// refused for this before it is executed.
+    ///
+    /// It is 400 for a document that cannot be parsed, and 422 for one that can
+    /// but is not to be executed with this schema and these variables.
+    pub(crate) const fn refusal_status(self) -> StatusCode {
+        match self {
+            Self::ParseFailed => StatusCode::BAD_REQUEST,
+            Self::ValidationFailed
+            | Self::BadUserInput
+            | Self::OperationResolutionFailure
+            | Self::OperationNotSupported
+            | Self::BadRequest
+            | Self::QueryTooDeep
+            | Self::QueryTooComplex
+            | Self::RecursionLimitExceeded
+            | Self::AliasLimitExceeded
+            | Self::DirectiveLimitExceeded
+            | Self::BatchTooLarge
+            | Self::BatchNotSupported
+            | Self::IntrospectionDisabled
+            | Self::PersistedQueryNotFound
+            | Self::PersistedQueryNotSupported => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::InternalServerError | Self::DataNotLoaded => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+            Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::NotAcceptable => StatusCode::NOT_ACCEPTABLE,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::PreflightRequired
+            | Self::UploadMalformed
+            | Self::UploadMissingFile
+            | Self::UploadLimitExceeded => StatusCode::BAD_REQUEST,
+        }
+    }
 }
 
 impl Display for ErrorCode {

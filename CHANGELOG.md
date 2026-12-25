@@ -161,6 +161,13 @@ Changes made to that work since are listed in the sections below.
   a list.
 - An empty list is refused; it was a request without a query. So is a list of the
   fields of a request.
+- A request without a `query` is refused, unless it has `extensions` that an
+  extension of the schema may find the query with. It was a syntax error at the
+  start of an empty query. A WebSocket is closed with the code 4400 for one.
+- JSON that is no GraphQL request is `ParseRequestError::NotARequest` with status
+  422, and `ParseRequestError::InvalidRequest` is only for what is not JSON, with
+  status 400. A list of requests that is too long, or is not supported, has status
+  422 as well.
 - A request that is refused before it is executed, for example by the validation,
   has no `data` in its response; it was `null`. `Response::from_request_errors`
   makes such a response, and `Response::is_request_error` tells it from others.
@@ -179,10 +186,14 @@ Changes made to that work since are listed in the sections below.
 - The variants of `MultipartError` and `ParseRequestError` for a limit carry the
   limit. `ParseRequestError::TooManyFiles` is new; it was `PayloadTooLarge`.
 - `http::response_format` decides from the header `Accept` whether a response is
-  `application/graphql-response+json` or `application/json`. In the first type a
-  request that is refused before it is executed has status 400, and in the second
-  one 200. `Request::response_format` carries it to `Response::content_type` and
-  `Response::http_status`.
+  `application/graphql-response+json` or `application/json`. An error is only
+  sent as `application/json` if the client does not accept the other type.
+  `Request::response_format` carries this to `Response::content_type`, and both
+  types come with `charset=utf-8`.
+- A request that is refused before it is executed has status 400 if its document
+  does not parse, and 422 if the document, the variables or the name of the
+  operation do not fit. It was 200. `RequestOptions::legacy_status` brings that
+  back for responses of the type `application/json`.
 - A client that accepts neither type is refused with status 406, before anything
   is executed. `RequestOptions::accept_check` turns this off.
 - A request without a value for a variable that needs one, or with `null` for it, is

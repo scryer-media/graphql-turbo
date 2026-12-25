@@ -1050,6 +1050,10 @@ async fn test_close_codes() {
         (vec![r#"{"type":"subscribe","id":"1"}"#], 4400),
         (vec![INIT, r#"{"type":"stop","id":"1"}"#], 4400),
         (
+            vec![INIT, r#"{"type":"subscribe","id":"1","payload":{}}"#],
+            4400,
+        ),
+        (
             vec![
                 INIT,
                 r#"{"type":"start","id":"1","payload":{"query":"{ value }"}}"#,

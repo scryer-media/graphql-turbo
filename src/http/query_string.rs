@@ -19,6 +19,8 @@ pub(super) struct Parameters {
 pub(super) enum ParameterError {
     /// The parameter is there more than once.
     Duplicate(&'static str),
+    /// The parameter has to be there, and is not.
+    Missing(&'static str),
     /// The value of the parameter is not the JSON it has to be.
     Invalid(&'static str, json::Error),
 }
@@ -29,6 +31,7 @@ impl Display for ParameterError {
             Self::Duplicate(name) => {
                 write!(f, "the parameter `{name}` is there more than once")
             }
+            Self::Missing(name) => write!(f, "the parameter `{name}` is missing"),
             Self::Invalid(name, err) => write!(f, "the parameter `{name}` is invalid: {err}"),
         }
     }
@@ -37,7 +40,7 @@ impl Display for ParameterError {
 impl std::error::Error for ParameterError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Duplicate(_) => None,
+            Self::Duplicate(_) | Self::Missing(_) => None,
             Self::Invalid(_, err) => Some(err),
         }
     }

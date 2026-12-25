@@ -101,11 +101,33 @@ async fn errors_of_the_library_have_a_code() {
     ] {
         let query = request.query.clone();
         assert_eq!(
-            extensions(&schema, request).await,
-            json!({ "code": code }),
+            extensions(&schema, request).await["code"],
+            json!(code),
             "{query}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_refused_request_tells_whose_fault_it_is() {
+    let status = |errors| Response::from_request_errors(errors).http_status();
+    let coded = |code| vec![ServerError::coded(code, "", None)];
+    for (code, expected) in [
+        (ErrorCode::ParseFailed, 400),
+        (ErrorCode::QueryTooDeep, 422),
+        (ErrorCode::PersistedQueryNotFound, 422),
+        (ErrorCode::InternalServerError, 500),
+    ] {
+        assert_eq!(status(coded(code)), expected, "{code}");
+    }
+    // It is one of an extension.
+    assert_eq!(status(vec![ServerError::new("", None)]), 400);
+
+    // The query is one that no extension knows.
+    let request = serde_json::from_value::<Request>(json!({"extensions": {"id": 1}}));
+    let response = build().finish().execute(request.unwrap()).await;
+    assert_eq!(response.errors[0].code, Some(ErrorCode::BadRequest));
+    assert_eq!(response.http_status(), 422);
 }
 
 #[tokio::test]
@@ -172,19 +194,23 @@ async fn status_and_type_come_from_the_format() {
     for (query, status) in [
         ("{ value }", 200),
         ("{ fails }", 200),
-        ("{ missing }", 400),
+        ("{ missing }", 422),
         ("{", 400),
-        ("query($n: Int!) { value(n: $n) }", 400),
-        ("query A { value } query B { value }", 400),
-        ("subscription { numbers }", 400),
+        ("query($n: Int!) { value(n: $n) }", 422),
+        ("query A { value } query B { value }", 422),
+        ("subscription { numbers }", 422),
     ] {
+        const NEW: &str = "application/graphql-response+json; charset=utf-8";
+        const OLD: &str = "application/json; charset=utf-8";
         for (format, content_type, status) in [
+            (ResponseFormat::GraphqlResponse, NEW, status),
             (
-                ResponseFormat::GraphqlResponse,
-                "application/graphql-response+json",
+                ResponseFormat::Json,
+                if status == 200 { OLD } else { NEW },
                 status,
             ),
-            (ResponseFormat::Json, "application/json", 200),
+            (ResponseFormat::JsonOnly, OLD, status),
+            (ResponseFormat::LegacyJson, OLD, 200),
         ] {
             let request = || Request::new(query).response_format(format);
             let response = schema.execute(request()).await;
@@ -278,12 +304,12 @@ async fn dynamic_schemas_do_the_same() {
 
     let response = schema.execute(request("{ missing }")).await;
     assert_eq!(response.errors[0].code, Some(ErrorCode::ValidationFailed));
-    assert_eq!(response.http_status(), 400);
+    assert_eq!(response.http_status(), 422);
     assert_eq!(calls.swap(0, Ordering::Relaxed), 1);
 
     let response = schema.execute_stream(request("{ missing }")).next().await;
     let response = response.unwrap();
-    assert_eq!(response.http_status(), 400);
+    assert_eq!(response.http_status(), 422);
     assert_eq!(calls.swap(0, Ordering::Relaxed), 1);
 
     let response = schema

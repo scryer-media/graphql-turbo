@@ -883,7 +883,8 @@ fn check_max_directives(doc: &ExecutableDocument, max_directives: usize) -> Serv
             match &selection.node {
                 Selection::Field(field) => {
                     if field.node.directives.len() > limit_directives {
-                        return Err(ServerError::coded(ErrorCode::DirectiveLimitExceeded, 
+                        return Err(ServerError::coded(
+                            ErrorCode::DirectiveLimitExceeded,
                             format!(
                                 "The number of directives on the field `{}` cannot be greater than `{}`",
                                 field.node.name.node, limit_directives
@@ -1194,16 +1195,17 @@ pub(crate) async fn prepare_request(
     let mut request = extensions.prepare_request(request).await?;
     // An extension that knows such queries has taken this out, or has put a
     // query there.
-    if request.query.is_empty()
-        && request.parsed_query.is_none()
-        && request.extensions.contains_key("persistedQuery")
+    if request.query.is_empty() && request.parsed_query.is_none() && !request.extensions.is_empty()
     {
-        return Err(ServerError::coded(
-            ErrorCode::PersistedQueryNotSupported,
-            "PersistedQueryNotSupported",
-            None,
-        )
-        .into());
+        let (code, message) = if request.extensions.contains_key("persistedQuery") {
+            (
+                ErrorCode::PersistedQueryNotSupported,
+                "PersistedQueryNotSupported",
+            )
+        } else {
+            (ErrorCode::BadRequest, "The request has no query.")
+        };
+        return Err(ServerError::coded(code, message, None).into());
     }
     let query_data = Arc::new(std::mem::take(&mut request.data));
     extensions.attach_query_data(query_data.clone());

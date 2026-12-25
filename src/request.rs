@@ -20,7 +20,8 @@ use crate::{
 ///
 /// This can be deserialized from a structure of the query string, the operation
 /// name and the variables. The names are all in `camelCase` (e.g.
-/// `operationName`).
+/// `operationName`). Other names are left out. The query has to be there, unless
+/// there are `extensions` that can tell which one it is.
 #[non_exhaustive]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,7 +75,7 @@ pub struct Request {
 #[serde(rename_all = "camelCase")]
 struct RequestFields {
     #[serde(default)]
-    query: String,
+    query: Option<String>,
     #[serde(default)]
     operation_name: Option<String>,
     #[serde(default)]
@@ -101,11 +102,16 @@ impl<'de> Visitor<'de> for RequestVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Request, A::Error> {
         let fields = RequestFields::deserialize(MapAccessDeserializer::new(map))?;
+        // An extension of the schema may know the query by something else, such as
+        // its hash.
+        if fields.query.is_none() && fields.extensions.is_empty() {
+            return Err(A::Error::missing_field("query"));
+        }
         Ok(Request {
             operation_name: fields.operation_name,
             variables: fields.variables,
             extensions: fields.extensions,
-            ..Request::new(fields.query)
+            ..Request::new(fields.query.unwrap_or_default())
         })
     }
 }

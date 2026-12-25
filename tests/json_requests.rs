@@ -309,7 +309,9 @@ pub async fn test_bad_bodies() {
             "JSON is nested too deep at line 1 column 154",
         ),
     ] {
-        let ParseRequestError::InvalidRequest(err) = rejected(body).await else {
+        let (ParseRequestError::InvalidRequest(err) | ParseRequestError::NotARequest(err)) =
+            rejected(body).await
+        else {
             panic!("{}", String::from_utf8_lossy(body));
         };
         assert!(err.source().is_none());
@@ -334,9 +336,18 @@ async fn receive(body: &str, options: RequestOptions) -> Result<BatchRequest, Pa
 }
 
 #[tokio::test]
-pub async fn test_an_empty_list_is_no_request() {
-    for body in ["[]", "[[]]", r#"[["{ a }"]]"#] {
-        let ParseRequestError::InvalidRequest(err) =
+pub async fn test_json_that_is_no_request() {
+    for body in [
+        "[]",
+        "[[]]",
+        r#"[["{ a }"]]"#,
+        "{}",
+        r#"{"query":null}"#,
+        r#"{"query":1}"#,
+        r#"{"variables":{},"extensions":{}}"#,
+        r#"[{"query":"{ a }"},{}]"#,
+    ] {
+        let ParseRequestError::NotARequest(err) =
             receive(body, RequestOptions::default()).await.unwrap_err()
         else {
             panic!("{body}");
@@ -351,7 +362,7 @@ pub async fn test_an_empty_list_is_no_request() {
 #[tokio::test]
 pub async fn test_batch_limits() {
     let options = RequestOptions::default;
-    let batch = |n| format!("[{}]", vec!["{}"; n].join(","));
+    let batch = |n| format!("[{}]", vec![r#"{"query":"{a}"}"#; n].join(","));
     for (options, n) in [(options(), 1_000), (options().max_batch_size(2), 2)] {
         let BatchRequest::Batch(requests) = receive(&batch(n), options.clone()).await.unwrap()
         else {
@@ -366,7 +377,10 @@ pub async fn test_batch_limits() {
 
     // Nothing after the limit is read.
     for (options, body) in [
-        (options().max_batch_size(1), r#"[{},{},hunter2"#),
+        (
+            options().max_batch_size(1),
+            r#"[{"query":"{a}"},{"query":"{a}"},hunter2"#,
+        ),
         (options().allow_batch(false), "[hunter2"),
     ] {
         let err = receive(body, options).await.unwrap_err();
@@ -378,7 +392,11 @@ pub async fn test_batch_limits() {
             "{err}"
         );
     }
-    assert!(receive("{}", options().allow_batch(false)).await.is_ok());
+    assert!(
+        receive(r#"{"query":"{a}"}"#, options().allow_batch(false))
+            .await
+            .is_ok()
+    );
     assert!(matches!(
         rejected(b"[{},hunter2").await,
         ParseRequestError::UnsupportedBatch

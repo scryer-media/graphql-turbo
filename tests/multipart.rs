@@ -152,16 +152,16 @@ async fn test_batching() {
 #[tokio::test]
 async fn test_file_limits() {
     let body = body(&[
-        ("operations", None, "{}"),
+        ("operations", None, r#"{"query":"{a}"}"#),
         ("map", None, "{}"),
-        ("0", Some(("a", "text/plain")), "12345"),
-        ("1", Some(("b", "text/plain")), "12345"),
+        ("0", Some(("a", "text/plain")), "0123456789abcdef"),
+        ("1", Some(("b", "text/plain")), "0123456789abcdef"),
     ]);
     let options = MultipartOptions::default;
     for options in [
         options().max_num_files(2),
-        options().max_file_size(5),
-        options().max_num_files(2).max_file_size(5),
+        options().max_file_size(16),
+        options().max_num_files(2).max_file_size(16),
     ] {
         assert!(receive(&body, options).await.is_ok());
     }
@@ -172,14 +172,15 @@ async fn test_file_limits() {
         ));
     }
     assert!(matches!(
-        receive(&body, options().max_file_size(4)).await,
-        Err(ParseRequestError::PayloadTooLarge(4))
+        receive(&body, options().max_file_size(15)).await,
+        Err(ParseRequestError::PayloadTooLarge(15))
     ));
 }
 
 #[tokio::test]
 async fn test_batch_limits() {
-    let body = body(&[("operations", None, "[{},{}]"), ("map", None, "{}")]);
+    const BATCH: &str = r#"[{"query":"{a}"},{"query":"{a}"}]"#;
+    let body = body(&[("operations", None, BATCH), ("map", None, "{}")]);
     let content_type = "multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW";
     let receive = |options| receive_batch_body(Some(content_type), body.as_bytes(), options);
     let options = RequestOptions::default;
@@ -223,13 +224,13 @@ async fn test_errors() {
     ));
     assert!(!format!("{err} {err:?}").contains("hunter2"));
 
-    let only = |name| body(&[(name, None, "{}")]);
+    let only = |name, content| body(&[(name, None, content)]);
     assert!(matches!(
-        receive(&only("map"), MultipartOptions::default()).await,
+        receive(&only("map", "{}"), MultipartOptions::default()).await,
         Err(ParseRequestError::MissingOperatorsPart)
     ));
     assert!(matches!(
-        receive(&only("operations"), MultipartOptions::default()).await,
+        receive(&only("operations", SINGLE), MultipartOptions::default()).await,
         Err(ParseRequestError::MissingMapPart)
     ));
     let missing = body(&[

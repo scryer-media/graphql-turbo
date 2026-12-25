@@ -185,7 +185,7 @@ mod tests {
         };
         const TWO: &str = r#"[{"query":"{ a }"},{"query":"{ b }"}]"#;
         assert_eq!(batch(2, TWO).ok().unwrap().0.iter().count(), 2);
-        assert_eq!(batch(1, TWO).err().unwrap(), 400);
+        assert_eq!(batch(1, TWO).err().unwrap(), 422);
 
         // A single request is not found out after reading all of them.
         let response = rejection(post(r#"[{"query":"{ a }"},"#, RequestOptions::default()));
