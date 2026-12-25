@@ -240,6 +240,7 @@ pub fn generate(
         visible: &object_args.visible,
         inaccessible: object_args.inaccessible,
         interface_object: object_args.interface_object,
+        subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
     };
@@ -263,15 +264,14 @@ pub fn generate(
     let name = object_name(&crate_name, object_args.name_type, &type_name);
     let static_desc = resolvers.entries.as_ref().and_then(|entries| {
         let description = static_desc::doc_literal(&item_impl.attrs).ok()?;
-        let desc = static_desc::object(
+        static_desc::object(
             &crate_name,
-            &type_name,
+            [&self_name, &type_name],
             description.as_deref(),
             &object,
-            entries,
+            &quote!(#crate_name::registry::ObjectFields::Described(&[ #(#entries),* ])),
             None,
-        )?;
-        Some(static_desc::type_ref_const(&crate_name, &self_name, desc))
+        )
     });
     // Only what has no table needs code.
     let code = match static_desc {
@@ -294,36 +294,29 @@ pub fn generate(
     let table = resolvers.table;
     let shims = table.shims(quote!(impl #impl_generics #self_ty), quote!(#where_clause));
     let type_ref = static_desc::object_ref(&crate_name);
-    let type_info = static_desc::type_info(
-        &crate_name,
-        mode,
-        quote!(OutputType),
-        &gql_typename,
-        static_desc,
-        || {
-            quote! {
-                #type_ref
+    let type_info = static_desc::type_info(&gql_typename, static_desc, || {
+        quote! {
+            #type_ref
 
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                        #crate_name::registry::ObjectBuilder::new(
-                            #gql_typename,
-                            {
-                                let mut fields = #crate_name::hash::map_for(#field_count);
-                                #(#schema_fields)*
-                                fields
-                            },
-                        )
-                        #object_builder
-                        .build()
-                    });
-                    #(#create_entity_types)*
-                    #(#add_keys)*
-                    ty
-                }
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                    #crate_name::registry::ObjectBuilder::new(
+                        #gql_typename,
+                        {
+                            let mut fields = #crate_name::hash::map_for(#field_count);
+                            #(#schema_fields)*
+                            fields
+                        },
+                    )
+                    #object_builder
+                    .build()
+                });
+                #(#create_entity_types)*
+                #(#add_keys)*
+                ty
             }
-        },
-    );
+        }
+    });
 
     let expanded = if object_args.concretes.is_empty() {
         let impls = ObjectImpl {
@@ -335,6 +328,7 @@ pub fn generate(
             serial: object_args.serial,
             complex: false,
             is_dyn: is_trait_object(self_ty),
+            tabled: false,
             methods: find_entity,
         }
         .generate(&table);
@@ -412,6 +406,7 @@ pub fn generate(
                 serial: object_args.serial,
                 complex: false,
                 is_dyn: false,
+                tabled: false,
                 methods: find_entity.clone(),
             }
             .generate(&table);

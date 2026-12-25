@@ -62,6 +62,8 @@ fn expand(
         return Ok(None);
     }
 
+    // The descriptions of the values, as long as these have nothing else.
+    let mut plain_values = Some(Vec::new());
     for variant in e {
         if !variant.fields.is_empty() {
             return Err(Error::new_spanned(
@@ -121,13 +123,18 @@ fn expand(
                         && tags.is_empty()
                         && description.as_deref() != Some("")
                     {
-                        return Some(static_desc::plain_entry(
+                        let entry = static_desc::plain_entry(
                             quote!(#crate_name::registry::enum_value),
                             &gql_item_name,
                             description.as_deref(),
                             None,
-                        ));
+                        );
+                        if let Some(plain) = &mut plain_values {
+                            plain.push(description.unwrap_or_default());
+                        }
+                        return Some(entry);
                     }
+                    plain_values = None;
                     let description = static_desc::opt_str(description.as_deref());
                     let visible = static_desc::visible(&variant.visible)?;
                     Some(static_desc::entry(
@@ -246,38 +253,44 @@ fn expand(
     }
     let static_desc = static_values.and_then(|values| {
         let description = static_desc::doc_literal(&enum_args.attrs).ok()?;
-        let description = static_desc::opt_str(description.as_deref());
-        let name = &type_name;
         let visible = static_desc::visible(&enum_args.visible)?;
         let tags = static_desc::str_slice(&enum_args.tags);
         let requires_scopes = static_desc::str_slice(&enum_args.requires_scopes);
-        let desc = static_desc::entry(
-            quote!(#crate_name::registry::EnumDesc),
+        let values = match plain_values {
+            // The names are there once, for this and for reading and writing one.
+            Some(mut texts) => {
+                if texts.iter().all(String::is_empty) {
+                    texts.clear();
+                }
+                quote! {
+                    #crate_name::registry::EnumValues::Named(
+                        <#ident as #crate_name::resolver_utils::EnumType>::NAMES,
+                        &[ #(#texts),* ],
+                    )
+                }
+            }
+            None => quote!(#crate_name::registry::EnumValues::Described(&[ #(#values),* ])),
+        };
+        Some(static_desc::type_ref_const(
+            &crate_name,
+            [&ident.to_string(), &type_name],
+            description.as_deref(),
+            "Enum",
             &[
-                ("values", quote!(&[ #(#values),* ])),
+                ("values", values),
                 ("visible", quote!(#visible)),
                 ("inaccessible", quote!(#inaccessible)),
                 ("tags", quote!(#tags)),
                 ("requires_scopes", quote!(#requires_scopes)),
             ],
-        );
-        let qualified = format!("{name}!");
-        Some(static_desc::type_ref_const(
-            &crate_name,
-            &ident.to_string(),
-            quote! {
-                qualified: #qualified,
-                description: #description,
-                kind: #crate_name::registry::TypeDescKind::Enum(#desc),
-            },
         ))
     });
     if tabled && static_desc.is_none() {
         return Ok(None);
     }
     // Both traits say the same.
-    let output_info = match (mode, &static_desc) {
-        (Mode::SchemaOnly, Some(_)) => TokenStream::new(),
+    let output_info = match &static_desc {
+        Some(_) => TokenStream::new(),
         _ => quote! {
             #lazily
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
@@ -296,32 +309,25 @@ fn expand(
             const TYPE_REF: #crate_name::registry::TypeRef = <Self as #crate_name::InputType>::TYPE_REF;
         }
     });
-    let type_info = static_desc::type_info(
-        &crate_name,
-        mode,
-        quote!(InputType),
-        &gql_typename,
-        static_desc,
-        || {
-            quote! {
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::Enum, |registry| {
-                        #crate_name::registry::EnumBuilder::new(
-                            #gql_typename,
-                            {
-                                #[allow(unused_mut)]
-                                let mut enum_items = #crate_name::registry::enum_values(&[ #(#schema_enum_items),* ]);
-                                #(#schema_enum_directives)*
-                                enum_items
-                            },
-                        )
-                        #(#enum_builder_calls)*
-                        .build()
-                    })
-                }
+    let type_info = static_desc::type_info(&gql_typename, static_desc, || {
+        quote! {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::Enum, |registry| {
+                    #crate_name::registry::EnumBuilder::new(
+                        #gql_typename,
+                        {
+                            #[allow(unused_mut)]
+                            let mut enum_items = #crate_name::registry::enum_values(&[ #(#schema_enum_items),* ]);
+                            #(#schema_enum_directives)*
+                            enum_items
+                        },
+                    )
+                    #(#enum_builder_calls)*
+                    .build()
+                })
             }
-        },
-    );
+        }
+    });
 
     // Without numbers of their own, the variants count from 0 like the names.
     let name = if e.iter().any(|variant| variant.numbered) {
@@ -353,8 +359,15 @@ fn expand(
                 }
             },
             quote! {
-                fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                    #crate_name::resolver_utils::parse_enum(value.unwrap_or_default())
+                #[inline]
+                fn parse(mut value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
+                    #crate_name::resolver_utils::from_read(Self::read_value(&mut value))
+                }
+
+                fn read_value(
+                    value: &mut ::std::option::Option<#crate_name::Value>,
+                ) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
+                    #crate_name::resolver_utils::read_enum(value)
                 }
 
                 #lazily

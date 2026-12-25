@@ -5,6 +5,8 @@ mod r#enum;
 mod field_return;
 mod fields;
 mod input;
+#[allow(unsafe_code)]
+mod layout;
 mod list;
 mod object;
 mod output;
@@ -22,14 +24,17 @@ pub use container::ContainerType;
 pub(crate) use container::create_value_object;
 pub(crate) use container::resolve_entity;
 #[doc(hidden)]
-pub use container::{ObjectName, ObjectTable, resolve_output};
+pub use container::{ObjectName, ObjectRef, ObjectTable, resolve_output};
 pub use r#enum::*;
 #[doc(hidden)]
 pub use field_return::*;
 pub(crate) use fields::{Root, resolve_object};
 #[doc(hidden)]
-pub use input::{
-    InputFieldValue, InputFields, input_field, input_flatten, input_object, input_object_value,
+pub use input::{InputFieldValue, InputFields, input_field, input_object, input_object_value};
+pub use layout::{
+    Fields, HeldField, HeldFields, HeldObject, Options, Place, ReadField, ReadFields, Refusal,
+    from_read, held, held_field, plain, plain_coded, read_field, read_object, refusal, rejected,
+    skipped_field, write_object,
 };
 pub(crate) use object::find_entity_params;
 #[doc(hidden)]
@@ -47,6 +52,8 @@ pub(crate) use value::INT_TOO_WIDE;
 #[cfg(feature = "resolvers")]
 pub(crate) use value::resolve_returned;
 
+#[doc(hidden)]
+pub use crate::error::InputErrorParts;
 #[doc(hidden)]
 pub use crate::schema_only::{schema_only, schema_only_error, schema_only_input};
 #[doc(hidden)]

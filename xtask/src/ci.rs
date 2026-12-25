@@ -269,6 +269,7 @@ fn miri() -> bool {
     const TESTS: &[&str] = &[
         "resolver_utils::pinned::",
         "registry::static_desc::",
+        "resolver_utils::layout::",
         "http::multipart_scan::",
     ];
 

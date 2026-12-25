@@ -41,16 +41,16 @@ fn parse_list<T: InputType, L: InputType>(
     value: Option<Value>,
     mut add: impl FnMut(T),
 ) -> Result<(), InputValueError<L>> {
-    let mut each = |value| match T::parse(Some(value)) {
+    let mut each = |value: &mut Option<Value>| match T::read_value(value) {
         Ok(item) => {
             add(item);
-            Ok(())
+            None
         }
-        Err(err) => Err(err.parts.propagated(T::type_name, L::type_name)),
+        Err(error) => Some(error),
     };
-    match for_each_item(value, L::type_name, &mut each) {
-        Ok(()) => Ok(()),
-        Err(parts) => Err(InputValueError::from_parts(parts)),
+    match for_each_item(&mut { value }, L::type_name, T::type_name, &mut each) {
+        None => Ok(()),
+        Some(error) => Err(InputValueError::from_parts(error)),
     }
 }
 
@@ -62,23 +62,23 @@ fn list_value<'a, T: InputType + 'a>(
     items.map(Value::List)
 }
 
+/// Not generic, so what it does for an item is compiled once.
 #[inline(never)]
 fn for_each_item(
-    value: Option<Value>,
+    value: &mut Option<Value>,
     list_name: fn() -> Cow<'static, str>,
-    parse: &mut dyn FnMut(Value) -> Result<(), Box<InputErrorParts>>,
-) -> Result<(), Box<InputErrorParts>> {
-    match value.unwrap_or_default() {
-        Value::List(values) => values
-            .into_iter()
-            .enumerate()
-            .try_for_each(|(index, value)| {
-                parse(value).map_err(|mut parts| {
-                    parts.push_step(PathSegment::Index(index));
-                    parts
-                })
-            }),
-        Value::Null => Err(InputErrorParts::expected_type(list_name, Value::Null)),
-        value => parse(value),
+    item_name: fn() -> Cow<'static, str>,
+    read: &mut dyn FnMut(&mut Option<Value>) -> Option<Box<InputErrorParts>>,
+) -> Option<Box<InputErrorParts>> {
+    let mut read =
+        |value| read(&mut Some(value)).map(|error| error.propagated(item_name(), list_name()));
+    match value.take().unwrap_or_default() {
+        Value::List(values) => values.into_iter().enumerate().find_map(|(index, value)| {
+            let mut error = read(value)?;
+            error.push_step(PathSegment::Index(index));
+            Some(error)
+        }),
+        Value::Null => Some(InputErrorParts::expected_type(list_name, Value::Null)),
+        value => read(value),
     }
 }

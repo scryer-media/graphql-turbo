@@ -236,11 +236,35 @@ pub struct Object<'a> {
     pub visible: &'a Option<Visible>,
     pub inaccessible: bool,
     pub interface_object: bool,
+    pub subscription: bool,
     pub tags: &'a [String],
     pub requires_scopes: &'a [String],
 }
 
-impl Object<'_> {
+impl<'a> Object<'a> {
+    /// All there is to say of a subscription.
+    pub fn subscription(extends: bool, visible: &'a Option<Visible>) -> Self {
+        const NO_CACHE_CONTROL: &CacheControl = &CacheControl {
+            no_cache: false,
+            public: None,
+            private: false,
+            max_age: None,
+        };
+        Self {
+            cache_control: NO_CACHE_CONTROL,
+            extends,
+            shareable: false,
+            resolvable: true,
+            keys: None,
+            visible,
+            inaccessible: false,
+            interface_object: false,
+            subscription: true,
+            tags: &[],
+            requires_scopes: &[],
+        }
+    }
+
     /// The calls on an `ObjectBuilder` that say it, with a leading dot each.
     pub fn build(
         &self,

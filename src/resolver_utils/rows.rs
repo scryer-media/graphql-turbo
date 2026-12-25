@@ -17,7 +17,7 @@ use crate::{
     },
     resolver_utils::{
         WriteScope,
-        container::{ContainerType, Way, part_of, resolve_field},
+        container::{ObjectRef, Way, part_of, resolve_field},
         fields::{begin_field, end_object, note_size, write_held, write_quick},
         list::Items,
         output::{Kind, View},
@@ -87,7 +87,7 @@ fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
             nullable: views.iter().any(|view| view.nullable),
         };
         let mut values = Vec::with_capacity(views.len());
-        let mut objects: Vec<&dyn ContainerType> = Vec::with_capacity(views.len());
+        let mut objects: Vec<ObjectRef<'_>> = Vec::with_capacity(views.len());
         let mut seen = HashMap::with_capacity_and_hasher(views.len(), Default::default());
         for (row, view) in (0..).zip(&views) {
             if matches!(view.kind, Kind::Null) {
@@ -96,14 +96,11 @@ fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
             }
             let next = values.len() as u32;
             let object = view.as_object();
-            let at = match object.filter(|object| size_of_val(*object) > 0) {
-                Some(object) => {
-                    let address = std::ptr::from_ref(object).cast::<()>() as usize;
-                    match seen.entry((address, object.table().address())) {
-                        Entry::Occupied(entry) => *entry.get(),
-                        Entry::Vacant(entry) => *entry.insert(next),
-                    }
-                }
+            let at = match object.and_then(|object| Some((object.address()?, object))) {
+                Some((address, object)) => match seen.entry((address, object.table().address())) {
+                    Entry::Occupied(entry) => *entry.get(),
+                    Entry::Vacant(entry) => *entry.insert(next),
+                },
                 None => next,
             };
             if at == next {
@@ -133,11 +130,7 @@ fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
 }
 
 /// Whether the query selects a field of an object that has a batch resolver.
-fn selects_batch(
-    object: &dyn ContainerType,
-    scope: &WriteScope<'_>,
-    field: &Positioned<Field>,
-) -> bool {
+fn selects_batch(object: ObjectRef<'_>, scope: &WriteScope<'_>, field: &Positioned<Field>) -> bool {
     scope
         .plan(&field.node.selection_set.node, object)
         .is_ok_and(|plan| plan.batches)
@@ -174,7 +167,7 @@ fn item_batches(
     }
 }
 
-fn has_batches(object: &dyn ContainerType) -> bool {
+fn has_batches(object: ObjectRef<'_>) -> bool {
     let table = object.table();
     table.has_batches()
         || (0..table.parts).any(|part| {
@@ -304,7 +297,7 @@ fn with_field<'a, T>(
 /// returned: one value for each object. Its guard is asked once for all of them,
 /// with the first object, before anything else is done.
 async fn resolve_batch<'a>(
-    objects: Vec<&'a dyn ContainerType>,
+    objects: Vec<ObjectRef<'a>>,
     slot: u16,
     planned: &'a PlannedField,
     ctx: Context<'a>,
@@ -372,6 +365,7 @@ fn batch_values<'a>(
 ) -> ServerResult<Items<'a>> {
     let values = match &values.kind {
         Kind::List(list, len) => Items::List(*list, *len),
+        Kind::Slice(items) => Items::Slice(*items),
         Kind::Items(items) => Items::Views(items),
         Kind::Borrowed(view) => return batch_values(ctx, view, objects),
         _ => Items::Views(&[]),
@@ -518,7 +512,7 @@ impl<'r> Waiting<'r> {
 
 /// One field of many objects that is resolved for each on its own.
 struct EachField<'r> {
-    objects: &'r [&'r dyn ContainerType],
+    objects: &'r [ObjectRef<'r>],
     planned: &'r PlannedField,
     way: Way<'r>,
     base: ContextBase<'r, &'r Positioned<Field>>,
@@ -530,7 +524,7 @@ impl<'r> Each<'r> for EachField<'r> {
         let (object, scope) = (self.objects[at], WriteScope::new(&self.base));
         match self.planned.source {
             Source::Now(slot) | Source::Nested(slot)
-                if write_held(object, self.planned, slot, &scope, out) =>
+                if write_held(&object, self.planned, slot, &scope, out) =>
             {
                 Wrote::Done
             }
@@ -539,7 +533,7 @@ impl<'r> Each<'r> for EachField<'r> {
                     path_node: Some(self.paths[at]),
                     ..self.base.clone()
                 };
-                match write_quick(object, self.planned, slot, &scope, &ctx, out) {
+                match write_quick(&object, self.planned, slot, &scope, &ctx, out) {
                     Ok(()) => Wrote::Done,
                     Err(err) => Wrote::Failed(err),
                 }
@@ -561,7 +555,7 @@ impl<'r> Each<'r> for EachField<'r> {
 /// Resolves objects of one type field by field: each field for all of them at
 /// once, and then their text.
 async fn resolve_objects<'a>(
-    objects: &'a [&'a dyn ContainerType],
+    objects: &'a [ObjectRef<'a>],
     rows: Rows,
     place: &'a Place<'a>,
 ) -> Column {
@@ -679,7 +673,7 @@ fn field_context<'a>(
 /// Resolves such fields. An error in one is the object's.
 #[cold]
 fn resolve_late<'r>(
-    objects: &'r [&'r dyn ContainerType],
+    objects: &'r [ObjectRef<'r>],
     way: Way<'r>,
     base: &'r ContextBase<'r, &'r Positioned<Field>>,
     objects_at: &'r [QueryPathNode<'r>],
@@ -705,7 +699,7 @@ fn resolve_late<'r>(
 
 /// Resolves the fields that objects do not simply hold, side by side.
 async fn resolve_columns<'r>(
-    objects: &'r [&'r dyn ContainerType],
+    objects: &'r [ObjectRef<'r>],
     way: Way<'r>,
     base: &ContextBase<'r, &'r Positioned<Field>>,
     fields: &'r [(&'r PlannedField, Vec<QueryPathNode<'r>>)],
@@ -753,7 +747,7 @@ async fn resolve_columns<'r>(
 
 /// Writes one of the objects. An error comes with the field it is in.
 fn write_object<'r>(
-    objects: &[&dyn ContainerType],
+    objects: &[ObjectRef<'_>],
     at: usize,
     plan: &'r Plan,
     scope: &WriteScope<'_>,
@@ -768,7 +762,7 @@ fn write_object<'r>(
             Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) => {
                 let mark = out.mark();
-                if !write_held(objects[at], planned, slot, scope, out) {
+                if !write_held(&objects[at], planned, slot, scope, out) {
                     out.rollback(mark);
                     wait(planned, out.hole());
                 }

@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
 use crate::{
-    InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{Returned, View},
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{InputErrorParts, Returned, View, from_read},
 };
 
 impl<T: InputType> InputType for Option<T> {
@@ -24,14 +24,18 @@ impl<T: InputType> InputType for Option<T> {
         T::type_name()
     }
 
-    fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        // The value is moved on as it is, so there is none to drop here.
-        match not_null(value) {
-            None => Ok(None),
-            value => match T::parse(value) {
-                Ok(value) => Ok(Some(value)),
-                Err(err) => Err(InputValueError::from_parts(err.parts)),
-            },
+    #[inline]
+    fn parse(mut value: Option<Value>) -> InputValueResult<Self> {
+        from_read(Self::read_value(&mut value))
+    }
+
+    fn read_value(value: &mut Option<Value>) -> Result<Self, Box<InputErrorParts>> {
+        if is_null(value) {
+            return Ok(None);
+        }
+        match T::read_value(value) {
+            Ok(value) => Ok(Some(value)),
+            Err(error) => Err(error),
         }
     }
 
@@ -87,10 +91,9 @@ impl<T: Output> Output for Option<T> {
     }
 }
 
-/// The value unless it is `null` or left out.
 #[inline(never)]
-fn not_null(value: Option<Value>) -> Option<Value> {
-    value.filter(|value| !matches!(value, Value::Null))
+fn is_null(value: &Option<Value>) -> bool {
+    matches!(value, None | Some(Value::Null))
 }
 
 #[cfg(test)]

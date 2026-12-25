@@ -7,6 +7,7 @@ use syn::{Error, LitInt};
 use crate::{
     Mode,
     args::{self, RenameTarget, TypeDirectiveLocation},
+    entry::Object,
     static_desc,
     table::{ObjectImpl, Table, object_name},
     utils::{
@@ -71,48 +72,80 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         serial: object_args.serial,
         complex: false,
         is_dyn: false,
+        tabled: false,
         methods: TokenStream::new(),
     }
     .generate(&table);
 
     let visible = visible_fn(&object_args.visible);
+    let table = (object_args.generics.params.is_empty()
+        && !object_args.name_type
+        && object_args.directives.is_empty())
+    .then(|| {
+        let self_ty = syn::parse_quote!(#ident);
+        let fields = static_desc::merged(&crate_name, &self_ty, &types, &quote!(OutputType))?;
+        static_desc::object(
+            &crate_name,
+            [&ident.to_string(), &type_name],
+            static_desc::doc_literal(&object_args.attrs)
+                .ok()?
+                .as_deref(),
+            &Object {
+                cache_control: &args::CacheControl::default(),
+                extends,
+                shareable,
+                resolvable: true,
+                keys: None,
+                visible: &object_args.visible,
+                inaccessible,
+                interface_object,
+                subscription: false,
+                tags: &object_args.tags,
+                requires_scopes: &[],
+            },
+            &fields,
+            None,
+        )
+    })
+    .flatten();
     let type_ref = static_desc::object_ref(&crate_name);
+    let type_info = static_desc::type_info(&gql_typename, table, || {
+        quote! {
+                #type_ref
+
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                        let (fields, cache_control) = registry.merged_fields(&[
+                            #(<#types as #crate_name::OutputType>::create_type_info),*
+                        ]);
+                        #crate_name::registry::MetaType::Object {
+                            name: #gql_typename,
+                            description: #desc,
+                            fields,
+                            cache_control,
+                            extends: #extends,
+                            shareable: #shareable,
+                            resolvable: true,
+                            inaccessible: #inaccessible,
+                            interface_object: #interface_object,
+                            tags: ::std::vec![ #(#tags),* ],
+                            keys: ::std::option::Option::None,
+                            visible: #visible,
+                            is_subscription: false,
+                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
+                            directive_invocations: ::std::vec![ #(#directives),* ],
+                            requires_scopes: ::std::vec![],
+                        }
+                    })
+                }
+        }
+    });
     let expanded = quote! {
         #impls
 
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
-            #type_ref
-
-            fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                #gql_typename
-            }
-
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                    let (fields, cache_control) = registry.merged_fields(&[
-                        #(<#types as #crate_name::OutputType>::create_type_info),*
-                    ]);
-                    #crate_name::registry::MetaType::Object {
-                        name: #gql_typename,
-                        description: #desc,
-                        fields,
-                        cache_control,
-                        extends: #extends,
-                        shareable: #shareable,
-                        resolvable: true,
-                        inaccessible: #inaccessible,
-                        interface_object: #interface_object,
-                        tags: ::std::vec![ #(#tags),* ],
-                        keys: ::std::option::Option::None,
-                        visible: #visible,
-                        is_subscription: false,
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                        directive_invocations: ::std::vec![ #(#directives),* ],
-                        requires_scopes: ::std::vec![],
-                    }
-                })
-            }
+            #type_info
         }
     };
     Ok(expanded)

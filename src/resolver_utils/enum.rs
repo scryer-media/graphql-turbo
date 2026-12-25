@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts};
+use crate::{InputType, InputValueResult, Name, Value, error::InputErrorParts};
 
 /// A GraphQL enum: two tables, which the library reads.
 pub trait EnumType: Sized + Eq + Send + Copy + 'static {
@@ -21,38 +21,49 @@ pub trait EnumType: Sized + Eq + Send + Copy + 'static {
 ///
 /// This can be used to implement `InputType::parse`.
 pub fn parse_enum<T: EnumType + InputType>(value: Value) -> InputValueResult<T> {
-    match find_name(value, T::NAMES, T::VALUES.len(), T::type_name) {
+    super::from_read(read_enum(&mut Some(value)))
+}
+
+/// The same for a value that stays where it is.
+#[doc(hidden)]
+pub fn read_enum<T: EnumType + InputType>(
+    value: &mut Option<Value>,
+) -> Result<T, Box<InputErrorParts>> {
+    let mut index = 0;
+    match find_name(value, T::NAMES, T::VALUES.len(), T::type_name, &mut index) {
         // It is less than the number of values.
-        Ok(index) => Ok(T::VALUES[index]),
-        Err(error) => Err(InputValueError::from_parts(error)),
+        None => Ok(T::VALUES[index]),
+        Some(error) => Err(error),
     }
 }
 
-/// The index of the name in `value`, of the first `len` of `names`. Not generic, so
-/// every enum shares it.
+/// Finds the index of the name in `value`, of the first `len` of `names`. Not
+/// generic, so every enum shares it.
 fn find_name(
-    value: Value,
+    value: &mut Option<Value>,
     names: &[&str],
     len: usize,
     type_name: fn() -> Cow<'static, str>,
-) -> Result<usize, Box<InputErrorParts>> {
+    index: &mut usize,
+) -> Option<Box<InputErrorParts>> {
+    let value = value.take().unwrap_or_default();
     let name = match &value {
         Value::Enum(name) => name.as_str(),
         Value::String(name) => name.as_str(),
-        _ => return Err(InputErrorParts::expected_type(type_name, value)),
+        _ => return Some(InputErrorParts::expected_type(type_name, value)),
     };
-    names
-        .iter()
-        .take(len)
-        .position(|other| *other == name)
-        .ok_or_else(|| {
-            InputErrorParts::about(
-                type_name,
-                &"Enumeration type does not contain value \"",
-                &crate::echo(&name),
-                &"\".",
-            )
-        })
+    match names.iter().take(len).position(|other| *other == name) {
+        Some(found) => {
+            *index = found;
+            None
+        }
+        None => Some(InputErrorParts::about(
+            type_name,
+            &"Enumeration type does not contain value \"",
+            &crate::echo(&name),
+            &"\".",
+        )),
+    }
 }
 
 /// The name at `index`, which every enum shares.

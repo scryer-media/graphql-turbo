@@ -243,17 +243,41 @@ impl Table {
             && self.flattened.is_empty()
     }
 
-    /// Adds a field whose value the object holds: `value` is a reference to it.
-    pub fn hold(&mut self, name: String, value: TokenStream, guard: Option<&Expr>) {
-        let crate_name = &self.crate_name;
-        let body = quote!(#crate_name::resolver_utils::Output::view(#value));
+    /// Adds a field that the struct has: `entry` is what the macro of the library
+    /// makes a table of.
+    pub fn hold(&mut self, entry: TokenStream, guard: Option<&Expr>) {
         let guard = self.guard(guard, &[]);
         self.held.push(Slot {
             cfg: Vec::new(),
-            name,
-            body,
+            name: String::new(),
+            body: entry,
             guard,
         });
+    }
+
+    /// Whether all fields are such ones.
+    pub fn only_holds(&self) -> bool {
+        self.calls.is_empty()
+            && self.batches.is_empty()
+            && self.parts.is_empty()
+            && self.flattened.is_empty()
+    }
+
+    /// The impl of `HeldFields` with their table, for an `impl` with this header.
+    pub fn fields(&self, internal: bool, header: [TokenStream; 3]) -> Option<TokenStream> {
+        if self.held.is_empty() || self.mode == Mode::SchemaOnly {
+            return None;
+        }
+        let crate_name = &self.crate_name;
+        let entries = self.held.iter().map(|slot| &slot.body);
+        Some(fields_impl(
+            crate_name,
+            internal,
+            header,
+            &quote!(HeldFields),
+            &quote!(HeldField),
+            quote!(#crate_name::__held_fields!(#(#entries),*)),
+        ))
     }
 
     /// Adds a field whose value is made each time it is asked for.
@@ -343,7 +367,7 @@ impl Table {
         self.shims.push(quote! {
             fn #shim<'__gql>(
                 &'__gql self,
-                objects: &'__gql [&'__gql dyn #crate_name::resolver_utils::ContainerType],
+                objects: &'__gql [#crate_name::resolver_utils::ObjectRef<'__gql>],
                 ctx: &'__gql #crate_name::Context<'__gql>,
             ) -> #crate_name::resolver_utils::Call<'__gql> {
                 #read
@@ -435,8 +459,11 @@ impl Table {
         if serial {
             sets.push(quote!(serial: true));
         }
+        if !self.held.is_empty() {
+            let entries = held_entries(crate_name, &quote!(Self));
+            sets.push(quote!(fields: #entries));
+        }
         for (key, slots) in [
-            (quote!(held), &self.held),
             (quote!(calls), &self.calls),
             (quote!(batches), &self.batches),
         ] {
@@ -494,13 +521,9 @@ impl Table {
         let mut methods = Vec::new();
 
         if !self.held.is_empty() {
-            let arms = arms(0, &self.held);
             methods.push(quote! {
                 fn held(&self, slot: ::std::primitive::u16) -> #crate_name::resolver_utils::View<'_> {
-                    match slot {
-                        #(#arms)*
-                        _ => #crate_name::resolver_utils::View::null(),
-                    }
+                    #crate_name::resolver_utils::held(self, slot)
                 }
             });
         }
@@ -545,7 +568,7 @@ impl Table {
                     fn batch<'__gql>(
                         &'__gql self,
                         slot: ::std::primitive::u16,
-                        objects: &'__gql [&'__gql dyn #crate_name::resolver_utils::ContainerType],
+                        objects: &'__gql [#crate_name::resolver_utils::ObjectRef<'__gql>],
                         #context,
                     ) -> #call {
                         #body
@@ -670,6 +693,41 @@ fn arms(from: usize, slots: &[Slot]) -> Vec<TokenStream> {
         .collect()
 }
 
+/// An impl of a trait of the library that has the table of a struct's fields.
+pub fn fields_impl(
+    crate_name: &syn::Path,
+    internal: bool,
+    [generics, ty, where_clause]: [TokenStream; 3],
+    name: &TokenStream,
+    entry: &TokenStream,
+    table: TokenStream,
+) -> TokenStream {
+    // Another crate is not asked about the `unsafe` in a macro of the library.
+    let allow = internal.then(|| quote!(#[allow(unsafe_code)]));
+    quote! {
+        #allow
+        impl #generics #crate_name::resolver_utils::#name for #ty #where_clause {
+            const FIELDS: #crate_name::resolver_utils::Fields<Self, #crate_name::resolver_utils::#entry> = #table;
+        }
+    }
+}
+
+/// The where clause with a bound on `Self` more, for the types that have the trait
+/// only for some parameters.
+pub fn where_self(clause: Option<&syn::WhereClause>, bound: Option<TokenStream>) -> TokenStream {
+    let Some(bound) = bound else {
+        return quote!(#clause);
+    };
+    let predicates = clause.map(|clause| clause.predicates.iter());
+    let predicates = predicates.into_iter().flatten();
+    quote!(where #(#predicates,)* Self: #bound)
+}
+
+/// The entries of the table of an object's fields.
+pub fn held_entries(crate_name: &syn::Path, ty: &TokenStream) -> TokenStream {
+    quote!(<#ty as #crate_name::resolver_utils::HeldFields>::FIELDS.entries())
+}
+
 /// The name of a field. It is empty when the field is not compiled in, so that
 /// the slots of the others stay the same.
 fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
@@ -728,6 +786,8 @@ pub struct ObjectImpl<'a> {
     pub complex: bool,
     /// Whether the type is a trait object.
     pub is_dyn: bool,
+    /// Whether the type has a table in its `TYPE_REF`.
+    pub tabled: bool,
     /// More methods of `ContainerType`.
     pub methods: TokenStream,
 }
@@ -744,12 +804,42 @@ impl ObjectImpl<'_> {
             serial,
             complex,
             is_dyn,
+            tabled,
             methods,
         } = self;
         if table.mode == Mode::SchemaOnly {
             return quote! {
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {}
+
+                impl #generics #crate_name::ObjectType for #ty #where_clause {}
+            };
+        }
+        // Most objects only hold their fields, and the library knows all of that.
+        let plain = !(*serial || *complex || *is_dyn || !methods.is_empty())
+            && !table.held.is_empty()
+            && table.only_holds()
+            && table.held.iter().all(|slot| slot.guard.is_none());
+        if plain {
+            let plain = if *tabled {
+                quote!(#crate_name::resolver_utils::plain(self))
+            } else {
+                quote!(#crate_name::resolver_utils::plain_coded(self))
+            };
+            let lazily = crate::static_desc::lazily();
+            return quote! {
+                impl #generics #crate_name::resolver_utils::ContainerType for #ty #where_clause {
+                    #lazily
+                    fn plain(&self) -> ::std::option::Option<#crate_name::resolver_utils::HeldObject<'_>> {
+                        ::std::option::Option::Some(#plain)
+                    }
+                }
+
+                impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {
+                    fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                        #crate_name::resolver_utils::View::plain(#plain)
+                    }
+                }
 
                 impl #generics #crate_name::ObjectType for #ty #where_clause {}
             };

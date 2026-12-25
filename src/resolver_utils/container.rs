@@ -13,8 +13,9 @@ use crate::{
         plan::{PlannedField, Source},
     },
     resolver_utils::{
+        HeldField, HeldObject,
         list::{Begun, item_of, resolve_items},
-        output::{Call, Output, Returned, View},
+        output::{Call, Kind, Output, Returned, View},
         pinned::{Pinned, pin},
         rows::single_batch_value,
         value::resolve_view,
@@ -29,14 +30,31 @@ use crate::{
 /// with an object is worked out from that table, and an object is only asked to
 /// do what needs its type.
 pub trait ContainerType: Send + Sync {
+    /// All there is to know of an object that only holds its fields, which
+    /// needs none of the others here.
+    #[doc(hidden)]
+    fn plain(&self) -> Option<HeldObject<'_>> {
+        None
+    }
+
     /// The object's fields.
     #[doc(hidden)]
-    fn table(&self) -> &'static ObjectTable;
+    fn table(&self) -> &'static ObjectTable {
+        const EMPTY: &ObjectTable = &ObjectTable::EMPTY;
+        match self.plain() {
+            Some(object) => object.table(),
+            None => EMPTY,
+        }
+    }
 
     /// The value of a field that the object holds.
     #[doc(hidden)]
-    fn held(&self, _slot: u16) -> View<'_> {
-        View::null()
+    fn held(&self, slot: u16) -> View<'_> {
+        // Closures would be compiled for each type.
+        match self.plain() {
+            Some(object) => object.held(slot),
+            None => View::null(),
+        }
     }
 
     /// Calls a field's resolver. The executor asks the field's guard before.
@@ -57,7 +75,7 @@ pub trait ContainerType: Send + Sync {
     fn batch<'a>(
         &'a self,
         _slot: u16,
-        _objects: &'a [&'a dyn ContainerType],
+        _objects: &'a [ObjectRef<'a>],
         _ctx: &'a Context<'a>,
     ) -> Call<'a> {
         Call::none()
@@ -94,6 +112,10 @@ pub trait ContainerType: Send + Sync {
 }
 
 impl<T: ContainerType + ?Sized> ContainerType for &T {
+    fn plain(&self) -> Option<HeldObject<'_>> {
+        T::plain(self)
+    }
+
     fn table(&self) -> &'static ObjectTable {
         T::table(self)
     }
@@ -113,7 +135,7 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
     fn batch<'a>(
         &'a self,
         slot: u16,
-        objects: &'a [&'a dyn ContainerType],
+        objects: &'a [ObjectRef<'a>],
         ctx: &'a Context<'a>,
     ) -> Call<'a> {
         T::batch(self, slot, objects, ctx)
@@ -141,6 +163,106 @@ impl<T: ContainerType + ?Sized> ContainerType for &T {
     }
 }
 
+/// An object of any type, as what resolves it gets it.
+///
+/// Most only hold their fields. Those come without a trait object, so the compiler
+/// makes no code for each such type that nothing here would ever call.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum ObjectRef<'a> {
+    Plain(HeldObject<'a>),
+    Dyn(&'a dyn ContainerType),
+}
+
+impl<'a> ObjectRef<'a> {
+    #[inline]
+    pub(super) fn table(self) -> &'static ObjectTable {
+        match self {
+            Self::Plain(object) => object.table(),
+            Self::Dyn(object) => object.table(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn held(self, slot: u16) -> View<'a> {
+        match self {
+            Self::Plain(object) => object.held(slot),
+            Self::Dyn(object) => object.held(slot),
+        }
+    }
+
+    #[inline]
+    pub(super) fn call(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match self {
+            Self::Plain(_) => Call::none(),
+            Self::Dyn(object) => object.call(slot, ctx),
+        }
+    }
+
+    pub(super) fn guard(self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match self {
+            Self::Plain(_) => Call::refuse(ctx),
+            Self::Dyn(object) => object.guard(slot, ctx),
+        }
+    }
+
+    pub(super) fn batch(
+        self,
+        slot: u16,
+        objects: &'a [ObjectRef<'a>],
+        ctx: &'a Context<'a>,
+    ) -> Call<'a> {
+        match self {
+            Self::Plain(_) => Call::none(),
+            Self::Dyn(object) => object.batch(slot, objects, ctx),
+        }
+    }
+
+    pub(super) fn as_any(self) -> Option<&'a dyn Any> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Dyn(object) => object.as_any(),
+        }
+    }
+
+    pub(super) fn part(self, number: u16) -> View<'a> {
+        match self {
+            Self::Plain(_) => View::null(),
+            Self::Dyn(object) => object.part(number),
+        }
+    }
+
+    fn flattened(self, number: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        match self {
+            Self::Plain(_) => Call::none(),
+            Self::Dyn(object) => object.flattened(number, ctx),
+        }
+    }
+
+    fn find_entity(
+        self,
+        ctx: &'a Context<'a>,
+        typename: &str,
+        params: &'a IndexMap<Name, Value>,
+    ) -> Option<Call<'a>> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Dyn(object) => object.find_entity(ctx, typename, params),
+        }
+    }
+
+    /// Where the object is. Nothing for one without a size, which may be in the
+    /// same place as others.
+    pub(super) fn address(self) -> Option<usize> {
+        match self {
+            Self::Plain(object) => Some(object.address()),
+            Self::Dyn(object) => {
+                (size_of_val(object) > 0).then(|| std::ptr::from_ref(object).cast::<()>() as usize)
+            }
+        }
+    }
+}
+
 /// The fields of an object type, by how their values are had. The slots count
 /// through `held`, `calls` and `batches`, and go on with those of `complex`.
 #[doc(hidden)]
@@ -152,6 +274,9 @@ pub struct ObjectTable {
     /// The fields [`ContainerType::held`] knows. A name that is empty is of a
     /// field that is not compiled in.
     pub held: &'static [&'static str],
+    /// The same for an object that is a struct, in place of `held`. Only
+    /// [`held`](super::held) knows where they are.
+    pub fields: &'static [HeldField],
     /// The fields [`ContainerType::call`] knows.
     pub calls: &'static [&'static str],
     /// How many of these, from the first one, have a resolver that returns
@@ -183,6 +308,7 @@ impl ObjectTable {
         name: ObjectName::Static(""),
         serial: false,
         held: &[],
+        fields: &[],
         calls: &[],
         now: 0,
         batches: &[],
@@ -199,10 +325,15 @@ impl ObjectTable {
         }
     }
 
+    /// How many fields the object holds.
+    const fn held(&self) -> usize {
+        self.held.len() + self.fields.len()
+    }
+
     /// How many slots the table has without those of `complex`. The code the
     /// macros generate counts the same.
     const fn len(&self) -> usize {
-        self.held.len() + self.calls.len() + self.batches.len()
+        self.held() + self.calls.len() + self.batches.len()
     }
 
     /// Tells tables apart. One that is there twice may have two addresses, and
@@ -221,7 +352,8 @@ impl ObjectTable {
 
     fn find(&self, name: &str) -> Option<(Found, usize)> {
         let slot = |names: &[&str]| names.iter().position(|it| *it == name);
-        if let Some(slot) = slot(self.held) {
+        let field = || self.fields.iter().position(|it| it.name == name);
+        if let Some(slot) = slot(self.held).or_else(field) {
             return Some((Found::Held, slot));
         }
         if let Some(slot) = slot(self.calls) {
@@ -230,9 +362,9 @@ impl ObjectTable {
             } else {
                 Found::Call
             };
-            return Some((found, self.held.len() + slot));
+            return Some((found, self.held() + slot));
         }
-        slot(self.batches).map(|slot| (Found::Batch, self.held.len() + self.calls.len() + slot))
+        slot(self.batches).map(|slot| (Found::Batch, self.held() + self.calls.len() + slot))
     }
 
     fn has_guard(&self, slot: usize) -> bool {
@@ -268,7 +400,7 @@ pub(super) enum Located {
 }
 
 /// Looks for a field in an object and its parts.
-pub(super) fn locate(object: &dyn ContainerType, name: &str) -> Located {
+pub(super) fn locate(object: ObjectRef<'_>, name: &str) -> Located {
     let mut parts = Vec::new();
     let mut later = false;
     match locate_in(object, name, &mut parts, &mut later) {
@@ -279,7 +411,7 @@ pub(super) fn locate(object: &dyn ContainerType, name: &str) -> Located {
 }
 
 fn locate_in(
-    object: &dyn ContainerType,
+    object: ObjectRef<'_>,
     name: &str,
     parts: &mut Vec<u16>,
     later: &mut bool,
@@ -321,10 +453,7 @@ fn locate_in(
 /// The part of an object that a planned field is in. `None` if this object is
 /// not like the one the plan was made with.
 #[inline]
-pub(super) fn part_of<'a>(
-    object: &'a dyn ContainerType,
-    planned: &PlannedField,
-) -> Option<&'a dyn ContainerType> {
+pub(super) fn part_of<'a>(object: ObjectRef<'a>, planned: &PlannedField) -> Option<ObjectRef<'a>> {
     if planned.parts.is_empty() {
         Some(object)
     } else {
@@ -333,12 +462,12 @@ pub(super) fn part_of<'a>(
 }
 
 #[inline(never)]
-fn inner_part<'a>(
-    mut object: &'a dyn ContainerType,
-    planned: &PlannedField,
-) -> Option<&'a dyn ContainerType> {
+fn inner_part<'a>(mut object: ObjectRef<'a>, planned: &PlannedField) -> Option<ObjectRef<'a>> {
     for part in &planned.parts {
-        object = object.part(*part).into_object().ok()??;
+        let Kind::Object(part) = object.part(*part).kind else {
+            return None;
+        };
+        object = part;
     }
     (object.table().address() == planned.table).then_some(object)
 }
@@ -364,7 +493,7 @@ pub(super) type FieldFuture<'a> =
 
 /// The future of a field.
 pub(super) fn resolve_field<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     planned: &'a PlannedField,
     way: Way<'a>,
     ctx: Context<'a>,
@@ -409,7 +538,7 @@ fn item_type<'a>(ctx: &Context<'a>, way: Way<'_>) -> Option<&'a str> {
 }
 
 async fn run_field<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     planned: &'a PlannedField,
     way: Way<'a>,
     ctx: &'a Context<'a>,
@@ -447,7 +576,7 @@ async fn run_field<'a>(
 /// Resolves the field at a slot. Every guard of a field that is not resolved
 /// for many objects at once is asked here, before anything else is done.
 async fn run_slot<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     found: Found,
     slot: u16,
     guard: bool,
@@ -531,7 +660,7 @@ pub(super) fn finish_list<'a>(
 /// Resolves the field an object has by the name in `ctx`, when the plan does not
 /// say where it is.
 fn run_named<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     ctx: &'a Context<'a>,
     ty: Option<&'a str>,
 ) -> BoxFieldResult<'a> {
@@ -575,7 +704,7 @@ fn run_named<'a>(
 
 /// Finds an entity in an object or its parts, and resolves it.
 pub(crate) fn resolve_entity<'a>(
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     ctx: &'a Context<'a>,
     typename: &'a str,
     params: &'a IndexMap<Name, Value>,

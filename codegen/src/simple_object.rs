@@ -14,7 +14,7 @@ use crate::{
     entry::{Field, FieldCode, Object},
     resolver::register_flattened,
     static_desc,
-    table::{ObjectImpl, Table, object_name},
+    table::{ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
         GeneratorResult, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
         some_text, type_name_of,
@@ -71,18 +71,19 @@ fn expand(
     let mut getters = Vec::new();
     let mut table = Table::new(&crate_name, mode);
     let mut schema_fields = Vec::new();
+    let mut empty_description = false;
 
     let mut processed_fields: Vec<SimpleObjectFieldGenerator> = vec![];
 
-    // The static table's fields, `None` once something cannot be static.
+    // The table of the fields, `None` once something needs code.
     let self_type: Type = syn::parse_quote!(#ident);
-    let mut static_fields: Option<Vec<TokenStream>> = (tabled
-        && object_args.generics.params.is_empty()
-        && object_args.concretes.is_empty()
-        && !object_args.name_type
-        && object_args.directives.is_empty())
-    .then(Vec::new);
-    if tabled && static_fields.is_none() {
+    let mut static_fields = Some(Vec::new());
+    if tabled
+        && !(object_args.generics.params.is_empty()
+            && object_args.concretes.is_empty()
+            && !object_args.name_type
+            && object_args.directives.is_empty())
+    {
         return Ok(None);
     }
 
@@ -173,21 +174,39 @@ fn expand(
         };
         // What a field costs only matters to a query.
         let complexity = field.complexity.as_ref().filter(|_| mode == Mode::Full);
-        if tabled && (field.flatten || !field.directives.is_empty() || complexity.is_some()) {
-            return Ok(None);
+        let in_code = field.flatten || !field.directives.is_empty() || complexity.is_some();
+        // The type, the description and the rest.
+        let parts = (|| {
+            let description = static_desc::doc_literal(&field.attrs).ok()?;
+            let ty = if tabled {
+                static_desc::static_type(ty, Some(&self_type))?
+            } else {
+                quote!(#ty)
+            };
+            Some((
+                ty,
+                description,
+                static_desc::field_extra(&crate_name, &entry)?,
+            ))
+        })();
+        let desc = parts
+            .as_ref()
+            .filter(|_| !in_code)
+            .and_then(|(ty, description, _)| {
+                static_desc::field(&crate_name, &entry, ty, description.as_deref(), &[])
+            });
+        match (desc, &mut static_fields) {
+            (Some(desc), Some(fields)) => fields.push(desc),
+            (None, _) if tabled => return Ok(None),
+            (None, _) => static_fields = None,
+            (Some(_), None) => {}
         }
-        if let Some(fields) = &mut static_fields {
-            let desc = static_desc::doc_literal(&field.attrs)
-                .ok()
-                .and_then(|description| {
-                    let ty = static_desc::static_type(ty, Some(&self_type))?;
-                    static_desc::field(&crate_name, &entry, &ty, description.as_deref(), &[])
-                });
-            match desc {
-                Some(desc) => fields.push(desc),
-                None => return Ok(None),
-            }
-        }
+        let (described, extra) = match parts {
+            Some((_, description, extra)) => (description, extra),
+            None => (None, None),
+        };
+        // An empty description is not in the table of the object's own fields.
+        empty_description |= described.as_deref() == Some("");
 
         if !tabled {
             schema_fields.push(if field.flatten {
@@ -262,7 +281,8 @@ fn expand(
                 };
                 table.make(field_name, value, guard);
             } else {
-                table.hold(field_name, block, guard);
+                let described = described.unwrap_or_default();
+                table.hold(quote!(#base_ident #field_name #described [#extra]), guard);
             }
         } else {
             let part = quote!(&self.#base_ident);
@@ -317,6 +337,7 @@ fn expand(
         visible: &object_args.visible,
         inaccessible: object_args.inaccessible,
         interface_object: object_args.interface_object,
+        subscription: false,
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
     };
@@ -351,58 +372,78 @@ fn expand(
         })
     };
 
-    let static_desc = static_fields.and_then(|fields| {
+    // The object's own fields are described once, where it says how it has them.
+    let fields = static_fields.map(|fields| {
+        if mode == Mode::Full && table.only_holds() && !table.is_empty() && !empty_description {
+            let entries = if tabled {
+                held_entries(&crate_name, &quote!(#ident))
+            } else {
+                held_entries(&crate_name, &quote!(Self))
+            };
+            quote!(#crate_name::registry::ObjectFields::Held(#entries))
+        } else {
+            quote!(#crate_name::registry::ObjectFields::Described(&[ #(#fields),* ]))
+        }
+    });
+    let map = match &fields {
+        Some(fields) => quote!(registry.described_fields(const { #fields })),
+        None => quote!({
+            let mut fields = #crate_name::hash::map_for(#field_count);
+            #(#schema_fields)*
+            fields
+        }),
+    };
+    let static_desc = fields.as_ref().filter(|_| tabled).and_then(|fields| {
         let description = static_desc::doc_literal(&object_args.attrs).ok()?;
         let complex = object_args
             .complex
             .then(|| quote!(<#ident as #crate_name::ComplexObject>::FIELD_LIST));
-        let desc = static_desc::object(
+        static_desc::object(
             &crate_name,
-            &type_name,
+            [&ident.to_string(), &type_name],
             description.as_deref(),
             &object,
-            &fields,
+            fields,
             complex,
-        )?;
-        Some(static_desc::type_ref_const(
-            &crate_name,
-            &ident.to_string(),
-            desc,
-        ))
+        )
     });
     if tabled && static_desc.is_none() {
         return Ok(None);
     }
     let type_ref = static_desc::object_ref(&crate_name);
-    let type_info = static_desc::type_info(
-        &crate_name,
-        mode,
-        quote!(OutputType),
-        &gql_typename,
-        static_desc,
-        || {
-            quote! {
-                #type_ref
+    let type_info = static_desc::type_info(&gql_typename, static_desc, || {
+        quote! {
+            #type_ref
 
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                        #crate_name::registry::ObjectBuilder::new(
-                            #gql_typename,
-                            {
-                                let mut fields = #crate_name::hash::map_for(#field_count);
-                                #(#schema_fields)*
-                                #concat_complex_fields
-                                fields
-                            },
-                        )
-                        #object_builder
-                        .build()
-                    })
-                }
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                    #crate_name::registry::ObjectBuilder::new(
+                        #gql_typename,
+                        {
+                            #[allow(unused_mut)]
+                            let mut fields = #map;
+                            #concat_complex_fields
+                            fields
+                        },
+                    )
+                    #object_builder
+                    .build()
+                })
             }
-        },
-    );
+        }
+    });
 
+    let held_fields = table.fields(
+        object_args.internal,
+        [
+            quote!(#impl_generics),
+            quote!(#ident #ty_generics),
+            where_self(
+                where_clause,
+                (!object_args.concretes.is_empty()).then(|| quote!(#crate_name::OutputType)),
+            ),
+        ],
+    );
     let expanded = if object_args.concretes.is_empty() {
         let as_any = as_any(!object_args.generics.params.is_empty());
         let impls = ObjectImpl {
@@ -414,6 +455,7 @@ fn expand(
             serial: object_args.serial,
             complex: object_args.complex,
             is_dyn: false,
+            tabled,
             methods: quote!(#as_any),
         }
         .generate(&table);
@@ -439,6 +481,8 @@ fn expand(
 
             #assertion
 
+            #held_fields
+
             #impls
 
             #[allow(clippy::all, clippy::pedantic)]
@@ -457,10 +501,39 @@ fn expand(
             None
         };
 
-        code.push(quote! {
-            impl #impl_generics #ident #ty_generics #where_clause {
-                #(#getters)*
-
+        // The fields are in a table with the type's parameters. Each concrete type has
+        // one of its own around it, unless it has parameters as well.
+        let desc_of = |name: &str, concrete: &args::ConcreteType, ty: &TokenStream| {
+            fields.as_ref()?;
+            if !object_args.directives.is_empty() || !concrete.bounds.0.is_empty() {
+                return None;
+            }
+            let description = static_desc::doc_literal(&object_args.attrs).ok()?;
+            let complex = object_args
+                .complex
+                .then(|| quote!(<#ty as #crate_name::ComplexObject>::FIELD_LIST));
+            static_desc::object(
+                &crate_name,
+                [&static_desc::rust_name(ty), name],
+                description.as_deref(),
+                &object,
+                &quote!(<#ty>::__INTERNAL_OBJECT_FIELDS),
+                complex,
+            )
+        };
+        let has_table = |concrete: &args::ConcreteType| {
+            lifetimes.is_empty() && desc_of("", concrete, &quote!(#ident)).is_some()
+        };
+        if object_args.concretes.iter().any(has_table) {
+            let where_clause = where_self(where_clause, Some(quote!(#crate_name::OutputType)));
+            code.push(quote! {
+                impl #impl_generics #ident #ty_generics #where_clause {
+                    const __INTERNAL_OBJECT_FIELDS: #crate_name::registry::ObjectFields = #fields;
+                }
+            });
+        }
+        let create = (!object_args.concretes.iter().all(has_table)).then(|| {
+            quote! {
                 fn __internal_create_type_info_simple_object(
                     registry: &mut #crate_name::registry::Registry,
                     name: &'static str,
@@ -473,8 +546,7 @@ fn expand(
                         #crate_name::registry::ObjectBuilder::new(
                             ::std::borrow::Cow::Borrowed(name),
                             {
-                                let mut fields = #crate_name::hash::map_for(#field_count);
-                                #(#schema_fields)*
+                                let mut fields = #map;
                                 add_complex(registry, &mut fields);
                                 fields
                             },
@@ -483,6 +555,15 @@ fn expand(
                         .build()
                     })
                 }
+            }
+        });
+        code.push(quote! {
+            #held_fields
+
+            impl #impl_generics #ident #ty_generics #where_clause {
+                #(#getters)*
+
+                #create
             }
         });
 
@@ -511,6 +592,9 @@ fn expand(
             }
 
             let as_any = as_any(def_bounds.is_some());
+            let desc = has_table(concrete)
+                .then(|| desc_of(gql_typename, concrete, &concrete_type))
+                .flatten();
             let impls = ObjectImpl {
                 crate_name: &crate_name,
                 generics: quote!(#def_bounds),
@@ -520,25 +604,28 @@ fn expand(
                 serial: object_args.serial,
                 complex: object_args.complex,
                 is_dyn: false,
+                tabled: desc.is_some(),
                 methods: quote!(#as_any),
             }
             .generate(&table);
-            let expanded = quote! {
-                #impls
-
-                #[allow(clippy::all, clippy::pedantic)]
-                impl #def_bounds #crate_name::OutputType for #concrete_type {
+            let name = quote!(::std::borrow::Cow::Borrowed(#gql_typename));
+            let type_info = static_desc::type_info(&name, desc, || {
+                quote! {
                     #type_ref
-
-                    fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                        ::std::borrow::Cow::Borrowed(#gql_typename)
-                    }
 
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         Self::__internal_create_type_info_simple_object(registry, #gql_typename, |registry, fields| {
                             #concat_complex_fields
                         })
                     }
+                }
+            });
+            let expanded = quote! {
+                #impls
+
+                #[allow(clippy::all, clippy::pedantic)]
+                impl #def_bounds #crate_name::OutputType for #concrete_type {
+                    #type_info
                 }
             };
             code.push(expanded);

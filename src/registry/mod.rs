@@ -1670,6 +1670,11 @@ impl Registry {
             .iter()
             .map(|create_type_info| create_type_info(self))
             .collect();
+        self.merge_fields(&names)
+    }
+
+    /// The same for objects that are there already.
+    fn merge_fields(&self, names: &[Text]) -> (IndexMap<Text, MetaField>, CacheControl) {
         let members: Vec<_> = names
             .iter()
             .filter_map(|name| {

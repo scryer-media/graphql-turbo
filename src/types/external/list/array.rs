@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
 use crate::{
     InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{List, View},
+    resolver_utils::View,
 };
 
 impl<T: InputType, const N: usize> InputType for [T; N] {
@@ -62,17 +62,8 @@ impl<T: OutputType, const N: usize> OutputType for [T; N] {
     }
 }
 
-impl<T: Output, const N: usize> List for [T; N] {
-    fn at(&self, index: usize) -> View<'_> {
-        match self.get(index) {
-            Some(item) => item.view(),
-            None => View::null(),
-        }
-    }
-}
-
 impl<T: Output, const N: usize> Output for [T; N] {
     fn view(&self) -> View<'_> {
-        View::list(self, N)
+        View::slice(self)
     }
 }

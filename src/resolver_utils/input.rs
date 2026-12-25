@@ -1,7 +1,8 @@
-//! What the input object derives share: reading an object's fields and writing
-//! them back. Of these functions, `input_object` is compiled per input object, and
-//! `input_field`, `input_flatten`, `InputFields::refuse` and the methods of
-//! `InputFieldValue` per type of field.
+//! What a `OneofObject` derive reads its one field with, and what writes the
+//! fields of an input object back. Of these functions, `input_object` is compiled
+//! per object, and `input_field`, `InputFields::refuse` and the methods of
+//! `InputFieldValue` per type of field. The fields of an `InputObject` are read
+//! in `layout`.
 
 use std::{borrow::Cow, mem::take};
 
@@ -14,9 +15,6 @@ use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::In
 pub struct InputFields {
     values: IndexMap<Name, Value>,
     type_name: fn() -> Cow<'static, str>,
-    /// Whether a flattened field reads the whole object, so that the other
-    /// fields' values have to stay in it.
-    keep: bool,
     error: Option<Box<InputErrorParts>>,
 }
 
@@ -25,21 +23,16 @@ pub struct InputFields {
 #[doc(hidden)]
 pub fn input_object<T: InputType>(
     value: Option<Value>,
-    keep: bool,
     read: impl FnOnce(&mut InputFields) -> Option<T>,
 ) -> InputValueResult<T> {
-    let mut fields = input_fields(value, T::type_name, keep);
+    let mut fields = input_fields(value, T::type_name);
     match read(&mut fields) {
         Some(object) => Ok(object),
         None => Err(InputValueError::from_parts(fields.take_error())),
     }
 }
 
-fn input_fields(
-    value: Option<Value>,
-    type_name: fn() -> Cow<'static, str>,
-    keep: bool,
-) -> InputFields {
+fn input_fields(value: Option<Value>, type_name: fn() -> Cow<'static, str>) -> InputFields {
     let (values, error) = match value.unwrap_or_default() {
         Value::Object(values) => (values, None),
         value => (
@@ -50,36 +43,19 @@ fn input_fields(
     InputFields {
         values,
         type_name,
-        keep,
         error,
     }
 }
 
 impl InputFields {
-    /// Whether the field is to be read rather than given its default. After an
-    /// error it is, so that reading it reports the error.
-    pub fn given(&self, name: &str) -> bool {
-        self.error.is_some() || self.values.contains_key(name)
-    }
-
     /// Whether this is the only field of the object.
     pub fn only(&self, name: &str) -> bool {
         self.error.is_none() && self.values.len() == 1 && self.values.contains_key(name)
     }
 
-    /// Whether there was an error.
-    pub fn failed(&self) -> bool {
-        self.error.is_some()
-    }
-
     /// Leaves what a validator says of a field.
     pub fn refuse<T: InputType>(&mut self, error: InputValueError<T>) {
         self.set_error(error.parts, T::type_name);
-    }
-
-    /// Leaves what a validator says of the object.
-    pub fn reject<T>(&mut self, error: InputValueError<T>) {
-        self.error = Some(error.parts);
     }
 
     fn take_error(&mut self) -> Box<InputErrorParts> {
@@ -92,14 +68,6 @@ impl InputFields {
         }
     }
 
-    fn take(&mut self, name: &str) -> Option<Value> {
-        if self.keep {
-            self.values.get(name).cloned()
-        } else {
-            self.values.swap_remove(name)
-        }
-    }
-
     /// Takes the value of a field that is secret out of the error about it.
     pub fn hide_value(&mut self) {
         if let Some(error) = &mut self.error {
@@ -108,35 +76,20 @@ impl InputFields {
     }
 
     fn set_error(&mut self, error: Box<InputErrorParts>, from: fn() -> Cow<'static, str>) {
-        self.error = Some(error.propagated(from, self.type_name));
+        self.error = Some(error.propagated(from(), (self.type_name)()));
     }
 }
 
 /// Reads a field. `None` after an error, which [`input_object`] returns.
 #[doc(hidden)]
 pub fn input_field<T: InputType>(fields: &mut InputFields, name: &str) -> Option<T> {
-    if fields.failed() {
+    if fields.error.is_some() {
         return None;
     }
-    match T::parse(fields.take(name)) {
+    match T::parse(fields.values.swap_remove(name)) {
         Ok(value) => Some(value),
         Err(error) => {
             fields.set_error(error.at_field(name).parts, T::type_name);
-            None
-        }
-    }
-}
-
-/// Reads a flattened field, which sees the whole object.
-#[doc(hidden)]
-pub fn input_flatten<T: InputType>(fields: &mut InputFields) -> Option<T> {
-    if fields.failed() {
-        return None;
-    }
-    match T::parse(Some(Value::Object(fields.values.clone()))) {
-        Ok(value) => Some(value),
-        Err(error) => {
-            fields.set_error(error.parts, T::type_name);
             None
         }
     }

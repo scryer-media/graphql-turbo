@@ -10,7 +10,8 @@ use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
     resolver_utils::{
-        ContainerType,
+        ContainerType, HeldObject, ObjectRef,
+        layout::Slice,
         list::Items,
         not_finite,
         pinned::{Fresh, Pinned, Together, keep, pin},
@@ -78,10 +79,11 @@ pub(super) enum Kind<'a> {
     Leaf(&'a dyn Leaf),
     /// A scalar that is in the view itself.
     Short(ShortScalar),
-    Object(&'a dyn ContainerType),
+    Object(ObjectRef<'a>),
     OwnedObject(Box<dyn ContainerType + 'a>),
     /// With how many items it has.
     List(&'a dyn List, usize),
+    Slice(Slice<'a>),
     Items(Vec<View<'a>>),
     /// Something that was made for this view.
     Owned(Pinned<dyn Output + 'a>),
@@ -228,7 +230,14 @@ impl<'a> View<'a> {
     /// An object.
     #[must_use]
     pub fn object(value: &'a dyn ContainerType) -> Self {
-        Self::of(Kind::Object(value))
+        Self::of(Kind::Object(ObjectRef::Dyn(value)))
+    }
+
+    /// An object that only holds its fields.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn plain(value: HeldObject<'a>) -> Self {
+        Self::of(Kind::Object(ObjectRef::Plain(value)))
     }
 
     /// An object behind a reference to a trait object, which cannot be turned
@@ -244,6 +253,12 @@ impl<'a> View<'a> {
     #[must_use]
     pub fn list(value: &'a dyn List, len: usize) -> Self {
         Self::of(Kind::List(value, len))
+    }
+
+    /// A list of items that are next to each other.
+    #[must_use]
+    pub fn slice<T: Output>(items: &'a [T]) -> Self {
+        Self::of(Kind::Slice(Slice::new(items)))
     }
 
     /// A list of what other views show.
@@ -292,7 +307,7 @@ impl<'a> View<'a> {
 
     /// The object it is, if it is one that is kept elsewhere. An error if it is
     /// one.
-    pub(crate) fn into_object(self) -> Result<Option<&'a dyn ContainerType>, Error> {
+    pub(crate) fn into_object(self) -> Result<Option<ObjectRef<'a>>, Error> {
         match self.kind {
             Kind::Object(object) => Ok(Some(object)),
             Kind::Error(err) => Err(*err),
@@ -304,6 +319,7 @@ impl<'a> View<'a> {
     pub(super) fn as_items(&self) -> Option<Items<'_>> {
         match &self.kind {
             Kind::List(list, len) => Some(Items::List(*list, *len)),
+            Kind::Slice(items) => Some(Items::Slice(*items)),
             Kind::Items(items) => Some(Items::Views(items)),
             Kind::Borrowed(view) => view.as_items(),
             _ => None,
@@ -311,10 +327,10 @@ impl<'a> View<'a> {
     }
 
     /// The object it is, however it is kept.
-    pub(crate) fn as_object(&self) -> Option<&dyn ContainerType> {
+    pub(crate) fn as_object(&self) -> Option<ObjectRef<'_>> {
         match &self.kind {
             Kind::Object(object) => Some(*object),
-            Kind::OwnedObject(object) => Some(&**object),
+            Kind::OwnedObject(object) => Some(ObjectRef::Dyn(&**object)),
             Kind::Borrowed(view) => view.as_object(),
             _ => None,
         }

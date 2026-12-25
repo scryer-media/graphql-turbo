@@ -2,7 +2,7 @@ use crate::{
     Any, Context, ContextBase, ErrorCode, ServerError, ServerResult, SimpleObject, Value,
     model::{__Schema, __Type},
     registry::SDLExportOptions,
-    resolver_utils::{ContainerType, find_entity_params, resolve_entity, resolve_output},
+    resolver_utils::{ObjectRef, find_entity_params, resolve_entity, resolve_output},
     schema::IntrospectionMode,
 };
 
@@ -35,7 +35,7 @@ pub(crate) fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
 
 /// Finds the entity of a representation, or gives null and an error for it. The
 /// others are not affected.
-async fn find_entity(root: &dyn ContainerType, ctx: Context<'_>, representation: &Value) -> Value {
+async fn find_entity(root: ObjectRef<'_>, ctx: Context<'_>, representation: &Value) -> Value {
     let error = match find_entity_params(&ctx, representation) {
         Ok(Some((params, typename))) => match resolve_entity(root, &ctx, typename, params).await {
             Ok(Some(entity)) => return entity,
@@ -55,7 +55,7 @@ async fn find_entity(root: &dyn ContainerType, ctx: Context<'_>, representation:
 
 /// Resolves one of the fields that every query object has. `None` for any other.
 pub(crate) async fn resolve_meta_field(
-    root: &dyn ContainerType,
+    root: ObjectRef<'_>,
     ctx: &Context<'_>,
 ) -> ServerResult<Option<Value>> {
     if ctx.item.node.name.node == "__schema" {

@@ -18,12 +18,15 @@
 
 use std::mem::MaybeUninit;
 
-use crate::InputType;
+use crate::{
+    InputType,
+    resolver_utils::{HeldField, ReadField},
+};
 
 use super::{
     CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
     MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_input_value,
-    enum_values,
+    enum_value, enum_values,
 };
 
 use crate::hash::{IndexMap, IndexSet};
@@ -54,14 +57,24 @@ impl TypeRef {
         matches!(self.kind(), TypeRefKind::Desc(_))
     }
 
-    /// The name in the table, and nothing for a type without one, which has to say
-    /// it itself.
-    #[cfg(not(feature = "resolvers"))]
-    pub(crate) fn type_name(self) -> Text {
-        Text::Borrowed(match self.kind() {
+    /// The name in the table, for a type that has one.
+    ///
+    /// # Panics
+    ///
+    /// Without a table, which makes it an error of the compiler: it is for constants.
+    pub(crate) const fn table_name(self) -> &'static str {
+        match self.kind() {
             TypeRefKind::Desc(desc) => desc.name(),
-            _ => "",
-        })
+            _ => panic!("an impl of `InputType` or `OutputType` has to have `type_name`"),
+        }
+    }
+
+    /// The same reference, and again an error for a type without a table.
+    pub(crate) const fn with_table(self) -> Self {
+        match self.kind() {
+            TypeRefKind::Desc(_) => self,
+            _ => panic!("an impl of `InputType` or `OutputType` has to have `create_type_info`"),
+        }
     }
 
     /// See [`MetaField::sure`].
@@ -98,7 +111,7 @@ impl TypeRef {
     }
 
     #[inline]
-    fn kind(self) -> &'static TypeRefKind {
+    const fn kind(self) -> &'static TypeRefKind {
         // SAFETY: `new` is the only place that makes a `TypeRef`, and it puts a
         // reference in.
         unsafe { self.0.assume_init() }
@@ -146,10 +159,30 @@ pub enum TypeDescKind {
     Union(UnionDesc),
 }
 
+/// The fields of an object.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum ObjectFields {
+    Described(&'static [FieldDesc]),
+    /// Those of a struct, from the table that says where they are.
+    Held(&'static [HeldField]),
+    /// Those of other objects, which may also say how long the fields may be cached.
+    Merged(&'static [TypeRef]),
+}
+
+/// The fields of an input object.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum InputFields {
+    Described(&'static [InputValueDesc]),
+    /// Those of a struct, from the table that says how they are read.
+    Read(&'static [ReadField]),
+}
+
 /// An object (`Object`, `SimpleObject`).
 #[doc(hidden)]
 pub struct ObjectDesc {
-    pub fields: &'static [FieldDesc],
+    pub fields: ObjectFields,
     /// The fields of its `ComplexObject`, added after its own.
     pub complex: Option<FieldList>,
     pub cache_control: CacheControl,
@@ -160,6 +193,7 @@ pub struct ObjectDesc {
     pub visible: Option<MetaVisibleFn>,
     pub inaccessible: bool,
     pub interface_object: bool,
+    pub subscription: bool,
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
 }
@@ -167,7 +201,7 @@ pub struct ObjectDesc {
 impl ObjectDesc {
     /// What an object leaves out.
     pub const DEFAULT: ObjectDesc = ObjectDesc {
-        fields: &[],
+        fields: ObjectFields::Described(&[]),
         complex: None,
         cache_control: FieldExtra::DEFAULT.cache_control,
         extends: false,
@@ -177,6 +211,7 @@ impl ObjectDesc {
         visible: None,
         inaccessible: false,
         interface_object: false,
+        subscription: false,
         tags: &[],
         requires_scopes: &[],
     };
@@ -185,7 +220,7 @@ impl ObjectDesc {
 /// An input object (`InputObject`, `OneofObject`).
 #[doc(hidden)]
 pub struct InputObjectDesc {
-    pub fields: &'static [InputValueDesc],
+    pub fields: InputFields,
     pub oneof: bool,
     pub visible: Option<MetaVisibleFn>,
     pub inaccessible: bool,
@@ -195,7 +230,7 @@ pub struct InputObjectDesc {
 impl InputObjectDesc {
     /// What an input object leaves out.
     pub const DEFAULT: InputObjectDesc = InputObjectDesc {
-        fields: &[],
+        fields: InputFields::Described(&[]),
         oneof: false,
         visible: None,
         inaccessible: false,
@@ -203,10 +238,37 @@ impl InputObjectDesc {
     };
 }
 
+/// The values of an enum.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum EnumValues {
+    Described(&'static [EnumValueDef]),
+    /// The names of those that have nothing else, and their descriptions. There are
+    /// fewer of these if the rest have none.
+    Named(&'static [&'static str], &'static [&'static str]),
+}
+
+impl EnumValues {
+    fn register(self) -> IndexMap<Text, MetaEnumValue> {
+        match self {
+            Self::Described(values) => enum_values(values),
+            Self::Named(names, descriptions) => {
+                let descriptions = descriptions.iter().copied().chain(std::iter::repeat(""));
+                let values: Vec<_> = names
+                    .iter()
+                    .zip(descriptions)
+                    .map(|(name, description)| enum_value(name, description))
+                    .collect();
+                enum_values(&values)
+            }
+        }
+    }
+}
+
 /// An enum.
 #[doc(hidden)]
 pub struct EnumDesc {
-    pub values: &'static [EnumValueDef],
+    pub values: EnumValues,
     pub visible: Option<MetaVisibleFn>,
     pub inaccessible: bool,
     pub tags: &'static [&'static str],
@@ -216,7 +278,7 @@ pub struct EnumDesc {
 impl EnumDesc {
     /// What an enum leaves out.
     pub const DEFAULT: EnumDesc = EnumDesc {
-        values: &[],
+        values: EnumValues::Described(&[]),
         visible: None,
         inaccessible: false,
         tags: &[],
@@ -256,13 +318,10 @@ impl FieldList {
     /// Builds the fields, registering their types.
     pub fn build(self, registry: &mut Registry) -> Vec<(Text, MetaField)> {
         match self {
-            FieldList::Static(fields) => {
-                let mut map = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
-                for field in fields {
-                    registry.add_desc_field(&mut map, field);
-                }
-                map.into_iter().collect()
-            }
+            FieldList::Static(fields) => registry
+                .described_fields(ObjectFields::Described(fields))
+                .into_iter()
+                .collect(),
             FieldList::Code(fields) => fields(registry),
         }
     }
@@ -443,8 +502,83 @@ fn strings(values: &[&'static str]) -> Vec<Text> {
 }
 
 impl TypeDesc {
-    fn name(&self) -> &'static str {
-        self.qualified.strip_suffix('!').unwrap_or(self.qualified)
+    const fn plain(
+        rust_typename: &'static str,
+        qualified: &'static str,
+        description: &'static str,
+        kind: TypeDescKind,
+    ) -> TypeRefKind {
+        TypeRefKind::Desc(Self {
+            qualified,
+            rust_typename,
+            description: text(description),
+            kind,
+        })
+    }
+
+    /// An object that has nothing but fields.
+    pub const fn object(
+        rust_typename: &'static str,
+        qualified: &'static str,
+        description: &'static str,
+        fields: ObjectFields,
+    ) -> TypeRefKind {
+        let desc = ObjectDesc {
+            fields,
+            ..ObjectDesc::DEFAULT
+        };
+        Self::plain(
+            rust_typename,
+            qualified,
+            description,
+            TypeDescKind::Object(desc),
+        )
+    }
+
+    /// An input object that has nothing but fields.
+    pub const fn input_object(
+        rust_typename: &'static str,
+        qualified: &'static str,
+        description: &'static str,
+        fields: InputFields,
+    ) -> TypeRefKind {
+        let desc = InputObjectDesc {
+            fields,
+            ..InputObjectDesc::DEFAULT
+        };
+        Self::plain(
+            rust_typename,
+            qualified,
+            description,
+            TypeDescKind::InputObject(desc),
+        )
+    }
+
+    /// An enum that has nothing but values.
+    pub const fn enum_type(
+        rust_typename: &'static str,
+        qualified: &'static str,
+        description: &'static str,
+        values: EnumValues,
+    ) -> TypeRefKind {
+        let desc = EnumDesc {
+            values,
+            ..EnumDesc::DEFAULT
+        };
+        Self::plain(
+            rust_typename,
+            qualified,
+            description,
+            TypeDescKind::Enum(desc),
+        )
+    }
+
+    /// The macros put the `!` there.
+    const fn name(&self) -> &'static str {
+        match self.qualified.as_bytes() {
+            [name @ .., b'!'] => self.qualified.split_at(name.len()).0,
+            _ => self.qualified,
+        }
     }
 }
 
@@ -499,17 +633,72 @@ impl Registry {
         }
     }
 
+    /// The fields of an object in a table.
+    #[doc(hidden)]
+    pub fn described_fields(&mut self, fields: ObjectFields) -> IndexMap<Text, MetaField> {
+        let count = match fields {
+            ObjectFields::Described(fields) => fields.len(),
+            ObjectFields::Held(fields) => fields.len(),
+            ObjectFields::Merged(members) => return self.merged(members).0,
+        };
+        let mut map = IndexMap::with_capacity_and_hasher(count, Default::default());
+        match fields {
+            ObjectFields::Described(fields) => {
+                for field in fields {
+                    self.add_desc_field(&mut map, field);
+                }
+            }
+            ObjectFields::Held(fields) => {
+                for field in fields {
+                    self.add_desc_field(&mut map, &field.describe());
+                }
+            }
+            ObjectFields::Merged(_) => {}
+        }
+        map
+    }
+
+    fn merged(&mut self, members: &[TypeRef]) -> (IndexMap<Text, MetaField>, CacheControl) {
+        let names: Vec<_> = members
+            .iter()
+            .map(|member| self.create_type_by_ref(*member))
+            .collect();
+        self.merge_fields(&names)
+    }
+
+    /// The same of an input object.
+    #[doc(hidden)]
+    pub fn described_inputs(&mut self, fields: InputFields) -> IndexMap<Text, MetaInputValue> {
+        let count = match fields {
+            InputFields::Described(fields) => fields.len(),
+            InputFields::Read(fields) => fields.len(),
+        };
+        let mut map = IndexMap::with_capacity_and_hasher(count, Default::default());
+        match fields {
+            InputFields::Described(fields) => {
+                for field in fields {
+                    self.add_desc_input_value(&mut map, field);
+                }
+            }
+            InputFields::Read(fields) => {
+                for field in fields.iter().filter_map(ReadField::describe) {
+                    self.add_desc_input_value(&mut map, &field);
+                }
+            }
+        }
+        map
+    }
+
     fn build_desc_type(&mut self, desc: &'static TypeDesc) -> MetaType {
         let name = Text::Borrowed(desc.name());
         let description = desc.description.map(Text::Borrowed);
         let rust_typename = Some(desc.rust_typename);
         match &desc.kind {
             TypeDescKind::Object(object) => {
-                let mut fields =
-                    IndexMap::with_capacity_and_hasher(object.fields.len(), Default::default());
-                for field in object.fields {
-                    self.add_desc_field(&mut fields, field);
-                }
+                let (mut fields, cache_control) = match object.fields {
+                    ObjectFields::Merged(members) => self.merged(members),
+                    fields => (self.described_fields(fields), object.cache_control),
+                };
                 if let Some(complex) = object.complex {
                     fields.extend(complex.build(self));
                 }
@@ -517,7 +706,7 @@ impl Registry {
                     name,
                     description,
                     fields,
-                    cache_control: object.cache_control,
+                    cache_control,
                     extends: object.extends,
                     shareable: object.shareable,
                     resolvable: !object.not_resolvable,
@@ -526,18 +715,14 @@ impl Registry {
                     inaccessible: object.inaccessible,
                     interface_object: object.interface_object,
                     tags: strings(object.tags),
-                    is_subscription: false,
+                    is_subscription: object.subscription,
                     rust_typename,
                     directive_invocations: Vec::new(),
                     requires_scopes: strings(object.requires_scopes),
                 }
             }
             TypeDescKind::InputObject(input) => {
-                let mut input_fields =
-                    IndexMap::with_capacity_and_hasher(input.fields.len(), Default::default());
-                for value in input.fields {
-                    self.add_desc_input_value(&mut input_fields, value);
-                }
+                let input_fields = self.described_inputs(input.fields);
                 MetaType::InputObject {
                     name,
                     description,
@@ -551,7 +736,7 @@ impl Registry {
                 }
             }
             TypeDescKind::Enum(e) => {
-                let enum_values: IndexMap<Text, MetaEnumValue> = enum_values(e.values);
+                let enum_values: IndexMap<Text, MetaEnumValue> = e.values.register();
                 MetaType::Enum {
                     name,
                     description,
@@ -586,7 +771,7 @@ impl Registry {
         }
     }
 
-    fn add_desc_field(&mut self, fields: &mut IndexMap<Text, MetaField>, desc: &'static FieldDesc) {
+    fn add_desc_field(&mut self, fields: &mut IndexMap<Text, MetaField>, desc: &FieldDesc) {
         let field = self.add_field(fields, desc.name, desc.ty);
         for arg in desc.args {
             self.add_desc_input_value(&mut field.args, arg);
@@ -656,26 +841,26 @@ mod tests {
     static LEFT: TypeRefKind = desc(
         "Left!",
         TypeDescKind::Object(ObjectDesc {
-            fields: &[FieldDesc {
+            fields: ObjectFields::Described(&[FieldDesc {
                 name: "right",
                 description: None,
                 ty: TypeRef::new(&TypeRefKind::Nullable(TypeRef::new(&RIGHT))),
                 args: &[],
                 extra: None,
-            }],
+            }]),
             ..ObjectDesc::DEFAULT
         }),
     );
     static RIGHT: TypeRefKind = desc(
         "Right!",
         TypeDescKind::Object(ObjectDesc {
-            fields: &[FieldDesc {
+            fields: ObjectFields::Described(&[FieldDesc {
                 name: "lefts",
                 description: None,
                 ty: TypeRef::new(&TypeRefKind::List(TypeRef::new(&LEFT))),
                 args: &[],
                 extra: None,
-            }],
+            }]),
             ..ObjectDesc::DEFAULT
         }),
     );

@@ -6,6 +6,8 @@ use syn::Error;
 use crate::{
     Mode,
     args::{self, RenameTarget},
+    entry::Object,
+    static_desc,
     utils::{GeneratorResult, description, get_crate_path, type_name_of, visible_fn},
 };
 
@@ -45,38 +47,57 @@ pub fn generate(
     .map(syn::Index::from);
 
     let visible = visible_fn(&object_args.visible);
+    let table = (object_args.generics.params.is_empty() && !object_args.name_type)
+        .then(|| {
+            let self_ty = syn::parse_quote!(#ident);
+            let of = quote!(SubscriptionType);
+            let fields = static_desc::merged(&crate_name, &self_ty, &types, &of)?;
+            static_desc::object(
+                &crate_name,
+                [&ident.to_string(), &type_name],
+                static_desc::doc_literal(&object_args.attrs)
+                    .ok()?
+                    .as_deref(),
+                &Object::subscription(extends, &object_args.visible),
+                &fields,
+                None,
+            )
+        })
+        .flatten();
+    let type_info = static_desc::type_info(&gql_typename, table, || {
+        quote! {
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    registry.create_subscription_type::<Self, _>(|registry| {
+                        let (fields, _) = registry.merged_fields(&[
+                            #(<#types as #crate_name::SubscriptionType>::create_type_info),*
+                        ]);
+                        #crate_name::registry::MetaType::Object {
+                            name: #gql_typename,
+                            description: #desc,
+                            fields,
+                            cache_control: ::std::default::Default::default(),
+                            extends: #extends,
+                            keys: ::std::option::Option::None,
+                            visible: #visible,
+                            shareable: false,
+                            resolvable: true,
+                            inaccessible: false,
+                            interface_object: false,
+                            tags: ::std::default::Default::default(),
+                            is_subscription: true,
+                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
+                            directive_invocations: ::std::default::Default::default(),
+                            requires_scopes: ::std::default::Default::default(),
+                        }
+                    })
+                }
+
+        }
+    });
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::SubscriptionType for #ident #ty_generics #where_clause {
-            fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                #gql_typename
-            }
-
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_subscription_type::<Self, _>(|registry| {
-                    let (fields, _) = registry.merged_fields(&[
-                        #(<#types as #crate_name::SubscriptionType>::create_type_info),*
-                    ]);
-                    #crate_name::registry::MetaType::Object {
-                        name: #gql_typename,
-                        description: #desc,
-                        fields,
-                        cache_control: ::std::default::Default::default(),
-                        extends: #extends,
-                        keys: ::std::option::Option::None,
-                        visible: #visible,
-                        shareable: false,
-                        resolvable: true,
-                        inaccessible: false,
-                        interface_object: false,
-                        tags: ::std::default::Default::default(),
-                        is_subscription: true,
-                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                        directive_invocations: ::std::default::Default::default(),
-                        requires_scopes: ::std::default::Default::default(),
-                    }
-                })
-            }
+            #type_info
 
             fn subscribe<'__gql>(
                 &'__gql self,

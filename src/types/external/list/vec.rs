@@ -2,8 +2,8 @@ use std::borrow::Cow;
 
 use super::{for_each_item, list_qualified_type_name, list_type_info, list_type_name, list_value};
 use crate::{
-    InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{List, View},
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{InputErrorParts, View, from_read},
 };
 
 impl<T: InputType> InputType for Vec<T> {
@@ -24,18 +24,23 @@ impl<T: InputType> InputType for Vec<T> {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 
-    fn parse(value: Option<Value>) -> InputValueResult<Self> {
+    #[inline]
+    fn parse(mut value: Option<Value>) -> InputValueResult<Self> {
+        from_read(Self::read_value(&mut value))
+    }
+
+    fn read_value(value: &mut Option<Value>) -> Result<Self, Box<InputErrorParts>> {
         let mut items = Self::new();
-        let mut each = |value| match T::parse(Some(value)) {
+        let mut each = |value: &mut Option<Value>| match T::read_value(value) {
             Ok(item) => {
                 items.push(item);
-                Ok(())
+                None
             }
-            Err(err) => Err(err.parts.propagated(T::type_name, Self::type_name)),
+            Err(error) => Some(error),
         };
-        match for_each_item(value, Self::type_name, &mut each) {
-            Ok(()) => Ok(items),
-            Err(parts) => Err(InputValueError::from_parts(parts)),
+        match for_each_item(value, Self::type_name, T::type_name, &mut each) {
+            None => Ok(items),
+            Some(error) => Err(error),
         }
     }
 
@@ -65,20 +70,8 @@ impl<T: OutputType> OutputType for Vec<T> {
     }
 }
 
-impl<T: Output> List for Vec<T> {
-    fn at(&self, index: usize) -> View<'_> {
-        // Not `get`, which is two more functions for each type.
-        let items = self.as_slice();
-        if index < items.len() {
-            items[index].view()
-        } else {
-            View::null()
-        }
-    }
-}
-
 impl<T: Output> Output for Vec<T> {
     fn view(&self) -> View<'_> {
-        View::list(self, self.as_slice().len())
+        View::slice(self)
     }
 }

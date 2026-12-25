@@ -6,7 +6,7 @@ use std::{
 use graphql_turbo_value::ConstValue;
 
 use crate::{
-    ContainerType, Context, Error, InputValueError, InputValueResult, Value,
+    Context, Error, InputValueError, InputValueResult, Value,
     registry::{self, Registry},
     resolver_utils::{Call, ObjectTable, Output, Returned, View},
 };
@@ -45,17 +45,39 @@ pub trait InputType: Send + Sync + Sized {
     #[doc(hidden)]
     const HAS_ORDER: bool = true;
 
-    /// Type the name.
-    #[cfg(feature = "resolvers")]
-    fn type_name() -> Cow<'static, str>;
-
-    // The defaults of this method and others are for the macros, which write only
-    // what the schema needs without `resolvers`. Code by hand has to have them, or
-    // it does not compile with `resolvers`.
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
+    /// The name of the type.
+    ///
+    /// This and [`create_type_info`](Self::create_type_info) have a default for the
+    /// types of the derive macros, which have a table. Another type does not compile
+    /// where it is used without them.
+    ///
+    /// ```compile_fail,E0080
+    /// use graphql_turbo::*;
+    ///
+    /// struct Number(i32);
+    ///
+    /// impl InputType for Number {
+    ///     type RawValueType = Self;
+    ///
+    ///     fn parse(_: Option<Value>) -> InputValueResult<Self> {
+    ///         Ok(Self(1))
+    ///     }
+    ///
+    ///     fn to_value(&self) -> Result<Value> {
+    ///         Ok(Value::from(self.0))
+    ///     }
+    ///
+    ///     fn as_raw_value(&self) -> Option<&Self> {
+    ///         Some(self)
+    ///     }
+    /// }
+    ///
+    /// # fn main() {
+    /// Number::type_name();
+    /// # }
+    /// ```
     fn type_name() -> Cow<'static, str> {
-        Self::TYPE_REF.type_name()
+        Cow::Borrowed(const { Self::TYPE_REF.table_name() })
     }
 
     /// Qualified typename.
@@ -64,13 +86,8 @@ pub trait InputType: Send + Sync + Sized {
     }
 
     /// Create type information in the registry and return qualified typename.
-    #[cfg(feature = "resolvers")]
-    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
-
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
     fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
-        registry.create_type_by_ref(Self::TYPE_REF)
+        registry.create_type_by_ref(const { Self::TYPE_REF.with_table() })
     }
 
     /// Where the derive macros' static tables find this type: its own table,
@@ -81,6 +98,9 @@ pub trait InputType: Send + Sync + Sized {
     ));
 
     /// Parse from `Value`. None represents undefined.
+    // The defaults of this method and others are for the macros, which write only
+    // what the schema needs without `resolvers`. Code by hand has to have them, or
+    // it does not compile with `resolvers`.
     #[cfg(feature = "resolvers")]
     fn parse(value: Option<Value>) -> InputValueResult<Self>;
 
@@ -88,6 +108,18 @@ pub trait InputType: Send + Sync + Sized {
     #[allow(missing_docs)]
     fn parse(_value: Option<Value>) -> InputValueResult<Self> {
         crate::resolver_utils::schema_only_input()
+    }
+
+    /// The same for a value that stays where it is, with the error that all types
+    /// share: code that is compiled for every type does with less that way.
+    #[doc(hidden)]
+    fn read_value(
+        value: &mut Option<Value>,
+    ) -> Result<Self, Box<crate::resolver_utils::InputErrorParts>> {
+        match Self::parse(value.take()) {
+            Ok(value) => Ok(value),
+            Err(error) => Err(error.parts),
+        }
     }
 
     /// Convert to a `Value`, for defaults and the arguments of directives.
@@ -110,14 +142,13 @@ pub trait InputType: Send + Sync + Sized {
 
 /// Represents a GraphQL output type. What a value of it is, [`Output`] says.
 pub trait OutputType: Output {
-    /// Type the name.
-    #[cfg(feature = "resolvers")]
-    fn type_name() -> Cow<'static, str>;
-
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
+    /// The name of the type.
+    ///
+    /// This and [`create_type_info`](Self::create_type_info) have a default for the
+    /// types of the derive macros, which have a table. Another type does not compile
+    /// where it is used without them.
     fn type_name() -> Cow<'static, str> {
-        Self::TYPE_REF.type_name()
+        Cow::Borrowed(const { Self::TYPE_REF.table_name() })
     }
 
     /// Qualified typename.
@@ -126,13 +157,8 @@ pub trait OutputType: Output {
     }
 
     /// Create type information in the registry and return qualified typename.
-    #[cfg(feature = "resolvers")]
-    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
-
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
     fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
-        registry.create_type_by_ref(Self::TYPE_REF)
+        registry.create_type_by_ref(const { Self::TYPE_REF.with_table() })
     }
 
     /// Where the derive macros' static tables find this type: its own table,
@@ -414,7 +440,7 @@ pub trait ComplexObject: Send + Sync {
     fn batch<'a>(
         &'a self,
         _slot: u16,
-        _objects: &'a [&'a dyn ContainerType],
+        _objects: &'a [crate::resolver_utils::ObjectRef<'a>],
         _ctx: &'a Context<'a>,
     ) -> Call<'a> {
         Call::none()

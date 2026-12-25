@@ -2,8 +2,7 @@ use std::{borrow::Cow, sync::Arc};
 
 use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
 use crate::{
-    InputType, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{List, View},
+    InputType, InputValueResult, Output, OutputType, Value, registry, resolver_utils::View,
 };
 
 impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
@@ -87,47 +86,20 @@ macro_rules! impl_input_slice_for_smart_ptr {
 impl_input_slice_for_smart_ptr!(Box<[T]>);
 impl_input_slice_for_smart_ptr!(Arc<[T]>);
 
-impl<T: Output> List for &[T] {
-    fn at(&self, index: usize) -> View<'_> {
-        match self.get(index) {
-            Some(item) => item.view(),
-            None => View::null(),
-        }
-    }
-}
-
 impl<T: Output> Output for &[T] {
     fn view(&self) -> View<'_> {
-        View::list(self, <[T]>::len(self))
-    }
-}
-
-impl<T: Output> List for Box<[T]> {
-    fn at(&self, index: usize) -> View<'_> {
-        match self.get(index) {
-            Some(item) => item.view(),
-            None => View::null(),
-        }
+        View::slice(self)
     }
 }
 
 impl<T: Output> Output for Box<[T]> {
     fn view(&self) -> View<'_> {
-        View::list(self, <[T]>::len(self))
-    }
-}
-
-impl<T: Output> List for Arc<[T]> {
-    fn at(&self, index: usize) -> View<'_> {
-        match self.get(index) {
-            Some(item) => item.view(),
-            None => View::null(),
-        }
+        View::slice(self)
     }
 }
 
 impl<T: Output> Output for Arc<[T]> {
     fn view(&self) -> View<'_> {
-        View::list(self, <[T]>::len(self))
+        View::slice(self)
     }
 }

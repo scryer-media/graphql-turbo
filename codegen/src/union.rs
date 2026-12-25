@@ -187,28 +187,19 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
             })
             .collect::<Option<Vec<_>>>()?;
         let description = static_desc::doc_literal(&union_args.attrs).ok()?;
-        let description = static_desc::opt_str(description.as_deref());
-        let name = &type_name;
         let visible = static_desc::visible(&union_args.visible)?;
         let tags = static_desc::str_slice(&union_args.tags);
-        let desc = static_desc::entry(
-            quote!(#crate_name::registry::UnionDesc),
+        Some(static_desc::type_ref_const(
+            &crate_name,
+            [&ident.to_string(), &type_name],
+            description.as_deref(),
+            "Union",
             &[
                 ("possible_types", quote!(&[ #(#members),* ])),
                 ("visible", quote!(#visible)),
                 ("inaccessible", quote!(#inaccessible)),
                 ("tags", quote!(#tags)),
             ],
-        );
-        let qualified = format!("{name}!");
-        Some(static_desc::type_ref_const(
-            &crate_name,
-            &ident.to_string(),
-            quote! {
-                qualified: #qualified,
-                description: #description,
-                kind: #crate_name::registry::TypeDescKind::Union(#desc),
-            },
         ))
     })
     .flatten();
@@ -229,39 +220,32 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
         let registry_types = registry_types(lazy_types.clone());
         let possible_types = possible_types(lazy_types.clone());
         let type_ref = type_ref(&lazy_types);
-        let type_info = static_desc::type_info(
-            &crate_name,
-            mode,
-            quote!(OutputType),
-            &gql_typename,
-            static_desc,
-            || {
-                quote! {
-                        #type_ref
+        let type_info = static_desc::type_info(&gql_typename, static_desc, || {
+            quote! {
+                    #type_ref
 
-                        fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                            registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
-                                #(#registry_types)*
+                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                        registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
+                            #(#registry_types)*
 
-                                #crate_name::registry::MetaType::Union {
-                                    name: #gql_typename,
-                                    description: #desc,
-                                    possible_types: {
-                                        let mut possible_types = #crate_name::hash::set();
-                                        #(#possible_types)*
-                                        possible_types
-                                    },
-                                    visible: #visible,
-                                    inaccessible: #inaccessible,
-                                    tags: ::std::vec![ #(#tags),* ],
-                                    rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                                    directive_invocations: ::std::vec::Vec::new(),
-                                }
-                            })
-                        }
-                }
-            },
-        );
+                            #crate_name::registry::MetaType::Union {
+                                name: #gql_typename,
+                                description: #desc,
+                                possible_types: {
+                                    let mut possible_types = #crate_name::hash::set();
+                                    #(#possible_types)*
+                                    possible_types
+                                },
+                                visible: #visible,
+                                inaccessible: #inaccessible,
+                                tags: ::std::vec![ #(#tags),* ],
+                                rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
+                                directive_invocations: ::std::vec::Vec::new(),
+                            }
+                        })
+                    }
+            }
+        });
 
         quote! {
             #(#type_into_impls)*

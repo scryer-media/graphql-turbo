@@ -16,8 +16,14 @@ pub(crate) use run::collect_subscription_streams;
 
 /// A GraphQL subscription object
 pub trait SubscriptionType: Send + Sync {
-    /// Type the name.
-    fn type_name() -> Cow<'static, str>;
+    /// The name of the type.
+    ///
+    /// This and [`create_type_info`](Self::create_type_info) have a default for the
+    /// types of the macros, which have a table. Another type does not compile where
+    /// it is used without them.
+    fn type_name() -> Cow<'static, str> {
+        Cow::Borrowed(const { Self::TYPE_REF.table_name() })
+    }
 
     /// Qualified typename.
     fn qualified_type_name() -> registry::Text {
@@ -25,7 +31,16 @@ pub trait SubscriptionType: Send + Sync {
     }
 
     /// Create type information in the registry and return qualified typename.
-    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
+        registry.create_type_by_ref(const { Self::TYPE_REF.with_table() })
+    }
+
+    /// Where the tables of the macros find this type: its own table, or
+    /// `create_type_info`.
+    #[doc(hidden)]
+    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Object(
+        <Self as SubscriptionType>::create_type_info,
+    ));
 
     /// This function returns true of type `EmptySubscription` only.
     #[doc(hidden)]

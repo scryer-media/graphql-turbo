@@ -12,11 +12,14 @@ use crate::{
     parser::types::Field,
     resolver_utils::{
         WriteScope,
-        output::{List, View},
+        layout::Slice,
+        output::{Kind, List, View},
         pinned::pin,
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
-        value::{BoxValue, FEW, Room, Wrote, resolve_view, write_inner, write_leaf, write_view},
+        value::{
+            BoxValue, FEW, Room, Wrote, resolve_view, write_in, write_inner, write_leaf, write_view,
+        },
     },
 };
 
@@ -24,6 +27,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) enum Items<'a> {
     List(&'a dyn List, usize),
+    Slice(Slice<'a>),
     Views(&'a [View<'a>]),
 }
 
@@ -31,6 +35,7 @@ impl<'a> Items<'a> {
     pub(super) fn len(self) -> usize {
         match self {
             Self::List(_, len) => len,
+            Self::Slice(items) => items.len(),
             Self::Views(views) => views.len(),
         }
     }
@@ -39,6 +44,7 @@ impl<'a> Items<'a> {
     pub(super) fn at(self, index: usize) -> View<'a> {
         match self {
             Self::List(list, _) => list.at(index),
+            Self::Slice(items) => items.at(index),
             Self::Views(views) => match views.get(index) {
                 Some(view) => View::borrowed(view),
                 None => View::null(),
@@ -204,7 +210,12 @@ pub(super) fn begin_items(
             parent: at,
             segment: QueryPathSegment::Index(index),
         };
-        match write_inner(&item, scope, Some(&at), field, out) {
+        let wrote = match item.kind {
+            // These are most of them, and have nothing to drop either.
+            Kind::Object(object) => write_in(&object, item.nullable, scope, Some(&at), field, out),
+            _ => write_inner(&item, scope, Some(&at), field, out),
+        };
+        match wrote {
             Wrote::Done => {}
             Wrote::Failed(err) => return Err(err),
             Wrote::Waits => {

@@ -504,7 +504,7 @@ pub struct InputValueError<T> {
 /// What an [`InputValueError`] holds. Behind one pointer, because results with
 /// such an error are passed along in code that is compiled for every type.
 #[derive(Debug)]
-pub(crate) struct InputErrorParts {
+pub struct InputErrorParts {
     message: String,
     /// Where in the message it says why. From there to the end, unless it says
     /// no more than which type was expected.
@@ -589,24 +589,21 @@ impl InputErrorParts {
 
     pub(crate) fn propagated(
         self: Box<Self>,
-        from: fn() -> Cow<'static, str>,
-        to: fn() -> Cow<'static, str>,
+        from: Cow<'static, str>,
+        to: Cow<'static, str>,
     ) -> Box<Self> {
         propagated(self, from, to)
     }
 }
 
 /// Adds the type `to` to the message of an error of the type `from`. Not
-/// generic, so it is compiled once rather than once per pair of types. The type
-/// names are passed as functions so their bodies are not inlined into every
-/// `propagate` instance either.
+/// generic, so it is compiled once rather than once per pair of types.
 #[inline(never)]
 fn propagated(
     mut parts: Box<InputErrorParts>,
-    from: fn() -> Cow<'static, str>,
-    to: fn() -> Cow<'static, str>,
+    from: Cow<'static, str>,
+    to: Cow<'static, str>,
 ) -> Box<InputErrorParts> {
-    let (from, to) = (from(), to());
     if from != to {
         parts.message = format!(r#"{} (occurred while parsing "{}")"#, parts.message, to);
     }
@@ -650,7 +647,7 @@ impl<T: InputType> InputValueError<T> {
 
     /// Propagate the error message to a different type.
     pub fn propagate<U: InputType>(self) -> InputValueError<U> {
-        InputValueError::from_parts(propagated(self.parts, T::type_name, U::type_name))
+        InputValueError::from_parts(propagated(self.parts, T::type_name(), U::type_name()))
     }
 
     /// Set an extension value.

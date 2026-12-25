@@ -17,8 +17,8 @@ use crate::{
     resolver_utils::{
         WriteScope,
         container::{
-            ContainerType, FieldFuture, Way, failed, finish, finish_field, finish_list, part_of,
-            resolve_field,
+            ContainerType, FieldFuture, ObjectRef, Way, failed, finish, finish_field, finish_list,
+            part_of, resolve_field,
         },
         list::{Begun, begin_items},
         output::{Call, Kind, Returned, Started, Waiting, resolver_error},
@@ -47,7 +47,7 @@ pub(crate) enum Root {
 /// goes straight into the text if that is as far, which it mostly is.
 pub(crate) async fn resolve_object<'a>(
     ctx: &'a ContextSelectionSet<'a>,
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     root: Option<Root>,
 ) -> ServerResult<Value> {
     let query_root = root == Some(Root::Query);
@@ -118,7 +118,7 @@ struct Plain<'a> {
 /// How far the resolver of a field is.
 enum Resolver<'a> {
     /// It is called once it is polled. There is no guard, and nothing else that
-    /// comes before it.
+    /// comes before it. An object that only holds its fields has none.
     Plain(&'a dyn ContainerType, u16, Plain<'a>),
     /// It was called, and has not returned.
     Called(Waiting<'a>, Plain<'a>),
@@ -530,14 +530,14 @@ impl<'a> Fields<'a> {
                 }
                 Source::Now(slot) | Source::Nested(slot) => {
                     let mark = out.mark();
-                    if write_held(set.object, planned, slot, scope, &mut out) {
+                    if write_held(&set.object, planned, slot, scope, &mut out) {
                         continue;
                     }
                     out.rollback(mark);
                     if planned.settled() == Some(true)
                         && let Some(at) = &set.ctx.path_node
                     {
-                        write_nested(set.object, planned, slot, scope, at, &mut out)
+                        write_nested(&set.object, planned, slot, scope, at, &mut out)
                             .map_err(|err| *err)?;
                         continue;
                     }
@@ -545,7 +545,7 @@ impl<'a> Fields<'a> {
                 }
                 Source::Quick(slot) if !set.is_meta(planned) => {
                     let ctx = scope.context(set.ctx.path_node.as_ref(), planned);
-                    write_quick(set.object, planned, slot, scope, &ctx, &mut out)
+                    write_quick(&set.object, planned, slot, scope, &ctx, &mut out)
                         .map_err(|err| *err)?;
                     continue;
                 }
@@ -830,7 +830,7 @@ impl<'a> Fields<'a> {
                     let ctx = set.context(planned);
                     let out = beside(&mut self.beside);
                     let from = out.mark();
-                    write_quick(set.object, planned, slot, &set.scope, &ctx, out)
+                    write_quick(&set.object, planned, slot, &set.scope, &ctx, out)
                         .map_err(|err| *err)?;
                     Slot::Beside(from, out.mark())
                 }
@@ -910,7 +910,7 @@ impl<'a> Fields<'a> {
 /// An object and the fields that are asked of it.
 struct Set<'a> {
     ctx: &'a ContextSelectionSet<'a>,
-    object: &'a dyn ContainerType,
+    object: ObjectRef<'a>,
     scope: WriteScope<'a>,
     plan: &'a Plan,
     way: Way<'a>,
@@ -931,6 +931,8 @@ impl<'a> Set<'a> {
 
     /// The resolver of a field that has one. `contexts` are those of the plain
     /// fields, in order. When there are none, these are resolved like others.
+    // As with `write_leaf`, a call for each field takes longer than this does.
+    #[inline(always)]
     fn resolver(
         &self,
         planned: &'a PlannedField,
@@ -940,7 +942,7 @@ impl<'a> Set<'a> {
             && planned.is_plain()
             && !self.is_meta(planned)
             && let Some(ctx) = contexts.next()
-            && let Some(part) = part_of(self.object, planned)
+            && let Some(ObjectRef::Dyn(part)) = part_of(self.object, planned)
         {
             let nullable = planned.nullable;
             return Resolver::Plain(part, slot, Plain { ctx, nullable });
@@ -954,7 +956,7 @@ impl<'a> Set<'a> {
     }
 
     fn write_held(&self, planned: &PlannedField, slot: u16, out: &mut JsonWriter) -> bool {
-        write_held(self.object, planned, slot, &self.scope, out)
+        write_held(&self.object, planned, slot, &self.scope, out)
     }
 
     /// The same for a field that may be none of these.
@@ -969,14 +971,21 @@ impl<'a> Set<'a> {
 /// Writes a field that the object holds, unless something in it has to wait.
 #[inline(always)]
 pub(super) fn write_held(
-    object: &dyn ContainerType,
+    object: &ObjectRef<'_>,
     planned: &PlannedField,
     slot: u16,
     scope: &WriteScope<'_>,
     out: &mut JsonWriter,
 ) -> bool {
-    let Some(part) = part_of(object, planned) else {
-        return false;
+    let inner;
+    let part = if planned.parts.is_empty() {
+        object
+    } else {
+        inner = part_of(*object, planned);
+        match &inner {
+            Some(part) => part,
+            None => return false,
+        }
     };
     write_now(part.held(slot), scope, &planned.field, out)
 }
@@ -985,7 +994,7 @@ pub(super) fn write_held(
 /// An error comes with its path. It is reported here if the field may be `null`.
 #[inline(always)]
 pub(super) fn write_quick(
-    object: &dyn ContainerType,
+    object: &ObjectRef<'_>,
     planned: &PlannedField,
     slot: u16,
     scope: &WriteScope<'_>,
@@ -993,8 +1002,15 @@ pub(super) fn write_quick(
     out: &mut JsonWriter,
 ) -> Result<(), Box<ServerError>> {
     // Neither this nor something to wait for happens to the objects the macros make.
-    let Some(part) = part_of(object, planned) else {
-        return finish_quick(None, planned, scope, ctx, out);
+    let inner;
+    let part = if planned.parts.is_empty() {
+        object
+    } else {
+        inner = part_of(*object, planned);
+        match &inner {
+            Some(part) => part,
+            None => return finish_quick(None, planned, scope, ctx, out),
+        }
     };
     let call = part.call(slot, ctx);
     // Most are written from where they are. Moving one takes longer than that.
@@ -1129,14 +1145,14 @@ pub(super) fn end_object(plan: &Plan, out: &mut JsonWriter) {
 /// Writes a whole object if none of its fields has to wait. `at` is its path,
 /// see [`write_view`].
 pub(super) fn write_object_now(
-    object: &dyn ContainerType,
+    object: &ObjectRef<'_>,
     scope: &WriteScope<'_>,
     at: Option<&QueryPathNode<'_>>,
     field: &Positioned<Field>,
     out: &mut JsonWriter,
 ) -> Wrote {
     // An error is reported by the resolver that then runs instead.
-    let Ok(plan) = scope.plan(&field.node.selection_set.node, object) else {
+    let Ok(plan) = scope.plan(&field.node.selection_set.node, *object) else {
         return Wrote::Waits;
     };
     if !plan.immediate.load(Ordering::Relaxed) {
@@ -1171,7 +1187,7 @@ pub(super) fn write_object_now(
 /// The same for an object with resolvers to call, in it or in an object that it
 /// has. From here on nothing is resolved a second time: what fails is an error.
 fn write_calls(
-    object: &dyn ContainerType,
+    object: &ObjectRef<'_>,
     plan: &Plan,
     scope: &WriteScope<'_>,
     at: &QueryPathNode<'_>,
@@ -1215,7 +1231,7 @@ fn write_calls(
 
 /// Writes a field that the object holds, with objects in it that have resolvers.
 fn write_nested(
-    object: &dyn ContainerType,
+    object: &ObjectRef<'_>,
     planned: &PlannedField,
     slot: u16,
     scope: &WriteScope<'_>,
@@ -1223,7 +1239,7 @@ fn write_nested(
     out: &mut JsonWriter,
 ) -> Result<(), Box<ServerError>> {
     let ctx = scope.context(Some(at), planned);
-    match part_of(object, planned) {
+    match part_of(*object, planned) {
         Some(part) => write_settled(Returned::view(part.held(slot)), planned, scope, &ctx, out),
         None => write_error(no_value(&ctx), planned, &ctx, out),
     }
@@ -1231,7 +1247,7 @@ fn write_nested(
 
 /// Calls the resolver of a [`Source::Ready`] field, and writes what it returns.
 fn write_ready(
-    object: &dyn ContainerType,
+    object: &ObjectRef<'_>,
     planned: &PlannedField,
     slot: u16,
     scope: &WriteScope<'_>,
@@ -1239,7 +1255,7 @@ fn write_ready(
     out: &mut JsonWriter,
 ) -> Result<(), Box<ServerError>> {
     let ctx = scope.context(Some(at), planned);
-    let started = part_of(object, planned).map(|part| part.call(slot, &ctx).start(&ctx));
+    let started = part_of(*object, planned).map(|part| part.call(slot, &ctx).start(&ctx));
     let err = match started {
         Some(Ok(Started::Returned(Ok(returned)))) => {
             return write_settled(returned, planned, scope, &ctx, out);

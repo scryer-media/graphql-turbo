@@ -184,8 +184,7 @@ fn expand(
     let static_desc = static_fields.and_then(|fields| {
         static_desc::input_object(
             &crate_name,
-            &ident.to_string(),
-            &type_name,
+            [&ident.to_string(), &type_name],
             &InputObject {
                 attrs: &object_args.attrs,
                 visible: &object_args.visible,
@@ -193,7 +192,7 @@ fn expand(
                 tags: &object_args.tags,
                 oneof: true,
             },
-            &fields,
+            &quote!(#crate_name::registry::InputFields::Described(&[ #(#fields),* ])),
         )
     });
     if tabled && static_desc.is_none() {
@@ -202,7 +201,7 @@ fn expand(
 
     let visible = visible_fn(&object_args.visible);
     let parse_body = quote! {
-        #crate_name::resolver_utils::input_object(value, false, |__fields| {
+        #crate_name::resolver_utils::input_object(value, |__fields| {
             #(#parse_item)*
             ::std::option::Option::None
         })
@@ -219,34 +218,27 @@ fn expand(
             }
         })
     };
-    let type_info = static_desc::type_info(
-        &crate_name,
-        mode,
-        quote!(InputType),
-        &gql_typename,
-        static_desc,
-        || {
-            quote! {
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                        registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
-                            name: #gql_typename,
-                            description: #desc,
-                            input_fields: {
-                                let mut fields = #crate_name::hash::map();
-                                #(#schema_fields)*
-                                fields
-                            },
-                            visible: #visible,
-                            inaccessible: #inaccessible,
-                            tags: ::std::vec![ #(#tags),* ],
-                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                            oneof: true,
-                            directive_invocations: ::std::vec![ #(#directives),* ],
-                        })
-                    }
-            }
-        },
-    );
+    let type_info = static_desc::type_info(&gql_typename, static_desc, || {
+        quote! {
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
+                        name: #gql_typename,
+                        description: #desc,
+                        input_fields: {
+                            let mut fields = #crate_name::hash::map();
+                            #(#schema_fields)*
+                            fields
+                        },
+                        visible: #visible,
+                        inaccessible: #inaccessible,
+                        tags: ::std::vec![ #(#tags),* ],
+                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
+                        oneof: true,
+                        directive_invocations: ::std::vec![ #(#directives),* ],
+                    })
+                }
+        }
+    });
     let expanded = if object_args.concretes.is_empty() {
         let read = read(parse_body);
         quote! {

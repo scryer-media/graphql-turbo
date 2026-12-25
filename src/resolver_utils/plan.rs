@@ -13,7 +13,7 @@ use crate::{
         plan::{Plan, PlannedField, Source},
     },
     registry::{MetaField, MetaType, MetaTypeName},
-    resolver_utils::container::{ContainerType, Found, Located, locate},
+    resolver_utils::container::{Found, Located, ObjectRef, locate},
 };
 
 /// What writing a value needs to know about the request.
@@ -67,7 +67,7 @@ impl<'a> WriteScope<'a> {
     pub(super) fn plan<'s>(
         &self,
         selection_set: &'s SelectionSet,
-        object: &dyn ContainerType,
+        object: ObjectRef<'_>,
     ) -> ServerResult<&'s Plan> {
         // A table has the name of its type, or the code that tells it, so the
         // name is only asked for once per table.
@@ -94,7 +94,7 @@ impl<'a> WriteScope<'a> {
         self,
         selection_set: &SelectionSet,
         type_name: &str,
-        object: &dyn ContainerType,
+        object: ObjectRef<'_>,
     ) -> ServerResult<Plan> {
         let ty = self.schema_env.registry.types.get(type_name);
         let mut fields = Vec::with_capacity(selection_set.items.len());
@@ -294,7 +294,7 @@ pub(super) fn field_path<'a>(
 }
 
 /// Works out how an object's field is had.
-fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) -> PlannedField {
+fn plan_field(object: ObjectRef<'_>, key: Key, field: Positioned<Field>) -> PlannedField {
     let mut planned = PlannedField {
         key,
         source: Source::Typename,

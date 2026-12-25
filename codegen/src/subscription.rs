@@ -5,10 +5,10 @@ use syn::{Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound,
 use crate::{
     Mode,
     args::{self, RenameRuleExt, RenameTarget, SubscriptionField, TypeDirectiveLocation},
-    entry::{Field, FieldCode},
+    entry::{Field, FieldCode, Object},
     output_type::OutputType,
     resolver::{Arguments, output_type, register_args},
-    schema_only,
+    schema_only, static_desc,
     table::{check, read_args},
     utils::{
         GeneratorResult, description, extract_input_args, gen_complexity, gen_directive_calls,
@@ -49,6 +49,14 @@ pub fn generate(
 
     let mut subscribes = Vec::new();
     let mut schema_fields = Vec::new();
+    // The table's fields, `None` once something needs code.
+    let self_type = item_impl.self_ty.as_ref().clone();
+    let mut entries = (generics.params.is_empty()
+        && matches!(self_type, Type::Path(_))
+        && !subscription_args.name_type
+        && subscription_args.directives.is_empty()
+        && !subscription_args.use_type_description)
+        .then(Vec::new);
 
     if mode == Mode::SchemaOnly {
         schema_only::allow_unused(&mut item_impl.attrs);
@@ -82,8 +90,8 @@ pub fn generate(
                 &crate_name,
                 &args,
                 subscription_args.rename_args,
-                None,
-                false,
+                Some(&self_type),
+                entries.is_some(),
             )?;
             let ty = output_type(&method.sig.output, "Resolver must have a return type")?;
             let res_ty = ty.value_type();
@@ -99,7 +107,7 @@ pub fn generate(
                 quote! { #res_ty }
             };
 
-            let register = Field {
+            let entry = Field {
                 name: &field_name,
                 deprecation: &field.deprecation,
                 cache_control: &args::CacheControl::default(),
@@ -112,8 +120,35 @@ pub fn generate(
                 tags: &[],
                 override_from: None,
                 requires_scopes: &[],
+            };
+            if let Some(fields) = &mut entries {
+                let field = (cfg_attrs.is_empty()
+                    && field.directives.is_empty()
+                    && field
+                        .complexity
+                        .as_ref()
+                        .filter(|_| mode == Mode::Full)
+                        .is_none())
+                .then(|| {
+                    let ty = static_desc::static_type(
+                        &syn::parse2(stream_ty.clone()).ok()?,
+                        Some(&self_type),
+                    )?;
+                    static_desc::field(
+                        &crate_name,
+                        &entry,
+                        &quote!(<#ty as #crate_name::futures_util::stream::Stream>::Item),
+                        static_desc::doc_literal(&method.attrs).ok()?.as_deref(),
+                        arguments.entries.as_ref()?,
+                    )
+                })
+                .flatten();
+                match field {
+                    Some(field) => fields.push(field),
+                    None => entries = None,
+                }
             }
-            .register(
+            let register = entry.register(
                 &crate_name,
                 &quote!(<#stream_ty as #crate_name::futures_util::stream::Stream>::Item),
                 FieldCode {
@@ -207,39 +242,51 @@ pub fn generate(
         Mode::SchemaOnly => quote!(#crate_name::resolver_utils::Subscribed::none()),
     };
 
+    let table = entries.and_then(|entries| {
+        static_desc::object(
+            &crate_name,
+            [&self_name, &type_name],
+            static_desc::doc_literal(&item_impl.attrs).ok()?.as_deref(),
+            &Object::subscription(extends, &subscription_args.visible),
+            &quote!(#crate_name::registry::ObjectFields::Described(&[ #(#entries),* ])),
+            None,
+        )
+    });
+    let type_info = static_desc::type_info(&gql_typename, table, || {
+        quote! {
+                #[allow(bare_trait_objects)]
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    registry.create_subscription_type::<Self, _>(|registry| #crate_name::registry::MetaType::Object {
+                        name: #gql_typename,
+                        description: #desc,
+                        fields: {
+                            let mut fields = #crate_name::hash::map_for(#field_count);
+                            #(#schema_fields)*
+                            fields
+                        },
+                        cache_control: ::std::default::Default::default(),
+                        extends: #extends,
+                        keys: ::std::option::Option::None,
+                        visible: #visible,
+                        shareable: false,
+                        resolvable: true,
+                        inaccessible: false,
+                        interface_object: false,
+                        tags: ::std::default::Default::default(),
+                        is_subscription: true,
+                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
+                        directive_invocations: ::std::vec![ #(#directives),* ],
+                        requires_scopes: ::std::vec![],
+                    })
+                }
+
+        }
+    });
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
         #[allow(unused_braces, unused_variables)]
         impl #generics #crate_name::SubscriptionType for #self_ty #where_clause {
-            fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                #gql_typename
-            }
-
-            #[allow(bare_trait_objects)]
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_subscription_type::<Self, _>(|registry| #crate_name::registry::MetaType::Object {
-                    name: #gql_typename,
-                    description: #desc,
-                    fields: {
-                        let mut fields = #crate_name::hash::map_for(#field_count);
-                        #(#schema_fields)*
-                        fields
-                    },
-                    cache_control: ::std::default::Default::default(),
-                    extends: #extends,
-                    keys: ::std::option::Option::None,
-                    visible: #visible,
-                    shareable: false,
-                    resolvable: true,
-                    inaccessible: false,
-                    interface_object: false,
-                    tags: ::std::default::Default::default(),
-                    is_subscription: true,
-                    rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                    directive_invocations: ::std::vec![ #(#directives),* ],
-                    requires_scopes: ::std::vec![],
-                })
-            }
+            #type_info
 
             #[allow(non_snake_case, unused_mut)]
             fn subscribe<'__gql>(

@@ -114,15 +114,15 @@ fn size(kind: MacroKind, item: &str) -> usize {
 fn expansions_stay_small() {
     let mut over = Vec::new();
     for (kind, item, limit) in [
-        (MacroKind::SimpleObject, &*simple_object(), 4_185),
-        (MacroKind::Object, OBJECT, 13_214),
+        (MacroKind::SimpleObject, &*simple_object(), 1_721),
+        (MacroKind::Object, OBJECT, 12_597),
         (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_277),
-        (MacroKind::InputObject, &*input_object(), 4_917),
-        (MacroKind::Enum, &*enumeration(), 4_065),
+        (MacroKind::InputObject, &*input_object(), 2_019),
+        (MacroKind::Enum, &*enumeration(), 2_978),
         (MacroKind::Interface, INTERFACE, 5_789),
-        (MacroKind::Union, UNION, 2_376),
-        (MacroKind::MergedObject, MERGED_OBJECT, 2_716),
-        (MacroKind::Subscription, SUBSCRIPTION, 2_486),
+        (MacroKind::Union, UNION, 2_009),
+        (MacroKind::MergedObject, MERGED_OBJECT, 1_777),
+        (MacroKind::Subscription, SUBSCRIPTION, 2_112),
     ] {
         let size = size(kind, item);
         println!("{kind:?}: {size} bytes, limit {limit}");
@@ -450,7 +450,7 @@ fn a_schema_alone_has_no_resolvers() {
     let getters = "#[graphql(getters)] pub struct Film { pub title: String }";
     for (kind, item, dropped) in [
         (MacroKind::InputObject, input, "fn parse"),
-        (MacroKind::InputObject, input, "fn create_type_info"),
+        (MacroKind::InputObject, input, "__read_fields !"),
         (MacroKind::OneofObject, one, "fn parse"),
         (MacroKind::Union, whole, "From <"),
         (MacroKind::Union, whole, "fn view"),

@@ -112,8 +112,8 @@ Changes made to that work since are listed in the sections below.
   that writes the SDL to a file: the macros generate no resolvers, guards,
   validators or complexities, and give
   the methods of the program empty bodies. The SDL and introspection are the same.
-  The LLVM IR of the crate of `benches/compile-schema` goes from 258,289 to 11,357
-  lines, and the instructions that rustc 1.97.1 takes for it from 22.8 to 6.0
+  The LLVM IR of the crate of `benches/compile-schema` goes from 231,206 to 6,751
+  lines, and the instructions that rustc 1.97.1 takes for it from 21.5 to 5.8
   billion on an Apple M5. Everything but introspection is refused with the new
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
   The integrations turn the feature on. A crate that uses `graphql-turbo` with
@@ -121,8 +121,8 @@ Changes made to that work since are listed in the sections below.
   An enum with `remote` has no conversions then, and the type is not named. Nor
   has a union, an interface or an enum its other `From` impls, an interface its
   methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
-  enums, 100 input objects and 200 simple objects of 10 fields takes 8.4 billion
-  instructions of rustc 1.97.1 without `resolvers` and 20.0 billion with it.
+  enums, 100 input objects and 200 simple objects of 10 fields takes 8.0 billion
+  instructions of rustc 1.97.1 without `resolvers` and 15.1 billion with it.
   The module `http` only has `ResponseFormat` then, no documents are kept, and
   `asynk-strim`, `lru` and `mime` are not built.
 - `Object` and `ComplexObject` make the code that registers a type only when a
@@ -137,6 +137,17 @@ Changes made to that work since are listed in the sections below.
 - The macros mark what is rarely called, such as `InputType::to_value` and the
   code that registers a type, as `#[inline]`, so that a debug build compiles it only
   where it is called.
+- The fields that an object holds and the fields of an input object are in static
+  tables: a name, a type, and where the field is in the struct. One function of the
+  library reads all input objects, with their defaults, validators and errors, and
+  one shows the fields of all objects, where the macros made code for each. Merged
+  objects, subscriptions, enums and the concrete types of a generic object are
+  described by tables too. The crate of 100 enums, 100 input objects and 200 simple
+  objects above took 20.0 billion instructions and 187,890 lines of LLVM IR in a
+  debug build with rustc 1.97.1 on an Apple M5, and takes 15.1 billion and 66,087. A
+  concrete type of a generic object of five fields takes 20 million instead of 41.
+  The requests of `cargo bench --bench instructions` take between 7% fewer and 2.4%
+  more instructions, and one with a list of input objects 1.3% more.
 - The book has a chapter on compile time.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
@@ -165,6 +176,11 @@ What a crate that implements the traits of the library itself has to change:
   `View`: a scalar, a list, an object, or another value.
 - `ContainerType` cannot be implemented by hand. Use the macros or a dynamic
   schema.
+- `type_name` and `create_type_info` of `InputType`, `OutputType` and
+  `SubscriptionType` have defaults, for the types that a table describes. An
+  implementation that leaves them out does not compile where it is used.
+- `resolver_utils::List` is not implemented for `Vec`, slices and arrays any more.
+  `View::slice` makes the view of a slice.
 - `resolver_utils::resolve_container`, `resolve_container_serial`,
   `resolve_list`, `resolve_simple_field_value`, `Fields` and
   `OutputType::introspection_type_name` are removed.
