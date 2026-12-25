@@ -2,27 +2,22 @@
 title: 自定义标量
 ---
 
-`Async-graphql`已经内置了绝大部分常用的标量类型，同时你也能自定义标量。
+大多数常用的标量[已经内置](scalars.md)。要定义自己的标量，用宏 `Scalar` 实现 `ScalarType`：`parse` 读取参数，`to_value` 生成响应中的值。
 
-实现`Async-graphql::Scalar`即可自定义一个标量，你只需要实现一个解析函数和输出函数。
-
-下面的例子定义一个 64 位整数标量，但它的输入输出都是字符串。 (`Async-graphql`已经内置了对 64 位整数的支持，正是采用字符串作为输入输出)
+下面的标量是 64 位整数，对客户端来说是文本：
 
 ```rust
 # extern crate graphql_turbo;
 use graphql_turbo::*;
 
-
-struct StringNumber(i64);
+struct IntegerText(i64);
 
 #[Scalar]
-impl ScalarType for StringNumber {
+impl ScalarType for IntegerText {
     fn parse(value: Value) -> InputValueResult<Self> {
         if let Value::String(value) = &value {
-            // 解析整数
-            Ok(value.parse().map(StringNumber)?)
+            Ok(value.parse().map(IntegerText)?)
         } else {
-            // 类型不匹配
             Err(InputValueError::expected_type(value))
         }
     }
@@ -31,7 +26,6 @@ impl ScalarType for StringNumber {
         Value::String(self.0.to_string())
     }
 }
-
 ```
 
 `parse`拒绝的值是整个请求的错误，请求的任何部分都不会执行，错误中带有`parse`给出的原因。为此，`parse`在检查请求时调用一次，在调用解析函数前再调用一次。
@@ -197,7 +191,7 @@ assert_eq!(response.data, value!({ "price": "19.90", "isBig": true }));
 
 ## 超过 32 位的整数
 
-`Int`是 32 位有符号整数，即使 Rust 类型是`i64`或`u64`也是如此。`Long`是 64 位的，和`Int`一样是 JSON 数字。其它类型可以用带名称的`NewType`，它是独立的标量，可以承载内部类型的所有值：
+`Int`是 32 位有符号整数，即使 Rust 类型是`i64`或`u64`也是如此，除非模式设置了[`int_width`](define_schema.md#整数)。`Long`是 64 位的，和`Int`一样是 JSON 数字。其他类型可以用带名称的`NewType`，它是独立的标量，可以承载内部类型的所有值：
 
 ```rust
 # extern crate graphql_turbo;
@@ -276,9 +270,9 @@ impl Query {
 
 客户端不能选择其中的字段，内容的变化在模式中也看不到，因此字段已知时请使用对象。在动态模式中使用`TypeRef::JSON`。
 
-## 使用`scalar!`宏定义标量
+## 由带有`serde`的类型定义标量
 
-如果你的类型实现了`serde :: Serialize`和`serde :: Deserialize`，那么可以使用此宏更简单地定义标量。
+`scalar!`把任何实现了`Serialize`和`Deserialize`的类型变成标量。它也接受名称和描述：
 
 ```rust
 # extern crate graphql_turbo;
@@ -289,14 +283,11 @@ impl Query {
 #[derive(Serialize, Deserialize)]
 struct MyValue {
     a: i32,
-    b: HashMap<String, i32>,     
+    b: HashMap<String, i32>,
 }
 
-scalar!(MyValue);
+scalar!(MyValue, "MV", "This is my value");
 
-// 重命名为 `MV`.
-// scalar!(MyValue, "MV");
-
-// 重命名为 `MV` 并且添加描述。
-// scalar!(MyValue, "MV", "This is my value");
+// With the name of the type and no description:
+// scalar!(MyValue);
 ```

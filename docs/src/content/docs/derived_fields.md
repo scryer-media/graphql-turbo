@@ -2,9 +2,9 @@
 title: Derived fields
 ---
 
-Sometimes two fields have the same query logic, but the output type is different. In `graphql-turbo`, you can create a derived field for it.
+A derived field runs the resolver of another field and converts what it returns into another type.
 
-In the following example, you already have a `date_rfc2822` field outputting the time format in `RFC2822` format, and then reuse it to derive a new `date_rfc3339` field.
+Here `date_rfc3339` is derived from `date_rfc2822`, and there is a `From` between the two types:
 
 ```rust
 # extern crate chrono;
@@ -49,31 +49,18 @@ impl Query {
 }
 ```
 
-It will render a GraphQL like:
+The schema has both, with the same arguments:
 
 ```graphql
 type Query {
-	date_rfc2822(arg: String): DateRFC2822!
-	date_rfc3339(arg: String): DateRFC3339!
+	dateRfc2822(arg: String!): DateRFC2822!
+	dateRfc3339(arg: String!): DateRFC3339!
 }
 ```
 
 ## Wrapper types
 
-A derived field won't be able to manage everything easily: Rust's [orphan rule](https://doc.rust-lang.org/book/traits.html#rules-for-implementing-traits) requires that either the
-trait or the type for which you are implementing the trait must be defined in the same crate as the impl, so the following code cannot be compiled:
-
-```rust,ignore
-impl From<Vec<U>> for Vec<T> {
-  ...
-}
-```
-
-So you wouldn't be able to generate derived fields for existing wrapper type structures like `Vec` or `Option`. But when you implement a `From<U> for T` you should be able to derived a `From<Vec<U>> for Vec<T>` and a `From<Option<U>> for Option<T>`.
-We included a `with` parameter to help you define a function to call instead of using the `Into` trait implementation between wrapper structures.
-
-
-### Example
+Rust does not let your crate write a `From` between two types of the standard library, such as `Vec<T>` and `Vec<U>`. For these, `with` names a function that converts the value:
 
 ```rust
 # extern crate serde;

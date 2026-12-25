@@ -2,11 +2,9 @@
 title: Apollo Tracing
 ---
 
-Apollo Tracing provides performance analysis results for each step of query. This is an extension to `Schema`, and the performance analysis results are stored in `QueryResponse`.
+This extension measures how long each resolver takes, and puts that into the `extensions` of the response as `tracing`, in the [format of Apollo Tracing](https://github.com/apollographql/apollo-tracing). It needs the feature `apollo_tracing`.
 
-A response has the first 10,000 resolvers that ran. The rest are not measured.
-
-To enable the Apollo Tracing extension, add the extension when the `Schema` is created.
+A response has the first 10,000 resolvers that ran. The rest are not measured. Every client gets the numbers, so do not leave it on for the public.
 
 ```rust
 # extern crate graphql_turbo;
@@ -18,6 +16,6 @@ use graphql_turbo::extensions::ApolloTracing;
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .extension(ApolloTracing) // Enable ApolloTracing extension
+    .extension(ApolloTracing)
     .finish().unwrap();
 ```

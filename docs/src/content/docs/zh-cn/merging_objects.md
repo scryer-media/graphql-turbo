@@ -1,30 +1,33 @@
 ---
-title: 合并对象 (MergedObject)
+title: 合并对象
 ---
 
-## 为同一类型实现多次 Object
+一个 `#[Object]` 是一个 `impl` 块。为同一类型写第二个不能通过编译：
 
-通常我们在 Rust 中可以为同一类型创建多个实现，但由于过程宏的限制，无法为同一个类型创建多个 Object 实现。例如，下面的代码将无法通过编译。
-
-```rust,ignore,does_not_compile
+```rust,compile_fail
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[derive(SimpleObject)]
+# struct User { a: i32 }
+# #[derive(SimpleObject)]
+# struct Movie { a: i32 }
 #[Object]
-impl MyObject {
-    async fn field1(&self) -> i32 {
+impl Query {
+    async fn users(&self) -> Vec<User> {
         todo!()
     }
 }
 
 #[Object]
-impl MyObject {
-    async fn field2(&self) -> i32 {
-        todo!()    
+impl Query {
+    async fn movies(&self) -> Vec<Movie> {
+        todo!()
     }
 }
 ```
 
-用 `#[derive(MergedObject)]` 宏允许你合并多个独立的 Object 为一个。
-
-**提示：** 每个`#[Object]`需要一个唯一的名称，即使在一个`MergedObject`内，所以确保每个对象有单独的名称。
+要把 Resolver 分散到多个模块，请为每个部分写一个对象，然后用 `#[derive(MergedObject)]` 合并。模式中只有一个类型，它有所有部分的字段。
 
 ```rust
 # extern crate graphql_turbo;
@@ -63,13 +66,13 @@ let schema = Schema::new(
 ).unwrap();
 ```
 
-> ⚠️ **合并的对象无法在 Interface 中使用。**
+每个部分都需要自己的名称，虽然这个名称不在模式中。两个部分同名是 `finish()` 的 `SchemaError`。
+
+合并后的对象可以是另一个合并对象的一部分，也可以是联合的成员，但不能属于接口：它没有接口能够调用的方法。
 
 ## 合并订阅
 
-和`MergedObject`一样，你可以派生`MergedSubscription`来合并单独的`＃[Subscription]`块。
-
-像合并对象一样，每个订阅块都需要一个唯一的名称。
+`#[derive(MergedSubscription)]` 对订阅的各个部分做同样的事：
 
 ```rust
 # extern crate graphql_turbo;

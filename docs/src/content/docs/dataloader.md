@@ -1,26 +1,37 @@
 ---
-title: Optimizing N+1 queries
+title: DataLoader
 ---
 
-Have you noticed some GraphQL queries end can make hundreds of database queries, often with mostly repeated data? Lets take a look why and how to fix it.
+A query for a list can make a server ask its database once for every item, and often for the same thing again. A `DataLoader` collects these and asks once. It needs the feature `dataloader`.
 
-## Query Resolution
+## The problem
 
-Imagine if you have a simple query like this:
+Take a query for all todos, with the name of the user of each:
 
 ```graphql
-query {
+{
   todos {
-    users {
+    user {
       name
     }
   }
 }
 ```
 
-and `User` resolver is like this:
+The resolver of `name` knows one user, so it asks for one:
 
-```rust,ignore
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use graphql_turbo::*;
+# struct Database;
+# impl Database {
+#     async fn user_name(&self, id: u64) -> Result<String> { Ok(format!("user {id}")) }
+#     async fn user_names(&self, ids: &[u64]) -> Result<Vec<(u64, String)>, Error> {
+#         assert!(ids.len() <= 2);
+#         Ok(ids.iter().rev().map(|id| (*id, format!("user {id}"))).collect())
+#     }
+# }
 struct User {
     id: u64,
 }
@@ -28,109 +39,105 @@ struct User {
 #[Object]
 impl User {
     async fn name(&self, ctx: &Context<'_>) -> Result<String> {
-        let pool = ctx.data_unchecked::<Pool<Postgres>>();
-        let (name,): (String,) = sqlx::query_as("SELECT name FROM user WHERE id = $1")
-            .bind(self.id)
-            .fetch_one(pool)
-            .await?;
-        Ok(name)
+        // SELECT name FROM users WHERE id = $1
+        ctx.data::<Database>()?.user_name(self.id).await
     }
 }
 ```
 
-The query executor will call the `Todos` resolver which does a `select * from todo and return N todos`. Then for each
-of the todos, concurrently, call the `User` resolver, `SELECT from USER where id = todo.user_id`.
-
-eg：
+For a hundred todos that is a hundred questions after the first one, even if all of them have the same user:
 
 ```sql
-SELECT id, todo, user_id FROM todo
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
-SELECT name FROM user WHERE id = $1
+SELECT id, title, user_id FROM todos
+SELECT name FROM users WHERE id = 1
+SELECT name FROM users WHERE id = 2
+SELECT name FROM users WHERE id = 1
+-- and so on
 ```
 
-After executing `SELECT name FROM user WHERE id = $1` many times, and most `Todo` objects belong to the same user, we
-need to optimize these codes!
+## A loader
 
-## Dataloader
+Implement `Loader` for something that loads many values at once. Its parameter is the type of the keys. In the resolver, `load_one` returns the value of one key:
 
-We need to group queries and exclude duplicate queries. `Dataloader` can do this.
-[facebook](https://github.com/facebook/dataloader) gives a request-scope batch and caching solution.
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# #[derive(Clone, Debug)]
+# struct Unavailable;
+# impl std::fmt::Display for Unavailable {
+#     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("unavailable") }
+# }
+# use graphql_turbo::*;
+# struct Database;
+# impl Database {
+#     async fn user_name(&self, id: u64) -> Result<String> { Ok(format!("user {id}")) }
+#     async fn user_names(&self, ids: &[u64]) -> Result<Vec<(u64, String)>, Unavailable> {
+#         assert!(ids.len() <= 2);
+#         Ok(ids.iter().rev().map(|id| (*id, format!("user {id}"))).collect())
+#     }
+# }
+use graphql_turbo::dataloader::{DataLoader, Loader, in_order};
+use graphql_turbo::runtime::{TokioSpawner, TokioTimer};
 
-The following is a simplified example of using `DataLoader` to optimize queries. 
-
-```rust,ignore
-use graphql_turbo::*;
-use graphql_turbo::dataloader::*;
-use std::sync::Arc;
-
-struct UserNameLoader {
-    pool: sqlx::PgPool,
+struct UserNames {
+    database: Database,
 }
 
-impl Loader<u64> for UserNameLoader {
+impl Loader<u64> for UserNames {
     type Value = String;
-    type Error = Arc<sqlx::Error>;
+    type Error = Unavailable;
 
-    async fn load(&self, keys: &[u64]) -> Result<Vec<Option<String>>, Self::Error> {
-        let names: Vec<(u64, String)> = sqlx::query_as("SELECT id, name FROM user WHERE id = ANY($1)")
-            .bind(keys)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(Arc::new)?;
-        Ok(in_order(keys, names))
+    async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, Unavailable> {
+        // SELECT id, name FROM users WHERE id = ANY($1)
+        let names: Vec<(u64, String)> = self.database.user_names(ids).await?;
+        Ok(in_order(ids, names))
     }
 }
 
-#[derive(SimpleObject)]
-#[graphql(complex)]
 struct User {
     id: u64,
 }
 
-#[ComplexObject]
+#[Object]
 impl User {
-    async fn name(&self, ctx: &Context<'_>) -> Result<String> {
-        let loader = ctx.data_unchecked::<DataLoader<UserNameLoader>>();
-        let name: Option<String> = loader.load_one(self.id).await?;
-        name.ok_or_else(|| "Not found".into())
+    async fn name(&self, ctx: &Context<'_>) -> Result<Option<String>> {
+        Ok(ctx.data::<DataLoader<UserNames>>()?.load_one(self.id).await?)
     }
 }
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn users(&self) -> Vec<User> {
+        [1, 2, 1].map(|id| User { id }).into()
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let names = UserNames { database: Database };
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .data(DataLoader::new(names, TokioSpawner::current(), TokioTimer::default()))
+    .finish()
+    .unwrap();
+# let response = schema.execute("{ users { name } }").await;
+# assert_eq!(response.errors, []);
+# assert_eq!(response.data, value!({ "users": [{ "name": "user 1" }, { "name": "user 2" }, { "name": "user 1" }] }));
+# }
 ```
 
-`load` returns one value for each key, in the order of the keys, and `None` for a key that has none. A database returns its rows in any order and leaves out those that do not exist, so `in_order` puts them where they belong. It also takes a map.
+`load` gets each key once. It returns one value for each of them, in the order of the keys, and `None` for a key that has none. A database returns its rows in any order and leaves out those that do not exist, so `in_order` puts them where they belong. It also takes a map.
 
-To expose `UserNameLoader` in the `ctx`, you have to register it with the schema. `DataLoader::new` takes the loader, what spawns its tasks, and a timer. The feature `tokio` provides `TokioSpawner` and `TokioTimer`, in `graphql_turbo::runtime`; for another runtime, implement `futures_util::task::Spawn` and `runtime::Timer`:
+The error is `Clone`, as every resolver that waits for the batch gets it. Put one that is not into an `Arc`.
 
-```rust,ignore
-let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
-    .data(DataLoader::new(
-        UserNameLoader,
-        TokioSpawner::current(),
-        TokioTimer::default(),
-    ))
-    .finish().unwrap();
-```
+`DataLoader::new` also takes what spawns its tasks, and a timer. The feature `tokio` has `TokioSpawner` and `TokioTimer`, and `TokioSpawner::current` has to be called in a runtime. For another runtime, implement `runtime::Spawn` and `runtime::Timer`.
 
-In the end, only two SQLs are needed to query the results we want!
+Now there are two questions, however long the list is:
 
 ```sql
-SELECT id, todo, user_id FROM todo
-SELECT name FROM user WHERE id IN (1, 2, 3, 4)
+SELECT id, title, user_id FROM todos
+SELECT id, name FROM users WHERE id = ANY('{1,2}')
 ```
 
 ## When it loads
@@ -139,10 +146,28 @@ The executor calls the resolvers of all fields that are there before it waits. T
 
 A resolver that waits for something else before it asks the loader is too late for that batch. Its key is in the next one, with those of all resolvers that go on at the same moment, which is loaded as soon as the request waits again. To collect such keys, or those of several requests, set a delay. Each batch then waits that long after its first key:
 
-```rust,ignore
-DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default())
-    .delay(Duration::from_millis(1))
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use graphql_turbo::dataloader::*;
+# use graphql_turbo::runtime::{TokioSpawner, TokioTimer};
+# struct UserNames;
+# impl Loader<u64> for UserNames {
+#     type Value = String;
+#     type Error = String;
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, String> { Ok(vec![None; ids.len()]) }
+# }
+# #[tokio::main]
+# async fn main() {
+use std::time::Duration;
+
+let loader = DataLoader::new(UserNames, TokioSpawner::current(), TokioTimer::default())
+    .delay(Duration::from_millis(1));
+# assert_eq!(loader.load_one(1).await, Ok(None));
+# }
 ```
+
+A batch has at most 1,000 keys. `max_batch_size` changes that.
 
 A resolver must not block its thread until the loader answers, as with a `block_on` in it. The poll of the request then never ends, and nothing is loaded. With a delay and a runtime of several threads it still works.
 
@@ -171,47 +196,109 @@ async fn name(loader: &DataLoader<UserNameLoader>, id: u64) -> Result<Option<Str
 }
 ```
 
+## A cache
+
+`DataLoader::new` forgets a value as soon as all who asked for it have it. `DataLoader::with_cache` takes a cache as its last argument, and then asks for a key only if it does not have it:
+
+- `HashMapCache` holds up to 10,000 values of each type of key, or as many as `max_entries` says.
+- `LruCache` holds as many as you say, and forgets the one first that was not used for the longest time.
+
+Neither forgets a value because of its age. `feed_one` and `feed_many` put a new value there, and `clear_one` and `clear` remove what is out of date. A loader in the data of the schema is shared by all requests, so its cache must not hold what only one user may see. For a cache that ends with the request, make the loader for each request and put it into the data of the request.
+
 ## Load the values of a whole list
 
-`load_one` still has to be called for every item. A [batch resolver](define_complex_object.md) gets all the items of a list, and `load_each` loads one value for each of them, in the order of the keys:
+`load_one` is called for every item. A [batch resolver](define_complex_object.md#resolve-a-field-for-many-objects-at-once) gets all the items of a list, and `load_each` loads one value for each of them, in the order of the items:
 
-```rust,ignore
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use graphql_turbo::*;
+# use graphql_turbo::dataloader::*;
+# use graphql_turbo::runtime::{TokioSpawner, TokioTimer};
+# struct UserNames;
+# impl Loader<u64> for UserNames {
+#     type Value = String;
+#     type Error = String;
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, String> {
+#         Ok(ids.iter().map(|id| Some(format!("user {id}"))).collect())
+#     }
+# }
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Todo {
+    title: String,
+    #[graphql(skip)]
+    user_id: Option<u64>,
+}
+
 #[ComplexObject]
 impl Todo {
     #[graphql(batch)]
-    async fn user(todos: &[&Self], ctx: &Context<'_>) -> Result<Vec<Option<User>>> {
-        let loader = ctx.data_unchecked::<DataLoader<UserLoader>>();
-        Ok(loader.load_each(todos.iter().map(|todo| Some(todo.user_id))).await?)
+    async fn user_name(todos: &[&Self], ctx: &Context<'_>) -> Result<Vec<Option<String>>> {
+        let names = ctx.data::<DataLoader<UserNames>>()?;
+        Ok(names.load_each(todos.iter().map(|todo| todo.user_id)).await?)
     }
 }
+# struct Query;
+# #[Object]
+# impl Query {
+#     async fn todos(&self) -> Vec<Todo> {
+#         [Some(2), None].map(|user_id| Todo { title: "Read".into(), user_id }).into()
+#     }
+# }
+# #[tokio::main]
+# async fn main() {
+#     let names = DataLoader::new(UserNames, TokioSpawner::current(), TokioTimer::default());
+#     let schema = Schema::build(Query, EmptyMutation, EmptySubscription).data(names).finish().unwrap();
+#     let response = schema.execute("{ todos { title userName } }").await;
+#     assert_eq!(response.errors, []);
+#     assert_eq!(response.data, value!({ "todos": [{ "title": "Read", "userName": "user 2" }, { "title": "Read", "userName": null }] }));
+# }
 ```
 
-## Implement multiple data types
+## Several types of keys
 
-You can implement multiple data types for the same `Loader`, like this:
+One type can be the loader for several types of keys, each with its own values:
 
-```rust,ignore
+```rust
 # extern crate graphql_turbo;
-# use graphql_turbo::*;
-struct PostgresLoader {
-    pool: sqlx::PgPool,
-}
+# extern crate tokio;
+# use graphql_turbo::dataloader::*;
+# use graphql_turbo::runtime::{TokioSpawner, TokioTimer};
+# #[derive(Clone, Debug, PartialEq)]
+# struct User { id: u64 }
+# #[derive(Clone, Debug, PartialEq)]
+# struct Todo { id: u64 }
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct UserId(u64);
 
-impl Loader<UserId> for PostgresLoader {
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TodoId(u64);
+
+struct Tables;
+
+impl Loader<UserId> for Tables {
     type Value = User;
-    type Error = Arc<sqlx::Error>;
+    type Error = String;
 
-    async fn load(&self, keys: &[UserId]) -> Result<Vec<Option<User>>, Self::Error> {
-        // Load users from database
+    async fn load(&self, ids: &[UserId]) -> Result<Vec<Option<User>>, String> {
+        Ok(ids.iter().map(|id| Some(User { id: id.0 })).collect())
     }
 }
 
-impl Loader<TodoId> for PostgresLoader {
+impl Loader<TodoId> for Tables {
     type Value = Todo;
-    type Error = Arc<sqlx::Error>;
+    type Error = String;
 
-    async fn load(&self, keys: &[TodoId]) -> Result<Vec<Option<Todo>>, Self::Error> {
-        // Load todos from database
+    async fn load(&self, ids: &[TodoId]) -> Result<Vec<Option<Todo>>, String> {
+        Ok(ids.iter().map(|id| Some(Todo { id: id.0 })).collect())
     }
 }
+
+# #[tokio::main]
+# async fn main() {
+let tables = DataLoader::new(Tables, TokioSpawner::current(), TokioTimer::default());
+assert_eq!(tables.load_one(UserId(1)).await, Ok(Some(User { id: 1 })));
+assert_eq!(tables.load_one(TodoId(1)).await, Ok(Some(Todo { id: 1 })));
+# }
 ```

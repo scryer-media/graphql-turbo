@@ -2,10 +2,10 @@
 title: SimpleObject
 ---
 
-`SimpleObject` directly maps all the fields of a struct to GraphQL object.
-If you don't require automatic mapping of fields, see [Object](define_complex_object.md).
+`SimpleObject` makes an object of a struct: each field of the struct is a field of the object, and its value is the answer.
+For fields that a function computes, see [Object](define_complex_object.md).
 
-The example below defines an object `MyObject` which includes the fields `a` and `b`. `c` will be not mapped to GraphQL as it is labelled as `#[graphql(skip)]`
+The object `MyObject` below has the fields `a` and `b`. `c` is not in the schema, because of `#[graphql(skip)]`.
 
 ```rust
 # extern crate graphql_turbo;
@@ -26,19 +26,13 @@ struct MyObject {
 
 ## User-defined resolvers
 
-Sometimes most of the fields of a GraphQL object simply return the value of the structure member, but a few
-fields are calculated. In this case, the [Object](define_complex_object.md) macro cannot be used unless you hand-write all the resolvers.
-
-The `ComplexObject` macro works in conjunction with the `SimpleObject` macro. The `SimpleObject` derive macro defines
-the non-calculated fields, where as the `ComplexObject` macro let's you write user-defined resolvers for the calculated fields.
-
-Resolvers added to `ComplexObject` adhere to the same rules as resolvers of [Object](define_complex_object.md).
+If most fields of an object are those of the struct and a few are computed, use `SimpleObject` for the first and `ComplexObject` for the others. The resolvers in a `ComplexObject` follow the rules of those in an [Object](define_complex_object.md).
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 #[derive(SimpleObject)]
-#[graphql(complex)] // NOTE: If you want the `ComplexObject` macro to take effect, this `complex` attribute is required.
+#[graphql(complex)] // Without this, the resolvers below are not in the schema.
 struct MyObj {
     a: i32,
     b: i32,
@@ -54,11 +48,13 @@ impl MyObj {
 
 ## Used for both input and output
 
+An object and an input object are two types in GraphQL, so they need two names. With one name for both, `finish()` returns a `SchemaError`. `input_name` sets that of the input object:
+
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 #[derive(SimpleObject, InputObject)]
-#[graphql(input_name = "MyObjInput")] // Note: You must use the input_name attribute to define a new name for the input type, otherwise a runtime error will occur.
+#[graphql(input_name = "MyObjInput")]
 struct MyObj {
     a: i32,
     b: i32,
@@ -67,7 +63,7 @@ struct MyObj {
 
 ## Flatten fields
 
-You can flatten fields by adding `#[graphql(flatten)]`, i.e.:
+`#[graphql(flatten)]` puts the fields of another object in the place of a field:
 
 ```rust
 # extern crate graphql_turbo;

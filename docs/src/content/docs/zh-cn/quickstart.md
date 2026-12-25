@@ -2,26 +2,23 @@
 title: 快速开始
 ---
 
-## 添加依赖
+本页用 axum 创建一个服务端。使用 [actix-web](integrations_to_actix_web.md) 时只有最后一步不同。
+
+## 依赖
 
 ```toml
 [dependencies]
-graphql-turbo = "8.0.0"
-graphql-turbo-actix-web = "8.0.0" # 如果你需要集成到 Actix-web
-graphql-turbo-axum = "8.0.0" # 如果你需要集成到 Axum
+axum = "0.8"
+graphql-turbo = { version = "8.0.0", features = ["graphiql"] }
+graphql-turbo-axum = "8.0.0"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 ```
 
-JSON 默认由 `serde_json` 读写。启用这些 crate 的 `sonic-rs` 特性可改用 [sonic-rs](https://crates.io/crates/sonic-rs)；关闭默认特性后，构建时不再需要 `serde_json`。
+JSON 由 `serde_json` 读写，也可以选择 `sonic-rs`。其他可以启用的内容见 [Cargo 特性](features.md)。
 
-其它特性默认关闭，需要时再启用，例如 `graphiql`、`dynamic-schema`、`dataloader`、用于文件上传的 `multipart`，以及集成 crate 中用于 WebSocket 订阅的 `ws`。
+## 编写模式
 
-## 写一个 Schema
-
-一个 GraphQL 的 Schema 包含一个必须的查询 (Query) 根对象，可选的变更 (Mutation) 根对象和可选的订阅 (Subscription) 根对象，这些对象类型都是用 Rust 语言的结构来描述它们，结构的字段对应 GraphQL 对象的字段。
-
-Async-graphql 实现了常用数据类型到 GraphQL 类型的映射，例如`i32`, `f64`, `Option<T>`, `Vec<T>`等。同时，你也能够[扩展这些基础类型](custom_scalars.md)，基础数据类型在 GraphQL 里面称为标量。
-
-下面是一个简单的例子，我们只提供一个查询，返回`a`和`b`的和。
+模式有一个查询类型，也可以有变更类型和订阅类型。GraphQL 类型就是带有某个宏的 Rust 类型。`i32`、`f64`、`bool`、`String`、`Option<T>` 和 `Vec<T>` 对应 GraphQL 中相应的类型，更多类型见[标量](scalars.md)。
 
 ```rust
 # extern crate graphql_turbo;
@@ -36,12 +33,13 @@ impl Query {
         a + b
     }
 }
-
 ```
+
+类型的名称是 `Query`，注释是字段的描述。类型不是 `Option` 的参数是必需的。
 
 ## 执行查询
 
-在我们这个例子里面，只有 Query，没有 Mutation 和 Subscription，所以我们用`EmptyMutation`和`EmptySubscription`来创建 Schema，然后调用`Schema::execute`来执行查询。
+这个模式只有查询类型，所以另外两个的位置上是 `EmptyMutation` 和 `EmptySubscription`。如果这些类型不能组成有效的模式，`Schema::new` 会返回错误。
 
 ```rust
 # extern crate graphql_turbo;
@@ -50,20 +48,54 @@ impl Query {
 # struct Query;
 # #[Object]
 # impl Query {
-#   async fn version(&self) -> &str { "1.0" }    
+#     async fn add(&self, a: i32, b: i32) -> i32 { a + b }
 # }
-# async fn other() {
+# #[tokio::main]
+# async fn main() {
 let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-let res = schema.execute("{ add(a: 10, b: 20) }").await;
+let response = schema.execute("{ add(a: 10, b: 20) }").await;
+assert_eq!(response.to_json(), br#"{"data":{"add":30}}"#);
 # }
 ```
 
-## 把查询结果输出为 JSON
+## 提供服务
 
-```rust,ignore
-let json = res.to_json(); // The bytes of the JSON text
+```rust,no_run
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# extern crate tokio;
+use axum::{Router, response::Html, routing::get};
+use graphql_turbo::{http::GraphiQLSource, *};
+use graphql_turbo_axum::GraphQL;
+# struct Query;
+# #[Object]
+# impl Query {
+#     async fn add(&self, a: i32, b: i32) -> i32 { a + b }
+# }
+
+async fn graphiql() -> Html<String> {
+    Html(GraphiQLSource::build().finish())
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
+    axum::serve(listener, app).await
+}
 ```
 
-## 和 Web Server 的集成
+打开 `http://localhost:8000` 使用 [GraphiQL](graphiql.md)，或者发送一个请求：
 
-请参考 https://github.com/async-graphql/examples。
+```shell
+curl localhost:8000 --json '{ "query": "{ add(a: 1, b: 2) }" }'
+```
+
+## 接下来
+
+- [对象](define_simple_object.md)和其他类型
+- [上下文](context.md)，用于数据库连接和请求的用户
+- [错误](error_handling.md)
+- [限制](limits.md)，在服务端面向互联网之前阅读

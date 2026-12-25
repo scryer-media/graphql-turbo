@@ -2,11 +2,11 @@
 title: 查询的深度和复杂度
 ---
 
-⚠️GraphQL 提供了非常灵活的查询方法，但在客户端上滥用复杂的查询可能造成风险，限制查询语句的深度和复杂度可以减轻这种风险。
+很短的查询也可能请求很多内容。对深度和复杂度的限制可以在执行任何内容之前拒绝这样的查询。两者默认都没有设置，因为合适的数字取决于模式。其他限制见[限制](limits.md)，其中大多数默认启用。
 
-## 昂贵的查询
+## 代价很高的查询
 
-考虑一种允许列出博客文章的架构。每个博客帖子也与其他帖子相关。
+在这个模式中，每篇博客文章都与其他文章相关：
 
 ```graphql
 type Query {
@@ -20,7 +20,7 @@ type Post {
 }
 ```
 
-创建一个会引起很大响应的查询不是很困难：
+因此这个查询会请求一亿个标题：
 
 ```graphql
 {
@@ -36,11 +36,9 @@ type Post {
 }
 ```
 
-响应的大小随`related`字段的每个其他级别呈指数增长。幸运的是，`Async-graphql`提供了一种防止此类查询的方法。
+## 限制深度
 
-## 限制查询的深度
-
-查询的深度是字段嵌套的层数，下面是一个深度为`3`的查询。
+深度是字段嵌套的层数。这里是 `3`：
 
 ```graphql
 {
@@ -52,7 +50,7 @@ type Post {
 }
 ```
 
-在创建`Schema`的时候可以限制深度，如果查询语句超过这个限制，则会出错并且返回`Query is nested too deep.`消息。
+`limit_depth` 拒绝更深的查询，错误码是 `QUERY_TOO_DEEP`：
 
 ```rust
 # extern crate graphql_turbo;
@@ -61,13 +59,13 @@ type Post {
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .limit_depth(5) // 限制最大深度为 5
+    .limit_depth(5)
     .finish().unwrap();
 ```
 
-## 限制查询的复杂度
+## 限制复杂度
 
-复杂度是查询语句中字段的数量，每个字段的复杂度默认为`1`，下面是一个复杂度为`6`的查询。
+复杂度是所有字段之和，除非另有设置，每个字段计为 `1`。这里是 `6`：
 
 ```graphql
 {
@@ -79,7 +77,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 }
 ```
 
-在创建`Schema`的时候可以限制复杂度，如果查询语句超过这个限制，则会出错并且返回`Query is too complex.`。
+`limit_complexity` 拒绝更大的查询，错误码是 `QUERY_TOO_COMPLEX`：
 
 ```rust
 # extern crate graphql_turbo;
@@ -88,31 +86,15 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 # #[Object]
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .limit_complexity(5) // 限制复杂度为 5
+    .limit_complexity(5)
     .finish().unwrap();
 ```
 
-## 始终存在的限制
+## 字段的复杂度
 
-有些限制带有默认值，因为没有它们时一个很短的查询就能请求大量数据：
+`complexity` 设置字段的复杂度：一个数字，或者返回 `usize` 的表达式。表达式可以使用字段的参数和 `child_complexity`，后者是其中所选内容的总和。
 
-| 方法 | 默认值 | 错误码 | 计算的内容 |
-|---|---|---|---|
-| `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | 操作（或整个批次的操作）中的字段和片段。片段每展开一次就计算一次。 |
-| `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | 一个位置上的指令：字段、片段、片段展开、变量或操作。 |
-| `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | 一个字段、它所在的字段以及更外层字段的自定义指令，不包括 `@include` 和 `@skip`。字段的解析器连同其中的一切都在它的每个指令之内运行，这会占用栈，在调试构建中占用得多得多。 |
-| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | 内省查询中互相嵌套的列表 `fields`、`interfaces`、`possibleTypes` 和 `inputFields`。工具的查询只需要一层，graphql-js 同样允许两层。 |
-| `limit_response_bytes` | 256 MiB | `RESPONSE_TOO_LARGE` | 响应（包括其中的错误）的长度，或一个批次的所有响应的总长度。订阅的每个事件单独计算。 |
-| `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应或一个批次的所有响应中字段的错误。订阅的每个事件单独计算。 |
-| `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 请求或批次读取的、超出其自身所含的输入值：变量在每个使用处读取一次，参数为每个带有该字段的对象读取一次。64 字节文本计为一个，输入对象类型的 4 个字段也计为一个。`RequestOptions::max_json_values` 使用相同的错误码，限制请求自身所含的值。 |
-
-当响应超过 `limit_response_bytes`，或错误超过 `limit_execution_errors` 时，操作就此结束：不再解析其他字段，响应只包含这个错误，没有 `data`。变更操作在此之前所做的修改仍然有效。订阅的事件此时的 `data` 为 `null`，后续事件照常到来。
-
-## 自定义字段的复杂度
-
-针对非列表类型和列表类型的字段，有两种自定义复杂度的方法。
-下面的代码中，`value`字段的复杂度为`5`。而`values`字段的复杂度为`count * child_complexity`，`child_complexity`是一个特殊的变量，表示子查询的复杂度，
-`count`是字段的参数，这个表达式用于计算`values`字段的复杂度，并且返回值的类型必须是`usize`。
+返回列表的字段应当为每一项计数，如这里的 `values`：
 
 ```rust
 # extern crate graphql_turbo;
@@ -126,11 +108,11 @@ impl Query {
         todo!()
     }
 
-    #[graphql(complexity = "count * child_complexity")]
+    #[graphql(complexity = "count.saturating_mul(child_complexity)")]
     async fn values(&self, count: usize) -> i32 {
         todo!()
     }
 }
 ```
 
-**注意：计算复杂度是在验证阶段完成而不是在执行阶段，所以你不用担心超限的查询语句会导致查询只执行一部分。**
+它在检查查询时计算，所以超过限制的查询不会执行任何内容。

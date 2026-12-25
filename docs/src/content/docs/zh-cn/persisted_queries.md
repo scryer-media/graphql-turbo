@@ -23,7 +23,7 @@ title: 持久化查询
 
 - `PersistedQueries::Off` 是默认值，每个查询都从文本执行。
 - `PersistedQueries::Automatic` 允许客户端登记查询。客户端先只发送哈希。如果服务器不认识它，客户端就把哈希和文本一起发送，服务器在查询有效时登记它。
-- `PersistedQueries::Allowlist` 只执行您载入的清单中的查询。它适用于只供您自己的客户端使用的 API。
+- `PersistedQueries::Allowlist` 只执行你载入的清单中的查询。它适用于只供你自己的客户端使用的 API。
 
 ```rust
 # extern crate graphql_turbo;
@@ -46,7 +46,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 ## 保存的内容
 
-已登记的查询在校验和规划之后，保存在模式的文档缓存中，与客户端以文本发送的查询放在一起。`DocumentCacheOptions` 限制它们的数量、它们连同附属内容占用的字节数、单个文本的长度以及保存的时间。没有设置 `document_cache` 时，使用默认选项。
+已登记的查询在校验和规划之后，保存在模式的文档缓存中，与客户端以文本发送的查询放在一起。`DocumentCacheOptions` 限制它们的数量、它们连同附属内容占用的字节数、单个文本的长度以及保存的时间。没有设置 `document_cache` 时，最多 1,024 项和 32 MiB，单个文本最多 128 KiB，没有时间限制。
 
 两种查询共用这些限制。总量超出时，占用超过一半的那一种会放弃其中最久没有使用的查询。因此，无论客户端以文本发送多少查询，都不能把已登记的查询挤出它们的那一半。
 
@@ -95,7 +95,7 @@ impl QueryStore for Shared {
 }
 ```
 
-`id` 是 `body` 的哈希，`name` 只用于错误消息。其它字段会被忽略。
+`id` 是 `body` 的哈希，`name` 只用于错误消息。其他字段会被忽略。
 
 ```rust
 # extern crate graphql_turbo;
@@ -130,9 +130,9 @@ schema.load_persisted_queries(manifest)?;
 
 模式不会交还查询的文字。`PersistedQueryManifest::into_list` 得到 `PersistedQueryList`，它的 `get` 按 `QueryHash` 查找操作，`iter` 给出所有操作。它的克隆共享这些操作。
 
-每个操作都会按照模式及其限制进行校验。如果有一个操作有误，错误会指出它的名称，之前载入的清单保持不变。运行中的服务器可以随时载入新的清单，新清单会整体取代旧清单。在载入第一个清单之前，所有查询都会被拒绝。
+每个操作都会按照模式及其限制进行校验。如果有操作有误，`load_persisted_queries` 返回 `LoadError`，其中指出每个有误的操作及其原因，之前载入的清单保持不变。运行中的服务器可以随时载入新的清单，新清单会整体取代旧清单。在载入第一个清单之前，所有查询都会被拒绝。
 
-客户端可以用哈希或文本发送清单中的查询。使用 `ad_hoc: true` 时，其它文本也可以执行，这在开发时很方便。
+客户端可以用哈希或文本发送清单中的查询。使用 `ad_hoc: true` 时，其他文本也可以执行，这在开发时很方便。
 
 ## 错误
 
@@ -154,7 +154,7 @@ schema.load_persisted_queries(manifest)?;
 
 ## 计数
 
-每次命中、未命中、登记和拒绝时，都会以 `PersistedQueryEvent` 调用 `Extension::persisted_query`。其中不包含查询的文本。
+[扩展](extensions_inner_working.md)的方法 `persisted_query` 会得到 `PersistedQueryEvent`：`Hit`、`Miss`、`Registered`，或者带有原因的 `Refused`。其中不包含查询的文本。
 
 ## 哈希计算
 

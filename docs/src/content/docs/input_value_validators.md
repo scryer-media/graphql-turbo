@@ -2,7 +2,7 @@
 title: Input value validators
 ---
 
-`graphql-turbo` has some common validators built-in, you can use them on the parameters of object fields or on the fields of `InputObject`.
+A validator checks an argument, or a field of an `InputObject`, before the resolver runs. These are there:
 
 - **maximum=N** the number cannot be greater than `N`.
 - **minimum=N** the number cannot be less than `N`.
@@ -35,11 +35,11 @@ impl Query {
 }
 ```
 
-The validators run in the order of the list above, whatever order you write them in, and the first that refuses the value ends the check. So a text that `max_length` refuses never gets to the `regex` or the `custom` validator beside it.
+The first validator that refuses the value ends the check, and the order does not depend on how you write them: the number of items, the numbers, the lengths, `regex`, and `custom` at last. So a text that `max_length` refuses never gets to the `regex` or the `custom` validator beside it.
 
-## Check every member of the list
+## Check each item of a list
 
-You can enable the `list` attribute, and the validator will check all members in list:
+With `list`, the validators beside it are for the items. Only `max_items` and `min_items` are for the list itself:
 
 ```rust
 # extern crate graphql_turbo;
@@ -94,23 +94,16 @@ impl Query {
 
 The syntax is that of the crate `regex`, which is not that of JavaScript.
 
-The `regex` feature is off by default because the crate is large: it adds about 2 seconds to a build from nothing and 1.3 MB to the program, unless something else in the program uses it already.
+The `regex` feature is off by default because the crate is large.
 
-A pattern is compiled once, by the check of the schema, and no request compiles it again. Most patterns take 10 to 100 microseconds and 10 to 60 KB for that, and 5 to 45 KB more at the first value. A few habits keep a pattern small:
+A pattern is compiled once, by the check of the schema, and no request compiles it again. Two habits keep a pattern small and fast:
 
-- Limit the length with `chars_max_length` and not in the pattern, above all beside a class of Unicode such as `\p{L}` or `\w`. This is what the two ways of writing one rule take:
-
-  | | `^[\p{L}\p{N}_-]{1,64}$` | `^[\p{L}\p{N}_-]+$` with `chars_max_length = 64` |
-  | --- | --- | --- |
-  | To compile | 7.9 ms | 0.13 ms |
-  | Memory that is kept | 3.5 MB | 61 KB |
-  | Memory while it compiles | 12 MB | 0.4 MB |
-  | Instructions for a value of 16 bytes | 5,040 | 374 |
-  | Instructions for a value of 64 bytes | 17,495 | 770 |
-
+- Limit the length with `chars_max_length` and not in the pattern, above all beside a class of Unicode such as `\p{L}` or `\w`. For `^[\p{L}\p{N}_-]{1,64}$`, the program keeps 64 copies of a large class.
 - Write `[0-9]` for the ten digits: `\d` accepts those of every script, as `\w` does letters.
 
 ## Custom validator
+
+Implement `CustomValidator` for the type of the argument. An `InputValueError` can have extensions of its own, with `with_extension`.
 
 ```rust
 # extern crate graphql_turbo;
@@ -130,7 +123,7 @@ impl CustomValidator<i32> for MyValidator {
         if *value == self.expect {
             Ok(())
         } else {
-            Err(InputValueError::custom(format!("expect 100, actual {}", value)))
+            Err(InputValueError::custom(format!("expect {}, actual {}", self.expect, value)))
         }
     }
 }

@@ -2,45 +2,44 @@
 title: 可用的扩展列表
 ---
 
-`graphql-turbo` 中有很多可用的扩展用于增强你的 GraphQL 服务器。
+| 扩展 | 特性 |
+| --- | --- |
+| `extensions::Analyzer` | 始终可用 |
+| `extensions::ApolloTracing` | `apollo_tracing` |
+| `extensions::Logger` | `log` |
+| `extensions::Tracing` | `tracing` |
+| `graphql_turbo_extras::OpenTelemetry` | crate `graphql-turbo-extras` 的 `opentelemetry` |
 
 ## Analyzer
-*Available in the repository*
 
-`Analyzer` 扩展将在每个响应的扩展中输出 `complexity` 和 `depth` 字段。
+它在响应的扩展中添加 `analyzer`，其中有查询的 `complexity` 和 `depth`。
 
 ## Apollo Tracing
-*Available in the repository*
 
-`Apollo Tracing` 扩展用于在响应中包含此查询分析数据。此扩展程序遵循旧的且现已弃用的 [Apollo Tracing Spec](https://github.com/apollographql/apollo-tracing) 。 
+它把每个 Resolver 所用的时间添加到响应的扩展中，使用 [Apollo Tracing 的格式](https://github.com/apollographql/apollo-tracing)，其作者已不再开发这种格式。例子见 [Apollo Tracing](apollo_tracing.md)。
 
 ## Logger
-*Available in the repository*
 
-`Logger` 是一个简单的扩展，允许你向 `graphql-turbo` 添加一些日志记录功能。这也是学习如何创建自己的扩展的一个很好的例子。 
+它把每个查询和每个错误写入 crate [log](https://crates.io/crates/log)，级别是 `info`，target 是 `graphql-turbo`。查询中有它的参数和变量的值，标记为 [`secret`](define_input_object.md#隐藏敏感数据) 的除外，因此请考虑谁可以读取日志。
 
 ## OpenTelemetry
-*Available in the `graphql-turbo-extras` crate*
 
-`OpenTelemetry` 扩展提供 [opentelemetry crate](https://crates.io/crates/opentelemetry) 的集成，以允许你的应用程序从 `graphql-turbo` 捕获分布式跟踪和指标。
+它为 crate [opentelemetry](https://crates.io/crates/opentelemetry) 生成请求、请求的各个步骤及其 Resolver 的 span。设置方法见 [`graphql-turbo-extras` 的 README](https://github.com/scryer-media/graphql-turbo/tree/main/extras)。
 
-此扩展位于 [`graphql-turbo-extras`](https://crates.io/crates/graphql-turbo-extras) crate 中。有关安装说明和使用示例，请参阅 [extras crate README](https://github.com/scryer-media/graphql-turbo/tree/main/extras)。
-
-它的 span 不包含来自客户端或 Resolver 的值，因为那可能是个人数据。`with_document`、`with_variables` 和 `with_error_messages` 可以加入它们。如果请求的 span 不记录（例如请求没有被采样），则没有其它 span。
+它的 span 中没有来自客户端或 Resolver 的值，因为这些可能是个人数据。`with_document`、`with_variables` 和 `with_error_messages` 可以添加它们。如果请求没有被采样，因此请求的 span 不作记录，就没有其他 span。
 
 ## Tracing
-*Available in the repository*
 
-`Tracing` 扩展把请求的执行过程告诉 [tracing crate](https://crates.io/crates/tracing) 的订阅者，需要特性 `tracing`。所有内容的 target 都是 `graphql_turbo::graphql`：
+这个扩展告诉 [tracing crate](https://crates.io/crates/tracing) 的 subscriber 请求做了什么。它需要特性 `tracing`。所有内容的 target 都是 `graphql_turbo::graphql`：
 
 | 级别 | 内容 |
 |---|---|
-| `INFO` | span `request` 或 `subscribe`、`parse`、`validation`，以及带有操作名 `operation` 的 `execute`；每个错误有一个事件 `error`，带有它的 `code` 和 `path` |
-| `DEBUG` | 每个不是标量或枚举的字段有一个 span `field`，带有 `path`、`parent_type` 和 `return_type` |
+| `INFO` | span `request` 或 `subscribe`、`parse`、`validation`，以及带有 `operation` 名称的 `execute`；每个错误有一个事件 `error`，带有它的 `code` 和 `path` |
+| `DEBUG` | 对每个不是标量或枚举的字段，有一个带有 `path`、`parent_type` 和 `return_type` 的 span `field` |
 
-如果没有订阅者接收它们，每个请求只会询问一次，此外没有开销。
+如果没有 subscriber 需要它们，这个扩展的代价只是这一次询问，每个请求询问一次。
 
-其中没有来自客户端或 Resolver 的值，因为那可能是个人数据。以下设置默认关闭：
+其中没有来自客户端或 Resolver 的值，因为这些可能是个人数据。以下设置默认关闭：
 
 ```rust
 # extern crate graphql_turbo;
@@ -51,11 +50,11 @@ title: 可用的扩展列表
 use graphql_turbo::extensions::Tracing;
 
 let tracing = Tracing::config()
-    // 带有参数和变量的文档，作为 `parse` 的 `source`。
+    // The document with its arguments and variables, as `source` of `parse`.
     .with_document(true)
-    // 错误的文本，作为事件的 `error`。
+    // The text of an error, as `error` of its event.
     .with_error_messages(true)
-    // 标量和枚举也有 span。
+    // Spans for scalars and enums as well.
     .with_trace_scalars(true);
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .extension(tracing)

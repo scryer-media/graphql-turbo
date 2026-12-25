@@ -2,9 +2,7 @@
 title: 联合 (Union)
 ---
 
-联合的定义和接口非常像，**但不允许定义字段**。这两个类型的实现原理也差不多，对于`Async-graphql`来说，联合类型是接口类型的子集。
-
-下面把接口定义的例子做一个小小的修改，去掉字段的定义。
+联合是多个对象之一，这些对象不必有共同的字段。它的写法与[接口](define_interface.md)相同，只是没有字段的列表：
 
 ```rust
 # extern crate graphql_turbo;
@@ -47,17 +45,16 @@ enum Shape {
 }
 ```
 
-## 展平嵌套联合
+## 展开嵌套的联合
 
-GraphQL 的有个限制是`Union`类型内不能包含其它联合类型。所有成员必须为`Object`。 
-位置支持嵌套`Union`，我们可以用`#graphql(flatten)`，是它们合并到上级`Union`类型。
+联合的成员是对象，不能是其他联合。如果成员是联合，加上 `#[graphql(flatten)]` 会改用它的各个成员：
+
 ```rust
 # extern crate graphql_turbo;
 #[derive(graphql_turbo::Union)]
 pub enum TopLevelUnion {
     A(A),
 
-    // 除非我们使用 `flatten` 属性，否则将无法编译
     #[graphql(flatten)]
     B(B),
 }
@@ -87,7 +84,7 @@ pub struct D {
 }
 ```
 
-上面的示例将顶级`Union`转换为以下等效形式：
+这等同于：
 
 ```rust
 # extern crate graphql_turbo;

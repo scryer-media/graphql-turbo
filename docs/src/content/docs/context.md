@@ -2,19 +2,13 @@
 title: Context
 ---
 
-The main goal of `Context` is to acquire global data attached to Schema and also data related to the actual query being processed.
+A resolver finds in the `Context` what it shares with others: the data of the server, the data of the request, and what the client asks for. It is the second parameter, after `&self`, and may be left out.
 
-## Store Data
+## Data
 
-Inside the `Context` you can put global data, like environment variables, db connection pool, whatever you may need in every query.
+The data is a value for each type. `ctx.data::<T>()` returns a reference to that of the type `T`, or an error if there is none. `data_opt` returns an `Option`, and `data_unchecked` panics. A type has to be `Send`, `Sync` and `'static`.
 
-The data must implement `Send` and `Sync`.
-
-You can request the data inside a query by just calling `ctx.data::<TypeOfYourData>()`.
-
-**Note that if the return value of resolver function is borrowed from `Context`, you will need to explicitly state the lifetime of the argument.**
-
-The following example shows how to borrow data in `Context`.
+To return a reference to it, name the lifetime of the context:
 
 ```rust
 # extern crate graphql_turbo;
@@ -35,9 +29,7 @@ impl Query {
 
 ### Schema data
 
-You can put data inside the context at the creation of the schema, it's useful for data that do not change, like a connection pool.
-
-An instance of how it would be written inside an application:
+`SchemaBuilder::data` is for what does not change, like a pool of connections:
 
 ```rust
 # extern crate graphql_turbo;
@@ -59,9 +51,7 @@ let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
 
 ### Request data
 
-You can put data inside the context at the execution of the request, it's useful for authentication data for instance.
-
-A little example with an `axum` route:
+`Request::data` is for what belongs to one request, like the user. It takes the place of data of the schema with the same type. In a handler of axum:
 
 ```rust
 # extern crate graphql_turbo;
@@ -80,7 +70,6 @@ async fn graphql(
     headers: HeaderMap,
     request: GraphQLRequest,
 ) -> GraphQLResponse {
-    // Do something to get auth data from the header
     let token = headers
         .get("Authorization")
         .and_then(|value| value.to_str().ok())
@@ -98,9 +87,11 @@ let app: Router = Router::new()
     .with_state(schema);
 ```
 
+[`GraphQL::request_data`](integrations_to_axum.md#data-of-the-http-request) does this without a handler. A WebSocket has data for all of its operations as well, which `on_connection_init` returns.
+
 ## Headers
 
-With the Context you can also insert and appends headers.
+`insert_http_header` and `append_http_header` set headers of the response, for a request over HTTP:
 
 ```rust
 # extern crate graphql_turbo;
@@ -111,16 +102,12 @@ With the Context you can also insert and appends headers.
 #[Object]
 impl Query {
     async fn greet(&self, ctx: &Context<'_>) -> String {
-        // Headers can be inserted using the `http` constants
-        let was_in_headers = ctx.insert_http_header(ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+        // With one of the constants of the crate `http`, or with text.
+        ctx.insert_http_header(ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+        ctx.insert_http_header("Custom-Header", "1234");
 
-        // They can also be inserted using &str
-        let was_in_headers = ctx.insert_http_header("Custom-Header", "1234");
-
-        // If multiple headers with the same key are `inserted` then the most recent
-        // one overwrites the previous. If you want multiple headers for the same key, use
-        // `append_http_header` for subsequent headers
-        let was_in_headers = ctx.append_http_header("Custom-Header", "Hello World");
+        // A second `insert` takes the place of the first. `append` adds to it.
+        ctx.append_http_header("Custom-Header", "Hello World");
 
         String::from("Hello world")
     }
@@ -129,9 +116,7 @@ impl Query {
 
 ## Selection / LookAhead
 
-Sometimes you want to know what fields are requested in the subquery to optimize the processing of data. You can read fields across the query with `ctx.field()` which will give you a `SelectionField` which will allow you to navigate across the fields and subfields.
-
-If you want to perform a search across the query or the subqueries, you do not have to do this by hand with the `SelectionField`, you can use the `ctx.look_ahead()` to perform a selection
+A resolver can look at what is selected in its field, and load only that. `ctx.look_ahead()` answers questions about it, and `ctx.field()` returns a `SelectionField`, which goes through the fields one by one.
 
 ```rust
 # extern crate graphql_turbo;
@@ -155,14 +140,16 @@ struct Query;
 #[Object]
 impl Query {
     async fn obj(&self, ctx: &Context<'_>) -> MyObj {
-        if ctx.look_ahead().field("a").exists() {
-            // This is a query like `obj { a }`
-        } else if ctx.look_ahead().field("detail").field("c").exists() {
-            // This is a query like `obj { detail { c } }`
+        let selected = ctx.look_ahead();
+        let detail = if selected.field("detail").exists() {
+            // Only now ask the database for it.
+            Detail { c: 3, d: 4 }
         } else {
-            // This query doesn't have `a`
-        }
-        unimplemented!()
+            Detail { c: 0, d: 0 }
+        };
+        // `obj { detail { c } }` has this one, and `obj { a }` has not.
+        let _has_c = selected.field("detail").field("c").exists();
+        MyObj { a: 1, b: 2, detail }
     }
 }
 ```

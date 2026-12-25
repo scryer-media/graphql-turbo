@@ -2,9 +2,9 @@
 title: 输入对象 (InputObject)
 ---
 
-你可以定义一个对象作为参数类型，GraphQL 称之为`Input Object`，输入对象的定义方式和[简单对象](define_simple_object.md)很像，不同的是，简单对象只能用于输出，而输入对象只能用于输入。
+输入对象是自己带有字段的参数。它看起来与[简单对象](define_simple_object.md)相似，但输入对象只用于输入，简单对象只用于输出。一个类型也可以[两者都是](define_simple_object.md#同时用于输入和输出)。
 
-你也可以通过可选的`#[graphql]`属性来给字段添加描述，重命名。
+注释是字段的描述，`#[graphql(name = "…")]` 设置字段的名称。
 
 ```rust
 # extern crate graphql_turbo;
@@ -15,7 +15,7 @@ use graphql_turbo::*;
 #[derive(InputObject)]
 struct Coordinate {
     latitude: f64,
-    longitude: f64,
+    longitude: f64
 }
 
 struct Mutation;
@@ -23,18 +23,15 @@ struct Mutation;
 #[Object]
 impl Mutation {
     async fn users_at_location(&self, coordinate: Coordinate, radius: f64) -> Vec<User> {
-        // 将坐标写入数据库
-        // ...
+        // Look them up in the database.
 #       todo!()
     }
 }
 ```
 
-## 泛型
+## 泛型 `InputObject`
 
-如果你希望其它类型能够重用`InputObject`，则可以定义泛型的`InputObject`，并指定具体的类型。
-
-在下面的示例中，创建了两种`InputObject`类型：
+GraphQL 没有泛型，所以泛型输入对象与每个类型一起使用时都需要名称。下面生成两个类型：
 
 ```rust
 # extern crate graphql_turbo;
@@ -52,11 +49,9 @@ pub struct SomeGenericInput<T: InputType> {
 }
 ```
 
-注意：每个泛型参数必须实现`InputType`，如上所示。
+每个泛型参数必须是 `InputType`。模式中有：
 
-生成的 SDL 如下：
-
-```gql
+```graphql
 input SomeName {
   field1: SomeType
   field2: String!
@@ -68,7 +63,7 @@ input SomeOtherName {
 }
 ```
 
-在其它`InputObject`中使用具体的泛型类型：
+在 Resolver 或其他输入对象中，它就是普通的泛型类型：
 
 ```rust
 # extern crate graphql_turbo;
@@ -91,9 +86,9 @@ pub struct YetAnotherInput {
 }
 ```
 
-你可以将多个通用类型传递给`params()`，并用逗号分隔。
+`params()` 接受多个类型，用逗号分隔。
 
-如果你还希望实现`OutputType`，则需要显式声明具体类型的输入和输出类型名称，如下所示：
+如果它同时也是对象，每个具体类型都需要两个名称：
 
 ```rust
 # extern crate graphql_turbo;
@@ -112,7 +107,7 @@ pub struct SomeGenericType<T: InputType + OutputType> {
 
 ## 隐藏敏感数据
 
-如果输入中的某一部分是敏感数据，不应该显示出来，可以用`secret`标记它。例如：
+用 `secret` 标记不能出现在日志中的内容：
 
 ```rust
 # extern crate graphql_turbo;
@@ -125,11 +120,11 @@ pub struct CredentialsInput {
 }
 ```
 
-它在日志和错误中显示为`<secret>`。启用特性`secrecy`后，类型为`SecretString`或`SecretBox`的字段不需要标记也会被隐藏。
+它在日志和错误中是 `<secret>`。启用特性 `secrecy` 后，类型为 `SecretString` 或 `SecretBox` 的字段不需要标记也会被隐藏。
 
 ## 展开字段
 
-你可以给字段添加`#[graphql(flatten)]`，把该字段类型中的键内联到它的父对象中。例如：
+`#[graphql(flatten)]` 用另一个输入对象的字段代替该字段：
 
 ```rust
 # extern crate graphql_turbo;
@@ -147,7 +142,7 @@ pub struct ParentInput {
     child: ChildInput,
 }
 
-// 等同于
+// Is the same as
 
 #[derive(InputObject)]
 pub struct Input {

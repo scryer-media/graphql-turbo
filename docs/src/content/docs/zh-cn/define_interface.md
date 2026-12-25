@@ -2,18 +2,13 @@
 title: 接口 (Interface)
 ---
 
-接口用于抽象具有特定字段集合的对象，`Async-graphql`内部实现实际上是一个包装器，包装器转发接口上定义的 Resolver 函数到实现该接口的对象，所以接口类型所包含的字段类型，参数都必须和实现该接口的对象完全匹配。
+接口是多个对象共有的一组字段。在 Rust 中它是一个枚举，每个这样的对象对应一个成员，另外还有字段的列表。
 
-`Async-graphql`自动实现了对象到接口的转换，把一个对象类型转换为接口类型只需要调用`Into::into`。
+接口的字段调用对象中同名的方法，所以参数和类型必须与那里相同。每个对象都实现了 `From`，因此 `into()` 把对象变成接口。
 
-实现接口的`SimpleObject`需要加上`#[graphql(getters)]`，为每个字段生成接口所调用的方法。
+`SimpleObject` 的字段没有方法。加上 `#[graphql(getters)]` 后就有了。
 
-接口字段的`name`属性表示转发的 Resolver 函数，并且它将被转换为驼峰命名作为字段名称。
-如果你需要自定义 GraphQL 接口字段名称，可以同时使用`name`和`method`属性。
-
-- 当`name`和`method`属性同时存在时，`name`是 GraphQL 接口字段名，而`method`是 Resolver 函数名。
-- 当只有`name`存在时，转换为驼峰命名后的`name`是 GraphQL 接口字段名，而`name`是 Resolver 函数名。
-
+`name` 是方法的名称，字段的名称是它的驼峰形式。要给字段另取名称，请同时指定两者：这时 `name` 就是模式中的名称，不作改变，`method` 是方法的名称。
 
 ```rust
 # extern crate graphql_turbo;
@@ -71,10 +66,9 @@ enum Shape {
 }
 ```
 
-## 手工注册接口类型
+## 手动注册接口
 
-`Async-graphql`在初始化阶段从`Schema`开始遍历并注册所有被直接或者间接引用的类型，如果某个接口没有被引用到，那么它将不会存在于注册表中，就像下面的例子，
-即使`MyObject`实现了`MyInterface`，但由于`Schema`中并没有引用`MyInterface`，类型注册表中将不会存在`MyInterface`类型的信息。
+模式包含从它的查询、变更和订阅能够到达的类型。这里没有任何东西返回 `MyInterface`，所以它不在模式中，尽管 `MyObject` 是它的对象之一：
 
 ```rust
 # extern crate graphql_turbo;
@@ -105,7 +99,7 @@ impl Query {
 type MySchema = Schema<Query, EmptyMutation, EmptySubscription>;
 ```
 
-你需要在构造 Schema 时手工注册`MyInterface`类型：
+`register_output_type` 添加它，这样 `MyObject` 在模式中就实现了它：
 
 ```rust
 # extern crate graphql_turbo;

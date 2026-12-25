@@ -2,9 +2,16 @@
 title: Merging Objects
 ---
 
-Usually we can create multiple implementations for the same type in Rust, but due to the limitation of procedural macros, we can not create multiple Object implementations for the same type. For example, the following code will fail to compile.
+An `#[Object]` is one `impl` block. A second one for the same type does not compile:
 
-```rust,ignore,does_not_compile
+```rust,compile_fail
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[derive(SimpleObject)]
+# struct User { a: i32 }
+# #[derive(SimpleObject)]
+# struct Movie { a: i32 }
 #[Object]
 impl Query {
     async fn users(&self) -> Vec<User> {
@@ -20,11 +27,7 @@ impl Query {
 }
 ```
 
-Instead, the `#[derive(MergedObject)]` macro allows you to split an object's resolvers across multiple modules or files by merging 2 or more `#[Object]` implementations into one.
-
-**Tip:** Every `#[Object]` needs a unique name, even in a `MergedObject`, so make sure to give each object you're merging its own name.
-
-**Note:** This works for queries and mutations. For subscriptions, see "Merging Subscriptions" below.
+To spread the resolvers over several modules, write an object for each part and merge them with `#[derive(MergedObject)]`. The schema has one type with the fields of all parts.
 
 ```rust
 # extern crate graphql_turbo;
@@ -63,15 +66,13 @@ let schema = Schema::new(
 ).unwrap();
 ```
 
-> ⚠️ **MergedObject cannot be used in Interface.**
+Each part needs a name of its own, though it is not in the schema. Two parts with one name are a `SchemaError` of `finish()`.
+
+A merged object can be a part of another one, and a member of a union, but not of an interface: it has no methods that the interface could call.
 
 ## Merging Subscriptions
 
-Along with `MergedObject`, you can derive `MergedSubscription` or use `#[MergedSubscription]` to merge separate `#[Subscription]` blocks.
-
-Like merging Objects, each subscription block requires a unique name.
-
-Example:
+`#[derive(MergedSubscription)]` does the same for the parts of a subscription:
 
 ```rust
 # extern crate graphql_turbo;

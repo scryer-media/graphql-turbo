@@ -2,26 +2,22 @@
 title: Custom scalars
 ---
 
-In `Async-graphql` most common scalar types are built in, but you can also create your own scalar types.
+Most common scalars [are there already](scalars.md). For one of your own, implement `ScalarType` with the macro `Scalar`: `parse` reads an argument, and `to_value` makes the value of a response.
 
-Using `graphql-turbo::Scalar`, you can add support for a scalar when you implement it. You only need to implement parsing and output functions.
-
-The following example defines a 64-bit integer scalar where its input and output are strings.
+This scalar is a 64-bit integer that is text for the client:
 
 ```rust
 # extern crate graphql_turbo;
 use graphql_turbo::*;
 
-struct StringNumber(i64);
+struct IntegerText(i64);
 
 #[Scalar]
-impl ScalarType for StringNumber {
+impl ScalarType for IntegerText {
     fn parse(value: Value) -> InputValueResult<Self> {
         if let Value::String(value) = &value {
-            // Parse the integer value
-            Ok(value.parse().map(StringNumber)?)
+            Ok(value.parse().map(IntegerText)?)
         } else {
-            // If the type does not match
             Err(InputValueError::expected_type(value))
         }
     }
@@ -195,7 +191,7 @@ Neither type calculates. They convert from and to the integers of Rust, and `as_
 
 ## Integers that need more than 32 bits
 
-`Int` is a signed integer of 32 bits, also where the Rust type is an `i64` or a `u64`. `Long` has 64, and is a JSON number like `Int`. For the others, a `NewType` with a name is a scalar of its own that takes all values of the type in it:
+`Int` is a signed integer of 32 bits, also where the Rust type is an `i64` or a `u64`, unless the schema sets [`int_width`](define_schema.md#integers). `Long` has 64, and is a JSON number like `Int`. For the others, a `NewType` with a name is a scalar of its own that takes all values of the type in it:
 
 ```rust
 # extern crate graphql_turbo;
@@ -274,9 +270,9 @@ impl Query {
 
 A client cannot select fields of it, and a change to what is in it is not visible in the schema, so prefer an object where the fields are known. In a dynamic schema, use `TypeRef::JSON`.
 
-## Use `scalar!` macro to define scalar
+## A scalar of a type with `serde`
 
-If your type implemented `serde::Serialize` and `serde::Deserialize`, then you can use this macro to define a scalar more simply.
+`scalar!` makes a scalar of any type that implements `Serialize` and `Deserialize`. It takes a name and a description too:
 
 ```rust
 # extern crate graphql_turbo;
@@ -287,14 +283,11 @@ If your type implemented `serde::Serialize` and `serde::Deserialize`, then you c
 #[derive(Serialize, Deserialize)]
 struct MyValue {
     a: i32,
-    b: HashMap<String, i32>,     
+    b: HashMap<String, i32>,
 }
 
-scalar!(MyValue);
+scalar!(MyValue, "MV", "This is my value");
 
-// Rename to `MV`.
-// scalar!(MyValue, "MV");
-
-// Rename to `MV` and add description.
-// scalar!(MyValue, "MV", "This is my value");
+// With the name of the type and no description:
+// scalar!(MyValue);
 ```

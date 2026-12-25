@@ -2,9 +2,9 @@
 title: 派生字段
 ---
 
-有时两个字段有一样的查询逻辑，仅仅是输出的类型不同，在 `graphql-turbo` 中，你可以为它创建派生字段。
+派生字段运行另一个字段的 Resolver，并把它返回的值转换为另一种类型。
 
-在以下例子中，你已经有一个`duration_rfc2822`字段输出`RFC2822`格式的时间格式，然后复用它派生一个新的`date_rfc3339`字段。
+这里的 `date_rfc3339` 派生自 `date_rfc2822`，两个类型之间有 `From`：
 
 ```rust
 # extern crate chrono;
@@ -43,36 +43,24 @@ struct Query;
 #[Object]
 impl Query {
     #[graphql(derived(name = "date_rfc3339", into = "DateRFC3339"))]
-    async fn duration_rfc2822(&self, arg: String) -> DateRFC2822 {
+    async fn date_rfc2822(&self, arg: String) -> DateRFC2822 {
         todo!()
     }
 }
 ```
 
-它将呈现为如下 GraphQL：
+模式中两者都有，参数相同：
 
 ```graphql
 type Query {
-	duration_rfc2822(arg: String): DateRFC2822!
-	duration_rfc3339(arg: String): DateRFC3339!
+	dateRfc2822(arg: String!): DateRFC2822!
+	dateRfc3339(arg: String!): DateRFC3339!
 }
 ```
 
 ## 包装类型
 
-因为 [孤儿规则](https://doc.rust-lang.org/book/traits.html#rules-for-implementing-traits)，以下代码无法通过编译：
-
-```rust,ignore
-impl From<Vec<U>> for Vec<T> {
-  ...
-}
-```
-
-因此，你将无法为现有的包装类型结构（如`Vec`或`Option`）生成派生字段。 
-但是当你为 `T` 实现了 `From<U>` 后，你可以为 `Vec<T>` 实现 `From<Vec<U>>`，为 `Option<T>` 实现 `From<Option<U>>`.
-使用 `with` 参数来定义一个转换函数，而不是用 `Into::into`。
-
-### Example
+Rust 不允许你的 crate 为标准库的两个类型编写 `From`，例如 `Vec<T>` 和 `Vec<U>`。这时用 `with` 指定转换该值的函数：
 
 ```rust
 # extern crate serde;

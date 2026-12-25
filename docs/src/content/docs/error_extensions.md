@@ -2,77 +2,70 @@
 title: Error extensions
 ---
 
-To quote the [graphql-spec](https://spec.graphql.org/June2018/#example-fce18):
-> GraphQL services may provide an additional entry to errors with key extensions.
-> This entry, if set, must have a map as its value. This entry is reserved for implementer to add
-> additional information to errors however they see fit, and there are no additional restrictions on
-> its contents.
+An error in a response has a `message`, the `locations` in the query and the `path` of the field. Whatever else a client should know goes into the [`extensions`](https://spec.graphql.org/September2025/#sec-Errors.Extensions), a map with any keys. A program that reads the error should go by these, as the words of the message may change.
 
-## Example 
-I would recommend on checking out this [graphql-turbo example](https://github.com/async-graphql/examples/blob/master/actix-web/error-extensions/src/main.rs) as a quickstart.
-
-## General Concept
-In `graphql-turbo` all user-facing errors are cast to the `Error` type which by default provides
-the error message exposed by `std::fmt::Display`. However, `Error` actually provides an additional information that can extend the error.
-
-A resolver looks like this:
+`Error::extend_with` sets them:
 
 ```rust
 # extern crate graphql_turbo;
-# use graphql_turbo::*;
-# struct Query;
-# #[Object]
-# impl Query {
-async fn parse_with_extensions(&self) -> Result<i32, Error> {
-    Err(Error::new("MyMessage").extend_with(|_, e| e.set("details", "CAN_NOT_FETCH")))
-}
-# }
-```
+use graphql_turbo::*;
 
-may then return a response like this:
+struct Query;
 
-```json
-{
-  "errors": [
-    {
-      "message": "MyMessage",
-      "locations": [ ... ],
-      "path": [ ... ],
-      "extensions": {
-        "details": "CAN_NOT_FETCH",
-      }
+#[Object]
+impl Query {
+    async fn page(&self) -> Result<i32> {
+        Err(Error::new("The page is locked.").extend_with(|_, e| e.set("lockedBy", "ada")))
     }
-  ]
 }
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute("{ page }").await;
+assert_eq!(
+    to_value(&response).unwrap(),
+    value!({
+        "errors": [{
+            "message": "The page is locked.",
+            "locations": [{ "line": 1, "column": 3 }],
+            "path": ["page"],
+            "extensions": { "lockedBy": "ada" }
+        }],
+        "data": null
+    })
+);
+# }
 ```
 
+## Codes
 
-## ErrorExtensions
-Constructing new `Error`s by hand quickly becomes tedious. That is why `graphql-turbo` provides
-two convenience traits for casting your errors to the appropriate `Error` with
-extensions.
+The key `code` is what most clients look at. `Error::coded` sets one of [those of the library](error_codes.md), and `e.set("code", "PAGE_LOCKED")` one of your own.
 
-The easiest way to provide extensions to any error is by calling `extend_with` on the error.
-This will on the fly convert any error into a `Error` with the given extension.
+## Errors of other crates
+
+`extend_with` also works on a reference to any error that implements `Display`. The message is its text:
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
-# struct Query;
 use std::num::ParseIntError;
-# #[Object]
-# impl Query {
-async fn parse_with_extensions(&self) -> Result<i32> {
-     Ok("234a"
-         .parse()
-         .map_err(|err: ParseIntError| err.extend_with(|_err, e| e.set("code", 404)))?)
+
+fn parse(text: &str) -> Result<i32> {
+    text.parse()
+        .map_err(|ref err: ParseIntError| err.extend_with(|_, e| e.set("code", "NOT_A_NUMBER")))
 }
-# }
+
+let err = parse("234a").unwrap_err();
+assert_eq!(err.message, "invalid digit found in string");
+assert_eq!(err.sent_code(), Some("NOT_A_NUMBER"));
 ```
 
-### Implementing ErrorExtensions for custom errors.
-If you find yourself attaching extensions to your errors all over the place you might want to consider
-implementing the trait on your custom error type directly.
+The first argument of the closure is the error, for what you want to take from it. Each call adds to the extensions, and a key that is there already gets the new value.
+
+## Errors of your own
+
+Implement `ErrorExtensions` for a type whose extensions are always the same:
 
 ```rust
 # extern crate graphql_turbo;
@@ -85,149 +78,44 @@ pub enum MyError {
 
     #[error("ServerError")]
     ServerError(String),
-
-    #[error("No Extensions")]
-    ErrorWithoutExtensions,
 }
 
 impl ErrorExtensions for MyError {
-    // lets define our base extensions
     fn extend(&self) -> Error {
-        Error::new(format!("{}", self)).extend_with(|err, e| 
-            match self {
-              MyError::NotFound => e.set("code", "NOT_FOUND"),
-              MyError::ServerError(reason) => e.set("reason", reason.clone()),
-              MyError::ErrorWithoutExtensions => {}
-          })
+        Error::new(self.to_string()).extend_with(|_, e| match self {
+            MyError::NotFound => e.set("code", "NOT_FOUND"),
+            MyError::ServerError(reason) => e.set("reason", reason.clone()),
+        })
     }
 }
-```
 
-This way you only need to call `extend` on your error to deliver the error message alongside the provided extensions.
-Or further extend your error through `extend_with`.
-
-```rust
-# extern crate graphql_turbo;
-# extern crate thiserror;
-# use graphql_turbo::*;
-# #[derive(Debug, thiserror::Error)]
-# pub enum MyError {
-#     #[error("Could not find resource")]
-#     NotFound,
-# 
-#     #[error("ServerError")]
-#     ServerError(String),
-# 
-#     #[error("No Extensions")]
-#     ErrorWithoutExtensions,
-# }
-# struct Query;
-# #[Object]
-# impl Query {
-async fn parse_with_extensions_result(&self) -> Result<i32> {
-    // Err(MyError::NotFound.extend())
-    // OR
-    Err(MyError::NotFound.extend_with(|_, e| e.set("on_the_fly", "some_more_info")))
+fn find() -> std::result::Result<i32, MyError> {
+    Err(MyError::NotFound)
 }
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn plain(&self) -> Result<i32> {
+        ResultExt::extend(find())
+    }
+
+    async fn more(&self) -> Result<i32> {
+        find().extend_err(|_, e| e.set("id", 5))
+    }
+}
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# let error = schema.execute("{ more }").await.errors.remove(0);
+# assert_eq!(error.sent_code(), Some("NOT_FOUND"));
+# assert_eq!(error.message, "Could not find resource");
+# let error = schema.execute("{ plain }").await.errors.remove(0);
+# assert_eq!(error.sent_code(), Some("NOT_FOUND"));
 # }
 ```
 
-```json
-{
-  "errors": [
-    {
-      "message": "NotFound",
-      "locations": [ ... ],
-      "path": [ ... ],
-      "extensions": {
-        "code": "NOT_FOUND",
-        "on_the_fly": "some_more_info"
-      }
-    }
-  ]
-}
-```
+`ResultExt` has `extend` and `extend_err`, which do the same for a `Result`. The error in it has to implement `ErrorExtensions` itself, so for one of another crate use `map_err` as above.
 
-## ResultExt
-This trait enables you to call `extend_err` directly on results. So the above code becomes less verbose.
-
-```rust,ignore
-# // @todo figure out why this example does not compile!
-# extern crate graphql_turbo;
-use graphql_turbo::*;
-# struct Query;
-# #[Object]
-# impl Query {
-async fn parse_with_extensions(&self) -> Result<i32> {
-     Ok("234a"
-         .parse()
-         .extend_err(|_, e| e.set("code", 404))?)
-}
-# }
-```
-### Chained extensions
-Since `ErrorExtensions` and `ResultExt` are implemented for any type `&E where E: std::fmt::Display`
-we can chain the extension together.
-
-
-```rust
-# extern crate graphql_turbo;
-use graphql_turbo::*;
-# struct Query;
-# #[Object]
-# impl Query {
-async fn parse_with_extensions(&self) -> Result<i32> {
-    match "234a".parse() {
-        Ok(n) => Ok(n),
-        Err(e) => Err(e
-            .extend_with(|_, e| e.set("code", 404))
-            .extend_with(|_, e| e.set("details", "some more info.."))
-            // keys may also overwrite previous keys...
-            .extend_with(|_, e| e.set("code", 500))),
-    }
-}
-# }
-```
-Expected response:
-
-```json
-{
-  "errors": [
-    {
-      "message": "MyMessage",
-      "locations": [ ... ],
-      "path": [ ... ],
-      "extensions": {
-      	"details": "some more info...",
-        "code": 500,
-      }
-    }
-  ]
-}
-```
-
-### Pitfalls
-Rust does not provide stable trait specialization yet.
-That is why `ErrorExtensions` is actually implemented for `&E where E: std::fmt::Display`
-instead of `E: std::fmt::Display`. Some specialization is provided through
-[Autoref-based stable specialization](https://github.com/dtolnay/case-studies/blob/master/autoref-specialization/README.md).
-The disadvantage is that the below code does **NOT** compile:
-
-```rust,ignore,does_not_compile
-async fn parse_with_extensions_result(&self) -> Result<i32> {
-    // the trait `error::ErrorExtensions` is not implemented
-    // for `std::num::ParseIntError`
-    "234a".parse().extend_err(|_, e| e.set("code", 404))
-}
-```
-
-however this does:
-
-```rust,ignore,does_not_compile
-async fn parse_with_extensions_result(&self) -> Result<i32> {
-    // does work because ErrorExtensions is implemented for &ParseIntError
-    "234a"
-      .parse()
-      .map_err(|ref e: ParseIntError| e.extend_with(|_, e| e.set("code", 404)))
-}
-```
+**A plain `?` loses the extensions.** It makes an `Error` of the text alone, for every type that implements `Display`. Call `extend` or `extend_err` first.

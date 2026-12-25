@@ -2,49 +2,73 @@
 title: Cursor connections
 ---
 
-Relay's cursor connection specification is designed to provide a consistent method for query paging. For more details on the specification see the [GraphQL Cursor Connections Specification](https://facebook.github.io/relay/graphql/connections.htm)。
+The [cursor connections of Relay](https://relay.dev/graphql/connections.htm) are a way to page through a list: the client asks for the `first` items `after` a cursor, or the `last` ones `before` one.
 
-Defining a cursor connection in `graphql-turbo` is very simple, you just call the `connection::query` function and query data in the closure.
+`connection::query` reads the four arguments. It refuses a negative number and a cursor that cannot be decoded, and calls the closure with the rest. The closure makes the `Connection`, and says whether there is a page before and one after it.
 
 ```rust
 # extern crate graphql_turbo;
-use graphql_turbo::*;
-use graphql_turbo::types::connection::*;
+use graphql_turbo::{*, types::connection::*};
 
 struct Query;
 
 #[Object]
 impl Query {
-    async fn numbers(&self,
+    async fn numbers(
+        &self,
         after: Option<String>,
         before: Option<String>,
         first: Option<i32>,
         last: Option<i32>,
     ) -> Result<Connection<usize, i32, EmptyFields, EmptyFields>> {
-        query(after, before, first, last, |after, before, first, last| async move {
-            let mut start = after.map(|after| after + 1).unwrap_or(0);
-            let mut end = before.unwrap_or(10000);
-            if let Some(first) = first {
-                end = (start + first).min(end);
-            }
-            if let Some(last) = last {
-                start = if last > end - start {
-                     end
-                } else {
-                    end - last
-                };
-            }
-            let mut connection = Connection::new(start > 0, end < 10000);
-            connection.edges.extend(
-                (start..end).into_iter().map(|n|
-                    Edge::with_additional_fields(n, n as i32, EmptyFields)
-            ));
-            Ok::<_, graphql_turbo::Error>(connection)
-        }).await
+        const COUNT: usize = 10_000;
+
+        query(
+            after,
+            before,
+            first,
+            last,
+            |after: Option<usize>, before: Option<usize>, first: Option<usize>, last: Option<usize>| async move {
+                let mut end = before.unwrap_or(COUNT).min(COUNT);
+                let mut start = after.map_or(0, |after| after.saturating_add(1)).min(end);
+                if let Some(first) = first {
+                    end = start.saturating_add(first).min(end);
+                }
+                if let Some(last) = last {
+                    start = end.saturating_sub(last).max(start);
+                }
+                let mut connection = Connection::new(start > 0, end < COUNT);
+                connection.edges.extend((start..end).map(|n| Edge::new(n, n as i32)));
+                Ok::<_, graphql_turbo::Error>(connection)
+            },
+        )
+        .await
     }
 }
 
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let query = r#"{ numbers(first: 2, after: "4") { nodes pageInfo { hasNextPage endCursor } } }"#;
+assert_eq!(
+    schema.execute(query).await.data,
+    value!({ "numbers": { "nodes": [5, 6], "pageInfo": { "hasNextPage": true, "endCursor": "6" } } })
+);
+# for (arguments, nodes) in [
+#     (r#"after: "18446744073709551615""#, vec![]),
+#     (r#"last: 3, before: "2""#, vec![0, 1]),
+#     (r#"first: 2147483647, after: "9997""#, vec![9998, 9999]),
+#     (r#"before: "5", after: "7""#, vec![]),
+# ] {
+#     let response = schema.execute(format!("{{ numbers({arguments}) {{ nodes }} }}")).await;
+#     assert_eq!(response.data, value!({ "numbers": { "nodes": nodes } }), "{arguments}");
+# }
+# }
 ```
+
+A cursor comes from the client, so the example takes care that no number overflows and that a cursor past the end gives an empty page. `first` and `last` have no limit of their own: `Some(first.min(100))`, for example, keeps the pages small.
+
+A type of your own is a cursor if it implements `CursorType`.
 
 ## Names, descriptions and fields
 

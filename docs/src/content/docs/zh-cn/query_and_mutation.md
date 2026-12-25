@@ -4,7 +4,7 @@ title: 查询和变更
 
 ## 查询根对象
 
-查询根对象是一个 GraphQL 对象，定义类似其它对象。查询对象的所有字段 Resolver 函数是并发执行的。
+查询根对象是一个 GraphQL 对象，定义方式与其他对象相同。它的字段是并发解析的。
 
 ```rust
 # extern crate graphql_turbo;
@@ -17,7 +17,7 @@ struct Query;
 #[Object]
 impl Query {
     async fn user(&self, username: String) -> Result<Option<User>> {
-        // 在数据库中查找用户
+        // Look up users from the database
 #        todo!()
     }
 }
@@ -26,7 +26,7 @@ impl Query {
 
 ## 变更根对象
 
-变更根对象也是一个 GraphQL，但变更根对象的执行是顺序的，只有第一个变更执行完成之后才会执行下一个。
+变更根对象也是一个 GraphQL 对象，但它的字段是依次解析的：请求中的第二个变更在第一个结束之后才开始。
 
 下面的变更根对象提供用户注册和登录操作：
 
@@ -39,12 +39,12 @@ struct Mutation;
 #[Object]
 impl Mutation {
     async fn signup(&self, username: String, password: String) -> Result<bool> {
-        // 用户注册
+        // User signup
 #        todo!()
     }
 
     async fn login(&self, username: String, password: String) -> Result<String> {
-        // 用户登录并生成 token
+        // User login (generate token)
 #        todo!()
     }
 }
@@ -54,8 +54,20 @@ impl Mutation {
 
 解析函数可以借用 `&self` 和参数中的数据，并在 `.await` 前后一直持有：例如 `Vec<&str>`，或捕获它的闭包。Rust 编译器对其中一种写法有限制，错误为 ``implementation of `FnOnce` is not general enough``：对元素为借用的流使用 `map`，之后再使用 `buffered` 或 `buffer_unordered`。任何 future 必须是 `Send` 的 `async fn` 都是如此，解析函数的 future 也必须是 `Send`。
 
-```rust,ignore
+```rust,compile_fail
+# extern crate graphql_turbo;
+# extern crate futures_util;
+# use futures_util::{StreamExt, stream};
+# use graphql_turbo::*;
+# async fn fetch(id: &str) -> String { format!("name of {id}") }
+# struct Query { ids: Vec<String> }
+# #[Object]
+# impl Query {
+#     async fn names(&self) -> Vec<String> {
 let names = stream::iter(&self.ids).map(|id| async move { fetch(id).await }).buffered(4);
+#         names.collect().await
+#     }
+# }
 ```
 
 先创建这些 future，使闭包不成为流的一部分：
@@ -74,7 +86,7 @@ struct Query { ids: Vec<String> }
 impl Query {
     async fn names(&self) -> Vec<String> {
         let calls: Vec<_> = self.ids.iter().map(|id| async move { fetch(id).await }).collect();
-        // 每次四个，按 id 的顺序。
+        // Four at a time, in the order of the ids.
         stream::iter(calls).buffered(4).collect().await
     }
 }
@@ -129,9 +141,9 @@ curl localhost:8000 \
   --form '0=@file.txt'
 ```
 
-这个请求头表明请求不是由其它网页让浏览器发出的：网页可以向任何服务器发送 multipart 请求，但只有在浏览器先询问过该服务器之后才能带上这个请求头。没有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 的 multipart 请求会被拒绝。
+这个请求头表明请求不是由其他网页让浏览器发出的：网页可以向任何服务器发送 multipart 请求，但只有在浏览器先询问过该服务器之后才能带上这个请求头。没有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 的 multipart 请求会被拒绝。
 
-`http::MultipartOptions` 用于设置这类请求的限制。默认情况下，单个文件最大 256 MiB，每个请求最多 64 个文件。没有启用 `tempfile` 特性时，文件保存在内存中，总大小最大 64 MiB。设为 `None` 可以取消其中的限制。超过限制的请求会被拒绝；服务器无法保存文件时，状态码为 500，代码为 `UPLOAD_STORAGE_FAILED`。`MultipartOptions` 是 `http::RequestOptions` 的一部分，设置方法见 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 两页。
+`http::MultipartOptions` 用于设置这类请求的限制。默认情况下，单个文件最大 256 MiB，每个请求最多 64 个文件，所有文件合计最大 1 GiB。没有启用 `tempfile` 特性时，文件保存在内存中，总大小最大 64 MiB。设为 `None` 可以取消其中的限制。其他限制见[限制](limits.md)。超过限制的请求会被拒绝；服务器无法保存文件时，状态码为 500，代码为 `UPLOAD_STORAGE_FAILED`。`MultipartOptions` 是 `http::RequestOptions` 的一部分，设置方法见 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 两页。
 
 ## Lint
 

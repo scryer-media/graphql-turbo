@@ -1,10 +1,10 @@
 ---
-title: 标量和错误码
+title: 标量
 ---
 
 客户端为库中的每个标量发送和收到什么，以及校验器拒绝一个值时收到什么。模式中只有它用到的标量。
 
-`Int`、`Float`、`String`、`Boolean` 和 `ID` 是 [GraphQL 规范](https://spec.graphql.org/draft/#sec-Scalars)中的标量。`Int` 是 32 位的，除非服务端设置了 `int_width`。
+`Int`、`Float`、`String`、`Boolean` 和 `ID` 是 [GraphQL 规范](https://spec.graphql.org/September2025/#sec-Scalars)中的标量。`Int` 是 32 位的，除非服务端设置了 [`int_width`](define_schema.md#整数)。
 
 ## 始终可用
 

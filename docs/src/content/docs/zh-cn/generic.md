@@ -2,12 +2,11 @@
 title: 泛型
 ---
 
-可以使用泛型定义可重用的对象，但泛型对象的每个具体实例都必须有唯一的 GraphQL 类型名。
-有两种方式可以指定这些具体的名称：具体实例化和 `TypeName` trait。
+GraphQL 没有泛型，所以泛型对象与每个类型一起使用时都需要自己的名称。有两种方式指定它。
 
-## 具体实例化
+## 具体类型
 
-下面的示例创建了两个 `SimpleObject` 类型：
+`concrete` 为每个类型命名。下面生成两个类型：
 
 ```rust
 # extern crate graphql_turbo;
@@ -25,11 +24,9 @@ pub struct SomeGenericObject<T: OutputType> {
 }
 ```
 
-注意：如上所示，每个泛型参数都必须实现 `OutputType`。
+每个泛型参数必须是 `OutputType`。模式中有：
 
-生成的模式为：
-
-```gql
+```graphql
 # SomeGenericObject<SomeType>
 type SomeName {
   field1: SomeType
@@ -43,7 +40,7 @@ type SomeOtherName {
 }
 ```
 
-在另一个对象的 Resolver 方法或字段中，把它当作普通的泛型类型使用：
+在 Resolver 或其他对象中，它就是普通的泛型类型：
 
 ```rust
 # extern crate graphql_turbo;
@@ -66,11 +63,11 @@ pub struct YetAnotherObject {
 }
 ```
 
-可以向 `params()` 传递多个泛型类型，用逗号分隔。
+`params()` 接受多个类型，用逗号分隔。
 
 ## `TypeName` trait
 
-有些类型名可以推导出来。
+使用 `name_type` 时由函数生成名称，因此不需要维护类型的列表：
 
 ```rust
 # extern crate graphql_turbo;
@@ -90,9 +87,9 @@ impl<T: OutputType> TypeName for Bag<T> {
 }
 ```
 
-使用 `bool` 和 `String` 时，生成的模式为：
+用于 `bool` 和 `String` 时，模式中有：
 
-```gql
+```graphql
 # Bag<bool>
 type BooleanBag {
     content: [Boolean!]!

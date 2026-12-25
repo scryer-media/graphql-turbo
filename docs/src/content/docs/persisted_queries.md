@@ -46,7 +46,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 ## What is kept
 
-Registered queries are in the document cache of the schema, checked and planned, next to the queries that clients send as text. `DocumentCacheOptions` limits their number, the bytes they take with everything that belongs to them, the length of one text, and the time they are kept. Without `document_cache`, the default options apply.
+Registered queries are in the document cache of the schema, checked and planned, next to the queries that clients send as text. `DocumentCacheOptions` limits their number, the bytes they take with everything that belongs to them, the length of one text, and the time they are kept. Without `document_cache`, there are at most 1,024 entries and 32 MiB, a text has at most 128 KiB, and there is no limit of time.
 
 Both kinds share these limits. When all of it is too much, the kind that has more than half gives up the query that was used longest ago. So queries that clients send as text cannot push out the registered ones from their half, however many there are.
 
@@ -130,7 +130,7 @@ schema.load_persisted_queries(manifest)?;
 
 A schema does not give the texts back. `PersistedQueryManifest::into_list` makes a `PersistedQueryList`, which has the operation for a `QueryHash` in `get`, and all of them in `iter`. A clone of it shares the operations.
 
-Every operation is checked against the schema and its limits. If one is wrong, the errors name it, and the list that was loaded before stays. A running server can load a new list at any time, which takes the place of the old one as a whole. Until the first list is loaded, every query is refused.
+Every operation is checked against the schema and its limits. If one is wrong, `load_persisted_queries` returns a `LoadError` that names each of them with the cause, and the list that was loaded before stays. A running server can load a new list at any time, which takes the place of the old one as a whole. Until the first list is loaded, every query is refused.
 
 A client can send a listed query by its hash or as text. With `ad_hoc: true` any other text runs as well, which is handy during development.
 
@@ -154,7 +154,7 @@ A `GET` request only executes queries, also from a hash. It needs the header `x-
 
 ## Counting
 
-`Extension::persisted_query` is called with a `PersistedQueryEvent` for each hit, miss, registration and refusal. The texts of queries are not part of it.
+The method `persisted_query` of an [extension](extensions_inner_working.md) is called with a `PersistedQueryEvent`: `Hit`, `Miss`, `Registered`, or `Refused` with the reason. The texts of queries are not part of it.
 
 ## Hashing
 
