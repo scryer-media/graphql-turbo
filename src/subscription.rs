@@ -67,7 +67,12 @@ impl<'a> Subscribed<'a> {
 
     /// An argument could not be read.
     pub fn fail(err: ServerError) -> Self {
-        Self(Start::Failed(Box::new(err)))
+        Self::stop(Box::new(err))
+    }
+
+    /// The same for an error that is boxed already.
+    pub const fn stop(err: Box<ServerError>) -> Self {
+        Self(Start::Failed(err))
     }
 
     /// Waits for the resolver to return its stream.

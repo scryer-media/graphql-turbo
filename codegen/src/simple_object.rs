@@ -420,7 +420,10 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                 fn __internal_create_type_info_simple_object(
                     registry: &mut #crate_name::registry::Registry,
                     name: &'static str,
-                    complex_fields: #crate_name::indexmap::IndexMap<#crate_name::registry::Text, #crate_name::registry::MetaField>,
+                    add_complex: fn(
+                        &mut #crate_name::registry::Registry,
+                        &mut #crate_name::indexmap::IndexMap<#crate_name::registry::Text, #crate_name::registry::MetaField>,
+                    ),
                 ) -> #crate_name::registry::Text where Self: #crate_name::OutputType {
                     registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                         #crate_name::registry::ObjectBuilder::new(
@@ -428,7 +431,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                             {
                                 let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
                                 #(#schema_fields)*
-                                ::std::iter::Extend::extend(&mut fields, complex_fields.clone());
+                                add_complex(registry, &mut fields);
                                 fields
                             },
                         )
@@ -477,9 +480,9 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                     }
 
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                        let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
-                        #concat_complex_fields
-                        Self::__internal_create_type_info_simple_object(registry, #gql_typename, fields)
+                        Self::__internal_create_type_info_simple_object(registry, #gql_typename, |registry, fields| {
+                            #concat_complex_fields
+                        })
                     }
                 }
             };

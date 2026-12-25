@@ -353,8 +353,66 @@ impl<'a> Returned<'a> {
     }
 }
 
-pub(super) type BoxReturned<'a> =
-    Pin<Box<dyn Future<Output = Result<Returned<'a>, Error>> + Send + 'a>>;
+/// What a resolver returned, or why there is nothing.
+type Outcome<'a> = Result<Returned<'a>, Error>;
+
+/// A future whose result has a type of its own, and is given without it.
+///
+/// Every resolver's future is one, so that no other future has to be made
+/// around it, with its own code. `Kind` tells the blanket implementations apart.
+trait Wait<'a, Kind>: Send {
+    fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>>;
+}
+
+/// It gives a value.
+enum Sure {}
+/// It gives a value or an error.
+enum Fallible {}
+
+impl<'a, T, F> Wait<'a, Sure> for F
+where
+    T: OutputType + 'a,
+    F: Future<Output = T> + Send,
+{
+    fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>> {
+        polled(self.poll(cx))
+    }
+}
+
+impl<'a, T, E, F> Wait<'a, Fallible> for F
+where
+    T: OutputType + 'a,
+    E: Into<Error>,
+    F: Future<Output = Result<T, E>> + Send,
+{
+    fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>> {
+        try_polled(self.poll(cx))
+    }
+}
+
+/// The future of a resolver, or of a guard.
+pub(super) struct Waiting<'a>(Waits<'a>);
+
+enum Waits<'a> {
+    Sure(Pin<Box<dyn Wait<'a, Sure> + 'a>>),
+    Fallible(Pin<Box<dyn Wait<'a, Fallible> + 'a>>),
+    Guard(Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>>),
+}
+
+impl<'a> Future for Waiting<'a> {
+    type Output = Outcome<'a>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>> {
+        match &mut self.0 {
+            Waits::Sure(future) => future.as_mut().poll_returned(cx),
+            Waits::Fallible(future) => future.as_mut().poll_returned(cx),
+            Waits::Guard(future) => future
+                .as_mut()
+                .poll(cx)
+                .map_ok(|()| Returned::view(View::null())),
+        }
+    }
+}
 
 /// What became of calling a resolver. The code the macros generate makes these.
 #[doc(hidden)]
@@ -362,7 +420,7 @@ pub struct Call<'a>(Called<'a>);
 
 enum Called<'a> {
     Now(Result<Returned<'a>, Error>),
-    Later(BoxReturned<'a>),
+    Later(Waiting<'a>),
     /// It was not called, as something was wrong with an argument.
     Failed(Box<ServerError>),
 }
@@ -370,24 +428,33 @@ enum Called<'a> {
 impl<'a> Call<'a> {
     /// Asks a guard. What this is when the guard agrees does not matter.
     pub fn guard(guard: impl Guard + Send + Sync + 'a, ctx: &'a Context<'a>) -> Self {
-        Self(Called::Later(Box::pin(async move {
-            guard.check(ctx).await?;
-            Ok(Returned::view(View::null()))
-        })))
+        Self::check(async move { guard.check(ctx).await })
     }
 
     /// Asks a guard that uses arguments, which has to be in the future then.
     pub fn check(guard: impl Future<Output = crate::Result<()>> + Send + 'a) -> Self {
-        Self(Called::Later(Box::pin(async move {
-            guard.await?;
-            Ok(Returned::view(View::null()))
-        })))
+        Self(Called::Later(Waiting(Waits::Guard(Box::pin(guard)))))
+    }
+
+    // Apart from `later` and `try_later`, which are there once per resolver.
+    fn waits_sure(future: Pin<Box<dyn Wait<'a, Sure> + 'a>>) -> Self {
+        Self(Called::Later(Waiting(Waits::Sure(future))))
+    }
+
+    fn waits_fallible(future: Pin<Box<dyn Wait<'a, Fallible> + 'a>>) -> Self {
+        Self(Called::Later(Waiting(Waits::Fallible(future))))
     }
 
     /// An argument could not be read.
     #[must_use]
     pub fn fail(err: ServerError) -> Self {
-        Self(Called::Failed(Box::new(err)))
+        Self::stop(Box::new(err))
+    }
+
+    /// The same for what [`arg`] and [`arg_or`] give.
+    #[must_use]
+    pub const fn stop(err: Box<ServerError>) -> Self {
+        Self(Called::Failed(err))
     }
 
     /// There is a guard and it is not here, so nothing gets past it.
@@ -424,7 +491,7 @@ impl<'a> Call<'a> {
 /// A resolver that was called.
 pub(super) enum Started<'a> {
     Returned(Result<Returned<'a>, Error>),
-    Waits(BoxReturned<'a>),
+    Waits(Waiting<'a>),
 }
 
 #[cold]
@@ -454,10 +521,7 @@ where
     T: OutputType + 'a,
     F: Future<Output = T> + Send + 'a,
 {
-    Call(Called::Later(Box::pin(Later {
-        future,
-        returned: polled,
-    })))
+    Call::waits_sure(Box::pin(future))
 }
 
 /// The resolver returned a future that may fail.
@@ -468,10 +532,7 @@ where
     E: Into<Error>,
     F: Future<Output = Result<T, E>> + Send + 'a,
 {
-    Call(Called::Later(Box::pin(Later {
-        future,
-        returned: try_polled,
-    })))
+    Call::waits_fallible(Box::pin(future))
 }
 
 /// [`View::object`], for the code the macros generate.
@@ -482,34 +543,14 @@ pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
 
 /// An argument of a field.
 #[doc(hidden)]
-pub fn arg<T: InputType>(ctx: &Context<'_>, name: &str) -> ServerResult<T> {
-    ctx.arg(name)
+pub fn arg<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<T, Box<ServerError>> {
+    ctx.arg(name).map_err(Box::new)
 }
 
 /// An argument that has a default. `None` if the query leaves it out.
 #[doc(hidden)]
-pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> ServerResult<Option<T>> {
-    ctx.arg_or(name)
-}
-
-pin_project_lite::pin_project! {
-    /// A resolver's future, which gives what it returns without its type.
-    struct Later<'a, F: Future> {
-        #[pin]
-        future: F,
-        // One per type that is returned. It takes what the future's poll gives
-        // as it is, so that there is next to no code per resolver.
-        returned: fn(Poll<F::Output>) -> Poll<Result<Returned<'a>, Error>>,
-    }
-}
-
-impl<'a, F: Future> Future for Later<'a, F> {
-    type Output = Result<Returned<'a>, Error>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        (this.returned)(this.future.poll(cx))
-    }
+pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, Box<ServerError>> {
+    ctx.arg_or(name).map_err(Box::new)
 }
 
 fn returned<'a, T: OutputType + 'a>(value: T) -> Result<Returned<'a>, Error> {

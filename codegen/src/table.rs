@@ -35,7 +35,7 @@ impl Arg<'_> {
         } = self;
         let ident = &ident.ident;
         let fail = quote! {
-            ::std::result::Result::Err(err) => return #crate_name::resolver_utils::#outcome::fail(err),
+            ::std::result::Result::Err(err) => return #crate_name::resolver_utils::#outcome::stop(err),
         };
         let read = match default {
             Some(default) => quote! {

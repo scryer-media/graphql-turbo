@@ -68,6 +68,9 @@ Changes made to that work since are listed in the sections below.
   the method itself calls that one. Code that calls the method sees no
   difference. A body that uses a macro which may wait for something, or a method
   with an attribute that may change it, such as `#[instrument]`, stays as it is.
+- The future of a resolver that waits is boxed as it is, without another around it,
+  and an argument that cannot be read gives a boxed error. Each such resolver
+  compiles to less.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
   are gone.
@@ -133,6 +136,8 @@ What a crate that implements the traits of the library itself has to change:
   is more already. A query whose answer is 242 KB peaks at 392 KB; it was 508 KB.
 - A number, boolean or string of a scalar made with `scalar!` is written into the
   response without a `Value` in between, through the new `JsonWriter::serialize`.
+- A concrete type of a generic `SimpleObject` with `complex` no longer copies the
+  fields of its `ComplexObject` to register them.
 - A response is printed as GraphQL, with `to_string` or `{:?}`, from its text and
   not from a tree of values made for it: 17 allocations for that answer in place of
   45,441.

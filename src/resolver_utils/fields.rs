@@ -1,5 +1,6 @@
 use std::{
     future::{Future, poll_fn},
+    pin::Pin,
     sync::atomic::Ordering,
     task::{Poll, Waker, ready},
 };
@@ -17,7 +18,7 @@ use crate::{
             BoxFieldResult, ContainerType, Way, failed, finish, finish_field, part_of,
             resolve_field,
         },
-        output::{BoxReturned, Kept, Returned, Started, resolver_error},
+        output::{Kept, Returned, Started, Waiting, resolver_error},
         turns::Turns,
         value::{Wrote, write_leaf, write_view},
     },
@@ -105,7 +106,7 @@ enum Resolver<'a> {
     /// comes before it.
     Plain(&'a dyn ContainerType, u16, Plain<'a>),
     /// It was called, and has not returned.
-    Called(BoxReturned<'a>, Plain<'a>),
+    Called(Waiting<'a>, Plain<'a>),
     /// All there is to do for the field.
     Whole(BoxFieldResult<'a>),
 }
@@ -123,7 +124,7 @@ impl<'a> Resolver<'a> {
             let ctx = plain.ctx;
             let result = match object.call(slot, ctx).start(ctx) {
                 Ok(Started::Returned(result)) => result.map_err(|err| resolver_error(ctx, err)),
-                Ok(Started::Waits(mut future)) => match future.as_mut().poll(cx) {
+                Ok(Started::Waits(mut future)) => match Pin::new(&mut future).poll(cx) {
                     Poll::Pending => return Ok(Some(Self::Called(future, plain))),
                     Poll::Ready(result) => result.map_err(|err| resolver_error(ctx, err)),
                 },
@@ -169,7 +170,7 @@ impl<'a> Resolver<'a> {
                 let plain = *plain;
                 match object.call(*slot, plain.ctx).start(plain.ctx) {
                     Ok(Started::Returned(result)) => (result, plain),
-                    Ok(Started::Waits(mut future)) => match future.as_mut().poll(cx) {
+                    Ok(Started::Waits(mut future)) => match Pin::new(&mut future).poll(cx) {
                         Poll::Ready(result) => (result, plain),
                         Poll::Pending => {
                             *self = Self::Called(future, plain);
@@ -179,7 +180,7 @@ impl<'a> Resolver<'a> {
                     Err(err) => return Poll::Ready(failed(plain.ctx, plain.nullable, err)),
                 }
             }
-            Self::Called(future, plain) => (ready!(future.as_mut().poll(cx)), *plain),
+            Self::Called(future, plain) => (ready!(Pin::new(future).poll(cx)), *plain),
             Self::Whole(future) => {
                 return future.as_mut().poll(cx).map_ok(Option::unwrap_or_default);
             }
