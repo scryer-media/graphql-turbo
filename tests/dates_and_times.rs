@@ -257,3 +257,127 @@ async fn a_dynamic_schema_has_them() {
         assert!(schema.execute(query).await.is_err(), "{query}");
     }
 }
+
+/// What the pages that the scalars cite have no text for.
+#[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
+#[tokio::test]
+async fn a_date_or_time_that_the_scalar_does_not_have_is_an_error() {
+    #[derive(Default)]
+    struct Chrono;
+
+    #[cfg(feature = "chrono")]
+    #[Object]
+    impl Chrono {
+        async fn years(&self) -> Vec<Option<chrono::NaiveDate>> {
+            [-1, 0, 9999, 10_000]
+                .map(|year| chrono::NaiveDate::from_ymd_opt(year, 1, 2))
+                .into()
+        }
+
+        async fn far(&self) -> Option<chrono::NaiveDate> {
+            chrono::NaiveDate::from_ymd_opt(10_000, 1, 1)
+        }
+
+        async fn leap(&self) -> Option<chrono::NaiveTime> {
+            chrono::NaiveTime::from_hms_nano_opt(23, 59, 59, 1_500_000_000)
+        }
+
+        async fn leap_instant(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+            "2016-12-31T23:59:60.5Z".parse().ok()
+        }
+
+        async fn far_instant(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+            "+10000-01-01T00:00:00+02:00".parse().ok()
+        }
+
+        /// In the year 10000 in UTC, and not where it is.
+        async fn near_instant(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+            chrono::DateTime::parse_from_rfc3339("9999-12-31T23:30:00-02:00").ok()
+        }
+    }
+
+    #[cfg(not(feature = "chrono"))]
+    #[Object]
+    impl Chrono {
+        async fn unused(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Default)]
+    struct Jiff;
+
+    #[cfg(feature = "jiff")]
+    #[Object]
+    impl Jiff {
+        async fn long_ago(&self) -> Option<jiff::civil::Date> {
+            Some(jiff::civil::date(-44, 3, 15))
+        }
+
+        async fn instant_long_ago(&self) -> Option<jiff::Timestamp> {
+            Some(jiff::Timestamp::MIN)
+        }
+
+        async fn first(&self) -> Option<jiff::civil::Date> {
+            Some(jiff::civil::date(0, 1, 1))
+        }
+    }
+
+    #[cfg(not(feature = "jiff"))]
+    #[Object]
+    impl Jiff {
+        async fn unused_too(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Default)]
+    struct Time;
+
+    #[cfg(feature = "time")]
+    #[Object]
+    impl Time {
+        async fn before(&self) -> Option<time::Date> {
+            time::Date::from_calendar_date(-44, time::Month::March, 15).ok()
+        }
+    }
+
+    #[cfg(not(feature = "time"))]
+    #[Object]
+    impl Time {
+        async fn unused_as_well(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(MergedObject, Default)]
+    struct Query(Chrono, Jiff, Time);
+
+    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
+    let mut wrong = Vec::new();
+    let mut check = async |field: &str, expected: Value, errors: usize| {
+        let response = schema.execute(format!("{{ {field} }}")).await;
+        if response.errors.len() != errors || response.data != value!({ field: expected.clone() }) {
+            wrong.push(format!("{field}: {response:?}"));
+        }
+    };
+    if cfg!(feature = "chrono") {
+        let years = value!([null, "0000-01-02", "9999-01-02", null]);
+        check("years", years, 2).await;
+        check("far", Value::Null, 1).await;
+        check("leap", Value::Null, 1).await;
+        check("leapInstant", Value::Null, 1).await;
+        check("farInstant", Value::Null, 1).await;
+        let near = "9999-12-31T23:30:00-02:00".into();
+        check("nearInstant", near, 0).await;
+    }
+    if cfg!(feature = "jiff") {
+        check("longAgo", Value::Null, 1).await;
+        check("instantLongAgo", Value::Null, 1).await;
+        check("first", "0000-01-01".into(), 0).await;
+    }
+    if cfg!(feature = "time") {
+        check("before", Value::Null, 1).await;
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

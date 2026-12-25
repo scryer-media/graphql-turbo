@@ -723,7 +723,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 - 方括号中的时区：`2024-02-29T12:30:00+01:00[Europe/Vienna]`。`jiff::Zoned`仍然接受。
 - 小数点后超过九位，以及不是四位数的年份。
 
-输出没有变化。SDL 中该标量的`@specifiedBy`和描述与以前不同。
+输出没有变化，但标量无法表示的日期会在其字段上报错：公元 0 年之前或 9999 年之后的年份，以及闰秒。SDL 中该标量的`@specifiedBy`和描述与以前不同。
 
 单独的日期和时间也各有一个名称和一种格式。如果客户端在变量中写了它们的名称，则需要修改：
 

@@ -281,6 +281,49 @@ macro_rules! returned_short {
 }
 pub(crate) use returned_short;
 
+/// The same for a type with values that the scalar does not have, which are an
+/// error at their field. The function makes what the `ShortScalar` holds, or
+/// says why not. `text` is what is written for all others.
+#[cfg(any(feature = "chrono", feature = "jiff"))]
+macro_rules! checked_short {
+    ($kind:ident($value:ty), $err:ty, $checked:expr, $text:expr) => {
+        fn to_value(&self) -> $crate::Value {
+            self.try_to_value(None).unwrap_or_default()
+        }
+
+        fn try_to_value(&self, _name: Option<&str>) -> $crate::Result<$crate::Value> {
+            let checked: fn(Self) -> Result<$value, $err> = $checked;
+            let text: fn(&$value) -> String = $text;
+            Ok($crate::Value::String(text(&checked(*self)?)))
+        }
+
+        fn scalar_view(&self) -> $crate::resolver_utils::View<'_> {
+            let checked: fn(Self) -> Result<$value, $err> = $checked;
+            match checked(*self) {
+                Ok(value) => $crate::resolver_utils::View::short(
+                    $crate::types::native::ShortScalar::$kind(value),
+                ),
+                Err(err) => $crate::resolver_utils::View::error($crate::Error::from(err)),
+            }
+        }
+
+        fn into_scalar_returned<'a>(
+            self,
+            _name: Option<&str>,
+        ) -> $crate::resolver_utils::Returned<'a> {
+            let checked: fn(Self) -> Result<$value, $err> = $checked;
+            $crate::resolver_utils::Returned::view(match checked(self) {
+                Ok(value) => $crate::resolver_utils::View::short(
+                    $crate::types::native::ShortScalar::$kind(value),
+                ),
+                Err(err) => $crate::resolver_utils::View::error($crate::Error::from(err)),
+            })
+        }
+    };
+}
+#[cfg(any(feature = "chrono", feature = "jiff"))]
+pub(crate) use checked_short;
+
 /// All of a scalar with a `parse`, and with a `text` that makes a `ShortText`.
 macro_rules! short_scalar {
     ($ty:ident, $err:ident) => {

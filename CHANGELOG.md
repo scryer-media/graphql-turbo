@@ -634,6 +634,10 @@ What a crate that uses the library has to change:
   `NaiveTime`, and `jiff::civil::Time`, which was `Time`, are `LocalTime`. An
   argument with a year of more than four digits, with a leap second or without two
   digits for each part is refused.
+- A date or time of `chrono`, `time` or `jiff` that these scalars have no text for is
+  an error at its field: one in a year before 0 or after 9999, or in a leap second.
+  Text such as `+10000-01-01`, `-0044-03-15` and `23:59:60.500` was written, which
+  the pages that the scalars cite do not have.
 - `Uuid` is the scalar `UUID`, with no feature, and the type of the `uuid` crate is
   it too. An argument has 36 characters with hyphens, as
   <https://scalars.graphql.org/chillicream/uuid.html> has it: one in braces, after

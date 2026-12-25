@@ -5,7 +5,7 @@ use crate::{
     Scalar, ScalarType, Value,
     types::{
         ShortText,
-        native::{native_scalar, parse_as, returned_short},
+        native::{checked_short, native_scalar, parse_as, returned_short},
     },
 };
 
@@ -64,20 +64,21 @@ impl ScalarType for NaiveDate {
         parse_as::<Date, _>(&value)
     }
 
-    fn to_value(&self) -> Value {
-        Value::String(self.format("%Y-%m-%d").to_string())
-    }
-
     fn write_json(&self, out: &mut JsonWriter) {
         let mut text = ShortText::new();
         text.date(*self);
         match text.as_str() {
             Some(text) => out.raw(text),
-            None => out.display(self.format("%Y-%m-%d")),
+            None => out.null(),
         }
     }
 
-    returned_short!(NaiveDate, |value| value);
+    checked_short!(
+        NaiveDate(NaiveDate),
+        DateError,
+        |value| Date::try_from(value).map(|_| value),
+        |value| value.format("%Y-%m-%d").to_string()
+    );
 }
 
 native_scalar!(NaiveTime as LocalTime);
@@ -87,20 +88,21 @@ impl ScalarType for NaiveTime {
         parse_as::<LocalTime, _>(&value)
     }
 
-    fn to_value(&self) -> Value {
-        Value::String(self.format("%H:%M:%S%.f").to_string())
-    }
-
     fn write_json(&self, out: &mut JsonWriter) {
         let mut text = ShortText::new();
         text.time(*self);
         match text.as_str() {
             Some(text) => out.raw(text),
-            None => out.display(self.format("%H:%M:%S%.f")),
+            None => out.null(),
         }
     }
 
-    returned_short!(NaiveTime, |value| value);
+    checked_short!(
+        NaiveTime(NaiveTime),
+        LocalTimeError,
+        |value| LocalTime::try_from(value).map(|_| value),
+        |value| value.format("%H:%M:%S%.f").to_string()
+    );
 }
 
 #[Scalar(internal)]
@@ -176,17 +178,20 @@ mod tests {
 
     /// Those that only `chrono` has.
     #[test]
-    fn a_date_that_cannot_be_read_is_still_written() {
+    fn a_date_that_cannot_be_read_is_an_error() {
+        fn check<T: ScalarType>(value: &T, text: &str) {
+            assert!(value.try_to_value(None).is_err());
+            assert_eq!(write(value), Value::Null);
+            assert!(T::parse(text.into()).is_err());
+        }
         for (date, text) in [
             (NaiveDate::from_ymd_opt(10000, 1, 1), "+10000-01-01"),
             (NaiveDate::from_ymd_opt(-44, 3, 15), "-0044-03-15"),
         ] {
-            assert_eq!(write(&date.unwrap()), Value::from(text));
-            assert!(<NaiveDate as ScalarType>::parse(text.into()).is_err());
+            check(&date.unwrap(), text);
         }
         let leap = NaiveTime::from_hms_nano_opt(23, 59, 59, 1_500_000_000).unwrap();
-        assert_eq!(write(&leap), Value::from("23:59:60.500"));
+        check(&leap, "23:59:60.500");
         assert_eq!(LocalTime::try_from(leap), Err(LocalTimeError::LeapSecond));
-        assert!(<NaiveTime as ScalarType>::parse("23:59:60.500".into()).is_err());
     }
 }

@@ -4,7 +4,7 @@ use crate::{
     DateTimeError, InputValueResult, JsonWriter, ScalarType, Value,
     types::{
         ShortText,
-        native::{native_scalar, parse_as, returned_short},
+        native::{checked_short, native_scalar, parse_as},
     },
 };
 
@@ -15,15 +15,16 @@ impl ScalarType for chrono::DateTime<FixedOffset> {
         parse_as::<crate::DateTime, _>(&value)
     }
 
-    fn to_value(&self) -> Value {
-        Value::String(whole_minutes(self).to_rfc3339())
-    }
-
     fn write_json(&self, out: &mut JsonWriter) {
         write_date_time(self, out);
     }
 
-    returned_short!(ChronoDateTime, |value| value);
+    checked_short!(
+        ChronoDateTime(chrono::DateTime<FixedOffset>),
+        DateTimeError,
+        checked,
+        chrono::DateTime::to_rfc3339
+    );
 }
 
 native_scalar!(chrono::DateTime<Local> as crate::DateTime);
@@ -33,15 +34,16 @@ impl ScalarType for chrono::DateTime<Local> {
         parse_as::<crate::DateTime, _>(&value)
     }
 
-    fn to_value(&self) -> Value {
-        Value::String(whole_minutes(self).to_rfc3339())
-    }
-
     fn write_json(&self, out: &mut JsonWriter) {
         write_date_time(self, out);
     }
 
-    returned_short!(ChronoDateTime, |value| value.fixed_offset());
+    checked_short!(
+        ChronoDateTime(chrono::DateTime<FixedOffset>),
+        DateTimeError,
+        checked,
+        chrono::DateTime::to_rfc3339
+    );
 }
 
 native_scalar!(chrono::DateTime<Utc> as crate::DateTime);
@@ -51,15 +53,16 @@ impl ScalarType for chrono::DateTime<Utc> {
         parse_as::<crate::DateTime, _>(&value)
     }
 
-    fn to_value(&self) -> Value {
-        Value::String(whole_minutes(self).to_rfc3339())
-    }
-
     fn write_json(&self, out: &mut JsonWriter) {
         write_date_time(self, out);
     }
 
-    returned_short!(ChronoDateTime, |value| value.fixed_offset());
+    checked_short!(
+        ChronoDateTime(chrono::DateTime<FixedOffset>),
+        DateTimeError,
+        checked,
+        chrono::DateTime::to_rfc3339
+    );
 }
 
 impl<Tz: TimeZone> TryFrom<chrono::DateTime<Tz>> for crate::DateTime {
@@ -115,7 +118,17 @@ fn whole_minutes<Tz: TimeZone>(value: &chrono::DateTime<Tz>) -> chrono::DateTime
     }
 }
 
-/// The same text as `to_rfc3339` of [`whole_minutes`].
+/// The value with [`whole_minutes`], if the scalar has it: with a local time in a
+/// year of four digits, and in no leap second.
+fn checked<Tz: TimeZone>(
+    value: chrono::DateTime<Tz>,
+) -> Result<chrono::DateTime<FixedOffset>, DateTimeError> {
+    let value = whole_minutes(&value);
+    crate::DateTime::try_from(value).map(|_| value)
+}
+
+/// The same text as `to_rfc3339` of [`whole_minutes`], or `null` if the scalar does
+/// not have the value.
 fn write_date_time<Tz: TimeZone>(value: &chrono::DateTime<Tz>, out: &mut JsonWriter) {
     let value = whole_minutes(value);
     let mut text = ShortText::new();
@@ -126,7 +139,7 @@ fn write_date_time<Tz: TimeZone>(value: &chrono::DateTime<Tz>, out: &mut JsonWri
     text.offset(*value.offset());
     match text.as_str() {
         Some(text) => out.raw(text),
-        None => out.string(&value.to_rfc3339()),
+        None => out.null(),
     }
 }
 
@@ -151,16 +164,30 @@ mod tests {
                 "9999-10-20T10:20:30.000000005+00:59",
             ),
             ("1999-09-09T09:09:09.120Z", "1999-09-09T09:09:09.120+00:00"),
-            // These are left to `chrono`.
-            ("+10000-01-01T00:00:00Z", "+10000-01-01T00:00:00+00:00"),
-            ("-0001-01-01T00:00:00Z", "-0001-01-01T00:00:00+00:00"),
-            ("2016-12-31T23:59:60.25Z", "2016-12-31T23:59:60.250+00:00"),
         ] {
             let value: chrono::DateTime<FixedOffset> = value.parse().unwrap();
             assert_eq!(ScalarType::to_value(&value), Value::from(expected));
             let mut out = JsonWriter::default();
             ScalarType::write_json(&value, &mut out);
             assert_eq!(out.finish(), Value::from(expected));
+        }
+    }
+
+    #[test]
+    fn a_date_that_the_scalar_does_not_have_is_an_error() {
+        for (value, error) in [
+            ("+10000-01-01T00:00:00Z", DateTimeError::OutOfRange),
+            ("9999-12-31T23:59:60Z", DateTimeError::LeapSecond),
+            ("-0001-12-31T23:59:59Z", DateTimeError::OutOfRange),
+            ("2016-12-31T23:59:60.25Z", DateTimeError::LeapSecond),
+        ] {
+            let value: chrono::DateTime<FixedOffset> = value.parse().unwrap();
+            assert_eq!(checked(value), Err(error));
+            assert!(value.try_to_value(None).is_err());
+            assert_eq!(ScalarType::to_value(&value), Value::Null);
+            let mut out = JsonWriter::default();
+            ScalarType::write_json(&value, &mut out);
+            assert_eq!(out.finish(), Value::Null);
         }
     }
 
