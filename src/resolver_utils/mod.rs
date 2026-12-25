@@ -13,6 +13,7 @@ mod pinned;
 mod plan;
 mod rows;
 mod scalar;
+mod text;
 mod turns;
 mod value;
 
@@ -39,6 +40,8 @@ pub use output::{Output, Returned, View};
 pub use pinned::{later, try_later};
 pub(crate) use plan::WriteScope;
 pub use scalar::*;
+#[doc(hidden)]
+pub use text::{BorrowedText, text, text_opt, text_opt_or, text_or};
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use value::INT_TOO_WIDE;
 #[cfg(feature = "resolvers")]

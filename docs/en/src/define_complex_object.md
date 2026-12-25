@@ -86,3 +86,36 @@ The schema is the same as with `async fn author(&self) -> Result<Option<Author>>
 - An `Arc` that several values share is resolved and written once. An error in it is reported for the first place it is in, though it is `null` in all of them.
 - It is called with one object where the field is asked for outside a list, on the items of an interface or a union, and when an extension has a `resolve` hook.
 - The objects are those of one list. Lists inside a list each get a call of their own, side by side.
+
+## Take text without a copy
+
+A resolver that only reads a text argument takes it as a `&str`. It is the text of the query or of the variables, and is there until the resolver is done. A `String` is a copy of it, for a resolver that keeps it.
+
+```rust
+# extern crate graphql_turbo;
+# use std::borrow::Cow;
+# use graphql_turbo::*;
+# struct Query { names: Vec<String> }
+#[Object]
+impl Query {
+    async fn find(&self, #[graphql(validator(min_length = 1))] name: &str) -> Option<&str> {
+        self.names.iter().map(String::as_str).find(|it| *it == name)
+    }
+
+    async fn list(&self, prefix: Option<&str>) -> Vec<&str> {
+        let prefix = prefix.unwrap_or_default();
+        self.names.iter().map(String::as_str).filter(|it| it.starts_with(prefix)).collect()
+    }
+
+    async fn same<'a>(&self, text: &'a str) -> &'a str {
+        text
+    }
+}
+```
+
+- The schema, the errors, the defaults and the validators are those of a `String`, and the expression of a `complexity` gets a `String`.
+- `&str`, `Cow<'_, str>` and an `Option` of one are borrowed. The macros go by how the type is written, so a type alias for one does not work.
+- The function of a `process_with` gets a `&mut &str`. With a `Cow` it can put other text in its place.
+- A `custom` validator is given a `String`, which is made for it.
+- An `ID` or `Bytes` is always a value of its own, since an `ID` may come from a number and `Bytes` are decoded. So are the arguments of directives and of entity resolvers, and the fields of input objects.
+- A resolver that returns a `&str` or a `Cow` that borrows makes no copy either.

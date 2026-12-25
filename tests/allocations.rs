@@ -444,3 +444,100 @@ fn a_schema_borrows_what_the_program_holds() {
     // 600 of them are the texts of the items.
     assert!(allocations <= 600 + 250, "{allocations}");
 }
+
+/// The text of an argument is in the document or in the variables, so a
+/// resolver that borrows it costs what one that takes a number does.
+#[test]
+fn borrowed_text_allocates_nothing() {
+    use std::borrow::Cow;
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn number(&self, it: i32) -> i32 {
+            it
+        }
+
+        async fn owned(&self, it: String) -> usize {
+            it.len()
+        }
+
+        async fn borrowed(&self, #[graphql(validator(min_length = 1))] it: &str) -> usize {
+            it.len()
+        }
+
+        async fn optional(&self, #[graphql(default = "a")] it: &str) -> usize {
+            it.len()
+        }
+
+        async fn either(&self, it: Option<Cow<'_, str>>) -> Option<usize> {
+            it.map(|it| it.len())
+        }
+
+        /// Text goes out as it is.
+        async fn same<'a>(&self, it: &'a str) -> &'a str {
+            it
+        }
+
+        async fn fixed(&self, it: i32) -> &'static str {
+            ["zero", "one"][usize::from(it > 0)]
+        }
+
+        async fn fixed_or_not(&self, it: i32) -> Cow<'_, str> {
+            Cow::Borrowed(["zero", "one"][usize::from(it > 0)])
+        }
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .document_cache(DocumentCacheOptions::default())
+        .finish()
+        .unwrap();
+    let literal = |field: &str, value: &str, _: Value| {
+        let fields: String = (0..100)
+            .map(|at| format!("f{at}: {field}(it: {value}) "))
+            .collect();
+        Request::new(format!("{{ {fields} }}"))
+    };
+    let variable = |field: &str, value: &str, given: Value| {
+        let ty = match value.starts_with('"') {
+            true => "String!",
+            false => "Int!",
+        };
+        let fields: String = (0..100)
+            .map(|at| format!("f{at}: {field}(it: $it) "))
+            .collect();
+        Request::new(format!("query($it: {ty}) {{ {fields} }}"))
+            .variables(Variables::from_value(value!({ "it": given })))
+    };
+    type Make<'a> = &'a dyn Fn(&str, &str, Value) -> Request;
+    for make in [&literal as Make<'_>, &variable] {
+        // Of a query that is new, and of one that the schema has seen.
+        let run = |field: &str, value: &str, given: Value| {
+            let requests = [0; 3].map(|_| make(field, value, given.clone()));
+            requests.map(|request| {
+                let (allocations, _, response) =
+                    count(|| schema.execute(request).now_or_never().unwrap());
+                assert!(response.is_ok(), "{:?}", response.errors);
+                allocations
+            })
+        };
+        let [.., seen] = run("number", "1", value!(1));
+        let text = || value!("some text");
+        for field in ["borrowed", "optional", "either", "same"] {
+            let [.., borrowed] = run(field, "\"some text\"", text());
+            println!("{field}: {borrowed} allocations, {seen} with a number");
+            // What it returns may make the buffer of the response grow.
+            assert!(borrowed <= seen + 2, "{field}: {borrowed}, {seen}");
+        }
+        for field in ["fixed", "fixedOrNot"] {
+            let [.., fixed] = run(field, "1", value!(1));
+            assert!(fixed <= seen + 2, "{field}: {fixed}, {seen}");
+        }
+        let [new_owned, _, owned] = run("owned", "\"some text\"", text());
+        assert_eq!(owned, seen + 100);
+        // As it is with a document that has to be read first.
+        let [new, ..] = run("borrowed", "\"text\"", text());
+        assert!(new + 95 <= new_owned, "{new}, {new_owned}");
+    }
+}

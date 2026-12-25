@@ -112,9 +112,6 @@ Changes made to that work since are listed in the sections below.
   that writes the SDL to a file: the macros generate no resolvers, guards,
   validators or complexities, and give
   the methods of the program empty bodies. The SDL and introspection are the same.
-  The LLVM IR of the crate of `benches/compile-schema` goes from 258,877 to 8,843
-  lines, and the instructions that rustc 1.97.1 takes for it from 22.6 to 5.9
-  billion on an Apple M5 Max. Everything but introspection is refused with the new
   The LLVM IR of the crate of `benches/compile-schema` goes from 258,289 to 11,357
   lines, and the instructions that rustc 1.97.1 takes for it from 22.8 to 6.0
   billion on an Apple M5. Everything but introspection is refused with the new
@@ -288,6 +285,10 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Memory
 
+- A resolver can take a text argument as `&str`, `Cow<'_, str>` or an `Option` of
+  one, and borrows it from the document or the variables: it is not copied. To
+  clients it is a `String`, with the same schema, errors, defaults and validators.
+  An argument of a directive or an entity resolver cannot be borrowed.
 - The futures of resolvers no longer take an allocation each. A thread keeps the
   memory of those that are gone for the next ones of about the same size, 4 KiB at
   most, until it ends. A future that waits long holds nothing but its own memory. A

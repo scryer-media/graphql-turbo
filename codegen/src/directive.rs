@@ -8,7 +8,7 @@ use crate::{
     entry::{InputMap, InputValue},
     resolver::arg_name,
     utils::{
-        GeneratorResult, description, gen_deprecation, get_crate_path, parse_graphql_attrs,
+        GeneratorResult, Text, description, gen_deprecation, get_crate_path, parse_graphql_attrs,
         remove_graphql_attrs, visible_fn,
     },
     validators::Check,
@@ -57,6 +57,7 @@ pub fn generate(
             }
         };
 
+        Text::refuse(&arg_ty, "a directive")?;
         let marks: Argument = parse_graphql_attrs(&arg_attrs)?.unwrap_or_default();
         let name = arg_name(&arg_ident, &marks, directive_args.rename_args);
         let value = InputValue::argument(&name, &arg_ty, &marks)?;

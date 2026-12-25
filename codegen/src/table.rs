@@ -11,7 +11,7 @@ use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentEx
 
 use crate::{
     Mode,
-    utils::mentions,
+    utils::{Text, mentions},
     validators::{Check, Validators},
 };
 
@@ -52,17 +52,44 @@ impl Arg<'_> {
         } else {
             quote!(::std::result::Result::Err(err) => #stop,)
         };
+        let borrowed = |text: Text| {
+            let name = match (text.is_optional, default.is_some()) {
+                (false, false) => "text",
+                (false, true) => "text_or",
+                (true, false) => "text_opt",
+                (true, true) => "text_opt_or",
+            };
+            let value = match (text.is_optional, text.is_cow) {
+                (_, false) => quote!(value),
+                (false, true) => quote!(::std::borrow::Cow::Borrowed(value)),
+                (true, true) => {
+                    quote!(::std::option::Option::map(
+                        value,
+                        ::std::borrow::Cow::Borrowed
+                    ))
+                }
+            };
+            (
+                Ident::new(name, Span::call_site()).into_token_stream(),
+                value,
+            )
+        };
+        let (function, value) = match (Text::of(self.ty), default) {
+            (Some(text), _) => borrowed(text),
+            (None, Some(_)) => (quote!(arg_or #turbofish), quote!(value)),
+            (None, None) => (quote!(arg #turbofish), quote!(value)),
+        };
         match default {
             Some(default) => quote! {
-                match #crate_name::resolver_utils::arg_or #turbofish (ctx, #name) {
-                    ::std::result::Result::Ok(::std::option::Option::Some(value)) => value,
+                match #crate_name::resolver_utils::#function (ctx, #name) {
+                    ::std::result::Result::Ok(::std::option::Option::Some(value)) => #value,
                     ::std::result::Result::Ok(::std::option::Option::None) => #default,
                     #fail
                 }
             },
             None => quote! {
-                match #crate_name::resolver_utils::arg #turbofish (ctx, #name) {
-                    ::std::result::Result::Ok(value) => value,
+                match #crate_name::resolver_utils::#function (ctx, #name) {
+                    ::std::result::Result::Ok(value) => #value,
                     #fail
                 }
             },
@@ -89,7 +116,11 @@ impl Arg<'_> {
             .map(|process| quote!(#process(&mut #ident);));
         let validators = match validator {
             Some(validators) => {
-                validators.create_validators(crate_name, quote!(&#ident), *secret, &|check| {
+                let create = match Text::of(ty) {
+                    Some(_) => Validators::create_text_validators,
+                    None => Validators::create_validators,
+                };
+                create(validators, crate_name, quote!(&#ident), *secret, &|check| {
                     let Check { result, complete } = check;
                     quote! {
                         if let ::std::result::Result::Err(err) = #result {
