@@ -25,6 +25,7 @@ pub use graphiql_source::{Credentials, GraphiQLSource};
 use graphql_turbo_value::json;
 pub use multipart_options::MultipartOptions;
 pub use multipart_subscribe::{create_multipart_mixed_stream, is_accept_multipart_mixed};
+use query_string::ParameterError;
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DefaultOnConnInitType, DefaultOnPingType,
     Protocols as WebSocketProtocols, WebSocket, WsMessage, default_on_connection_init,
@@ -35,19 +36,19 @@ use crate::{BatchRequest, ParseRequestError, Request};
 
 /// Parse a GraphQL request from a query string.
 pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
-    let request = query_string::Parameters::parse(input)
-        .map_err(|err| ParseRequestError::InvalidRequest(Box::new(err)))?;
+    let invalid = |err| ParseRequestError::InvalidRequest(Box::new(err));
+    let request = query_string::Parameters::parse(input).map_err(invalid)?;
     let variables = request
         .variables
         .map(|data| json::from_str(&data))
         .transpose()
-        .map_err(|err| std::io::Error::other(format!("invalid variables: {}", err)))?
+        .map_err(|err| invalid(ParameterError::Invalid("variables", err)))?
         .unwrap_or_default();
     let extensions = request
         .extensions
         .map(|data| json::from_str(&data))
         .transpose()
-        .map_err(|err| std::io::Error::other(format!("invalid extensions: {}", err)))?
+        .map_err(|err| invalid(ParameterError::Invalid("extensions", err)))?
         .unwrap_or_default();
 
     Ok(Request {
@@ -178,6 +179,29 @@ mod tests {
             request.variables,
             Variables::from_value(value!({ "a" : 10 }))
         );
+    }
+
+    #[test]
+    fn test_invalid_query_string() {
+        for (input, message) in [
+            (
+                "variables={hunter2",
+                "Invalid request: the parameter `variables` is invalid: ",
+            ),
+            (
+                "query={a}&extensions=[]",
+                "Invalid request: the parameter `extensions` is invalid: ",
+            ),
+            (
+                "query={a}&query={b}",
+                "Invalid request: the parameter `query` is there more than once",
+            ),
+        ] {
+            let err = parse_query_string(input).unwrap_err();
+            assert!(matches!(err, ParseRequestError::InvalidRequest(_)));
+            assert!(err.to_string().starts_with(message), "{err}");
+            assert!(!format!("{err} {err:?}").contains("hunter2"));
+        }
     }
 
     #[cfg(feature = "multipart")]

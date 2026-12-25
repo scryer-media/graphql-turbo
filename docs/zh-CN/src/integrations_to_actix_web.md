@@ -28,6 +28,13 @@ async fn index(
 
 ## 订阅例子
 
+通过 WebSocket 订阅需要启用 `ws` 特性：
+
+```toml
+[dependencies]
+graphql-turbo-actix-web = { version = "8.0.0", features = ["ws"] }
+```
+
 ```rust
 # extern crate graphql_turbo_actix_web;
 # extern crate graphql_turbo;

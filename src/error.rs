@@ -466,6 +466,16 @@ pub enum MultipartError {
 
     /// The `Content-Disposition` of a part is malformed, or is not `form-data`.
     InvalidDisposition,
+
+    /// The `map` names more files than
+    /// [`max_num_map_entries`](crate::http::MultipartOptions::max_num_map_entries)
+    /// allows.
+    TooManyMapEntries,
+
+    /// The `map` has more paths for a file than
+    /// [`max_num_map_paths`](crate::http::MultipartOptions::max_num_map_paths)
+    /// allows.
+    TooManyMapPaths,
 }
 
 #[cfg(feature = "multipart")]
@@ -484,6 +494,8 @@ impl Display for MultipartError {
             Self::InvalidHeader => "a header of a part is invalid",
             Self::DuplicateHeader => "a header of a part is there twice",
             Self::InvalidDisposition => "the content disposition of a part is invalid",
+            Self::TooManyMapEntries => "the map names too many files",
+            Self::TooManyMapPaths => "the map has too many paths for a file",
         })
     }
 }

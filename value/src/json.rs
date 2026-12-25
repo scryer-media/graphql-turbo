@@ -194,6 +194,20 @@ pub fn from_str<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T> {
     engine::from_str(json).map_err(|err| read_error(&err, json.as_bytes()))
 }
 
+/// Reads a JSON object or list with a visitor, for a value that is read with
+/// limits which are only known at run time.
+///
+/// An error of the visitor loses its message, as every error does.
+pub fn from_str_with<'a, V: Visitor<'a>>(json: &'a str, visitor: V) -> Result<V::Value> {
+    let json = json.as_bytes();
+    check_limits(json)?;
+    let mut deserializer = engine::deserializer(json);
+    deserializer
+        .deserialize_any(visitor)
+        .and_then(|value| deserializer.end().map(|()| value))
+        .map_err(|err| read_error(&err, json))
+}
+
 /// Hands the value that a JSON text starts with to a visitor.
 pub(crate) fn visit<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result<V::Value> {
     check_limits(json)?;

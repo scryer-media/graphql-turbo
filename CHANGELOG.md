@@ -208,6 +208,19 @@ Documents that are read differently:
   the number (64) of the headers of a part, and the length of its name (4 KiB).
   `max_num_files` counts files; it used to be a limit on the size of the whole
   request, and only together with `max_file_size`.
+- With `tempfile`, all files of a request are in one temporary file, which is open
+  once however many files there are and however many variables name them. Each
+  file used to be opened once, and once more for each variable.
+- An uploaded file can be read any number of times, and by several readers. With
+  `tempfile`, a file that two variables name was empty for the second reader.
+- `UploadValue` is `Clone` in place of `try_clone`, and its `size` returns a
+  `u64`, no longer a `Result`. With `tempfile`, its `content` is an `UploadFile`,
+  which implements `Read` and `Seek`, in place of a `std::fs::File`;
+  `UploadFile::new` makes one from a file.
+- `Request::uploads` holds `Arc<UploadValue>`, and `Request::set_upload` accepts
+  one as well as an `UploadValue`.
+- `MultipartOptions` limits the number of files that the `map` part names, and the
+  number of paths it has for one of them, 10,000 each.
 - In the name of a part and of a file, `%22`, `%0D` and `%0A` are read as the
   quote and the ends of a line for which browsers write them.
 - A multipart request is refused if its boundary is longer than 70 characters, if
@@ -261,6 +274,13 @@ What a crate that uses the library has to change:
 - Subscriptions over WebSockets need the new `ws` feature of the axum and
   actix-web integrations, which is off by default. The multipart subscriptions
   over HTTP do not.
+- The actix-web integration answers a `GET` request that it cannot read with
+  status 400; it used to be 500.
+- The body of a rejected request is the text of the error in both integrations.
+  With axum it was the `Debug` form of `ParseRequestError`, and it was empty for a
+  request that is too large.
+- `parse_query_string` fails with `ParseRequestError::InvalidRequest` for
+  `variables` or `extensions` that are not valid JSON; it used to be `Io`.
 - The fork supports axum and actix-web.
 - `async-graphql-poem`, `async-graphql-rocket` and `async-graphql-warp` are
   removed; they are not carried by the fork.

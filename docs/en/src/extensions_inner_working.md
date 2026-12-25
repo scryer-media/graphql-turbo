@@ -6,6 +6,8 @@ An `graphql-turbo` extension is defined by implementing the trait `Extension` as
 
 Across every step, you'll have the `ExtensionContext` supplied with data about your current request execution. Feel free to check how it's constructed in the code, documentation about it will soon come.
 
+The hooks return a `BoxFuture`, so an extension needs no `async_trait`: write the body of a hook as `Box::pin(async move { ... })`.
+
 ## A word about middleware
 
 For those who don't know, let's dig deeper into what is a middleware:

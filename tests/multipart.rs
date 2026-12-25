@@ -53,7 +53,7 @@ async fn describe(ctx: &Context<'_>, file: Upload) -> Result<String> {
         "{} {} {} ",
         value.filename,
         value.content_type.as_deref().unwrap_or("-"),
-        value.size()?
+        value.size()
     );
     value.into_async_read().read_to_string(&mut text).await?;
     Ok(text)
@@ -223,4 +223,106 @@ async fn test_errors() {
         receive(&missing, MultipartOptions::default()).await,
         Err(ParseRequestError::MissingFiles)
     ));
+}
+
+/// A list of files, each path of which is in the entry that `entry` says.
+fn list_of_files(paths: usize, files: usize) -> String {
+    let nulls = vec!["null"; paths].join(",");
+    let operations = format!(
+        r#"{{ "query": "mutation($files: [Upload!]!) {{ multipleUpload(files: $files) }}", "variables": {{ "files": [{nulls}] }} }}"#
+    );
+    let mut entries = vec![Vec::new(); files];
+    for path in 0..paths {
+        entries[path % files].push(format!(r#""variables.files.{path}""#));
+    }
+    let map: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .map(|(name, paths)| format!(r#""{name}":[{}]"#, paths.join(",")))
+        .collect();
+    let map = format!("{{{}}}", map.join(","));
+    let contents: Vec<_> = (0..files)
+        .map(|file| (file.to_string(), format!("file {file}")))
+        .collect();
+    let mut parts = vec![("operations", None, &*operations), ("map", None, &*map)];
+    for (name, content) in &contents {
+        parts.push((name, Some(("a", "text/plain")), content));
+    }
+    body(&parts)
+}
+
+/// However often a request names a file, and however many it has, it opens a
+/// bounded number of files.
+#[cfg(all(unix, feature = "tempfile"))]
+#[tokio::test]
+async fn test_open_files() {
+    let open = || std::fs::read_dir("/dev/fd").unwrap().count();
+    for files in [1, 2000] {
+        let body = list_of_files(2000, files);
+        let before = open();
+        let request = receive(&body, MultipartOptions::default()).await.unwrap();
+        let after = open();
+        assert!(after < before + 50, "{files} files: {before} and {after}");
+        drop(request);
+    }
+}
+
+/// The file of two paths is there in full for each of them.
+#[tokio::test]
+async fn test_shared_file() {
+    let body = list_of_files(4, 2);
+    let (zero, one) = ("a text/plain 6 file 0", "a text/plain 6 file 1");
+    assert_eq!(
+        answer(&body).await,
+        serde_json::json!({ "data": { "multipleUpload": [zero, one, zero, one] } })
+    );
+}
+
+#[tokio::test]
+async fn test_map_limits() {
+    let options = MultipartOptions::default;
+    let limit = |options, expected| {
+        let body = list_of_files(6, 3);
+        async move {
+            match receive(&body, options).await {
+                Ok(_) => assert_eq!(expected, None),
+                Err(ParseRequestError::InvalidMultipart(error)) => {
+                    assert_eq!(Some(error), expected);
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    };
+    limit(options().max_num_map_entries(3), None).await;
+    limit(
+        options().max_num_map_entries(2),
+        Some(MultipartError::TooManyMapEntries),
+    )
+    .await;
+    limit(options().max_num_map_paths(2), None).await;
+    limit(
+        options().max_num_map_paths(1),
+        Some(MultipartError::TooManyMapPaths),
+    )
+    .await;
+
+    // What the map is not.
+    for map in [
+        "",
+        "[]",
+        "1",
+        "{\"0\":1}",
+        "{\"0\":[1]}",
+        "{} {}",
+        "{\"0\":[]",
+    ] {
+        let body = body(&[("operations", None, SINGLE), ("map", None, map)]);
+        assert!(
+            matches!(
+                receive(&body, options()).await,
+                Err(ParseRequestError::InvalidFilesMap(_))
+            ),
+            "{map}"
+        );
+    }
 }
