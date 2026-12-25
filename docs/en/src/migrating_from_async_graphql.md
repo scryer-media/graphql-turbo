@@ -100,7 +100,7 @@ Some features of other crates were on because async-graphql needed them. A crate
 
 | You use | Turn on |
 | --- | --- |
-| `Value::Binary` of `graphql-turbo-value` with `default-features = false` | `bytes` of `graphql-turbo-value`. Without it, the value in `Binary` has a type of that crate and not `bytes::Bytes` |
+| `Value::Binary` of `graphql-turbo-value` with `default-features = false` | `bytes` of `graphql-turbo-value`. Without it, the value in `Binary` has a type of that crate and not `bytes::Bytes`. `graphql_turbo_value::Bytes` is the name of either |
 | `serde` for the types of a parsed document | `serde` of `graphql-turbo-parser`. `Pos` has it always |
 | `bytes::Bytes` with `serde` | `serde` of `bytes` |
 | `Sink`, or the macros `join!` and `select!`, through `async_graphql::futures_util` | `sink`, or `async-await-macro`, of `futures-util` |

@@ -46,7 +46,7 @@ use std::{
 #[cfg(not(feature = "bytes"))]
 pub use binary::Bytes;
 #[cfg(feature = "bytes")]
-use bytes::Bytes;
+pub use bytes::Bytes;
 pub use deserializer::{DeserializerError, from_value};
 pub use extensions::Extensions;
 use hash::IndexMap;

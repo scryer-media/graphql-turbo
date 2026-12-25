@@ -155,6 +155,7 @@ Changes made to that work since are listed in the sections below.
   has both types anyway: the `Bytes` of the crate `bytes` as a scalar, and
   `chrono::DateTime<Local>`. `graphql-turbo-value` has a feature `bytes`, which is on
   by default. Without it, `ConstValue::Binary` has a type of that crate.
+  `graphql_turbo_value::Bytes` is the name of either, which `Vec<u8>` converts into.
 - `dynamic-schema` activates `resolvers`.
 - The library has one sort by name in place of one for each type, and the names that
   an error suggests are not sorted with one of their own. A build of the library

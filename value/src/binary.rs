@@ -5,7 +5,9 @@ use std::{fmt, ops::Deref, sync::Arc};
 
 /// Bytes that are cheap to clone.
 ///
-/// With the feature `bytes` it is the type of the crate with that name.
+/// With the feature `bytes` it is the type of the crate with that name, which can do
+/// all that this one can and more. Any crate of a build may activate that, so code that
+/// is for both only uses what is here.
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Bytes(Arc<[u8]>);
 

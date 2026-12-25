@@ -100,7 +100,7 @@ graphql-turbo-axum = { version = "8.0.0", features = ["ws"] }
 
 | 你使用了 | 启用 |
 | --- | --- |
-| `default-features = false` 的 `graphql-turbo-value` 的 `Value::Binary` | `graphql-turbo-value` 的 `bytes`。没有它时，`Binary` 中的值是该 crate 自己的类型，而不是 `bytes::Bytes` |
+| `default-features = false` 的 `graphql-turbo-value` 的 `Value::Binary` | `graphql-turbo-value` 的 `bytes`。没有它时，`Binary` 中的值是该 crate 自己的类型，而不是 `bytes::Bytes`。`graphql_turbo_value::Bytes` 是两者共同的名称 |
 | 对解析后文档的类型使用 `serde` | `graphql-turbo-parser` 的 `serde`。`Pos` 始终支持 |
 | `bytes::Bytes` 的 `serde` 支持 | `bytes` 的 `serde` |
 | 通过 `async_graphql::futures_util` 使用 `Sink`，或宏 `join!` 和 `select!` | `futures-util` 的 `sink`，或 `async-await-macro` |
