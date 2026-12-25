@@ -627,6 +627,7 @@ impl JsonWriter {
     }
 
     /// Writes an integer.
+    #[inline]
     pub fn int(&mut self, value: i64) {
         json::write_int(&mut self.0.0.text, value);
     }
