@@ -1,12 +1,13 @@
 #![cfg(feature = "persisted-queries")]
 
 use std::{
+    cell::{Cell, RefCell},
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 
-use futures_util::{StreamExt, stream};
+use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
     extensions::{BoxFuture, Extension, ExtensionContext, ExtensionFactory},
     http::{RequestOptions, WebSocketProtocols, WsMessage, parse_query_string, receive_body},
@@ -80,14 +81,15 @@ enum Transport {
     Post,
     Get,
     Stream,
-    WebSocket,
+    WebSocket(WebSocketProtocols),
 }
 
-const TRANSPORTS: [Transport; 4] = [
+const TRANSPORTS: [Transport; 5] = [
     Transport::Post,
     Transport::Get,
     Transport::Stream,
-    Transport::WebSocket,
+    Transport::WebSocket(WebSocketProtocols::GraphQLWS),
+    Transport::WebSocket(WebSocketProtocols::SubscriptionsTransportWS),
 ];
 
 fn percent_encoded(text: &str) -> String {
@@ -131,27 +133,8 @@ async fn send<E: Executor>(
             .next()
             .await
             .unwrap(),
-        Transport::WebSocket => {
-            let messages = [
-                json!({ "type": "connection_init" }).to_string(),
-                json!({ "type": "subscribe", "id": "1", "payload": request }).to_string(),
-            ];
-            let mut socket = http::WebSocket::new(
-                schema.clone(),
-                stream::iter(messages).chain(stream::pending()),
-                WebSocketProtocols::GraphQLWS,
-            );
-            loop {
-                let Some(WsMessage::Text(text)) = socket.next().await else {
-                    panic!("the connection was closed");
-                };
-                let mut message: serde_json::Value = serde_json::from_str(&text).unwrap();
-                match message["type"].as_str().unwrap() {
-                    "next" => return outcome(message["payload"].take()),
-                    "error" => return outcome(json!({ "errors": message["payload"].take() })),
-                    _ => {}
-                }
-            }
+        Transport::WebSocket(protocol) => {
+            return outcome(socket(schema.clone(), protocol, request).await);
         }
     };
     let cache_control = response.cache_control_header();
@@ -166,6 +149,38 @@ async fn send<E: Executor>(
     };
     assert_eq!(cache_control.as_deref(), expected, "{outcome:?}");
     outcome
+}
+
+/// The first response to a request that is sent over a WebSocket.
+async fn socket(
+    executor: impl Executor,
+    protocol: WebSocketProtocols,
+    request: serde_json::Value,
+) -> serde_json::Value {
+    let start = match protocol {
+        WebSocketProtocols::GraphQLWS => "subscribe",
+        WebSocketProtocols::SubscriptionsTransportWS => "start",
+    };
+    let messages = [
+        json!({ "type": "connection_init" }).to_string(),
+        json!({ "type": start, "id": "1", "payload": request }).to_string(),
+    ];
+    let messages = stream::iter(messages).chain(stream::pending());
+    let mut socket = http::WebSocket::new(executor, messages, protocol);
+    loop {
+        let Some(WsMessage::Text(text)) = socket.next().await else {
+            panic!("the connection was closed");
+        };
+        let mut message: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let payload = message["payload"].take();
+        match message["type"].as_str().unwrap() {
+            "next" | "data" => return payload,
+            // The older protocol has room for one error.
+            "error" if payload.is_object() => return json!({ "errors": [payload] }),
+            "error" => return json!({ "errors": payload }),
+            _ => {}
+        }
+    }
 }
 
 fn outcome(mut response: serde_json::Value) -> Result<serde_json::Value, Vec<String>> {
@@ -733,6 +748,175 @@ async fn an_extension_can_count() {
         .await,
         [Refused(PersistedQueryError::NotInList); 2]
     );
+}
+
+struct Numbers;
+
+#[Subscription]
+impl Numbers {
+    async fn numbers(&self, from: i32) -> impl Stream<Item = i32> {
+        stream::iter(from..)
+    }
+}
+
+#[tokio::test]
+async fn a_hash_subscribes() {
+    let query = "subscription($from: Int!) { numbers(from: $from) }";
+    let request = |from: i32, with_text: bool| {
+        let mut request = json!({ "extensions": persisted(query), "variables": { "from": from } });
+        if with_text {
+            request["query"] = json!(query);
+        }
+        request
+    };
+    let build = |mode| {
+        Schema::build(Query, EmptyMutation, Numbers)
+            .persisted_queries(mode)
+            .finish()
+    };
+    for protocol in [
+        WebSocketProtocols::GraphQLWS,
+        WebSocketProtocols::SubscriptionsTransportWS,
+    ] {
+        let schema = build(automatic());
+        let send = async |request| outcome(socket(schema.clone(), protocol, request).await);
+        assert_eq!(
+            send(request(1, false)).await,
+            refused("PERSISTED_QUERY_NOT_FOUND"),
+            "{protocol:?}"
+        );
+        for (from, with_text) in [(2, true), (3, false), (4, false)] {
+            assert_eq!(
+                send(request(from, with_text)).await,
+                Ok(json!({ "numbers": from })),
+                "{protocol:?}"
+            );
+        }
+
+        let schema = build(PersistedQueries::Allowlist { ad_hoc: false });
+        schema.load_persisted_queries(manifest(&[query])).unwrap();
+        let response = socket(schema.clone(), protocol, request(5, false)).await;
+        assert_eq!(response, json!({ "data": { "numbers": 5 } }));
+    }
+}
+
+struct Held {
+    started: mpsc::Sender<()>,
+    /// Ends when its sender is gone.
+    gate: Mutex<mpsc::Receiver<()>>,
+}
+
+#[Object]
+impl Held {
+    /// Runs until the gate opens.
+    async fn held(&self) -> i32 {
+        self.started.send(()).unwrap();
+        let _ = self.gate.lock().unwrap().recv();
+        1
+    }
+
+    async fn free(&self) -> i32 {
+        2
+    }
+}
+
+#[test]
+fn a_list_is_replaced_while_requests_run() {
+    const REQUESTS: usize = 4;
+    const LONG: Duration = Duration::from_secs(60);
+
+    let (started, starts) = mpsc::channel();
+    let (gate, closed) = mpsc::channel::<()>();
+    let query = Held {
+        started,
+        gate: Mutex::new(closed),
+    };
+    let schema = Schema::build(query, EmptyMutation, EmptySubscription)
+        .persisted_queries(PersistedQueries::Allowlist { ad_hoc: false })
+        .finish();
+    schema
+        .load_persisted_queries(manifest(&["{ held }"]))
+        .unwrap();
+    let run = |query: &str| {
+        let request = json!({ "extensions": persisted(query) });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(send(&schema, Transport::Post, request))
+    };
+
+    std::thread::scope(|scope| {
+        // It opens as well if something in here fails.
+        let gate = gate;
+        let running: Vec<_> = (0..REQUESTS)
+            .map(|_| scope.spawn(|| run("{ held }")))
+            .collect();
+        for _ in 0..REQUESTS {
+            starts.recv_timeout(LONG).unwrap();
+        }
+
+        // All of them are in their resolver now.
+        schema
+            .load_persisted_queries(manifest(&["{ free }"]))
+            .unwrap();
+        assert_eq!(run("{ held }"), refused("PERSISTED_QUERY_NOT_IN_LIST"));
+        assert_eq!(run("{ free }"), Ok(json!({ "free": 2 })));
+
+        drop(gate);
+        for request in running {
+            assert_eq!(request.join().unwrap(), Ok(json!({ "held": 1 })));
+        }
+    });
+}
+
+thread_local! {
+    static START: RefCell<Option<counting::Start>> = const { RefCell::new(None) };
+    static COST: Cell<Option<counting::Cost>> = const { Cell::new(None) };
+}
+
+struct First;
+
+#[Object]
+impl First {
+    /// Notes what the request took until here.
+    async fn first(&self, n: Option<i32>) -> Option<i32> {
+        if let Some(start) = START.take() {
+            COST.set(Some(start.cost()));
+        }
+        n
+    }
+}
+
+/// What a hit takes from the allocator before the first resolver runs. None of
+/// it is for the query: there is the future of the request, the state that all
+/// resolvers share, and three futures and lists of the execution.
+#[tokio::test]
+async fn a_hit_takes_no_memory_for_the_query() {
+    let schema = Schema::build(First, EmptyMutation, EmptySubscription)
+        .persisted_queries(automatic())
+        .finish();
+    for (query, expected) in [
+        ("{ first }", 5),
+        // Two more are for the check of the variables.
+        ("query($n: Int) { first(n: $n) }", 7),
+    ] {
+        let request = |text: &str| {
+            let mut request = Request::new(text).variables(Variables::from_value(value!({"n": 1})));
+            request.extensions.insert(
+                "persistedQuery".to_string(),
+                value!({ "version": 1, "sha256Hash": (hash(query)) }),
+            );
+            request
+        };
+        for text in [query, ""] {
+            assert!(schema.execute(request(text)).await.is_ok());
+        }
+        let request = request("");
+        START.set(Some(counting::Start::now()));
+        assert!(schema.execute(request).await.is_ok());
+        let cost = COST.take().unwrap();
+        assert!(cost.allocations == expected, "{query}: {cost:?}");
+    }
 }
 
 #[tokio::test]

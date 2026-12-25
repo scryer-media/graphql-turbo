@@ -10,10 +10,18 @@ use super::PersistedQueryError;
 #[derive(Clone, Copy)]
 pub struct QueryHash([u8; 32]);
 
+#[cfg(test)]
+thread_local! {
+    /// How many texts this thread hashed.
+    pub(super) static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl QueryHash {
     /// The hash of a text.
     #[must_use]
     pub fn of(query: &str) -> Self {
+        #[cfg(test)]
+        HASHED.set(HASHED.get() + 1);
         Self(Sha256::digest(query.as_bytes()).into())
     }
 

@@ -251,3 +251,73 @@ async fn fetch(
     let fits = documents.is_none_or(|documents| documents.takes(query.len()));
     (fits && QueryHash::of(&query) == *hash).then_some(query)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EmptyMutation, EmptySubscription, Object, Schema, persisted_queries::hash::HASHED, value,
+    };
+
+    struct Query;
+
+    #[Object(internal)]
+    impl Query {
+        async fn name(&self) -> &str {
+            "query"
+        }
+    }
+
+    #[tokio::test]
+    async fn texts_are_hashed_only_where_it_decides() {
+        let listed = "{ name }";
+        let as_long = "{name  }";
+        let longer = "{  name  }";
+        let allowlist = |ad_hoc| PersistedQueries::Allowlist { ad_hoc };
+        let automatic = || PersistedQueries::Automatic { store: None };
+        // The text, whether its hash comes with it, whether it runs and how many
+        // texts are hashed for that.
+        for (mode, text, hash_of, runs, hashed) in [
+            (allowlist(false), listed, None, true, 1),
+            (allowlist(false), as_long, None, false, 1),
+            (allowlist(false), longer, None, false, 0),
+            (allowlist(false), longer, Some(longer), false, 0),
+            (allowlist(false), "", Some(listed), true, 0),
+            (allowlist(false), "", Some(longer), false, 0),
+            (allowlist(true), longer, None, true, 0),
+            (allowlist(true), longer, Some(longer), true, 1),
+            (automatic(), listed, None, true, 0),
+            (automatic(), listed, Some(listed), true, 1),
+            (automatic(), "", Some(listed), false, 0),
+            (PersistedQueries::Off, listed, Some(listed), true, 0),
+        ] {
+            let list = matches!(mode, PersistedQueries::Allowlist { .. });
+            let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+                .persisted_queries(mode)
+                .finish();
+            if list {
+                let manifest = format!(
+                    r#"{{"version":1,"operations":[{{"id":"{}","body":"{listed}"}}]}}"#,
+                    QueryHash::of(listed)
+                );
+                let manifest = crate::json::from_slice(manifest.as_bytes()).unwrap();
+                schema.load_persisted_queries(manifest).unwrap();
+            }
+            let mut request = Request::new(text);
+            if let Some(query) = hash_of {
+                let hash = QueryHash::of(query).to_string();
+                request.extensions.insert(
+                    EXTENSION.to_string(),
+                    value!({ "version": 1, "sha256Hash": hash }),
+                );
+            }
+            HASHED.set(0);
+            let response = schema.execute(request).await;
+            assert_eq!(
+                (response.is_ok(), HASHED.get()),
+                (runs, hashed),
+                "{text:?} with {hash_of:?}"
+            );
+        }
+    }
+}

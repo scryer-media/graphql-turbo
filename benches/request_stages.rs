@@ -4,7 +4,8 @@
 //! cargo bench --bench request_stages --features chrono,dataloader,tokio
 //! ```
 //!
-//! With `sonic-rs` among the features, JSON is read with that.
+//! With `sonic-rs` among the features, JSON is read with that. With
+//! `persisted-queries`, there are requests that have the hash of the query.
 
 #[path = "../tests/support/mod.rs"]
 mod support;
@@ -18,7 +19,7 @@ use support::{
 
 fn print(stage: &str, cost: Cost) {
     println!(
-        "{stage:>14} | {:9.2} us | {:6} allocations | {:8} bytes | {:8} peak | {:8} kept",
+        "{stage:>15} | {:9.2} us | {:6} allocations | {:8} bytes | {:8} peak | {:8} kept",
         cost.time.as_secs_f64() * 1e6,
         cost.allocations,
         cost.bytes,
@@ -42,22 +43,29 @@ fn main() {
     let with_cache = schema(feed, NonZeroUsize::new(16));
     print("second schema", start.cost());
 
-    let request = body();
-    println!(
-        "query: {} bytes, body: {} bytes",
-        QUERY.len(),
-        request.len()
-    );
-
-    for (title, schema) in [
-        ("a query that is new", without_cache),
-        ("a query that is known", with_cache),
+    println!("query: {} bytes", QUERY.len());
+    for (title, schema, sent) in [
+        ("a query that is new", &without_cache, Sent::Text),
+        ("a query that is known", &with_cache, Sent::Text),
+        #[cfg(feature = "persisted-queries")]
+        (
+            "a query that is known, with its hash",
+            &with_cache,
+            Sent::TextAndHash,
+        ),
+        #[cfg(feature = "persisted-queries")]
+        ("the hash of a query alone", &with_cache, Sent::Hash),
     ] {
+        let request = body(sent);
+        // What there is to remember is there from the second time on.
+        for _ in 0..2 {
+            runtime.block_on(run(schema, &request));
+        }
         // The best of each.
         let mut costs: Vec<(&str, Cost)> = Vec::new();
         let mut length = 0;
         for _ in 0..1000 {
-            let (stages, json) = runtime.block_on(run(&schema, &request));
+            let (stages, json) = runtime.block_on(run(schema, &request));
             length = json.len();
             for (stage, cost) in stages {
                 match costs.iter_mut().find(|(name, _)| *name == stage) {
@@ -72,7 +80,7 @@ fn main() {
                 }
             }
         }
-        println!("\n{title}, answered with {length} bytes");
+        println!("\n{title}, {} bytes, answered with {length}", request.len());
         for (stage, cost) in costs {
             print(stage, cost);
         }

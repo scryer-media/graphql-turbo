@@ -54,6 +54,8 @@ use super::counting::{Cost, Start};
 thread_local! {
     /// Of the request that runs now.
     static STAGES: RefCell<Vec<(&'static str, Cost)>> = const { RefCell::new(Vec::new()) };
+    /// When the schema was given the request.
+    static GIVEN: RefCell<Option<Start>> = const { RefCell::new(None) };
 }
 
 fn note(stage: &'static str, start: Start) {
@@ -105,6 +107,9 @@ impl Extension for Stages {
         operation_name: Option<&'a str>,
         next: NextExecute<'a>,
     ) -> BoxFuture<'a, Response> {
+        if let Some(start) = GIVEN.take() {
+            note("until execution", start);
+        }
         Box::pin(async move {
             let start = Start::now();
             let response = next.run(ctx, operation_name).await;
@@ -285,8 +290,18 @@ fragment RecordNumbers on Record0x0 {
 }
 "#;
 
+/// How a client names the query.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    Text,
+    #[cfg(feature = "persisted-queries")]
+    TextAndHash,
+    #[cfg(feature = "persisted-queries")]
+    Hash,
+}
+
 /// The body of the request.
-pub fn body() -> Vec<u8> {
+pub fn body(sent: Sent) -> Vec<u8> {
     let variables = value!({
         "count": 100,
         "filter": {
@@ -303,12 +318,23 @@ pub fn body() -> Vec<u8> {
         },
         "long": true,
     });
-    graphql_turbo_value::json::to_vec(&value!({
+    let mut request = value!({
         "operationName": "Feed",
         "query": QUERY,
         "variables": variables,
-    }))
-    .unwrap()
+    });
+    #[cfg(feature = "persisted-queries")]
+    if sent != Sent::Text
+        && let Value::Object(request) = &mut request
+    {
+        let hash = persisted_queries::QueryHash::of(QUERY).to_string();
+        let extensions = value!({ "persistedQuery": { "version": 1, "sha256Hash": hash } });
+        request.insert(Name::new("extensions"), extensions);
+        if sent == Sent::Hash {
+            request.shift_remove("query");
+        }
+    }
+    graphql_turbo_value::json::to_vec(&request).unwrap()
 }
 
 pub type BenchSchema = Schema<Queries, mutation::Mutation, EmptySubscription>;
@@ -336,8 +362,17 @@ pub fn schema(records: Records, documents: Option<NonZeroUsize>) -> BenchSchema 
     )
     .data(common::Store)
     .extension(Stages);
+    #[cfg(feature = "persisted-queries")]
+    let schema = if documents.is_some() {
+        schema.persisted_queries(persisted_queries::PersistedQueries::Automatic { store: None })
+    } else {
+        schema
+    };
     match documents {
-        Some(documents) => schema.document_cache(documents),
+        Some(entries) => schema.document_cache(DocumentCacheOptions {
+            entries: entries.get(),
+            ..Default::default()
+        }),
         None => schema,
     }
     .finish()
@@ -358,6 +393,7 @@ pub async fn run(schema: &BenchSchema, body: &[u8]) -> (Vec<(&'static str, Cost)
     note("JSON decoding", start);
 
     let start = Start::now();
+    GIVEN.set(Some(Start::now()));
     let response = schema.execute(request).await;
     note("all of execute", start);
     assert!(response.is_ok(), "{:?}", response.errors);

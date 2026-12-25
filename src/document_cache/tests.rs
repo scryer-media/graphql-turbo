@@ -174,3 +174,38 @@ fn a_flood_of_one_kind_leaves_half_to_the_other() {
     assert_eq!(hashes(), [96, 97, 98, 99]);
     assert_eq!(texts(), [96, 97, 98, 99]);
 }
+
+/// Whichever limit it is that the texts run into.
+#[cfg(feature = "persisted-queries")]
+#[test]
+fn texts_do_not_push_out_a_registered_query_below_its_half() {
+    let query = |kind: &str, n: usize| format!("{{ {kind}{n} }}");
+    let one = {
+        let cache = cache(DocumentCacheOptions::default());
+        insert(&cache, &query("text", 1000));
+        counted(&cache)
+    };
+    for options in [
+        DocumentCacheOptions {
+            entries: 8,
+            ..Default::default()
+        },
+        DocumentCacheOptions {
+            bytes: 8 * one,
+            ..Default::default()
+        },
+    ] {
+        let cache = cache(options);
+        for n in 0..3 {
+            let query = query("hash", n);
+            cache.insert_hash(QueryHash::of(&query), query.len(), document(&query));
+        }
+        for n in 1000..2000 {
+            insert(&cache, &query("text", n));
+        }
+        for n in 0..3 {
+            let hash = QueryHash::of(&query("hash", n));
+            assert!(cache.get_hash(&hash).is_some(), "{options:?}");
+        }
+    }
+}
