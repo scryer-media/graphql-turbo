@@ -322,7 +322,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
             #[doc(hidden)]
             const TYPE_REF: #crate_name::registry::TypeRef = #crate_name::registry::TypeRef::new(
                 &#crate_name::registry::TypeRefKind::OneOf(
-                    Self::create_type_info,
+                    <Self as #crate_name::OutputType>::create_type_info,
                     &[ #(#type_refs),* ],
                 ),
             );

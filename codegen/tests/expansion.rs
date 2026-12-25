@@ -112,7 +112,7 @@ fn expansions_stay_small() {
         (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_312),
         (MacroKind::InputObject, &*input_object(), 6_169),
         (MacroKind::Enum, &*enumeration(), 5_122),
-        (MacroKind::Interface, INTERFACE, 5_833),
+        (MacroKind::Interface, INTERFACE, 5_871),
         (MacroKind::Union, UNION, 2_354),
         (MacroKind::MergedObject, MERGED_OBJECT, 2_466),
         (MacroKind::Subscription, SUBSCRIPTION, 2_526),
