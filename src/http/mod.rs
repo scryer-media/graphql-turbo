@@ -131,7 +131,7 @@ fn receive<'a>(
 }
 
 /// Receive a GraphQL request from a body as JSON. A list of requests, or a body
-/// of more than 2 MiB, is refused.
+/// of more than 16 MiB, is refused.
 pub async fn receive_json(body: impl AsyncRead) -> Result<Request, ParseRequestError> {
     let opts = RequestOptions::default().allow_batch(false);
     receive_batch_json(body, &opts).await?.into_single()

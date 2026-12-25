@@ -763,8 +763,10 @@ pub enum ParseRequestError {
 
     /// The JSON of the request is larger than
     /// [`RequestOptions::max_json_size`](crate::http::RequestOptions::max_json_size),
-    /// or a file is larger than
-    /// [`MultipartOptions::max_file_size`](crate::http::MultipartOptions::max_file_size).
+    /// a file is larger than
+    /// [`MultipartOptions::max_file_size`](crate::http::MultipartOptions::max_file_size),
+    /// or the files that are kept in memory are larger together than
+    /// [`MultipartOptions::max_upload_memory`](crate::http::MultipartOptions::max_upload_memory).
     /// The limit is in here.
     PayloadTooLarge(usize),
 

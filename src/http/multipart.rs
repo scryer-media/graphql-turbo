@@ -23,6 +23,8 @@ pub(super) async fn receive_batch_multipart(
     let mut files = Vec::new();
     #[cfg(feature = "tempfile")]
     let mut contents: Option<Contents> = None;
+    #[cfg(not(feature = "tempfile"))]
+    let mut kept = 0;
 
     while let Some(part) = multipart.next_part().await? {
         match part.name.as_deref() {
@@ -65,7 +67,8 @@ pub(super) async fn receive_batch_multipart(
                     };
 
                     #[cfg(not(feature = "tempfile"))]
-                    let content = bytes::Bytes::from(multipart.content(usize::MAX).await?);
+                    let content =
+                        keep_in_memory(&mut multipart, &mut kept, opts.max_upload_memory).await?;
 
                     files.push((name, filename, content_type, content));
                 }
@@ -121,6 +124,27 @@ pub(super) async fn receive_batch_multipart(
     }
 
     Ok(request)
+}
+
+/// Reads the file of this part. `kept` is the size of all files that are in memory,
+/// which is not to be more than `max`.
+#[cfg(any(test, not(feature = "tempfile")))]
+async fn keep_in_memory<R: futures_util::AsyncRead + Unpin>(
+    multipart: &mut MultipartReader<R>,
+    kept: &mut usize,
+    max: Option<usize>,
+) -> Result<bytes::Bytes, ParseRequestError> {
+    let mut content = Vec::new();
+    while let Some(chunk) = multipart.chunk().await? {
+        *kept = kept.saturating_add(chunk.len());
+        if let Some(max) = max
+            && *kept > max
+        {
+            return Err(ParseRequestError::PayloadTooLarge(max));
+        }
+        content.extend_from_slice(chunk);
+    }
+    Ok(content.into())
 }
 
 /// The temporary file that all files of a request are in, one after the other.
@@ -237,5 +261,54 @@ impl<'de> Visitor<'de> for Paths<'_> {
             paths.push(path);
         }
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads all parts of three files, and says how much of the body was read.
+    async fn keep(max: Option<usize>) -> (Result<Vec<usize>, ParseRequestError>, usize) {
+        let part = format!(
+            "--part\r\nContent-Disposition: form-data; name=\"0\"; filename=\"a\"\r\n\r\n{}\r\n",
+            "x".repeat(100_000)
+        );
+        let body = format!("{}--part--", part.repeat(3));
+        let mut unread = body.as_bytes();
+        let options = MultipartOptions::default();
+        let mut multipart = MultipartReader::new(&mut unread, "part", options).unwrap();
+        let (mut kept, mut sizes) = (0, Vec::new());
+        let result = loop {
+            match multipart.next_part().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break Ok(sizes),
+                Err(err) => break Err(err),
+            }
+            match keep_in_memory(&mut multipart, &mut kept, max).await {
+                Ok(content) => sizes.push(content.len()),
+                Err(err) => break Err(err),
+            }
+        };
+        drop(multipart);
+        (result, body.len() - unread.len())
+    }
+
+    #[tokio::test]
+    async fn test_files_in_memory_have_a_limit_together() {
+        for max in [None, Some(300_000)] {
+            assert_eq!(keep(max).await.0.unwrap(), [100_000; 3]);
+        }
+        assert!(matches!(
+            keep(Some(299_999)).await.0,
+            Err(ParseRequestError::PayloadTooLarge(299_999))
+        ));
+        // What follows is not read.
+        let (result, read) = keep(Some(100_000)).await;
+        assert!(matches!(
+            result,
+            Err(ParseRequestError::PayloadTooLarge(100_000))
+        ));
+        assert!(read < 150_000, "{read}");
     }
 }

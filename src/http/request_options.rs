@@ -16,7 +16,7 @@ static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
 pub struct RequestOptions {
     /// The limits of a multipart request.
     pub multipart: MultipartOptions,
-    /// The maximum size of the JSON of a request, in bytes, 2 MiB by default.
+    /// The maximum size of the JSON of a request, in bytes, 16 MiB by default.
     ///
     /// It holds for a body of JSON, and for the parts `operations` and `map` of a
     /// multipart request each. It counts what is left after a layer in front of the
@@ -63,7 +63,7 @@ impl Default for RequestOptions {
     fn default() -> Self {
         Self {
             multipart: MultipartOptions::default(),
-            max_json_size: 2 * 1024 * 1024,
+            max_json_size: 16 * 1024 * 1024,
             allow_batch: true,
             max_batch_size: 1_000,
             preflight_check: true,

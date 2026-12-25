@@ -23,7 +23,7 @@ let app: Router = Router::new()
 
 multipart 请求和 `GET` 请求必须带有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 请求头，否则以状态码 400 拒绝；网页只有在浏览器先询问过你的服务器之后才能发送这样的请求头。`GET` 请求也可以改用 JSON 内容类型。`GET` 请求只执行查询，变更会以状态码 405 回应。
 
-`http::RequestOptions` 可以更改这些请求头或关闭该检查，限制一个批次中请求的数量（默认 1,000）和 JSON 的大小（默认 2 MiB），并设置上传的限制。`GraphQLRequest` 等提取器从 `axum::Extension(options)` 层获取这些选项。
+`http::RequestOptions` 可以更改这些请求头或关闭该检查，限制一个批次中请求的数量（默认 1,000）和 JSON 的大小（默认 16 MiB），并设置上传的限制。`GraphQLRequest` 等提取器从 `axum::Extension(options)` 层获取这些选项。
 
 ```rust
 # extern crate graphql_turbo_axum;
@@ -90,7 +90,7 @@ let app: Router = Router::new()
     .layer(RequestBodyLimitLayer::new(20 * 1024 * 1024));
 ```
 
-axum 的 `DefaultBodyLimit` 对这个处理程序及其提取器不起作用。请在 `RequestOptions` 中设置限制，也包括文件大小的限制，因为默认情况下上传没有限制。
+axum 的 `DefaultBodyLimit` 对这个处理程序及其提取器不起作用。请在 `RequestOptions` 中设置限制，也包括上传的限制：单个文件默认最大 256 MiB。
 
 `CompressionLayer` 默认排除 `text/event-stream`，但不排除流式响应的类型 `multipart/mixed`。如果要压缩流式响应，请使用 `async-compression` 0.4.31 或更高版本：它会在流等待时发送已有的内容，而旧版本会扣留一个部分，直到有更多部分到来。
 

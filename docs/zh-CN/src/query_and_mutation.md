@@ -91,4 +91,4 @@ curl localhost:8000 \
 
 这个请求头表明请求不是由其它网页让浏览器发出的：网页可以向任何服务器发送 multipart 请求，但只有在浏览器先询问过该服务器之后才能带上这个请求头。没有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 的 multipart 请求会被拒绝。
 
-`http::MultipartOptions` 用于设置这类请求的限制。文件的大小和数量默认没有限制。它是 `http::RequestOptions` 的一部分，设置方法见 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 两页。
+`http::MultipartOptions` 用于设置这类请求的限制。默认情况下，单个文件最大 256 MiB，每个请求最多 64 个文件。没有启用 `tempfile` 特性时，文件保存在内存中，总大小最大 64 MiB。设为 `None` 可以取消其中的限制。它是 `http::RequestOptions` 的一部分，设置方法见 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 两页。
