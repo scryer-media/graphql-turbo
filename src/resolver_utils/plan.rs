@@ -63,8 +63,7 @@ impl<'a> WriteScope<'a> {
     }
 
     /// How a selection set runs on an object.
-    // Asked for each object, and it is there but for the first of them.
-    #[inline(always)]
+    #[inline]
     pub(super) fn plan<'s>(
         &self,
         selection_set: &'s SelectionSet,
@@ -73,9 +72,22 @@ impl<'a> WriteScope<'a> {
         // A table has the name of its type, or the code that tells it, so the
         // name is only asked for once per table.
         let table = object.table();
-        if let Some(plan) = selection_set.plans.of_table(table.address()) {
-            return Ok(plan);
+        match selection_set.plans.of_table(table.address()) {
+            Some(plan) => Ok(plan),
+            None => self.first_plan(selection_set, object),
         }
+    }
+
+    /// The same for the first object with this table. It is not in [`Self::plan`],
+    /// which is only inlined everywhere if it is small.
+    #[cold]
+    #[inline(never)]
+    fn first_plan<'s>(
+        &self,
+        selection_set: &'s SelectionSet,
+        object: &dyn ContainerType,
+    ) -> ServerResult<&'s Plan> {
+        let table = object.table();
         selection_set.plans.get_or_build(table.address(), || {
             let name = table.type_name();
             // Only the root that stands in for the query has none.

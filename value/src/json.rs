@@ -295,11 +295,10 @@ pub fn write_str(out: &mut Vec<u8>, value: &str) {
 }
 
 /// Writes JSON as it is.
-// The functions that write a field call this so often that the compiler, which counts
-// the calls when it has the whole crate at once, makes a call of it otherwise.
-#[inline(always)]
+#[inline]
 pub(crate) fn write_raw(out: &mut Vec<u8>, json: &[u8]) {
-    // One byte is nearly always one that is written here, such as a bracket.
+    // Such as a bracket. Copying it as a slice is a call of `memcpy` wherever the
+    // compiler does not see how long it is.
     if let [byte] = json {
         out.push(*byte);
     } else {
