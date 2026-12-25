@@ -12,7 +12,7 @@
 
 ```rust
 # extern crate graphql_turbo;
-use std::{collections::HashMap, future::Future};
+use std::future::Future;
 
 use graphql_turbo::{dataloader::Loader, *};
 
@@ -39,7 +39,7 @@ impl Loader<u64> for UserNames {
     type Value = String;
     type Error = Error;
 
-    fn load(&self, keys: &[u64]) -> impl Future<Output = Result<HashMap<u64, String>>> + Send {
+    fn load(&self, keys: &[u64]) -> impl Future<Output = Result<Vec<Option<String>>>> + Send {
         body::user_names(keys)
     }
 }
@@ -56,8 +56,8 @@ mod body {
         user.map(drop).ok_or_else(|| "sign in first".into())
     }
 
-    pub async fn user_names(keys: &[u64]) -> Result<HashMap<u64, String>> {
-        Ok(keys.iter().map(|id| (*id, format!("user {id}"))).collect())
+    pub async fn user_names(keys: &[u64]) -> Result<Vec<Option<String>>> {
+        Ok(keys.iter().map(|id| Some(format!("user {id}"))).collect())
     }
 }
 # fn main() {}
@@ -68,18 +68,9 @@ mod body {
 
 resolver 本身不需要这样做。本库通过函数指针表调用它们，所以被另一个 crate 合并的 `Object`、`ComplexObject` 或 `Subscription` 不会在那里重新编译。
 
-下表是构建一个有 200 个 resolver 的 Schema 的开销，每个 resolver 等待另一个 crate 的一个方法。单位是十亿条指令，
-使用 rustc 1.97.1 在 Apple M5 Max 上进行调试构建：
-
-| 方法                        | Schema 所在的 crate | 方法所在的 crate |
-|-----------------------------|--------------------:|-----------------:|
-| 是 `async fn`               |                65.4 |              8.4 |
-| 转交给 `pub async fn`       |                37.4 |             37.0 |
-| 返回装箱的 future           |                36.6 |             38.2 |
-
 这只是把工作从一个 crate 移到另一个 crate。构建是否变短，取决于需要编译什么：
 
-- **只修改了等待方法的 crate**：会变短，省去的是该 crate 不再编译的所有函数体。在上表中是 37.4 而不是 65.4。
+- **只修改了等待方法的 crate**：会变短，省去的是该 crate 不再编译的所有函数体。
   如果 Schema 分成多个 crate，对每一个都成立：修改其中一个，只会重新编译这一个，以及它自己等待的方法。
 - **多个 crate 等待同一个方法**：会变短，从零开始的构建也一样，第一个 crate 之后的每个 crate 都省去一个函数体。测试用的 crate 也算一个。
 - **从零开始的构建，且每个方法只在一个 crate 中被等待**：不会变短。无论 Schema 分成多少个 crate，总和都不变。
@@ -88,16 +79,16 @@ resolver 本身不需要这样做。本库通过函数指针表调用它们，�
 
 ## 导出 Schema 的程序
 
-只把 SDL 写入文件的程序不需要 resolver。不启用默认特性 `resolvers` 的构建会省略它们，输出的文本相同。
+只把 [SDL](sdl_export.md) 写入文件的程序不需要 resolver。不启用默认特性 `resolvers` 的构建会省略它们，输出的文本相同。
 在 Schema 所在的 crate 中传递该特性：
 
 ```toml
 [features]
 default = ["resolvers"]
-resolvers = ["graphql-turbo/resolvers"]
+resolvers = ["graphql-turbo/resolvers", "graphql-turbo/serde_json"]
 
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["serde_json"] }
+graphql-turbo = { version = "8.0.0", default-features = false }
 ```
 
 ```shell
@@ -107,8 +98,19 @@ cargo run --bin export-schema --no-default-features > schema.graphql
 axum 和 actix-web 的集成会启用 `resolvers`；构建中只要有一个 crate 启用它，所有 crate 都会启用。
 因此服务器始终包含 resolver，而导出程序不能依赖这些集成。
 只有 resolver 使用的 crate 如果是 Schema 的可选依赖，也可以省略。
-只有服务器需要的本库特性（例如 `tempfile`）也可以省略：把它们写在 `graphql-turbo/resolvers` 旁边。
+只有服务器需要的本库特性（例如 `tempfile` 和 JSON 特性）也可以省略：把它们写在 `graphql-turbo/resolvers` 旁边。
+执行请求所需的内容（例如 `Schema::execute` 和 `Request`）在这种构建中不存在。
 crate 文档的 "Writing the schema to a file" 一节有示例。
+
+这样的构建没有 `graphql_turbo::futures_util`。如果订阅的签名用到 `Stream`，请从 `futures-core` crate 导入，
+其余内容只为 resolver 导入：
+
+```rust,ignore
+use futures_core::Stream;
+use graphql_turbo::BoxStream;
+#[cfg(feature = "resolvers")]
+use graphql_turbo::futures_util::stream::{self, StreamExt};
+```
 
 此时，只有 resolver 使用的内容（例如对象的私有字段）对编译器来说是死代码。如果构建把警告当作错误，请在 Schema 所在的 crate 中允许它：
 
@@ -123,13 +125,16 @@ crate 数以 `cargo tree` 的列表为准：
 
 | 依赖                                                   | crate 数 | rustc 运行次数 | 十亿条指令 |
 |--------------------------------------------------------|---------:|---------------:|-----------:|
-| `async-graphql`，默认特性                              |      103 |            127 |      411.2 |
-| `graphql-turbo`，默认特性                              |       35 |             43 |      162.9 |
-| `async-graphql` 和 `async-graphql-axum`，用于服务器    |      150 |            186 |      539.9 |
-| `graphql-turbo` 和 `graphql-turbo-axum`，用于服务器    |       91 |            110 |      309.1 |
+| `async-graphql`，默认特性                              |      103 |            126 |      410.0 |
+| `graphql-turbo`，默认特性                              |       33 |             39 |      149.5 |
+| `async-graphql` 和 `async-graphql-axum`，用于服务器    |      149 |            183 |      537.3 |
+| `graphql-turbo` 和 `graphql-turbo-axum`，用于服务器    |       89 |            106 |      295.2 |
 
 两者的默认特性并不相同：`async-graphql` 的默认特性还包括动态 Schema、GraphiQL 和上传。两个服务器的功能相同：`chrono` 日期、
 DataLoader、`tokio`、上传到文件以及 WebSocket。
+
+特性 `sonic-rs` 使读取 JSON 更快，但构建更久：用它代替 `serde_json` 时，默认特性需要 211.2。如果导出 Schema 的程序或测试
+不需要它，只在服务器的 crate 中启用它。
 
 ## 不要优化宏
 
@@ -144,8 +149,8 @@ opt-level = 3
 
 | 宏       | 从零开始的整个构建 | 其中 Schema 所在的 crate |
 |----------|-------------------:|-------------------------:|
-| 保持默认 |              230.7 |                     29.9 |
-| 优化     |              588.9 |                     29.1 |
+| 保持默认 |              189.3 |                     18.2 |
+| 优化     |              540.5 |                     17.5 |
 
-该 crate 大约要构建 450 次，才能抵消第一次构建多出的开销。每次都从零开始构建的机器（例如 CI）应当保持默认设置。
+该 crate 大约要构建 550 次，才能抵消第一次构建多出的开销。每次都从零开始构建的机器（例如 CI）应当保持默认设置。
 只有长期保留 `target` 目录时才可能值得。

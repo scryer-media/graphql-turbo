@@ -1,6 +1,9 @@
-use super::{Directive, directive::to_meta_directive_invocation, insert};
+use super::{
+    Directive, directive::to_meta_directive_invocation, field::compute_complexity, insert,
+};
 use crate::hash::{IndexMap, IndexSet};
 use crate::{
+    CacheControl,
     dynamic::{Field, SchemaError},
     registry::Text,
     registry::{MetaField, MetaType, Registry, SchemaCoordinate},
@@ -38,6 +41,7 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct Object {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) fields: IndexMap<Text, Field>,
@@ -54,6 +58,7 @@ pub struct Object {
     interface_object: bool,
     tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
+    cache_control: CacheControl,
     requires_scopes: Vec<Text>,
 }
 
@@ -62,6 +67,7 @@ impl Object {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
@@ -76,17 +82,20 @@ impl Object {
             interface_object: false,
             tags: Vec::new(),
             directives: Vec::new(),
+            cache_control: CacheControl::default(),
             requires_scopes: Vec::new(),
         }
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_extends!();
     impl_set_shareable!();
     impl_set_inaccessible!();
     impl_set_interface_object!();
     impl_set_tags!();
     impl_directive!();
+    impl_set_cache_control!();
 
     /// Add an field to the object
     #[inline]
@@ -197,17 +206,22 @@ impl Object {
                     description: field.description.clone(),
                     args,
                     ty: Text::Owned(field.ty.to_string()),
+                    type_index: Default::default(),
                     deprecation: field.deprecation.clone(),
-                    cache_control: Default::default(),
+                    cache_control: field.cache_control,
                     external: field.external,
                     requires: field.requires.clone(),
                     provides: field.provides.clone(),
-                    visible: None,
+                    visible: field.visible,
                     shareable: field.shareable,
                     inaccessible: field.inaccessible,
                     tags: field.tags.clone(),
                     override_from: field.override_from.clone(),
                     compute_complexity: None,
+                    dynamic_complexity: compute_complexity(
+                        field.complexity.as_ref(),
+                        &field.arguments,
+                    ),
                     directive_invocations: to_meta_directive_invocation(field.directives.clone()),
                     requires_scopes: field.requires_scopes.clone(),
                     sure: false,
@@ -221,7 +235,7 @@ impl Object {
                 name: self.name.clone(),
                 description: self.description.clone(),
                 fields,
-                cache_control: Default::default(),
+                cache_control: self.cache_control,
                 extends: self.extends,
                 shareable: self.shareable,
                 resolvable: self.resolvable,
@@ -230,7 +244,7 @@ impl Object {
                 } else {
                     None
                 },
-                visible: None,
+                visible: self.visible,
                 inaccessible: self.inaccessible,
                 interface_object: self.interface_object,
                 tags: self.tags.clone(),

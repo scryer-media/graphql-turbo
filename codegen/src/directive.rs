@@ -1,6 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
-use syn::{Error, FnArg, ItemFn, Pat};
+use syn::{Error, FnArg, ItemFn, Pat, Visibility, ext::IdentExt};
 
 use crate::{
     Mode,
@@ -23,17 +23,22 @@ pub fn generate(
 ) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&directive_args.crate_path, directive_args.internal);
     let ident = &item_fn.sig.ident;
-    let vis = &item_fn.vis;
+    // The struct is what the user sees of the function.
+    let vis = std::mem::replace(&mut item_fn.vis, Visibility::Inherited);
+    let docs: Vec<_> = item_fn
+        .attrs
+        .extract_if(.., |attr| attr.path().is_ident("doc"))
+        .collect();
     let directive_name = if !directive_args.name_type {
         let name = directive_args
             .name
             .clone()
-            .unwrap_or_else(|| item_fn.sig.ident.to_string());
+            .unwrap_or_else(|| ident.unraw().to_string());
         quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
         quote!(<Self as #crate_name::TypeName>::type_name())
     };
-    let desc = description(&Docs::of(&item_fn.attrs))?;
+    let desc = description(&Docs::of(&docs))?;
     let visible = visible_fn(&directive_args.visible);
     let repeatable = directive_args.repeatable;
     let deprecation = gen_deprecation(&directive_args.deprecation, &crate_name);
@@ -87,7 +92,7 @@ pub fn generate(
                 quote!(&#read),
                 marks.secret,
                 &|Check { result, complete }| {
-                    code!([result, complete] #result.map_err(|err| err #complete .into_server_error(__pos))?;)
+                    code!([result, complete] #result.map_err(|__err| __err #complete .into_server_error(__pos))?;)
                 },
             );
 
@@ -99,9 +104,9 @@ pub fn generate(
         };
         let hide = marks.secret.then(|| {
             code! {[]
-                .map_err(|mut err| {
-                    err.hide_value();
-                    err
+                .map_err(|mut __err| {
+                    __err.hide_value();
+                    __err
                 })
             }
         });
@@ -115,7 +120,7 @@ pub fn generate(
             code! {[odd, mutable, read, arg_ty, name, default, hide, process, validators, named]
                 #odd
                 let (__pos, #mutable #read) =
-                    ctx.param_value::<#arg_ty>(#name, #default)#hide?;
+                    __ctx.param_value::<#arg_ty>(#name, #default)#hide?;
                 #process
                 #validators
                 #named
@@ -147,13 +152,13 @@ pub fn generate(
             #item_fn
 
             #(#get_params)*
-            Ok(::std::boxed::Box::new(#ident(#(#use_params),*)))
+            ::std::result::Result::Ok(::std::boxed::Box::new(#ident(#(#use_params),*)))
         },
         Mode::SchemaOnly => code! {[crate_name]
             ::std::result::Result::Err(#crate_name::resolver_utils::schema_only_error())
         },
     };
-    let docs = doc_or(&item_fn.attrs, "A directive.");
+    let docs = doc_or(&docs, "A directive.");
     let mut ident = ident.clone();
     ident.set_span(quiet(&ident));
     let expanded = code! {[docs, vis, ident, crate_name, directive_name, desc, repeatable, deprecation, visible, create; locations, schema_args]
@@ -169,7 +174,7 @@ pub fn generate(
                 let meta = #crate_name::registry::MetaDirective {
                     name: #directive_name,
                     description: #desc,
-                    locations: vec![#(#locations),*],
+                    locations: ::std::vec![#(#locations),*],
                     args: {
                         let mut args = #crate_name::hash::map();
                         #(#schema_args)*
@@ -178,14 +183,14 @@ pub fn generate(
                     is_repeatable: #repeatable,
                     deprecation: #deprecation,
                     visible: #visible,
-                    composable: None,
+                    composable: ::std::option::Option::None,
                 };
                 registry.add_directive(meta);
             }
 
             fn create(
                 &self,
-                ctx: &#crate_name::ContextDirective<'_>,
+                __ctx: &#crate_name::ContextDirective<'_>,
                 directive: &#crate_name::parser::types::Directive,
             ) -> #crate_name::ServerResult<::std::boxed::Box<dyn #crate_name::CustomDirective>> {
                 #create

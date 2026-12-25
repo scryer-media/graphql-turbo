@@ -8,21 +8,22 @@ use crate::{
         WriteScope,
         container::{ObjectRef, resolve_output},
         fields::{resolve_object, write_object_now},
-        list::{Items, resolve_items},
+        list::{Items, Told, resolve_items},
         output::{Kind, Returned, View, signed_fits, unsigned_fits},
         pinned::Pinned,
+        plan::CHARGED_AT_ONCE,
     },
 };
 
 pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;
 
-/// Resolves a value with the selection set of its field. `ty` is the type it has
-/// in the schema, when extensions are to be told.
+/// Resolves a value with the selection set of its field. `told` is what extensions
+/// are told of the items in it.
 pub(super) async fn resolve_view<'a>(
     view: &'a View<'a>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
     let nullable = view.nullable;
     let mut view = view;
@@ -33,12 +34,12 @@ pub(super) async fn resolve_view<'a>(
         Kind::Object(object) => resolve_object(ctx, *object, None).await,
         Kind::OwnedObject(object) => resolve_object(ctx, ObjectRef::Dyn(&**object), None).await,
         Kind::List(list, len) => {
-            resolve_items(Items::List(*list, *len), None, ctx, field, ty).await
+            resolve_items(Items::List(*list, *len), None, ctx, field, told).await
         }
-        Kind::Slice(items) => resolve_items(Items::Slice(*items), None, ctx, field, ty).await,
-        Kind::Items(items) => resolve_items(Items::Views(items), None, ctx, field, ty).await,
+        Kind::Slice(items) => resolve_items(Items::Slice(*items), None, ctx, field, told).await,
+        Kind::Items(items) => resolve_items(Items::Views(items), None, ctx, field, told).await,
         // There may be another one of these in it, and so on.
-        Kind::Owned(output) => resolve_output(output.get(), ctx, field, ty).await,
+        Kind::Owned(output) => resolve_output(output.get(), ctx, field, told).await,
         Kind::Error(err) => {
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
@@ -61,7 +62,7 @@ pub(super) async fn resolve_view<'a>(
     };
     match result {
         Err(err) if nullable => {
-            ctx.add_error(ctx.complete_error_path(err));
+            ctx.add_error_for_null(ctx.complete_error_path(err))?;
             Ok(Value::Null)
         }
         result => result,
@@ -104,9 +105,9 @@ pub(crate) async fn resolve_returned(
     returned: &Returned<'_>,
     ctx: &ContextSelectionSet<'_>,
     field: &Positioned<Field>,
-    ty: Option<&str>,
+    told: Option<&Told<'_>>,
 ) -> ServerResult<Value> {
-    resolve_view(&returned.as_view(), ctx, field, ty).await
+    resolve_view(&returned.as_view(), ctx, field, told).await
 }
 
 /// What became of writing a value.
@@ -249,10 +250,12 @@ pub(super) fn write_in(
     let mark = out.mark();
     match write_object_now(object, scope, at, field, out) {
         Wrote::Failed(err) => {
-            scope.add_error(*err);
             out.rollback(mark);
             out.null();
-            Wrote::Done
+            match scope.add_error_for_null(*err) {
+                Ok(()) => Wrote::Done,
+                Err(err) => Wrote::Failed(err),
+            }
         }
         wrote => wrote,
     }
@@ -291,15 +294,22 @@ impl Room {
         }
     }
 
-    /// Call it before each item, with how many there are in the text.
+    /// Call it before each item, with how many there are in the text. It is an
+    /// error if the response is too long already.
     #[inline]
-    pub(super) fn make(&mut self, out: &mut JsonWriter, done: usize) {
+    pub(super) fn make(
+        &mut self,
+        out: &mut JsonWriter,
+        done: usize,
+        scope: &WriteScope<'_>,
+    ) -> Result<(), Box<ServerError>> {
         if done == 1 {
             self.expect(out.len().saturating_sub(self.start));
         }
         if out.room() < self.want {
-            self.grow(out, done);
+            return self.grow(out, done, scope);
         }
+        Ok(())
     }
 
     /// Items are about `each` long. The next may be longer, and a string asks
@@ -310,14 +320,24 @@ impl Room {
 
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, out: &mut JsonWriter, done: usize) {
+    fn grow(
+        &mut self,
+        out: &mut JsonWriter,
+        done: usize,
+        scope: &WriteScope<'_>,
+    ) -> Result<(), Box<ServerError>> {
+        scope.check(out)?;
         let written = out.len().saturating_sub(self.start);
         let each = written / done.max(1) + 1;
         self.expect(each);
         let left = each.saturating_mul(self.len.saturating_sub(done));
         // Some more, for items that are longer and for what comes after.
         let left = left.saturating_add(left / 8 + 64);
-        out.reserve_exact(left.min(MAX_ROOM.max(written)));
+        // No more than what the response may have, and so that it can get longer than
+        // that.
+        let most = scope.bytes_left().saturating_add(CHARGED_AT_ONCE);
+        out.reserve_exact(left.min(MAX_ROOM.max(written)).min(most.max(self.want)));
+        Ok(())
     }
 }
 
@@ -352,8 +372,8 @@ fn write_each<'a>(
     let mut room = Room::new(out.len(), len);
     let is_long = len > FEW;
     for index in 0..len {
-        if is_long {
-            room.make(out, index);
+        if is_long && let Err(err) = room.make(out, index, scope) {
+            return Wrote::Failed(err);
         }
         if index > 0 {
             out.raw(",");

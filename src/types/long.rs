@@ -1,11 +1,10 @@
-use serde::{Deserialize, Serialize};
-
 use super::{
     external::{As, Bounds, check_whole, parse_whole},
     native::{NativeScalar, native_scalar},
 };
 use crate::{
     InputValueError, InputValueResult, JsonWriter, ScalarType, Value,
+    members::transparent,
     resolver_utils::{Returned, View},
 };
 
@@ -37,11 +36,10 @@ use crate::{
 ///     }
 /// }
 /// ```
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Long(pub i64);
+
+transparent!(Long);
 
 const ALL: Bounds = (i64::MIN as i128, i64::MAX as i128);
 
@@ -82,9 +80,15 @@ impl NativeScalar for Long {
 native_scalar!(Long as Long);
 
 impl ScalarType for Long {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
         let make = |number| i64::try_from(number).ok().map(Self);
-        parse_whole(&value, As::Long, ALL, true, make)
+        parse_whole(value, As::Long, ALL, true, make)
     }
 
     fn check(value: &Value) -> Result<(), InputValueError<Self>> {

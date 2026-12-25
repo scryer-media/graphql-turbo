@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, read_list};
 use crate::{
     InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::View,
+    resolver_utils::{InputErrorParts, Supplied, View, from_read},
 };
 
 impl<T: InputType, const N: usize> InputType for [T; N] {
@@ -24,17 +24,22 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        from_read(Self::read_value(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
         let mut items = Vec::new();
-        parse_list(value, |item: T| items.push(item))?;
+        read_list::<T, Self>(value, |item: T| items.push(item))?;
         let len = items.len();
         items.try_into().map_err(|_| {
-            InputValueError::custom(format!(
+            InputValueError::<Self>::custom(format!(
                 "Expected input type \"[{}; {}]\", found [{}; {}].",
                 T::type_name(),
                 N,
                 T::type_name(),
                 len
             ))
+            .parts
         })
     }
 

@@ -17,6 +17,67 @@ let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema));
 ```
 
+## Data of the HTTP request
+
+`GraphQL::request_data` and `GraphQLSubscription::request_data` take a function that sees what is before the body, such as the headers, the URI and the extensions that a layer has set, and puts data into the request or the connection. A resolver finds it with `Context::data`. What `on_connection_init` returns is added to that of the connection, and takes the place of what has the same type. This needs the `ws` feature for the second one:
+
+```rust
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
+# extern crate axum;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query {
+#     async fn user(&self, ctx: &Context<'_>) -> Option<String> {
+#         ctx.data_opt::<Token>().map(|token| token.0.clone())
+#     }
+# }
+# let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
+use graphql_turbo::{Data, Value};
+use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
+use axum::{Router, http::{header::AUTHORIZATION, request::Parts}};
+
+struct Token(String);
+
+fn token(parts: &Parts, data: &mut Data) {
+    let value = parts.headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok());
+    if let Some(token) = value.and_then(|value| value.strip_prefix("Bearer ")) {
+        data.insert(Token(token.to_owned()));
+    }
+}
+
+async fn on_connection_init(payload: Value) -> Result<Data> {
+    let mut data = Data::default();
+    if let Value::Object(payload) = payload
+        && let Some(Value::String(token)) = payload.get("token")
+    {
+        data.insert(Token(token.to_string()));
+    }
+    Ok(data)
+}
+
+let subscriptions = GraphQLSubscription::new(schema.clone())
+    .request_data(token)
+    .on_connection_init(on_connection_init);
+let app: Router = Router::new()
+    .route_service("/", GraphQL::new(schema).request_data(token))
+    .route_service("/ws", subscriptions);
+```
+
+The function is called for each request of a batch. It cannot wait. To look up a session in a database, use a layer that puts the session into the extensions of the HTTP request, and take it from there. A middleware of axum can also refuse the request before any of this runs.
+
+## Services and handlers
+
+Serve with `GraphQL` and `GraphQLSubscription`, as above. A handler of your own with the extractors `GraphQLRequest` and `GraphQLProtocol` does the same, and can do more, but axum compiles a handler anew for its types. For a server with one route for requests and one for subscriptions, each in both forms, the last crate has
+
+| The routes | Lines of LLVM IR | Functions | Instructions of rustc |
+| --- | ---: | ---: | ---: |
+| two services and two handlers | 105,832 | 2,349 | 4.64 billion |
+| four services, two with data | 80,037 | 1,799 | 3.39 billion |
+
+in a debug build with rustc 1.97.1 on an Apple M5 Max. This is the crate that is compiled again after every change of the server.
+
 ## Which requests are accepted
 
 A `POST` request needs the content type `application/json` or `application/graphql-response+json`, or `multipart/form-data` with the feature `multipart`. Other bodies are refused with status 415, as any web page can make a browser send them with the cookies of its user.
@@ -118,4 +179,4 @@ let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
 
-A client has 3 seconds to initialise the connection; `connection_init_timeout` changes this.
+A client has 3 seconds to initialise the connection; `connection_init_timeout` changes this. `on_connection_init`, `on_ping`, `keepalive_timeout` and `max_operations` are there as well.

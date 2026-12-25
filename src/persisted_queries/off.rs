@@ -1,10 +1,13 @@
 use std::sync::Arc;
 
+use serde_core::{Serialize, Serializer};
+
 use super::{Lookup, Origin, PersistedQueryError, PersistedQueryEvent, only_hash};
 use crate::{
-    Request,
+    Extensions as RequestExtensions, Request,
     document_cache::{DocumentCache, KnownDocument, Passed},
     extensions::{BoxFuture, Extensions},
+    members::transparent,
 };
 
 /// What a schema without the feature has: it takes no persisted queries.
@@ -40,5 +43,34 @@ impl Persisted {
         match origin {
             Origin::Text => (documents.insert(query, document), None),
         }
+    }
+}
+
+/// What a request has in `extensions`.
+#[derive(Default)]
+pub(crate) struct Received(RequestExtensions);
+
+transparent!(Received);
+
+impl Received {
+    pub(crate) fn only_hash(_text: &str) -> Option<Self> {
+        None
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn put_into(self, request: &mut Request) {
+        request.extensions = self.0;
+    }
+}
+
+/// The extensions of a request, as they came in.
+pub(crate) struct Sent<'a>(pub(crate) &'a Request);
+
+impl Serialize for Sent<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.extensions.serialize(serializer)
     }
 }

@@ -55,6 +55,33 @@ pub fn set<T>() -> IndexSet<T> {
     IndexSet::default()
 }
 
+/// The hash of some bytes, which is the same in each process that has the same seed,
+/// unlike that of a table. It takes the hash function of the tables, and is no
+/// cryptographic one.
+#[doc(hidden)]
+#[must_use]
+pub fn seeded(seed: u64, bytes: &[u8]) -> u64 {
+    #[cfg(feature = "hash-siphash")]
+    {
+        let mut hasher = std::hash::DefaultHasher::new();
+        hasher.write_u64(seed);
+        hasher.write(bytes);
+        hasher.finish()
+    }
+    #[cfg(all(not(feature = "hash-siphash"), feature = "hash-rapidhash"))]
+    {
+        use rapidhash::v3::{RapidSecrets, rapidhash_v3_seeded};
+        rapidhash_v3_seeded(bytes, &RapidSecrets::seed(seed))
+    }
+    #[cfg(all(not(feature = "hash-siphash"), not(feature = "hash-rapidhash")))]
+    {
+        let shared = foldhash::SharedSeed::from_u64(seed);
+        let mut hasher = foldhash::quality::FoldHasher::with_seed(seed, &shared);
+        hasher.write(bytes);
+        hasher.finish()
+    }
+}
+
 /// Makes the hashers of the library's hash tables.
 #[derive(Clone, Default)]
 pub struct HashState(RandomState);
@@ -110,6 +137,21 @@ impl Debug for TableHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Several servers have to come to the same one.
+    #[test]
+    fn a_seeded_hash_is_the_same_in_each_process() {
+        let expected = if cfg!(feature = "hash-siphash") {
+            3605406560926305033
+        } else if cfg!(feature = "hash-rapidhash") {
+            40267514590574689
+        } else {
+            7108623394475243914
+        };
+        assert_eq!(seeded(7, b"{\"data\":{\"value\":1}}"), expected);
+        assert_ne!(seeded(7, b"{\"data\":{\"value\":2}}"), expected);
+        assert_ne!(seeded(8, b"{\"data\":{\"value\":1}}"), expected);
+    }
 
     #[test]
     fn a_key_is_found_whatever_it_is_borrowed_as() {

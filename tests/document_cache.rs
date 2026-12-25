@@ -220,6 +220,7 @@ async fn test_a_document_that_skipped_the_rules_is_not_remembered() {
                         cache_control: CacheControl::default(),
                         complexity: 0,
                         depth: 0,
+                        selections: 0,
                     });
                 }
                 next.run(ctx).await
@@ -416,6 +417,66 @@ async fn a_condition_that_is_null_is_an_error() {
             assert_eq!(response.errors[0].message, message);
             assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
         }
+    }
+}
+
+struct Tree;
+
+#[Object]
+impl Tree {
+    async fn me(&self) -> Tree {
+        Tree
+    }
+
+    async fn a(&self) -> i32 {
+        1
+    }
+
+    async fn b(&self) -> i32 {
+        2
+    }
+}
+
+/// What has nothing to skip is shared between the requests for a document, and with
+/// it how it runs. That must not go for what spreads a fragment, in which another
+/// request skips something else.
+#[tokio::test]
+async fn what_a_fragment_skips_is_up_to_each_request() {
+    let schema = Schema::build(Tree, EmptyMutation, EmptySubscription)
+        .document_cache(DocumentCacheOptions::default())
+        .finish()
+        .unwrap();
+    let query = "query($on: Boolean!) { \
+                     same: me { me { a } } \
+                     spread: me { me { ...F } } \
+                     inline: me { ... on Tree { me { a ...F } } } \
+                     direct: me { me { a @skip(if: $on) b } } \
+                 } \
+                 fragment F on Tree { a me { b @include(if: $on) a } }";
+    for on in [true, false, true, false] {
+        let request = Request::new(query).variables(Variables::from_value(value!({ "on": on })));
+        let data = schema.execute(request).await.into_result().unwrap().data;
+        let (fragment, direct) = if on {
+            (
+                value!({ "a": 1, "me": { "b": 2, "a": 1 } }),
+                value!({ "b": 2 }),
+            )
+        } else {
+            (
+                value!({ "a": 1, "me": { "a": 1 } }),
+                value!({ "a": 1, "b": 2 }),
+            )
+        };
+        assert_eq!(
+            data,
+            value!({
+                "same": { "me": { "a": 1 } },
+                "spread": { "me": (fragment.clone()) },
+                "inline": { "me": (fragment) },
+                "direct": { "me": (direct) },
+            }),
+            "{on}"
+        );
     }
 }
 

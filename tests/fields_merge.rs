@@ -197,6 +197,7 @@ async fn a_fragment_is_followed_once() {
     );
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .limit_recursive_depth(100)
+        .limit_selections(usize::MAX)
         .finish()
         .unwrap();
     let response = schema.execute(query).await.into_result().unwrap();

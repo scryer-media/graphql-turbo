@@ -1,7 +1,7 @@
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, collections::HashSet, fmt};
 
 use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
-use quote::{ToTokens, quote};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Pat,
     PatIdent, PathArguments, ReceiverKind, Type, TypeGroup, TypeParamBound, TypeReference,
@@ -183,6 +183,21 @@ pub fn description(docs: &Docs) -> GeneratorResult<TokenStream> {
     Ok(some_text(docs.as_ref().map(|docs| docs as &dyn ToTokens)))
 }
 
+/// Silences what Clippy has against the signatures of resolvers, which the library
+/// or the schema asks for.
+pub fn allow_signatures(attrs: &mut Vec<Attribute>) {
+    attrs.push(parse_quote! {
+        #[allow(clippy::trivially_copy_pass_by_ref, clippy::unnecessary_wraps, clippy::unused_self)]
+    });
+}
+
+/// The same for a method that has to be `async`.
+pub fn allow_async(method: &mut ImplItemFn) {
+    method
+        .attrs
+        .push(parse_quote!(#[allow(clippy::unused_async)]));
+}
+
 /// The expression for the name of a type: `name`, unless the type says it.
 pub fn type_name_of(crate_name: &syn::Path, name_type: bool, name: &str) -> TokenStream {
     if name_type {
@@ -332,8 +347,8 @@ pub fn schema_type(ty: &Type) -> Cow<'_, Type> {
 fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> {
     match lit {
         Lit::Str(value) =>{
-            let value = value.value();
-            Ok(code!([value] { ::std::borrow::ToOwned::to_owned(#value) }))
+            let text = value.value();
+            Ok(quote_spanned!(at(value.span())=> { ::std::borrow::ToOwned::to_owned(#text) }))
         }
         Lit::Int(value) => {
             let number = value.base10_parse::<i128>()?;
@@ -349,16 +364,20 @@ fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> 
                     Ok(Literal::f64_unsuffixed(number as f64).into_token_stream())
                 }
                 // What the type is made from tells. It is `i32` if there is a choice.
-                _ => Ok(code!([literal] { ::std::convert::TryInto::try_into(#literal).unwrap_or_default() })),
+                _ => Ok(quote_spanned!(at(value.span())=> {
+                    ::std::convert::TryInto::try_into(#literal).unwrap_or_default()
+                })),
             }
         }
         Lit::Float(value) => {
-            let value = value.base10_parse::<f64>()?;
-            Ok(code!([value] { ::std::convert::TryInto::try_into(#value).unwrap_or_default() }))
+            let number = value.base10_parse::<f64>()?;
+            Ok(quote_spanned!(at(value.span())=> {
+                ::std::convert::TryInto::try_into(#number).unwrap_or_default()
+            }))
         }
         Lit::Bool(value) => {
-            let value = value.value;
-            Ok(quote!({ #value }))
+            let answer = value.value;
+            Ok(quote_spanned!(at(value.span())=> { #answer }))
         }
         _ => Err(Error::new_spanned(
             lit,
@@ -387,15 +406,22 @@ pub fn generate_default(
         (Some(args::DefaultValue::Value(lit)), _) => Ok(Some(generate_default_value(lit, ty)?)),
         (None, Some(lit)) => {
             let value = generate_default_with(lit)?;
-            Ok(Some(match Text::of(ty) {
-                Some(Text {
-                    is_optional: true, ..
-                }) => {
-                    code!([value] ::std::option::Option::map(#value, ::std::string::String::from))
-                }
-                Some(_) => quote!(::std::string::String::from(#value)),
-                None => value,
-            }))
+            let Some(text) = Text::of(ty) else {
+                return Ok(Some(value));
+            };
+            // What is written says little of a type when it is `None`.
+            let ty = without_lifetimes(ty);
+            let owned = if text.is_optional {
+                quote!(::std::option::Option::map(value, |value| {
+                    ::std::string::ToString::to_string(&value)
+                }))
+            } else {
+                quote!(::std::string::ToString::to_string(&value))
+            };
+            Ok(Some(quote!({
+                let value: #ty = #value;
+                #owned
+            })))
         }
         (None, None) => Ok(None),
     }
@@ -442,6 +468,43 @@ pub fn default_text(default: &Option<args::DefaultValue>, ty: &Type) -> Option<S
             .map(|value| value.to_string()),
         _ => None,
     }
+}
+
+/// The names that the parts of a type have. The last of two with the same name
+/// would take the place of the first, without a word.
+pub struct Names {
+    what: &'static str,
+    seen: HashSet<String>,
+}
+
+impl Names {
+    /// `what` is what a part of the type is called.
+    pub fn of(what: &'static str) -> Self {
+        Self {
+            what,
+            seen: HashSet::new(),
+        }
+    }
+
+    /// Adds the name of what is at `at`.
+    pub fn add(&mut self, name: &str, at: &impl ToTokens) -> GeneratorResult<()> {
+        if self.seen.insert(name.to_string()) {
+            return Ok(());
+        }
+        let what = self.what;
+        Err(Error::new_spanned(
+            at,
+            format!(
+                "There is {what} `{name}` already. Give one of them another name with `#[graphql(name = \"...\")]`"
+            ),
+        )
+        .into())
+    }
+}
+
+/// A place in the code of the user for names that the macro makes up.
+pub fn at(place: Span) -> Span {
+    Span::call_site().located_at(place)
 }
 
 pub fn get_cfg_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
@@ -589,6 +652,21 @@ pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> Tok
     }
 }
 
+fn is_context(reference: &TypeReference) -> bool {
+    let mut ty = &*reference.elem;
+    while let Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+    match ty {
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|it| it.ident == "Context"),
+        _ => false,
+    }
+}
+
 pub fn extract_input_args(
     crate_name: &syn::Path,
     method: &mut ImplItemFn,
@@ -628,19 +706,23 @@ pub fn extract_input_args(
             };
             Text::check(ty)?;
             match (&*pat.pat, ty) {
-                (Pat::Ident(arg_ident), Type::Reference(TypeReference { elem, .. })) => {
-                    if let Type::Path(path) = elem.as_ref() {
-                        if idx != 1 || path.path.segments.last().unwrap().ident != "Context" {
-                            args.push((
-                                arg_ident.clone(),
-                                pat.ty.as_ref().clone(),
-                                parse_graphql_attrs(&pat.attrs)?.unwrap_or_default(),
-                            ));
-                            remove_graphql_attrs(&mut pat.attrs);
-                        } else {
-                            create_ctx = false;
-                        }
+                (_, Type::Reference(reference)) if is_context(reference) => {
+                    if idx != 1 {
+                        return Err(Error::new_spanned(
+                            ty,
+                            "The `&Context` must come right after `&self`.",
+                        )
+                        .into());
                     }
+                    create_ctx = false;
+                }
+                (_, Type::Reference(_)) if Text::of(ty).is_none() => {
+                    return Err(Error::new_spanned(
+                        ty,
+                        "Only text can be borrowed from the request: take a `&str`, or the value itself. \
+                         An alias for `str` or `&str` is not recognised.",
+                    )
+                    .into());
                 }
                 (Pat::Ident(arg_ident), ty) => {
                     args.push((

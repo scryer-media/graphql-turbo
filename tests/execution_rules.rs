@@ -1094,3 +1094,110 @@ async fn arguments_of_dynamic_schemas() {
         );
     }
 }
+
+/// More fields than are looked for one after the other, in the object that is
+/// selected from as in the one that is given.
+#[tokio::test]
+async fn objects_with_many_fields() {
+    #[derive(InputObject)]
+    struct Inner {
+        a: i32,
+        #[graphql(default = 7)]
+        b: i32,
+    }
+
+    #[derive(InputObject)]
+    struct Many {
+        f0: i32,
+        f1: Option<i32>,
+        f2: i32,
+        f3: i32,
+        f4: i32,
+        f5: i32,
+        f6: i32,
+        f7: i32,
+        #[graphql(default = 80)]
+        f8: i32,
+        inner: Inner,
+        #[graphql(default)]
+        list: Vec<i32>,
+    }
+
+    struct Root;
+
+    #[Object]
+    impl Root {
+        async fn sum(&self, by: Many) -> Vec<Option<i32>> {
+            vec![
+                Some(by.f0),
+                by.f1,
+                Some(by.f2 + by.f3 + by.f4 + by.f5 + by.f6 + by.f7),
+                Some(by.f8),
+                Some(by.inner.a),
+                Some(by.inner.b),
+                Some(by.list.len() as i32),
+            ]
+        }
+
+        async fn me(&self) -> Root {
+            Root
+        }
+
+        async fn one(&self) -> i32 {
+            1
+        }
+    }
+
+    let schema = Schema::new(
+        Root,
+        graphql_turbo::EmptyMutation,
+        graphql_turbo::EmptySubscription,
+    )
+    .unwrap();
+    let first = "f0: 1, f2: 1, f3: 1, f4: 1, f5: 1, f6: 1, f7: 1";
+    for (fields, expected) in [
+        ("inner: { a: 3 }", json!([1, null, 6, 80, 3, 7, 0])),
+        (
+            "f1: 5, f8: 8, inner: { b: 1, a: 2 }, list: [1, 2]",
+            json!([1, 5, 6, 8, 2, 1, 2]),
+        ),
+        (
+            "f1: null, inner: { a: 3 }",
+            json!([1, null, 6, 80, 3, 7, 0]),
+        ),
+    ] {
+        let response = schema
+            .execute(format!("{{ sum(by: {{ {first}, {fields} }}) }}"))
+            .await;
+        assert_eq!(as_json(&response), json!({ "data": { "sum": expected } }));
+    }
+    let query = format!("{{ sum(by: {{ {first}, inner: {{ a: 1 }}, f9: 1 }}) }}");
+    let response = schema.execute(query).await;
+    assert!(response.errors[0].message.contains("f9"), "{response:?}");
+
+    // Forty names, half of them again in a fragment that adds to what is selected.
+    let names: String = (0..40)
+        .map(|at| format!("n{at}: me {{ a: one }} "))
+        .collect();
+    let again: String = (0..60)
+        .step_by(2)
+        .map(|at| format!("n{at}: me {{ b: one }} "))
+        .collect();
+    let query = format!("{{ {names} ...F ...F }} fragment F on Root {{ {again} }}");
+    let response = schema.execute(query).await;
+    let data = as_json(&response);
+    let data = data["data"].as_object().unwrap();
+    assert_eq!(data.len(), 50);
+    for at in 0..60 {
+        let expected = match (at < 40, at % 2 == 0) {
+            (true, true) => json!({ "a": 1, "b": 1 }),
+            (true, false) => json!({ "a": 1 }),
+            (false, true) => json!({ "b": 1 }),
+            (false, false) => continue,
+        };
+        assert_eq!(data[&format!("n{at}")], expected, "{at}");
+    }
+    let text = serde_json::to_string(&response).unwrap();
+    let places: Vec<_> = (0..40).chain((40..60).step_by(2)).collect();
+    assert!(places.is_sorted_by_key(|at| text.find(&format!("\"n{at}\":")).unwrap()));
+}

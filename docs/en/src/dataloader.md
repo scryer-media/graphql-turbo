@@ -84,13 +84,13 @@ impl Loader<u64> for UserNameLoader {
     type Value = String;
     type Error = Arc<sqlx::Error>;
 
-    async fn load(&self, keys: &[u64]) -> Result<HashMap<u64, Self::Value>, Self::Error> {
-        Ok(sqlx::query_as("SELECT name FROM user WHERE id = ANY($1)")
+    async fn load(&self, keys: &[u64]) -> Result<Vec<Option<String>>, Self::Error> {
+        let names: Vec<(u64, String)> = sqlx::query_as("SELECT id, name FROM user WHERE id = ANY($1)")
             .bind(keys)
-            .fetch(&self.pool)
-            .map_ok(|name: String| name)
-            .map_err(Arc::new)
-            .try_collect().await?)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Arc::new)?;
+        Ok(in_order(keys, names))
     }
 }
 
@@ -109,6 +109,8 @@ impl User {
     }
 }
 ```
+
+`load` returns one value for each key, in the order of the keys, and `None` for a key that has none. A database returns its rows in any order and leaves out those that do not exist, so `in_order` puts them where they belong. It also takes a map.
 
 To expose `UserNameLoader` in the `ctx`, you have to register it with the schema. `DataLoader::new` takes the loader, what spawns its tasks, and a timer. The feature `tokio` provides `TokioSpawner` and `TokioTimer`, in `graphql_turbo::runtime`; for another runtime, implement `futures_util::task::Spawn` and `runtime::Timer`:
 
@@ -129,20 +131,34 @@ SELECT id, todo, user_id FROM todo
 SELECT name FROM user WHERE id IN (1, 2, 3, 4)
 ```
 
+## When it loads
+
+The executor calls the resolvers of all fields that are there before it waits. Then the keys that these have asked for are loaded at once: each level of a query is one batch, and no time passes for it. The requests of a batch request share their batches as well.
+
+A resolver that waits for something else before it asks the loader is too late for that batch. Its key is in the next one, with those of all resolvers that go on at the same moment, which is loaded as soon as the request waits again. To collect such keys, or those of several requests, set a delay. Each batch then waits that long after its first key:
+
+```rust,ignore
+DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default())
+    .delay(Duration::from_millis(1))
+```
+
+A resolver must not block its thread until the loader answers, as with a `block_on` in it. The poll of the request then never ends, and nothing is loaded. With a delay and a runtime of several threads it still works.
+
+What is asked for outside of a request, as in a task of its own, waits for a millisecond if no delay is set, and for no time after `without_delay()`.
+
 ## Errors
 
-A load fails with a `LoadError`. It is `LoadError::Loader` with the error that the `Loader` returned, or `LoadError::NotLoaded` if the load ended without a result, because the runtime dropped its task or the loader panicked. In a resolver, `?` turns either into a GraphQL error. To look at the error of the loader, match on it:
+A load fails with a `LoadError`. It is `LoadError::Loader` with the error that the `Loader` returned, or `LoadError::NotLoaded` if the load ended without a result, because the runtime dropped its task, the loader panicked, or it did not return one value for each key. In a resolver, `?` turns either into a GraphQL error. To look at the error of the loader, match on it:
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::dataloader::*;
-# use std::collections::HashMap;
 # struct UserNameLoader;
 # impl Loader<u64> for UserNameLoader {
 #     type Value = String;
 #     type Error = String;
-#     async fn load(&self, _: &[u64]) -> Result<HashMap<u64, String>, String> { todo!() }
+#     async fn load(&self, _: &[u64]) -> Result<Vec<Option<String>>, String> { todo!() }
 # }
 async fn name(loader: &DataLoader<UserNameLoader>, id: u64) -> Result<Option<String>> {
     match loader.load_one(id).await {
@@ -183,7 +199,7 @@ impl Loader<UserId> for PostgresLoader {
     type Value = User;
     type Error = Arc<sqlx::Error>;
 
-    async fn load(&self, keys: &[UserId]) -> Result<HashMap<UserId, Self::Value>, Self::Error> {
+    async fn load(&self, keys: &[UserId]) -> Result<Vec<Option<User>>, Self::Error> {
         // Load users from database
     }
 }
@@ -192,7 +208,7 @@ impl Loader<TodoId> for PostgresLoader {
     type Value = Todo;
     type Error = Arc<sqlx::Error>;
 
-    async fn load(&self, keys: &[TodoId]) -> Result<HashMap<TodoId, Self::Value>, Self::Error> {
+    async fn load(&self, keys: &[TodoId]) -> Result<Vec<Option<Todo>>, Self::Error> {
         // Load todos from database
     }
 }

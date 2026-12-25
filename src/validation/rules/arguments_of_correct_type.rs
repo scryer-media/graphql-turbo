@@ -40,7 +40,9 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
             if let Some(mut invalid) = is_valid_input_value(
                 ctx.registry,
                 variables,
+                ctx.values,
                 &arg.ty,
+                arg.concrete_type(ctx.registry),
                 Input::Literal(&value.node),
                 QueryPathNode {
                     parent: None,

@@ -4,16 +4,12 @@ use crate::hash::{HashMap, HashSet};
 use crate::{
     Positioned,
     parser::types::{ExecutableDocument, Field, Selection, SelectionSet},
-    registry::{MetaType, MetaTypeName, Registry},
+    registry::{MetaField, MetaType, MetaTypeName, Registry},
     validation::{
         usage::Definition,
         visitor::{RuleError, Visitor, VisitorContext},
     },
 };
-
-/// How many steps the comparison of fields takes at most, unless the schema says
-/// otherwise. A document takes a few for each selection.
-pub(crate) const MAX_COMPARISONS: usize = 1_000_000;
 
 /// Checks that the fields with one name in a response can be one field.
 ///
@@ -133,12 +129,19 @@ impl<'a> FieldUse<'a> {
 
     /// The type that the field returns, if it is known.
     fn ty(&self, ctx: &VisitorContext<'a>) -> Option<&'a str> {
-        let name = self.field.node.name.node.as_str();
-        if name == "__typename" {
+        if self.field.node.name.node.as_str() == "__typename" {
             return Some("String!");
         }
-        let field = ctx.field_by_name(self.parent?, name)?;
-        Some(&field.ty)
+        self.meta(ctx).map(|field| &*field.ty)
+    }
+
+    fn meta(&self, ctx: &VisitorContext<'a>) -> Option<&'a MetaField> {
+        ctx.field_by_name(self.parent?, self.field.node.name.node.as_str())
+    }
+
+    /// The type of what the field selects.
+    fn concrete_type(&self, ctx: &VisitorContext<'a>) -> Option<&'a MetaType> {
+        self.meta(ctx)?.concrete_type(ctx.registry)
     }
 
     /// Whether the two only differ in what they select.
@@ -437,7 +440,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                 continue;
             }
             if !selection_set.items.is_empty() {
-                let on_type = field.ty(ctx).and_then(|ty| ctx.concrete_type_by_name(ty));
+                let on_type = field.concrete_type(ctx);
                 field.part = Some(self.add_part(selection_set, on_type));
             }
             self.fields[end] = field;
@@ -572,7 +575,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         for (Reverse(count), _, start) in others.iter() {
             fields.extend_from_slice(&self.fields[*start..start + count]);
         }
-        fields.sort_unstable_by_key(FieldUse::key);
+        sort_equal(fields);
         let mut group = std::mem::take(&mut self.group);
         for same in fields.chunk_by(|a, b| a.name == b.name) {
             group.clear();
@@ -1057,7 +1060,7 @@ mod tests {
         fn merged(&self, fields: [(Option<&'a MetaType>, &'a Field); 2]) -> Fields<'a> {
             let (mut merged, mut visited) = (Vec::new(), Vec::new());
             for field in fields {
-                let on_type = self.0.concrete_type_by_name(self.ty(field));
+                let on_type = self.0.registry.concrete_type_by_name(self.ty(field));
                 let selection_set = &field.1.selection_set.node;
                 self.collect(selection_set, on_type, &mut visited, &mut merged);
             }
@@ -1086,7 +1089,7 @@ mod tests {
                         // What it selects has to merge as well.
                         let mut own = Vec::new();
                         if !a.1.selection_set.node.items.is_empty() {
-                            let on_type = self.0.concrete_type_by_name(self.ty(*a));
+                            let on_type = self.0.registry.concrete_type_by_name(self.ty(*a));
                             let selection_set = &a.1.selection_set.node;
                             self.collect(selection_set, on_type, &mut Vec::new(), &mut own);
                         }

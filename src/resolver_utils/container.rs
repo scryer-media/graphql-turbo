@@ -1,4 +1,4 @@
-use std::{any::Any, borrow::Cow, future::Future, pin::Pin};
+use std::{any::Any, borrow::Cow, future::Future, pin::Pin, sync::atomic::AtomicU64};
 
 #[cfg(feature = "dynamic-schema")]
 use indexmap::map::Entry;
@@ -14,7 +14,7 @@ use crate::{
     },
     resolver_utils::{
         HeldColumns, HeldObject,
-        list::{Begun, item_of, resolve_items},
+        list::{Begun, Told, resolve_items},
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
         rows::single_batch_value,
@@ -471,11 +471,31 @@ pub type BoxFieldResult<'a> =
 #[derive(Clone, Copy)]
 pub(super) struct Way<'a> {
     pub type_name: &'a str,
-    /// Whether extensions want to see each field resolve.
+    /// Whether extensions are told of some fields of the object, or of what is in
+    /// them.
     pub hooks: bool,
     /// Whether the object is the query root, which has more fields than those
     /// in its table.
     pub query_root: bool,
+}
+
+impl Way<'_> {
+    #[inline(never)]
+    fn unwanted(self, ctx: &Context<'_>, planned: &PlannedField) -> u32 {
+        ctx.query_env.extensions.unwanted(
+            &planned.unwanted,
+            self.type_name,
+            &planned.field.node.name.node,
+            ctx.is_for_introspection,
+        )
+    }
+
+    /// Whether an extension is told of the field.
+    #[inline(always)]
+    fn tells(self, ctx: &Context<'_>, planned: &PlannedField) -> bool {
+        let extensions = &ctx.query_env.extensions;
+        self.hooks && extensions.tells(self.unwanted(ctx, planned))
+    }
 }
 
 /// The same for what stays in here.
@@ -489,11 +509,13 @@ pub(super) fn resolve_field<'a>(
     way: Way<'a>,
     ctx: Context<'a>,
 ) -> FieldFuture<'a> {
-    if way.hooks || !planned.field.node.directives.is_empty() {
+    let tells = way.tells(&ctx, planned);
+    if tells || !planned.field.node.directives.is_empty() {
         return pin(async move {
-            let ty = item_type(&ctx, way);
-            let mut future = Box::pin(run_field(object, planned, way, &ctx, ty));
-            resolve_field_with_hooks(&ctx, Cow::Borrowed(way.type_name), &mut future)
+            let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
+            let mut future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
+            let type_name = Cow::Borrowed(way.type_name);
+            resolve_field_with_hooks(&ctx, type_name, &planned.unwanted, &mut future)
                 .await
                 .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
         });
@@ -514,18 +536,19 @@ pub(super) fn failed(ctx: &Context<'_>, nullable: bool, err: ServerError) -> Ser
     if !nullable {
         return Err(err);
     }
-    ctx.add_error(err);
+    ctx.add_error_for_null(err)?;
     Ok(Value::Null)
 }
 
-/// The type a field has in the schema, when extensions are to be told.
-fn item_type<'a>(ctx: &Context<'a>, way: Way<'_>) -> Option<&'a str> {
-    if !way.hooks {
-        return None;
-    }
+/// What extensions are told of the items of a field, if any of them wants it.
+fn told_of<'a>(ctx: &Context<'a>, planned: &PlannedField, way: Way<'_>) -> Option<Told<'a>> {
     let ty = ctx.schema_env.registry.types.get(way.type_name)?;
     let field = ty.field_by_name(ctx.item.node.name.node.as_str())?;
-    Some(&field.ty)
+    let unwanted = way.unwanted(ctx, planned);
+    Some(Told {
+        ty: &field.ty,
+        unwanted,
+    })
 }
 
 async fn run_field<'a>(
@@ -533,7 +556,7 @@ async fn run_field<'a>(
     planned: &'a PlannedField,
     way: Way<'a>,
     ctx: &'a Context<'a>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Option<Value>> {
     if way.query_root {
         if let Some(value) = resolve_meta_field(object, ctx).await? {
@@ -547,18 +570,18 @@ async fn run_field<'a>(
         (Source::Unknown, _) => return Ok(None),
         (Source::Typename, _) => return Ok(Some(Value::from(way.type_name))),
         (Source::Flattened, _) | (_, None) => {
-            return run_named(object, ctx, ty)
+            return run_named(object, ctx, told)
                 .await
                 .map_err(|err| ctx.complete_error_path(err));
         }
         (Source::Now(slot) | Source::Nested(slot) | Source::Held(slot), Some(part)) => {
-            run_slot(part, Found::Held, slot, planned.guard, ctx, ty).await
+            run_slot(part, Found::Held, slot, planned.guard, ctx, told).await
         }
         (Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot), Some(part)) => {
-            run_slot(part, Found::Call, slot, planned.guard, ctx, ty).await
+            run_slot(part, Found::Call, slot, planned.guard, ctx, told).await
         }
         (Source::Batch(slot) | Source::BatchOfOne(slot), Some(part)) => {
-            run_slot(part, Found::Batch, slot, planned.guard, ctx, ty).await
+            run_slot(part, Found::Batch, slot, planned.guard, ctx, told).await
         }
     };
     value.map(Some).map_err(|err| ctx.complete_error_path(err))
@@ -572,7 +595,7 @@ async fn run_slot<'a>(
     slot: u16,
     guard: bool,
     ctx: &'a Context<'a>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
     if guard {
         object.guard(slot, ctx).wait(ctx).await?;
@@ -586,19 +609,19 @@ async fn run_slot<'a>(
                 &single_batch_value(ctx, &values.as_view())?,
                 &ctx.with_selection_set(&ctx.item.node.selection_set),
                 ctx.item,
-                ty.map(item_of),
+                told,
             )
             .await;
         }
     };
-    finish(returned, ctx, ty).await
+    finish(returned, ctx, told).await
 }
 
 /// Resolves what a resolver returned.
 pub(super) async fn finish(
     returned: Returned<'_>,
     ctx: &Context<'_>,
-    ty: Option<&str>,
+    told: Option<&Told<'_>>,
 ) -> ServerResult<Value> {
     let returned = match returned.into_value() {
         Ok(value) => return Ok(value),
@@ -608,7 +631,7 @@ pub(super) async fn finish(
         &returned.as_view(),
         &ctx.with_selection_set(&ctx.item.node.selection_set),
         ctx.item,
-        ty,
+        told,
     )
     .await
 }
@@ -653,7 +676,7 @@ pub(super) fn finish_list<'a>(
 fn run_named<'a>(
     object: ObjectRef<'a>,
     ctx: &'a Context<'a>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> BoxFieldResult<'a> {
     Box::pin(async move {
         if let Located::Here(place) = locate(object, ctx.item.node.name.node.as_str()) {
@@ -664,7 +687,7 @@ fn run_named<'a>(
                     Ok(None) | Err(_) => return Ok(None),
                 }
             }
-            return run_slot(part, place.found, place.slot, place.guard, ctx, ty)
+            return run_slot(part, place.found, place.slot, place.guard, ctx, told)
                 .await
                 .map(Some);
         }
@@ -675,7 +698,7 @@ fn run_named<'a>(
                 .into_object()
                 .map_err(|err| err.into_server_error(ctx.item.pos))?;
             if let Some(part) = part
-                && let Some(value) = run_named(part, ctx, ty).await?
+                && let Some(value) = run_named(part, ctx, told).await?
             {
                 return Ok(Some(value));
             }
@@ -684,7 +707,7 @@ fn run_named<'a>(
             let returned = object.flattened(number, ctx).wait(ctx).await?;
             let view = returned.as_view();
             if let Some(part) = view.as_object()
-                && let Some(value) = run_named(part, ctx, ty).await?
+                && let Some(value) = run_named(part, ctx, told).await?
             {
                 return Ok(Some(value));
             }
@@ -716,15 +739,15 @@ pub(crate) fn resolve_entity<'a>(
     })
 }
 
-/// Resolves a value with the selection set of its field. `ty` is its type in
-/// the schema.
+/// Resolves a value with the selection set of its field. `told` is what
+/// extensions are told of its items.
 pub(crate) fn resolve_output<'a>(
     value: &'a dyn Viewed,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    ty: Option<&'a str>,
+    told: Option<&'a Told<'a>>,
 ) -> Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>> {
-    Box::pin(async move { resolve_view(&value.viewed(), ctx, field, ty).await })
+    Box::pin(async move { resolve_view(&value.viewed(), ctx, field, told).await })
 }
 
 #[cfg(feature = "dynamic-schema")]
@@ -766,46 +789,46 @@ fn merge_value(prev_value: &mut Value, value: Value) {
 }
 
 /// Runs a field's resolver through the request's extensions and the field's
-/// custom directives.
+/// custom directives. `known` is where it is kept which extensions do not want
+/// the field.
 pub(crate) async fn resolve_field_with_hooks(
     ctx_field: &Context<'_>,
     type_name: Cow<'_, str>,
+    known: &AtomicU64,
     resolve_fut: ResolveFut<'_>,
 ) -> ServerResult<Option<Value>> {
     let field = ctx_field.item;
     let field_name = &field.node.response_key().node;
     let extensions = &ctx_field.query_env.extensions;
+    let registry = &ctx_field.schema_env.registry;
+    let ty = registry.types.get(type_name.as_ref());
+    let meta = ty.and_then(|ty| ty.field_by_name(field.node.name.node.as_str()));
+    let Some(meta) = meta else {
+        return Err(ServerError::coded(
+            ErrorCode::ValidationFailed,
+            format!(
+                r#"Cannot query field "{}" on type "{}"."#,
+                field_name, type_name
+            ),
+            Some(ctx_field.item.pos),
+        ));
+    };
+    let is_for_introspection = ctx_field.is_for_introspection;
+    let unwanted = extensions.unwanted(known, &type_name, &meta.name, is_for_introspection);
     let resolve_info = ResolveInfo {
         path_node: ctx_field.path_node.as_ref().unwrap(),
         parent_type: &type_name,
-        return_type: match ctx_field
-            .schema_env
-            .registry
-            .types
-            .get(type_name.as_ref())
-            .and_then(|ty| ty.field_by_name(field.node.name.node.as_str()))
-            .map(|field| &field.ty)
-        {
-            Some(ty) => &ty,
-            None => {
-                return Err(ServerError::coded(
-                    ErrorCode::ValidationFailed,
-                    format!(
-                        r#"Cannot query field "{}" on type "{}"."#,
-                        field_name, type_name
-                    ),
-                    Some(ctx_field.item.pos),
-                ));
-            }
-        },
+        return_type: &meta.ty,
         name: field.node.name.node.as_str(),
         alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
-        is_for_introspection: ctx_field.is_for_introspection,
+        is_for_introspection,
         field: &field.node,
     };
 
     if field.node.directives.is_empty() {
-        return extensions.resolve(resolve_info, resolve_fut).await;
+        return extensions
+            .resolve(unwanted, resolve_info, resolve_fut)
+            .await;
     }
 
     let mut resolve_fut: BoxFieldResult<'_> = Box::pin(resolve_fut);
@@ -835,5 +858,7 @@ pub(crate) async fn resolve_field_with_hooks(
         }
     }
 
-    extensions.resolve(resolve_info, &mut resolve_fut).await
+    extensions
+        .resolve(unwanted, resolve_info, &mut resolve_fut)
+        .await
 }

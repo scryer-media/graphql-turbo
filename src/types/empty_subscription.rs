@@ -1,6 +1,10 @@
 use std::borrow::Cow;
 
-use crate::{Context, SubscriptionType, registry, subscription::Subscribed};
+#[cfg(not(feature = "resolvers"))]
+use crate::resolver_utils::Subscribed;
+#[cfg(feature = "resolvers")]
+use crate::subscription::Subscribed;
+use crate::{Context, SubscriptionType, registry};
 
 /// Empty subscription
 ///

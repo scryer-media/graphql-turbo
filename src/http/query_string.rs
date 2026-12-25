@@ -5,13 +5,14 @@ use std::{
 
 use graphql_turbo_value::json;
 
-/// The parameters of a request that are in the query of its URL.
+/// The parameters of a request that are in the query of its URL, as they are
+/// there: [`decode`] gives their values.
 #[derive(Debug, Default, PartialEq)]
-pub(super) struct Parameters {
-    pub(super) query: Option<String>,
-    pub(super) operation_name: Option<String>,
-    pub(super) variables: Option<String>,
-    pub(super) extensions: Option<String>,
+pub(super) struct Parameters<'a> {
+    pub(super) query: Option<&'a str>,
+    pub(super) operation_name: Option<&'a str>,
+    pub(super) variables: Option<&'a str>,
+    pub(super) extensions: Option<&'a str>,
 }
 
 /// What is wrong with the parameters of a request.
@@ -46,14 +47,14 @@ impl std::error::Error for ParameterError {
     }
 }
 
-impl Parameters {
+impl<'a> Parameters<'a> {
     /// Reads `application/x-www-form-urlencoded` text. Parameters with other
     /// names are left out.
-    pub(super) fn parse(input: &str) -> Result<Self, ParameterError> {
+    pub(super) fn parse(input: &'a str) -> Result<Self, ParameterError> {
         let mut parameters = Self::default();
         for pair in input.split('&') {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            let (name, slot) = match &*decode(name) {
+            let (name, slot) = match decode(name, &mut Vec::new()).as_ref() {
                 "query" => ("query", &mut parameters.query),
                 "operationName" | "operation_name" => {
                     ("operationName", &mut parameters.operation_name)
@@ -62,7 +63,7 @@ impl Parameters {
                 "extensions" => ("extensions", &mut parameters.extensions),
                 _ => continue,
             };
-            if slot.replace(decode(value).into_owned()).is_some() {
+            if slot.replace(value).is_some() {
                 return Err(ParameterError::Duplicate(name));
             }
         }
@@ -72,32 +73,48 @@ impl Parameters {
 
 /// Replaces `+` and percent-encoded bytes. A `%` without two digits after it
 /// stands for itself, and bytes that are not UTF-8 are replaced.
-fn decode(text: &str) -> Cow<'_, str> {
-    if !text.contains(['+', '%']) {
-        return Cow::Borrowed(text);
-    }
-    let digit = |byte: Option<&u8>| char::from(*byte?).to_digit(16);
+///
+/// The result is in `decoded` if it differs from the text, so that several values
+/// can use the same memory one after the other.
+pub(super) fn decode<'a>(text: &'a str, decoded: &'a mut Vec<u8>) -> Cow<'a, str> {
     let mut bytes = text.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    while let Some((&byte, rest)) = bytes.split_first() {
-        bytes = rest;
-        decoded.push(match byte {
-            b'+' => b' ',
-            b'%' => match (digit(rest.first()), digit(rest.get(1))) {
-                (Some(high), Some(low)) => {
-                    bytes = rest.get(2..).unwrap_or_default();
-                    // Two hexadecimal digits are a byte.
-                    (high << 4 | low) as u8
-                }
-                _ => byte,
-            },
-            _ => byte,
-        });
+    let escape = |bytes: &[u8]| bytes.iter().position(|byte| matches!(byte, b'+' | b'%'));
+    let Some(mut plain) = escape(bytes) else {
+        return Cow::Borrowed(text);
+    };
+    decoded.clear();
+    decoded.reserve(bytes.len());
+    loop {
+        let (run, rest) = bytes.split_at(plain);
+        decoded.extend_from_slice(run);
+        bytes = match rest {
+            [] => break,
+            [b'%', high, low, rest @ ..] if let Some(byte) = byte_of(*high, *low) => {
+                decoded.push(byte);
+                rest
+            }
+            [byte, rest @ ..] => {
+                decoded.push(if *byte == b'+' { b' ' } else { *byte });
+                rest
+            }
+        };
+        plain = escape(bytes).unwrap_or(bytes.len());
     }
-    Cow::Owned(match String::from_utf8(decoded) {
-        Ok(text) => text,
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-    })
+    match std::str::from_utf8(decoded) {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => String::from_utf8_lossy(decoded),
+    }
+}
+
+/// What two hexadecimal digits stand for.
+fn byte_of(high: u8, low: u8) -> Option<u8> {
+    let digit = |digit: u8| match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        b'A'..=b'F' => Some(digit - b'A' + 10),
+        _ => None,
+    };
+    Some(digit(high)? << 4 | digit(low)?)
 }
 
 #[cfg(test)]
@@ -120,20 +137,19 @@ mod tests {
             ("%\u{e9}", "%\u{e9}"),
             ("a%FFb", "a\u{fffd}b"),
         ] {
-            assert_eq!(decode(text), decoded, "{text}");
+            assert_eq!(decode(text, &mut Vec::new()), decoded, "{text}");
         }
     }
 
     #[test]
     fn test_parameters() {
         assert_eq!(Parameters::parse(""), Ok(Parameters::default()));
-        let some = |text: &str| Some(text.to_string());
         assert_eq!(
             Parameters::parse("&%71uery=a%3Db=c&x=1&x=2&variables&operationName=o&"),
             Ok(Parameters {
-                query: some("a=b=c"),
-                operation_name: some("o"),
-                variables: some(""),
+                query: Some("a%3Db=c"),
+                operation_name: Some("o"),
+                variables: Some(""),
                 extensions: None,
             })
         );

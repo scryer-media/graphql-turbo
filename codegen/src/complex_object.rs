@@ -9,8 +9,8 @@ use crate::{
     schema_only, static_desc,
     table::Table,
     utils::{
-        GeneratorResult, get_crate_path, get_type_path_and_name, parse_graphql_attrs,
-        remove_graphql_attrs,
+        GeneratorResult, Names, allow_signatures, get_crate_path, get_type_path_and_name,
+        parse_graphql_attrs, remove_graphql_attrs,
     },
 };
 
@@ -37,14 +37,16 @@ pub fn generate(
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
         guard: object_args.guard.as_ref(),
-        complex: Some(&generics),
+        complex: true,
+        names: Names::of("a field"),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
         entries,
     };
 
-    add_derived(&crate_name, self_ty, &mut item_impl.items)?;
+    add_derived(&crate_name, &mut item_impl.items)?;
 
+    allow_signatures(&mut item_impl.attrs);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: args::ObjectField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();

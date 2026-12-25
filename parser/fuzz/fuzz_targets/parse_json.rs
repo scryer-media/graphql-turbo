@@ -1,7 +1,7 @@
 #![no_main]
 use graphql_turbo::{
-    json::{self, ErrorKind},
     BatchRequest, Rendered, Request, Value,
+    json::{self, ErrorKind},
 };
 use libfuzzer_sys::fuzz_target;
 use serde::de::IgnoredAny;

@@ -3,7 +3,6 @@
 #![cfg(all(feature = "resolvers", feature = "dataloader", feature = "tokio"))]
 
 use std::{
-    collections::HashMap,
     convert::Infallible,
     sync::{
         Arc, Mutex,
@@ -26,12 +25,9 @@ impl Loader<usize> for Names {
     type Value = String;
     type Error = Infallible;
 
-    async fn load(&self, keys: &[usize]) -> Result<HashMap<usize, String>, Infallible> {
+    async fn load(&self, keys: &[usize]) -> Result<Vec<Option<String>>, Infallible> {
         self.0.lock().unwrap().push(keys.len());
-        Ok(keys
-            .iter()
-            .map(|key| (*key, format!("name {key}")))
-            .collect())
+        Ok(keys.iter().map(|key| Some(format!("name {key}"))).collect())
     }
 }
 

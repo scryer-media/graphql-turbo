@@ -10,6 +10,9 @@ mod request;
 #[cfg(feature = "ws")]
 mod subscription;
 
+/// The version of `actix-web` whose types this crate has in its signatures.
+#[doc(no_inline)]
+pub use actix_web;
 pub use handler::GraphQL;
 pub use request::{GraphQLBatchRequest, GraphQLRequest, GraphQLResponse};
 #[cfg(feature = "ws")]

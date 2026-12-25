@@ -43,18 +43,32 @@ use crate::{
 /// struct FileSize(i64);
 /// ```
 pub trait ScalarType: Sized + Send {
+    /// Whether `parse_ref` never copies more than `parse` does. Then a value is not
+    /// moved to be read.
+    #[doc(hidden)]
+    const LOOKS: bool = false;
+
     /// Parse a scalar value.
     fn parse(value: Value) -> InputValueResult<Self>;
+
+    /// `parse` for a value that stays where it is, as those of the variables of a
+    /// request do.
+    ///
+    /// Unless you write it, this is `parse` with a copy of the value. Write it if
+    /// looking at the value is enough, or if only a part of it is kept.
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        Self::parse(value.clone())
+    }
 
     /// Says why a value of a request is not one of the scalar, before anything
     /// of the request is executed.
     ///
-    /// This is `parse` unless you write it, so a value is parsed for this and
+    /// This is `parse_ref` unless you write it, so a value is parsed for this and
     /// again for the resolver. Write it if that takes long, for example because
     /// the value is large, and there is a quicker way to know. A value that only
     /// `parse` refuses is an error of the field, and not of the request.
     fn check(value: &Value) -> Result<(), InputValueError<Self>> {
-        Self::parse(value.clone()).map(drop)
+        Self::parse_ref(value).map(drop)
     }
 
     /// `parse` for a scalar of another name that is made of this one, as those
@@ -62,6 +76,12 @@ pub trait ScalarType: Sized + Send {
     /// `i64` may be any here.
     fn parse_long(value: Value) -> InputValueResult<Self> {
         Self::parse(value)
+    }
+
+    /// `parse_long` for a value that stays where it is, which is that with a copy of
+    /// the value unless you write it.
+    fn parse_long_ref(value: &Value) -> InputValueResult<Self> {
+        Self::parse_long(value.clone())
     }
 
     /// `check` for what `parse_long` accepts.
@@ -290,6 +310,15 @@ macro_rules! scalar_internal {
                 value: ::std::option::Option<$crate::Value>,
             ) -> $crate::InputValueResult<Self> {
                 <$ty as $crate::ScalarType>::parse(value.unwrap_or_default())
+            }
+
+            fn read_value(
+                value: &mut $crate::resolver_utils::Supplied<'_>,
+            ) -> ::std::result::Result<
+                Self,
+                ::std::boxed::Box<$crate::resolver_utils::InputErrorParts>,
+            > {
+                $crate::resolver_utils::read_scalar(value)
             }
 
             fn to_value(&self) -> $crate::Result<$crate::Value> {

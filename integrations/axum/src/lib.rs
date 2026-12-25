@@ -12,6 +12,9 @@ mod response;
 #[cfg(feature = "ws")]
 mod subscription;
 
+/// The version of `axum` whose types this crate has in its signatures.
+#[doc(no_inline)]
+pub use axum;
 pub use extract::{GraphQLBatchRequest, GraphQLRequest, rejection};
 pub use options::GraphQLOptions;
 pub use query::GraphQL;

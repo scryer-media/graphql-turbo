@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::{
     InputType, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{InputErrorParts, Reads, Returned, Shows, View, from_read, layout},
+    resolver_utils::{InputErrorParts, Reads, Returned, Shows, Supplied, View, from_read, layout},
 };
 
 impl<T: InputType> InputType for Option<T> {
@@ -26,12 +26,12 @@ impl<T: InputType> InputType for Option<T> {
     }
 
     #[inline]
-    fn parse(mut value: Option<Value>) -> InputValueResult<Self> {
-        from_read(Self::read_value(&mut value))
+    fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        from_read(Self::read_value(&mut Supplied::from(value)))
     }
 
     #[inline]
-    fn read_value(value: &mut Option<Value>) -> Result<Self, Box<InputErrorParts>> {
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
         layout::read(value)
     }
 

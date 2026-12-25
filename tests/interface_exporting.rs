@@ -1,3 +1,4 @@
+#![cfg(feature = "resolvers")]
 use graphql_turbo::*;
 use serde::Deserialize;
 

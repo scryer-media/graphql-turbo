@@ -17,7 +17,7 @@ use crate::{
     static_desc::{self, FieldTable},
     table::{Held, ObjectImpl, Table, held_entries, object_name, where_self},
     utils::{
-        GeneratorResult, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
+        GeneratorResult, Names, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
         some_text, type_name_of,
     },
 };
@@ -124,6 +124,7 @@ fn expand(
         }
     }
 
+    let mut names = Names::of("a field");
     for SimpleObjectFieldGenerator { field, derived } in &processed_fields {
         if (field.skip || field.skip_output) && derived.is_none() {
             continue;
@@ -145,6 +146,9 @@ fn expand(
                 .rename_fields
                 .rename(ident.unraw().to_string(), RenameTarget::Field)
         });
+        if !field.flatten {
+            names.add(&field_name, ident)?;
+        }
         let ty: &dyn ToTokens = if let Some(derived) = derived {
             &derived.into
         } else {
@@ -213,7 +217,7 @@ fn expand(
 
         if !tabled {
             schema_fields.push(if field.flatten {
-                register_flattened(&crate_name, &quote!(#ty))
+                register_flattened(&crate_name, &quote!(#ty), false)
             } else {
                 entry.register(
                     &crate_name,
@@ -389,9 +393,16 @@ fn expand(
     let object_builder = object.build(&crate_name, desc, &object_directives);
 
     let mut concat_complex_fields = quote!();
+    let mut add_complex_fields = quote!();
     if object_args.complex {
         concat_complex_fields = code! {[crate_name]
-            fields.extend(<Self as #crate_name::ComplexObject>::fields(registry));
+            let more = <Self as #crate_name::ComplexObject>::fields(registry);
+            registry.join_fields(&mut fields, more);
+        };
+        // There the fields are borrowed already.
+        add_complex_fields = code! {[crate_name]
+            let more = <Self as #crate_name::ComplexObject>::fields(registry);
+            registry.join_fields(fields, more);
         };
     }
 
@@ -572,7 +583,7 @@ fn expand(
             code! {[crate_name, map, object_builder]
                 fn __internal_create_type_info_simple_object(
                     registry: &mut #crate_name::registry::Registry,
-                    name: &'static str,
+                    name: &'static ::std::primitive::str,
                     add_complex: fn(
                         &mut #crate_name::registry::Registry,
                         &mut #crate_name::hash::IndexMap<#crate_name::registry::Text, #crate_name::registry::MetaField>,
@@ -639,12 +650,12 @@ fn expand(
             .generate(&table);
             let name = quote!(::std::borrow::Cow::Borrowed(#gql_typename));
             let type_info = static_desc::type_info(&name, desc, || {
-                code! {[type_ref, crate_name, gql_typename, concat_complex_fields]
+                code! {[type_ref, crate_name, gql_typename, add_complex_fields]
                     #type_ref
 
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         Self::__internal_create_type_info_simple_object(registry, #gql_typename, |registry, fields| {
-                            #concat_complex_fields
+                            #add_complex_fields
                         })
                     }
                 }

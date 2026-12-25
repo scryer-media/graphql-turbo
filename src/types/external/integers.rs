@@ -85,19 +85,48 @@ pub(crate) fn check_whole<T: InputType>(
         .map_err(|refused| refused.of(value))
 }
 
+/// The number, if there is nothing to look up for it: that it is an integer of the type
+/// which every schema accepts for an `Int`. Nearly all are.
+#[inline]
+fn plain<T: TryFrom<i32>>(value: &Value) -> Option<T> {
+    match value {
+        Value::Number(number) => {
+            let number = i32::try_from(number.as_i64()?).ok()?;
+            T::try_from(number).ok()
+        }
+        _ => None,
+    }
+}
+
 macro_rules! integers {
     ($($ty:ident, $wide:ident, $write:ident, $view:expr;)*) => {$(
         /// The `Int` scalar type represents non-fractional whole numeric values.
         #[Scalar(internal, name = "Int")]
         impl ScalarType for $ty {
+            const LOOKS: bool = true;
+
             fn parse(value: Value) -> InputValueResult<Self> {
+                Self::parse_ref(&value)
+            }
+
+            fn parse_ref(value: &Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($ty::MIN as i128, $ty::MAX as i128);
-                parse_whole(&value, As::Int, ALL, true, |number| Self::try_from(number).ok())
+                if let Some(number) = plain(value) {
+                    return Ok(number);
+                }
+                parse_whole(value, As::Int, ALL, true, |number| Self::try_from(number).ok())
             }
 
             fn parse_long(value: Value) -> InputValueResult<Self> {
+                Self::parse_long_ref(&value)
+            }
+
+            fn parse_long_ref(value: &Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($ty::MIN as i128, $ty::MAX as i128);
-                parse_whole(&value, As::Long, ALL, true, |number| Self::try_from(number).ok())
+                if let Some(number) = plain(value) {
+                    return Ok(number);
+                }
+                parse_whole(value, As::Long, ALL, true, |number| Self::try_from(number).ok())
             }
 
             fn check(value: &Value) -> Result<(), InputValueError<Self>> {

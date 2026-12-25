@@ -205,6 +205,20 @@ fn resolve<'a>(
 # }
 ```
 
+Being told of a field takes time, and most fields are scalars. With `wants` an extension says which fields it is for. The answer is kept with the document of the query, so it may depend on the schema and on how the extension was set up, and not on the request:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::extensions::*;
+# struct MyMiddleware;
+# impl Extension for MyMiddleware {
+/// `resolve` is not called for scalars and enums.
+fn wants(&self, field: &FieldInfo<'_>) -> bool {
+    !field.is_leaf()
+}
+# }
+```
+
 ### subscribe
 
 The `subscribe` lifecycle has the same behavior as the `request` but for a `Subscription`.

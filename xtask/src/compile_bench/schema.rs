@@ -56,7 +56,9 @@ macro_rules! line {
 fn part(m: usize) -> String {
     let mut out = HEADER.to_owned();
     out.push_str(
-        "use graphql_turbo::{dataloader::DataLoader, *};\n\
+        "use graphql_turbo::*;\n\
+         #[cfg(feature = \"resolvers\")]\n\
+         use graphql_turbo::dataloader::DataLoader;\n\
          use chrono::{DateTime, Utc};\n\n\
          use crate::common::*;\n",
     );
@@ -78,9 +80,11 @@ fn part(m: usize) -> String {
 fn merged() -> String {
     let mut out = HEADER.to_owned();
     out.push_str(
-        "use graphql_turbo::{
+        "use futures_core::Stream;
+#[cfg(feature = \"resolvers\")]
+use graphql_turbo::futures_util::stream;
+use graphql_turbo::{
     connection::{Connection, Edge, query},
-    futures_util::{Stream, stream},
     *,
 };
 
@@ -402,8 +406,10 @@ fn lib() -> String {
     line!(out, "#[cfg(feature = \"server\")]\npub mod server;");
     out.push_str(
         "
+use graphql_turbo::Schema;
+#[cfg(feature = \"resolvers\")]
 use graphql_turbo::{
-    Request, Response, Schema,
+    Request, Response,
     dataloader::DataLoader,
     runtime::{TokioSpawner, TokioTimer},
 };
@@ -411,11 +417,6 @@ use graphql_turbo::{
 pub type AppSchema = Schema<merged::Queries, merged::Mutations, merged::Subscriptions>;
 
 pub fn schema() -> AppSchema {
-    let names = DataLoader::new(
-        common::NameLoader,
-        TokioSpawner::current(),
-        TokioTimer::default(),
-    );
     let queries = merged::Queries(
         query::Query,
         merged::List0,
@@ -426,12 +427,17 @@ pub fn schema() -> AppSchema {
     let mutations = merged::Mutations(mutation::Mutation, merged::Jobs0, merged::Jobs1);
     let subscriptions =
         merged::Subscriptions(common::Subscription, merged::Alerts0, merged::Alerts1);
-    Schema::build(queries, mutations, subscriptions)
-        .data(common::Store)
-        .data(names)
-        .finish().unwrap()
+    let schema = Schema::build(queries, mutations, subscriptions);
+    #[cfg(feature = \"resolvers\")]
+    let schema = schema.data(common::Store).data(DataLoader::new(
+        common::NameLoader,
+        TokioSpawner::current(),
+        TokioTimer::default(),
+    ));
+    schema.finish().unwrap()
 }
 
+#[cfg(feature = \"resolvers\")]
 pub async fn execute(schema: &AppSchema, request: Request) -> Response {
     schema.execute(request).await
 }
@@ -440,13 +446,12 @@ pub async fn execute(schema: &AppSchema, request: Request) -> Response {
     out
 }
 
-const COMMON: &str = r#"use std::{collections::HashMap, fmt};
+const COMMON: &str = r#"use std::fmt;
 
-use graphql_turbo::{
-    dataloader::Loader,
-    futures_util::{Stream, stream},
-    *,
-};
+use futures_core::Stream;
+use graphql_turbo::*;
+#[cfg(feature = "resolvers")]
+use graphql_turbo::{dataloader::Loader, futures_util::stream};
 
 use crate::{part0::Record0x0, part1::Record1x0, part2::Record2x0};
 
@@ -497,14 +502,16 @@ impl Store {
     }
 }
 
+#[cfg(feature = "resolvers")]
 pub struct NameLoader;
 
+#[cfg(feature = "resolvers")]
 impl Loader<i32> for NameLoader {
     type Value = String;
     type Error = StoreError;
 
-    async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, String>, StoreError> {
-        Ok(keys.iter().map(|key| (*key, key.to_string())).collect())
+    async fn load(&self, keys: &[i32]) -> Result<Vec<Option<String>>, StoreError> {
+        Ok(keys.iter().map(|key| Some(key.to_string())).collect())
     }
 }
 

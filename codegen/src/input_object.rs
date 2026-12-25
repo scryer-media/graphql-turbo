@@ -13,8 +13,8 @@ use crate::{
     static_desc::{self, FieldTable},
     table::{allow_unsafe, fields_impl, made_places, places, slot, where_self},
     utils::{
-        GeneratorResult, default_text, gen_directive_calls, generate_default, get_crate_path,
-        get_rustdoc, plain_default, some_text, texts, type_name_of, visible_fn,
+        GeneratorResult, Names, default_text, gen_directive_calls, generate_default,
+        get_crate_path, get_rustdoc, plain_default, some_text, texts, type_name_of, visible_fn,
     },
     validators::Check,
 };
@@ -98,6 +98,7 @@ fn expand(
     // All that is needed then is the table and the names of the fields.
     let only_table = tabled && mode == Mode::SchemaOnly;
 
+    let mut names = Names::of("a field");
     for field in &s.fields {
         let ident = field.ident.as_ref().unwrap();
         let ty = &field.ty;
@@ -109,6 +110,9 @@ fn expand(
         if field.skip || field.skip_input {
             skipped.push(ident);
             continue;
+        }
+        if !field.flatten {
+            names.add(&name, ident)?;
         }
 
         let input_value = |ty: &Ty| -> GeneratorResult<_> {
@@ -211,13 +215,9 @@ fn expand(
                 TypeKind::InputObject,
             );
 
-            schema_fields.push(code! {[assertion, ty, crate_name]
+            schema_fields.push(code! {[assertion, ty]
                 #assertion
-                <#ty as  #crate_name::InputType>::create_type_info(registry);
-                if let #crate_name::registry::MetaType::InputObject { input_fields, .. } =
-                    registry.create_fake_input_type::<#ty>() {
-                    fields.extend(input_fields);
-                }
+                registry.flatten_input::<#ty>(&mut fields);
             });
 
             read_options.push((read_fields.len(), quote!(.flattened() #check #secret)));
@@ -373,12 +373,12 @@ fn expand(
     let read = (mode == Mode::Full).then(|| {
         code! {[crate_name, read_object, lazily]
             #[inline]
-            fn parse(mut value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                #crate_name::resolver_utils::from_read(Self::read_value(&mut value))
+            fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
+                #crate_name::resolver_utils::from_read(Self::read_value(&mut ::std::convert::From::from(value)))
             }
 
             fn read_value(
-                value: &mut ::std::option::Option<#crate_name::Value>,
+                value: &mut #crate_name::resolver_utils::Supplied<'_>,
             ) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
                 #read_object
             }
@@ -541,7 +541,7 @@ fn expand(
         }
         let create = (!object_args.concretes.iter().all(has_table)).then(|| {
             code! {[crate_name, map; input_object_builder]
-                fn __internal_create_type_info_input_object(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
+                fn __internal_create_type_info_input_object(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
                         #crate_name::registry::InputObjectBuilder::new(
                             ::std::borrow::Cow::Borrowed(name),

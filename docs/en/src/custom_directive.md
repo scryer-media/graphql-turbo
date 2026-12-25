@@ -109,6 +109,11 @@ Both macros take `deprecation`, or `deprecation = "the reason"`. The directive h
 `@deprecated` out, as the tools that read it do not know it there.
 
 A dynamic schema gets the definition of a directive with
-`dynamic::SchemaBuilder::type_directive(testDirective)`.
+`dynamic::SchemaBuilder::type_directive(testDirective)`, or with a
+`dynamic::DirectiveDefinition` that is made while the program runs. `finish()` checks
+every `dynamic::Directive` against its definition: the location, and the names, types
+and presence of the arguments. One without a definition is an error. For
+`@deprecated`, `@specifiedBy` and `@oneOf` use the methods `deprecation`,
+`specified_by_url` and `oneof`.
 
 Note: To use a type-system directive with Apollo Federation's `@composeDirective`, see [the federation docs](./apollo_federation#composeDirective)

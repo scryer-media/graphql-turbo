@@ -19,10 +19,16 @@ use crate::{Error, ErrorCode, ObjectType, OutputType, Result, SimpleObject};
 #[graphql(internal, fake)]
 pub struct EmptyFields;
 
-/// Used to specify the edge name.
+/// Used to specify the name and the description of the edge type.
 pub trait EdgeNameType: Send + Sync {
     /// Returns the edge type name.
     fn type_name<T: OutputType>() -> String;
+
+    /// Returns the description of the edge type, or `None` for a type without
+    /// one. `T` is the type of the node.
+    fn description<T: OutputType>() -> Option<Cow<'static, str>> {
+        Some("An edge in a connection.".into())
+    }
 }
 
 /// Name the edge type by default with the default format.
@@ -41,10 +47,16 @@ fn named(node: Cow<'static, str>, what: &str) -> String {
     name
 }
 
-/// Used to specify the connection name.
+/// Used to specify the name and the description of the connection type.
 pub trait ConnectionNameType: Send + Sync {
     /// Returns the connection type name.
     fn type_name<T: OutputType>() -> String;
+
+    /// Returns the description of the connection type, or `None` for a type
+    /// without one. `T` is the type of the node.
+    fn description<T: OutputType>() -> Option<Cow<'static, str>> {
+        Some("One page of a list.".into())
+    }
 }
 
 /// Name the connection type by default with the default format.
@@ -79,9 +91,15 @@ impl NodesFieldSwitcherSealed for DisableNodesField {}
 impl NodesFieldSwitcherSealed for EnableNodesField {}
 
 /// Enable (at compile time) `nodes` field in GQL output of [`Connection`]
+///
+/// The Relay specification allows this field and does not ask for it. It is
+/// there by default.
 pub struct EnableNodesField;
 
 /// Disable (at compile time) `nodes` field in GQL output of [`Connection`]
+///
+/// What is left is what the Relay specification asks for: `pageInfo` and
+/// `edges`, and any additional fields.
 pub struct DisableNodesField;
 
 /// Parses the parameters and executes the query.

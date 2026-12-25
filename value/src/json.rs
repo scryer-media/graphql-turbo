@@ -211,8 +211,16 @@ pub fn from_str<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T> {
     engine::from_str(json).map_err(|err| read_error(&err, json.as_bytes()))
 }
 
-/// Reads a JSON object or list with a visitor, for a value that is read with
-/// limits which are only known at run time.
+/// [`from_str_with`] for bytes.
+pub fn from_slice_with<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result<V::Value> {
+    from_str_with(
+        std::str::from_utf8(json).map_err(|_| Error::refused(json, 0, 0))?,
+        visitor,
+    )
+}
+
+/// Reads a JSON object or list with a visitor, for a value that is read by what is
+/// only known at run time.
 ///
 /// An error of the visitor loses its message, as every error does.
 pub fn from_str_with<'a, V: Visitor<'a>>(json: &'a str, visitor: V) -> Result<V::Value> {
@@ -289,18 +297,40 @@ pub fn write_str(out: &mut Vec<u8>, value: &str) {
 /// Writes JSON as it is.
 #[inline]
 pub(crate) fn write_raw(out: &mut Vec<u8>, json: &[u8]) {
-    // One byte is nearly always one that is written here, such as a bracket.
-    if json.len() < 2 {
-        out.extend_from_slice(json);
+    // Such as a bracket. Copying it as a slice is a call of `memcpy` wherever the
+    // compiler does not see how long it is.
+    if let [byte] = json {
+        out.push(*byte);
     } else {
         escape::append(out, json);
     }
 }
 
 /// Writes an integer.
+pub(crate) fn write_int(out: &mut Vec<u8>, value: i64) {
+    match u64::try_from(value) {
+        Ok(value) => write_uint(out, value),
+        Err(_) => escape::append(out, itoa::Buffer::new().format(value).as_bytes()),
+    }
+}
+
+/// Writes an integer without a sign.
 #[doc(hidden)]
-pub fn write_int(out: &mut Vec<u8>, value: impl itoa::Integer) {
-    write_raw(out, itoa::Buffer::new().format(value).as_bytes());
+pub fn write_uint(out: &mut Vec<u8>, value: u64) {
+    if value < 10 {
+        out.push(b'0' + value as u8);
+    } else if value < 10_000 {
+        // All four digits are made at once, and the zeros before the first one that
+        // counts are shifted out.
+        let value = value as u32;
+        let digits = [value / 1000, value / 100 % 10, value / 10 % 10, value % 10];
+        let digits = u32::from_le_bytes(digits.map(|digit| b'0' + digit as u8));
+        let zeros = u32::from(value < 1000) + u32::from(value < 100);
+        let text = (digits >> (8 * zeros)).to_le_bytes();
+        escape::append_start(out, &text, 4 - zeros as usize);
+    } else {
+        escape::append(out, itoa::Buffer::new().format(value).as_bytes());
+    }
 }
 
 /// Writes a float that is finite.
@@ -603,6 +633,34 @@ mod tests {
             )
         );
         assert_eq!(to_string(&value).unwrap(), text);
+    }
+
+    #[test]
+    fn integers_of_any_length_are_written() {
+        let unsigned = |number: u64| {
+            // What is there already stays.
+            let mut out = b"[".to_vec();
+            write_uint(&mut out, number);
+            String::from_utf8(out).unwrap()
+        };
+        for number in 0..=10_100 {
+            assert_eq!(unsigned(number), format!("[{number}"));
+        }
+        assert_eq!(unsigned(i64::MAX as u64 + 1), "[9223372036854775808");
+        assert_eq!(unsigned(u64::MAX), "[18446744073709551615");
+        for (number, text) in [
+            (0, "0"),
+            (9, "9"),
+            (10, "10"),
+            (-1, "-1"),
+            (-10, "-10"),
+            (i64::MAX, "9223372036854775807"),
+            (i64::MIN, "-9223372036854775808"),
+        ] {
+            let mut out = Vec::new();
+            write_int(&mut out, number);
+            assert_eq!(String::from_utf8(out).unwrap(), text);
+        }
     }
 
     #[test]

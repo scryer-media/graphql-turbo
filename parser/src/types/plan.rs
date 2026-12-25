@@ -2,10 +2,11 @@
 //! query run again does not have to be worked out again.
 
 use std::{
+    borrow::Cow,
     fmt,
     sync::{
         OnceLock,
-        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -31,15 +32,17 @@ struct Node {
 /// fragments taken apart and fields that were selected twice made one.
 pub struct Plan {
     /// The object's type.
-    pub type_name: Box<str>,
+    pub type_name: Cow<'static, str>,
     /// Stands for the table of the object's fields, which every slot counts in.
     pub table: usize,
     /// What to write, in order.
     pub fields: Vec<PlannedField>,
-    /// Whether every field may be written without waiting, and without calling a
-    /// resolver. Turns false for good when one could not be, since the next
-    /// object is likely the same.
-    pub immediate: AtomicBool,
+    /// [`IMMEDIATE`] or [`IMMEDIATE_CHECKED`] if every field may be written without
+    /// waiting, and without calling a resolver. Turns to [`NOT_IMMEDIATE`] for good
+    /// when one could not be, since the next object is likely the same.
+    pub immediate: AtomicU8,
+    /// Whether the length of the response is looked at after each field.
+    pub is_checked: bool,
     /// How many bytes to make room for: about what the last objects took.
     pub size: AtomicUsize,
     /// The same for the futures of its resolvers, if more than one had to wait.
@@ -52,9 +55,8 @@ pub struct Plan {
     pub batches: bool,
     /// Whether one of the fields is a [`Source::Quick`] or a [`Source::Ready`].
     pub calls: bool,
-    /// See [`Plan::settled`]. Zero as long as it is not known, then [`SETTLED`]
-    /// or [`WAITS`].
-    pub settled: AtomicU8,
+    /// See [`Plan::settled`].
+    pub settled: Settled,
     /// Whether an object inside one of these had to wait. Turns true for good
     /// when one had to, since the next one is likely the same.
     pub nested_waits: AtomicBool,
@@ -63,8 +65,79 @@ pub struct Plan {
     pub waits: AtomicBool,
 }
 
+pub const NOT_IMMEDIATE: u8 = 0;
+pub const IMMEDIATE: u8 = 1;
+/// The same for a plan that [is checked](Plan::is_checked).
+pub const IMMEDIATE_CHECKED: u8 = 2;
+/// Whether nothing in an object, or in a field, has to wait. It says so of the types,
+/// not of an object: whether a resolver may wait is in its [`Source`], which is set when
+/// the plan is made. So the answer is one of these for good:
+///
+/// - It never waits: every field is written or has a resolver that returns at once, and
+///   so has every type of object there may be in it. Then the object is written in one
+///   go, its resolvers are called on the way, and nothing is ever polled.
+/// - It may wait, as some field has another source. Then each object has the futures of
+///   its own fields, whether they wait in the end or not.
+///
+/// It is not known as long as a type was not seen that the schema has there. That is
+/// taken for the second, which is right for all objects, so a type that comes late, or
+/// an answer that is found late, costs time and nothing else.
+///
+/// An object is asked about once, before the first of its resolvers is called, and does
+/// what the answer says to its end. What other requests find meanwhile is for the
+/// objects after it. So no object goes from the first to the second, and no field is
+/// left out or resolved twice. This holds because no two Rust types of one name are in a
+/// schema, but for those it was told to allow, which have no [`PlannedField::types`].
+/// Whoever writes an object in one go still has to refuse what waits after all, with an
+/// error, rather than to start over.
+///
+/// Types that never come, as in a list that is always empty, would make every object
+/// look through all plans again. So it is only looked for the first time that it is
+/// asked, the second, the fourth and so on.
+#[derive(Debug, Default)]
+pub struct Settled {
+    /// Zero as long as it is not known, then [`SETTLED`] or [`WAITS`].
+    state: AtomicU8,
+    asked: AtomicU32,
+}
+
 const SETTLED: u8 = 1;
 const WAITS: u8 = 2;
+
+impl Settled {
+    #[inline]
+    fn get(&self, look: impl FnOnce() -> Option<bool>) -> Option<bool> {
+        match self.state.load(Ordering::Relaxed) {
+            SETTLED => Some(true),
+            WAITS => Some(false),
+            _ => {
+                // Which of two threads was first does not matter.
+                let asked = self.asked.load(Ordering::Relaxed).wrapping_add(1);
+                self.asked.store(asked, Ordering::Relaxed);
+                if asked.is_power_of_two() {
+                    self.find(look)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// The same without counting. What looks for something greater asks this, or it
+    /// would take longer with every level.
+    fn find(&self, look: impl FnOnce() -> Option<bool>) -> Option<bool> {
+        match self.state.load(Ordering::Relaxed) {
+            SETTLED => Some(true),
+            WAITS => Some(false),
+            _ => {
+                let found = look()?;
+                let state = if found { SETTLED } else { WAITS };
+                self.state.store(state, Ordering::Relaxed);
+                Some(found)
+            }
+        }
+    }
+}
 
 /// One field of a [`Plan`].
 pub struct PlannedField {
@@ -89,6 +162,11 @@ pub struct PlannedField {
     /// in the schema stands for. Zero if there is no telling, as for a Rust type
     /// that is not from the macros and may give any object.
     pub types: usize,
+    /// See [`PlannedField::settled`].
+    pub settled: Settled,
+    /// Which extensions of the schema do not want to be told of the field. Half of
+    /// the bits say which were asked.
+    pub unwanted: AtomicU64,
 }
 
 impl Plan {
@@ -99,30 +177,18 @@ impl Plan {
     /// that the schema tells. The plans of these are with its selection set.
     #[inline]
     pub fn settled(&self) -> Option<bool> {
-        // It stands for nothing but itself.
-        match self.settled.load(Ordering::Relaxed) {
-            SETTLED => Some(true),
-            WAITS => Some(false),
-            _ => self.settle(),
-        }
+        self.settled.get(|| self.settle())
     }
 
     #[inline(never)]
     fn settle(&self) -> Option<bool> {
         let mut all = Some(true);
         for field in &self.fields {
-            match field.settled() {
+            match field.find_settled() {
                 Some(true) => {}
-                Some(false) => {
-                    all = Some(false);
-                    break;
-                }
+                Some(false) => return Some(false),
                 None => all = None,
             }
-        }
-        if let Some(all) = all {
-            let all = if all { SETTLED } else { WAITS };
-            self.settled.store(all, Ordering::Relaxed);
         }
         all
     }
@@ -130,13 +196,30 @@ impl Plan {
 
 impl PlannedField {
     /// The same for what is in one of the fields.
+    #[inline]
     #[must_use]
     pub fn settled(&self) -> Option<bool> {
+        self.at_once()
+            .unwrap_or_else(|| self.settled.get(|| self.settle()))
+    }
+
+    fn find_settled(&self) -> Option<bool> {
+        self.at_once()
+            .unwrap_or_else(|| self.settled.find(|| self.settle()))
+    }
+
+    /// What there is to say without a look at the plans in it, if that is enough.
+    #[inline]
+    fn at_once(&self) -> Option<Option<bool>> {
         match self.source {
-            Source::Typename | Source::Now(_) | Source::Quick(_) => return Some(true),
-            Source::Ready(_) | Source::Nested(_) if self.types > 0 => {}
-            _ => return Some(false),
+            Source::Typename | Source::Now(_) | Source::Quick(_) => Some(Some(true)),
+            Source::Ready(_) | Source::Nested(_) if self.types > 0 => None,
+            _ => Some(Some(false)),
         }
+    }
+
+    #[inline(never)]
+    fn settle(&self) -> Option<bool> {
         let plans = &self.field.node.selection_set.node.plans;
         let mut all = Some(true);
         let mut types = 0;
@@ -147,7 +230,7 @@ impl PlannedField {
                 .take(at)
                 .any(|it| it.type_name == plan.type_name);
             types += usize::from(!seen);
-            match plan.settled() {
+            match plan.settled.find(|| plan.settle()) {
                 Some(true) => {}
                 Some(false) => return Some(false),
                 None => all = None,
@@ -217,7 +300,8 @@ impl Plans {
         }
     }
 
-    /// The plan for objects of a type, made with `build` the first time.
+    /// The plan for objects of a type, made with `build` the first time. It has to be a
+    /// plan with that `table`.
     ///
     /// # Errors
     ///
@@ -273,17 +357,18 @@ mod tests {
 
     fn plan(type_name: &str, table: usize) -> Result<Plan, ()> {
         Ok(Plan {
-            type_name: type_name.into(),
+            type_name: type_name.to_owned().into(),
             table,
             fields: Vec::new(),
-            immediate: AtomicBool::new(true),
+            immediate: AtomicU8::new(IMMEDIATE),
+            is_checked: false,
             size: AtomicUsize::new(0),
             futures: AtomicUsize::new(0),
             slots: 0,
             plain: 0,
             batches: false,
             calls: false,
-            settled: AtomicU8::new(0),
+            settled: Settled::default(),
             nested_waits: AtomicBool::new(false),
             waits: AtomicBool::new(false),
         })
@@ -308,13 +393,15 @@ mod tests {
             panic!("it is a field");
         };
         PlannedField {
-            key: Key::new("a"),
+            key: Key::new("a", true),
             source,
             parts: Box::default(),
             table: 0,
             guard: false,
             nullable: false,
             types,
+            settled: Settled::default(),
+            unwanted: AtomicU64::new(0),
             field: field.clone(),
         }
     }
@@ -354,13 +441,66 @@ mod tests {
         plans
             .get_or_build(0, || with("A", 0, vec![field(Source::Quick(0), 0)]))
             .unwrap();
-        assert_eq!(outer.settled(), None);
         // Another Rust type of the same name does not count.
         plans.get_or_build(1, || plan("A", 1)).unwrap();
         assert_eq!(outer.settled(), None);
+        // It is not looked for the third time.
+        assert_eq!(outer.settled(), None);
         plans.get_or_build(2, || plan("B", 2)).unwrap();
         assert_eq!(outer.settled(), Some(true));
+    }
 
+    #[test]
+    fn it_is_looked_for_less_and_less_often() {
+        let outer = with("Query", 9, vec![field(Source::Ready(0), 1)]).unwrap();
+        for _ in 0..4 {
+            assert_eq!(outer.settled(), None);
+        }
+        put(&outer, plan("A", 0).unwrap());
+        // The next time is the eighth.
+        for _ in 5..8 {
+            assert_eq!(outer.settled(), None);
+        }
+        assert_eq!(outer.settled(), Some(true));
+        assert_eq!(outer.settled(), Some(true));
+    }
+
+    #[test]
+    fn a_deep_one_is_not_later() {
+        let mut inner = plan("A", 0).unwrap();
+        for table in 1..10 {
+            let outer = with("A", table, vec![field(Source::Ready(0), 1)]).unwrap();
+            put(&outer, inner);
+            inner = outer;
+        }
+        assert_eq!(inner.settled(), Some(true));
+    }
+
+    /// Puts a plan into that of an object around it.
+    fn put(outer: &Plan, inner: Plan) -> &Plan {
+        let table = inner.table;
+        inside(&outer.fields[0])
+            .get_or_build(table, || Ok::<_, ()>(inner))
+            .unwrap()
+    }
+
+    #[test]
+    fn it_is_found_at_the_next_look_at_any_depth() {
+        let one = |name, table| with(name, table, vec![field(Source::Ready(0), 1)]).unwrap();
+        let outer = one("Query", 9);
+        let deep = put(put(&outer, one("B", 1)), one("C", 2));
+        for _ in 0..5 {
+            assert_eq!(outer.settled(), None);
+        }
+        put(deep, plan("D", 3).unwrap());
+        for _ in 6..8 {
+            assert_eq!(outer.settled(), None);
+        }
+        assert_eq!(outer.settled(), Some(true));
+    }
+
+    #[test]
+    fn one_type_that_waits_is_enough() {
         let outer = with("Query", 9, vec![field(Source::Nested(0), 2)]).unwrap();
         inside(&outer.fields[0])
             .get_or_build(0, || with("A", 0, vec![field(Source::Call(0), 0)]))

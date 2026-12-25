@@ -4,18 +4,20 @@
 //! `InputFieldValue` per type of field. The fields of an `InputObject` are read
 //! in `layout`.
 
-use std::{borrow::Cow, mem::take};
+use std::borrow::Cow;
 
-use crate::hash::IndexMap;
-use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts};
+use super::Supplied;
+use crate::{
+    InputType, InputValueError, Name, PathSegment, Value, error::InputErrorParts, hash::IndexMap,
+};
 #[cfg(not(feature = "resolvers"))]
 pub use tuples::{InputFieldValues, table_value};
 
 /// An input object that is being read. It keeps the first error, after which
 /// no more fields are read.
 #[doc(hidden)]
-pub struct InputFields {
-    values: IndexMap<Name, Value>,
+pub struct InputFields<'a, 'v> {
+    value: &'a mut Supplied<'v>,
     type_name: fn() -> Cow<'static, str>,
     error: Option<Box<InputErrorParts>>,
 }
@@ -24,35 +26,32 @@ pub struct InputFields {
 /// left an error, or when the object itself is what is wrong.
 #[doc(hidden)]
 pub fn input_object<T: InputType>(
-    value: Option<Value>,
-    read: impl FnOnce(&mut InputFields) -> Option<T>,
-) -> InputValueResult<T> {
+    value: &mut Supplied<'_>,
+    read: impl FnOnce(&mut InputFields<'_, '_>) -> Option<T>,
+) -> Result<T, Box<InputErrorParts>> {
     let mut fields = input_fields(value, T::type_name);
     match read(&mut fields) {
         Some(object) => Ok(object),
-        None => Err(InputValueError::from_parts(fields.take_error())),
+        None => Err(fields.take_error()),
     }
 }
 
-fn input_fields(value: Option<Value>, type_name: fn() -> Cow<'static, str>) -> InputFields {
-    let (values, error) = match value.unwrap_or_default() {
-        Value::Object(values) => (values, None),
-        value => (
-            IndexMap::default(),
-            Some(InputErrorParts::expected_type(type_name, value)),
-        ),
-    };
+fn input_fields<'a, 'v>(
+    value: &'a mut Supplied<'v>,
+    type_name: fn() -> Cow<'static, str>,
+) -> InputFields<'a, 'v> {
+    let error = (!value.is_object()).then(|| value.unexpected(type_name()));
     InputFields {
-        values,
+        value,
         type_name,
         error,
     }
 }
 
-impl InputFields {
+impl InputFields<'_, '_> {
     /// Whether this is the only field of the object.
     pub fn only(&self, name: &str) -> bool {
-        self.error.is_none() && self.values.len() == 1 && self.values.contains_key(name)
+        self.value.is_only(name)
     }
 
     /// Leaves what a validator says of a field.
@@ -63,10 +62,7 @@ impl InputFields {
     fn take_error(&mut self) -> Box<InputErrorParts> {
         match self.error.take() {
             Some(error) => error,
-            None => InputErrorParts::expected_type(
-                self.type_name,
-                Value::Object(take(&mut self.values)),
-            ),
+            None => self.value.unexpected((self.type_name)()),
         }
     }
 
@@ -84,14 +80,15 @@ impl InputFields {
 
 /// Reads a field. `None` after an error, which [`input_object`] returns.
 #[doc(hidden)]
-pub fn input_field<T: InputType>(fields: &mut InputFields, name: &str) -> Option<T> {
+pub fn input_field<T: InputType>(fields: &mut InputFields<'_, '_>, name: &str) -> Option<T> {
     if fields.error.is_some() {
         return None;
     }
-    match T::parse(fields.values.swap_remove(name)) {
+    match T::read_value(&mut fields.value.field(name)) {
         Ok(value) => Some(value),
-        Err(error) => {
-            fields.set_error(error.at_field(name).parts, T::type_name);
+        Err(mut error) => {
+            error.push_step(PathSegment::Field(name.to_owned()));
+            fields.set_error(error, T::type_name);
             None
         }
     }

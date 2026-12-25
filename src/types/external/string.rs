@@ -1,10 +1,10 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, mem::take};
 
 use crate::{
     InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Scalar,
     ScalarType, Value, registry,
     registry::Registry,
-    resolver_utils::{Returned, View},
+    resolver_utils::{InputErrorParts, Returned, Supplied, View, from_read},
 };
 
 /// The `String` scalar type represents textual data, represented as UTF-8
@@ -16,6 +16,13 @@ impl ScalarType for String {
         match value {
             Value::String(s) => Ok(s),
             _ => Err(InputValueError::expected_type(value)),
+        }
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        match value {
+            Value::String(s) => Ok(s.clone()),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 
@@ -57,10 +64,14 @@ macro_rules! impl_input_string_for_smart_ptr {
             }
 
             fn parse(value: Option<Value>) -> InputValueResult<Self> {
-                let value = value.unwrap_or_default();
+                from_read(Self::read_value(&mut Supplied::from(value)))
+            }
+
+            fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
                 match value {
-                    Value::String(s) => Ok(s.into()),
-                    _ => Err(InputValueError::expected_type(value)),
+                    Supplied::Lent(Value::String(s)) => Ok(s.as_str().into()),
+                    Supplied::Owned(Value::String(s)) => Ok(take(s).into()),
+                    value => Err(value.unexpected(<Self as InputType>::type_name())),
                 }
             }
 

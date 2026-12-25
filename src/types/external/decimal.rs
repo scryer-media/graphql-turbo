@@ -6,8 +6,14 @@ use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, V
 
 #[Scalar(internal, name = "Decimal")]
 impl ScalarType for Decimal {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        match value {
             Value::String(s) => Ok(Decimal::from_str(s)?),
             Value::Number(n) => {
                 // As a whole number first: a float may not hold all its digits.
@@ -19,10 +25,10 @@ impl ScalarType for Decimal {
                 }
                 match n.as_f64() {
                     Some(f) => Decimal::try_from(f).map_err(InputValueError::custom),
-                    None => Err(InputValueError::expected_type(value)),
+                    None => Err(InputValueError::expected_type(value.clone())),
                 }
             }
-            _ => Err(InputValueError::expected_type(value)),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

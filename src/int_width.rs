@@ -2,6 +2,12 @@ use std::cell::Cell;
 
 use crate::Number;
 
+#[cfg(feature = "resolvers")]
+mod own_rules;
+
+#[cfg(feature = "resolvers")]
+pub(crate) use own_rules::{OwnRules, OwnRulesStream};
+
 /// How many bits an `Int` of a schema has. See
 /// [`SchemaBuilder::int_width`](crate::SchemaBuilder::int_width).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

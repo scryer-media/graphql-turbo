@@ -2,112 +2,39 @@
 
 use std::{
     any::{Any, TypeId},
-    fmt::{self, Debug, Display, Formatter},
+    fmt::{Debug, Formatter},
     ops::Deref,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
 use graphql_turbo_parser::types::ConstDirective;
 use graphql_turbo_value::{Value as InputValue, Variables};
-use rustc_hash::{FxBuildHasher, FxHashMap};
-use serde::{
-    Serialize,
-    ser::{SerializeSeq, Serializer},
-};
+
+mod data;
+mod names;
+mod path;
+#[allow(unsafe_code)]
+mod shared;
+
+pub use data::{Data, DataContext, SharedData};
+pub(crate) use names::{find_field, is_same_name, position_of_field};
+pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
 use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, PathSegment,
-    Pos, Positioned, Result, ServerError, ServerResult, UploadValue, Value,
+    Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
     error::{InputErrorParts, input_server_error},
     extensions::Extensions,
     hash::IndexMap,
     int_width::InputRules,
-    parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
+    introspection::KnownSchema,
+    parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet, TypeCondition},
+    resolver_utils::Supplied,
     schema::{IntrospectionMode, SchemaEnv},
+    spent::{Answer, Batch, Spent, Values},
+    validation::Limits,
 };
-
-/// Data related functions of the context.
-pub trait DataContext<'a> {
-    /// Gets the global data defined in the `Context` or `Schema`.
-    ///
-    /// If both `Schema` and `Query` have the same data type, the data in the
-    /// `Query` is obtained.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `Error` if the specified type data does not exist.
-    fn data<D: Any + Send + Sync>(&self) -> Result<&'a D>;
-
-    /// Gets the global data defined in the `Context` or `Schema`.
-    ///
-    /// # Panics
-    ///
-    /// It will panic if the specified data type does not exist.
-    fn data_unchecked<D: Any + Send + Sync>(&self) -> &'a D;
-
-    /// Gets the global data defined in the `Context` or `Schema` or `None` if
-    /// the specified type data does not exist.
-    fn data_opt<D: Any + Send + Sync>(&self) -> Option<&'a D>;
-}
-
-/// Schema/Context data.
-///
-/// This is a type map, allowing you to store anything inside it.
-#[derive(Default)]
-pub struct Data(FxHashMap<TypeId, Box<dyn Any + Sync + Send>>);
-
-impl Deref for Data {
-    type Target = FxHashMap<TypeId, Box<dyn Any + Sync + Send>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Data {
-    /// Insert data.
-    pub fn insert<D: Any + Send + Sync>(&mut self, data: D) {
-        self.0.insert(TypeId::of::<D>(), Box::new(data));
-    }
-
-    pub(crate) fn merge(&mut self, other: Data) {
-        self.0.extend(other.0);
-    }
-}
-
-impl Debug for Data {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        f.debug_tuple("Data").finish()
-    }
-}
-
-/// The data of a connection or a request, for all that runs for it. Most have
-/// none, which takes no memory.
-#[doc(hidden)]
-#[derive(Clone, Default)]
-pub struct SharedData(Option<Arc<Data>>);
-
-impl Deref for SharedData {
-    type Target = Data;
-
-    fn deref(&self) -> &Data {
-        static NONE: Data = Data(FxHashMap::with_hasher(FxBuildHasher));
-        self.0.as_deref().unwrap_or(&NONE)
-    }
-}
-
-impl From<Data> for SharedData {
-    fn from(data: Data) -> Self {
-        Self((!data.is_empty()).then(|| Arc::new(data)))
-    }
-}
-
-impl From<Arc<Data>> for SharedData {
-    fn from(data: Arc<Data>) -> Self {
-        Self((!data.is_empty()).then_some(data))
-    }
-}
 
 /// Context for `SelectionSet`
 pub type ContextSelectionSet<'a> = ContextBase<'a, &'a Positioned<SelectionSet>>;
@@ -117,142 +44,6 @@ pub type Context<'a> = ContextBase<'a, &'a Positioned<Field>>;
 
 /// Context object for execute directive.
 pub type ContextDirective<'a> = ContextBase<'a, &'a Positioned<Directive>>;
-
-/// A segment in the path to the current query.
-///
-/// This is a borrowed form of [`PathSegment`](enum.PathSegment.html) used
-/// during execution instead of passed back when errors occur.
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(untagged)]
-pub enum QueryPathSegment<'a> {
-    /// We are currently resolving an element in a list.
-    Index(usize),
-    /// We are currently resolving a field in an object.
-    Name(&'a str),
-}
-
-/// A path to the current query.
-///
-/// The path is stored as a kind of reverse linked list.
-#[derive(Debug, Clone, Copy)]
-pub struct QueryPathNode<'a> {
-    /// The parent node to this, if there is one.
-    pub parent: Option<&'a QueryPathNode<'a>>,
-
-    /// The current path segment being resolved.
-    pub segment: QueryPathSegment<'a>,
-}
-
-impl serde::Serialize for QueryPathNode<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(None)?;
-        self.try_for_each(|segment| seq.serialize_element(segment))?;
-        seq.end()
-    }
-}
-
-impl Display for QueryPathNode<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let mut first = true;
-        self.try_for_each(|segment| {
-            if !first {
-                write!(f, ".")?;
-            }
-            first = false;
-
-            match segment {
-                QueryPathSegment::Index(idx) => write!(f, "{}", *idx),
-                QueryPathSegment::Name(name) => write!(f, "{}", name),
-            }
-        })
-    }
-}
-
-impl<'a> QueryPathNode<'a> {
-    /// Get the current field name.
-    ///
-    /// This traverses all the parents of the node until it finds one that is a
-    /// field name.
-    pub fn field_name(&self) -> &str {
-        std::iter::once(self)
-            .chain(self.parents())
-            .find_map(|node| match node.segment {
-                QueryPathSegment::Name(name) => Some(name),
-                QueryPathSegment::Index(_) => None,
-            })
-            .unwrap()
-    }
-
-    /// Get the path represented by `Vec<String>`; numbers will be stringified.
-    #[must_use]
-    pub fn to_string_vec(self) -> Vec<String> {
-        let mut res = Vec::new();
-        self.for_each(|s| {
-            res.push(match s {
-                QueryPathSegment::Name(name) => (*name).to_string(),
-                QueryPathSegment::Index(idx) => idx.to_string(),
-            });
-        });
-        res
-    }
-
-    /// Iterate over the parents of the node.
-    pub fn parents(&self) -> Parents<'_> {
-        Parents(self)
-    }
-
-    pub(crate) fn for_each<F: FnMut(&QueryPathSegment<'a>)>(&self, mut f: F) {
-        let _ = self.try_for_each::<std::convert::Infallible, _>(|segment| {
-            f(segment);
-            Ok(())
-        });
-    }
-
-    pub(crate) fn try_for_each<E, F: FnMut(&QueryPathSegment<'a>) -> Result<(), E>>(
-        &self,
-        mut f: F,
-    ) -> Result<(), E> {
-        self.try_for_each_ref(&mut f)
-    }
-
-    fn try_for_each_ref<E, F: FnMut(&QueryPathSegment<'a>) -> Result<(), E>>(
-        &self,
-        f: &mut F,
-    ) -> Result<(), E> {
-        if let Some(parent) = &self.parent {
-            parent.try_for_each_ref(f)?;
-        }
-        f(&self.segment)
-    }
-}
-
-/// An iterator over the parents of a
-/// [`QueryPathNode`](struct.QueryPathNode.html).
-#[derive(Debug, Clone)]
-pub struct Parents<'a>(&'a QueryPathNode<'a>);
-
-impl<'a> Parents<'a> {
-    /// Get the current query path node, which the next call to `next` will get
-    /// the parents of.
-    #[must_use]
-    pub fn current(&self) -> &'a QueryPathNode<'a> {
-        self.0
-    }
-}
-
-impl<'a> Iterator for Parents<'a> {
-    type Item = &'a QueryPathNode<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let parent = self.0.parent;
-        if let Some(parent) = parent {
-            self.0 = parent;
-        }
-        parent
-    }
-}
-
-impl std::iter::FusedIterator for Parents<'_> {}
 
 /// Query context.
 ///
@@ -273,21 +64,60 @@ pub struct ContextBase<'a, T> {
     pub execute_data: Option<&'a Data>,
 }
 
+/// What few requests have. The state of all others has a pointer less for each.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Seldom {
+    /// Where the `__schema` of the query is, if it is always the same.
+    known_schema: Option<Arc<KnownSchema>>,
+    uploads: Vec<Arc<UploadValue>>,
+}
+
+impl Seldom {
+    /// `None` if the request has nothing of it.
+    pub(crate) fn new(
+        known_schema: Option<Arc<KnownSchema>>,
+        uploads: Vec<Arc<UploadValue>>,
+    ) -> Option<Box<Self>> {
+        (known_schema.is_some() || !uploads.is_empty()).then(|| {
+            Box::new(Self {
+                known_schema,
+                uploads,
+            })
+        })
+    }
+}
+
 #[doc(hidden)]
 pub struct QueryEnvInner {
     pub extensions: Extensions,
     pub variables: Variables,
     pub prepared: Prepared,
-    pub uploads: Vec<Arc<UploadValue>>,
-    /// Most requests set none, so there is only a pointer until one does.
-    pub http_headers: Mutex<Option<Box<http::HeaderMap>>>,
+    pub seldom: Option<Box<Seldom>>,
+    /// Most requests set none, and then there is nothing to lock.
+    pub http_headers: OnceLock<Box<Mutex<http::HeaderMap>>>,
     pub introspection_mode: IntrospectionMode,
-    pub errors: Mutex<Vec<ServerError>>,
+    /// Whether there are so many fields that the length of the response is looked
+    /// at after each, and not only after each item of a list.
+    pub(crate) has_many_fields: bool,
+    pub(crate) answer: Answer,
+    /// What the other requests of the same batch use up as well.
+    pub(crate) batch: Option<Arc<Batch>>,
 }
 
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Mutex<Vec<ServerError>>>>);
+pub struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Answer>>);
+
+impl QueryEnvInner {
+    pub(crate) fn known_schema(&self) -> Option<&KnownSchema> {
+        self.seldom.as_deref()?.known_schema.as_deref()
+    }
+
+    pub(crate) fn uploads(&self) -> &[Arc<UploadValue>] {
+        self.seldom.as_deref().map_or(&[], |seldom| &seldom.uploads)
+    }
+}
 
 impl Deref for QueryEnv {
     type Target = QueryEnvInner;
@@ -298,10 +128,21 @@ impl Deref for QueryEnv {
 }
 
 impl QueryEnvInner {
+    /// The headers, also after a panic in [`http::HeaderMap`], which has one about
+    /// a name that is none before it changes anything.
+    fn headers(&self) -> MutexGuard<'_, http::HeaderMap> {
+        self.http_headers
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The headers that the resolvers set, which are the ones of the response.
     pub(crate) fn take_http_headers(&self) -> http::HeaderMap {
-        let headers = self.http_headers.lock().unwrap().take();
-        headers.map_or_else(Default::default, |headers| *headers)
+        match self.http_headers.get() {
+            Some(_) => std::mem::take(&mut *self.headers()),
+            None => Default::default(),
+        }
     }
 }
 
@@ -311,13 +152,54 @@ impl QueryEnv {
         QueryEnv(Arc::new(inner), None)
     }
 
-    // Share request metadata/uploads, but never another event's completion errors.
-    pub(crate) fn with_fresh_errors(&self) -> Self {
-        Self(self.0.clone(), Some(Arc::default()))
+    // Share request metadata/uploads, but never another event's completion errors,
+    // or what it used up.
+    pub(crate) fn with_fresh_answer(&self) -> Self {
+        let answer = Answer::for_event(&self.0.answer);
+        Self(self.0.clone(), Some(Arc::new(answer)))
     }
 
-    pub(crate) fn errors(&self) -> &Mutex<Vec<ServerError>> {
-        self.1.as_deref().unwrap_or(&self.0.errors)
+    /// Has the same environment for the next event. Nothing of the last one is there
+    /// any more: its context was borrowed from here.
+    pub(crate) fn restart_answer(&self) {
+        self.answer().restart();
+    }
+
+    fn answer(&self) -> &Answer {
+        self.1.as_deref().unwrap_or(&self.0.answer)
+    }
+
+    /// Where it is counted what is used up.
+    pub(crate) fn spent(&self) -> &Spent {
+        match (&self.1, &self.0.batch) {
+            (Some(answer), _) => &answer.spent,
+            (None, Some(batch)) => &batch.spent,
+            (None, None) => &self.0.answer.spent,
+        }
+    }
+
+    /// Notes some more of the response.
+    #[inline]
+    pub(crate) fn add_bytes(&self, count: usize) {
+        match (&self.1, &self.0.batch) {
+            (Some(answer), _) => answer.spent.add_own_bytes(count),
+            (None, Some(batch)) => batch.spent.add_bytes(count),
+            (None, None) => self.0.answer.spent.add_own_bytes(count),
+        }
+    }
+
+    pub(crate) fn add_error(&self, schema_env: &SchemaEnv, error: ServerError) {
+        let limits = &schema_env.limits;
+        self.answer().add_error(self.spent(), limits, error);
+    }
+
+    /// Moves the errors of the fields to the response, or refuses it if there is
+    /// more than the schema allows.
+    pub(crate) fn finish(&self, schema_env: &SchemaEnv, response: &mut Response) {
+        let (limits, operation) = (&schema_env.limits, &self.0.prepared);
+        let (spent, is_event) = (self.spent(), self.1.is_some());
+        self.answer()
+            .finish(response, spent, limits, operation, is_event);
     }
 
     #[doc(hidden)]
@@ -425,7 +307,15 @@ impl<'a, T> ContextBase<'a, T> {
     /// When implementing `OutputType`, if an error occurs, call this function
     /// to report this error and return `Value::Null`.
     pub fn add_error(&self, error: ServerError) {
-        self.query_env.errors().lock().unwrap().push(error);
+        self.query_env.add_error(self.schema_env, error);
+    }
+
+    /// Reports an error of a field that is null because of it. If that was one too
+    /// many, the whole operation ends.
+    #[cold]
+    pub(crate) fn add_error_for_null(&self, error: ServerError) -> ServerResult<()> {
+        self.add_error(error);
+        self.query_env.spent().check(&self.schema_env.limits)
     }
 
     /// Gets the global data defined in the `Context` or `Schema`.
@@ -458,12 +348,20 @@ impl<'a, T> ContextBase<'a, T> {
     /// Gets the global data defined in the `Context` or `Schema` or `None` if
     /// the specified type data does not exist.
     pub fn data_opt<D: Any + Send + Sync>(&self) -> Option<&'a D> {
-        self.execute_data
-            .as_ref()
-            .and_then(|execute_data| execute_data.get(&TypeId::of::<D>()))
-            .or_else(|| self.query_env.extensions.data(&TypeId::of::<D>()))
-            .or_else(|| self.schema_env.data.0.get(&TypeId::of::<D>()))
-            .and_then(|d| d.downcast_ref::<D>())
+        // Matches, as each closure would be one more function per type.
+        let ty = TypeId::of::<D>();
+        let of_field = match self.execute_data {
+            Some(data) => data.get(&ty),
+            None => None,
+        };
+        let data = match of_field {
+            Some(data) => data,
+            None => match self.query_env.extensions.data(&ty) {
+                Some(data) => data,
+                None => self.schema_env.data.get(&ty)?,
+            },
+        };
+        data.downcast_ref()
     }
 
     /// Returns whether the HTTP header `key` is currently set on the response
@@ -492,12 +390,8 @@ impl<'a, T> ContextBase<'a, T> {
     /// }
     /// ```
     pub fn http_header_contains(&self, key: impl http::header::AsHeaderName) -> bool {
-        self.query_env
-            .http_headers
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|headers| headers.contains_key(key))
+        let env = &self.query_env;
+        env.http_headers.get().is_some() && env.headers().contains_key(key)
     }
 
     /// Sets a HTTP header to response.
@@ -547,12 +441,7 @@ impl<'a, T> ContextBase<'a, T> {
         value: impl TryInto<http::HeaderValue>,
     ) -> Option<http::HeaderValue> {
         if let Ok(value) = value.try_into() {
-            self.query_env
-                .http_headers
-                .lock()
-                .unwrap()
-                .get_or_insert_default()
-                .insert(name, value)
+            self.query_env.headers().insert(name, value)
         } else {
             None
         }
@@ -599,12 +488,7 @@ impl<'a, T> ContextBase<'a, T> {
         value: impl TryInto<http::HeaderValue>,
     ) -> bool {
         if let Ok(value) = value.try_into() {
-            self.query_env
-                .http_headers
-                .lock()
-                .unwrap()
-                .get_or_insert_default()
-                .append(name, value)
+            self.query_env.headers().append(name, value)
         } else {
             false
         }
@@ -612,9 +496,11 @@ impl<'a, T> ContextBase<'a, T> {
 
     pub(crate) fn resolve_input_value(
         &self,
-        value: Positioned<InputValue>,
+        value: &Positioned<InputValue>,
     ) -> ServerResult<Option<Value>> {
-        self.query_env.resolve_input_value(value.node, value.pos)
+        self.query_env
+            .resolve_input_value(&self.schema_env.limits, &value.node, value.pos)
+            .map_err(|err| *err)
     }
 
     #[doc(hidden)]
@@ -639,23 +525,20 @@ impl<'a, T> ContextBase<'a, T> {
 
 type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
 
-/// An argument that is not parsed yet. Generated code asks for arguments of a lot
-/// of types, and only [`arg_or`](crate::resolver_utils::arg_or) is compiled for each. It is long if it
-/// moves something out of `self`, as the compiler then notes what is left to drop.
+/// What is known of an argument while its value is parsed. The value itself is
+/// passed by itself: generated code asks for arguments of a lot of types, and has
+/// to drop whatever it is given.
+#[derive(Default)]
 pub(crate) struct Argument {
     pos: Pos,
-    /// `None` if the query, or the variable it names, leaves it out.
-    value: Option<Value>,
-    /// Whether the default of the argument stands for it.
+    /// Whether the query, or the variable it names, leaves it out.
     is_absent: bool,
-    /// Why there is no value.
-    err: Option<Box<ServerError>>,
-    rules: InputRules,
-    /// The rules that were those of this thread before the value was parsed.
+    /// The rules that were those of this thread before the value was found.
     before: Option<InputRules>,
 }
 
 impl Drop for Argument {
+    #[inline]
     fn drop(&mut self) {
         if let Some(before) = self.before {
             before.enter();
@@ -664,68 +547,64 @@ impl Drop for Argument {
 }
 
 impl Argument {
-    pub(crate) fn new(pos: Pos, value: ServerResult<Option<Value>>, rules: InputRules) -> Self {
-        let (value, err) = match value {
-            Ok(value) => (value, None),
-            Err(err) => (None, Some(Box::new(err))),
-        };
+    pub(crate) fn new(pos: Pos) -> Self {
         Self {
             pos,
-            value,
-            is_absent: false,
-            err,
-            rules,
-            before: None,
+            ..Self::default()
         }
     }
 
-    /// The value to parse. The rules of the schema are those of this thread until
-    /// this is dropped. The default ones are there already, and asking for them
-    /// takes less than the variable of a thread.
-    pub(crate) fn take(&mut self) -> Option<Value> {
-        if self.rules != InputRules::DEFAULT {
-            self.before = Some(self.rules.enter());
+    /// Makes the rules of the schema those of this thread, until this is dropped.
+    /// The default ones are there already, and asking for them takes less than the
+    /// variable of a thread.
+    pub(crate) fn enter(&mut self, rules: InputRules) {
+        if rules != InputRules::DEFAULT {
+            self.before = Some(rules.enter());
         }
-        self.value.take()
     }
 
+    /// The value that a query gives for an argument, `None` if it leaves it out. With an
+    /// `env` that has its variables, what is written in the query is read there.
+    #[inline]
+    pub(crate) fn find<'v>(
+        &mut self,
+        value: Option<&'v Positioned<InputValue>>,
+        env: Option<&'v QueryEnv>,
+        variable: &FindVariable<'_, 'v>,
+        values: impl FnOnce() -> Values<'v>,
+        rules: InputRules,
+    ) -> Result<Supplied<'v>, Box<ServerError>> {
+        self.enter(rules);
+        let Some(value) = value else {
+            self.is_absent = true;
+            return Ok(Supplied::Absent);
+        };
+        self.pos = value.pos;
+        let value = read_input_value(&value.node, value.pos, env, values, variable);
+        self.is_absent = matches!(value, Ok(Supplied::Absent));
+        value
+    }
+
+    #[inline]
     pub(crate) const fn is_absent(&self) -> bool {
         self.is_absent
-    }
-
-    /// Why there is no value to parse.
-    #[inline]
-    pub(crate) fn failed(&mut self) -> Option<Box<ServerError>> {
-        self.err.take()
     }
 
     /// The value is not one of the type.
     #[cold]
     #[inline(never)]
+    #[expect(
+        clippy::boxed_local,
+        reason = "the callers hand over the box they hold, which keeps them small"
+    )]
     pub(crate) fn refused(&self, parts: Box<InputErrorParts>) -> Box<ServerError> {
         Box::new(input_server_error(*parts, self.pos))
     }
 
-    /// The value that a query gives for an argument, if it names the argument.
-    pub(crate) fn find(
-        value: Option<&Positioned<InputValue>>,
-        variable: &FindVariable<'_>,
-        rules: InputRules,
-    ) -> Self {
-        let mut argument = match value {
-            Some(value) => Self::new(
-                value.pos,
-                resolve_input_value(value.node.clone(), value.pos, variable),
-                rules,
-            ),
-            None => Self::new(Pos::default(), Ok(None), rules),
-        };
-        argument.is_absent = argument.value.is_none() && argument.err.is_none();
-        argument
-    }
-
+    /// Parses a value that was found for this.
     pub(crate) fn parse<T: InputType>(
-        mut self,
+        &self,
+        value: Result<Supplied<'_>, Box<ServerError>>,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
         if self.is_absent
@@ -733,117 +612,257 @@ impl Argument {
         {
             return Ok((self.pos, default()));
         }
-        if let Some(err) = self.failed() {
-            return Err(*err);
-        }
-        match T::parse(self.take()) {
-            Ok(value) => Ok((self.pos, value)),
-            Err(err) => Err(*self.refused(err.parts)),
+        match value {
+            Ok(mut value) => match T::read_value(&mut value) {
+                Ok(value) => Ok((self.pos, value)),
+                Err(err) => Err(*self.refused(err)),
+            },
+            Err(err) => Err(*err),
         }
     }
 }
 
+/// `limits` are those of the schema.
 impl QueryEnv {
-    fn argument(&self, arguments: &Arguments, name: &str, rules: InputRules) -> Argument {
+    /// The value that a query gives for an argument, `None` if it leaves it out.
+    #[inline]
+    fn argument<'v>(
+        &'v self,
+        limits: &Limits,
+        arguments: &'v Arguments,
+        name: &str,
+        rules: InputRules,
+        argument: &mut Argument,
+    ) -> Result<Supplied<'v>, Box<ServerError>> {
         let value = arguments
             .iter()
-            .find(|(it, _)| it.node.as_str() == name)
+            .find(|(it, _)| is_same_name(it.node.as_str(), name))
             .map(|(_, value)| value);
-        Argument::find(value, &|name, pos| self.var_value(name, pos), rules)
+        let variable = |name: &str, pos| self.var_value(limits, name, pos);
+        argument.find(value, Some(self), &variable, || self.values(limits), rules)
+    }
+
+    /// The value of a variable, without looking whether there is to be one.
+    #[inline]
+    pub(crate) fn value_of(&self, name: &str) -> Option<&Value> {
+        let def = &self.prepared.variable(name)?.node;
+        self.variables
+            .get(&def.name.node)
+            .or_else(|| def.default_value.as_ref().map(|value| &value.node))
     }
 
     /// All arguments as one object.
-    fn arguments_as_object(&self, arguments: &Arguments) -> ServerResult<Option<Value>> {
+    fn arguments_as_object(
+        &self,
+        limits: &Limits,
+        arguments: &Arguments,
+    ) -> Result<Supplied<'static>, Box<ServerError>> {
         let mut object = IndexMap::default();
         for (name, value) in arguments {
             // Skip omitted variable-backed arguments so input objects can observe
             // `Undefined`.
-            if let Some(value) = self.resolve_input_value(value.node.clone(), value.pos)? {
+            if let Some(value) = self.resolve_input_value(limits, &value.node, value.pos)? {
                 object.insert(name.node.clone(), value);
             }
         }
-        Ok(Some(Value::Object(object)))
+        Ok(Supplied::Owned(Value::Object(object)))
     }
 
-    fn var_value(&self, name: &str, pos: Pos) -> ServerResult<Option<Value>> {
-        let def = self.prepared.variable(name).ok_or_else(|| {
-            ServerError::coded(
+    /// The value of a variable, `None` if the request leaves it out.
+    fn var_value(
+        &self,
+        limits: &Limits,
+        name: &str,
+        pos: Pos,
+    ) -> Result<Option<&Value>, Box<ServerError>> {
+        let Some(def) = self.prepared.variable(name) else {
+            return Err(Box::new(ServerError::coded(
                 ErrorCode::BadUserInput,
                 format!("Variable {} is not defined.", crate::echo(&name)),
                 Some(pos),
-            )
-        })?;
+            )));
+        };
 
         // Preserve omitted variables as `None`; only explicit variable defaults become
         // values.
-        Ok(self
+        let value = self
             .variables
             .get(&def.node.name.node)
-            .cloned()
-            .or_else(|| {
-                def.node
-                    .default_value
-                    .as_ref()
-                    .map(|value| value.node.clone())
-            }))
+            .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
+        if let Some(value) = value {
+            let values = self.values(limits);
+            if !values.spend(value) {
+                return Err(Box::new(values.error(Some(pos))));
+            }
+        }
+        Ok(value)
     }
 
-    fn resolve_input_value(&self, value: InputValue, pos: Pos) -> ServerResult<Option<Value>> {
-        resolve_input_value(value, pos, &|name, pos| self.var_value(name, pos))
+    #[inline]
+    fn values(&self, limits: &Limits) -> Values<'_> {
+        // Those of a batch are counted when it starts.
+        let variables = (self.1.is_some() || self.0.batch.is_none()).then_some(&self.variables);
+        Values::new(self.spent(), limits.input_values, variables)
+    }
+
+    fn resolve_input_value(
+        &self,
+        limits: &Limits,
+        value: &InputValue,
+        pos: Pos,
+    ) -> Result<Option<Value>, Box<ServerError>> {
+        read_input_value(value, pos, None, || self.values(limits), &|name, pos| {
+            self.var_value(limits, name, pos)
+        })
+        .map(|mut value| value.take())
     }
 }
 
 /// Gives the value of a variable, `None` if the request leaves it out.
-type FindVariable<'a> = dyn Fn(&str, Pos) -> ServerResult<Option<Value>> + 'a;
+type FindVariable<'a, 'v> = dyn Fn(&str, Pos) -> Result<Option<&'v Value>, Box<ServerError>> + 'a;
 
-fn resolve_input_value(
-    value: InputValue,
+/// Whether it is not worth counting whatever it is, without its variables.
+fn is_one_value(value: &InputValue) -> bool {
+    !matches!(
+        value,
+        InputValue::String(_) | InputValue::List(_) | InputValue::Object(_)
+    )
+}
+
+/// Counts what is written in a value, and copies it. A variable is lent, and with an
+/// `env` a list or an object is not copied either.
+fn read_input_value<'v>(
+    value: &'v InputValue,
     pos: Pos,
-    variable: &FindVariable<'_>,
-) -> ServerResult<Option<Value>> {
-    Ok(match value {
-        InputValue::Variable(name) => variable(&name, pos)?,
-        InputValue::Null => Some(Value::Null),
-        InputValue::Number(num) => Some(Value::Number(num)),
-        InputValue::String(value) => Some(Value::String(value)),
-        InputValue::Boolean(value) => Some(Value::Boolean(value)),
-        InputValue::Binary(value) => Some(Value::Binary(value)),
-        InputValue::Enum(value) => Some(Value::Enum(value)),
-        InputValue::List(items) => {
-            let mut resolved_items = Vec::with_capacity(items.len());
-            for item in items {
-                // Lists still need a concrete slot value, so omitted entries become `null`.
-                resolved_items
-                    .push(resolve_input_value(item, pos, variable)?.unwrap_or(Value::Null));
-            }
-            Some(Value::List(resolved_items))
+    env: Option<&'v QueryEnv>,
+    values: impl FnOnce() -> Values<'v>,
+    variable: &FindVariable<'_, 'v>,
+) -> Result<Supplied<'v>, Box<ServerError>> {
+    // Most are one of these, for which this is all.
+    match value {
+        InputValue::Variable(name) => {
+            return Ok(variable(name, pos)?.map_or(Supplied::Absent, Supplied::Lent));
         }
-        InputValue::Object(object) => {
-            let mut resolved_object =
-                IndexMap::with_capacity_and_hasher(object.len(), Default::default());
-            for (name, value) in object {
-                // Omit object fields whose variables were not provided.
-                if let Some(value) = resolve_input_value(value, pos, variable)? {
-                    resolved_object.insert(name, value);
-                }
-            }
-            Some(Value::Object(resolved_object))
+        InputValue::Number(number) => return Ok(Supplied::Owned(Value::Number(number.clone()))),
+        InputValue::Boolean(value) => return Ok(Supplied::Owned(Value::Boolean(*value))),
+        _ => {}
+    }
+    if !is_one_value(value) {
+        let values = values();
+        if !values.spend_literal(value) {
+            return Err(Box::new(values.error(Some(pos))));
         }
-    })
+        if let InputValue::String(text) = value {
+            return Ok(Supplied::Owned(Value::String(text.clone())));
+        }
+        if let Some(env) = env {
+            check_variables(value, pos, variable)?;
+            return Ok(Supplied::written(value, env));
+        }
+    }
+    resolve_input_value(value, pos, variable).map(Supplied::from)
+}
+
+/// Counts the variables in a value, each as often as it is there. It is an error if
+/// there is no such variable.
+fn check_variables(
+    value: &InputValue,
+    pos: Pos,
+    variable: &FindVariable<'_, '_>,
+) -> Result<(), Box<ServerError>> {
+    match value {
+        InputValue::Variable(name) => variable(name, pos).map(drop),
+        InputValue::List(items) => items
+            .iter()
+            .try_for_each(|item| check_variables(item, pos, variable)),
+        InputValue::Object(fields) => fields
+            .values()
+            .try_for_each(|value| check_variables(value, pos, variable)),
+        _ => Ok(()),
+    }
+}
+
+/// A copy of what is written in the query, `None` for a variable that is left out.
+pub(crate) fn copy_of_written(value: &InputValue, env: &QueryEnv) -> Option<Value> {
+    let variable: &FindVariable<'_, '_> = &|name, _| Ok(env.value_of(name));
+    resolve_input_value(value, Pos::default(), variable)
+        .ok()
+        .flatten()
+}
+
+/// A copy of the value, with those of the variables in it.
+fn resolve_input_value(
+    value: &InputValue,
+    pos: Pos,
+    variable: &FindVariable<'_, '_>,
+) -> Result<Option<Value>, Box<ServerError>> {
+    Ok(Some(match value {
+        InputValue::Variable(name) => return Ok(variable(name, pos)?.cloned()),
+        InputValue::Null => Value::Null,
+        InputValue::Number(value) => Value::Number(value.clone()),
+        InputValue::String(value) => Value::String(value.clone()),
+        InputValue::Boolean(value) => Value::Boolean(*value),
+        InputValue::Binary(value) => Value::Binary(value.clone()),
+        InputValue::Enum(value) => Value::Enum(value.clone()),
+        InputValue::List(items) => resolve_input_list(items, pos, variable)?,
+        InputValue::Object(fields) => resolve_input_object(fields, pos, variable)?,
+    }))
+}
+
+// These are apart from the scalars, which need no room for what they hold.
+#[inline(never)]
+fn resolve_input_list(
+    items: &[InputValue],
+    pos: Pos,
+    variable: &FindVariable<'_, '_>,
+) -> Result<Value, Box<ServerError>> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        // Lists still need a concrete slot value, so omitted entries become `null`.
+        values.push(resolve_input_value(item, pos, variable)?.unwrap_or_default());
+    }
+    Ok(Value::List(values))
+}
+
+#[inline(never)]
+fn resolve_input_object(
+    fields: &IndexMap<Name, InputValue>,
+    pos: Pos,
+    variable: &FindVariable<'_, '_>,
+) -> Result<Value, Box<ServerError>> {
+    let mut values = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
+    for (name, value) in fields {
+        // Omit object fields whose variables were not provided.
+        if let Some(value) = resolve_input_value(value, pos, variable)? {
+            values.insert(name.clone(), value);
+        }
+    }
+    Ok(Value::Object(values))
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
-    pub(crate) fn argument(&self, name: &str) -> Argument {
+    pub(crate) fn argument(
+        &self,
+        name: &str,
+        argument: &mut Argument,
+    ) -> Result<Supplied<'_>, Box<ServerError>> {
         let rules = self.schema_env.registry.input;
-        self.query_env
-            .argument(&self.item.node.arguments, name, rules)
+        self.query_env.argument(
+            &self.schema_env.limits,
+            &self.item.node.arguments,
+            name,
+            rules,
+            argument,
+        )
     }
 
     /// What is wrong with the value of an argument.
     #[doc(hidden)]
     pub fn arg_error<T: InputType>(&self, name: &str, err: InputValueError<T>) -> ServerError {
         let arguments = &self.item.node.arguments;
-        let argument = arguments.iter().find(|(it, _)| it.node.as_str() == name);
+        let argument = arguments
+            .iter()
+            .find(|(it, _)| is_same_name(it.node.as_str(), name));
         err.into_server_error(argument.map(|(_, value)| value.pos).unwrap_or_default())
     }
 
@@ -853,15 +872,19 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
-        self.argument(name).parse(default)
+        let mut argument = Argument::default();
+        let value = self.argument(name, &mut argument);
+        argument.parse(value, default)
     }
 
     #[doc(hidden)]
     pub fn oneof_param_value<T: OneofObjectType>(&self) -> ServerResult<(Pos, T)> {
         let object = self
             .query_env
-            .arguments_as_object(&self.item.node.arguments);
-        Argument::new(self.item.pos, object, self.schema_env.registry.input).parse(None)
+            .arguments_as_object(&self.schema_env.limits, &self.item.node.arguments);
+        let mut argument = Argument::new(self.item.pos);
+        argument.enter(self.schema_env.registry.input);
+        argument.parse(object, None)
     }
 
     /// Creates a uniform interface to inspect the forthcoming selections.
@@ -950,15 +973,25 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
             fragments: &self.query_env.prepared.fragments,
             field: &self.item.node,
             context: self,
+            on: None,
         }
     }
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
-    fn argument(&self, name: &str) -> Argument {
+    fn argument(
+        &self,
+        name: &str,
+        argument: &mut Argument,
+    ) -> Result<Supplied<'_>, Box<ServerError>> {
         let rules = self.schema_env.registry.input;
-        self.query_env
-            .argument(&self.item.node.arguments, name, rules)
+        self.query_env.argument(
+            &self.schema_env.limits,
+            &self.item.node.arguments,
+            name,
+            rules,
+            argument,
+        )
     }
 
     #[doc(hidden)]
@@ -967,7 +1000,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
-        self.argument(name).parse(default)
+        let mut argument = Argument::default();
+        let value = self.argument(name, &mut argument);
+        argument.parse(value, default)
     }
 }
 
@@ -977,6 +1012,37 @@ pub struct SelectionField<'a> {
     pub(crate) fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     pub(crate) field: &'a Field,
     pub(crate) context: &'a Context<'a>,
+    /// The type whose selections are asked for, or all of them.
+    pub(crate) on: Option<&'a str>,
+}
+
+/// The selections in a fragment on `condition`, if these are for objects of the
+/// type that is asked for.
+pub(crate) fn selected_on<'a>(
+    context: &Context<'_>,
+    on: Option<&str>,
+    condition: Option<&Positioned<TypeCondition>>,
+    selection_set: &'a Positioned<SelectionSet>,
+) -> &'a [Positioned<Selection>] {
+    match is_about(context, on, condition) {
+        true => &selection_set.node.items,
+        false => &[],
+    }
+}
+
+/// Whether a fragment on `condition` is for objects of the type that is asked for.
+pub(crate) fn is_about(
+    context: &Context<'_>,
+    on: Option<&str>,
+    condition: Option<&Positioned<TypeCondition>>,
+) -> bool {
+    match (on, condition) {
+        (Some(on), Some(condition)) => context
+            .schema_env
+            .registry
+            .covers(&condition.node.on.node, on),
+        _ => true,
+    }
 }
 
 impl<'a> SelectionField<'a> {
@@ -1002,7 +1068,7 @@ impl<'a> SelectionField<'a> {
             let mut arguments = Vec::with_capacity(directive.arguments.len());
             for (name, value) in &directive.arguments {
                 // Preserve omission when exposing directive arguments through the context API.
-                if let Some(resolved_value) = self.context.resolve_input_value(value.clone())? {
+                if let Some(resolved_value) = self.context.resolve_input_value(value)? {
                     arguments.push((name.clone(), value.position_node(resolved_value)));
                 }
             }
@@ -1021,19 +1087,60 @@ impl<'a> SelectionField<'a> {
         let mut arguments = Vec::with_capacity(self.field.arguments.len());
         for (name, value) in &self.field.arguments {
             // Preserve omission when exposing field arguments through the context API.
-            if let Some(value) = self.context.resolve_input_value(value.clone())? {
+            if let Some(value) = self.context.resolve_input_value(value)? {
                 arguments.push((name.node.clone(), value));
             }
         }
         Ok(arguments)
     }
 
+    /// The same field with only the subfields that an object of a type has.
+    /// [`Lookahead::for_type`] says which these are.
+    #[must_use]
+    pub fn for_type(&self, type_name: &str) -> Self {
+        Self {
+            fragments: self.fragments,
+            field: self.field,
+            context: self.context,
+            on: Some(self.context.schema_env.registry.known_name(type_name)),
+        }
+    }
+
+    /// The selections directly below this field, with the fragments as they are in
+    /// the document: which type each is on, and what is in it.
+    ///
+    /// [`selection_set`](Self::selection_set) goes into the fragments instead and has
+    /// the fields only. After [`for_type`](Self::for_type) the fragments that are not
+    /// about that type are left out here too.
+    pub fn selections(&self) -> impl Iterator<Item = Selected<'a>> + use<'a> {
+        self.in_fragment(None, &self.field.selection_set.node.items)
+            .selections()
+    }
+
+    fn in_fragment(
+        &self,
+        condition: Option<&'a str>,
+        items: &'a [Positioned<Selection>],
+    ) -> SelectedFragment<'a> {
+        SelectedFragment {
+            fragments: self.fragments,
+            context: self.context,
+            on: self.on,
+            condition,
+            items,
+        }
+    }
+
     /// Get all subfields of the current selection set.
+    ///
+    /// The field may return an interface or a union. Then these are the
+    /// subfields of every type, unless [`for_type`](Self::for_type) named one.
     pub fn selection_set(&self) -> impl Iterator<Item = SelectionField<'a>> {
         SelectionFieldsIter {
             fragments: self.fragments,
             iter: vec![self.field.selection_set.node.items.iter()],
             context: self.context,
+            on: self.on,
         }
     }
 }
@@ -1058,10 +1165,86 @@ impl Debug for SelectionField<'_> {
     }
 }
 
+/// One of the [`selections`](SelectionField::selections) of a field.
+#[derive(Clone, Copy, Debug)]
+pub enum Selected<'a> {
+    /// A field.
+    Field(SelectionField<'a>),
+    /// An inline fragment, or the fragment that a spread names.
+    Fragment(SelectedFragment<'a>),
+}
+
+/// A fragment in the [`selections`](SelectionField::selections) of a field.
+#[derive(Clone, Copy)]
+pub struct SelectedFragment<'a> {
+    fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
+    context: &'a Context<'a>,
+    on: Option<&'a str>,
+    condition: Option<&'a str>,
+    items: &'a [Positioned<Selection>],
+}
+
+impl<'a> SelectedFragment<'a> {
+    /// The type after `on`, which can be an interface or a union. `None` for an
+    /// inline fragment without one.
+    ///
+    /// A fragment in another one is only for objects that both are about.
+    #[must_use]
+    pub fn type_condition(&self) -> Option<&'a str> {
+        self.condition
+    }
+
+    /// The selections directly in the fragment.
+    pub fn selections(&self) -> impl Iterator<Item = Selected<'a>> + use<'a> {
+        let around = *self;
+        around.items.iter().filter_map(move |item| {
+            let (condition, selection_set) = match &item.node {
+                Selection::Field(field) => {
+                    return Some(Selected::Field(SelectionField {
+                        fragments: around.fragments,
+                        field: &field.node,
+                        context: around.context,
+                        on: None,
+                    }));
+                }
+                Selection::InlineFragment(fragment) => (
+                    fragment.node.type_condition.as_ref(),
+                    &fragment.node.selection_set,
+                ),
+                Selection::FragmentSpread(spread) => {
+                    let fragment = around.fragments.get(&spread.node.fragment_name.node)?;
+                    (
+                        Some(&fragment.node.type_condition),
+                        &fragment.node.selection_set,
+                    )
+                }
+            };
+            if !is_about(around.context, around.on, condition) {
+                return None;
+            }
+            Some(Selected::Fragment(Self {
+                condition: condition.map(|condition| condition.node.on.node.as_str()),
+                items: &selection_set.node.items,
+                ..around
+            }))
+        })
+    }
+}
+
+impl Debug for SelectedFragment<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelectedFragment")
+            .field("type_condition", &self.condition)
+            .field("selections", &self.selections().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
 struct SelectionFieldsIter<'a> {
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     iter: Vec<std::slice::Iter<'a, Positioned<Selection>>>,
     context: &'a Context<'a>,
+    on: Option<&'a str>,
 }
 
 impl<'a> Iterator for SelectionFieldsIter<'a> {
@@ -1079,24 +1262,56 @@ impl<'a> Iterator for SelectionFieldsIter<'a> {
                             fragments: self.fragments,
                             field: &field.node,
                             context: self.context,
+                            on: None,
                         });
                     }
                     Selection::FragmentSpread(fragment_spread) => {
                         if let Some(fragment) =
                             self.fragments.get(&fragment_spread.node.fragment_name.node)
                         {
-                            self.iter
-                                .push(fragment.node.selection_set.node.items.iter());
+                            let selected = selected_on(
+                                self.context,
+                                self.on,
+                                Some(&fragment.node.type_condition),
+                                &fragment.node.selection_set,
+                            );
+                            self.iter.push(selected.iter());
                         }
                     }
                     Selection::InlineFragment(inline_fragment) => {
-                        self.iter
-                            .push(inline_fragment.node.selection_set.node.items.iter());
+                        let selected = selected_on(
+                            self.context,
+                            self.on,
+                            inline_fragment.node.type_condition.as_ref(),
+                            &inline_fragment.node.selection_set,
+                        );
+                        self.iter.push(selected.iter());
                     }
                 },
                 None => {
                     self.iter.pop();
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_same_name;
+
+    #[test]
+    fn a_name_is_the_same_only_with_all_of_its_bytes() {
+        let name = "abcdefghijklmnopqrstuvwxyz";
+        for len in 0..=name.len() {
+            let name = &name[..len];
+            assert!(is_same_name(name, &name.to_owned()), "{name}");
+            for at in 0..len {
+                let mut other = name.to_owned();
+                other.replace_range(at..=at, "_");
+                assert!(!is_same_name(name, &other), "{name} {other}");
+                assert!(!is_same_name(name, &name[..at]), "{name} {at}");
+                assert!(!is_same_name(&name[..at], name), "{name} {at}");
             }
         }
     }

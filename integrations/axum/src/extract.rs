@@ -1,18 +1,28 @@
-use std::{error::Error, io, marker::PhantomData};
+use std::{
+    error::Error,
+    future::Future,
+    io,
+    marker::PhantomData,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 use axum::{
+    body::{Body, HttpBody},
     extract::{FromRequest, Request},
-    http,
+    http::{self, request::Parts},
     response::IntoResponse,
 };
 use graphql_turbo::{
-    BatchRequest, ParseRequestError,
+    BatchRequest, Data, ParseRequestError,
     futures_util::{TryStreamExt, future::BoxFuture},
     http::{
-        RequestOptions, RequestRefusal, RequestSource, check_request, parse_query_string,
-        receive_batch_body, response_format,
+        JsonBody, RequestOptions, RequestRefusal, RequestSource, ResponseFormat, check_request,
+        parse_query_string, receive_batch_body, response_format,
     },
 };
+use http_body_util::BodyExt;
 
 /// Extractor for GraphQL request.
 ///
@@ -40,7 +50,7 @@ pub mod rejection {
 
     use crate::GraphQLResponse;
 
-    /// Rejection used for [`GraphQLRequest`](GraphQLRequest). It answers with a
+    /// Rejection used for [`GraphQLRequest`](crate::GraphQLRequest). It answers with a
     /// GraphQL response that has the error.
     #[derive(Debug)]
     pub struct GraphQLRejection(pub RequestRefusal);
@@ -77,10 +87,14 @@ where
 {
     type Rejection = R;
 
-    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        let options = options(&req).allow_batch(false);
-        let request = read_batch(req, options).await?;
-        Ok(GraphQLRequest(single(request)?, PhantomData))
+    fn from_request(
+        req: Request,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        Extract {
+            request: read_single(req),
+            finish: |request| Ok(Self(request?, PhantomData)),
+        }
     }
 }
 
@@ -105,15 +119,41 @@ where
 {
     type Rejection = R;
 
-    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        let options = options(&req);
-        Ok(Self(read_batch(req, options).await?, PhantomData))
+    fn from_request(
+        req: Request,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let options = options(req.extensions());
+        Extract {
+            request: read_batch(req, options),
+            finish: |request| Ok(Self(request?, PhantomData)),
+        }
+    }
+}
+
+type Received<T> = Result<T, RequestRefusal>;
+
+/// The future of an extractor. An application has its own copy of it for each
+/// type of state and of rejection, so it does nothing but name the result.
+struct Extract<T, O> {
+    request: BoxFuture<'static, Received<T>>,
+    finish: fn(Received<T>) -> O,
+}
+
+impl<T, O> Future for Extract<T, O> {
+    type Output = O;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<O> {
+        match self.request.as_mut().poll(cx) {
+            Poll::Ready(request) => Poll::Ready((self.finish)(request)),
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 
 /// The options that a layer put into the request.
-pub(crate) fn options(req: &Request) -> RequestOptions {
-    req.extensions()
+pub(crate) fn options(extensions: &http::Extensions) -> RequestOptions {
+    extensions
         .get::<RequestOptions>()
         .cloned()
         .unwrap_or_default()
@@ -130,44 +170,104 @@ pub(crate) fn single(request: BatchRequest) -> Result<graphql_turbo::Request, Re
         .map_err(|error| RequestRefusal { error, format })
 }
 
-pub(crate) fn read_batch(
-    req: Request,
-    options: RequestOptions,
-) -> BoxFuture<'static, Result<BatchRequest, RequestRefusal>> {
-    let accept = req.headers().get_all(http::header::ACCEPT).into_iter();
-    let format = response_format(accept.filter_map(|value| value.to_str().ok()), &options);
-    Box::pin(async move {
-        let format = format?;
-        match read_body(req, options).await {
+fn read_single(req: Request) -> BoxFuture<'static, Received<graphql_turbo::Request>> {
+    let options = options(req.extensions()).allow_batch(false);
+    let (parts, body) = req.into_parts();
+    let incoming = Incoming::new(&parts, body, options);
+    Box::pin(async move { single(incoming?.read().await?) })
+}
+
+fn read_batch(req: Request, options: RequestOptions) -> BoxFuture<'static, Received<BatchRequest>> {
+    let (parts, body) = req.into_parts();
+    let incoming = Incoming::new(&parts, body, options);
+    Box::pin(async move { incoming?.read().await })
+}
+
+/// Puts data that comes from what is before the body into a request.
+pub(crate) type RequestData = Arc<dyn Fn(&Parts, &mut Data) + Send + Sync>;
+
+/// A request that may be read. What is before the body has been looked at and is
+/// not kept, so the future that waits for the body is small.
+pub(crate) struct Incoming {
+    format: ResponseFormat,
+    source: Source,
+}
+
+enum Source {
+    QueryString(BatchRequest),
+    Json(Body, RequestOptions),
+    Multipart(BoxFuture<'static, Result<BatchRequest, ParseRequestError>>),
+}
+
+impl Incoming {
+    pub(crate) fn new(parts: &Parts, body: Body, options: RequestOptions) -> Received<Self> {
+        let accept = parts.headers.get_all(http::header::ACCEPT).into_iter();
+        let format = response_format(accept.filter_map(|value| value.to_str().ok()), &options)?;
+        match Source::new(parts, body, options) {
+            Ok(source) => Ok(Self { format, source }),
+            Err(error) => Err(RequestRefusal { error, format }),
+        }
+    }
+
+    pub(crate) async fn read(self) -> Received<BatchRequest> {
+        let format = self.format;
+        let request = match self.source {
+            Source::QueryString(request) => Ok(request),
+            Source::Json(body, options) => read_json(body, options).await,
+            Source::Multipart(request) => request.await,
+        };
+        match request {
             Ok(request) => Ok(request.response_format(format)),
             Err(error) => Err(RequestRefusal { error, format }),
         }
-    })
+    }
 }
 
-fn read_body(
-    req: Request,
+impl Source {
+    fn new(parts: &Parts, body: Body, options: RequestOptions) -> Result<Self, ParseRequestError> {
+        let headers = &parts.headers;
+        let all = || {
+            headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_bytes()))
+        };
+        Ok(
+            match check_request(parts.method.as_str(), all(), &options)? {
+                RequestSource::QueryString => {
+                    let request = parse_query_string(parts.uri.query().unwrap_or_default())?;
+                    Self::QueryString(request.conditional(all(), &options).into())
+                }
+                RequestSource::Json => Self::Json(body, options),
+                RequestSource::Multipart => {
+                    let content_type = headers
+                        .get(http::header::CONTENT_TYPE)
+                        .and_then(|value| value.to_str().ok())
+                        .map(ToString::to_string);
+                    let body = TryStreamExt::map_err(body.into_data_stream(), body_error);
+                    Self::Multipart(receive_batch_body(
+                        content_type,
+                        body.into_async_read(),
+                        options,
+                    ))
+                }
+            },
+        )
+    }
+}
+
+async fn read_json(
+    mut body: Body,
     options: RequestOptions,
-) -> BoxFuture<'static, Result<BatchRequest, ParseRequestError>> {
-    Box::pin(async move {
-        let headers = req.headers();
-        let content_type = headers
-            .get(http::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok());
-        let all = headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_bytes()));
-        match check_request(req.method().as_str(), all, &options)? {
-            RequestSource::QueryString => {
-                parse_query_string(req.uri().query().unwrap_or_default()).map(BatchRequest::Single)
-            }
-            RequestSource::Body => {
-                let content_type = content_type.map(ToString::to_string);
-                let body_stream = req.into_body().into_data_stream().map_err(body_error);
-                receive_batch_body(content_type, body_stream.into_async_read(), options).await
-            }
+) -> Result<BatchRequest, ParseRequestError> {
+    let mut json = JsonBody::default();
+    while !body.is_end_stream()
+        && let Some(frame) = body.frame().await
+    {
+        if let Ok(piece) = frame.map_err(body_error)?.into_data() {
+            json.push(piece, &options)?;
         }
-    })
+    }
+    json.parse(&options)
 }
 
 /// What went wrong with a body that comes through other layers.

@@ -9,7 +9,10 @@ use std::borrow::Cow;
 
 use graphql_turbo_value::Value as InputValue;
 
-use crate::{Context, ErrorCode, ServerError, Value, parser::types::Field, resolver_utils::args};
+use crate::{
+    Context, ErrorCode, ServerError, Value, context::is_same_name, parser::types::Field,
+    resolver_utils::args,
+};
 
 /// What a query gives for an argument.
 enum Given<'a> {
@@ -26,7 +29,7 @@ fn given<'a>(ctx: &Context<'a>, name: &str) -> Given<'a> {
     let argument = field
         .arguments
         .iter()
-        .find(|(it, _)| it.node.as_str() == name);
+        .find(|(it, _)| is_same_name(it.node.as_str(), name));
     let of_value = |value: &'a Value| match value {
         Value::String(text) => Given::Text(text),
         Value::Null => Given::Null,

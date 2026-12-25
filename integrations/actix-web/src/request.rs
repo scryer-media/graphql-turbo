@@ -10,13 +10,13 @@ use actix_http::{
 };
 use actix_web::{
     Error, FromRequest, HttpRequest, HttpResponse, Responder, Result, dev::Payload,
-    error::InternalError, http, http::StatusCode,
+    error::InternalError, http, http::StatusCode, web::Bytes,
 };
 use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture, stream};
 use graphql_turbo::{
-    BatchRequest, ParseRequestError,
+    BatchRequest, ParseRequestError, Request,
     http::{
-        MultipartOptions, RequestOptions, RequestRefusal, RequestSource, check_request,
+        JsonBody, MultipartOptions, RequestOptions, RequestRefusal, RequestSource, check_request,
         parse_query_string, receive_batch_body, response_format,
     },
 };
@@ -43,11 +43,7 @@ impl FromRequest for GraphQLRequest {
 
     fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
         let request = read(req, payload, options(req).allow_batch(false));
-        Box::pin(async move {
-            let request = request.await?;
-            let request = request.into_single().map_err(RequestRefusal::from);
-            Ok(Self(request.map_err(reject)?))
-        })
+        Box::pin(async move { Ok(Self(single(request.await?)?)) })
     }
 }
 
@@ -76,7 +72,7 @@ impl FromRequest for GraphQLBatchRequest {
     }
 }
 
-fn options(req: &HttpRequest) -> RequestOptions {
+pub(crate) fn options(req: &HttpRequest) -> RequestOptions {
     if let Some(options) = req.app_data::<RequestOptions>() {
         return options.clone();
     }
@@ -87,7 +83,12 @@ fn options(req: &HttpRequest) -> RequestOptions {
     }
 }
 
-fn read(
+pub(crate) fn single(request: BatchRequest) -> Result<Request> {
+    let request = request.into_single().map_err(RequestRefusal::from);
+    request.map_err(reject)
+}
+
+pub(crate) fn read(
     req: &HttpRequest,
     payload: &mut Payload,
     options: RequestOptions,
@@ -103,14 +104,19 @@ fn read(
     let content_type = headers
         .get(http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    let all = headers
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_bytes()));
-    let source = check_request(req.method().as_str(), all, &options);
+    let all = || {
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes()))
+    };
+    let source = check_request(req.method().as_str(), all(), &options);
     let content_type = match source {
-        Ok(RequestSource::Body) => content_type.map(ToString::to_string),
+        Ok(RequestSource::Json) => None,
+        // One that is no text is refused, and is not taken for that of JSON.
+        Ok(RequestSource::Multipart) => Some(content_type.unwrap_or_default().to_string()),
         Ok(RequestSource::QueryString) => {
-            let request = parse_query_string(req.query_string());
+            let request = parse_query_string(req.query_string())
+                .map(|request| request.conditional(all(), &options));
             return Box::pin(async move {
                 match request {
                     Ok(request) => Ok(request.response_format(format).into()),
@@ -121,7 +127,7 @@ fn read(
         Err(err) => return Box::pin(async move { Err(reject(err)) }),
     };
 
-    let (tx, mut rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(16);
 
     // Payload is !Send so we create indirection with a channel
     let mut payload = payload.take();
@@ -134,13 +140,30 @@ fn read(
     });
 
     Box::pin(async move {
-        let body = stream::poll_fn(move |cx| rx.poll_recv(cx));
-        let body = body.map_err(body_error).into_async_read();
-        match receive_batch_body(content_type, body, options).await {
+        let request = if content_type.is_some() {
+            let mut rx = rx;
+            let body = stream::poll_fn(move |cx| rx.poll_recv(cx));
+            let body = body.map_err(body_error).into_async_read();
+            receive_batch_body(content_type, body, options).await
+        } else {
+            read_json(rx, options).await
+        };
+        match request {
             Ok(request) => Ok(request.response_format(format)),
             Err(err) => Err(reject(err)),
         }
     })
+}
+
+async fn read_json(
+    mut pieces: mpsc::Receiver<Result<Bytes, PayloadError>>,
+    options: RequestOptions,
+) -> Result<BatchRequest, ParseRequestError> {
+    let mut json = JsonBody::default();
+    while let Some(piece) = pieces.recv().await {
+        json.push(piece.map_err(body_error)?, &options)?;
+    }
+    json.parse(&options)
 }
 
 fn body_error(err: PayloadError) -> io::Error {
@@ -204,30 +227,16 @@ impl Responder for GraphQLResponse {
     }
 }
 
-fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
-    let mut builder = HttpResponse::build(status(response.http_status().as_u16()));
-
-    if let Some(cache_control) = response.cache_control_header() {
-        builder.append_header((http::header::CACHE_CONTROL, cache_control.as_ref()));
-        if response.is_ok() {
-            // A cache is not to give it to a client that wants another type.
-            builder.append_header((http::header::VARY, "accept"));
-        }
-    }
-
-    let headers = response.http_headers_iter();
-    let mut resp = builder
-        .content_type(response.content_type())
-        .body(response.into_json_text());
-
-    for (name, value) in headers {
+pub(crate) fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
+    let (parts, body) = response.into_http().into_parts();
+    let mut response = HttpResponse::with_body(status(parts.status.as_u16()), BoxBody::new(body));
+    for (name, value) in &parts.headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_str(name.as_str()),
             HeaderValue::from_bytes(value.as_bytes()),
         ) {
-            resp.headers_mut().append(name, value);
+            response.headers_mut().append(name, value);
         }
     }
-
-    resp
+    response
 }

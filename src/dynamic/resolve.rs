@@ -1,4 +1,4 @@
-use std::{borrow::Cow, pin::Pin};
+use std::{borrow::Cow, pin::Pin, sync::atomic::AtomicU64};
 
 use futures_util::{Future, FutureExt, future::BoxFuture};
 use graphql_turbo_parser::{Positioned, types::Field};
@@ -14,9 +14,8 @@ use crate::{
     hash::{HashSet, IndexMap},
     int_width::InputRules,
     parser::types::Selection,
-    resolver_utils::INT_TOO_WIDE,
-    resolver_utils::create_value_object,
-    types::check_introspection,
+    resolver_utils::{INT_TOO_WIDE, WriteScope, create_value_object, resolve_field_with_hooks},
+    types::{check_introspection, resolve_schema},
 };
 
 /// Federation service
@@ -90,17 +89,7 @@ fn collect_schema_field<'a>(
     fields.push(
         async move {
             let ctx_field = ctx.with_field(field);
-            check_introspection(&ctx_field)?;
-            let mut ctx_obj = ctx.with_selection_set(&ctx_field.item.node.selection_set);
-            ctx_obj.is_for_introspection = true;
-            let visible_types = ctx.schema_env.registry.find_visible_types(&ctx_field);
-            let value = crate::resolver_utils::resolve_output(
-                &crate::model::__Schema::new(&ctx.schema_env.registry, &visible_types),
-                &ctx_obj,
-                ctx_field.item,
-                Some("__Schema!"),
-            )
-            .await?;
+            let value = resolve_schema(&ctx_field).await?;
             Ok((field.node.response_key().node.clone(), value))
         }
         .boxed(),
@@ -117,7 +106,7 @@ fn collect_type_field<'a>(
         async move {
             let ctx_field = ctx.with_field(field);
             if let Err(error) = check_introspection(&ctx_field) {
-                ctx.add_error(error);
+                ctx.add_error_for_null(error)?;
                 return Ok((field.node.response_key().node.clone(), Value::Null));
             }
             let (_, type_name) = ctx_field.param_value::<String>("name", None)?;
@@ -139,7 +128,7 @@ fn collect_type_field<'a>(
                     }),
                 &ctx_obj,
                 ctx_field.item,
-                Some("__Type"),
+                None,
             )
             .await?;
             Ok((field.node.response_key().node.clone(), value))
@@ -169,7 +158,7 @@ fn collect_service_field<'a>(
                 },
                 &ctx_obj,
                 ctx_field.item,
-                Some("_Service!"),
+                None,
             )
             .await?;
 
@@ -210,7 +199,7 @@ fn collect_entities_field<'a>(
                         // Drop omitted variable-backed arguments instead of materializing them as
                         // `null`.
                         ctx_field
-                            .resolve_input_value(value.clone())
+                            .resolve_input_value(value)
                             .map(|value| value.map(|value| (name.node.clone(), value)))
                     })
                     .collect::<ServerResult<Vec<_>>>()?
@@ -231,7 +220,7 @@ fn collect_entities_field<'a>(
                     .map_err(|err| ctx_field.set_error_path(err.into_server_error(field.pos)))?,
                 FieldFuture::Value(value) => value,
             };
-            let value = resolve(schema, &ctx_field, &entity_type, field_value.as_ref())
+            let value = resolve(schema, &ctx_field, &entity_type, field_value.as_ref(), 0)
                 .await?
                 .unwrap_or_default();
             Ok((field.node.response_key().node.clone(), value))
@@ -253,57 +242,70 @@ fn collect_field<'a>(
     fields.push(
         async move {
             let ctx_field = ctx.with_field(field);
+            let known = AtomicU64::new(0);
+            let unwanted = ctx_field.query_env.extensions.unwanted(
+                &known,
+                &object.name,
+                &field_def.name,
+                ctx_field.is_for_introspection,
+            );
 
-            let resolve_info = ResolveInfo {
-                path_node: ctx_field.path_node.as_ref().unwrap(),
-                parent_type: &object.name,
-                return_type: &field_def.ty_str,
-                name: &field.node.name.node,
-                alias: field.node.alias.as_ref().map(|alias| &*alias.node),
-                is_for_introspection: ctx_field.is_for_introspection,
-                field: &field.node,
-            };
-            let resolve_fut = async {
-                let arguments = coerce_arguments(schema, &ctx_field, &field_def.arguments)?;
-                let field_future = (field_def.resolver_fn)(ResolverContext {
-                    ctx: &ctx_field,
-                    args: arguments,
-                    parent_value,
-                });
-
-                let field_value = match field_future {
-                    FieldFuture::Value(field_value) => field_value,
-                    FieldFuture::Future(future) => future.await.map_err(|err| {
+            let resolve_fut =
+                async {
+                    field_def.guards.check(&ctx_field).await.map_err(|err| {
                         ctx_field.set_error_path(err.into_server_error(field.pos))
-                    })?,
+                    })?;
+                    let arguments = coerce_arguments(schema, &ctx_field, &field_def.arguments)?;
+                    let field_future = (field_def.resolver_fn)(ResolverContext {
+                        ctx: &ctx_field,
+                        args: arguments,
+                        parent_value,
+                    });
+
+                    let field_value = match field_future {
+                        FieldFuture::Value(field_value) => field_value,
+                        FieldFuture::Future(future) => future.await.map_err(|err| {
+                            ctx_field.set_error_path(err.into_server_error(field.pos))
+                        })?,
+                    };
+
+                    let value = resolve(
+                        schema,
+                        &ctx_field,
+                        &field_def.ty,
+                        field_value.as_ref(),
+                        unwanted,
+                    )
+                    .await?;
+
+                    Ok(value)
                 };
-
-                let value =
-                    resolve(schema, &ctx_field, &field_def.ty, field_value.as_ref()).await?;
-
-                Ok(value)
-            };
             futures_util::pin_mut!(resolve_fut);
 
-            let res_value = match ctx_field
-                .query_env
-                .extensions
-                .resolve(resolve_info, &mut resolve_fut)
-                .await
-                .map_err(|err| {
-                    if err.path().is_empty() {
-                        ctx_field.set_error_path(err)
-                    } else {
-                        err
+            let type_name = Cow::Borrowed(object.name.as_ref());
+            let res_value =
+                match resolve_field_with_hooks(&ctx_field, type_name, &known, &mut resolve_fut)
+                    .await
+                    .map_err(|err| {
+                        if err.path().is_empty() {
+                            ctx_field.set_error_path(err)
+                        } else {
+                            err
+                        }
+                    }) {
+                    Ok(value) => {
+                        let len = field.node.response_key().node.len() + 4;
+                        WriteScope::new(&ctx_field)
+                            .add_bytes(len)
+                            .map_err(|err| *err)?;
+                        value.unwrap_or_default()
                     }
-                }) {
-                Ok(value) => value.unwrap_or_default(),
-                Err(err) if field_def.ty.is_nullable() => {
-                    ctx_field.add_error(err);
-                    Value::Null
-                }
-                Err(err) => return Err(err),
-            };
+                    Err(err) if field_def.ty.is_nullable() => {
+                        ctx_field.add_error_for_null(err)?;
+                        Value::Null
+                    }
+                    Err(err) => return Err(err),
+                };
             Ok((field.node.response_key().node.clone(), res_value))
         }
         .boxed(),
@@ -442,16 +444,19 @@ pub(super) fn collect_fields(
     Ok(())
 }
 
+/// Resolves a value of a field. The `unwanted` extensions are not told of the items in
+/// it.
 pub(crate) fn resolve<'a>(
     schema: &'a Schema,
     ctx: &'a Context<'a>,
     type_ref: &'a TypeRef,
     value: Option<&'a FieldValue>,
+    unwanted: u32,
 ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
     async move {
         match (type_ref, value) {
             (TypeRef::NonNull(type_ref), value) => {
-                match resolve(schema, ctx, type_ref, value).await? {
+                match resolve(schema, ctx, type_ref, value, unwanted).await? {
                     None | Some(Value::Null) => Err(ctx.set_error_path(
                         Error::coded(
                             ErrorCode::InternalServerError,
@@ -469,7 +474,7 @@ pub(crate) fn resolve<'a>(
                 resolve_value(schema, ctx, &schema.0.types[type_name.as_ref()], value).await
             }
             (TypeRef::List(type_ref), Some(FieldValue(FieldValueInner::List(values)))) => {
-                resolve_list(schema, ctx, type_ref, values).await
+                resolve_list(schema, ctx, type_ref, values, unwanted).await
             }
             (
                 TypeRef::List(type_ref),
@@ -480,7 +485,7 @@ pub(crate) fn resolve<'a>(
                     .cloned()
                     .map(FieldValue::value)
                     .collect::<Vec<_>>();
-                resolve_list(schema, ctx, type_ref, &values).await
+                resolve_list(schema, ctx, type_ref, &values, unwanted).await
             }
             (TypeRef::List(_), Some(_)) => Err(ctx.set_error_path(
                 Error::coded(ErrorCode::InternalServerError, "internal: expects an array")
@@ -496,45 +501,46 @@ async fn resolve_list<'a>(
     ctx: &'a Context<'a>,
     type_ref: &'a TypeRef,
     values: &[FieldValue<'_>],
+    unwanted: u32,
 ) -> ServerResult<Option<Value>> {
     let mut futures = Vec::with_capacity(values.len());
     for (idx, value) in values.iter().enumerate() {
         let ctx_item = ctx.with_index(idx);
 
         futures.push(async move {
-            let parent_type = format!("[{}]", type_ref);
-            let return_type = type_ref.to_string();
-            let resolve_info = ResolveInfo {
-                path_node: ctx_item.path_node.as_ref().unwrap(),
-                parent_type: &parent_type,
-                return_type: &return_type,
-                name: ctx.item.node.name.node.as_str(),
-                alias: ctx
-                    .item
-                    .node
-                    .alias
-                    .as_ref()
-                    .map(|alias| alias.node.as_str()),
-                is_for_introspection: ctx_item.is_for_introspection,
-                field: &ctx_item.item.node,
+            let extensions = &ctx_item.query_env.extensions;
+            let resolve = resolve(schema, &ctx_item, type_ref, Some(value), unwanted);
+            let tell = async |mut resolve: BoxFuture<'_, _>| {
+                let parent_type = format!("[{}]", type_ref);
+                let return_type = type_ref.to_string();
+                let resolve_info = ResolveInfo {
+                    path_node: ctx_item.path_node.as_ref().unwrap(),
+                    parent_type: &parent_type,
+                    return_type: &return_type,
+                    name: ctx.item.node.name.node.as_str(),
+                    alias: ctx
+                        .item
+                        .node
+                        .alias
+                        .as_ref()
+                        .map(|alias| alias.node.as_str()),
+                    is_for_introspection: ctx_item.is_for_introspection,
+                    field: &ctx_item.item.node,
+                };
+
+                extensions
+                    .resolve(unwanted, resolve_info, &mut resolve)
+                    .await
             };
-
-            let resolve_fut = async { resolve(schema, &ctx_item, type_ref, Some(value)).await };
-            futures_util::pin_mut!(resolve_fut);
-
-            match ctx_item
-                .query_env
-                .extensions
-                .resolve(resolve_info, &mut resolve_fut)
-                .await
-            {
+            let result = if extensions.tells(unwanted) {
+                tell(resolve).await
+            } else {
+                resolve.await
+            };
+            match result {
                 Ok(value) => Ok(value.unwrap_or_default()),
                 Err(err) if type_ref.is_nullable() => {
-                    ctx_item.add_error(if err.path().is_empty() {
-                        ctx_item.set_error_path(err)
-                    } else {
-                        err
-                    });
+                    ctx_item.add_error_for_null(ctx_item.complete_error_path(err))?;
                     Ok(Value::Null)
                 }
                 Err(err) => Err(err),
@@ -567,6 +573,8 @@ async fn resolve_value(
         (Type::Scalar(scalar), FieldValueInner::Value(value))
             if InputRules::UNLIMITED.apply(|| scalar.validate(value)) =>
         {
+            let len = value.json_len();
+            WriteScope::new(ctx).add_bytes(len).map_err(|err| *err)?;
             Ok(Some(match value {
                 // An ID is always text in a response.
                 Value::Number(number) if scalar.name == TypeRef::ID => {
@@ -589,7 +597,7 @@ async fn resolve_value(
                 object,
                 &ctx.with_selection_set(&ctx.item.node.selection_set),
                 value,
-                true,
+                false,
             )
             .await
         }
@@ -671,7 +679,7 @@ async fn resolve_value(
                 object_type,
                 &ctx.with_selection_set(&ctx.item.node.selection_set),
                 value,
-                true,
+                false,
             )
             .await
         }
@@ -717,7 +725,7 @@ async fn resolve_value(
                 object_type,
                 &ctx.with_selection_set(&ctx.item.node.selection_set),
                 value,
-                true,
+                false,
             )
             .await
         }

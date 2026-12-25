@@ -55,7 +55,10 @@ impl fmt::Display for Unknown {
         known.sort_unstable();
         let closest = known
             .iter()
-            .map(|known| (distance(&self.name, known), known))
+            .map(|known| match same_letters(&self.name, known) {
+                true => (1, known),
+                false => (distance(&self.name, known), known),
+            })
             .min_by_key(|(distance, _)| *distance);
         match closest {
             // The rest of the name may be missing, or a third of the letters be
@@ -72,6 +75,16 @@ impl fmt::Display for Unknown {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether letters only changed places.
+fn same_letters(a: &str, b: &str) -> bool {
+    let sorted = |name: &str| {
+        let mut letters: Vec<char> = name.chars().collect();
+        letters.sort_unstable();
+        letters
+    };
+    a.len() == b.len() && sorted(a) == sorted(b)
 }
 
 /// How many letters have to be added, removed or changed to get from `a` to `b`.

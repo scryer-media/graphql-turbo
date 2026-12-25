@@ -1,6 +1,7 @@
 /target
 parser/fuzz/Cargo.lock
 benches/compile-schema/Cargo.lock
+benches/compile-server/Cargo.lock
 benches/versus/target
 benches/compile-schema/compile_schema-*/
 .idea

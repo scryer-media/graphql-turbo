@@ -11,8 +11,8 @@ use std::{
 
 use futures_util::{AsyncRead, FutureExt};
 use graphql_turbo::{
-    http::{receive_batch_body, RequestOptions},
     BatchRequest,
+    http::{RequestOptions, receive_batch_body},
 };
 use libfuzzer_sys::fuzz_target;
 

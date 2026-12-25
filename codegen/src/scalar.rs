@@ -152,6 +152,10 @@ pub fn generate(
                 <#self_ty as #crate_name::ScalarType>::parse(value.unwrap_or_default())
             }
 
+            fn read_value(value: &mut #crate_name::resolver_utils::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
+                #crate_name::resolver_utils::read_scalar(value)
+            }
+
             fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                 <#self_ty as #crate_name::ScalarType>::try_to_value(self, ::std::option::Option::None)
             }

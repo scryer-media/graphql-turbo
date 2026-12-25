@@ -8,10 +8,16 @@ use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, V
     specified_by_url = "http://www.iana.org/time-zones"
 )]
 impl ScalarType for Tz {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
         match value {
             Value::String(s) => Ok(s.parse()?),
-            _ => Err(InputValueError::expected_type(value)),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

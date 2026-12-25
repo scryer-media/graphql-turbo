@@ -5,43 +5,18 @@
 //! every fragment on the way, so to go every way takes exponential time.
 
 use crate::{
-    CacheControl, ErrorCode, Positioned, ServerError, ServerResult,
+    CacheControl, ErrorCode, Pos, Positioned, ServerError, ServerResult,
     hash::HashMap,
     parser::types::{
-        Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet, TypeCondition,
+        Directive, Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet,
+        TypeCondition,
     },
     registry::{MetaField, MetaType},
     validation::{
-        MAX_COMPARISONS, MAX_ERRORS, ValidationResult,
+        Limits, ValidationResult,
         visitor::{RuleError, VisitorContext},
     },
 };
-
-/// The limits of a schema.
-#[derive(Copy, Clone, Debug)]
-pub(crate) struct Limits {
-    pub(crate) errors: usize,
-    pub(crate) comparisons: usize,
-    pub(crate) recursive_depth: usize,
-    pub(crate) directives: Option<usize>,
-    pub(crate) aliases: Option<usize>,
-    pub(crate) complexity: Option<usize>,
-    pub(crate) depth: Option<usize>,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            errors: MAX_ERRORS,
-            comparisons: MAX_COMPARISONS,
-            recursive_depth: 32,
-            directives: None,
-            aliases: None,
-            complexity: None,
-            depth: None,
-        }
-    }
-}
 
 impl Limits {
     /// Checks what is known when the walk is done.
@@ -94,6 +69,7 @@ pub(super) fn calculate<'a>(
         limits,
         fragments: HashMap::default(),
         aliases: 0,
+        selections: 0,
         refused_directives: None,
         refused_aliases: None,
         cache_control: CacheControl::default(),
@@ -102,6 +78,14 @@ pub(super) fn calculate<'a>(
         #[cfg(test)]
         visited: 0,
     };
+    walk.directives(&operation.node.directives, operation.pos, || {
+        "the operation".to_owned()
+    });
+    for variable in &operation.node.variable_definitions {
+        walk.directives(&variable.node.directives, variable.pos, || {
+            format!("the variable `${}`", crate::echo(&variable.node.name.node))
+        });
+    }
     let place = Place {
         ty: ctx.root_type(operation.node.ty),
         is_entity: false,
@@ -119,6 +103,7 @@ pub(super) fn calculate<'a>(
             cache_control: walk.cache_control,
             complexity: measure.complexity,
             depth: measure.depth,
+            selections: measure.selections,
         },
         computed: walk.computed,
         errors: walk.errors,
@@ -142,6 +127,9 @@ struct Measure {
     /// How many selection sets are in each other below this one.
     levels: usize,
     aliases: usize,
+    selections: usize,
+    /// How many lists of the types of a schema are in each other.
+    introspection_lists: usize,
     complexity: usize,
     /// How many fields are in each other.
     depth: usize,
@@ -157,6 +145,8 @@ struct Walk<'a, 'w> {
     fragments: HashMap<FragmentKey, Measure>,
     /// How many aliases there are so far.
     aliases: usize,
+    /// How many selections there are so far.
+    selections: usize,
     refused_directives: Option<ServerError>,
     refused_aliases: Option<ServerError>,
     /// The lowest max age, and the scope, that were met.
@@ -187,16 +177,22 @@ impl<'a> Walk<'a, '_> {
         self.cache_object(place);
 
         let aliases_before = self.aliases;
+        let selections_before = self.selections;
         let mut sum = Measure::default();
         for selection in &selection_set.node.items {
             #[cfg(test)]
             {
                 self.visited += 1;
             }
+            self.count_selections(1, selection.pos)?;
             let measure = match &selection.node {
                 Selection::Field(field) => self.field(field, place, level)?,
                 Selection::InlineFragment(fragment) => {
+                    let pos = fragment.pos;
                     let fragment = &fragment.node;
+                    self.directives(&fragment.directives, pos, || {
+                        "an inline fragment".to_owned()
+                    });
                     let place = match &fragment.type_condition {
                         Some(condition) => self.narrow(place, &condition.node),
                         None => place,
@@ -207,14 +203,24 @@ impl<'a> Walk<'a, '_> {
                     measure
                 }
                 Selection::FragmentSpread(spread) => {
-                    match self.ctx.fragment(&spread.node.fragment_name.node) {
-                        Some(fragment) => self.fragment(&fragment.node, place, level)?,
+                    let name = &spread.node.fragment_name.node;
+                    self.directives(&spread.node.directives, spread.pos, || {
+                        format!("a spread of the fragment `{}`", crate::echo(name))
+                    });
+                    match self.ctx.fragment(name) {
+                        Some(fragment) => {
+                            self.directives(&fragment.node.directives, fragment.pos, || {
+                                format!("the fragment `{}`", crate::echo(name))
+                            });
+                            self.fragment(&fragment.node, place, level, spread.pos)?
+                        }
                         None => continue,
                     }
                 }
             };
             sum.levels = sum.levels.max(measure.levels);
             sum.depth = sum.depth.max(measure.depth);
+            sum.introspection_lists = sum.introspection_lists.max(measure.introspection_lists);
             // Fragments that spread others more than once double it with each.
             sum.complexity = sum.complexity.saturating_add(measure.complexity);
 
@@ -235,6 +241,7 @@ impl<'a> Walk<'a, '_> {
             }
         }
         sum.aliases = self.aliases - aliases_before;
+        sum.selections = self.selections - selections_before;
         Ok(sum)
     }
 
@@ -243,6 +250,7 @@ impl<'a> Walk<'a, '_> {
         fragment: &'a FragmentDefinition,
         place: Place<'a>,
         level: usize,
+        pos: Pos,
     ) -> ServerResult<Measure> {
         let place = self.narrow(place, &fragment.type_condition.node);
         let key = (
@@ -256,6 +264,7 @@ impl<'a> Walk<'a, '_> {
                 && self.refused_aliases.is_none();
             // If it does not fit here, it is gone into for where that is.
             if level + measure.levels <= self.limits.recursive_depth && !is_refused {
+                self.count_selections(measure.selections, pos)?;
                 self.aliases = aliases;
                 return Ok(measure);
             }
@@ -267,6 +276,70 @@ impl<'a> Walk<'a, '_> {
         Ok(measure)
     }
 
+    /// `place` is what the directives are on, for the error.
+    fn directives(
+        &mut self,
+        directives: &[Positioned<Directive>],
+        pos: Pos,
+        place: impl FnOnce() -> String,
+    ) {
+        let max_directives = self.limits.directives;
+        if directives.len() > max_directives && self.refused_directives.is_none() {
+            self.refused_directives = Some(
+                ServerError::coded(
+                    ErrorCode::DirectiveLimitExceeded,
+                    format!(
+                        "The number of directives on {} cannot be greater than `{max_directives}`",
+                        place()
+                    ),
+                    Some(pos),
+                )
+                .with_limit(max_directives, Some(directives.len())),
+            );
+        }
+    }
+
+    fn count_selections(&mut self, more: usize, pos: Pos) -> ServerResult<()> {
+        self.selections = self.selections.saturating_add(more);
+        let limit = self.limits.selections;
+        if self.selections <= limit {
+            return Ok(());
+        }
+        Err(ServerError::coded(
+            ErrorCode::TooManySelections,
+            format!("The query has more than `{limit}` selections with its fragments written out"),
+            Some(pos),
+        )
+        .with_limit(limit, None))
+    }
+
+    /// Counts the lists that lead from a type of the schema to others, and so back
+    /// to itself. Each one in another multiplies the types there are.
+    fn introspection_lists(
+        &self,
+        field: &Positioned<Field>,
+        place: Place<'_>,
+        inside: usize,
+    ) -> ServerResult<usize> {
+        let is_list = matches!(
+            field.node.name.node.as_str(),
+            "fields" | "interfaces" | "possibleTypes" | "inputFields"
+        ) && place.ty.is_some_and(|ty| ty.name() == "__Type");
+        let limit = self.limits.introspection_depth;
+        if !is_list {
+            return Ok(inside);
+        }
+        if inside < limit {
+            return Ok(inside + 1);
+        }
+        Err(ServerError::coded(
+            ErrorCode::IntrospectionTooDeep,
+            format!("The lists of an introspection query cannot be nested deeper than `{limit}`"),
+            Some(field.pos),
+        )
+        .with_limit(limit, None))
+    }
+
     fn field(
         &mut self,
         field: &'a Positioned<Field>,
@@ -274,23 +347,9 @@ impl<'a> Walk<'a, '_> {
         level: usize,
     ) -> ServerResult<Measure> {
         let node = &field.node;
-        if let Some(max_directives) = self.limits.directives
-            && node.directives.len() > max_directives
-            && self.refused_directives.is_none()
-        {
-            self.refused_directives = Some(
-                ServerError::coded(
-                    ErrorCode::DirectiveLimitExceeded,
-                    format!(
-                        "The number of directives on the field `{}` cannot be greater than `{}`",
-                        crate::echo(&node.name.node),
-                        max_directives
-                    ),
-                    Some(field.pos),
-                )
-                .with_limit(max_directives, Some(node.directives.len())),
-            );
-        }
+        self.directives(&node.directives, field.pos, || {
+            format!("the field `{}`", crate::echo(&node.name.node))
+        });
         if node.alias.is_some() {
             self.aliases = self.aliases.saturating_add(1);
         }
@@ -304,7 +363,7 @@ impl<'a> Walk<'a, '_> {
         let uses_cache_control = self.ctx.registry.uses_cache_control;
         let ty = meta_field
             .filter(|_| has_selections || uses_cache_control)
-            .and_then(|field| self.ctx.concrete_type_by_name(&field.ty));
+            .and_then(|field| field.concrete_type(self.ctx.registry));
         if uses_cache_control
             && let Some(parent) = place.ty
             && let Some(meta_field) = meta_field
@@ -314,12 +373,14 @@ impl<'a> Walk<'a, '_> {
 
         let mut measure = Measure::default();
         if has_selections {
-            let place = Place {
+            let inside = Place {
                 ty,
                 is_entity: ty.is_some_and(is_entity_union),
             };
-            measure = self.selection_set(&node.selection_set, place, level + 1)?;
+            measure = self.selection_set(&node.selection_set, inside, level + 1)?;
             measure.levels += 1;
+            measure.introspection_lists =
+                self.introspection_lists(field, place, measure.introspection_lists)?;
         }
         if is_typename {
             measure.complexity = 0;
@@ -327,16 +388,13 @@ impl<'a> Walk<'a, '_> {
             return Ok(measure);
         }
         measure.depth += 1;
-        measure.complexity = match meta_field.and_then(|field| field.compute_complexity) {
-            Some(compute) if matches!(place.ty, Some(MetaType::Object { .. })) => {
+        let computed = meta_field
+            .filter(|_| matches!(place.ty, Some(MetaType::Object { .. })))
+            // Leaves the expression of the schema room to calculate.
+            .and_then(|field| self.compute(field, node, measure.complexity.min(u32::MAX as usize)));
+        measure.complexity = match computed {
+            Some(computed) => {
                 self.computed = true;
-                let computed = compute(
-                    self.ctx,
-                    &self.operation.variable_definitions,
-                    node,
-                    // Leaves the expression of the schema room to calculate.
-                    measure.complexity.min(u32::MAX as usize),
-                );
                 computed.unwrap_or_else(|err| {
                     self.errors.push(RuleError {
                         code: err.code.unwrap_or(ErrorCode::ValidationFailed),
@@ -348,6 +406,24 @@ impl<'a> Walk<'a, '_> {
             _ => measure.complexity.saturating_add(1),
         };
         Ok(measure)
+    }
+
+    /// The complexity of a field that the schema has a way to calculate it for.
+    fn compute(
+        &self,
+        meta_field: &MetaField,
+        node: &Field,
+        child: usize,
+    ) -> Option<ServerResult<usize>> {
+        let variables = &self.operation.variable_definitions;
+        if let Some(compute) = meta_field.compute_complexity {
+            return Some(compute(self.ctx, variables, node, child));
+        }
+        #[cfg(feature = "dynamic-schema")]
+        if let Some(compute) = &meta_field.dynamic_complexity {
+            return Some(compute(self.ctx, variables, node, child));
+        }
+        None
     }
 
     /// The place under a type condition. An object stays what it is under that of
@@ -418,7 +494,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        EmptyMutation, Object, Pos, Schema, SimpleObject, Subscription,
+        EmptyMutation, Object, Schema, SimpleObject, Subscription,
         document_cache::selected_operation, parser::parse_query, validation::MAX_ERRORS,
     };
 
@@ -526,7 +602,12 @@ mod tests {
         errors: MAX_ERRORS,
         comparisons: usize::MAX,
         recursive_depth: 1000,
-        directives: None,
+        selections: usize::MAX,
+        introspection_depth: usize::MAX,
+        execution_errors: usize::MAX,
+        input_values: usize::MAX,
+        response_bytes: usize::MAX,
+        directives: usize::MAX,
         aliases: None,
         complexity: None,
         depth: None,
@@ -717,13 +798,12 @@ mod tests {
     #[test]
     fn a_selection_is_visited_once_for_all_limits() {
         let limits = Limits {
-            errors: MAX_ERRORS,
-            comparisons: usize::MAX,
-            recursive_depth: 32,
-            directives: Some(1),
+            directives: 1,
             aliases: Some(1 << 9),
             complexity: Some(1 << 10),
             depth: Some(2),
+            recursive_depth: 32,
+            ..NO_LIMITS
         };
         let costs = costs_in_time(doubling(10, "x: a @skip(if: false)"), limits).unwrap();
         assert_eq!(costs.result.complexity, 1 << 10);
@@ -807,7 +887,7 @@ mod tests {
     #[test]
     fn directives_of_chained_fragments() {
         let limits = Limits {
-            directives: Some(1),
+            directives: 1,
             ..NO_LIMITS
         };
         assert!(costs_in_time(doubling(40, "a @x"), limits).is_ok());

@@ -1,11 +1,15 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, pin::Pin};
 
 use crate::{
-    Context, ContextDirective, ServerResult, Value,
-    extensions::{BoxFuture, ResolveFut},
-    parser::types::Directive,
-    registry::Registry,
+    Context, ContextDirective, ServerResult, Value, parser::types::Directive, registry::Registry,
 };
+
+/// An owned dynamically typed [`Future`] for use in cases where you can't
+/// statically type your result or need to add some indirection.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A future type used to resolve the field
+pub type ResolveFut<'a> = &'a mut (dyn Future<Output = ServerResult<Option<Value>>> + Send + Unpin);
 
 #[doc(hidden)]
 pub trait CustomDirectiveFactory: Send + Sync + 'static {

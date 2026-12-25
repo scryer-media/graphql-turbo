@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use super::Supplied;
 use crate::{
     InputType, InputValueResult, Name, Value,
     error::InputErrorParts,
@@ -216,13 +217,13 @@ macro_rules! __enum_type {
 ///
 /// This can be used to implement `InputType::parse`.
 pub fn parse_enum<T: EnumType + InputType>(value: Value) -> InputValueResult<T> {
-    super::from_read(read_enum(&mut Some(value)))
+    super::from_read(read_enum(&mut Supplied::Owned(value)))
 }
 
 /// The same for a value that stays where it is.
 #[doc(hidden)]
 pub fn read_enum<T: EnumType + InputType>(
-    value: &mut Option<Value>,
+    value: &mut Supplied<'_>,
 ) -> Result<T, Box<InputErrorParts>> {
     let mut index = 0;
     match find_name(value, T::NAMES, T::VALUES.len(), &T::type_name, &mut index) {
@@ -235,17 +236,16 @@ pub fn read_enum<T: EnumType + InputType>(
 /// Finds the index of the name in `value`, of the first `len` of `names`. Not
 /// generic, so every enum shares it.
 pub(super) fn find_name(
-    value: &mut Option<Value>,
+    value: &mut Supplied<'_>,
     names: &[&str],
     len: usize,
     type_name: &dyn Fn() -> Cow<'static, str>,
     index: &mut usize,
 ) -> Option<Box<InputErrorParts>> {
-    let value = value.take().unwrap_or_default();
-    let name = match &value {
+    let name = match value.get() {
         Value::Enum(name) => name.as_str(),
         Value::String(name) => name.as_str(),
-        _ => return Some(InputErrorParts::expected(type_name(), value)),
+        _ => return Some(value.unexpected(type_name())),
     };
     match names.iter().take(len).position(|other| *other == name) {
         Some(found) => {

@@ -17,9 +17,13 @@ they must all internally use the below functions.
 	1. Call `graphql_turbo::http::check_request` with the method and all headers. It tells where the
 	   GraphQL request is, and refuses what browsers send without asking the server first, and a
 	   body that is still compressed.
-	1. If it is in the query string, return what `graphql_turbo::http::parse_query_string` makes of it.
-	1. If it is in the body, call `graphql_turbo::http::receive_batch_body` with the `Content-Type`
-	   header, the body and the options. An error of the body that is not one of the connection is
+	1. If it is in the query string, return what `graphql_turbo::http::parse_query_string` makes of it,
+	   after `Request::conditional` with all headers and the options.
+	1. If it is a JSON body, give each piece of it to a `graphql_turbo::http::JsonBody` and return what
+	   `JsonBody::parse` makes of it.
+	1. If it is a multipart body, call `graphql_turbo::http::receive_batch_body` with the `Content-Type`
+	   header, the body and the options.
+	1. An error of the body that is not one of the connection is
 	   an `io::Error::other` of `ParseRequestError::BodyTooLarge`, if a layer in front has a limit,
 	   or of `ParseRequestError::InvalidBodyEncoding`, if it cannot be decompressed.
 	1. Set the content type of the response with `BatchRequest::response_format`.
@@ -30,12 +34,7 @@ they must all internally use the below functions.
 	1. Call `BatchRequest::into_single` on the result.
 	1. Convert all errors as above.
 - Conversion from `graphql_turbo::BatchResponse` to HTTP library's response:
-	1. Create a response with the status of `BatchResponse::http_status`, and the headers of
-	   `BatchResponse::http_headers`.
-	1. Set the header `Cache-Control` to `BatchResponse::cache_control_header`, if there is one. If
-	   the GraphQL response is ok, `Vary: Accept` goes with it.
-	1. Set the response's body to the GraphQL response serialized as JSON, also setting the
-	   `Content-Type` header to `BatchResponse::content_type`.
+	1. Call `BatchResponse::into_http`, which has the status, all headers and the body.
 - GraphQL over websocket support:
 	1. Create an `graphql_turbo::http::WebSocket` using `graphql_turbo::http::WebSocket::new`.
 	1. Set a `connection_init_timeout`, by default `DEFAULT_CONNECTION_INIT_TIMEOUT`.

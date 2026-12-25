@@ -1,29 +1,37 @@
-use std::{any::Any, fmt::Debug, sync::Arc};
+use std::{
+    any::{Any, TypeId},
+    fmt::Debug,
+    sync::Arc,
+};
 
-use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
+use futures_util::{
+    StreamExt,
+    future::{BoxFuture, FutureExt},
+    stream::BoxStream,
+};
 use graphql_turbo_parser::types::OperationType;
 
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
-    Data, ErrorCode, Executor, ID, InputValueError, IntWidth, IntrospectionMode, QueryEnv, Request,
-    Response, SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, TypeDirective,
-    ValidationMode, Value,
+    AnyExecutor, CustomDirectiveFactory, Data, ErrorCode, Executor, ID, InputValueError, IntWidth,
+    IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions, SchemaEnv, ServerError,
+    ServerResult, SharedData, TypeDirective, ValidationMode, Value,
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
-        Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
-        scalar::NATIVE, r#type::Type,
+        Subscription, TypeRef, Union, field::BoxResolverFn, request::NULL_ROOT,
+        resolve::resolve_container, scalar::NATIVE, r#type::Type,
     },
-    error_order::sort_errors,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet, IndexMap},
-    int_width::InputRules,
+    int_width::{InputRules, OwnRules, OwnRulesStream},
     registry::{
         MetaType, Registry, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
         Text, scalar_check,
     },
     schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
+    subscription::{Begun, Responses},
 };
 
 /// Dynamic schema builder
@@ -45,6 +53,8 @@ pub struct SchemaBuilder {
     introspection_mode: IntrospectionMode,
     enable_federation: bool,
     entity_resolver: Option<BoxResolverFn>,
+    custom_directives: Vec<Box<dyn CustomDirectiveFactory>>,
+    default_max_age: Option<u32>,
 }
 
 impl SchemaBuilder {
@@ -66,14 +76,37 @@ impl SchemaBuilder {
         self
     }
 
-    /// Register the definition of a directive for the types, made with
-    /// `#[TypeDirective]`. A [`Directive`](super::Directive) is where one is used.
+    /// Register the definition of a directive for the types: a
+    /// [`DirectiveDefinition`](super::DirectiveDefinition), or what is made with
+    /// `#[TypeDirective]`. A [`Directive`](super::Directive) is where one is used,
+    /// and needs its definition.
     ///
     /// The schema can have only one of a name: [`finish`](Self::finish) returns
     /// the error.
     #[must_use]
     pub fn type_directive(mut self, directive: impl TypeDirective + Send + Sync + 'static) -> Self {
         self.directives.push(Box::new(directive));
+        self
+    }
+
+    /// Register a directive that queries can use, which runs around the resolvers
+    /// of the fields that have it. See [`CustomDirective`](crate::CustomDirective).
+    ///
+    /// The schema can have only one of a name: [`finish`](Self::finish) returns
+    /// the error.
+    #[must_use]
+    pub fn directive(mut self, directive: impl CustomDirectiveFactory) -> Self {
+        self.custom_directives.push(Box::new(directive));
+        self
+    }
+
+    /// Sets how many seconds a field may be cached that has to say so and does
+    /// not: one of a root object, or one with an object, an interface or a union.
+    /// Without it the response is not to be cached. See
+    /// [`CacheControl`](crate::CacheControl).
+    #[must_use]
+    pub fn default_max_age(mut self, seconds: u32) -> Self {
+        self.default_max_age = Some(seconds);
         self
     }
 
@@ -129,10 +162,16 @@ impl SchemaBuilder {
         self
     }
 
-    /// Set the maximum number of directives on a single field. (default: no
-    /// limit)
+    /// Set the maximum number of directives in one place: on a field, a fragment, a
+    /// spread of one, a variable or the operation. (default: 32)
+    ///
+    /// It is checked before the rules of the validation, so a request with too many
+    /// has the error of the limit only, and none about each that is repeated.
+    ///
+    /// If the value is too large, a field with as many custom directives can overflow
+    /// the stack, as its resolver runs inside of each of them.
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
-        self.checks.limits.directives = Some(max_directives);
+        self.checks.limits.directives = max_directives;
         self
     }
 
@@ -166,6 +205,79 @@ impl SchemaBuilder {
     #[must_use]
     pub fn persisted_queries(mut self, mode: PersistedQueries) -> Self {
         self.checks.set_persisted_queries(mode);
+        self
+    }
+
+    /// Set how many errors of fields a response has at most. (default: 100,000)
+    ///
+    /// A field that fails in each item of a list has an error for each. The
+    /// operation ends with the next one, and is answered with the code
+    /// [`ErrorCode::TooManyExecutionErrors`](crate::ErrorCode::TooManyExecutionErrors),
+    /// a few of the errors, and without `data`. What a mutation did until then is
+    /// done. The requests of a batch count together, and each event of a
+    /// subscription for itself: that one has null then, and the next ones come.
+    #[must_use]
+    pub fn limit_execution_errors(mut self, max_errors: usize) -> Self {
+        self.checks.limits.execution_errors = max_errors;
+        self
+    }
+
+    /// Set how many bytes a response may have. (default: 256 MiB)
+    ///
+    /// A short query can ask for one long text again and again, or for a list in
+    /// each item of a list. The operation ends when the response gets longer than
+    /// this, and it is answered with the code
+    /// [`ErrorCode::ResponseTooLarge`](crate::ErrorCode::ResponseTooLarge) and
+    /// without `data`. What a mutation did until then is done. The errors count as
+    /// well, the extensions of the response do not, and in a dynamic schema the
+    /// length is an estimate that is a little less. The requests of a batch count
+    /// together, and each event of a subscription for itself: one that is too long
+    /// has null and the error, and the next ones come.
+    #[must_use]
+    pub fn limit_response_bytes(mut self, max_bytes: usize) -> Self {
+        self.checks.limits.response_bytes = max_bytes;
+        self
+    }
+
+    /// Set how many input values a request may read. (default: 10,000,000)
+    ///
+    /// The value of a variable is read wherever the variable is used, and each
+    /// argument for each object whose field has it, so a request can read a lot more
+    /// than it has. What it has itself does not count towards the limit. Text
+    /// counts for each 64 bytes, and an input object for each 4 fields of its type
+    /// as well. A field whose arguments take more has an error with the code
+    /// [`ErrorCode::TooManyInputValues`](crate::ErrorCode::TooManyInputValues), and
+    /// the request is refused if its validation does. The requests of a batch
+    /// count together.
+    #[must_use]
+    pub fn limit_input_values(mut self, max_values: usize) -> Self {
+        self.checks.limits.input_values = max_values;
+        self
+    }
+
+    /// Set how many selections an operation may have with its fragments written
+    /// out. (default: 250,000)
+    ///
+    /// A fragment counts each time it is spread, so a short query can have a lot
+    /// of them. One with more is refused with the code
+    /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections). The
+    /// requests of a batch count together.
+    #[must_use]
+    pub fn limit_selections(mut self, max_selections: usize) -> Self {
+        self.checks.limits.selections = max_selections;
+        self
+    }
+
+    /// Set how many lists of an introspection query may be in each other.
+    /// (default: 2)
+    ///
+    /// The fields `fields`, `interfaces`, `possibleTypes` and `inputFields` lead
+    /// from a type to others and back, and multiply the types with each level. The
+    /// queries of tools need one. More than this is refused with the code
+    /// [`ErrorCode::IntrospectionTooDeep`](crate::ErrorCode::IntrospectionTooDeep).
+    #[must_use]
+    pub fn limit_introspection_depth(mut self, max_depth: usize) -> Self {
+        self.checks.limits.introspection_depth = max_depth;
         self
     }
 
@@ -301,7 +413,7 @@ impl SchemaBuilder {
     pub fn finish(mut self) -> Result<Schema, SchemaError> {
         let mut registry = Registry {
             description: self.description,
-            default_max_age: None,
+            default_max_age: self.default_max_age,
             int_width: self.input.int_width,
             input: self.input,
             uses_cache_control: false,
@@ -317,6 +429,8 @@ impl SchemaBuilder {
             ignore_name_conflicts: Default::default(),
             enable_suggestions: self.enable_suggestions,
             error: None,
+            clash: None,
+            recent: Default::default(),
         };
         if let Some(name) = self.duplicate {
             return Err(SchemaError::DuplicateType {
@@ -329,8 +443,9 @@ impl SchemaBuilder {
         for ty in self.types.values() {
             ty.register(&mut registry)?;
         }
-        for (name, scalar) in NATIVE {
-            if !self.types.contains_key(*name) && registry.refers_to(name) {
+        let is_used = registry.refers_to(&NATIVE.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+        for ((name, scalar), is_used) in NATIVE.iter().zip(is_used) {
+            if is_used && !self.types.contains_key(*name) {
                 let scalar = Type::Scalar(scalar());
                 scalar.register(&mut registry)?;
                 self.types.insert(Text::Borrowed(name), scalar);
@@ -346,6 +461,17 @@ impl SchemaBuilder {
                     at: SchemaCoordinate::Directive(&name).to_string(),
                 });
             }
+        }
+        let mut custom_directives = HashMap::default();
+        for directive in self.custom_directives {
+            let name = directive.name();
+            directive.register(&mut registry);
+            if name == "skip" || name == "include" || !names.insert(name.clone()) {
+                return Err(SchemaError::Duplicate {
+                    at: SchemaCoordinate::Directive(&name).to_string(),
+                });
+            }
+            custom_directives.insert(name.into_owned(), directive);
         }
         update_interface_possible_types(&mut self.types, &mut registry);
 
@@ -380,6 +506,8 @@ impl SchemaBuilder {
         // create entity types
         if self.enable_federation || registry.has_entities() {
             registry.enable_federation = true;
+            // The entities are in the order of this.
+            registry.sort_types();
             registry.create_federation_types();
 
             let entity = Union::new("_Entity");
@@ -397,13 +525,14 @@ impl SchemaBuilder {
                 .insert(Text::Borrowed("_Entity"), Type::Union(entity));
         }
 
-        registry.check()?;
+        registry.finish()?;
 
         let inner = SchemaInner {
             env: SchemaEnv(Arc::new(SchemaEnvInner {
                 registry,
                 data: self.data,
-                custom_directives: Default::default(),
+                custom_directives,
+                limits: self.checks.limits,
             })),
             extensions: self.extensions,
             types: self.types,
@@ -437,6 +566,18 @@ pub struct SchemaInner {
 }
 
 impl Schema {
+    /// Get all names in this schema, such as for a dictionary that compresses
+    /// them in a protocol of your own.
+    pub fn names(&self) -> Vec<String> {
+        self.0.env.registry.names()
+    }
+
+    /// Access global data stored in the Schema
+    pub fn data<D: Any + Send + Sync>(&self) -> Option<&D> {
+        let data = self.0.env.data.get(&TypeId::of::<D>())?;
+        data.downcast_ref()
+    }
+
     /// Create a schema builder
     pub fn build(query: &str, mutation: Option<&str>, subscription: Option<&str>) -> SchemaBuilder {
         SchemaBuilder {
@@ -445,6 +586,8 @@ impl Schema {
             mutation_type: mutation.map(|it| Text::Owned(it.to_string())),
             subscription_type: subscription.map(|it| Text::Owned(it.to_string())),
             types: Default::default(),
+            custom_directives: Vec::new(),
+            default_max_age: None,
             duplicate: None,
             directives: Vec::new(),
             data: Default::default(),
@@ -460,11 +603,7 @@ impl Schema {
     }
 
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
-        Extensions::new(
-            self.0.extensions.iter().map(|f| f.create()),
-            self.0.env.clone(),
-            session_data,
-        )
+        Extensions::new(&self.0.extensions, self.0.env.clone(), session_data)
     }
 
     fn query_root(&self) -> ServerResult<&Object> {
@@ -550,9 +689,7 @@ impl Schema {
         }
         .http_headers(env.take_http_headers());
 
-        resp.errors
-            .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
-        sort_errors(&mut resp.errors, &env.prepared);
+        env.finish(&self.0.env, &mut resp);
         resp
     }
 
@@ -586,46 +723,62 @@ impl Schema {
 
     fn execute_boxed(&self, mut request: DynamicRequest) -> BoxFuture<'_, Response> {
         let format = request.inner.response_format;
-        Box::pin(async move {
-            let response = if self.0.extensions.is_empty() {
-                self.answer(None, &mut request).await
-            } else {
-                self.answer_with_hooks(&mut request).await
-            };
-            complete(response, format, self.0.error_mapper.as_ref())
-        })
+        let condition = std::mem::take(&mut request.inner.condition);
+        let complete = move |response| {
+            let mut response = complete(response, format, self.0.error_mapper.as_ref());
+            response.condition = condition;
+            response
+        };
+        if !self.0.extensions.iter().any(|factory| factory.is_enabled()) {
+            let future = self.answer(None, request);
+            Box::pin(OwnRules { future }.map(complete))
+        } else {
+            let future = self.answer_with_hooks(request);
+            Box::pin(OwnRules { future }.map(complete))
+        }
     }
 
-    fn answer_with_hooks<'a>(&'a self, request: &'a mut DynamicRequest) -> BoxFuture<'a, Response> {
-        Box::pin(async move {
+    fn answer_with_hooks(&self, request: DynamicRequest) -> impl Future<Output = Response> + Send {
+        async move {
             let extensions = self.create_extensions(Default::default());
-            let answer = self.answer(Some(&extensions), request);
+            let answer = self.answer(Some(extensions.clone()), request);
             futures_util::pin_mut!(answer);
             extensions.request(&mut answer).await
-        })
+        }
     }
 
     /// `extensions` are those of the request, if the schema has any.
-    fn answer<'a>(
-        &'a self,
-        extensions: Option<&'a Extensions>,
-        request: &'a mut DynamicRequest,
-    ) -> impl Future<Output = Response> + Send + 'a {
-        async move {
+    ///
+    /// Two futures as in a schema of types.
+    fn answer(
+        &self,
+        extensions: Option<Extensions>,
+        mut request: DynamicRequest,
+    ) -> impl Future<Output = Response> + Send {
+        let prepare = async move {
+            // None of the schema's are asked: there is none that is enabled.
+            let extensions = extensions
+                .unwrap_or_else(|| Extensions::new(&[], self.0.env.clone(), Default::default()));
             let prepared = prepare_request(
-                match extensions {
-                    Some(extensions) => extensions.clone(),
-                    None => self.create_extensions(Default::default()),
-                },
+                extensions,
                 &mut request.inner,
                 &self.0.env.registry,
                 &self.0.checks,
-            );
-            let (env, cache_control) = match prepared.await {
+            )
+            .await;
+            (prepared, request.root_value)
+        };
+        prepare.then(move |(prepared, root_value)| async move {
+            let (env, cache_control) = match prepared {
                 Ok(prepared) => prepared,
                 Err(refusal) => return refusal.into_response(),
             };
-            let (env, root_value) = (&env, request.root_value());
+            let root_value = root_value.as_deref().unwrap_or(&NULL_ROOT);
+            let env = &env;
+            if env.extensions.is_empty() {
+                let response = self.execute_once(env, root_value, None).await;
+                return response.cache_control(cache_control);
+            }
             let execute = move |execute_data: Option<Data>| async move {
                 self.execute_once(env, root_value, execute_data.as_ref())
                     .await
@@ -634,7 +787,7 @@ impl Schema {
             env.extensions
                 .execute(env.prepared.name.as_deref(), execute)
                 .await
-        }
+        })
     }
 
     /// Execute a GraphQL subscription with session data.
@@ -653,24 +806,24 @@ impl Schema {
             let schema = schema.clone();
             let extensions = extensions.clone();
 
-            asynk_strim::stream_fn(|mut yielder| async move {
-                let (env, cache_control) = match prepare_request(
+            let begin = async move {
+                let prepared = prepare_request(
                     extensions,
                     &mut request.inner,
                     &schema.0.env.registry,
                     &schema.0.checks,
-                )
-                .await
-                {
-                    Ok(res) => res,
-                    Err(refusal) => {
-                        yielder.yield_item(refusal.into_response()).await;
-                        return;
-                    }
+                );
+                let (env, cache_control) = match prepared.await {
+                    Ok(prepared) => prepared,
+                    Err(refusal) => return Begun::Answered(refusal.into_response()),
                 };
 
                 if env.prepared.operation.node.ty != OperationType::Subscription {
-                    let (env, schema, root_value) = (&env, &schema, request.root_value());
+                    let (env, schema, root_value) = (
+                        &env,
+                        &schema,
+                        request.root_value.as_deref().unwrap_or(&NULL_ROOT),
+                    );
                     let execute = move |execute_data: Option<Data>| async move {
                         schema
                             .execute_once(env, root_value, execute_data.as_ref())
@@ -679,39 +832,18 @@ impl Schema {
                     };
                     let response = env
                         .extensions
-                        .execute(env.prepared.name.as_deref(), execute)
-                        .await;
-                    yielder.yield_item(response).await;
-                    return;
+                        .execute(env.prepared.name.as_deref(), execute);
+                    return Begun::Answered(response.await);
                 }
 
-                let subscription = match schema.subscription_root() {
-                    Ok(subscription) => subscription,
-                    Err(err) => {
-                        yielder
-                            .yield_item(Response::from_request_errors(vec![err]))
-                            .await;
-                        return;
-                    }
-                };
-
-                let ctx = env.create_context(
-                    &schema.0.env,
-                    None,
-                    &env.prepared.operation.node.selection_set,
-                    None,
-                );
-                let mut streams = Vec::new();
-                subscription.collect_streams(&schema, &ctx, &mut streams, request.root_value());
-
-                let mut stream = futures_util::stream::select_all(streams);
-                while let Some(resp) = stream.next().await {
-                    yielder.yield_item(resp).await;
+                if let Err(err) = schema.subscription_root() {
+                    return Begun::Answered(Response::from_request_errors(vec![err]));
                 }
-            })
+                Begun::Subscribed(subscribe(schema, env, request.root_value))
+            };
+            Responses::Beginning(Box::pin(begin))
         };
-        extensions
-            .subscribe(stream.boxed())
+        OwnRulesStream(extensions.subscribe(stream.boxed()))
             .map(move |response| complete(response, format, schema.0.error_mapper.as_ref()))
             .boxed()
     }
@@ -755,6 +887,28 @@ impl Executor for Schema {
     ) -> BoxStream<'static, Response> {
         Schema::execute_stream_with_session_data(self, request, session_data.unwrap_or_default())
     }
+
+    // The default would be compiled in the crate that calls it.
+    fn into_any(self) -> AnyExecutor {
+        AnyExecutor::new(self)
+    }
+}
+
+/// The responses of a subscription. It may be there for days, so it holds what the
+/// request came to and not the request.
+fn subscribe(
+    schema: Schema,
+    env: QueryEnv,
+    root_value: Option<Box<FieldValue<'static>>>,
+) -> BoxStream<'static, Response> {
+    asynk_strim::stream_fn(|yielder| async move {
+        // It was there when the request was checked.
+        if let Ok(subscription) = schema.subscription_root() {
+            let root_value = root_value.as_deref().unwrap_or(&NULL_ROOT);
+            subscription.run(&schema, &env, root_value, yielder).await;
+        }
+    })
+    .boxed()
 }
 
 fn update_interface_possible_types(types: &mut IndexMap<Text, Type>, registry: &mut Registry) {
@@ -809,9 +963,9 @@ mod tests {
             .register(query)
             .finish()
             .unwrap();
-        // The bound is the one of a schema of types.
+        // See the test of the same name of a schema of types.
         let size = size_of_val(&*schema.execute("{ value }"));
-        assert!(size <= 512, "{size} bytes");
+        assert!(size <= 704, "{size} bytes");
     }
 
     #[tokio::test]

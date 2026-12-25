@@ -1,7 +1,5 @@
 use std::fmt::Write;
 
-use crate::hash::HashMap;
-
 const MAX_SUGGESTIONS: usize = 5;
 
 fn levenshtein_distance(s1: &str, s2: &str) -> usize {
@@ -21,45 +19,46 @@ fn levenshtein_distance(s1: &str, s2: &str) -> usize {
     column[s1.len()]
 }
 
-pub fn make_suggestion<I, A>(prefix: &str, options: I, input: &str) -> Option<String>
-where
-    I: IntoIterator<Item = A>,
-    A: AsRef<str>,
-{
-    let mut selected = Vec::new();
-    let mut distances = HashMap::default();
+pub fn make_suggestion(
+    prefix: &str,
+    options: &mut dyn Iterator<Item = &str>,
+    input: &str,
+) -> Option<String> {
+    // The closest one is first, and those that are as close are in their order.
+    let mut selected = Vec::<(usize, &str)>::new();
 
     for opt in options {
         // One that is this much shorter is never close enough, and a client can
         // send a very long name.
-        if input.len() >= opt.as_ref().len().saturating_mul(2) {
+        if input.len() >= opt.len().saturating_mul(2) {
             continue;
         }
-        let opt = opt.as_ref().to_string();
         let threshold = (input.len() / 2).max((opt.len() / 2).max(1));
         // They differ by this much at least. A name in a query can be very long.
         if input.len().abs_diff(opt.len()) >= threshold {
             continue;
         }
-        let distance = levenshtein_distance(input, &opt);
+        let distance = levenshtein_distance(input, opt);
         if distance < threshold {
-            selected.push(opt.clone());
-            distances.insert(opt, distance);
+            let at = selected.partition_point(|(other, _)| *other <= distance);
+            if at < MAX_SUGGESTIONS {
+                selected.truncate(MAX_SUGGESTIONS - 1);
+                selected.insert(at, (distance, opt));
+            }
         }
     }
 
     if selected.is_empty() {
         return None;
     }
-    selected.sort_by(|a, b| distances[a].cmp(&distances[b]));
-    selected.truncate(MAX_SUGGESTIONS);
 
-    let mut suggestion =
-        String::with_capacity(prefix.len() + selected.iter().map(|s| s.len() + 5).sum::<usize>());
+    let mut suggestion = String::with_capacity(
+        prefix.len() + selected.iter().map(|(_, s)| s.len() + 5).sum::<usize>(),
+    );
     suggestion.push_str(prefix);
     suggestion.push(' ');
 
-    for (i, s) in selected.iter().enumerate() {
+    for (i, (_, s)) in selected.iter().enumerate() {
         if i != 0 {
             suggestion.push_str(", ");
         }
@@ -69,4 +68,24 @@ where
     suggestion.push('?');
 
     Some(suggestion)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggests_the_closest_names_first() {
+        let suggest = |names: &[&str], input| {
+            make_suggestion("Is it", &mut names.iter().copied(), input).unwrap_or_default()
+        };
+        assert_eq!(suggest(&["other", "naming"], "ab"), "");
+        assert_eq!(
+            suggest(
+                &["naxx", "namx", "nome", "name", "names", "nam", "game"],
+                "name"
+            ),
+            "Is it \"name\", \"namx\", \"nome\", \"names\", \"nam\"?"
+        );
+    }
 }

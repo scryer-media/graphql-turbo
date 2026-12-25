@@ -502,6 +502,7 @@ attributes! {
     many {
         tags("tag"): String,
         concretes("concrete"): ConcreteType,
+        directives("directive"): Expr,
     }
 }
 
@@ -1091,6 +1092,7 @@ choice! {
         InputObject = "InputObject",
         Interface = "Interface",
         Scalar = "Scalar",
+        Union = "Union",
     }
 }
 
@@ -1107,6 +1109,7 @@ impl fmt::Display for TypeDirectiveLocation {
             TypeDirectiveLocation::InputObject => "INPUT_OBJECT",
             TypeDirectiveLocation::Interface => "INTERFACE",
             TypeDirectiveLocation::Scalar => "SCALAR",
+            TypeDirectiveLocation::Union => "UNION",
         })
     }
 }

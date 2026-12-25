@@ -201,6 +201,20 @@ fn resolve<'a>(
 # }
 ```
 
+通知扩展需要时间，而大多数字段是标量。扩展可以用 `wants` 说明它关心哪些字段。答案与查询的文档一起保存，所以它可以取决于 schema 和扩展的配置，但不能取决于请求：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::extensions::*;
+# struct MyMiddleware;
+# impl Extension for MyMiddleware {
+/// 不为标量和枚举调用 `resolve`。
+fn wants(&self, field: &FieldInfo<'_>) -> bool {
+    !field.is_leaf()
+}
+# }
+```
+
 ### 订阅
 
 `subscribe`的行为和`request`很像，只是专门用于订阅查询。

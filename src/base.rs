@@ -9,7 +9,9 @@ use crate::{
     Context, Error, InputValueResult, Value,
     error::InputErrorParts,
     registry::{self, Registry},
-    resolver_utils::{Call, ObjectTable, Output, Reads, Returned, Shows, View, from_read, layout},
+    resolver_utils::{
+        Call, ObjectTable, Output, Reads, Returned, Shows, Supplied, View, from_read, layout,
+    },
 };
 
 #[doc(hidden)]
@@ -26,10 +28,16 @@ pub trait TypeName: Send + Sync {
 /// What a type is called that is not nullable.
 #[inline(never)]
 pub(crate) fn non_null(type_name: fn() -> Cow<'static, str>) -> registry::Text {
-    registry::Text::Owned(format!("{}!", type_name()))
+    registry::non_null_name(&type_name())
 }
 
 /// Represents a GraphQL input type.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL input type",
+    label = "an argument or a field of an input object cannot be this",
+    note = "derive `InputObject`, `OneofObject`, `Enum` or `NewType` for it, or use `#[Scalar]`",
+    note = "the context is `ctx: &Context<'_>` right after `&self`, and borrowed text is written as `&str` and not as a type alias"
+)]
 pub trait InputType: Send + Sync + Sized {
     /// The raw type used for validator.
     ///
@@ -139,16 +147,18 @@ pub trait InputType: Send + Sync + Sized {
         #[cfg(feature = "resolvers")]
         {
             const { Self::READS.expect() }
-            from_read(layout::read(&mut { value }))
+            from_read(layout::read(&mut Supplied::from(value)))
         }
     }
 
     /// The same for a value that stays where it is, with the error that all types
     /// share: code that is compiled for every type does with less that way.
     #[doc(hidden)]
-    fn read_value(
-        value: &mut Option<Value>,
-    ) -> Result<Self, Box<crate::resolver_utils::InputErrorParts>> {
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        #[cfg(feature = "resolvers")]
+        if const { Self::READS.is_known() } {
+            return layout::read(value);
+        }
         match Self::parse(value.take()) {
             Ok(value) => Ok(value),
             Err(error) => Err(error.parts),
@@ -176,6 +186,12 @@ pub trait InputType: Send + Sync + Sized {
 }
 
 /// Represents a GraphQL output type. What a value of it is, [`Output`] says.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL output type",
+    label = "a field cannot return this",
+    note = "derive `SimpleObject`, `Enum`, `Union`, `Interface` or `NewType` for it, or use `#[Object]` or `#[Scalar]`",
+    note = "a type with `InputObject` is for arguments only: it can derive `SimpleObject` as well"
+)]
 pub trait OutputType: Output {
     /// The name of the type.
     ///
@@ -320,6 +336,11 @@ impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for 
 }
 
 /// A GraphQL object.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL object",
+    label = "this has to be an object",
+    note = "derive `SimpleObject` for it, or use `#[Object]`"
+)]
 pub trait ObjectType: OutputType {
     /// Whether it stands for no object at all, as [`EmptyMutation`] does.
     ///
@@ -343,6 +364,11 @@ pub trait InterfaceType: OutputType {}
 pub trait UnionType: OutputType {}
 
 /// A GraphQL input object.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL input object",
+    label = "this has to be an input object",
+    note = "derive `InputObject` or `OneofObject` for it"
+)]
 pub trait InputObjectType: InputType {}
 
 /// A GraphQL oneof input object.
@@ -386,10 +412,10 @@ impl<T: InputType> InputType for Box<T> {
     }
 
     fn parse(value: Option<ConstValue>) -> InputValueResult<Self> {
-        from_read(layout::read(&mut { value }))
+        from_read(layout::read(&mut Supplied::from(value)))
     }
 
-    fn read_value(value: &mut Option<Value>) -> Result<Self, Box<InputErrorParts>> {
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
         layout::read(value)
     }
 
@@ -440,10 +466,10 @@ impl<T: InputType> InputType for Arc<T> {
     }
 
     fn parse(value: Option<ConstValue>) -> InputValueResult<Self> {
-        from_read(layout::read(&mut { value }))
+        from_read(layout::read(&mut Supplied::from(value)))
     }
 
-    fn read_value(value: &mut Option<Value>) -> Result<Self, Box<InputErrorParts>> {
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
         layout::read(value)
     }
 
@@ -471,6 +497,11 @@ impl<T: OutputType + ?Sized> OutputType for Weak<T> {
 }
 
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has `#[graphql(complex)]` and no resolvers",
+    label = "there is no `#[ComplexObject]` for this",
+    note = "write `#[ComplexObject] impl {Self} {{ .. }}`, or remove `complex`"
+)]
 pub trait ComplexObject: Send + Sync {
     /// The fields for the schema. An impl has this or `FIELD_LIST`: it does not compile
     /// where it is used without both.

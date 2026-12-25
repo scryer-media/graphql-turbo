@@ -3,16 +3,17 @@
 mod test_harness;
 
 mod costs;
+mod limits;
 mod rules;
 mod suggestion;
 mod usage;
 mod utils;
 mod visitor;
 
-pub(crate) use costs::Limits;
-pub(crate) use rules::MAX_COMPARISONS;
+pub use limits::ValidationMode;
+pub(crate) use limits::{Limits, MAX_COMPARISONS, MAX_ERRORS};
 pub(crate) use usage::{DefinitionIndex, Variables as Definitions};
-pub(crate) use utils::{Input, invalid_default, is_valid_input_value};
+pub(crate) use utils::{Input, UniqueNames, invalid_default, is_valid_input_value};
 pub(crate) use visitor::Misfits;
 pub use visitor::VisitorContext;
 use visitor::{VisitorNil, visit};
@@ -23,6 +24,7 @@ use crate::{
     parser::types::ExecutableDocument,
     registry::Registry,
     schema::Checks,
+    spent::Values,
 };
 
 /// Validation results.
@@ -36,23 +38,10 @@ pub struct ValidationResult {
 
     /// Query depth
     pub depth: usize,
+
+    /// How many selections the operation has with its fragments written out
+    pub selections: usize,
 }
-
-/// Validation mode
-#[derive(Copy, Clone, Debug)]
-pub enum ValidationMode {
-    /// Execute all validation rules.
-    Strict,
-
-    /// The executor itself also has error handling, so it can improve
-    /// performance, but it can lose some error messages.
-    Fast,
-}
-
-/// How many errors a response has of the validation at most, unless the schema
-/// says otherwise. Without a limit there can be one for each pair of an operation
-/// and a fragment.
-pub(crate) const MAX_ERRORS: usize = 100;
 
 /// What is known of a document that passed.
 #[derive(Debug)]
@@ -79,6 +68,7 @@ pub(crate) fn check_rules(
     operation_name: Option<&str>,
     checks: &Checks,
     known: Option<&KnownDocument>,
+    values: Values<'_>,
 ) -> Result<Checked, Vec<ServerError>> {
     let limits = &checks.limits;
     // Without an operation there is an error once it is to be prepared.
@@ -100,6 +90,7 @@ pub(crate) fn check_rules(
 
     let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
     ctx.max_errors = limits.errors;
+    ctx.values = values;
     ctx.max_comparisons = limits.comparisons;
     let (costs, is_exact, cost_errors) = match (costs_known, operation) {
         (Some(costs), _) => (costs, true, Vec::new()),
@@ -235,6 +226,9 @@ fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<Serv
             )
             .with_limit(limits.comparisons, None),
         ]);
+    }
+    if ctx.values.is_used_up() {
+        return Err(vec![ctx.values.error(None)]);
     }
     let is_stopped = ctx.is_stopped();
     let misfits = ctx.misfits;

@@ -615,6 +615,104 @@ fn a_manifest_is_read_from_json() {
     }
 }
 
+#[test]
+fn a_manifest_is_written_as_it_is_read() {
+    let bodies = [
+        "{ name }",
+        "{ double }",
+        "query \"\\\n\u{1}\u{1f600} { name }",
+        "",
+    ];
+    let manifest = |order: [usize; 4]| {
+        let mut operations: Vec<_> = order
+            .into_iter()
+            .map(|at| PersistedOperation::new(format!("N\"{at}"), bodies[at]))
+            .collect();
+        for operation in &mut operations {
+            if operation.body.is_empty() {
+                operation.name = None;
+            }
+        }
+        PersistedQueryManifest { operations }
+    };
+    let written = manifest([0, 1, 2, 3]);
+    let bytes = written.to_json().unwrap();
+    // The order in which they were found does not matter.
+    assert_eq!(manifest([3, 1, 0, 2]).to_json().unwrap(), bytes);
+    for manifest in [&written, &PersistedQueryManifest::default()] {
+        let mut out = Vec::new();
+        manifest.write_json(&mut out).unwrap();
+        assert_eq!(out, manifest.to_json().unwrap());
+        // As another library reads and writes it.
+        let value: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(value["hash"], "sha256");
+        let read: PersistedQueryManifest = json::from_slice(&out).unwrap();
+        let mut sorted = manifest.clone();
+        sorted.operations.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(read, sorted);
+    }
+    assert_eq!(
+        String::from_utf8(
+            PersistedQueryManifest {
+                operations: vec![PersistedOperation::new("Typename", "{__typename}")],
+            }
+            .to_json()
+            .unwrap()
+        )
+        .unwrap(),
+        concat!(
+            r#"{"version":1,"hash":"sha256","operations":[{"id":"#,
+            r#""ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38","#,
+            r#""name":"Typename","body":"{__typename}"}]}"#
+        )
+    );
+    // What cannot be written is an error.
+    assert!(written.write_json(&mut [0; 60][..]).is_err());
+}
+
+#[test]
+fn an_operation_is_found_by_its_hash() {
+    let queries: Vec<String> = (0..100).map(|n| format!("{{ double(n: {n}) }}")).collect();
+    let texts: Vec<&str> = queries.iter().map(String::as_str).collect();
+    let mut all = manifest(&texts);
+    all.operations[7].id.make_ascii_uppercase();
+    let list = all.into_list().unwrap();
+    assert_eq!((list.len(), list.is_empty()), (100, false));
+    for (n, query) in queries.iter().enumerate() {
+        let found = list.get(&QueryHash::of(query)).unwrap();
+        assert_eq!(found.body, *query);
+        assert_eq!(found.name, Some(n.to_string()));
+    }
+    assert!(list.get(&QueryHash::of("{ name }")).is_none());
+    let hashes: Vec<_> = list.iter().map(|(hash, _)| *hash.as_bytes()).collect();
+    assert!(hashes.is_sorted());
+    assert_eq!(hashes.len(), 100);
+    assert!(
+        PersistedQueryManifest::default()
+            .into_list()
+            .unwrap()
+            .is_empty()
+    );
+
+    let mut wrong = manifest(&["{ name }", "{ double }", "{ name }", "{ a }"]);
+    wrong.operations[1].id = "1".to_owned();
+    wrong.operations[3].body.push(' ');
+    let errors = wrong.into_list().unwrap_err();
+    let errors: Vec<_> = errors
+        .into_iter()
+        .map(|error| (error.name.unwrap(), error.cause))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            ("1".to_owned(), ManifestErrorCause::InvalidId),
+            ("3".to_owned(), ManifestErrorCause::HashMismatch),
+            ("2".to_owned(), ManifestErrorCause::Duplicate),
+        ]
+    );
+}
+
 /// A store that notes what it is asked.
 #[derive(Default)]
 struct Store {
@@ -925,12 +1023,15 @@ async fn a_hit_takes_no_memory_for_the_query() {
         START.set(Some(counting::Start::now()));
         assert!(schema.execute(request).await.is_ok());
         let cost = COST.take().unwrap();
-        assert!(cost.allocations == 5, "{query}: {cost:?}");
-        assert!(cost.bytes <= 1536, "{query}: {cost:?}");
+        assert!(cost.allocations == 4, "{query}: {cost:?}");
+        assert!(cost.bytes <= 1024, "{query}: {cost:?}");
     }
 }
 
-/// A server has one of these for each request that it is answering.
+/// A server has one of these for each request that it is answering. The future
+/// that runs the operation is part of it, and not in a box of its own: with that
+/// box, the two took 1,144 bytes and one more allocation, and this takes 664. The
+/// limit was 512 for the outer one. It is not there to be raised for anything else.
 #[tokio::test]
 async fn the_future_of_a_request_is_small() {
     let schema = Schema::build(First, EmptyMutation, EmptySubscription)
@@ -938,7 +1039,7 @@ async fn the_future_of_a_request_is_small() {
         .finish()
         .unwrap();
     let size = size_of_val(&*schema.execute("{ first }"));
-    assert!(size <= 512, "{size} bytes");
+    assert!(size <= 704, "{size} bytes");
 }
 
 #[tokio::test]

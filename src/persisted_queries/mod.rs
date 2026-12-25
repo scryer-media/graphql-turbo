@@ -17,19 +17,24 @@ mod manifest;
 mod mode;
 #[cfg(not(feature = "persisted-queries"))]
 mod off;
+#[cfg(feature = "persisted-queries")]
+mod received;
 
 #[cfg(feature = "persisted-queries")]
 pub use hash::QueryHash;
 #[cfg(feature = "persisted-queries")]
 pub use manifest::{
-    LoadError, ManifestError, ManifestErrorCause, PersistedOperation, PersistedQueryManifest,
+    LoadError, ManifestError, ManifestErrorCause, PersistedOperation, PersistedQueryList,
+    PersistedQueryManifest,
 };
 #[cfg(feature = "persisted-queries")]
 pub(crate) use mode::Persisted;
 #[cfg(feature = "persisted-queries")]
 pub use mode::{PersistedQueries, QueryStore};
 #[cfg(not(feature = "persisted-queries"))]
-pub(crate) use off::Persisted;
+pub(crate) use off::{Persisted, Received, Sent};
+#[cfg(feature = "persisted-queries")]
+pub(crate) use received::{Received, Sent};
 
 /// The member of the extensions of a request that has the hash.
 const EXTENSION: &str = "persistedQuery";
@@ -136,7 +141,11 @@ pub(crate) enum Lookup<'a> {
 
 /// Whether a request leaves the query to its hash.
 fn only_hash(request: &Request) -> bool {
+    #[cfg(feature = "persisted-queries")]
+    let hash = request.persisted_query.is_some();
+    #[cfg(not(feature = "persisted-queries"))]
+    let hash = false;
     request.query.is_empty()
         && request.parsed_query.is_none()
-        && request.extensions.contains_key(EXTENSION)
+        && (hash || request.extensions.contains_key(EXTENSION))
 }

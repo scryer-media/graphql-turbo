@@ -6,14 +6,13 @@ edition = "2024"
 description = "GraphQL value for graphql-turbo"
 license = "MIT OR Apache-2.0"
 documentation = "https://docs.rs/graphql-turbo/"
-homepage = "https://github.com/scryer-media/graphql-turbo"
 repository = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 categories = ["network-programming", "asynchronous"]
 
 [dependencies]
 serde_core.workspace = true
-bytes.workspace = true
+bytes = { workspace = true, optional = true }
 indexmap.workspace = true
 # What indexmap hashes with as well.
 foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
@@ -34,7 +33,10 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [features]
-default = ["serde_json"]
+default = ["bytes", "serde_json"]
+# Keep the bytes of `ConstValue::Binary` in the type of the crate `bytes`, and not
+# in one of this crate.
+bytes = ["dep:bytes"]
 # Read and write JSON with serde_json, unless `sonic-rs` is enabled too, and
 # convert from and to its types.
 serde_json = ["json", "dep:serde_json"]

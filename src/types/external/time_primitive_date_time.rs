@@ -1,4 +1,6 @@
-use time::{PrimitiveDateTime, format_description::FormatItem, macros::format_description};
+use time::PrimitiveDateTime;
+#[allow(deprecated, reason = "see `PRIMITIVE_DATE_TIME_FORMAT`")]
+use time::format_description::{Component, FormatItem, modifier};
 
 use super::text_view;
 use crate::{
@@ -7,8 +9,27 @@ use crate::{
     types::{ShortScalar, ShortText},
 };
 
-const PRIMITIVE_DATE_TIME_FORMAT: &[FormatItem<'_>] =
-    format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond]");
+/// `[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond]`, without the macro for
+/// it, which is a crate of its own.
+#[allow(
+    deprecated,
+    reason = "what replaces these is not in the oldest version of `time` that is supported"
+)]
+const PRIMITIVE_DATE_TIME_FORMAT: &[FormatItem<'_>] = &[
+    FormatItem::Component(Component::Year(modifier::Year::default())),
+    FormatItem::Literal(b"-"),
+    FormatItem::Component(Component::Month(modifier::Month::default())),
+    FormatItem::Literal(b"-"),
+    FormatItem::Component(Component::Day(modifier::Day::default())),
+    FormatItem::Literal(b"T"),
+    FormatItem::Component(Component::Hour(modifier::Hour::default())),
+    FormatItem::Literal(b":"),
+    FormatItem::Component(Component::Minute(modifier::Minute::default())),
+    FormatItem::Literal(b":"),
+    FormatItem::Component(Component::Second(modifier::Second::default())),
+    FormatItem::Literal(b"."),
+    FormatItem::Component(Component::Subsecond(modifier::Subsecond::default())),
+];
 
 /// The time itself, or why it has no text.
 fn view(time: PrimitiveDateTime) -> View<'static> {
@@ -25,10 +46,16 @@ fn view(time: PrimitiveDateTime) -> View<'static> {
 /// subseconds. E.g. "2022-01-12T07:30:19.12345".
 #[Scalar(internal, name = "LocalDateTime")]
 impl ScalarType for PrimitiveDateTime {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        match value {
             Value::String(s) => Ok(Self::parse(s, &PRIMITIVE_DATE_TIME_FORMAT)?),
-            _ => Err(InputValueError::expected_type(value)),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

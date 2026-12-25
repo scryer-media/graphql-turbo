@@ -1,8 +1,11 @@
 use std::{borrow::Cow, ops::Deref};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_core::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{InputType, InputValueResult, Value, registry};
+use crate::{
+    InputType, InputValueResult, Value, registry,
+    resolver_utils::{InputErrorParts, Supplied, from_read},
+};
 
 /// Similar to `Option`, but it has three states, `undefined`, `null` and `x`.
 ///
@@ -217,13 +220,14 @@ impl<T: InputType> InputType for MaybeUndefined<T> {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        from_read(Self::read_value(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
         match value {
-            None => Ok(MaybeUndefined::Undefined),
-            Some(Value::Null) => Ok(MaybeUndefined::Null),
-            Some(value) => match T::parse(Some(value)) {
-                Ok(value) => Ok(MaybeUndefined::Value(value)),
-                Err(err) => Err(err.retyped()),
-            },
+            Supplied::Absent => Ok(MaybeUndefined::Undefined),
+            value if value.is_null() => Ok(MaybeUndefined::Null),
+            value => T::read_value(value).map(MaybeUndefined::Value),
         }
     }
 

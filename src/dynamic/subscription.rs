@@ -1,23 +1,37 @@
-use std::{fmt, fmt::Debug, sync::Arc};
-
-use futures_util::{
-    Future, FutureExt, Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream,
+use std::{
+    fmt,
+    fmt::Debug,
+    sync::{Arc, atomic::AtomicU64},
 };
 
-use super::insert;
+use asynk_strim::Yielder;
+use futures_util::{
+    Future, FutureExt, Stream, StreamExt, TryStreamExt,
+    future::{BoxFuture, Either},
+    stream::{BoxStream, select_all},
+};
+
+use super::{
+    Directive,
+    checks::Guards,
+    directive::to_meta_directive_invocation,
+    field::{BoxComplexityFn, compute_complexity},
+    insert,
+};
 use crate::{
-    ContextSelectionSet, Data, QueryPathNode, QueryPathSegment, Response, Result, Value,
+    Context, Data, Error, Positioned, QueryEnv, QueryPathNode, QueryPathSegment, Response, Result,
+    ServerError, ServerResult, Value,
     dynamic::{
-        FieldValue, InputValue, ResolverContext, Schema, SchemaError, TypeRef,
+        FieldValue, InputValue, ObjectAccessor, ResolverContext, Schema, SchemaError, TypeRef,
         input_value::coerce_arguments,
         resolve::{collect_fields, resolve},
     },
-    error_order::sort_errors,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
+    parser::types::Field,
     registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
-    subscription::BoxFieldStream,
+    resolver_utils::pin,
 };
 
 type BoxResolveFut<'a> = BoxFuture<'a, Result<BoxStream<'a, Result<FieldValue<'a>>>>>;
@@ -55,6 +69,7 @@ type BoxResolverFn =
 
 /// A GraphQL subscription field
 pub struct SubscriptionField {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) arguments: IndexMap<Text, InputValue>,
@@ -63,6 +78,9 @@ pub struct SubscriptionField {
     pub(crate) ty: TypeRef,
     pub(crate) resolver_fn: BoxResolverFn,
     pub(crate) deprecation: Deprecation,
+    directives: Vec<Directive>,
+    guards: Guards,
+    complexity: Option<BoxComplexityFn>,
 }
 
 impl SubscriptionField {
@@ -74,6 +92,7 @@ impl SubscriptionField {
         F: for<'a> Fn(ResolverContext<'a>) -> SubscriptionFieldFuture<'a> + Send + Sync + 'static,
     {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
@@ -81,11 +100,18 @@ impl SubscriptionField {
             ty: ty.into(),
             resolver_fn: Arc::new(resolver_fn),
             deprecation: Deprecation::NoDeprecated,
+            directives: Vec::new(),
+            guards: Guards::default(),
+            complexity: None,
         }
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_deprecation!();
+    impl_directive!();
+    impl_guard!();
+    impl_set_complexity!();
 
     /// Add an argument to the subscription field
     #[inline]
@@ -111,11 +137,13 @@ impl Debug for SubscriptionField {
 /// A GraphQL subscription type
 #[derive(Debug)]
 pub struct Subscription {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) fields: IndexMap<Text, SubscriptionField>,
     /// The first name that was added twice.
     duplicate: Option<Text>,
+    directives: Vec<Directive>,
 }
 
 impl Subscription {
@@ -123,14 +151,18 @@ impl Subscription {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
             duplicate: None,
+            directives: Vec::new(),
         }
     }
 
     impl_set_description!();
+    impl_set_visible!();
+    impl_directive!();
 
     /// Add an field to the object
     #[inline]
@@ -176,18 +208,23 @@ impl Subscription {
                     description: field.description.clone(),
                     args,
                     ty: Text::Owned(field.ty.to_string()),
+                    type_index: Default::default(),
                     deprecation: field.deprecation.clone(),
                     cache_control: Default::default(),
                     external: false,
                     requires: None,
                     provides: None,
-                    visible: None,
+                    visible: field.visible,
                     shareable: false,
                     inaccessible: false,
                     tags: vec![],
                     override_from: None,
                     compute_complexity: None,
-                    directive_invocations: vec![],
+                    dynamic_complexity: compute_complexity(
+                        field.complexity.as_ref(),
+                        &field.arguments,
+                    ),
+                    directive_invocations: to_meta_directive_invocation(field.directives.clone()),
                     requires_scopes: vec![],
                     sure: false,
                 },
@@ -205,13 +242,13 @@ impl Subscription {
                 shareable: false,
                 resolvable: true,
                 keys: None,
-                visible: None,
+                visible: self.visible,
                 inaccessible: false,
                 interface_object: false,
                 tags: vec![],
                 is_subscription: true,
                 rust_typename: None,
-                directive_invocations: vec![],
+                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
                 requires_scopes: vec![],
             },
         );
@@ -219,149 +256,219 @@ impl Subscription {
         Ok(())
     }
 
-    pub(crate) fn collect_streams<'a>(
+    /// What a subscription needs until it ends.
+    pub(crate) fn run<'a>(
         &'a self,
-        schema: &Schema,
-        ctx: &ContextSelectionSet<'a>,
-        streams: &mut Vec<BoxFieldStream<'a>>,
+        schema: &'a Schema,
+        env: &'a QueryEnv,
         root_value: &'a FieldValue<'static>,
-    ) {
-        let mut grouped_fields = IndexMap::default();
-        if let Err(err) = collect_fields(
-            &mut grouped_fields,
-            &self.name,
-            ctx,
-            &mut HashSet::default(),
-        ) {
-            streams.push(
-                futures_util::stream::once(async move { Response::from_request_errors(vec![err]) })
-                    .boxed(),
-            );
-            return;
+        yielder: Yielder<Response>,
+    ) -> impl Future<Output = ()> + Send + 'a {
+        let mut fields = self.root_fields(schema, env);
+        // An operation that passed the checks has one field.
+        let single = match &mut fields {
+            Ok(fields) if fields.len() == 1 => fields.pop(),
+            _ => None,
+        };
+        match single {
+            Some((definition, field)) => Either::Left(run_field(
+                schema, env, definition, field, root_value, yielder,
+            )),
+            None => Either::Right(pin(run_together(schema, env, fields, root_value, yielder))),
         }
-        for field in grouped_fields.into_values() {
-            if let Some(field_def) = self.fields.get(field.node.name.node.as_str()) {
-                let schema = schema.clone();
-                let field_type = field_def.ty.clone();
-                let resolver_fn = field_def.resolver_fn.clone();
-                let arguments = &field_def.arguments;
-                let ctx = ctx.clone();
+    }
 
-                streams.push(
-                    asynk_strim::try_stream_fn(move |mut yielder| async move {
-                        let field = &field;
-                        let ctx_field = ctx.with_field(field);
-                        let field_name = ctx_field.item.node.response_key().node.clone();
-                        let arguments = coerce_arguments(&schema, &ctx_field, &arguments)?;
+    fn root_fields(&self, schema: &Schema, env: &QueryEnv) -> ServerResult<RootFields<'_>> {
+        let selection_set = &env.prepared.operation.node.selection_set;
+        let ctx = env.create_context(&schema.0.env, None, selection_set, None);
+        let mut grouped = IndexMap::default();
+        collect_fields(&mut grouped, &self.name, &ctx, &mut HashSet::default())?;
+        let fields = grouped.into_values().filter_map(|field| {
+            let definition = self.fields.get(field.node.name.node.as_str())?;
+            Some((definition, Box::new(field)))
+        });
+        Ok(fields.collect())
+    }
+}
 
-                        let mut stream = resolver_fn(ResolverContext {
-                            ctx: &ctx_field,
-                            args: arguments,
-                            parent_value: root_value,
-                        })
-                        .0
-                        .await
-                        .map_err(|err| {
-                            ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
-                        })?;
+type RootFields<'a> = Vec<(&'a SubscriptionField, Box<Positioned<Field>>)>;
 
-                        while let Some(value) = stream.next().await {
-                            // The stream ends with an error of its own.
-                            let is_last = value.is_err();
-                            let value = value.map_err(|err| {
-                                ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
-                            });
-                            let f = |execute_data: Option<Data>| {
-                                let schema = schema.clone();
-                                let field_name = field_name.clone();
-                                let field_type = field_type.clone();
-                                let ctx_field = ctx_field.clone();
+async fn run_together(
+    schema: &Schema,
+    env: &QueryEnv,
+    fields: ServerResult<RootFields<'_>>,
+    root_value: &FieldValue<'static>,
+    mut yielder: Yielder<Response>,
+) {
+    let fields = match fields {
+        Ok(fields) => fields,
+        Err(err) => {
+            let response = Response::from_request_errors(vec![err]);
+            return yielder.yield_item(response).await;
+        }
+    };
+    let mut responses = select_all(fields.into_iter().map(|(definition, field)| {
+        Box::pin(asynk_strim::stream_fn(move |yielder| {
+            run_field(schema, env, definition, field, root_value, yielder)
+        }))
+    }));
+    while let Some(response) = responses.next().await {
+        yielder.yield_item(response).await;
+    }
+}
 
-                                async move {
-                                    let event_env = ctx_field.query_env.with_fresh_errors();
-                                    let mut ctx_field = ctx_field.clone();
-                                    ctx_field.query_env = &event_env;
-                                    ctx_field.execute_data = execute_data.as_ref();
-                                    let ri = ResolveInfo {
-                                        path_node: &QueryPathNode {
-                                            parent: None,
-                                            segment: QueryPathSegment::Name(&field_name),
-                                        },
-                                        parent_type: schema
-                                            .0
-                                            .env
-                                            .registry
-                                            .subscription_type
-                                            .as_ref()
-                                            .unwrap(),
-                                        return_type: &field_type.to_string(),
-                                        name: field.node.name.node.as_str(),
-                                        alias: field
-                                            .node
-                                            .alias
-                                            .as_ref()
-                                            .map(|alias| alias.node.as_str()),
-                                        is_for_introspection: false,
-                                        field: &field.node,
-                                    };
-                                    // An event's explicit null is absent output, not the
-                                    // object placeholder supported by query resolvers.
-                                    let resolve_fut = async {
-                                        let value = value.as_ref().map_err(Clone::clone)?;
-                                        let value = (value.as_value() != Some(&Value::Null))
-                                            .then_some(value);
-                                        resolve(&schema, &ctx_field, &field_type, value).await
-                                    };
-                                    futures_util::pin_mut!(resolve_fut);
-                                    let value = ctx_field
-                                        .query_env
-                                        .extensions
-                                        .resolve(ri, &mut resolve_fut)
-                                        .await;
-                                    let value = match value {
-                                        Err(err) if field_type.is_nullable() => {
-                                            ctx_field.add_error(err);
-                                            Ok(None)
-                                        }
-                                        result => result,
-                                    };
-
-                                    let mut response = match value {
-                                        Ok(value) => {
-                                            let mut map = IndexMap::default();
-                                            map.insert(
-                                                field_name.clone(),
-                                                value.unwrap_or_default(),
-                                            );
-                                            Response::new(Value::Object(map))
-                                        }
-                                        Err(err) => Response::from_errors(vec![err]),
-                                    };
-                                    response.errors.extend(std::mem::take(
-                                        &mut *event_env.errors().lock().unwrap(),
-                                    ));
-                                    sort_errors(&mut response.errors, &event_env.prepared);
-                                    response
-                                }
-                            };
-                            let resp = ctx_field
-                                .query_env
-                                .extensions
-                                .execute(ctx_field.query_env.prepared.name.as_deref(), f)
-                                .await;
-                            yielder.yield_ok(resp).await;
-                            if is_last {
-                                break;
-                            }
-                        }
-
-                        Ok(())
-                    })
-                    .map(|res| res.unwrap_or_else(|err| Response::from_request_errors(vec![err])))
-                    .boxed(),
-                );
+/// Each field that waits for a message holds the state of this, so there is nothing in
+/// it that only a message needs.
+// Not an `async fn`, which has its arguments twice: as they came, and as variables.
+fn run_field<'a>(
+    schema: &'a Schema,
+    env: &'a QueryEnv,
+    definition: &'a SubscriptionField,
+    field: Box<Positioned<Field>>,
+    root_value: &'a FieldValue<'static>,
+    mut yielder: Yielder<Response>,
+) -> impl Future<Output = ()> + Send + 'a {
+    async move {
+        let path = QueryPathNode {
+            parent: None,
+            segment: QueryPathSegment::Name(&field.node.response_key().node),
+        };
+        let ctx = env.create_context(&schema.0.env, Some(path), &*field, None);
+        let mut messages = {
+            let started = pin(start(schema, definition, &ctx, root_value)).await;
+            match started {
+                Ok(messages) => messages,
+                Err(err) => {
+                    // There is no stream, so this is the only response.
+                    let send = pin(async {
+                        let response = Response::from_request_errors(vec![err]);
+                        yielder.yield_item(response).await;
+                    });
+                    return send.await;
+                }
+            }
+        };
+        loop {
+            let (is_last, respond) = {
+                let Some(value) = messages.next().await else {
+                    break;
+                };
+                // The stream ends with an error of its own.
+                let is_last = value.is_err();
+                let value = value.map_err(|err| place(&ctx, err));
+                let (ctx, yielder) = (&ctx, &mut yielder);
+                let field = MessageField {
+                    schema,
+                    ctx,
+                    definition,
+                };
+                (is_last, pin(field.respond(value, yielder)))
+            };
+            respond.await;
+            if is_last {
+                break;
             }
         }
+    }
+}
+
+fn place(ctx: &Context<'_>, err: Error) -> ServerError {
+    ctx.set_error_path(err.into_server_error(ctx.item.pos))
+}
+
+/// Waits for the resolver to return its stream.
+async fn start<'a>(
+    schema: &'a Schema,
+    definition: &'a SubscriptionField,
+    ctx: &'a Context<'a>,
+    root_value: &'a FieldValue<'static>,
+) -> ServerResult<BoxStream<'a, Result<FieldValue<'a>>>> {
+    let guards = &definition.guards;
+    guards.check(ctx).await.map_err(|err| place(ctx, err))?;
+    let args = coerce_arguments(schema, ctx, &definition.arguments)?;
+    let started = (definition.resolver_fn)(ResolverContext {
+        ctx,
+        args,
+        parent_value: root_value,
+    });
+    started.0.await.map_err(|err| place(ctx, err))
+}
+
+/// A field of the root whose messages have a response each.
+struct MessageField<'a> {
+    schema: &'a Schema,
+    ctx: &'a Context<'a>,
+    definition: &'a SubscriptionField,
+}
+
+impl<'a> MessageField<'a> {
+    /// The response to a message, which is executed like a query of its own.
+    async fn respond(self, message: ServerResult<FieldValue<'a>>, yielder: &mut Yielder<Response>) {
+        let (field, message) = (&self, &message);
+        let run = |data: Option<Data>| async move { field.execute(message, data.as_ref()).await };
+        let env = self.ctx.query_env;
+        let response = env
+            .extensions
+            .execute(env.prepared.name.as_deref(), run)
+            .await;
+        yielder.yield_item(response).await;
+    }
+
+    async fn execute(
+        &self,
+        message: &ServerResult<FieldValue<'_>>,
+        execute_data: Option<&Data>,
+    ) -> Response {
+        let field = self.ctx.item;
+        let ty = &self.definition.ty;
+        // Other fields go on at the same time, and their errors are not of this one.
+        let env = self.ctx.query_env.with_fresh_answer();
+        let mut ctx = self.ctx.clone();
+        ctx.query_env = &env;
+        ctx.execute_data = execute_data;
+
+        let key = &field.node.response_key().node;
+        let registry = &self.schema.0.env.registry;
+        let info = ResolveInfo {
+            path_node: &QueryPathNode {
+                parent: None,
+                segment: QueryPathSegment::Name(key),
+            },
+            parent_type: registry.subscription_type.as_deref().unwrap_or_default(),
+            return_type: &ty.to_string(),
+            name: field.node.name.node.as_str(),
+            alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
+            is_for_introspection: false,
+            field: &field.node,
+        };
+        let unwanted =
+            env.extensions
+                .unwanted(&AtomicU64::new(0), info.parent_type, info.name, false);
+        // An event's explicit null is absent output, not the object placeholder
+        // supported by query resolvers.
+        let mut resolve = std::pin::pin!(async {
+            let value = message.as_ref().map_err(Clone::clone)?;
+            let value = (value.as_value() != Some(&Value::Null)).then_some(value);
+            resolve(self.schema, &ctx, ty, value, unwanted).await
+        });
+        let result = match env.extensions.resolve(unwanted, info, &mut resolve).await {
+            Err(err) if ty.is_nullable() => {
+                ctx.add_error(err);
+                Ok(None)
+            }
+            result => result,
+        };
+
+        let mut response = match result {
+            Ok(value) => {
+                let mut map = IndexMap::default();
+                map.insert(key.clone(), value.unwrap_or_default());
+                Response::new(Value::Object(map))
+            }
+            Err(err) => Response::from_errors(vec![err]),
+        };
+        env.finish(&self.schema.0.env, &mut response);
+        response
     }
 }
 

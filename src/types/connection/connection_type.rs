@@ -7,7 +7,10 @@ use crate::{
         ConnectionNameType, DefaultConnectionName, DefaultEdgeName, EdgeNameType, PageInfo,
         edge::Edge,
     },
-    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field},
+    registry::{
+        MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeTable, add_field, list_name,
+        non_null_name,
+    },
     resolver_utils::{ContainerType, Leaf, List, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EmptyFields},
 };
@@ -240,6 +243,7 @@ where
         create_type_info(
             registry,
             <Self as TypeName>::type_name(),
+            Name::description::<Node>,
             std::any::type_name::<Self>(),
             Edge::<Cursor, Node, EdgeFields, EdgeName>::TYPE_REF,
             if NodesField::NODES {
@@ -255,6 +259,7 @@ where
 fn create_type_info(
     registry: &mut Registry,
     name: crate::registry::Text,
+    description: fn() -> Option<Cow<'static, str>>,
     rust_typename: &'static str,
     edge: TypeRef,
     node: Option<TypeRef>,
@@ -275,26 +280,28 @@ fn create_type_info(
         );
         field(
             "edges",
-            format!("[{}]!", registry.create_type_by_ref(edge)).into(),
+            list_name(&registry.create_type_by_ref(edge)),
             "A list of edges.",
             edge.is_sure(),
         );
         if let Some(node) = node {
             field(
                 "nodes",
-                format!("[{}]!", registry.create_type_by_ref(node)).into(),
+                list_name(&registry.create_type_by_ref(node)),
                 "A list of nodes.",
                 node.is_sure(),
             );
         }
-        fields.extend(registry.merged_fields(&[additional_fields]).0);
+        let more = registry.merged_fields(&[additional_fields]).0;
+        registry.join_fields(&mut fields, more.into_iter().collect());
         ObjectBuilder::new(name.clone(), fields)
+            .description(description().map(Into::into))
             .shareable(true)
             .rust_typename(rust_typename)
             .build()
     };
     registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
-    format!("{name}!").into()
+    non_null_name(&name)
 }
 
 impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> TypeName

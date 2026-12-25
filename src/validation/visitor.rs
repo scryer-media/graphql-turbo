@@ -18,6 +18,8 @@ use crate::{
         VariableDefinition,
     },
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
+    resolver_utils::Supplied,
+    spent::Values,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
 };
@@ -38,6 +40,8 @@ pub(crate) enum Misfits {
 pub struct VisitorContext<'a> {
     pub(crate) registry: &'a registry::Registry,
     pub(crate) variables: Option<&'a Variables>,
+    /// Counts what is read of the arguments.
+    pub(crate) values: Values<'a>,
     pub(crate) operation_name: Option<&'a str>,
     pub(crate) errors: Vec<RuleError>,
     /// How many errors are kept. One more stops the visit.
@@ -67,8 +71,9 @@ pub struct VisitorContext<'a> {
     pub(crate) argument: Option<&'a MetaInputValue>,
     /// The fragment that is spread where one was entered last.
     pub(crate) spread: Option<&'a Positioned<FragmentDefinition>>,
-    type_stack: Vec<Option<&'a registry::MetaType>>,
-    known_types: Memo<'a, MetaType, 32>,
+    /// The type of what is visited, and the one that it was found in.
+    current_type: Option<&'a registry::MetaType>,
+    parent_type: Option<&'a registry::MetaType>,
     known_fields: Memo<'a, MetaField, 64>,
     /// Whether the argument or input field that is visited has a default.
     pub(crate) has_default: bool,
@@ -102,7 +107,9 @@ impl LastDefinitions {
 /// What was found by its name, for the names that were looked for last. A document
 /// has the same few again and again.
 ///
-/// `on` is what the name is looked for in.
+/// `on` is what the name is looked for in. A name is told by where its text is, as
+/// the names of a document that are the same mostly share it: that takes less than
+/// to go over the text. One that is somewhere else is looked for again.
 struct Memo<'a, T, const N: usize>([Cell<Option<Found<'a, T>>>; N]);
 
 struct Found<'a, T> {
@@ -125,14 +132,12 @@ impl<'a, T, const N: usize> Memo<'a, T, N> {
     }
 
     fn get(&self, on: usize, name: &'a str, find: impl FnOnce() -> Option<&'a T>) -> Option<&'a T> {
-        // A type is larger than the bits that are dropped.
-        let hash = name.bytes().fold(on >> 4, |hash, byte| {
-            hash.wrapping_mul(31).wrapping_add(byte.into())
-        });
-        let place = &self.0[hash % N];
+        let at = name.as_ptr().addr().wrapping_add(name.len()) as u64;
+        let hash = (at ^ (on as u64).rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let place = &self.0[(hash >> 32) as usize % N];
         if let Some(found) = place.get()
             && found.on == on
-            && found.name == name
+            && std::ptr::eq(found.name, name)
         {
             return found.value;
         }
@@ -152,6 +157,7 @@ impl<'a> VisitorContext<'a> {
         Self {
             registry,
             variables,
+            values: Values::UNCOUNTED,
             operation_name,
             errors: Default::default(),
             max_errors: super::MAX_ERRORS,
@@ -167,8 +173,8 @@ impl<'a> VisitorContext<'a> {
             arguments: None,
             argument: None,
             spread: None,
-            type_stack: Default::default(),
-            known_types: Memo::new(),
+            current_type: None,
+            parent_type: None,
             known_fields: Memo::new(),
             has_default: false,
             fragments: &doc.fragments,
@@ -223,24 +229,19 @@ impl<'a> VisitorContext<'a> {
         ty: Option<&'a registry::MetaType>,
         mut f: F,
     ) {
-        self.type_stack.push(ty);
+        let before = (self.current_type, self.parent_type);
+        self.parent_type = self.current_type;
+        self.current_type = ty;
         f(self);
-        self.type_stack.pop();
+        (self.current_type, self.parent_type) = before;
     }
 
     pub(crate) fn parent_type(&self) -> Option<&'a registry::MetaType> {
-        if self.type_stack.len() >= 2 {
-            self.type_stack
-                .get(self.type_stack.len() - 2)
-                .copied()
-                .flatten()
-        } else {
-            None
-        }
+        self.parent_type
     }
 
     pub(crate) fn current_type(&self) -> Option<&'a registry::MetaType> {
-        self.type_stack.last().copied().flatten()
+        self.current_type
     }
 
     pub(crate) fn root_type(&self, ty: OperationType) -> Option<&'a registry::MetaType> {
@@ -253,13 +254,7 @@ impl<'a> VisitorContext<'a> {
     }
 
     pub(crate) fn type_by_name(&self, name: &'a str) -> Option<&'a MetaType> {
-        self.known_types
-            .get(0, name, || self.registry.types.get(name))
-    }
-
-    /// The type that is left without the lists and non-nulls around it.
-    pub(crate) fn concrete_type_by_name(&self, name: &'a str) -> Option<&'a MetaType> {
-        self.type_by_name(MetaTypeName::concrete_typename(name))
+        self.registry.types.get(name)
     }
 
     pub(crate) fn field_by_name(&self, ty: &'a MetaType, name: &'a str) -> Option<&'a MetaField> {
@@ -279,36 +274,61 @@ impl<'a> VisitorContext<'a> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<T> {
-        self.argument(variable_definitions, field, name)
-            .parse(default)
-            .map(|(_, value)| value)
+        let mut argument = Argument::default();
+        let value = self.argument(variable_definitions, field, name, &mut argument);
+        argument.parse(value, default).map(|(_, value)| value)
     }
 
-    fn argument(
+    /// The value of an argument, unless the field leaves it out.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn argument_value(
         &self,
         variable_definitions: &[Positioned<VariableDefinition>],
         field: &Field,
         name: &str,
-    ) -> Argument {
+    ) -> ServerResult<Option<crate::Value>> {
+        self.argument(variable_definitions, field, name, &mut Argument::default())
+            .map(|mut value| value.take())
+            .map_err(|err| *err)
+    }
+
+    fn argument<'v>(
+        &'v self,
+        variable_definitions: &'v [Positioned<VariableDefinition>],
+        field: &'v Field,
+        name: &str,
+        argument: &mut Argument,
+    ) -> Result<Supplied<'v>, Box<ServerError>> {
         let variable = |name: &str, pos| {
             let def = self
                 .definitions
                 .borrow_mut()
                 .find(variable_definitions, name)
                 .ok_or_else(|| {
-                    ServerError::coded(
+                    Box::new(ServerError::coded(
                         ErrorCode::BadUserInput,
                         format!("Variable {} is not defined.", crate::echo(&name)),
                         Some(pos),
-                    )
+                    ))
                 })?;
-            Ok(self
+            let value = self
                 .variables
                 .and_then(|variables| variables.get(&def.node.name.node))
-                .or_else(|| def.node.default_value.as_ref().map(|value| &value.node))
-                .cloned())
+                .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
+            if let Some(value) = value
+                && !self.values.spend(value)
+            {
+                return Err(Box::new(self.values.error(Some(pos))));
+            }
+            Ok(value)
         };
-        Argument::find(field.get_argument(name), &variable, self.registry.input)
+        argument.find(
+            field.get_argument(name),
+            None,
+            &variable,
+            || self.values,
+            self.registry.input,
+        )
     }
 }
 
@@ -673,7 +693,7 @@ fn visit_selection<'a, V: Visitor<'a>>(
                 ty.filter(|ty| ty.is_composite()).map(|_| &*TYPENAME)
             };
             ctx.with_type(
-                schema_field.and_then(|field| ctx.concrete_type_by_name(&field.ty)),
+                schema_field.and_then(|field| field.concrete_type(ctx.registry)),
                 |ctx| {
                     ctx.field = schema_field;
                     visit_field(v, ctx, field);
@@ -731,16 +751,19 @@ fn visit_arguments<'a, V: Visitor<'a>>(
         if let Some(argument) = ctx.argument {
             ctx.has_default = argument.default_value.is_some();
             let ty = MetaTypeName::create(&argument.ty);
-            visit_input_value(ctx, pos, ty, None, &value.node);
+            let named = argument.concrete_type(ctx.registry);
+            visit_input_value(ctx, pos, ty, named, None, &value.node);
         }
     }
 }
 
-/// `one_of` is the OneOf input object that has the value in a field.
+/// `named` is the type without the lists and non-nulls around it, and `one_of` the
+/// OneOf input object that has the value in a field.
 fn visit_input_value<'a>(
     ctx: &mut VisitorContext<'a>,
     pos: Pos,
     ty: MetaTypeName<'a>,
+    named: Option<&'a MetaType>,
     one_of: Option<&'a str>,
     value: &'a Value,
 ) {
@@ -757,26 +780,26 @@ fn visit_input_value<'a>(
                 let ty = MetaTypeName::create(ty);
                 for value in values {
                     ctx.has_default = false;
-                    visit_input_value(ctx, pos, ty, None, value);
+                    visit_input_value(ctx, pos, ty, named, None, value);
                 }
             }
         }
         Value::Object(values) => {
             // One object may stand for a list of them.
-            let (MetaTypeName::List(ty) | MetaTypeName::NonNull(ty) | MetaTypeName::Named(ty)) = ty;
             if let Some(MetaType::InputObject {
                 name,
                 input_fields,
                 oneof,
                 ..
-            }) = ctx.concrete_type_by_name(ty)
+            }) = named
             {
                 let one_of = oneof.then_some(name.as_ref());
                 for (name, value) in values {
                     if let Some(field) = input_fields.get(name.as_str()) {
                         ctx.has_default = field.default_value.is_some();
                         let ty = MetaTypeName::create(&field.ty);
-                        visit_input_value(ctx, pos, ty, one_of, value);
+                        let named = field.concrete_type(ctx.registry);
+                        visit_input_value(ctx, pos, ty, named, one_of, value);
                     }
                 }
             }

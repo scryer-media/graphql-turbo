@@ -94,6 +94,10 @@ pub mod location_traits {
         fn check() {}
     }
 
+    pub trait Directive_At_UNION {
+        fn check() {}
+    }
+
     pub trait Directive_At_INTERFACE {
         fn check() {}
     }

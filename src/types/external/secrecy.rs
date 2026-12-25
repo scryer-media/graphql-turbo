@@ -2,7 +2,16 @@ use std::borrow::Cow;
 
 use secrecy::{ExposeSecret, SecretBox, SecretString, zeroize::Zeroize};
 
-use crate::{InputType, InputValueResult, Value, registry};
+use crate::{
+    InputType, InputValueResult, Value, registry,
+    resolver_utils::{InputErrorParts, Supplied, from_read},
+};
+
+/// The error without the value, for a secret of a type with the same name.
+fn hidden(mut error: Box<InputErrorParts>, name: Cow<'static, str>) -> Box<InputErrorParts> {
+    error.hide_value();
+    error.propagated(name.clone(), name)
+}
 
 impl<T: InputType + Zeroize> InputType for SecretBox<T> {
     type RawValueType = T::RawValueType;
@@ -22,9 +31,14 @@ impl<T: InputType + Zeroize> InputType for SecretBox<T> {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        T::parse(value)
-            .map(|value| SecretBox::new(Box::new(value)))
-            .map_err(|err| err.hide_value().propagate())
+        from_read(Self::read_value(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        match T::read_value(value) {
+            Ok(value) => Ok(SecretBox::new(Box::new(value))),
+            Err(error) => Err(hidden(error, T::type_name())),
+        }
     }
 
     fn to_value(&self) -> crate::Result<Value> {
@@ -55,9 +69,14 @@ impl InputType for SecretString {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        String::parse(value)
-            .map(SecretString::from)
-            .map_err(|err| err.hide_value().propagate())
+        from_read(Self::read_value(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        match String::read_value(value) {
+            Ok(value) => Ok(SecretString::from(value)),
+            Err(error) => Err(hidden(error, String::type_name())),
+        }
     }
 
     fn to_value(&self) -> crate::Result<Value> {

@@ -116,16 +116,23 @@ fn name_bytes(bytes: u64) -> usize {
 /// and its length: names that want the same place cost no more than they would
 /// without this.
 struct Names {
-    /// One more than the index in `known` for each place, and 0 for a free one.
+    /// One more than the index of the name for each place, and 0 for a free one.
     places: [u8; Names::PLACES],
-    known: Vec<(Start, Name)>,
+    /// Those that a small request has, which needs no other memory for them.
+    first: [Option<(Start, Name)>; Names::FIRST],
+    /// Those after `first`.
+    more: Vec<(Start, Name)>,
+    /// How many there are in both.
+    count: u8,
 }
 
 impl Default for Names {
     fn default() -> Self {
         Self {
             places: [0; Self::PLACES],
-            known: Vec::new(),
+            first: [const { None }; Self::FIRST],
+            more: Vec::new(),
+            count: 0,
         }
     }
 }
@@ -133,13 +140,18 @@ impl Default for Names {
 impl Names {
     /// Few enough for an index to be a byte.
     const PLACES: usize = 128;
+    const FIRST: usize = 6;
 
     #[inline]
     fn get<'a>(&mut self, start: Start, text: impl Fn() -> &'a str) -> Name {
         let hash = (start.bytes ^ start.len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let place = (hash >> (u64::BITS - Self::PLACES.ilog2())) as usize;
         let index = usize::from(self.places[place % Self::PLACES]).wrapping_sub(1);
-        if let Some((known, name)) = self.known.get(index)
+        let known = match self.first.get(index) {
+            Some(known) => known.as_ref(),
+            None => self.more.get(index.wrapping_sub(Self::FIRST)),
+        };
+        if let Some((known, name)) = known
             && *known == start
             && (start.len <= 8 || name == text())
         {
@@ -150,15 +162,25 @@ impl Names {
 
     #[inline(never)]
     fn add(&mut self, place: usize, index: usize, start: Start, name: Name) -> Name {
-        match self.known.get_mut(index) {
-            Some(known) => *known = (start, name.clone()),
-            None => {
-                if self.known.is_empty() {
-                    self.known.reserve(16);
-                }
-                self.known.push((start, name.clone()));
-                self.places[place % Self::PLACES] = self.known.len() as u8;
+        // A name that wants the place of another one takes it.
+        let index = match index {
+            usize::MAX => {
+                self.count += 1;
+                self.places[place % Self::PLACES] = self.count;
+                usize::from(self.count) - 1
             }
+            index => index,
+        };
+        let known = (start, name.clone());
+        if let Some(first) = self.first.get_mut(index) {
+            *first = Some(known);
+        } else if let Some(more) = self.more.get_mut(index - Self::FIRST) {
+            *more = known;
+        } else {
+            if self.more.is_empty() {
+                self.more.reserve(16);
+            }
+            self.more.push(known);
         }
         name
     }
@@ -671,6 +693,18 @@ mod tests {
                 assert_eq!(cursor.name().unwrap().node, **name);
             }
             assert_eq!(cursor.peek(), None);
+        }
+    }
+
+    #[test]
+    fn many_names_that_come_again_share_their_memory() {
+        // More than there is room for without other memory.
+        let text = "one two three four five six seven eight nine ten ".repeat(2);
+        let mut cursor = Cursor::new(&text);
+        let names = [(); 20].map(|()| cursor.name().unwrap().node);
+        for at in 0..10 {
+            let (first, again) = (names[at].as_str(), names[at + 10].as_str());
+            assert!(std::ptr::eq(first, again), "{first}");
         }
     }
 

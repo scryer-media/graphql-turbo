@@ -1,11 +1,26 @@
 use std::{collections::BTreeMap, fmt::Write};
 
-use crate::registry::{
-    Deprecation, MetaDirective, MetaField, MetaInputValue, MetaType, Registry, Text,
+use crate::{
+    by_name::sort_by_name,
+    registry::{Deprecation, MetaDirective, MetaField, MetaInputValue, MetaType, Registry, Text},
 };
 
 const SYSTEM_SCALARS: &[&str] = &["Int", "Float", "String", "Boolean", "ID"];
 const BUILTIN_DIRECTIVES: &[&str] = &["skip", "include", "deprecated", "specifiedBy", "oneOf"];
+/// Those that the SDL for federation imports.
+pub(super) const FEDERATION_DIRECTIVES: [&str; 11] = [
+    "key",
+    "tag",
+    "shareable",
+    "inaccessible",
+    "override",
+    "external",
+    "provides",
+    "requires",
+    "composeDirective",
+    "interfaceObject",
+    "requiresScopes",
+];
 const FEDERATION_SCALARS: &[&str] = &["Any"];
 
 /// Options for SDL export
@@ -167,7 +182,8 @@ impl Registry {
                 tab(&options)
             )
             .ok();
-            writeln!(sdl, "{}import: [\"@key\", \"@tag\", \"@shareable\", \"@inaccessible\", \"@override\", \"@external\", \"@provides\", \"@requires\", \"@composeDirective\", \"@interfaceObject\", \"@requiresScopes\"]", tab(&options)).ok();
+            let names = FEDERATION_DIRECTIVES.map(|name| format!("\"@{name}\""));
+            writeln!(sdl, "{}import: [{}]", tab(&options), names.join(", ")).ok();
             writeln!(sdl, ")").ok();
 
             if options.compose_directive {
@@ -270,7 +286,7 @@ impl Registry {
         let mut fields = it.collect::<Vec<_>>();
 
         if options.sorted_fields {
-            fields.sort_by_key(|field| &field.name);
+            sort_by_name(&mut fields, |field| &field.name);
         }
 
         for field in fields {
@@ -284,13 +300,15 @@ impl Registry {
                 write_description(sdl, options, 1, description);
             }
 
-            write!(sdl, "{}{}", tab(options), field.name).ok();
+            indent(sdl, options, 1);
+            sdl.push_str(&field.name);
             let mut args = field.args.values().collect::<Vec<_>>();
             if options.sorted_arguments {
-                args.sort_by_key(|value| &value.name);
+                sort_by_name(&mut args, |value| &value.name);
             }
             write_arguments(sdl, options, 1, &args);
-            write!(sdl, ": {}", field.ty).ok();
+            sdl.push_str(": ");
+            sdl.push_str(&field.ty);
 
             write_deprecated(sdl, &field.deprecation);
 
@@ -326,7 +344,7 @@ impl Registry {
                 }
             }
 
-            writeln!(sdl).ok();
+            sdl.push('\n');
         }
     }
 
@@ -541,14 +559,15 @@ impl Registry {
 
                 let mut values = enum_values.values().collect::<Vec<_>>();
                 if options.sorted_enum_values {
-                    values.sort_by_key(|value| &value.name);
+                    sort_by_name(&mut values, |value| &value.name);
                 }
 
                 for value in values {
                     if let Some(description) = &value.description {
                         write_description(sdl, options, 1, description);
                     }
-                    write!(sdl, "{}{}", tab(&options), value.name).ok();
+                    indent(sdl, options, 1);
+                    sdl.push_str(&value.name);
                     write_deprecated(sdl, &value.deprecation);
 
                     if options.federation {
@@ -606,14 +625,14 @@ impl Registry {
 
                 let mut fields = input_fields.values().collect::<Vec<_>>();
                 if options.sorted_fields {
-                    fields.sort_by_key(|value| &value.name);
+                    sort_by_name(&mut fields, |value| &value.name);
                 }
 
                 for field in fields {
                     if let Some(description) = &field.description {
                         write_description(sdl, options, 1, description);
                     }
-                    write!(sdl, "{}", tab(options)).ok();
+                    indent(sdl, options, 1);
                     write_input_value(sdl, field);
                     if options.federation {
                         if field.inaccessible {
@@ -732,7 +751,6 @@ fn write_arguments(
         return;
     }
     let need_multiline = args.iter().any(|arg| arg.description.is_some());
-    let tabs = tab(options).repeat(level);
 
     sdl.push('(');
     for (idx, arg) in args.iter().enumerate() {
@@ -744,7 +762,7 @@ fn write_arguments(
             if let Some(description) = &arg.description {
                 write_description(sdl, options, level + 1, description);
             }
-            write!(sdl, "{tabs}{}", tab(options)).ok();
+            indent(sdl, options, level + 1);
         } else if idx != 0 {
             sdl.push(' ');
         }
@@ -763,7 +781,8 @@ fn write_arguments(
         }
     }
     if need_multiline {
-        write!(sdl, "\n{tabs}").ok();
+        sdl.push('\n');
+        indent(sdl, options, level);
     }
     sdl.push(')');
 }
@@ -774,24 +793,37 @@ fn write_description(
     level: usize,
     description: &str,
 ) {
-    let tabs = tab(options).repeat(level);
-
+    indent(sdl, options, level);
     if (options.prefer_single_line_descriptions && !description.contains('\n'))
         || !is_block_string(description)
     {
-        let description = escape_string(description);
-        writeln!(sdl, "{tabs}\"{description}\"").ok();
-    } else {
-        let description = description
-            .replace("\"\"\"", "\\\"\"\"")
-            .replace('\n', &format!("\n{tabs}"));
-        writeln!(sdl, "{tabs}\"\"\"\n{tabs}{description}\n{tabs}\"\"\"").ok();
+        sdl.push('"');
+        sdl.push_str(&escape_string(description));
+        sdl.push_str("\"\n");
+        return;
     }
+    sdl.push_str("\"\"\"\n");
+    for line in description.split('\n') {
+        indent(sdl, options, level);
+        for (idx, part) in line.split("\"\"\"").enumerate() {
+            if idx != 0 {
+                sdl.push_str("\\\"\"\"");
+            }
+            sdl.push_str(part);
+        }
+        sdl.push('\n');
+    }
+    indent(sdl, options, level);
+    sdl.push_str("\"\"\"\n");
 }
 
 /// Whether this is still the same when it is read as a block string, which has no
 /// blank first or last line, no indentation that all lines have, and no escapes.
 fn is_block_string(text: &str) -> bool {
+    // Most are one line of plain text.
+    if text.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        return !text.is_empty() && !text.starts_with(' ');
+    }
     let is_blank = |line: &str| line.trim_matches([' ', '\t']).is_empty();
     let mut lines = text.split('\n');
     !lines.next().is_none_or(is_blank)
@@ -803,14 +835,12 @@ fn is_block_string(text: &str) -> bool {
 }
 
 fn write_input_value(sdl: &mut String, input_value: &MetaInputValue) {
+    sdl.push_str(&input_value.name);
+    sdl.push_str(": ");
+    sdl.push_str(&input_value.ty);
     if let Some(default_value) = &input_value.default_value {
-        _ = write!(
-            sdl,
-            "{}: {} = {}",
-            input_value.name, input_value.ty, default_value
-        );
-    } else {
-        _ = write!(sdl, "{}: {}", input_value.name, input_value.ty);
+        sdl.push_str(" = ");
+        sdl.push_str(default_value);
     }
 
     write_deprecated(sdl, &input_value.deprecation);
@@ -875,6 +905,16 @@ pub(super) fn escape_string(s: &str) -> String {
     res
 }
 
+fn indent(sdl: &mut String, options: &SDLExportOptions, level: usize) {
+    for _ in 0..level {
+        if options.use_space_ident {
+            sdl.extend(std::iter::repeat_n(' ', options.indent_width.into()));
+        } else {
+            sdl.push('\t');
+        }
+    }
+}
+
 fn tab(options: &SDLExportOptions) -> String {
     if options.use_space_ident {
         " ".repeat(options.indent_width.into())
@@ -903,6 +943,42 @@ mod tests {
         assert_eq!(
             escape_string("1\\\x08d\x0c3\n4\r5\t6\"7\x1f"),
             "1\\\\\\bd\\f3\\n4\\r5\\t6\\\"7\\u001f"
+        );
+    }
+
+    #[test]
+    fn the_lines_of_a_description_are_indented() {
+        let options = SDLExportOptions::new();
+        let write = |options: &SDLExportOptions, level, description: &str| {
+            let mut sdl = String::new();
+            write_description(&mut sdl, options, level, description);
+            sdl
+        };
+        let block = "\"\"\"";
+        let lines = "one\n  two\n\nthree \"\"\"\" four";
+        let expected =
+            format!("\t{block}\n\tone\n\t  two\n\t\n\tthree \\{block}\" four\n\t{block}\n");
+        assert_eq!(write(&options, 1, lines), expected);
+        let spaces = options.use_space_ident().indent_width(3);
+        assert_eq!(
+            write(&spaces, 2, "é"),
+            format!("      {block}\n      é\n      {block}\n")
+        );
+        // These would not be the same when they are read again.
+        for (text, expected) in [
+            ("", "\"\"\n"),
+            (" a", "\" a\"\n"),
+            ("\ta", "\"\\ta\"\n"),
+            ("a\n", "\"a\\n\"\n"),
+            ("a\u{85}", "\"a\\u0085\"\n"),
+        ] {
+            assert_eq!(write(&options, 0, text), expected);
+        }
+        let single = options.prefer_single_line_descriptions();
+        assert_eq!(write(&single, 1, "a \"b\""), "\t\"a \\\"b\\\"\"\n");
+        assert_eq!(
+            write(&single, 0, "a\nb"),
+            format!("{block}\na\nb\n{block}\n")
         );
     }
 
@@ -984,6 +1060,7 @@ extend schema @link(
                         name: "optionalWithoutDefault".into(),
                         description: None,
                         ty: "String".into(),
+                        type_index: Default::default(),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: None,
                         visible: None,
@@ -1000,6 +1077,7 @@ extend schema @link(
                         name: "optionalWithDefault".into(),
                         description: None,
                         ty: "String".into(),
+                        type_index: Default::default(),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: Some("\"DEFAULT\"".into()),
                         visible: None,
@@ -1183,6 +1261,7 @@ schema {
                     name: text_of(&value.name),
                     description: said(&value.description),
                     ty: text_of(&value.ty),
+                    type_index: Default::default(),
                     deprecation: deprecation(&value.directives),
                     default_value: value.default_value.as_ref().map(text_of),
                     visible: None,

@@ -2,7 +2,7 @@
 
 你可以定义一个对象作为参数类型，GraphQL 称之为`Input Object`，输入对象的定义方式和[简单对象](define_simple_object.md)很像，不同的是，简单对象只能用于输出，而输入对象只能用于输入。
 
-你也通过可选的`#[graphql]`属性来给字段添加描述，重命名。
+你也可以通过可选的`#[graphql]`属性来给字段添加描述，重命名。
 
 ```rust
 # extern crate graphql_turbo;
@@ -89,4 +89,68 @@ pub struct YetAnotherInput {
 }
 ```
 
-你可以将多个通用类型传递给`params（）`，并用逗号分隔。
+你可以将多个通用类型传递给`params()`，并用逗号分隔。
+
+如果你还希望实现`OutputType`，则需要显式声明具体类型的输入和输出类型名称，如下所示：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject, InputObject)]
+#[graphql(concrete(
+    name = "SomeGenericTypeOut",
+    input_name = "SomeGenericTypeIn",
+    params(i32),
+))]
+pub struct SomeGenericType<T: InputType + OutputType> {
+    field1: Option<T>,
+    field2: String
+}
+```
+
+## 隐藏敏感数据
+
+如果输入中的某一部分是敏感数据，不应该显示出来，可以用`secret`标记它。例如：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(InputObject)]
+pub struct CredentialsInput {
+    username: String,
+    #[graphql(secret)]
+    password: String,
+}
+```
+
+它在日志和错误中显示为`<secret>`。启用特性`secrecy`后，类型为`SecretString`或`SecretBox`的字段不需要标记也会被隐藏。
+
+## 展开字段
+
+你可以给字段添加`#[graphql(flatten)]`，把该字段类型中的键内联到它的父对象中。例如：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(InputObject)]
+pub struct ChildInput {
+    b: String,
+    c: String,
+}
+
+#[derive(InputObject)]
+pub struct ParentInput {
+    a: String,
+    #[graphql(flatten)]
+    child: ChildInput,
+}
+
+// 等同于
+
+#[derive(InputObject)]
+pub struct Input {
+    a: String,
+    b: String,
+    c: String,
+}
+```

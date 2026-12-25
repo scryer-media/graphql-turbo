@@ -19,16 +19,17 @@ mod rows;
 mod scalar;
 #[allow(unsafe_code)]
 pub(crate) mod sent;
+mod supplied;
 mod text;
 mod turns;
 mod value;
 
 pub use container::ContainerType;
-#[cfg(feature = "dynamic-schema")]
-pub(crate) use container::create_value_object;
-pub(crate) use container::resolve_entity;
 #[doc(hidden)]
 pub use container::{ObjectName, ObjectRef, ObjectTable};
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use container::{create_value_object, resolve_field_with_hooks};
+pub(crate) use container::{resolve_entity, resolve_output};
 pub use r#enum::*;
 #[doc(hidden)]
 pub use field_return::*;
@@ -38,17 +39,21 @@ pub use input::{InputFieldValue, InputFields, input_field, input_object, input_o
 #[cfg(not(feature = "resolvers"))]
 #[doc(hidden)]
 pub use input::{InputFieldValues, table_value};
+#[doc(hidden)]
+pub use supplied::{Supplied, read_scalar};
 #[rustfmt::skip]
 pub use layout::{
-    Places0, Places1, Places2, Places3, Places4, Places5, Places6, Places7, Places8, Places9, Places10, Places11, Places12, Places13, Places14, Places15, Places16, PlacesThen,
+    Places0, Places1, Places2, Places3, Places4, Places5, Places6, Places7, Places8, Places9,
+    Places10, Places11, Places12, Places13, Places14, Places15, Places16, PlacesThen,
 };
-pub(crate) use container::resolve_output;
 pub use layout::{
     ArgPlace, Args, Dropped, Fields, Given, HeldColumns, HeldField, HeldFields, HeldMore,
     HeldObject, HeldTable, NotDropped, Options, ReadColumns, ReadField, ReadFields, ReadTable,
     Reads, Refusal, Shows, args, from_read, held, held_fields, plain, plain_coded, read_fields,
     read_object, refusal, rejected, write_object,
 };
+#[cfg(feature = "resolvers")]
+pub(crate) use list::Told;
 #[doc(hidden)]
 pub use method::{
     later_0, later_1, later_2, later_3, later_4, now_0, now_1, now_2, now_3, now_4, try_later_0,
@@ -62,6 +67,8 @@ pub(crate) use output::Viewed;
 #[doc(hidden)]
 pub use output::{Call, Leaf, List, arg_or, now, object, try_now};
 pub use output::{Output, Returned, View};
+#[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
+pub(crate) use pinned::pin;
 pub use pinned::{later, try_later};
 pub(crate) use plan::WriteScope;
 pub use scalar::*;

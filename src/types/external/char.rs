@@ -5,7 +5,13 @@ use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, V
 /// character in this string.
 #[Scalar(internal)]
 impl ScalarType for char {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
         match value {
             Value::String(s) => {
                 let mut chars = s.chars();
@@ -17,7 +23,7 @@ impl ScalarType for char {
                     None => Err(InputValueError::custom("A unicode character is required.")),
                 }
             }
-            _ => Err(InputValueError::expected_type(value)),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

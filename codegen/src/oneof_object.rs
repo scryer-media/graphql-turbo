@@ -1,7 +1,7 @@
 use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
-use syn::{Error, Type};
+use syn::{Error, Type, ext::IdentExt};
 
 use crate::{
     Mode,
@@ -11,8 +11,8 @@ use crate::{
     entry::{InputMap, InputObject, InputValue},
     static_desc,
     utils::{
-        GeneratorResult, description, gen_directive_calls, get_crate_path, get_rustdoc, refuse,
-        texts, type_name_of, visible_fn,
+        GeneratorResult, Names, description, gen_directive_calls, get_crate_path, get_rustdoc,
+        refuse, texts, type_name_of, visible_fn,
     },
 };
 
@@ -81,13 +81,15 @@ fn expand(
         return Ok(None);
     }
 
+    let mut names = Names::of("a field");
     for variant in s {
         let enum_name = &variant.ident;
         let field_name = variant.name.clone().unwrap_or_else(|| {
             object_args
                 .rename_fields
-                .rename(enum_name.to_string(), RenameTarget::Field)
+                .rename(enum_name.unraw().to_string(), RenameTarget::Field)
         });
+        names.add(&field_name, enum_name)?;
         let ty = match variant.fields.style {
             Style::Tuple if variant.fields.fields.len() == 1 => &variant.fields.fields[0],
             Style::Tuple => {
@@ -176,20 +178,25 @@ fn expand(
                 );
             let hide = variant.secret.then(|| quote!(__fields.hide_value();));
 
-            parse_item.push(
-                code! {[field_name, ty, crate_name, hide, validators, enum_name]
-                    if __fields.only(#field_name) {
-                        let ::std::option::Option::Some(__gql_value): ::std::option::Option<#ty> =
-                            #crate_name::resolver_utils::input_field(__fields, #field_name)
-                        else {
-                            #hide
-                            return ::std::option::Option::None;
-                        };
-                        #validators
-                        return ::std::option::Option::Some(Self::#enum_name(__gql_value));
-                    }
+            let read = code! {[crate_name, ty, field_name]
+                #crate_name::resolver_utils::input_field::<#ty>(__fields, #field_name)
+            };
+            let read = match hide {
+                Some(hide) => code! {[read, hide]
+                    let ::std::option::Option::Some(__gql_value) = #read else {
+                        #hide
+                        return ::std::option::Option::None;
+                    };
                 },
-            );
+                None => code!([read] let __gql_value = #read?;),
+            };
+            parse_item.push(code! {[field_name, read, validators, enum_name]
+                if __fields.only(#field_name) {
+                    #read
+                    #validators
+                    return ::std::option::Option::Some(Self::#enum_name(__gql_value));
+                }
+            });
 
             put_fields.push(code! {[enum_name, field_name]
                 Self::#enum_name(value) => (#field_name, value),
@@ -227,6 +234,10 @@ fn expand(
     let read = |body: TokenStream| {
         (mode == Mode::Full).then(|| code! {[crate_name, body, lazily]
             fn parse(__gql_input: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
+                #crate_name::resolver_utils::from_read(Self::read_value(&mut ::std::convert::From::from(__gql_input)))
+            }
+
+            fn read_value(__gql_input: &mut #crate_name::resolver_utils::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
                 #body
             }
 
@@ -282,7 +293,7 @@ fn expand(
     } else {
         let mut code = Vec::new();
         let internal_parse = (mode == Mode::Full).then(|| code! {[crate_name, parse_body]
-            fn __internal_parse(__gql_input: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> where Self: #crate_name::InputType {
+            fn __internal_parse(__gql_input: &mut #crate_name::resolver_utils::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> where Self: #crate_name::InputType {
                 #parse_body
             }
         });
@@ -290,7 +301,7 @@ fn expand(
 
         code.push(code! {[impl_generics, ident, ty_generics, where_clause, crate_name, desc, visible, inaccessible, internal_parse; schema_fields, tags, directives, put_fields]
             impl #impl_generics #ident #ty_generics #where_clause {
-                fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
+                fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
                         name: ::std::borrow::Cow::Borrowed(name),
                         description: #desc,

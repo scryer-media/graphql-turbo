@@ -16,7 +16,7 @@ use std::{
 use super::{
     layout::{Args, read_args},
     output::Call,
-    pinned::{moved, own},
+    pinned::{moved_beside, own},
     sent::Sent,
 };
 use crate::{Context, Error, InputType, OutputType};
@@ -65,7 +65,7 @@ macro_rules! methods {
             let from = &raw const future;
             // SAFETY: as in `later`.
             Call::waits_sure(unsafe {
-                own(moved(from as *const u8, const { Layout::new::<F>() }) as *mut F)
+                own(moved_beside(from as *const u8, const { Layout::new::<F>() }) as *mut F)
             })
         }
 
@@ -88,7 +88,7 @@ macro_rules! methods {
             let from = &raw const future;
             // SAFETY: as in `later`.
             Call::waits_fallible(unsafe {
-                own(moved(from as *const u8, const { Layout::new::<F>() }) as *mut F)
+                own(moved_beside(from as *const u8, const { Layout::new::<F>() }) as *mut F)
             })
         }
     )*};

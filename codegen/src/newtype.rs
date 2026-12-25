@@ -52,9 +52,13 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
             let name = ::std::option::Option::Some(name.unwrap_or(#gql_typename));
         }
     });
-    let (parse, check) = match &gql_typename {
-        Some(_) => (quote!(parse_long), quote!(check_long)),
-        None => (quote!(parse), quote!(check)),
+    let (parse, parse_ref, check) = match &gql_typename {
+        Some(_) => (
+            quote!(parse_long),
+            quote!(parse_long_ref),
+            quote!(check_long),
+        ),
+        None => (quote!(parse), quote!(parse_ref), quote!(check)),
     };
     let create_type_info = if let Some(name) = &gql_typename {
         let specified_by_url = match &newtype_args.specified_by_url {
@@ -167,23 +171,41 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
         );
     }
 
-    let expanded = code! {[impl_generics, crate_name, ident, ty_generics, where_clause, inner_ty, parse, check, outermost, renamed, renamed_returned, type_name, create_type_info]
+    // With a name these are what `parse`, `parse_ref` and `check` are, and so are the
+    // defaults of the trait.
+    let long = gql_typename.is_none().then(|| {
+        code! {[crate_name, inner_ty, ident]
+            fn parse_long(value: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
+                <#inner_ty as #crate_name::ScalarType>::parse_long(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
+            }
+
+            fn parse_long_ref(value: &#crate_name::Value) -> #crate_name::InputValueResult<Self> {
+                <#inner_ty as #crate_name::ScalarType>::parse_long_ref(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
+            }
+
+            fn check_long(value: &#crate_name::Value) -> ::std::result::Result<(), #crate_name::InputValueError<Self>> {
+                <#inner_ty as #crate_name::ScalarType>::check_long(value).map_err(#crate_name::InputValueError::propagate)
+            }
+        }
+    });
+
+    let expanded = code! {[impl_generics, crate_name, ident, ty_generics, where_clause, inner_ty, parse, parse_ref, check, long, outermost, renamed, renamed_returned, type_name, create_type_info]
         impl #impl_generics #crate_name::ScalarType for #ident #ty_generics #where_clause {
+            const LOOKS: ::std::primitive::bool = <#inner_ty as #crate_name::ScalarType>::LOOKS;
+
             fn parse(value: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
                 <#inner_ty as #crate_name::ScalarType>::#parse(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
             }
 
-            fn parse_long(value: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
-                <#inner_ty as #crate_name::ScalarType>::parse_long(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
+            fn parse_ref(value: &#crate_name::Value) -> #crate_name::InputValueResult<Self> {
+                <#inner_ty as #crate_name::ScalarType>::#parse_ref(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
             }
 
             fn check(value: &#crate_name::Value) -> ::std::result::Result<(), #crate_name::InputValueError<Self>> {
                 <#inner_ty as #crate_name::ScalarType>::#check(value).map_err(#crate_name::InputValueError::propagate)
             }
 
-            fn check_long(value: &#crate_name::Value) -> ::std::result::Result<(), #crate_name::InputValueError<Self>> {
-                <#inner_ty as #crate_name::ScalarType>::check_long(value).map_err(#crate_name::InputValueError::propagate)
-            }
+            #long
 
             fn to_value(&self) -> #crate_name::Value {
                 <#inner_ty as #crate_name::ScalarType>::to_value(&self.0)
@@ -198,7 +220,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                 <#inner_ty as #crate_name::ScalarType>::write_json(&self.0, out)
             }
 
-            fn try_write_json(&self, out: &mut #crate_name::JsonWriter) -> bool {
+            fn try_write_json(&self, out: &mut #crate_name::JsonWriter) -> ::std::primitive::bool {
                 <#inner_ty as #crate_name::ScalarType>::try_write_json(&self.0, out)
             }
 
@@ -239,12 +261,16 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                 <#ident as #crate_name::ScalarType>::parse(value.unwrap_or_default())
             }
 
+            fn read_value(value: &mut #crate_name::resolver_utils::Supplied<'_>) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
+                #crate_name::resolver_utils::read_scalar(value)
+            }
+
             fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                 <#ident as #crate_name::ScalarType>::try_to_value(self, ::std::option::Option::None)
             }
 
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
-                self.0.as_raw_value()
+                #crate_name::InputType::as_raw_value(&self.0)
             }
         }
 

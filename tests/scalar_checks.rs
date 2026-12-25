@@ -303,3 +303,231 @@ async fn variables_in_the_value_of_a_scalar() {
     assert_eq!(response.data, value!({ "map": null }));
     assert_eq!(response.errors.len(), 1);
 }
+
+/// Says which of its functions read it.
+struct Seen(&'static str, String);
+
+#[Scalar]
+impl ScalarType for Seen {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        match value {
+            Value::String(text) => Ok(Self("moved", text)),
+            _ => Err(InputValueError::expected_type(value)),
+        }
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        match value {
+            Value::String(text) => Ok(Self("lent", text.clone())),
+            _ => Err(InputValueError::expected_type(value.clone())),
+        }
+    }
+
+    fn parse_long_ref(value: &Value) -> InputValueResult<Self> {
+        Self::parse_ref(value)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::from(self.1.as_str())
+    }
+}
+
+#[derive(NewType)]
+#[graphql(name)]
+struct Around(Seen);
+
+#[derive(InputObject)]
+struct Pair {
+    first: Seen,
+    rest: Vec<Around>,
+}
+
+#[derive(OneofObject)]
+enum Either {
+    Pair(Pair),
+    Alone(Seen),
+}
+
+struct Readers;
+
+#[Object]
+impl Readers {
+    async fn seen(&self, it: Seen) -> String {
+        format!("{} {}", it.0, it.1)
+    }
+
+    async fn around(&self, it: Around) -> String {
+        format!("{} {}", it.0.0, it.0.1)
+    }
+
+    async fn pair(&self, it: Pair) -> String {
+        let rest = it.rest.iter().map(|it| format!(" {} {}", it.0.0, it.0.1));
+        format!("{} {}{}", it.first.0, it.first.1, rest.collect::<String>())
+    }
+
+    async fn either(&self, it: Either) -> String {
+        match it {
+            Either::Pair(it) => format!("{} {}", it.first.0, it.first.1),
+            Either::Alone(it) => format!("{} {}", it.0, it.1),
+        }
+    }
+}
+
+/// All arguments that name a variable read the same value, which stays with the
+/// request. What is written in the query is handed over.
+#[tokio::test]
+async fn a_variable_is_lent_and_a_literal_is_moved() {
+    let schema = Schema::new(Readers, EmptyMutation, EmptySubscription).unwrap();
+    let request = Request::new(
+        r#"query($text: Seen!, $around: Around!, $pair: Pair!, $either: Either!) {
+            a: seen(it: $text) b: seen(it: $text) c: seen(it: "c")
+            d: around(it: $around) e: around(it: "e")
+            f: pair(it: $pair) g: pair(it: $pair)
+            h: pair(it: { first: "h", rest: ["i", "j"] })
+            k: either(it: $either) l: either(it: $either) m: either(it: { alone: "m" })
+        }"#,
+    )
+    .variables(Variables::from_value(value!({
+        "text": "a",
+        "around": "d",
+        "pair": { "first": "f", "rest": ["x", "y"] },
+        "either": { "pair": { "first": "k", "rest": "z" } },
+    })));
+    let data = schema.execute(request).await.into_result().unwrap().data;
+    assert_eq!(
+        data,
+        value!({
+            "a": "lent a", "b": "lent a", "c": "moved c",
+            "d": "lent d", "e": "moved e",
+            "f": "lent f lent x lent y", "g": "lent f lent x lent y",
+            "h": "moved h moved i moved j",
+            "k": "lent k", "l": "lent k", "m": "moved m",
+        })
+    );
+}
+
+#[derive(NewType)]
+#[graphql(name)]
+struct Size(i64);
+
+#[derive(NewType)]
+struct Unnamed(i64);
+
+#[derive(NewType)]
+#[graphql(name)]
+struct OfNamed(Size);
+
+#[derive(NewType)]
+#[graphql(name)]
+struct OfUnnamed(Unnamed);
+
+struct Sizes;
+
+#[Object]
+impl Sizes {
+    async fn size(&self, it: Size) -> Size {
+        it
+    }
+
+    async fn unnamed(&self, it: Unnamed) -> i64 {
+        it.0
+    }
+
+    async fn of_named(&self, it: OfNamed) -> OfNamed {
+        it
+    }
+
+    async fn of_unnamed(&self, it: OfUnnamed) -> OfUnnamed {
+        it
+    }
+}
+
+/// An integer in a scalar with a name of its own has 64 bits, and one without is an
+/// `Int`, whichever way the value comes and whatever is in between.
+#[tokio::test]
+async fn a_name_makes_an_integer_long() {
+    let schema = Schema::new(Sizes, EmptyMutation, EmptySubscription).unwrap();
+    for (field, ty, is_long) in [
+        ("size", "Size", true),
+        ("unnamed", "Int", false),
+        ("ofNamed", "OfNamed", true),
+        ("ofUnnamed", "OfUnnamed", true),
+    ] {
+        for number in [7_i64, 5_000_000_000] {
+            let literal = Request::new(format!("{{ it: {field}(it: {number}) }}"));
+            let variable = Request::new(format!("query($it: {ty}!) {{ it: {field}(it: $it) }}"))
+                .variables(Variables::from_value(value!({ "it": number })));
+            for request in [literal, variable] {
+                let response = schema.execute(request).await;
+                if is_long || number == 7 {
+                    assert_eq!(
+                        response.into_result().unwrap().data,
+                        value!({ "it": number })
+                    );
+                } else {
+                    assert!(response.is_request_error(), "{field}: {number}");
+                    assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+                }
+            }
+        }
+    }
+}
+
+/// Only `parse_long` is written, and accepts more than `parse`.
+struct Half(i64);
+
+#[Scalar]
+impl ScalarType for Half {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        match Self::parse_long(value) {
+            Ok(half) if half.0 < 100 => Ok(half),
+            _ => Err("it is too large".into()),
+        }
+    }
+
+    fn parse_long(value: Value) -> InputValueResult<Self> {
+        match &value {
+            Value::Number(number) => number
+                .as_i64()
+                .map(Self)
+                .ok_or_else(|| "it is no number".into()),
+            _ => Err(InputValueError::expected_type(value)),
+        }
+    }
+
+    fn check_long(value: &Value) -> Result<(), InputValueError<Self>> {
+        Self::parse_long(value.clone()).map(drop)
+    }
+
+    fn to_value(&self) -> Value {
+        self.0.into()
+    }
+}
+
+#[derive(NewType)]
+#[graphql(name = "Whole")]
+struct Whole(Half);
+
+#[tokio::test]
+async fn a_named_scalar_is_read_alike_from_a_variable() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn whole(&self, of: Whole) -> i32 {
+            of.0.0 as i32
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let written = schema.execute("{ whole(of: 500) }").await;
+    let variable = Request::new("query($of: Whole!) { whole(of: $of) }")
+        .variables(Variables::from_value(value!({ "of": 500 })));
+    let variable = schema.execute(variable).await;
+    for response in [written, variable] {
+        assert_eq!(
+            response.into_result().unwrap().data,
+            value!({ "whole": 500 })
+        );
+    }
+}

@@ -84,6 +84,7 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct InterfaceField {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) arguments: IndexMap<Text, InputValue>,
@@ -106,6 +107,7 @@ impl InterfaceField {
     /// Create a GraphQL interface field type
     pub fn new(name: impl Into<String>, ty: impl Into<TypeRef>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
@@ -125,6 +127,7 @@ impl InterfaceField {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_deprecation!();
     impl_set_external!();
     impl_set_requires!();
@@ -147,6 +150,7 @@ impl InterfaceField {
 /// A GraphQL interface type
 #[derive(Debug)]
 pub struct Interface {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) fields: IndexMap<Text, InterfaceField>,
@@ -168,6 +172,7 @@ impl Interface {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
@@ -184,6 +189,7 @@ impl Interface {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_extends!();
     impl_set_inaccessible!();
     impl_set_tags!();
@@ -257,17 +263,19 @@ impl Interface {
                     description: field.description.clone(),
                     args,
                     ty: Text::Owned(field.ty.to_string()),
+                    type_index: Default::default(),
                     deprecation: field.deprecation.clone(),
                     cache_control: Default::default(),
                     external: field.external,
                     requires: field.requires.clone(),
                     provides: field.provides.clone(),
-                    visible: None,
+                    visible: field.visible,
                     shareable: field.shareable,
                     inaccessible: field.inaccessible,
                     tags: field.tags.clone(),
                     override_from: field.override_from.clone(),
                     compute_complexity: None,
+                    dynamic_complexity: None,
                     directive_invocations: to_meta_directive_invocation(field.directives.clone()),
                     requires_scopes: field.requires_scopes.clone(),
                     sure: false,
@@ -288,7 +296,7 @@ impl Interface {
                 } else {
                     None
                 },
-                visible: None,
+                visible: self.visible,
                 inaccessible: self.inaccessible,
                 tags: self.tags.clone(),
                 rust_typename: None,

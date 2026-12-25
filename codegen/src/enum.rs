@@ -10,8 +10,8 @@ use crate::{
     entry::has_visible,
     static_desc, table,
     utils::{
-        GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, texts, type_name_of,
-        visible_fn,
+        GeneratorResult, Names, gen_directive_calls, get_crate_path, get_rustdoc, texts,
+        type_name_of, visible_fn,
     },
 };
 
@@ -59,6 +59,7 @@ fn expand(
     if tabled && (enum_args.name_type || !enum_args.directives.is_empty()) {
         return Ok(None);
     }
+    let mut names = Names::of("an item");
     // The descriptions of the values in the table, and whether these have nothing else.
     let mut descriptions = Vec::new();
     let mut all_plain = true;
@@ -80,6 +81,7 @@ fn expand(
                 .rename_items
                 .rename(variant.ident.unraw().to_string(), RenameTarget::EnumItem)
         });
+        names.add(&gql_item_name, item_ident)?;
         let inaccessible = variant.inaccessible;
         let directives = gen_directive_calls(
             &crate_name,

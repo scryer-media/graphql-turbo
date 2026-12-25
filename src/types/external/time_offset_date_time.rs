@@ -32,8 +32,14 @@ native_scalar!(OffsetDateTime as crate::DateTime);
 
 /// Always written with an offset of zero, as `2022-01-12T04:00:19.12345Z`.
 impl ScalarType for OffsetDateTime {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::DateTime, _>(&value)
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_as::<crate::DateTime, _>(value)
     }
 
     fn to_value(&self) -> Value {

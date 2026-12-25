@@ -15,9 +15,10 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(feature = "resolvers")]
+use crate::{Context, ServerError, context::Argument};
 use crate::{
-    Context, InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment,
-    ServerError, Value,
+    InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment, Value,
     error::InputErrorParts,
     hash::IndexMap,
     registry::{
@@ -25,7 +26,7 @@ use crate::{
         ObjectDesc, ObjectFields, Text, TypeKind, TypeRef, TypeTable,
     },
     resolver_utils::{
-        ObjectName, ObjectTable, View,
+        ObjectName, ObjectTable, Supplied, View,
         r#enum::{EnumTable, enum_name, enum_ref, find_name},
         output::Viewed,
     },
@@ -793,6 +794,7 @@ impl Look {
 /// # Safety
 ///
 /// `look` is that of the type of the value at `at`, which is there for `'a`.
+#[cfg(feature = "resolvers")]
 #[inline]
 unsafe fn view_at<'a>(at: *const u8, look: &'static Look) -> View<'a> {
     if let Some(view) = look.view {
@@ -808,6 +810,7 @@ unsafe fn view_at<'a>(at: *const u8, look: &'static Look) -> View<'a> {
 /// # Safety
 ///
 /// As for [`view_at`].
+#[cfg(feature = "resolvers")]
 #[inline]
 unsafe fn view_by<'a>(at: *const u8, way: &'static Way) -> View<'a> {
     match way {
@@ -824,12 +827,33 @@ unsafe fn view_by<'a>(at: *const u8, way: &'static Way) -> View<'a> {
     }
 }
 
+/// Nobody looks at a value without the feature `resolvers`.
+///
+/// # Safety
+///
+/// There is nothing to be careful about.
+#[cfg(not(feature = "resolvers"))]
+unsafe fn view_at<'a>(_at: *const u8, _look: &'static Look) -> View<'a> {
+    View::null()
+}
+
+/// As the other one.
+///
+/// # Safety
+///
+/// There is nothing to be careful about.
+#[cfg(not(feature = "resolvers"))]
+unsafe fn view_by<'a>(_at: *const u8, _way: &'static Way) -> View<'a> {
+    View::null()
+}
+
 /// The view of what is in an `Option`, where `at` is that or null.
 ///
 /// # Safety
 ///
 /// `inner` is that of the type of the value at `at`, which is there for `'a` if `at`
 /// is not null.
+#[cfg(feature = "resolvers")]
 #[inline(never)]
 unsafe fn view_nullable<'a>(at: *const u8, inner: &'static Way) -> View<'a> {
     if at.is_null() {
@@ -850,6 +874,7 @@ unsafe fn view_nullable<'a>(at: *const u8, inner: &'static Way) -> View<'a> {
 /// # Safety
 ///
 /// As for [`view_at`].
+#[cfg(feature = "resolvers")]
 #[inline(never)]
 unsafe fn view_through<'a>(mut at: *const u8, mut way: &'static Way) -> View<'a> {
     let mut nullable = false;
@@ -1429,7 +1454,7 @@ enum How {
     Code {
         ty: TypeRef,
         qualified: fn() -> Text,
-        read: unsafe fn(*mut u8, &mut Option<Value>) -> Option<Box<InputErrorParts>>,
+        read: unsafe fn(*mut u8, &mut Supplied<'_>) -> Option<Box<InputErrorParts>>,
         write: unsafe fn(*const u8) -> crate::Result<Value>,
     },
     Object {
@@ -1717,6 +1742,10 @@ impl<T: InputType> Reads<T> {
             self.known.ops.is_some(),
             "an impl of `InputType` has to have `parse`, `to_value` and `as_raw_value`"
         );
+    }
+
+    pub(crate) const fn is_known(self) -> bool {
+        self.known.ops.is_some()
     }
 
     /// What the schema has for a type with a table.
@@ -2184,7 +2213,7 @@ fn drop_shared(value: Arc<dyn Shared + '_>) {
 /// There is room for a `T` at `to`.
 unsafe fn made_at<T: Default>(
     to: *mut u8,
-    _value: &mut Option<Value>,
+    _value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
     // SAFETY: as above.
     unsafe { to.cast::<T>().write(T::default()) };
@@ -2196,7 +2225,7 @@ unsafe fn made_at<T: Default>(
 /// There is room for a `T` at `to`. It is there unless an error is returned.
 unsafe fn read_at<T: InputType>(
     to: *mut u8,
-    value: &mut Option<Value>,
+    value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
     // It is moved out by hand, for otherwise there is code for every type that drops
     // it if there is a panic in here, and there is nothing that could.
@@ -2433,7 +2462,7 @@ const fn gives_flattened(given: &[Given]) -> bool {
 /// Reads an input object.
 #[doc(hidden)]
 pub fn read_object<S: ReadFields + InputType>(
-    value: &mut Option<Value>,
+    value: &mut Supplied<'_>,
 ) -> Result<S, Box<InputErrorParts>> {
     let mut object = MaybeUninit::<S>::uninit();
     let (fields, flattened) = const {
@@ -2470,16 +2499,20 @@ impl Drop for Filled {
 ///
 /// `fields` is right about a struct that there is room for at `object`.
 unsafe fn read_all(
-    value: &mut Option<Value>,
+    value: &mut Supplied<'_>,
     fields: &'static [ReadField],
     flattened: bool,
     type_name: &dyn Fn() -> Cow<'static, str>,
     object: *mut u8,
 ) -> Option<Box<InputErrorParts>> {
-    let mut values = match value.take().unwrap_or_default() {
-        Value::Object(values) => values,
-        value => return Some(InputErrorParts::expected(type_name(), value)),
-    };
+    if !value.is_object() {
+        return Some(value.unexpected(type_name()));
+    }
+    if flattened && matches!(value, Supplied::Owned(_)) {
+        // Such a field reads the whole object, so the others leave their values in it.
+        // SAFETY: as for this.
+        return unsafe { read_all(&mut value.lend(), fields, flattened, type_name, object) };
+    }
     let mut filled = Filled {
         object,
         fields: &[],
@@ -2489,14 +2522,11 @@ unsafe fn read_all(
             name, ops, options, ..
         } = field;
         let mut value = match options.role {
-            // A flattened field reads the whole object, so the others leave their
-            // values in it.
-            Role::Named if flattened => values.get(*name).cloned(),
-            Role::Named => values.swap_remove(*name),
-            Role::Flattened => Some(Value::Object(values.clone())),
-            Role::Skipped => None,
+            Role::Named => value.field(name),
+            Role::Flattened => value.lend(),
+            Role::Skipped => Supplied::Absent,
         };
-        let given = value.is_some() || options.default.is_none();
+        let given = !matches!(value, Supplied::Absent) || options.default.is_none();
         // SAFETY: `fields` is right, so there is room for the field, and nothing is
         // there yet, since each one is in there once.
         let at = unsafe { object.add(field.offset) };
@@ -2571,10 +2601,14 @@ impl Room {
     /// `false` if there cannot be.
     #[inline(never)]
     fn grow(&mut self, all: usize) -> bool {
+        /// A list that takes no more than this many bytes gets them at once. For a
+        /// longer one, whoever sent it has to send what is right first.
+        const FIRST: usize = 1024;
+
         let room = self
             .room
             .saturating_mul(2)
-            .max(4)
+            .max(FIRST / self.ops.size.clamp(1, FIRST / 4))
             .min(all)
             .max(self.len + 1);
         let (Some(old), Some(new)) = (self.ops.layout(self.room), self.ops.layout(room)) else {
@@ -2601,7 +2635,7 @@ impl Room {
 
     /// Reads one more.
     #[inline]
-    fn read(&mut self, all: usize, value: &mut Option<Value>) -> Option<Box<InputErrorParts>> {
+    fn read(&mut self, all: usize, value: &mut Supplied<'_>) -> Option<Box<InputErrorParts>> {
         if self.len == self.room && !self.grow(all) {
             return Some(InputErrorParts::new(
                 "There are too many items.".to_owned(),
@@ -2685,7 +2719,7 @@ impl ReadOps {
 unsafe fn read_one(
     ops: &'static ReadOps,
     to: *mut u8,
-    value: &mut Option<Value>,
+    value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
     if let How::Code { read, .. } = ops.how {
         // SAFETY: as above.
@@ -2703,7 +2737,7 @@ unsafe fn read_one(
 unsafe fn read_into(
     ops: &'static ReadOps,
     to: *mut u8,
-    value: &mut Option<Value>,
+    value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
     match &ops.how {
         // SAFETY: as above.
@@ -2745,7 +2779,7 @@ unsafe fn read_into(
             // `some` turns it into the `Option`. A `None` has nothing in it that cannot be
             // copied.
             unsafe {
-                if matches!(value, None | Some(Value::Null)) {
+                if value.is_null() {
                     none.copy_to_nonoverlapping(to, ops.size);
                     return None;
                 }
@@ -2774,12 +2808,12 @@ unsafe fn read_into(
 unsafe fn read_behind(
     ops: &'static ReadOps,
     to: *mut u8,
-    value: &mut Option<Value>,
+    value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
     let (inner, make) = match ops.how {
         How::Boxed(inner) => (inner, None),
         How::Shared { inner, make, .. } => (inner, Some(make)),
-        _ => return Some(InputErrorParts::expected(ops.name(), Value::Null)),
+        _ => return Some(value.unexpected(ops.name())),
     };
     let mut room = Room::new(inner.get());
     let error = room.read(1, value);
@@ -2814,33 +2848,37 @@ unsafe fn read_list(
     inner: &'static ReadOps,
     make: unsafe fn(*mut u8, *mut u8, usize, usize),
     to: *mut u8,
-    value: &mut Option<Value>,
+    value: &mut Supplied<'_>,
 ) -> Option<Box<InputErrorParts>> {
     let mut items = Room::new(inner);
     let wrong = |error: Box<InputErrorParts>| error.propagated(inner.name(), ops.name());
-    match value.take().unwrap_or_default() {
-        Value::List(values) => {
+    let mut read = |all, value: &mut Supplied<'_>| {
+        items.read(all, value).map(|error| {
+            let mut error = wrong(error);
+            error.push_step(PathSegment::Index(items.len));
+            error
+        })
+    };
+    let error = match value {
+        Supplied::Lent(Value::List(values)) => values
+            .iter()
+            .find_map(|value| read(values.len(), &mut Supplied::Lent(value))),
+        Supplied::Owned(Value::List(values)) => {
             let all = values.len();
-            let mut values = values.into_iter();
-            // Each is moved once, from the list to where it is read from.
-            let mut value = values.next();
-            while value.is_some() {
-                if let Some(error) = items.read(all, &mut value) {
-                    let mut error = wrong(error);
-                    error.push_step(PathSegment::Index(items.len));
-                    // As in `read_all`.
-                    drop(items);
-                    return Some(error);
-                }
-                value = values.next();
-            }
+            values
+                .iter_mut()
+                .find_map(|value| read(all, &mut Supplied::Owned(std::mem::take(value))))
         }
-        Value::Null => return Some(InputErrorParts::expected(ops.name(), Value::Null)),
-        value => {
-            if let Some(error) = items.read(1, &mut Some(value)) {
-                return Some(wrong(error));
-            }
-        }
+        Supplied::WrittenList(values, env) => values
+            .iter()
+            .find_map(|value| read(values.len(), &mut Supplied::written_item(value, env))),
+        value if value.is_null() => return Some(value.unexpected(ops.name())),
+        value => items.read(1, value).map(wrong),
+    };
+    if error.is_some() {
+        // As in `read_all`.
+        drop(items);
+        return error;
     }
     let (len, room) = (items.len, items.room);
     // SAFETY: `len` items are there, in memory for `room` of them.
@@ -2883,7 +2921,7 @@ unsafe fn write_from(ops: &'static ReadOps, at: *const u8) -> crate::Result<Valu
 
 /// Reads a value whose type has a [`Reads`].
 #[inline]
-pub(crate) fn read<T: InputType>(value: &mut Option<Value>) -> Result<T, Box<InputErrorParts>> {
+pub(crate) fn read<T: InputType>(value: &mut Supplied<'_>) -> Result<T, Box<InputErrorParts>> {
     let mut room = MaybeUninit::<T>::uninit();
     // SAFETY: there is room for a `T`.
     match unsafe { read_into(ops_of::<T>().get(), room.as_mut_ptr().cast(), value) } {
@@ -2927,6 +2965,7 @@ macro_rules! args {
 }
 args!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11);
 
+#[cfg(feature = "resolvers")]
 /// Arguments of a field, up to the first one that is wrong.
 #[doc(hidden)]
 pub fn args<T: Args>(ctx: &Context<'_>, names: &[&str]) -> Result<T, Box<ServerError>> {
@@ -2939,6 +2978,7 @@ pub fn args<T: Args>(ctx: &Context<'_>, names: &[&str]) -> Result<T, Box<ServerE
     }
 }
 
+#[cfg(feature = "resolvers")]
 /// Reads the arguments into `to`. Without an error all of them are there, and with one
 /// none is.
 ///
@@ -2971,18 +3011,20 @@ pub(super) unsafe fn read_args(
 
     let mut read = Read { of: &[], at: to };
     for (index, ArgPlace(ops, offset)) in of.iter().enumerate() {
-        let mut argument = ctx.argument(names.get(index).copied().unwrap_or_default());
-        let mut err = argument.failed();
-        if err.is_none() {
-            let mut value = argument.take();
-            // SAFETY: `of` is right, so there is room for it.
-            let error = unsafe { read_one(ops.get(), to.add(*offset), &mut value) };
-            err = error.map(|error| argument.refused(error));
-        }
+        let mut argument = Argument::default();
+        let name = names.get(index).copied().unwrap_or_default();
+        let err = match ctx.argument(name, &mut argument) {
+            Ok(mut value) => {
+                // SAFETY: `of` is right, so there is room for it.
+                let error = unsafe { read_one(ops.get(), to.add(*offset), &mut value) };
+                value.discard();
+                error.map(|error| argument.refused(error))
+            }
+            Err(err) => Some(err),
+        };
         if err.is_some() {
             // Before the error is returned: it would stay in memory if one of them panics
             // after that.
-            drop(argument);
             drop(read);
             return err;
         }
@@ -3654,7 +3696,7 @@ mod tests {
 
     #[test]
     fn an_object_is_read_and_written() {
-        let object = Mixed::read_value(&mut Some(mixed_value())).unwrap();
+        let object = Mixed::read_value(&mut Supplied::Owned(mixed_value())).unwrap();
         assert_eq!(object, mixed());
         assert_eq!(
             object.to_value().unwrap().to_string(),
@@ -3788,7 +3830,7 @@ mod tests {
             MADE.store(0, Ordering::Relaxed);
             let said = value.to_string();
             let read = catch_unwind(AssertUnwindSafe(|| {
-                Three::read_value(&mut Some(value)).ok()
+                Three::read_value(&mut Supplied::Owned(value)).ok()
             }));
             assert_eq!(matches!(read, Ok(Some(_))), is_there, "{said}");
             assert_eq!(MADE.load(Ordering::Relaxed), made, "{said}");

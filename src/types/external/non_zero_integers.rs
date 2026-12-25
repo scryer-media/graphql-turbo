@@ -15,16 +15,26 @@ macro_rules! non_zero_integers {
         /// The `Int` scalar type represents non-fractional whole numeric values.
         #[Scalar(internal, name = "Int")]
         impl ScalarType for $ty {
+            const LOOKS: bool = true;
+
             fn parse(value: Value) -> InputValueResult<Self> {
+                Self::parse_ref(&value)
+            }
+
+            fn parse_ref(value: &Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($min as i128, $of::MAX as i128);
-                parse_whole(&value, As::Int, ALL, false, |number| {
+                parse_whole(value, As::Int, ALL, false, |number| {
                     $of::try_from(number).ok().and_then(Self::new)
                 })
             }
 
             fn parse_long(value: Value) -> InputValueResult<Self> {
+                Self::parse_long_ref(&value)
+            }
+
+            fn parse_long_ref(value: &Value) -> InputValueResult<Self> {
                 const ALL: Bounds = ($min as i128, $of::MAX as i128);
-                parse_whole(&value, As::Long, ALL, false, |number| {
+                parse_whole(value, As::Long, ALL, false, |number| {
                     $of::try_from(number).ok().and_then(Self::new)
                 })
             }

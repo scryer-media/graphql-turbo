@@ -36,7 +36,7 @@ fn decide(
     let mut mixed = false;
     for value in accept {
         mixed |= is_accept_multipart_mixed(value);
-        for range in split(value, ',') {
+        for range in split(value, b',') {
             any = true;
             if let Some((range, weight)) = parse_range(range) {
                 graphql.read(range, "application", "graphql-response+json", weight);
@@ -113,7 +113,7 @@ impl Weight {
 /// Reads a range such as `application/*;q=0.5`. `None` if it is malformed or asks
 /// for another charset than UTF-8.
 fn parse_range(range: &str) -> Option<((&str, &str), u16)> {
-    let mut parts = split(range, ';');
+    let mut parts = split(range, b';');
     let (kind, subtype) = parts.next()?.split_once('/')?;
     let mut weight = 1_000;
     for parameter in parts {
@@ -134,7 +134,8 @@ fn parse_weight(value: &str) -> Option<u16> {
     if decimals.len() > 3 || !decimals.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    let thousandths = format!("{decimals:0<3}").parse::<u16>().ok()?;
+    let digits = decimals.bytes().chain([b'0'; 3]).take(3);
+    let thousandths = digits.fold(0, |sum, digit| sum * 10 + u16::from(digit - b'0'));
     match whole {
         "0" => Some(thousandths),
         "1" if thousandths == 0 => Some(1_000),
@@ -144,23 +145,44 @@ fn parse_weight(value: &str) -> Option<u16> {
 
 /// The trimmed parts between the separators that are not in quotes, without the
 /// empty ones.
-fn split(text: &str, separator: char) -> impl Iterator<Item = &str> {
+fn split(text: &str, separator: u8) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        while let Some(text) = rest {
+            let part = match end(text, separator) {
+                Some(end) => {
+                    rest = Some(&text[end + 1..]);
+                    &text[..end]
+                }
+                None => {
+                    rest = None;
+                    text
+                }
+            };
+            let part = part.trim();
+            if !part.is_empty() {
+                return Some(part);
+            }
+        }
+        None
+    })
+}
+
+fn end(text: &str, separator: u8) -> Option<usize> {
     let mut quoted = false;
     let mut escaped = false;
-    text.split(move |c: char| {
+    text.bytes().position(|byte| {
         if escaped {
             escaped = false;
-        } else if quoted && c == '\\' {
+        } else if quoted && byte == b'\\' {
             escaped = true;
-        } else if c == '"' {
+        } else if byte == b'"' {
             quoted = !quoted;
         } else {
-            return !quoted && c == separator;
+            return !quoted && byte == separator;
         }
         false
     })
-    .map(str::trim)
-    .filter(|part| !part.is_empty())
 }
 
 /// Why an HTTP request is refused, and the content type to say so in.

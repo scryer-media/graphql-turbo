@@ -1,9 +1,9 @@
 use std::{borrow::Cow, collections::VecDeque};
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, read_list};
 use crate::{
     InputType, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{List, View},
+    resolver_utils::{InputErrorParts, List, Supplied, View, from_read},
 };
 
 impl<T: InputType> InputType for VecDeque<T> {
@@ -24,8 +24,12 @@ impl<T: InputType> InputType for VecDeque<T> {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        from_read(Self::read_value(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
         let mut items = Self::default();
-        parse_list(value, |item| items.push_back(item))?;
+        read_list::<T, Self>(value, |item| items.push_back(item))?;
         Ok(items)
     }
 

@@ -536,3 +536,99 @@ async fn dynamic_schemas_do_the_same() {
     );
     assert_eq!(response.data, value!({"__type": null}));
 }
+
+/// The limit on directives is for every place that has them, and answers before the
+/// rules do.
+#[tokio::test]
+async fn too_many_directives_are_refused_by_the_limit() {
+    let schema = build().limit_directives(2).finish().unwrap();
+    for count in [3, 100_000] {
+        let many = "@skip(if: false) ".repeat(count);
+        for (query, place) in [
+            (format!("{{ value {many} }}"), "the field `value`"),
+            (format!("query {many} {{ value }}"), "the operation"),
+            (
+                format!("query($v: Int {many}) {{ value }}"),
+                "the variable `$v`",
+            ),
+            (
+                format!("{{ ... {many} {{ value }} }}"),
+                "an inline fragment",
+            ),
+            (
+                format!("{{ ...F {many} }} fragment F on Query {{ value }}"),
+                "a spread of the fragment `F`",
+            ),
+            (
+                format!("{{ ...F }} fragment F on Query {many} {{ value }}"),
+                "the fragment `F`",
+            ),
+        ] {
+            let response = schema.execute(query).await;
+            assert_eq!(response.errors.len(), 1, "{place}");
+            assert_eq!(
+                response.errors[0].message,
+                format!("The number of directives on {place} cannot be greater than `2`")
+            );
+            assert_eq!(
+                serde_json::to_value(&response.errors[0]).unwrap()["extensions"],
+                json!({"code": "DIRECTIVE_LIMIT_EXCEEDED", "limit": 2, "actual": count})
+            );
+        }
+    }
+    // As many as are allowed are for the rules.
+    let repeated = "{ value @skip(if: false) @skip(if: false) }";
+    let response = schema.execute(repeated).await;
+    assert_eq!(
+        response.errors[0].code,
+        Some(ErrorCode::ValidationFailed),
+        "{:?}",
+        response.errors
+    );
+}
+
+struct Nested;
+
+#[Object]
+impl Nested {
+    async fn value(&self) -> i32 {
+        1
+    }
+
+    async fn nested(&self) -> Nested {
+        Nested
+    }
+}
+
+struct Around;
+
+impl CustomDirective for Around {}
+
+#[Directive(location = "Field", repeatable)]
+fn around() -> impl CustomDirective {
+    Around
+}
+
+/// Each directive is a resolver around the one of the field. The deepest query with as
+/// many of them as are allowed has to fit into the stack of a thread.
+#[tokio::test]
+async fn directives_that_repeat_have_a_limit_by_default() {
+    let schema = Schema::build(Nested, EmptyMutation, EmptySubscription)
+        .directive(around)
+        .finish()
+        .unwrap();
+    let many = "@around ".repeat(32);
+    let mut query = format!("value {many}");
+    for _ in 0..32 {
+        query = format!("nested {many} {{ {query} }}");
+    }
+    let response = schema.execute(format!("{{ {query} }}")).await;
+    assert!(response.is_ok(), "{:?}", response.errors);
+
+    let query = format!("{{ value {} }}", "@around ".repeat(100_000));
+    let response = schema.execute(query).await;
+    assert_eq!(
+        serde_json::to_value(&response.errors[0]).unwrap()["extensions"],
+        json!({"code": "DIRECTIVE_LIMIT_EXCEEDED", "limit": 32, "actual": 100_000})
+    );
+}

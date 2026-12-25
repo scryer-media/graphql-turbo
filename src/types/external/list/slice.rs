@@ -1,8 +1,9 @@
 use std::{borrow::Cow, sync::Arc};
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, read_list};
 use crate::{
-    InputType, InputValueResult, Output, OutputType, Value, registry, resolver_utils::View,
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{InputErrorParts, Supplied, View, from_read},
 };
 
 impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
@@ -64,8 +65,12 @@ macro_rules! impl_input_slice_for_smart_ptr {
             }
 
             fn parse(value: Option<Value>) -> InputValueResult<Self> {
+                from_read(Self::read_value(&mut Supplied::from(value)))
+            }
+
+            fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
                 let mut items = Vec::new();
-                parse_list(value, |item| items.push(item))?;
+                read_list::<T, Self>(value, |item| items.push(item))?;
                 Ok(items.into())
             }
 

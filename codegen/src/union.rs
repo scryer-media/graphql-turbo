@@ -8,13 +8,13 @@ use syn::{Error, Type};
 
 use crate::{
     Mode,
-    args::{self, RenameTarget},
+    args::{self, RenameTarget, TypeDirectiveLocation},
     assertion::{Also, Derived, TypeKind, assert_kind},
     code::code,
     static_desc,
     utils::{
-        GeneratorResult, description, get_crate_path, texts, type_name_of, visible_fn,
-        without_lifetimes,
+        GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
+        visible_fn, without_lifetimes,
     },
 };
 
@@ -53,6 +53,11 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
     let inaccessible = union_args.inaccessible;
     let tags = texts(&union_args.tags);
     let desc = description(&union_args.attrs)?;
+    let directives = gen_directive_calls(
+        &crate_name,
+        &union_args.directives,
+        TypeDirectiveLocation::Union,
+    );
 
     let mut lazy_types = Vec::new();
 
@@ -175,7 +180,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
             code! {[crate_name, ty]
                 if let #crate_name::registry::MetaType::Union { possible_types: possible_types2, .. } =
                     registry.create_fake_output_type::<#ty>() {
-                    possible_types.extend(possible_types2);
+                    ::std::iter::Extend::extend(&mut possible_types, possible_types2);
                 }
             }
         }
@@ -191,6 +196,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
     };
 
     let static_desc = (union_args.generics.params.is_empty()
+        && directives.is_empty()
         && union_args.concretes.is_empty()
         && !union_args.name_type
         && lazy_types.iter().all(|lazy| !lazy.flatten))
@@ -241,7 +247,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         let possible_types = possible_types(lazy_types.clone());
         let type_ref = type_ref(&lazy_types);
         let type_info = static_desc::type_info(&gql_typename, static_desc, || {
-            code! {[type_ref, crate_name, gql_typename, desc, visible, inaccessible; registry_types, possible_types, tags]
+            code! {[type_ref, crate_name, gql_typename, desc, visible, inaccessible; registry_types, possible_types, tags, directives]
                     #type_ref
 
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
@@ -260,7 +266,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
                                 inaccessible: #inaccessible,
                                 tags: ::std::vec![ #(#tags),* ],
                                 rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                                directive_invocations: ::std::vec::Vec::new(),
+                                directive_invocations: ::std::vec![ #(#directives),* ],
                             }
                         })
                     }
@@ -361,7 +367,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
             let possible_types = possible_types(lazy_types.clone());
             let type_ref = type_ref(&lazy_types);
 
-            let expanded = code! {[def_bounds, crate_name, concrete_type, view, type_ref, gql_typename, desc, visible, inaccessible; registry_types, possible_types, tags]
+            let expanded = code! {[def_bounds, crate_name, concrete_type, view, type_ref, gql_typename, desc, visible, inaccessible; registry_types, possible_types, tags, directives]
                 impl #def_bounds #crate_name::resolver_utils::Output for #concrete_type {
                     #view
                 }
@@ -389,7 +395,7 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
                                 inaccessible: #inaccessible,
                                 tags: ::std::vec![ #(#tags),* ],
                                 rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                                directive_invocations: ::std::vec::Vec::new()
+                                directive_invocations: ::std::vec![ #(#directives),* ]
                             }
                         })
                     }

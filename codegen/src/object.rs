@@ -13,9 +13,10 @@ use crate::{
     schema_only, static_desc,
     table::{Method, ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, Text, extract_input_args, gen_directive_calls, get_cfg_attrs,
-        get_crate_path, get_rustdoc, get_type_path_and_name, is_trait_object, odd_name,
-        parse_graphql_attrs, remove_graphql_attrs, some_text, type_name_of, while_checked,
+        GeneratorResult, Names, Text, allow_async, allow_signatures, extract_input_args,
+        gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
+        is_trait_object, odd_name, parse_graphql_attrs, remove_graphql_attrs, some_text,
+        type_name_of, while_checked,
     },
     validators::Check,
 };
@@ -60,14 +61,16 @@ pub fn generate(
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
         guard: object_args.guard.as_ref(),
-        complex: None,
+        complex: false,
+        names: Names::of("a field"),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
         entries,
     };
 
-    add_derived(&crate_name, self_ty, &mut item_impl.items)?;
+    add_derived(&crate_name, &mut item_impl.items)?;
 
+    allow_signatures(&mut item_impl.attrs);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let method_args: args::ObjectField =
@@ -90,9 +93,10 @@ pub fn generate(
                     return Err(no_use(at, "An entity resolver", name).into());
                 }
 
+                allow_async(method);
                 let args = extract_input_args(&crate_name, method)?;
 
-                let ty = output_type(&method.sig.output, "Resolver must have a return type")?;
+                let ty = output_type(&method.sig)?;
 
                 let entity_type = ty.value_type();
                 let mut key_names = Vec::new();
@@ -142,10 +146,10 @@ pub fn generate(
                         arg.secret,
                         &|Check { result, complete }| {
                             code! {[result, crate_name, complete]
-                                if let ::std::result::Result::Err(err) = #result {
+                                if let ::std::result::Result::Err(__err) = #result {
                                     return ::std::option::Option::Some(
                                         #crate_name::resolver_utils::Call::fail(
-                                            err #complete .into_server_error(ctx.item.pos),
+                                            __err #complete .into_server_error(__ctx.item.pos),
                                         ),
                                     );
                                 }
@@ -153,7 +157,7 @@ pub fn generate(
                         },
                     );
                     let mutable_err = arg.secret.then(|| quote!(mut));
-                    let hide = arg.secret.then(|| quote!(err.hide_value();));
+                    let hide = arg.secret.then(|| quote!(__err.hide_value();));
                     if let Some(pattern) = crate::validators::pattern(&arg.validator) {
                         let method = method.sig.ident.unraw().to_string();
                         create_entity_types.push(
@@ -170,11 +174,11 @@ pub fn generate(
                     let odd = odd_name(&ident);
                     getters.push(code! {[odd, mutable, ident, ty, crate_name, name, mutable_err, hide, process, validators, named]
                         #odd
-                        let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(params, #name, ctx) {
+                        let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(__params, #name, __ctx) {
                             ::std::result::Result::Ok(value) => value,
-                            ::std::result::Result::Err(#mutable_err err) => {
+                            ::std::result::Result::Err(#mutable_err __err) => {
                                 #hide
-                                return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(err));
+                                return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(__err));
                             }
                         };
                         #process
@@ -202,7 +206,7 @@ pub fn generate(
                 }
                 .guarded_call(
                     &crate_name,
-                    code!([field_ident; use_keys] self.#field_ident(ctx, #(#use_keys),*)),
+                    code!([field_ident; use_keys] self.#field_ident(__ctx, #(#use_keys),*)),
                     method_args.guard.as_ref().or(object_args.guard.as_ref()),
                 );
 
@@ -210,8 +214,8 @@ pub fn generate(
                     args.len(),
                     code! {[entity_type, crate_name, call; cfg_attrs, key_names, getters]
                         #(#cfg_attrs)*
-                        if typename == <#entity_type as #crate_name::OutputType>::type_name() {
-                            if #crate_name::resolver_utils::has_keys(params, &[ #(#key_names),* ]) {
+                        if __typename == <#entity_type as #crate_name::OutputType>::type_name() {
+                            if #crate_name::resolver_utils::has_keys(__params, &[ #(#key_names),* ]) {
                                 #(#getters)*
                                 return ::std::option::Option::Some(#call);
                             }
@@ -272,9 +276,9 @@ pub fn generate(
         code! {[crate_name; find_entities_iter]
             fn find_entity<'__gql>(
                 &'__gql self,
-                ctx: &'__gql #crate_name::Context<'__gql>,
-                typename: &::std::primitive::str,
-                params: &'__gql #crate_name::hash::IndexMap<#crate_name::Name, #crate_name::Value>,
+                __ctx: &'__gql #crate_name::Context<'__gql>,
+                __typename: &::std::primitive::str,
+                __params: &'__gql #crate_name::hash::IndexMap<#crate_name::Name, #crate_name::Value>,
             ) -> ::std::option::Option<#crate_name::resolver_utils::Call<'__gql>> {
                 #(#find_entities_iter)*
                 ::std::option::Option::None
@@ -374,7 +378,7 @@ pub fn generate(
                 #shims
 
                 impl #impl_generics #self_ty #where_clause {
-                    fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text  where Self: #crate_name::OutputType {
+                    fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text  where Self: #crate_name::OutputType {
                         let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                             #crate_name::registry::ObjectBuilder::new(
                                 ::std::borrow::Cow::Borrowed(name),

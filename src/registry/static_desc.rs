@@ -27,7 +27,7 @@ use crate::{
 use super::{
     CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
     MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
-    add_input_value, enum_value, enum_values,
+    add_input_value, enum_value, enum_values, list_name,
 };
 
 use crate::hash::{IndexMap, IndexSet};
@@ -985,7 +985,7 @@ impl Registry {
             let inner = self.create_type_by_ref(inner);
             return match wrapper {
                 Wrapper::Nullable => nullable(inner),
-                Wrapper::List => Text::Owned(format!("[{inner}]!")),
+                Wrapper::List => list_name(&inner),
                 Wrapper::Secret => inner,
             };
         }
@@ -1101,7 +1101,8 @@ impl Registry {
                     fields => (self.described_fields(fields), object.cache_control),
                 };
                 if let Some(complex) = object.complex {
-                    fields.extend(complex.build(self));
+                    let more = complex.build(self);
+                    self.join_fields(&mut fields, more);
                 }
                 MetaType::Object {
                     name,
