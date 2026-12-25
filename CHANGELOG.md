@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [8.0.0]
 
+> **BREAKING CHANGE.** 8.0.0 is not a drop-in replacement for async-graphql 7.x, nor
+> for any release candidate of async-graphql 8.0.0. Moving an application to it is
+> real migration work: crates and features are renamed, most features are off by
+> default, parts of the API are removed or changed, and some behaviour changes
+> without a compile error (`Int` has 32 bits, some documents are refused, clients get
+> other HTTP statuses).
+>
+> **Read the
+> [migration guide](docs/src/content/docs/migrating_from_async_graphql.md) before
+> you upgrade.** It goes through every change in the order you meet it, with a table
+> from compile errors to their sections, and a part on the changes that compile,
+> which has to be read in any case.
+
 `graphql-turbo` is a fork of
 [async-graphql](https://github.com/async-graphql/async-graphql), taken at its
 commit `82cd1f15` (8.0.0-rc.5). This section is the record of how it differs from
