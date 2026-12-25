@@ -49,14 +49,9 @@ fn arguments<N: Display, V: Display>(arguments: &[(Positioned<N>, Positioned<V>)
     list("(", ")", arguments.iter().map(print))
 }
 
-/// Prints the operations and then the fragments, both by name.
+/// Prints the operations and then the fragments, both in their order.
 pub fn executable(document: &ExecutableDocument) -> String {
-    let mut operations: Vec<_> = document.operations.iter().collect();
-    operations.sort_by_key(|(name, _)| name.map(ToString::to_string));
-    let mut fragments: Vec<_> = document.fragments.iter().collect();
-    fragments.sort_by_key(|(name, _)| name.to_string());
-
-    let operations = operations.into_iter().map(|(name, operation)| {
+    let operations = document.operations.iter().map(|(name, operation)| {
         let node = &operation.node;
         join([
             format!("{}@{}", node.ty, operation.pos),
@@ -66,7 +61,7 @@ pub fn executable(document: &ExecutableDocument) -> String {
             selection_set(&node.selection_set),
         ])
     });
-    let fragments = fragments.into_iter().map(|(name, fragment)| {
+    let fragments = document.fragments.iter().map(|(name, fragment)| {
         let node = &fragment.node;
         join([
             format!("fragment@{} {name}", fragment.pos),

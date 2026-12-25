@@ -394,6 +394,7 @@ pub(super) fn collect_fields(
                         .selection_set
                         .node
                         .items
+                        .to_mut()
                         .extend(field.node.selection_set.node.items.iter().cloned());
                 } else {
                     fields.insert(field.node.response_key().node.clone(), field.clone());

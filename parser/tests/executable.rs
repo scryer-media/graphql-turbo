@@ -31,6 +31,19 @@ fn operations() {
 }
 
 #[test]
+fn operations_and_fragments_keep_their_order() {
+    let names: Vec<_> = (0..40).map(|at| format!("n{}", at * 7 % 40)).collect();
+    let text: String = names
+        .iter()
+        .map(|name| format!("query {name} {{a}} fragment {name} on A {{a}} "))
+        .collect();
+    let document = parse_query(text).unwrap();
+    let operations = document.operations.iter().map(|(name, _)| name.unwrap());
+    assert!(operations.eq(&names));
+    assert!(document.fragments.keys().eq(&names));
+}
+
+#[test]
 fn keywords_are_names_elsewhere() {
     check(
         "query query {fragment}",

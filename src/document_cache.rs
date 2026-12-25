@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     num::NonZeroUsize,
     ops::Deref,
     sync::{
@@ -9,6 +8,7 @@ use std::{
 };
 
 use graphql_turbo_value::ConstValue;
+use indexmap::IndexMap;
 use lru::LruCache;
 
 use crate::{
@@ -205,7 +205,7 @@ pub struct PreparedOperation {
     /// Its name in the document, also when the request did not say it.
     pub name: Option<String>,
     pub operation: Positioned<OperationDefinition>,
-    pub fragments: HashMap<Name, Positioned<FragmentDefinition>>,
+    pub fragments: IndexMap<Name, Positioned<FragmentDefinition>>,
     /// About how many bytes it takes beside the document it came from.
     size: AtomicUsize,
 }
@@ -221,7 +221,7 @@ impl PreparedOperation {
             match document.operations {
                 DocumentOperations::Single(_) => None,
                 DocumentOperations::Multiple(mut operations) => operations
-                    .remove(name)
+                    .swap_remove(name)
                     .map(|operation| (Some(name.to_string()), operation)),
             }
             .ok_or_else(|| {
@@ -376,7 +376,8 @@ fn remove_skipped_selection(
     if selection_set.items.is_empty() {
         return 0;
     }
-    selection_set.items.retain(|selection| {
+    let items = selection_set.items.to_mut();
+    items.retain(|selection| {
         !selection
             .node
             .directives()
@@ -384,12 +385,13 @@ fn remove_skipped_selection(
             .any(|directive| is_skipped(&directive.node, variables, definitions))
     });
 
-    let mut size = size_of_val(selection_set.items.as_slice());
-    for selection in &mut selection_set.items {
+    let mut size = size_of_val(items.as_slice());
+    for selection in items {
         if !selection.node.directives().is_empty() {
             selection
                 .node
                 .directives_mut()
+                .to_mut()
                 .retain(|directive| !is_condition(&directive.node));
         }
         size += match &mut selection.node {

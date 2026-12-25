@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Error, Pos};
+use crate::Error;
 
 /// Parse a GraphQL schema document.
 ///
@@ -66,14 +66,10 @@ impl Cursor<'_> {
     }
 
     fn const_directives(&mut self) -> Result<Vec<Positioned<ConstDirective>>> {
-        let mut directives = Vec::new();
-        for directive in self.directives(Variables::Refused)? {
-            // Variables were refused, so there is one.
-            if let Some(node) = directive.node.into_const() {
-                directives.push(Positioned::new(node, directive.pos));
-            }
-        }
-        Ok(directives)
+        self.all_directives(
+            |lists| &mut lists.const_directives,
+            |pos, name, arguments| Positioned::new(ConstDirective { name, arguments }, pos),
+        )
     }
 
     fn schema_definition(&mut self, pos: Pos, extend: bool) -> Result<SchemaDefinition> {
@@ -91,25 +87,28 @@ impl Cursor<'_> {
                 (false, _) => Err(self.unexpected(Expected::Punctuator('{'))),
             };
         }
-        self.many(b'{', b'}', |cursor| {
-            let root_pos = cursor.pos();
-            let (ty, root) = match cursor.peek_word() {
+        self.eat(b'{');
+        loop {
+            let root_pos = self.pos();
+            let (ty, root) = match self.peek_word() {
                 "query" => (OperationType::Query, &mut schema.query),
                 "mutation" => (OperationType::Mutation, &mut schema.mutation),
                 "subscription" => (OperationType::Subscription, &mut schema.subscription),
-                _ => return Err(cursor.unexpected(Expected::OperationType)),
+                _ => return Err(self.unexpected(Expected::OperationType)),
             };
-            cursor.word()?;
-            cursor.expect(b':')?;
-            match root.replace(cursor.name()?) {
-                None => Ok(()),
-                Some(_) => Err(Error::MultipleRoots {
+            self.word()?;
+            self.expect(b':')?;
+            if root.replace(self.name()?).is_some() {
+                return Err(Error::MultipleRoots {
                     root: ty,
                     schema: pos,
                     pos: root_pos,
-                }),
+                });
             }
-        })?;
+            if self.eat(b'}') {
+                break;
+            }
+        }
         if !extend && schema.query.is_none() {
             return Err(Error::MissingQueryRoot { pos });
         }
@@ -132,7 +131,12 @@ impl Cursor<'_> {
         let mut is_empty = implements.is_empty() && directives.is_empty();
         let kind = match kind {
             "type" | "interface" => {
-                let fields = self.many(b'{', b'}', Self::field_definition)?;
+                let fields: Vec<_> = self.many(
+                    b'{',
+                    b'}',
+                    |lists| &mut lists.fields,
+                    Self::field_definition,
+                )?;
                 is_empty &= fields.is_empty();
                 match kind {
                     "type" => TypeKind::Object(ObjectType { implements, fields }),
@@ -148,12 +152,22 @@ impl Cursor<'_> {
                 TypeKind::Union(UnionType { members })
             }
             "enum" => {
-                let values = self.many(b'{', b'}', Self::enum_value_definition)?;
+                let values: Vec<_> = self.many(
+                    b'{',
+                    b'}',
+                    |lists| &mut lists.enum_values,
+                    Self::enum_value_definition,
+                )?;
                 is_empty &= values.is_empty();
                 TypeKind::Enum(EnumType { values })
             }
             "input" => {
-                let fields = self.many(b'{', b'}', Self::input_value_definition)?;
+                let fields: Vec<_> = self.many(
+                    b'{',
+                    b'}',
+                    |lists| &mut lists.inputs,
+                    Self::input_value_definition,
+                )?;
                 is_empty &= fields.is_empty();
                 TypeKind::InputObject(InputObjectType { fields })
             }
@@ -185,7 +199,12 @@ impl Cursor<'_> {
         let pos = self.pos();
         let description = self.description()?;
         let name = self.name()?;
-        let arguments = self.many(b'(', b')', Self::input_value_definition)?;
+        let arguments = self.many(
+            b'(',
+            b')',
+            |lists| &mut lists.inputs,
+            Self::input_value_definition,
+        )?;
         self.expect(b':')?;
         let definition = FieldDefinition {
             description,
@@ -233,7 +252,12 @@ impl Cursor<'_> {
     ) -> Result<DirectiveDefinition> {
         self.expect(b'@')?;
         let name = self.name()?;
-        let arguments = self.many(b'(', b')', Self::input_value_definition)?;
+        let arguments = self.many(
+            b'(',
+            b')',
+            |lists| &mut lists.inputs,
+            Self::input_value_definition,
+        )?;
         let is_repeatable = self.eat_keyword("repeatable");
         self.expect_keyword("on")?;
         self.eat(b'|');

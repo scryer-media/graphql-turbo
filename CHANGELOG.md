@@ -63,6 +63,8 @@ Changes made to that work since are listed in the sections below.
 
 ### Memory
 
+- What a query run keeps to run again is stored at its size, and all of it counts
+  toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
 
 ### Requests
@@ -172,6 +174,17 @@ What a crate that uses the library has to change:
   messages of syntax errors are different.
 - The first error in the document is the one returned. A duplicate operation, for
   example, is reported before a syntax error after it.
+- `Pos::line` and `Pos::column` are `u32`, and `Pos` is made from a pair of them.
+- `Shared` lists read like slices, not like a `Vec`. `Shared::to_mut` gives the
+  `Vec` to change, in place of `DerefMut` and of iterating over `&mut`.
+- `Selection::directives` returns a slice, and `Selection::directives_mut` a
+  `&mut Shared`.
+- `ExecutableDocument::fragments` and `DocumentOperations::Multiple` are
+  `IndexMap`s in the order of the document, not `HashMap`s.
+
+A list is allocated once, at its size, and a name that comes again soon shares
+the memory of the one before. A large query takes about a quarter of the
+allocations it took, and half the work.
 
 Documents that are read differently:
 
@@ -191,6 +204,7 @@ Documents that are read differently:
 - `DirectiveDefinition::is_repeatable` is only true for directives that are
   `repeatable`.
 - Lists nest at most 128 deep in every type, on every target.
+
 ### Memory
 
 - One huge object no longer makes the small ones after it reserve as much.

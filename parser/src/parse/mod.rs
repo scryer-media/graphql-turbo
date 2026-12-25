@@ -6,12 +6,19 @@ mod cursor;
 mod executable;
 mod service;
 
-use cursor::Cursor;
+use cursor::{Cursor, Word};
 pub use executable::parse_query;
-use graphql_turbo_value::{ConstValue, Name, Value};
+use graphql_turbo_value::{ConstValue, Name, Number, Value};
+use indexmap::IndexMap;
 pub use service::parse_schema;
 
-use crate::{Expected, Result, pos::Positioned, types::*};
+use crate::{
+    Expected, Result,
+    pos::{Pos, Positioned},
+    types::*,
+};
+
+type Argument<V> = (Positioned<Name>, Positioned<V>);
 
 /// How deep selection sets nest in that of an operation, and lists and objects
 /// in a value.
@@ -20,33 +27,139 @@ const MAX_RECURSION_DEPTH: usize = 64;
 /// How deep lists nest in a type.
 const MAX_TYPE_DEPTH: usize = 128;
 
-/// Whether variables may be in a value.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Variables {
-    Allowed,
-    /// The value has to be constant.
-    Refused,
+/// A value that may have variables in it, or one that may not.
+trait AnyValue: Sized {
+    /// Makes a variable, unless there are none.
+    const VARIABLE: Option<fn(Name) -> Self>;
+
+    fn boolean(value: bool) -> Self;
+    fn null() -> Self;
+    fn number(value: Number) -> Self;
+    fn string(value: String) -> Self;
+    fn name(value: Name) -> Self;
+    fn list(values: Vec<Self>) -> Self;
+    fn object(fields: IndexMap<Name, Self>) -> Self;
+    fn lists(lists: &mut Lists) -> &mut ValueLists<Self>;
+}
+
+macro_rules! any_value {
+    ($value:ident, $lists:ident, $variable:expr) => {
+        impl AnyValue for $value {
+            const VARIABLE: Option<fn(Name) -> Self> = $variable;
+
+            fn boolean(value: bool) -> Self {
+                Self::Boolean(value)
+            }
+            fn null() -> Self {
+                Self::Null
+            }
+            fn number(value: Number) -> Self {
+                Self::Number(value)
+            }
+            fn string(value: String) -> Self {
+                Self::String(value)
+            }
+            fn name(value: Name) -> Self {
+                Self::Enum(value)
+            }
+            fn list(values: Vec<Self>) -> Self {
+                Self::List(values)
+            }
+            fn object(fields: IndexMap<Name, Self>) -> Self {
+                Self::Object(fields)
+            }
+            fn lists(lists: &mut Lists) -> &mut ValueLists<Self> {
+                &mut lists.$lists
+            }
+        }
+    };
+}
+
+any_value!(Value, values, Some(Value::Variable));
+any_value!(ConstValue, const_values, None);
+
+/// The lists that are not read to their end yet, one kind after the other. A
+/// list inside another one of its kind is at the end. This way a list that is
+/// complete goes to memory of just its size, once.
+#[derive(Default)]
+struct Lists {
+    selections: Vec<Positioned<Selection>>,
+    directives: Vec<Positioned<Directive>>,
+    const_directives: Vec<Positioned<ConstDirective>>,
+    values: ValueLists<Value>,
+    const_values: ValueLists<ConstValue>,
+    fields: Vec<Positioned<FieldDefinition>>,
+    inputs: Vec<Positioned<InputValueDefinition>>,
+    enum_values: Vec<Positioned<EnumValueDefinition>>,
+}
+
+struct ValueLists<V> {
+    arguments: Vec<(Positioned<Name>, Positioned<V>)>,
+    items: Vec<V>,
+    fields: Vec<(Name, V)>,
+}
+
+impl<V> Default for ValueLists<V> {
+    fn default() -> Self {
+        Self {
+            arguments: Vec::new(),
+            items: Vec::new(),
+            fields: Vec::new(),
+        }
+    }
 }
 
 impl Cursor<'_> {
     /// Reads all of a list: `open`, one item or more, and `close`. The result is
-    /// empty if the list is not there.
-    fn many<T>(
+    /// empty if the list is not there, which this finds out without a call.
+    #[inline(always)]
+    fn many<T, C: FromIterator<T> + Default>(
         &mut self,
         open: u8,
         close: u8,
-        mut item: impl FnMut(&mut Self) -> Result<T>,
-    ) -> Result<Vec<T>> {
-        let mut items = Vec::new();
-        if self.eat(open) {
-            loop {
-                items.push(item(self)?);
-                if self.eat(close) {
-                    break;
-                }
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        item: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<C> {
+        match self.peek() == Some(open) {
+            true => self.items(open, close, list, item),
+            false => Ok(C::default()),
+        }
+    }
+
+    #[inline(never)]
+    fn items<T, C: FromIterator<T>>(
+        &mut self,
+        open: u8,
+        close: u8,
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        item: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<C> {
+        let start = list(&mut self.lists).len();
+        self.expect(open)?;
+        loop {
+            let item = item(self)?;
+            list(&mut self.lists).push(item);
+            if self.eat(close) {
+                return Ok(list(&mut self.lists).drain(start..).collect());
             }
         }
-        Ok(items)
+    }
+
+    /// Like [`Cursor::many`], and the list may be empty.
+    fn any<T, C: FromIterator<T>>(
+        &mut self,
+        open: u8,
+        close: u8,
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        item: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<C> {
+        let start = list(&mut self.lists).len();
+        self.expect(open)?;
+        while !self.eat(close) {
+            let item = item(self)?;
+            list(&mut self.lists).push(item);
+        }
+        Ok(list(&mut self.lists).drain(start..).collect())
     }
 
     /// Reads a `$name`. The position is that of the name.
@@ -83,82 +196,110 @@ impl Cursor<'_> {
         }
     }
 
-    fn directives(&mut self, variables: Variables) -> Result<Vec<Positioned<Directive>>> {
-        let mut directives = Vec::new();
+    /// Reads all the directives that are next.
+    #[inline(always)]
+    fn all_directives<T, V, A, C>(
+        &mut self,
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        directive: impl Fn(Pos, Positioned<Name>, A) -> T,
+    ) -> Result<C>
+    where
+        V: AnyValue,
+        A: FromIterator<Argument<V>> + Default,
+        C: FromIterator<T> + Default,
+    {
+        match self.peek() == Some(b'@') {
+            true => self.some_directives(list, directive),
+            false => Ok(C::default()),
+        }
+    }
+
+    #[inline(never)]
+    fn some_directives<T, V, A, C>(
+        &mut self,
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        directive: impl Fn(Pos, Positioned<Name>, A) -> T,
+    ) -> Result<C>
+    where
+        V: AnyValue,
+        A: FromIterator<Argument<V>> + Default,
+        C: FromIterator<T>,
+    {
+        let start = list(&mut self.lists).len();
         while self.peek() == Some(b'@') {
             let pos = self.pos();
             self.eat(b'@');
-            let directive = Directive {
-                name: self.name()?,
-                arguments: self.arguments(variables)?.into(),
-            };
-            directives.push(Positioned::new(directive, pos));
+            let name = self.name()?;
+            let arguments = self.arguments::<V, A>()?;
+            list(&mut self.lists).push(directive(pos, name, arguments));
         }
-        Ok(directives)
+        Ok(list(&mut self.lists).drain(start..).collect())
     }
 
-    fn arguments(
-        &mut self,
-        variables: Variables,
-    ) -> Result<Vec<(Positioned<Name>, Positioned<Value>)>> {
-        self.many(b'(', b')', |cursor| {
-            let name = cursor.name()?;
-            cursor.expect(b':')?;
-            Ok((name, cursor.positioned_value(variables)?))
-        })
+    fn directives(&mut self) -> Result<Shared<Positioned<Directive>>> {
+        self.all_directives(
+            |lists| &mut lists.directives,
+            |pos, name, arguments| Positioned::new(Directive { name, arguments }, pos),
+        )
     }
 
-    fn positioned_value(&mut self, variables: Variables) -> Result<Positioned<Value>> {
+    #[inline(always)]
+    fn arguments<V: AnyValue, C: FromIterator<Argument<V>> + Default>(&mut self) -> Result<C> {
+        self.many(
+            b'(',
+            b')',
+            |lists| &mut V::lists(lists).arguments,
+            |cursor| {
+                let name = cursor.name()?;
+                cursor.expect(b':')?;
+                Ok((name, cursor.positioned_value()?))
+            },
+        )
+    }
+
+    fn positioned_value<V: AnyValue>(&mut self) -> Result<Positioned<V>> {
         let pos = self.pos();
-        Ok(Positioned::new(
-            self.value(variables, MAX_RECURSION_DEPTH)?,
-            pos,
-        ))
+        Ok(Positioned::new(self.value(MAX_RECURSION_DEPTH)?, pos))
     }
 
     /// Reads an `=` and the value after it, if there is an `=`.
     fn default_value(&mut self) -> Result<Option<Positioned<ConstValue>>> {
-        if !self.eat(b'=') {
-            return Ok(None);
+        match self.eat(b'=') {
+            true => self.positioned_value().map(Some),
+            false => Ok(None),
         }
-        let Positioned { pos, node } = self.positioned_value(Variables::Refused)?;
-        // Variables were refused, so there is one.
-        Ok(node.into_const().map(|node| Positioned::new(node, pos)))
     }
 
-    fn value(&mut self, variables: Variables, remaining_depth: usize) -> Result<Value> {
+    fn value<V: AnyValue>(&mut self, remaining_depth: usize) -> Result<V> {
         let deeper = |cursor: &mut Self| match remaining_depth.checked_sub(1) {
-            Some(remaining_depth) => cursor.value(variables, remaining_depth),
+            Some(remaining_depth) => cursor.value(remaining_depth),
             None => Err(cursor.too_deep()),
         };
         Ok(match self.peek() {
-            Some(b'$') if variables == Variables::Allowed => Value::Variable(self.variable()?.node),
-            Some(b'$') => return Err(self.unexpected(Expected::ConstValue)),
-            Some(b'"') => Value::String(self.string()?),
-            Some(b'-' | b'0'..=b'9') => Value::Number(self.number()?),
+            Some(b'$') => match V::VARIABLE {
+                Some(variable) => variable(self.variable()?.node),
+                None => return Err(self.unexpected(Expected::ConstValue)),
+            },
+            Some(b'"') => V::string(self.string()?),
+            Some(b'-' | b'0'..=b'9') => V::number(self.number()?),
             Some(b'[') => {
-                self.eat(b'[');
-                let mut items = Vec::new();
-                while !self.eat(b']') {
-                    items.push(deeper(self)?);
-                }
-                Value::List(items)
+                V::list(self.any(b'[', b']', |lists| &mut V::lists(lists).items, deeper)?)
             }
-            Some(b'{') => {
-                self.eat(b'{');
-                let mut fields = Vec::new();
-                while !self.eat(b'}') {
-                    let name = self.name()?.node;
-                    self.expect(b':')?;
-                    fields.push((name, deeper(self)?));
-                }
-                Value::Object(fields.into_iter().collect())
-            }
+            Some(b'{') => V::object(self.any(
+                b'{',
+                b'}',
+                |lists| &mut V::lists(lists).fields,
+                |cursor| {
+                    let name = cursor.name()?.node;
+                    cursor.expect(b':')?;
+                    Ok((name, deeper(cursor)?))
+                },
+            )?),
             _ if self.at_name() => match self.word()? {
-                "true" => Value::Boolean(true),
-                "false" => Value::Boolean(false),
-                "null" => Value::Null,
-                word => Value::Enum(Name::new(word)),
+                Word { text: "true", .. } => V::boolean(true),
+                Word { text: "false", .. } => V::boolean(false),
+                Word { text: "null", .. } => V::null(),
+                word => V::name(self.known(word)),
             },
             _ => return Err(self.unexpected(Expected::Value)),
         })

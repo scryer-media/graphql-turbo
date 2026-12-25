@@ -266,6 +266,23 @@ mod tests {
     }
 
     #[test]
+    fn test_stringify_keeps_the_order() {
+        let doc = parse_query(
+            "query F { a } fragment C on T { a } query D { a } \
+             fragment A on T { a } query E { a } fragment B on T { a }",
+        )
+        .unwrap();
+        let text = Registry::default()
+            .stringify_exec_doc(&Default::default(), &doc)
+            .unwrap();
+        let names: Vec<_> = text
+            .split_whitespace()
+            .filter(|word| matches!(*word, "A" | "B" | "C" | "D" | "E" | "F"))
+            .collect();
+        assert_eq!(names, ["C", "A", "B", "F", "D", "E"]);
+    }
+
+    #[test]
     fn test_stringify_secret() {
         #[derive(InputObject)]
         #[graphql(internal)]

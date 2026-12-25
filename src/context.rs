@@ -2,7 +2,6 @@
 
 use std::{
     any::{Any, TypeId},
-    collections::HashMap,
     fmt::{self, Debug, Display, Formatter},
     ops::Deref,
     sync::{Arc, Mutex},
@@ -835,7 +834,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
 /// Selection field.
 #[derive(Clone, Copy)]
 pub struct SelectionField<'a> {
-    pub(crate) fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+    pub(crate) fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     pub(crate) field: &'a Field,
     pub(crate) context: &'a Context<'a>,
 }
@@ -920,7 +919,7 @@ impl Debug for SelectionField<'_> {
 }
 
 struct SelectionFieldsIter<'a> {
-    fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+    fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     iter: Vec<std::slice::Iter<'a, Positioned<Selection>>>,
     context: &'a Context<'a>,
 }

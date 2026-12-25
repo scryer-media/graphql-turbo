@@ -13,13 +13,11 @@ pub mod plan;
 mod service;
 mod shared;
 
-use std::{
-    collections::{HashMap, hash_map},
-    fmt::{self, Display, Formatter, Write},
-};
+use std::fmt::{self, Display, Formatter, Write};
 
 pub use executable::*;
 use graphql_turbo_value::{ConstValue, DeserializerError, Name, Value};
+use indexmap::{IndexMap, map};
 use plan::Plans;
 use serde::{Deserialize, Serialize};
 pub use service::*;

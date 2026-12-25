@@ -372,11 +372,11 @@ impl Extension for Shorten {
                     parser::types::DocumentOperations::Multiple(all) => all.values_mut().collect(),
                 } {
                     let Selection::Field(field) =
-                        &mut operation.node.selection_set.node.items[0].node
+                        &mut operation.node.selection_set.node.items.to_mut()[0].node
                     else {
                         continue;
                     };
-                    field.node.selection_set.node.items.remove(0);
+                    field.node.selection_set.node.items.to_mut().remove(0);
                 }
             }
             Ok(document)

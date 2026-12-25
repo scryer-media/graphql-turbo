@@ -1,9 +1,10 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     fmt::{self, Display, Formatter},
 };
 
 use graphql_turbo_value::Value;
+use indexmap::IndexMap;
 
 use crate::{
     InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
@@ -23,7 +24,7 @@ pub struct VisitorContext<'a> {
     pub(crate) errors: Vec<RuleError>,
     type_stack: Vec<Option<&'a registry::MetaType>>,
     input_type: Vec<Option<MetaTypeName<'a>>>,
-    fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+    fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     /// How many operations were entered.
     operations: usize,
     /// The fragments that were visited in the place of a spread.

@@ -1264,6 +1264,7 @@ name = "graphql-turbo-parser"
 version = "8.0.0"
 dependencies = [
  "graphql-turbo-value",
+ "indexmap",
  "serde",
  "serde_json",
 ]

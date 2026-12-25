@@ -67,7 +67,7 @@ impl<'a> WriteScope<'a> {
         let mut selected = IndexMap::new();
         self.select(selection_set, [type_name, static_type_name], &mut selected)?;
 
-        let fields: Vec<_> = selected
+        let mut fields: Vec<_> = selected
             .into_iter()
             .map(|(key, mut field)| {
                 field.node.selection_set.node.plans = Plans::at(hash(&(route, key.as_str())));
@@ -107,10 +107,12 @@ impl<'a> WriteScope<'a> {
                 }
             })
             .collect();
+        // It may be in the memory of the map, which has room for more.
+        fields.shrink_to_fit();
         let keys: usize = fields.iter().map(|field| field.key.len()).sum();
         self.query_env
             .prepared
-            .grew(size_of_val(fields.as_slice()) + keys);
+            .grew(size_of::<Plan>() + size_of_val(fields.as_slice()) + keys);
         let has = |role| fields.iter().any(|field| field.role == role);
         Ok(Plan {
             type_name: type_name.into(),
@@ -154,11 +156,9 @@ impl<'a> WriteScope<'a> {
                                 return;
                             }
                             let first = &mut first.node.selection_set.node.items;
-                            first.extend(more.iter().cloned());
+                            first.to_mut().extend(more.iter().cloned());
                             // The list is no longer the one in the query.
-                            self.query_env
-                                .prepared
-                                .grew(2 * size_of_val(more.as_slice()));
+                            self.query_env.prepared.grew(2 * size_of_val(&**more));
                         })
                         .or_insert_with(|| field.clone());
                 }

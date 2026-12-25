@@ -1,42 +1,15 @@
 //! How fast documents are read. Run it with
 //! `cargo nextest run --release -p graphql-turbo-parser --run-ignored only --no-capture speed`.
 
+mod large;
+
 use std::{
-    fmt::Write,
     hint::black_box,
     time::{Duration, Instant},
 };
 
 use graphql_turbo_parser::{parse_query, parse_schema};
-
-fn query(string: &str) -> String {
-    let mut query = String::from("query Large($first: Int! = 10, $filter: [Filter!]) {\n");
-    for at in 0..2_000 {
-        writeln!(
-            query,
-            "  item{at}: item(id: {at}, filter: $filter, text: {string}) @include(if: true) {{\n    \
-             id\n    name\n    ...Details\n    children(first: $first, order: {{by: NAME, down: false}}) {{\n      \
-             id\n      total\n    }}\n    ... on Movie {{ year }}\n  }}"
-        )
-        .unwrap();
-    }
-    query.push_str("}\nfragment Details on Item { id createdAt updatedAt }\n");
-    query
-}
-
-fn schema() -> String {
-    let mut schema = String::from("schema { query: Type0 }\n");
-    for at in 0..2_000 {
-        writeln!(
-            schema,
-            "\"\"\"\nType number {at}.\n\nWith a second paragraph.\n\"\"\"\ntype Type{at} implements Node @key(fields: \"id\") {{\n  \
-             id: ID!\n  \"The name of it\"\n  name: String\n  items(first: Int = 10, after: String): [Type{at}!]! @deprecated(reason: \"No\")\n}}\n\
-             enum Enum{at} {{ ONE TWO THREE }}\ninput Input{at} {{ one: Int! = 1, two: [String!] }}"
-        )
-        .unwrap();
-    }
-    schema
-}
+use large::{query, schema};
 
 fn measure(case: &str, text: &str, read: impl Fn(&str)) {
     let mut best = Duration::MAX;

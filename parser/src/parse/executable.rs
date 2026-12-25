@@ -1,4 +1,4 @@
-use std::collections::{HashMap, hash_map::Entry};
+use indexmap::map::Entry;
 
 use super::*;
 use crate::Error;
@@ -14,8 +14,8 @@ pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
 
 fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
     let mut anonymous: Option<Positioned<OperationDefinition>> = None;
-    let mut named: HashMap<Name, Positioned<OperationDefinition>> = HashMap::new();
-    let mut fragments: HashMap<Name, Positioned<FragmentDefinition>> = HashMap::new();
+    let mut named: IndexMap<Name, Positioned<OperationDefinition>> = IndexMap::new();
+    let mut fragments: IndexMap<Name, Positioned<FragmentDefinition>> = IndexMap::new();
 
     loop {
         let pos = cursor.pos();
@@ -56,7 +56,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
                 .iter()
                 .chain(named.values())
                 .map(|other| other.pos)
-                .min(),
+                .next(),
         };
         if let Some(other) = other {
             let (anonymous, operation) = match name {
@@ -105,19 +105,19 @@ impl Cursor<'_> {
     ) -> Result<(Option<Name>, OperationDefinition)> {
         let mut name = None;
         let mut variable_definitions = Vec::new();
-        let mut directives = Vec::new();
+        let mut directives = Shared::default();
         if self.at_name() {
             self.word()?;
             if self.at_name() {
                 name = Some(self.name()?.node);
             }
             variable_definitions = self.variable_definitions()?;
-            directives = self.directives(Variables::Allowed)?;
+            directives = self.directives()?;
         }
         let definition = OperationDefinition {
             ty,
             variable_definitions,
-            directives: directives.into(),
+            directives,
             selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
         };
         Ok((name, definition))
@@ -133,7 +133,7 @@ impl Cursor<'_> {
         let on = self.name()?;
         let definition = FragmentDefinition {
             type_condition: Positioned::new(TypeCondition { on }, pos),
-            directives: self.directives(Variables::Allowed)?.into(),
+            directives: self.directives()?,
             selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
         };
         Ok((name, definition))
@@ -155,15 +155,15 @@ impl Cursor<'_> {
         self.expect(b':')?;
         let var_type = self.ty()?;
         // Directives belong after the default value, but may also be before it.
-        let mut directives = self.directives(Variables::Allowed)?;
+        let mut directives = self.directives()?;
         let default_value = self.default_value()?;
         if directives.is_empty() {
-            directives = self.directives(Variables::Allowed)?;
+            directives = self.directives()?;
         }
         let definition = VariableDefinition {
             name,
             var_type,
-            directives: directives.into(),
+            directives,
             default_value,
         };
         Ok(Positioned::new(definition, pos))
@@ -174,8 +174,14 @@ impl Cursor<'_> {
         if self.peek() != Some(b'{') {
             return Err(self.unexpected(Expected::Punctuator('{')));
         }
-        let items = self.many(b'{', b'}', |cursor| cursor.selection(remaining_depth))?;
-        Ok(Positioned::new(SelectionSet::new(items), pos))
+        let items = self.many(
+            b'{',
+            b'}',
+            |lists| &mut lists.selections,
+            |cursor| cursor.selection(remaining_depth),
+        )?;
+        let plans = Default::default();
+        Ok(Positioned::new(SelectionSet { items, plans }, pos))
     }
 
     /// Reads a selection set in another one.
@@ -196,7 +202,7 @@ impl Cursor<'_> {
             if self.at_name() && self.peek_word() != "on" {
                 let spread = FragmentSpread {
                     fragment_name: self.name()?,
-                    directives: self.directives(Variables::Allowed)?.into(),
+                    directives: self.directives()?,
                 };
                 Selection::FragmentSpread(Positioned::new(spread, pos))
             } else {
@@ -207,7 +213,7 @@ impl Cursor<'_> {
                 };
                 let fragment = InlineFragment {
                     type_condition,
-                    directives: self.directives(Variables::Allowed)?.into(),
+                    directives: self.directives()?,
                     selection_set: self.nested_selection_set(remaining_depth)?,
                 };
                 Selection::InlineFragment(Positioned::new(fragment, pos))
@@ -225,8 +231,8 @@ impl Cursor<'_> {
         Ok(Field {
             alias,
             name,
-            arguments: self.arguments(Variables::Allowed)?.into(),
-            directives: self.directives(Variables::Allowed)?.into(),
+            arguments: self.arguments()?,
+            directives: self.directives()?,
             selection_set: match self.peek() {
                 Some(b'{') => self.nested_selection_set(remaining_depth)?,
                 _ => Default::default(),

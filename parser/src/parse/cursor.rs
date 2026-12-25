@@ -1,7 +1,10 @@
 //! Reads tokens.
 
+use std::iter;
+
 use graphql_turbo_value::{Name, Number, ParseNumberError};
 
+use super::Lists;
 use crate::{
     Error, Expected, Result, SyntaxError,
     pos::{Pos, Positioned},
@@ -11,10 +14,10 @@ use crate::{
 mod class {
     /// Begins a name.
     pub(super) const NAME_START: u8 = 1;
-    /// Is in a name.
-    pub(super) const NAME: u8 = 2;
     /// Is ignored between tokens, and one column wide.
     pub(super) const BLANK: u8 = 4;
+    /// Begins something that is ignored between tokens.
+    pub(super) const IGNORED: u8 = 16;
     /// Is one column wide in a string or comment, and does not end it.
     pub(super) const PLAIN: u8 = 8;
 
@@ -24,10 +27,7 @@ mod class {
         while byte < 128 {
             let char = byte as u8;
             if char.is_ascii_alphabetic() || char == b'_' {
-                of[byte] |= NAME_START | NAME;
-            }
-            if char.is_ascii_digit() {
-                of[byte] |= NAME;
+                of[byte] |= NAME_START;
             }
             if matches!(char, b' ' | b',' | b'\t') {
                 of[byte] |= BLANK;
@@ -35,8 +35,13 @@ mod class {
             if !matches!(char, b'"' | b'\\' | b'\n' | b'\r') {
                 of[byte] |= PLAIN;
             }
+            if matches!(char, b' ' | b',' | b'\t' | b'\n' | b'\r' | b'#') {
+                of[byte] |= IGNORED;
+            }
             byte += 1;
         }
+        // The first byte of a byte order mark.
+        of[0xEF] |= IGNORED;
         of
     };
 }
@@ -64,10 +69,99 @@ pub(super) struct Cursor<'a> {
     at: usize,
     /// The line that the next token is in. A carriage return begins a line
     /// without counting it, so that one with a line feed counts once.
-    line: usize,
+    line: u32,
     /// The offset that column 1 of the line would have if all of its
     /// characters up to the next token were one byte long.
     line_start: usize,
+    names: Names,
+    /// The lists that are not read to their end yet.
+    pub(super) lists: Lists,
+}
+
+/// A name as it stands in the text.
+#[derive(Clone, Copy)]
+pub(super) struct Word<'a> {
+    pub(super) text: &'a str,
+    start: Start,
+}
+
+/// The first eight bytes of a name, or all of them with zeros after, and its
+/// length. It is all of a name of up to eight bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Start {
+    bytes: u64,
+    len: usize,
+}
+
+/// How many of the eight bytes of a number, from the lowest on, can be in a
+/// name.
+fn name_bytes(bytes: u64) -> usize {
+    const fn each(byte: u8) -> u64 {
+        u64::from_le_bytes([byte; 8])
+    }
+    // The high bit of each byte of a sum tells whether that byte of `ascii` is
+    // at least the one that was taken from 128. No sum is more than 255, so a
+    // byte never changes the one after it.
+    let ascii = bytes & each(0x7f);
+    let lower = ascii | each(0x20);
+    let letter = (lower + each(128 - b'a')) & !(lower + each(127 - b'z'));
+    let digit = (ascii + each(128 - b'0')) & !(ascii + each(127 - b'9'));
+    let underscore = each(128) - (ascii ^ each(b'_'));
+    let others = !(letter | digit | underscore) | bytes;
+    ((others & each(128)).trailing_zeros() / u8::BITS) as usize
+}
+
+/// The names that were read last, so that one that comes again shares its
+/// memory with the one before. The place of a name depends on its first bytes
+/// and its length: names that want the same place cost no more than they would
+/// without this.
+struct Names {
+    /// One more than the index in `known` for each place, and 0 for a free one.
+    places: [u8; Names::PLACES],
+    known: Vec<(Start, Name)>,
+}
+
+impl Default for Names {
+    fn default() -> Self {
+        Self {
+            places: [0; Self::PLACES],
+            known: Vec::new(),
+        }
+    }
+}
+
+impl Names {
+    /// Few enough for an index to be a byte.
+    const PLACES: usize = 128;
+
+    #[inline]
+    fn get<'a>(&mut self, start: Start, text: impl Fn() -> &'a str) -> Name {
+        let hash = (start.bytes ^ start.len as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let place = (hash >> (u64::BITS - Self::PLACES.ilog2())) as usize;
+        let index = usize::from(self.places[place % Self::PLACES]).wrapping_sub(1);
+        if let Some((known, name)) = self.known.get(index)
+            && *known == start
+            && (start.len <= 8 || name == text())
+        {
+            return name.clone();
+        }
+        self.add(place, index, start, Name::new(text()))
+    }
+
+    #[inline(never)]
+    fn add(&mut self, place: usize, index: usize, start: Start, name: Name) -> Name {
+        match self.known.get_mut(index) {
+            Some(known) => *known = (start, name.clone()),
+            None => {
+                if self.known.is_empty() {
+                    self.known.reserve(16);
+                }
+                self.known.push((start, name.clone()));
+                self.places[place % Self::PLACES] = self.known.len() as u8;
+            }
+        }
+        name
+    }
 }
 
 impl<'a> Cursor<'a> {
@@ -77,6 +171,8 @@ impl<'a> Cursor<'a> {
             at: 0,
             line: 1,
             line_start: 0,
+            names: Names::default(),
+            lists: Lists::default(),
         };
         cursor.skip_ignored();
         cursor
@@ -95,7 +191,7 @@ impl<'a> Cursor<'a> {
     pub(super) fn pos(&self) -> Pos {
         Pos {
             line: self.line,
-            column: self.at - self.line_start + 1,
+            column: u32::try_from(self.at - self.line_start + 1).unwrap_or(u32::MAX),
         }
     }
 
@@ -115,7 +211,7 @@ impl<'a> Cursor<'a> {
         self.at += 1;
         match byte {
             b'\n' => {
-                self.line += 1;
+                self.line = self.line.saturating_add(1);
                 self.line_start = self.at;
             }
             b'\r' => self.line_start = self.at,
@@ -125,7 +221,19 @@ impl<'a> Cursor<'a> {
     }
 
     /// Skips white space, line ends, commas, comments and byte order marks.
+    #[inline(always)]
     fn skip_ignored(&mut self) {
+        // Most tokens have nothing or one space after them.
+        if self.peek() == Some(b' ') {
+            self.at += 1;
+        }
+        if self.peek().is_some_and(|byte| is(byte, class::IGNORED)) {
+            self.skip_more_ignored();
+        }
+    }
+
+    #[inline(never)]
+    fn skip_more_ignored(&mut self) {
         while let Some(byte) = self.peek() {
             match byte {
                 b' ' | b',' | b'\t' => self.skip(class::BLANK),
@@ -184,32 +292,88 @@ impl<'a> Cursor<'a> {
         self.peek().is_some_and(|byte| is(byte, class::NAME_START))
     }
 
+    /// The start of the next token if it is a name, and an empty one otherwise.
+    #[inline]
+    fn next_name(&self) -> Start {
+        if !self.at_name() {
+            return Start { bytes: 0, len: 0 };
+        }
+        let bytes = self.eight_bytes(self.at);
+        match name_bytes(bytes) {
+            len @ 0..8 => Start {
+                bytes: bytes & !(u64::MAX << (len * 8)),
+                len,
+            },
+            _ => Start {
+                bytes,
+                len: self.long_name(),
+            },
+        }
+    }
+
+    /// The length of the name that is next, which has eight bytes or more.
+    #[inline(never)]
+    fn long_name(&self) -> usize {
+        let mut len = 8;
+        loop {
+            let more = name_bytes(self.eight_bytes(self.at + len));
+            len += more;
+            if more < 8 {
+                return len;
+            }
+        }
+    }
+
+    /// The bytes from `at` on, the first one lowest, and zeros after the end.
+    #[inline]
+    fn eight_bytes(&self, at: usize) -> u64 {
+        let rest = self.input.as_bytes().get(at..).unwrap_or_default();
+        match rest.first_chunk() {
+            Some(bytes) => u64::from_le_bytes(*bytes),
+            None => rest
+                .iter()
+                .rev()
+                .fold(0, |bytes, &byte| bytes << 8 | u64::from(byte)),
+        }
+    }
+
     /// The next token if it is a name, and nothing otherwise.
     pub(super) fn peek_word(&self) -> &'a str {
-        if !self.at_name() {
-            return "";
-        }
-        let bytes = self.input.as_bytes().get(self.at..).unwrap_or_default();
-        let len = bytes.iter().position(|&byte| !is(byte, class::NAME));
-        self.input
-            .get(self.at..self.at + len.unwrap_or(bytes.len()))
-            .unwrap_or_default()
+        let end = self.at + self.next_name().len;
+        self.input.get(self.at..end).unwrap_or_default()
     }
 
     /// Reads a name.
-    pub(super) fn word(&mut self) -> Result<&'a str> {
-        let word = self.peek_word();
-        if word.is_empty() {
+    pub(super) fn word(&mut self) -> Result<Word<'a>> {
+        let start = self.next_name();
+        if start.len == 0 {
             return Err(self.unexpected(Expected::Name));
         }
-        self.at += word.len();
+        let from = self.at;
+        self.at += start.len;
+        let text = self.input.get(from..self.at).unwrap_or_default();
         self.skip_ignored();
-        Ok(word)
+        Ok(Word { text, start })
     }
 
     pub(super) fn name(&mut self) -> Result<Positioned<Name>> {
         let pos = self.pos();
-        Ok(Positioned::new(Name::new(self.word()?), pos))
+        let start = self.next_name();
+        if start.len == 0 {
+            return Err(self.unexpected(Expected::Name));
+        }
+        let from = self.at;
+        let input = self.input;
+        self.at += start.len;
+        let text = || input.get(from..from + start.len).unwrap_or_default();
+        let name = self.names.get(start, text);
+        self.skip_ignored();
+        Ok(Positioned::new(name, pos))
+    }
+
+    /// What [`Cursor::word`] read, as a name.
+    pub(super) fn known(&mut self, word: Word<'_>) -> Name {
+        self.names.get(word.start, || word.text)
     }
 
     /// Reads `keyword` if it is next.
@@ -400,29 +564,100 @@ impl<'a> Cursor<'a> {
 fn block_string_value(raw: &str) -> String {
     let indent = |line: &str| line.bytes().position(|byte| !matches!(byte, b'\t' | b' '));
 
-    let lines: Vec<_> = raw
-        .split("\r\n")
-        .flat_map(|lines| lines.split(['\r', '\n']))
-        .collect();
-    let common_indent = lines
-        .iter()
-        .skip(1)
-        .filter_map(|line| indent(line))
-        .min()
-        .unwrap_or(0);
+    let has_content = |line: &str| indent(line).is_some();
 
-    let has_content = |line: &&str| indent(line).is_some();
-    let first = lines.iter().position(has_content).unwrap_or(lines.len());
-    let end = lines.iter().rposition(has_content).map_or(0, |at| at + 1);
+    if !raw.bytes().any(|byte| matches!(byte, b'\n' | b'\r')) {
+        return match has_content(raw) {
+            true => raw.to_owned(),
+            false => String::new(),
+        };
+    }
 
+    let common_indent = lines(raw).skip(1).filter_map(indent).min().unwrap_or(0);
     let mut value = String::with_capacity(raw.len());
-    for (at, line) in lines.iter().enumerate().take(end).skip(first) {
-        if at > first {
+    // The length up to the last line with something in it, once there is one.
+    let mut end = None;
+    for (at, line) in lines(raw).enumerate() {
+        let has_content = has_content(line);
+        if end.is_none() && !has_content {
+            continue;
+        }
+        if end.is_some() {
             value.push('\n');
         }
         let indent = if at == 0 { 0 } else { common_indent };
         // A line that is shorter than the indent is blank.
         value.push_str(line.get(indent..).unwrap_or_default());
+        if has_content {
+            end = Some(value.len());
+        }
     }
+    value.truncate(end.unwrap_or(0));
     value
+}
+
+/// The lines of a text, each without its end, which is `\n`, `\r` or `\r\n`.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    iter::from_fn(move || {
+        let text = rest?;
+        let Some(end) = text.bytes().position(|byte| matches!(byte, b'\n' | b'\r')) else {
+            return rest.take();
+        };
+        let (line, after) = text.split_at(end);
+        rest = after.strip_prefix("\r\n").or_else(|| after.get(1..));
+        Some(line)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_ends_at_the_first_other_byte() {
+        for byte in 0..=u8::MAX {
+            let is_name = byte.is_ascii_alphanumeric() || byte == b'_';
+            for at in 0..8 {
+                // The bytes after it do not count, whatever they are.
+                for after in [0, b'a', byte, 0xFF] {
+                    let mut bytes = [b'z'; 8];
+                    bytes[at] = byte;
+                    bytes[at + 1..].fill(after);
+                    let after_is_name = after == b'a' || is_name && after == byte;
+                    let expected = match (is_name, after_is_name) {
+                        (false, _) => at,
+                        (true, false) => at + 1,
+                        (true, true) => 8,
+                    };
+                    assert_eq!(name_bytes(u64::from_le_bytes(bytes)), expected, "{bytes:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_is_the_one_in_the_text() {
+        // Many more than there are places, of every length around eight bytes,
+        // and some that differ only after them.
+        let names: Vec<_> = (0..500)
+            .map(|at| format!("{}{at}", &"abcdefghijklmnopq"[..at % 17 + 1]))
+            .collect();
+        let text = names.join(" ");
+        for _ in 0..2 {
+            let mut cursor = Cursor::new(&text);
+            for name in &names {
+                assert_eq!(cursor.name().unwrap().node, **name);
+            }
+            assert_eq!(cursor.peek(), None);
+        }
+    }
+
+    #[test]
+    fn a_name_that_comes_again_shares_its_memory() {
+        let mut cursor = Cursor::new("id createdAt id createdAt");
+        let names = [(); 4].map(|()| cursor.name().unwrap().node);
+        assert!(std::ptr::eq(names[0].as_str(), names[2].as_str()));
+        assert!(std::ptr::eq(names[1].as_str(), names[3].as_str()));
+    }
 }
