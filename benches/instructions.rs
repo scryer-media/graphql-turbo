@@ -1,0 +1,160 @@
+//! How many instructions a request takes, which is the same every time, also on a
+//! machine that has other work.
+//!
+//! ```sh
+//! cargo bench --bench instructions
+//! ```
+//!
+//! With the name of a case, that one runs over and over, for a profiler.
+
+#[path = "../tests/support/instructions.rs"]
+mod instructions;
+#[allow(dead_code)]
+#[path = "static_schema.rs"]
+mod star_wars;
+
+use std::{future::ready, hint::black_box, time::Instant};
+
+use futures_util::FutureExt;
+use graphql_turbo::*;
+
+/// A row that is there already, with fields of the usual types.
+#[derive(SimpleObject, Clone)]
+struct Held {
+    a: i32,
+    b: String,
+    c: bool,
+    d: f64,
+    e: Option<i32>,
+    f: String,
+    g: i64,
+    h: Option<String>,
+    i: u32,
+    j: String,
+}
+
+/// The same with a resolver for each field.
+struct Called(Held);
+
+/// The same with resolvers that wait.
+struct Later(Held);
+
+macro_rules! resolvers {
+    ($object:ident { $($wait:tt)* }) => {
+        #[Object]
+        impl $object {
+            async fn a(&self) -> i32 { $($wait)* self.0.a }
+            async fn b(&self) -> &str { $($wait)* &self.0.b }
+            async fn c(&self) -> bool { $($wait)* self.0.c }
+            async fn d(&self) -> f64 { $($wait)* self.0.d }
+            async fn e(&self) -> Option<i32> { $($wait)* self.0.e }
+            async fn f(&self) -> &String { $($wait)* &self.0.f }
+            async fn g(&self) -> i64 { $($wait)* self.0.g }
+            async fn h(&self) -> &Option<String> { $($wait)* &self.0.h }
+            async fn i(&self) -> u32 { $($wait)* self.0.i }
+            async fn j(&self) -> &str { $($wait)* &self.0.j }
+        }
+    };
+}
+resolvers!(Called {});
+resolvers!(Later { ready(()).await; });
+
+struct Lists {
+    held: Vec<Held>,
+    called: Vec<Called>,
+    later: Vec<Later>,
+}
+
+#[Object]
+impl Lists {
+    async fn held(&self) -> &Vec<Held> {
+        &self.held
+    }
+
+    async fn called(&self) -> &Vec<Called> {
+        &self.called
+    }
+
+    async fn later(&self) -> &Vec<Later> {
+        &self.later
+    }
+}
+
+fn measure(name: &str, times: u32, mut run: impl FnMut()) {
+    if let Some(only) = std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
+        while only == name {
+            run();
+        }
+        return;
+    }
+    for _ in 0..times / 4 {
+        run();
+    }
+    let mut best = (u64::MAX, u128::MAX);
+    for _ in 0..3 {
+        let (before, start) = (instructions::retired(), Instant::now());
+        for _ in 0..times {
+            run();
+        }
+        let time = start.elapsed().as_nanos() / u128::from(times);
+        let after = instructions::retired();
+        let count = after.unwrap_or(0) - before.unwrap_or(0);
+        best = (best.0.min(count / u64::from(times)), best.1.min(time));
+    }
+    println!("{name:>12} | {:>8} instructions | {:>7} ns", best.0, best.1);
+}
+
+fn cache() -> DocumentCacheOptions {
+    DocumentCacheOptions {
+        entries: 16,
+        ..Default::default()
+    }
+}
+
+fn main() {
+    measure("parse", 2000, || {
+        black_box(parser::parse_query(star_wars::Q).unwrap());
+    });
+
+    let star = || {
+        Schema::build(star_wars::QueryRoot, EmptyMutation, EmptySubscription)
+            .data(star_wars::StarWars::new())
+    };
+    let uncached = star().finish().unwrap();
+    let cached = star().document_cache(cache()).finish().unwrap();
+    for (name, schema) in [("star", uncached), ("star-cached", cached)] {
+        measure(name, 2000, || {
+            let response = schema.execute(star_wars::Q).now_or_never().unwrap();
+            assert!(response.is_ok());
+        });
+    }
+
+    let row = Held {
+        a: 1234,
+        b: "hello world".to_owned(),
+        c: true,
+        d: 1.5,
+        e: Some(7),
+        f: "another string of text".to_owned(),
+        g: 123_456_789,
+        h: None,
+        i: 42,
+        j: "last".to_owned(),
+    };
+    let lists = Lists {
+        held: vec![row.clone(); 100],
+        called: (0..100).map(|_| Called(row.clone())).collect(),
+        later: (0..100).map(|_| Later(row.clone())).collect(),
+    };
+    let schema = Schema::build(lists, EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .finish()
+        .unwrap();
+    for name in ["held", "called", "later"] {
+        let query = format!("{{ {name} {{ a b c d e f g h i j }} }}");
+        measure(name, 1000, || {
+            let response = schema.execute(&*query).now_or_never().unwrap();
+            assert!(response.is_ok());
+        });
+    }
+}

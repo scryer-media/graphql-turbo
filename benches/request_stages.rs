@@ -19,8 +19,9 @@ use support::{
 
 fn print(stage: &str, cost: Cost) {
     println!(
-        "{stage:>15} | {:9.2} us | {:6} allocations | {:8} bytes | {:8} peak | {:8} kept",
+        "{stage:>15} | {:9.2} us | {:9} instructions | {:6} allocations | {:8} bytes | {:8} peak | {:8} kept",
         cost.time.as_secs_f64() * 1e6,
+        cost.instructions,
         cost.allocations,
         cost.bytes,
         cost.peak,
@@ -71,6 +72,7 @@ fn main() {
                 match costs.iter_mut().find(|(name, _)| *name == stage) {
                     Some((_, best)) => {
                         best.time = best.time.min(cost.time);
+                        best.instructions = best.instructions.min(cost.instructions);
                         best.allocations = best.allocations.min(cost.allocations);
                         best.bytes = best.bytes.min(cost.bytes);
                         best.peak = best.peak.min(cost.peak);
