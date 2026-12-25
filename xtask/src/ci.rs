@@ -273,6 +273,8 @@ fn miri() -> bool {
         "--test",
         "drops_in_field_tables",
         "--test",
+        "drops_when_a_value_fails",
+        "--test",
         "field_table_shapes",
         "--test",
         "wrappers_in_field_tables",

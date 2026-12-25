@@ -1368,9 +1368,12 @@ impl ReadOps {
                 }
                 (Gone::Within, How::Boxed(inner)) => {
                     let inner = inner.get();
-                    let start = at.cast::<*mut u8>().read();
-                    inner.drop_at(start);
-                    inner.free(start, 1);
+                    let memory = Memory {
+                        of: inner,
+                        start: at.cast::<*mut u8>().read(),
+                        room: 1,
+                    };
+                    inner.drop_at(memory.start);
                 }
                 (
                     Gone::Within,
@@ -1385,8 +1388,12 @@ impl ReadOps {
                     let inner = inner.get();
                     let (len, room) = (items(at).len(), room(at));
                     let start = start(at);
+                    let _memory = Memory {
+                        of: inner,
+                        start,
+                        room,
+                    };
                     inner.drop_all(start, len);
-                    inner.free(start, room);
                 }
                 // These are dropped by code.
                 (Gone::Within, How::Shared { .. } | How::Code { .. } | How::Enum { .. }) => {}
@@ -1403,11 +1410,54 @@ impl ReadOps {
         if matches!(self.gone, Gone::Nothing) {
             return;
         }
-        for index in 0..len {
-            // SAFETY: as above.
-            unsafe { self.drop_at(start.add(index * self.size)) };
+        // SAFETY: as above.
+        each_dropped(len, &|index| unsafe {
+            self.drop_at(start.add(index * self.size));
+        });
+    }
+}
+
+/// Memory without the values that were in it. It is given back, also if one of them
+/// panics when it is dropped.
+struct Memory<'a> {
+    of: &'a ReadOps,
+    start: *mut u8,
+    room: usize,
+}
+
+impl Drop for Memory<'_> {
+    fn drop(&mut self) {
+        // SAFETY: whoever makes one says that it was allocated for `room` of them, and that
+        // this is the last use of it.
+        unsafe { self.of.free(self.start, self.room) };
+    }
+}
+
+/// Calls `drop` for every number below `len`. If one of them panics the others are
+/// dropped all the same, as everywhere in Rust.
+fn each_dropped(len: usize, drop: &dyn Fn(usize)) {
+    struct Rest<'a> {
+        next: usize,
+        len: usize,
+        drop: &'a dyn Fn(usize),
+    }
+
+    impl Rest<'_> {
+        fn run(&mut self) {
+            while self.next < self.len {
+                self.next += 1;
+                (self.drop)(self.next - 1);
+            }
         }
     }
+
+    impl Drop for Rest<'_> {
+        fn drop(&mut self) {
+            self.run();
+        }
+    }
+
+    Rest { next: 0, len, drop }.run();
 }
 
 /// Drops these fields of the object at `object`.
@@ -1416,10 +1466,12 @@ impl ReadOps {
 ///
 /// They are there, and not used again.
 unsafe fn drop_fields(fields: &[ReadField], object: *mut u8) {
-    for field in fields {
-        // SAFETY: as above, so the place is in the object.
-        unsafe { field.ops.get().drop_at(object.add(field.offset)) };
-    }
+    each_dropped(fields.len(), &|index| {
+        if let Some(field) = fields.get(index) {
+            // SAFETY: as above, so the place is in the object.
+            unsafe { field.ops.get().drop_at(object.add(field.offset)) };
+        }
+    });
 }
 
 /// A `T` that is asked to read itself.
@@ -2075,6 +2127,9 @@ unsafe fn read_all(
             if options.secret {
                 error.hide_value();
             }
+            // Before the error is returned: it would stay in memory if one of them panics
+            // after that.
+            drop(filled);
             return Some(error);
         }
     }
@@ -2166,8 +2221,12 @@ impl Drop for Room {
         // SAFETY: there are `len` of them in memory that was allocated here for `room`, and
         // neither is used again.
         unsafe {
+            let _memory = Memory {
+                of: self.ops,
+                start: self.start,
+                room: self.room,
+            };
             self.ops.drop_all(self.start, self.len);
-            self.ops.free(self.start, self.room);
         }
     }
 }
@@ -2256,10 +2315,11 @@ unsafe fn read_into(
             let error = find_name(value, names, *len, &|| name.get(), &mut index);
             if error.is_none() {
                 // SAFETY: there is a value for each name, which can be copied.
+                // It is not read as a number: nobody says that all of it was written.
                 unsafe {
                     match ops.size {
                         // As nearly every enum is, and there is no call for it then.
-                        1 => to.write(values.add(index).read()),
+                        1 => values.add(index).copy_to_nonoverlapping(to, 1),
                         size => values.add(index * size).copy_to_nonoverlapping(to, size),
                     }
                 };
@@ -2312,6 +2372,8 @@ unsafe fn read_behind(
     let mut room = Room::new(inner.get());
     let error = room.read(1, value);
     if error.is_some() {
+        // As in `read_all`.
+        drop(room);
         return error;
     }
     match make {
@@ -2354,6 +2416,8 @@ unsafe fn read_list(
                 if let Some(error) = items.read(all, &mut value) {
                     let mut error = wrong(error);
                     error.push_step(PathSegment::Index(items.len));
+                    // As in `read_all`.
+                    drop(items);
                     return Some(error);
                 }
                 value = values.next();
