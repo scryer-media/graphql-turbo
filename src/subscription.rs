@@ -14,7 +14,7 @@ pub trait SubscriptionType: Send + Sync {
 
     /// Qualified typename.
     fn qualified_type_name() -> String {
-        format!("{}!", Self::type_name())
+        crate::base::non_null(Self::type_name)
     }
 
     /// Create type information in the registry and return qualified typename.

@@ -147,6 +147,8 @@ What a crate that uses the library has to change:
   panic. `?` in a resolver works as before.
 - `Loader::load` gets each key once, in the order they were first asked for. The
   order was random.
+- `qualified_type_name` of a reference, `Box`, `Arc`, `Weak` or `Result` is that of
+  the type it holds: `Int` for a `&Option<i32>`, where it was `Int!`.
 - The document cache remembers a document only after the validation rules ran on
   it, and never under the text of another query. A document that an extension
   puts in the place of the parsed one is checked in full.

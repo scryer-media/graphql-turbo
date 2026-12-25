@@ -27,6 +27,13 @@ pub trait TypeName: Send + Sync {
     fn type_name() -> Cow<'static, str>;
 }
 
+/// The name of a type that is not nullable. Not generic, so that the text is put
+/// together in one place for all types.
+#[inline(never)]
+pub(crate) fn non_null(type_name: fn() -> Cow<'static, str>) -> String {
+    format!("{}!", type_name())
+}
+
 /// Represents a GraphQL input type.
 pub trait InputType: Send + Sync + Sized {
     /// The raw type used for validator.
@@ -44,7 +51,7 @@ pub trait InputType: Send + Sync + Sized {
 
     /// Qualified typename.
     fn qualified_type_name() -> String {
-        format!("{}!", Self::type_name())
+        non_null(Self::type_name)
     }
 
     /// Create type information in the registry and return qualified typename.
@@ -80,7 +87,7 @@ pub trait OutputType: Send + Sync {
 
     /// Qualified typename.
     fn qualified_type_name() -> String {
-        format!("{}!", Self::type_name())
+        non_null(Self::type_name)
     }
 
     /// Introspection type name
@@ -153,6 +160,10 @@ impl<T: OutputType + ?Sized> OutputType for &T {
         T::type_name()
     }
 
+    fn qualified_type_name() -> String {
+        T::qualified_type_name()
+    }
+
     fn create_type_info(registry: &mut Registry) -> String {
         T::create_type_info(registry)
     }
@@ -192,6 +203,10 @@ impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for 
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
+    }
+
+    fn qualified_type_name() -> String {
+        T::qualified_type_name()
     }
 
     fn create_type_info(registry: &mut Registry) -> String {
@@ -251,6 +266,10 @@ impl<T: OutputType + ?Sized> OutputType for Box<T> {
         T::type_name()
     }
 
+    fn qualified_type_name() -> String {
+        T::qualified_type_name()
+    }
+
     fn create_type_info(registry: &mut Registry) -> String {
         T::create_type_info(registry)
     }
@@ -293,6 +312,10 @@ impl<T: InputType> InputType for Box<T> {
         T::type_name()
     }
 
+    fn qualified_type_name() -> String {
+        T::qualified_type_name()
+    }
+
     fn create_type_info(registry: &mut Registry) -> String {
         T::create_type_info(registry)
     }
@@ -317,6 +340,10 @@ impl<T: OutputType + ?Sized> OutputType for Arc<T> {
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
+    }
+
+    fn qualified_type_name() -> String {
+        T::qualified_type_name()
     }
 
     fn create_type_info(registry: &mut Registry) -> String {
@@ -360,6 +387,10 @@ impl<T: InputType> InputType for Arc<T> {
         T::type_name()
     }
 
+    fn qualified_type_name() -> String {
+        T::qualified_type_name()
+    }
+
     fn create_type_info(registry: &mut Registry) -> String {
         T::create_type_info(registry)
     }
@@ -382,6 +413,10 @@ impl<T: InputType> InputType for Arc<T> {
 impl<T: OutputType + ?Sized> OutputType for Weak<T> {
     fn type_name() -> Cow<'static, str> {
         <Option<Arc<T>> as OutputType>::type_name()
+    }
+
+    fn qualified_type_name() -> String {
+        <Option<Arc<T>> as OutputType>::qualified_type_name()
     }
 
     fn create_type_info(registry: &mut Registry) -> String {
@@ -428,5 +463,33 @@ pub trait ComplexObject {
             "There is no such batch resolver.",
             Some(ctx.item.pos),
         ))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pointers_and_results_are_named_like_what_they_hold() {
+        fn check<T: OutputType>() {
+            assert_eq!(T::qualified_type_name(), "Int");
+            assert_eq!(Vec::<T>::qualified_type_name(), "[Int]!");
+        }
+        check::<Option<i32>>();
+        check::<&Option<i32>>();
+        check::<Box<Option<i32>>>();
+        check::<Arc<Option<i32>>>();
+        check::<Weak<i32>>();
+        check::<Result<Option<i32>, Error>>();
+        assert_eq!(
+            <Box<Option<i32>> as InputType>::qualified_type_name(),
+            "Int"
+        );
+        assert_eq!(
+            <Arc<Option<i32>> as InputType>::qualified_type_name(),
+            "Int"
+        );
+        assert_eq!(<&i32 as OutputType>::qualified_type_name(), "Int!");
     }
 }

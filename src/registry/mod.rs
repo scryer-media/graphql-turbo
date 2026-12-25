@@ -5,6 +5,7 @@ mod static_desc;
 mod stringify_exec_doc;
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::{self, Display, Formatter, Write},
     sync::Arc,
@@ -1431,8 +1432,13 @@ impl Registry {
         T: InputType,
         F: FnMut(&mut Registry) -> MetaType,
     {
-        self.create_type(&mut f, &T::type_name(), std::any::type_name::<T>(), type_id);
-        T::qualified_type_name()
+        self.create_named(
+            &mut f,
+            type_id,
+            std::any::type_name::<T>(),
+            T::type_name,
+            T::qualified_type_name,
+        )
     }
 
     pub fn create_output_type<T, F>(&mut self, type_id: MetaTypeId, mut f: F) -> String
@@ -1440,8 +1446,13 @@ impl Registry {
         T: OutputType + ?Sized,
         F: FnMut(&mut Registry) -> MetaType,
     {
-        self.create_type(&mut f, &T::type_name(), std::any::type_name::<T>(), type_id);
-        T::qualified_type_name()
+        self.create_named(
+            &mut f,
+            type_id,
+            std::any::type_name::<T>(),
+            T::type_name,
+            T::qualified_type_name,
+        )
     }
 
     pub fn create_subscription_type<T, F>(&mut self, mut f: F) -> String
@@ -1449,13 +1460,27 @@ impl Registry {
         T: SubscriptionType + ?Sized,
         F: FnMut(&mut Registry) -> MetaType,
     {
-        self.create_type(
+        self.create_named(
             &mut f,
-            &T::type_name(),
-            std::any::type_name::<T>(),
             MetaTypeId::Object,
-        );
-        T::qualified_type_name()
+            std::any::type_name::<T>(),
+            T::type_name,
+            T::qualified_type_name,
+        )
+    }
+
+    /// Adds a type unless it is there, and returns its qualified name.
+    #[inline(never)]
+    fn create_named(
+        &mut self,
+        f: &mut dyn FnMut(&mut Registry) -> MetaType,
+        type_id: MetaTypeId,
+        rust_typename: &'static str,
+        name: fn() -> Cow<'static, str>,
+        qualified_name: fn() -> String,
+    ) -> String {
+        self.create_type(f, &name(), rust_typename, type_id);
+        qualified_name()
     }
 
     fn create_type(
@@ -1501,28 +1526,31 @@ impl Registry {
         }
     }
 
-    pub fn create_fake_output_type<T: OutputType>(&mut self) -> MetaType {
-        T::create_type_info(self);
+    /// Adds a type and returns a copy. Not generic, so that copying one, which is
+    /// long, is compiled once.
+    #[inline(never)]
+    fn create_and_get(
+        &mut self,
+        create: fn(&mut Registry) -> String,
+        name: fn() -> Cow<'static, str>,
+    ) -> MetaType {
+        create(self);
         self.types
-            .get(&*T::type_name())
+            .get(&*name())
             .cloned()
             .expect("You definitely encountered a bug!")
+    }
+
+    pub fn create_fake_output_type<T: OutputType>(&mut self) -> MetaType {
+        self.create_and_get(T::create_type_info, T::type_name)
     }
 
     pub fn create_fake_input_type<T: InputType>(&mut self) -> MetaType {
-        T::create_type_info(self);
-        self.types
-            .get(&*T::type_name())
-            .cloned()
-            .expect("You definitely encountered a bug!")
+        self.create_and_get(T::create_type_info, T::type_name)
     }
 
     pub fn create_fake_subscription_type<T: SubscriptionType>(&mut self) -> MetaType {
-        T::create_type_info(self);
-        self.types
-            .get(&*T::type_name())
-            .cloned()
-            .expect("You definitely encountered a bug!")
+        self.create_and_get(T::create_type_info, T::type_name)
     }
 
     pub fn add_directive(&mut self, directive: MetaDirective) {
