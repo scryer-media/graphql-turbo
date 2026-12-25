@@ -687,6 +687,8 @@ And with both protocols:
   a connection on which the client sent nothing.
 - A callback `on_ping` that takes long does not hold back the responses.
 - A reason to close is cut off where it does not fit into the frame.
+- The payload of a WebSocket message `pong` is not kept, as nothing reads it:
+  `ClientMessage::Pong` that was read has `None`.
 - `ClientMessage` has the variants `Subscribe` and `Complete`; they were read as
   `Start` and `Stop`.
 

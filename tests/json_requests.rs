@@ -759,9 +759,12 @@ fn a_client_message_is_read_in_any_order() {
             r#"{"type":"ping","payload":[true],"id":1}"#,
             ("ping", Some(value!([true]))),
         ),
+        // Nothing reads the payload of these.
+        (r#"{"type":"pong","payload":{}}"#, ("pong", None)),
+        (r#"{"payload":{},"type":"pong"}"#, ("pong", None)),
         (
-            r#"{"type":"pong","payload":{}}"#,
-            ("pong", Some(value!({}))),
+            r#"{"type":"pong","payload":1,"payload":1}"#,
+            ("refused", None),
         ),
         (
             r#"{"type":"connection_terminate","payload":1}"#,

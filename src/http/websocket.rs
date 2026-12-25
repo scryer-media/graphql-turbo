@@ -676,7 +676,8 @@ pub enum ClientMessage {
     ///
     /// Reference: <https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong>
     Pong {
-        /// Additional details about the pong.
+        /// Additional details about the pong. Always `None` in a message that was
+        /// read, as nothing needs them.
         payload: Option<Value>,
     },
 }
@@ -716,6 +717,11 @@ impl<'de> Deserialize<'de> for ClientMessage {
                         Some("payload") if payload.is_none() => {
                             payload = Some(match ty {
                                 Some("start" | "subscribe") => Payload::Request(map.next_value()?),
+                                // Nothing reads it.
+                                Some("pong") => {
+                                    map.next_value::<IgnoredAny>()?;
+                                    Payload::Value(Value::Null)
+                                }
                                 _ => Payload::Value(map.next_value()?),
                             });
                         }
@@ -757,7 +763,7 @@ impl<'de> Deserialize<'de> for ClientMessage {
                     "complete" => ClientMessage::Complete { id: id()? },
                     "connection_terminate" => ClientMessage::ConnectionTerminate,
                     "ping" => ClientMessage::Ping { payload: value },
-                    _ => ClientMessage::Pong { payload: value },
+                    _ => ClientMessage::Pong { payload: None },
                 })
             }
         }
