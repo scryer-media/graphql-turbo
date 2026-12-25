@@ -1084,6 +1084,8 @@ Documents that are read differently:
 - A fragment cannot be named `on`.
 - A number in a list cannot begin with a zero that has other digits after it.
   `[01]` was read as `[0, 1]`.
+- `\u{1F600}` in a string is a character by its number, and `\uD83D\uDE00` one by
+  its two halves. Both were a syntax error, as one half alone still is.
 - `"""` always begins a block string.
 - `\"""` in a block string stands for `"""`, without the backslash. A blank line
   that is shorter than the common indent is empty.
