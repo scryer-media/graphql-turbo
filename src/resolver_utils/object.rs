@@ -24,15 +24,16 @@ pub(crate) fn find_entity_params<'a>(
     Ok(Some((params, typename.as_str())))
 }
 
-/// The value of one of an entity's keys, if it is there and of its type.
+/// Whether a representation of an entity has all of these keys.
 #[doc(hidden)]
-pub fn entity_key<T: InputType>(params: &IndexMap<Name, Value>, name: &str) -> Option<T> {
-    T::parse(Some(params.get(name)?.clone())).ok()
+#[must_use]
+pub fn has_keys(params: &IndexMap<Name, Value>, names: &[&str]) -> bool {
+    names.iter().all(|name| params.contains_key(*name))
 }
 
-/// A value that finding an entity needs beyond its keys.
+/// The value of a key of an entity, or of something else that finding it needs.
 #[doc(hidden)]
-pub fn entity_requires<T: InputType>(
+pub fn entity_param<T: InputType>(
     params: &IndexMap<Name, Value>,
     name: &str,
     ctx: &Context<'_>,

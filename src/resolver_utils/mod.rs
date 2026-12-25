@@ -31,7 +31,7 @@ pub use input::{
 };
 pub(crate) use object::find_entity_params;
 #[doc(hidden)]
-pub use object::{batch_objects, entity_key, entity_requires};
+pub use object::{batch_objects, entity_param, has_keys};
 #[doc(hidden)]
 pub use output::{Call, Leaf, List, arg, arg_or, later, now, object, try_later, try_now};
 pub use output::{Output, Returned, View};

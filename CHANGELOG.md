@@ -175,6 +175,7 @@ What a crate that uses the library has to change:
 ### Behaviour
 
 - An argument whose variable the request leaves out takes its default.
+- An entity key with a value of the wrong type is an error that says so.
 - `DataLoader` returns `LoadError`, which is the loader's own error or
   `NotLoaded`. A load whose task the runtime refuses or drops ends with
   `NotLoaded`; it used to wait forever, along with every later load of the same

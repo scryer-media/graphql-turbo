@@ -215,11 +215,10 @@ pub fn generate(
                 };
 
                 let entity_type = ty.value_type();
-                let mut key_pat = Vec::new();
-                let mut key_getter = Vec::new();
+                let mut key_names = Vec::new();
                 let mut use_keys = Vec::new();
                 let mut get_federation_key = Vec::new();
-                let mut requires_getter = Vec::new();
+                let mut getters = Vec::new();
                 let all_key = args.iter().all(|(_, _, arg)| !arg.key);
 
                 if args.is_empty() {
@@ -242,24 +241,16 @@ pub fn generate(
                         get_federation_key.push(quote! {
                             (#name, <#ty as #crate_name::InputType>::create_type_info(registry))
                         });
-
-                        key_pat.push(quote! {
-                            ::std::option::Option::Some(#ident)
-                        });
-                        key_getter.push(quote! {
-                            #crate_name::resolver_utils::entity_key::<#ty>(params, #name)
-                        });
-                    } else {
-                        // requires
-                        requires_getter.push(quote! {
-                            let #ident: #ty = match #crate_name::resolver_utils::entity_requires(params, #name, ctx) {
-                                ::std::result::Result::Ok(value) => value,
-                                ::std::result::Result::Err(err) => {
-                                    return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(err));
-                                }
-                            };
-                        });
+                        key_names.push(name.clone());
                     }
+                    getters.push(quote! {
+                        let #ident: #ty = match #crate_name::resolver_utils::entity_param(params, #name, ctx) {
+                            ::std::result::Result::Ok(value) => value,
+                            ::std::result::Result::Err(err) => {
+                                return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(err));
+                            }
+                        };
+                    });
                     use_keys.push(ident);
                 }
 
@@ -290,8 +281,8 @@ pub fn generate(
                     quote! {
                         #(#cfg_attrs)*
                         if typename == <#entity_type as #crate_name::OutputType>::type_name() {
-                            if let (#(#key_pat),*) = (#(#key_getter),*) {
-                                #(#requires_getter)*
+                            if #crate_name::resolver_utils::has_keys(params, &[ #(#key_names),* ]) {
+                                #(#getters)*
                                 return ::std::option::Option::Some(#call);
                             }
                         }

@@ -1240,3 +1240,53 @@ pub async fn test_unresolvable_entity() {
         })
     );
 }
+
+#[tokio::test]
+pub async fn test_entity_key_of_another_type() {
+    struct Query;
+
+    #[derive(SimpleObject)]
+    struct Book {
+        id: i32,
+        title: String,
+    }
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn by_shelf(&self, id: i32, shelf: i32) -> Book {
+            let title = format!("shelf {shelf}");
+            Book { id, title }
+        }
+
+        #[graphql(entity)]
+        async fn by_id(&self, id: i32) -> Book {
+            let title = "id".to_string();
+            Book { id, title }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let find = async |keys: &str| {
+        let query = format!(
+            r#"{{ _entities(representations: [{{ __typename: "Book", {keys} }}]) {{
+                ... on Book {{ id title }}
+            }} }}"#
+        );
+        schema.execute(query).await
+    };
+    assert_eq!(
+        find("id: 1, shelf: 2").await.into_result().unwrap().data,
+        value!({ "_entities": [{ "id": 1, "title": "shelf 2" }] })
+    );
+    assert_eq!(
+        find("id: 1").await.into_result().unwrap().data,
+        value!({ "_entities": [{ "id": 1, "title": "id" }] })
+    );
+    let errors = find(r#"id: "one""#).await.errors;
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].message,
+        r#"Expected input type "Int", found "one"."#
+    );
+}
