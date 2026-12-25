@@ -2423,6 +2423,41 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 
 ### What a real port ran into
 
+**Data of the HTTP request without a handler.** A handler whose only purpose is to pass a header or an extension on still works. `GraphQL::request_data` does that too, and `GraphQLSubscription` has `request_data` and the callbacks and timeouts of `GraphQLWebSocket`. The last crate of the benchmark of this library, a server with four routes, takes 81,004 lines of LLVM IR with services alone, and 106,853 if two of the routes are handlers. See [the chapter on axum](integrations_to_axum.md#services-and-handlers).
+
+Before, and still possible:
+
+```rust,ignore
+async fn graphql(
+    State(schema): State<AppSchema>,
+    headers: HeaderMap,
+    request: GraphQLRequest,
+) -> GraphQLResponse {
+    schema.execute(request.into_inner().data(headers)).await.into()
+}
+
+let app = Router::new().route("/graphql", post(graphql)).with_state(schema);
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use graphql_turbo::*;
+# #[derive(Default, SimpleObject)]
+# struct Query { a: i32 }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use axum::{Router, routing::post_service};
+use graphql_turbo_axum::GraphQL;
+
+let service = GraphQL::new(schema).request_data(|parts, data| {
+    data.insert(parts.headers.clone());
+});
+let app: Router = Router::new().route("/graphql", post_service(service));
+```
+
 **A layer after another on one route.** With `axum::Extension(options)` as the second `.layer` of a `MethodRouter`, the compiler cannot tell the error type of the first (``type annotations needed``). `GraphQLOptions` of the axum integration needs no type:
 
 ```rust
@@ -2589,7 +2624,7 @@ With the protocol `graphql-transport-ws`:
 | 4409 | An id that is in use | The new operation took its place |
 | 4429 | A second `connection_init` | |
 
-- The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLWebSocket` (axum) or `GraphQLSubscription` (actix-web) changes it.
+- The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLSubscription`, or of `GraphQLWebSocket` in axum, changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
 - A connection has at most 1,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB.

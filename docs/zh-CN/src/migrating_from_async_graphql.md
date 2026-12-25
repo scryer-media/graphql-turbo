@@ -2423,6 +2423,41 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 
 ### 一次真实迁移中遇到的问题
 
+**不用处理函数传递 HTTP 请求中的数据。** 只为传递请求头或扩展而编写的处理函数仍然有效。`GraphQL::request_data` 也能做到，而 `GraphQLSubscription` 有 `request_data`，以及 `GraphQLWebSocket` 的回调和超时设置。在本库的基准测试中，最后一个 crate 是有四条路由的服务器：只用服务时有 81,004 行 LLVM IR，其中两条路由改用处理函数时有 106,853 行。参见[关于 axum 的一章](integrations_to_axum.md#服务和处理函数)。
+
+以前（现在仍然可用）：
+
+```rust,ignore
+async fn graphql(
+    State(schema): State<AppSchema>,
+    headers: HeaderMap,
+    request: GraphQLRequest,
+) -> GraphQLResponse {
+    schema.execute(request.into_inner().data(headers)).await.into()
+}
+
+let app = Router::new().route("/graphql", post(graphql)).with_state(schema);
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use graphql_turbo::*;
+# #[derive(Default, SimpleObject)]
+# struct Query { a: i32 }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use axum::{Router, routing::post_service};
+use graphql_turbo_axum::GraphQL;
+
+let service = GraphQL::new(schema).request_data(|parts, data| {
+    data.insert(parts.headers.clone());
+});
+let app: Router = Router::new().route("/graphql", post_service(service));
+```
+
 **同一路由上的第二个层。** 如果 `axum::Extension(options)` 是 `MethodRouter` 的第二个 `.layer`，编译器无法得知第一个层的错误类型（``type annotations needed``）。axum 集成的 `GraphQLOptions` 不需要写明类型：
 
 ```rust
@@ -2589,7 +2624,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 | 4409 | 正在使用的 id | 新的操作取代旧的 |
 | 4429 | 第二个 `connection_init` | |
 
-- 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `GraphQLWebSocket`（axum）或 `GraphQLSubscription`（actix-web）的 `connection_init_timeout` 更改。
+- 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `GraphQLSubscription` 的 `connection_init_timeout` 更改，在 axum 中也可以用 `GraphQLWebSocket` 的。
 - 被拒绝的操作以一条 `error` 消息结束，不再是一条 `next` 和一条 `complete`。
 - 一个连接最多同时有 1,000 个操作，用 `max_operations` 更改。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
 - 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。

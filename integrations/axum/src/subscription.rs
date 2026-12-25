@@ -3,6 +3,7 @@ use std::{
     future::{self, Future},
     pin::Pin,
     str::FromStr,
+    sync::Arc,
     time::Duration,
 };
 
@@ -11,7 +12,7 @@ use axum::{
     body::{Body, Bytes},
     extract::{
         FromRequestParts, WebSocketUpgrade,
-        ws::{CloseFrame, Message},
+        ws::{CloseFrame, Message, WebSocket},
     },
     http::{self, Request, Response, StatusCode, request::Parts},
     response::IntoResponse,
@@ -22,13 +23,15 @@ use graphql_turbo::{
     futures_util::task::{Context, Poll},
     http::{
         ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS,
-        RequestOptions, WebSocket as Connection, WebSocketProtocols, WsMessage,
+        WebSocket as Connection, WebSocketProtocols, WsMessage,
     },
     runtime::TokioTimer,
 };
 use tower_service::Service;
 #[cfg(feature = "tracing")]
 use tracing::{Instrument, Span};
+
+use crate::extract::{self, RequestData};
 
 /// A GraphQL protocol extractor.
 ///
@@ -66,19 +69,142 @@ fn protocol(parts: &Parts) -> Result<GraphQLProtocol, StatusCode> {
 
 /// A GraphQL subscription service.
 ///
-/// A message can have [`max_json_size`](RequestOptions::max_json_size) bytes, which
+/// A message can have [`max_json_size`](graphql_turbo::http::RequestOptions::max_json_size) bytes, which
 /// comes from the layer [`GraphQLOptions`](crate::GraphQLOptions).
-#[derive(Clone)]
+///
+/// A program compiles less of it than of a handler with [`GraphQLWebSocket`], as
+/// nothing in it depends on a type of the program.
 pub struct GraphQLSubscription {
     executor: AnyExecutor,
+    settings: Arc<Settings>,
+}
+
+/// What all connections of a service have.
+#[derive(Clone)]
+struct Settings {
+    request_data: Option<RequestData>,
+    on_connection_init: Option<OnInit>,
+    on_ping: Option<OnPing>,
+    keepalive_timeout: Option<Duration>,
+    connection_init_timeout: Option<Duration>,
+    max_operations: usize,
+}
+
+type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
+
+type OnPing = Arc<
+    dyn Fn(Option<&Data>, Option<Value>) -> BoxFuture<'static, Result<Option<Value>>> + Send + Sync,
+>;
+
+// A derived one is compiled again in every program that serves a schema.
+impl Clone for GraphQLSubscription {
+    fn clone(&self) -> Self {
+        Self {
+            executor: self.executor.clone(),
+            settings: self.settings.clone(),
+        }
+    }
 }
 
 impl GraphQLSubscription {
     /// Create a GraphQL subscription service.
     pub fn new(executor: impl Executor) -> Self {
+        Self::with_executor(executor.into_any())
+    }
+
+    fn with_executor(executor: AnyExecutor) -> Self {
         Self {
-            executor: executor.into_any(),
+            executor,
+            settings: Arc::new(Settings {
+                request_data: None,
+                on_connection_init: None,
+                on_ping: None,
+                keepalive_timeout: None,
+                connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
+                max_operations: DEFAULT_MAX_OPERATIONS,
+            }),
         }
+    }
+
+    fn settings(&mut self) -> &mut Settings {
+        Arc::make_mut(&mut self.settings)
+    }
+
+    /// Puts data that comes from the HTTP request into each connection, which a
+    /// resolver finds with `Context::data`. It is called before the connection is
+    /// accepted.
+    ///
+    /// The data of [`on_connection_init`](Self::on_connection_init) is added to it.
+    #[must_use]
+    pub fn request_data(mut self, set: impl Fn(&Parts, &mut Data) + Send + Sync + 'static) -> Self {
+        self.settings().request_data = Some(Arc::new(set));
+        self
+    }
+
+    /// Specify a callback function to be called when a connection is
+    /// initialized.
+    ///
+    /// You can get something from the payload of [`GQL_CONNECTION_INIT` message](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md#gql_connection_init) to create [`Data`].
+    /// The connection is closed if there is an error.
+    #[must_use]
+    pub fn on_connection_init<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(Value) -> R + Send + Sync + 'static,
+        R: Future<Output = Result<Data>> + Send + 'static,
+    {
+        self.settings().on_connection_init =
+            Some(Arc::new(move |payload| Box::pin(callback(payload))));
+        self
+    }
+
+    /// Specify a ping callback function.
+    ///
+    /// This function if present, will be called with the data sent by the
+    /// client in the [`Ping` message](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#ping).
+    ///
+    /// The function should return the data to be sent in the [`Pong` message](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong).
+    ///
+    /// NOTE: Only used for the `graphql-ws` protocol.
+    #[must_use]
+    pub fn on_ping<F, R>(mut self, callback: F) -> Self
+    where
+        F: Fn(Option<&Data>, Option<Value>) -> R + Send + Sync + 'static,
+        R: Future<Output = Result<Option<Value>>> + Send + 'static,
+    {
+        self.settings().on_ping = Some(Arc::new(move |data, payload| {
+            Box::pin(callback(data, payload))
+        }));
+        self
+    }
+
+    /// Sets how long a client can take to initialise the connection before it is
+    /// closed. The default is [`DEFAULT_CONNECTION_INIT_TIMEOUT`], and `None`
+    /// waits without an end.
+    #[must_use]
+    pub fn connection_init_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        self.settings().connection_init_timeout = timeout.into();
+        self
+    }
+
+    /// Sets how many operations a connection has at once. The default is
+    /// [`DEFAULT_MAX_OPERATIONS`], and one more is answered with an `error`
+    /// message.
+    #[must_use]
+    pub fn max_operations(mut self, max: usize) -> Self {
+        self.settings().max_operations = max;
+        self
+    }
+
+    /// Sets how a connection that is no longer used is noticed.
+    ///
+    /// With the `graphql-transport-ws` protocol the connection is closed if no
+    /// message of the client comes in this time. With the older `graphql-ws`
+    /// protocol the server sends a keep-alive message after it accepted the
+    /// connection, and then each time this time has passed.
+    #[must_use]
+    pub fn keepalive_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        self.settings().keepalive_timeout = timeout.into();
+        self
     }
 }
 
@@ -92,13 +218,13 @@ impl<B> Service<Request<B>> for GraphQLSubscription {
     }
 
     fn call(&mut self, req: Request<B>) -> Self::Future {
-        upgrade(req.into_parts().0, self.executor.clone())
+        upgrade(req.into_parts().0, self.clone())
     }
 }
 
 fn upgrade(
     mut parts: Parts,
-    executor: AnyExecutor,
+    service: GraphQLSubscription,
 ) -> BoxFuture<'static, Result<Response<Body>, Infallible>> {
     Box::pin(async move {
         let protocol = match protocol(&parts) {
@@ -110,10 +236,11 @@ fn upgrade(
             Err(err) => return Ok(err.into_response()),
         };
 
-        let options = parts.extensions.get::<RequestOptions>();
-        let max_size = options
-            .map_or_else(RequestOptions::default, Clone::clone)
-            .max_json_size;
+        let max_size = extract::options(&parts.extensions).max_json_size;
+        let mut data = Data::default();
+        if let Some(set) = &service.settings.request_data {
+            set(&parts, &mut data);
+        }
 
         #[cfg(feature = "tracing")]
         let span = Span::current();
@@ -122,13 +249,30 @@ fn upgrade(
             .protocols(ALL_WEBSOCKET_PROTOCOLS)
             .max_message_size(max_size)
             .on_upgrade(move |stream| {
-                let task = GraphQLWebSocket::new(stream, executor, protocol).serve();
+                let task = service.connection(stream, protocol).with_data(data).serve();
                 #[cfg(feature = "tracing")]
                 let task = task.instrument(span);
                 task
             });
         Ok(resp.into_response())
     })
+}
+
+impl GraphQLSubscription {
+    fn connection(self, stream: WebSocket, protocol: GraphQLProtocol) -> GraphQLWebSocket {
+        let settings = &*self.settings;
+        let mut socket = GraphQLWebSocket::with_socket(Box::pin(stream), self.executor, protocol);
+        socket.keepalive_timeout = settings.keepalive_timeout;
+        socket.connection_init_timeout = settings.connection_init_timeout;
+        socket.max_operations = settings.max_operations;
+        if let Some(callback) = settings.on_connection_init.clone() {
+            socket = socket.on_connection_init(move |payload| callback(payload));
+        }
+        if let Some(callback) = settings.on_ping.clone() {
+            socket = socket.on_ping(move |data, payload| callback(data, payload));
+        }
+        socket
+    }
 }
 
 /// A Websocket connection for GraphQL subscription.

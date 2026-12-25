@@ -8,7 +8,7 @@ use std::{
 use axum::{
     BoxError,
     body::{Body, HttpBody},
-    http::{Request as HttpRequest, Response as HttpResponse, StatusCode},
+    http::{Request as HttpRequest, Response as HttpResponse, StatusCode, request::Parts},
     response::IntoResponse,
 };
 use bytes::Bytes;
@@ -18,7 +18,7 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use graphql_turbo::{
-    AnyExecutor, BatchRequest, Executor, Response,
+    AnyExecutor, BatchRequest, Data, Executor, Response,
     http::{
         RequestOptions, RequestRefusal, create_multipart_mixed_stream, is_accept_multipart_mixed,
     },
@@ -28,13 +28,17 @@ use tower_service::Service;
 
 use crate::{
     GraphQLResponse,
-    extract::{self, Incoming, rejection::GraphQLRejection},
+    extract::{self, Incoming, RequestData, rejection::GraphQLRejection},
 };
 
 /// A GraphQL service.
+///
+/// A program compiles less of it than of a handler with the extractors, as nothing
+/// in it depends on a type of the program.
 pub struct GraphQL {
     executor: AnyExecutor,
     options: Option<Arc<RequestOptions>>,
+    request_data: Option<RequestData>,
 }
 
 // A derived one is compiled again in every program that serves a schema.
@@ -43,6 +47,7 @@ impl Clone for GraphQL {
         Self {
             executor: self.executor.clone(),
             options: self.options.clone(),
+            request_data: self.request_data.clone(),
         }
     }
 }
@@ -53,6 +58,7 @@ impl GraphQL {
         Self {
             executor: executor.into_any(),
             options: None,
+            request_data: None,
         }
     }
 
@@ -66,30 +72,73 @@ impl GraphQL {
         }
     }
 
+    /// Puts data that comes from the HTTP request into each GraphQL request, which
+    /// a resolver finds with `Context::data`.
+    ///
+    /// It is called once the body has been read, and for each request of a batch.
+    /// For what takes longer, like to look up a session, let a layer do that and
+    /// put the result into the extensions of the request.
+    ///
+    /// ```
+    /// use axum::http::{HeaderMap, header::AUTHORIZATION};
+    /// use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+    /// use graphql_turbo_axum::GraphQL;
+    ///
+    /// struct Token(String);
+    ///
+    /// fn token(headers: &HeaderMap) -> Option<Token> {
+    ///     let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
+    ///     Some(Token(value.strip_prefix("Bearer ")?.to_owned()))
+    /// }
+    ///
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    /// # let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let service = GraphQL::new(schema).request_data(|parts, data| {
+    ///     if let Some(token) = token(&parts.headers) {
+    ///         data.insert(token);
+    ///     }
+    /// });
+    /// ```
+    #[must_use]
+    pub fn request_data(self, set: impl Fn(&Parts, &mut Data) + Send + Sync + 'static) -> Self {
+        Self {
+            request_data: Some(Arc::new(set)),
+            ..self
+        }
+    }
+
     fn serve(
         &self,
         req: HttpRequest<Body>,
     ) -> BoxFuture<'static, Result<HttpResponse<Body>, Infallible>> {
         // If the client takes the responses as the parts of a `multipart/mixed`
         // body.
-        let mixed = req
-            .headers()
+        let (parts, body) = req.into_parts();
+        let mixed = parts
+            .headers
             .get_all("accept")
             .into_iter()
             .filter_map(|value| value.to_str().ok())
             .any(is_accept_multipart_mixed);
         let mut options = match &self.options {
             Some(options) => RequestOptions::clone(options),
-            None => extract::options(&req),
+            None => extract::options(&parts.extensions),
         };
         options.allow_batch &= !mixed;
-        let incoming = Incoming::new(req, options);
+        let incoming = Incoming::new(&parts, body, options);
         let executor = self.executor.clone();
+        let request_data = self.request_data.clone().map(|set| (set, Box::new(parts)));
         Box::pin(async move {
-            Ok(match respond(incoming, mixed, executor).await {
-                Ok(response) => response,
-                Err(refusal) => GraphQLRejection(refusal).into_response(),
-            })
+            Ok(
+                match respond(incoming, mixed, executor, request_data).await {
+                    Ok(response) => response,
+                    Err(refusal) => GraphQLRejection(refusal).into_response(),
+                },
+            )
         })
     }
 }
@@ -117,8 +166,14 @@ async fn respond(
     incoming: Result<Incoming, RequestRefusal>,
     mixed: bool,
     executor: AnyExecutor,
+    request_data: Option<(RequestData, Box<Parts>)>,
 ) -> Result<HttpResponse<Body>, RequestRefusal> {
-    let request = incoming?.read().await?;
+    let mut request = incoming?.read().await?;
+    if let Some((set, parts)) = request_data {
+        for request in request.iter_mut() {
+            set(&parts, &mut request.data);
+        }
+    }
     if mixed {
         let request = extract::single(request)?;
         return Ok(if request.queries_only {

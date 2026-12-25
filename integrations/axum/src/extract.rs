@@ -4,17 +4,18 @@ use std::{
     io,
     marker::PhantomData,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
 };
 
 use axum::{
     body::{Body, HttpBody},
     extract::{FromRequest, Request},
-    http,
+    http::{self, request::Parts},
     response::IntoResponse,
 };
 use graphql_turbo::{
-    BatchRequest, ParseRequestError,
+    BatchRequest, Data, ParseRequestError,
     futures_util::{TryStreamExt, future::BoxFuture},
     http::{
         JsonBody, RequestOptions, RequestRefusal, RequestSource, ResponseFormat, check_request,
@@ -122,7 +123,7 @@ where
         req: Request,
         _state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let options = options(&req);
+        let options = options(req.extensions());
         Extract {
             request: read_batch(req, options),
             finish: |request| Ok(Self(request?, PhantomData)),
@@ -151,8 +152,8 @@ impl<T, O> Future for Extract<T, O> {
 }
 
 /// The options that a layer put into the request.
-pub(crate) fn options(req: &Request) -> RequestOptions {
-    req.extensions()
+pub(crate) fn options(extensions: &http::Extensions) -> RequestOptions {
+    extensions
         .get::<RequestOptions>()
         .cloned()
         .unwrap_or_default()
@@ -170,15 +171,20 @@ pub(crate) fn single(request: BatchRequest) -> Result<graphql_turbo::Request, Re
 }
 
 fn read_single(req: Request) -> BoxFuture<'static, Received<graphql_turbo::Request>> {
-    let options = options(&req).allow_batch(false);
-    let incoming = Incoming::new(req, options);
+    let options = options(req.extensions()).allow_batch(false);
+    let (parts, body) = req.into_parts();
+    let incoming = Incoming::new(&parts, body, options);
     Box::pin(async move { single(incoming?.read().await?) })
 }
 
 fn read_batch(req: Request, options: RequestOptions) -> BoxFuture<'static, Received<BatchRequest>> {
-    let incoming = Incoming::new(req, options);
+    let (parts, body) = req.into_parts();
+    let incoming = Incoming::new(&parts, body, options);
     Box::pin(async move { incoming?.read().await })
 }
+
+/// Puts data that comes from what is before the body into a request.
+pub(crate) type RequestData = Arc<dyn Fn(&Parts, &mut Data) + Send + Sync>;
 
 /// A request that may be read. What is before the body has been looked at and is
 /// not kept, so the future that waits for the body is small.
@@ -194,10 +200,10 @@ enum Source {
 }
 
 impl Incoming {
-    pub(crate) fn new(req: Request, options: RequestOptions) -> Received<Self> {
-        let accept = req.headers().get_all(http::header::ACCEPT).into_iter();
+    pub(crate) fn new(parts: &Parts, body: Body, options: RequestOptions) -> Received<Self> {
+        let accept = parts.headers.get_all(http::header::ACCEPT).into_iter();
         let format = response_format(accept.filter_map(|value| value.to_str().ok()), &options)?;
-        match Source::new(req, options) {
+        match Source::new(parts, body, options) {
             Ok(source) => Ok(Self { format, source }),
             Err(error) => Err(RequestRefusal { error, format }),
         }
@@ -218,22 +224,22 @@ impl Incoming {
 }
 
 impl Source {
-    fn new(req: Request, options: RequestOptions) -> Result<Self, ParseRequestError> {
-        let headers = req.headers();
+    fn new(parts: &Parts, body: Body, options: RequestOptions) -> Result<Self, ParseRequestError> {
+        let headers = &parts.headers;
         let all = headers
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_bytes()));
-        Ok(match check_request(req.method().as_str(), all, &options)? {
+        Ok(match check_request(parts.method.as_str(), all, &options)? {
             RequestSource::QueryString => {
-                Self::QueryString(parse_query_string(req.uri().query().unwrap_or_default())?.into())
+                Self::QueryString(parse_query_string(parts.uri.query().unwrap_or_default())?.into())
             }
-            RequestSource::Json => Self::Json(req.into_body(), options),
+            RequestSource::Json => Self::Json(body, options),
             RequestSource::Multipart => {
                 let content_type = headers
                     .get(http::header::CONTENT_TYPE)
                     .and_then(|value| value.to_str().ok())
                     .map(ToString::to_string);
-                let body = TryStreamExt::map_err(req.into_body().into_data_stream(), body_error);
+                let body = TryStreamExt::map_err(body.into_data_stream(), body_error);
                 Self::Multipart(receive_batch_body(
                     content_type,
                     body.into_async_read(),

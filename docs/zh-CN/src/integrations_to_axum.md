@@ -17,6 +17,67 @@ let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema));
 ```
 
+## HTTP 请求中的数据
+
+`GraphQL::request_data` 和 `GraphQLSubscription::request_data` 接受一个函数。它可以读取请求体之前的内容，例如请求头、URI 以及某个层设置的扩展，并把数据放入请求或连接。解析器用 `Context::data` 取得这些数据。后者需要 `ws` 特性：
+
+```rust
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
+# extern crate axum;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query {
+#     async fn user(&self, ctx: &Context<'_>) -> Option<String> {
+#         ctx.data_opt::<Token>().map(|token| token.0.clone())
+#     }
+# }
+# let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
+use graphql_turbo::{Data, Value};
+use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
+use axum::{Router, http::{header::AUTHORIZATION, request::Parts}};
+
+struct Token(String);
+
+fn token(parts: &Parts, data: &mut Data) {
+    let value = parts.headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok());
+    if let Some(token) = value.and_then(|value| value.strip_prefix("Bearer ")) {
+        data.insert(Token(token.to_owned()));
+    }
+}
+
+async fn on_connection_init(payload: Value) -> Result<Data> {
+    let mut data = Data::default();
+    if let Value::Object(payload) = payload
+        && let Some(Value::String(token)) = payload.get("token")
+    {
+        data.insert(Token(token.to_string()));
+    }
+    Ok(data)
+}
+
+let subscriptions = GraphQLSubscription::new(schema.clone())
+    .request_data(token)
+    .on_connection_init(on_connection_init);
+let app: Router = Router::new()
+    .route_service("/", GraphQL::new(schema).request_data(token))
+    .route_service("/ws", subscriptions);
+```
+
+批次中的每个请求都会调用一次该函数。它不能等待。如果要从数据库查找会话，请使用一个层把会话放入 HTTP 请求的扩展，再从那里取出。axum 的中间件也可以在这一切运行之前拒绝请求。
+
+## 服务和处理函数
+
+请像上面那样使用 `GraphQL` 和 `GraphQLSubscription`。使用提取器 `GraphQLRequest` 和 `GraphQLProtocol` 自己编写处理函数也能做到，并且可以做得更多，但 axum 会为每个处理函数的类型重新编译代码。对于一个请求和订阅各有两条路由的服务器，最后一个 crate 的大小为
+
+| 路由 | LLVM IR 行数 | 函数数量 | rustc 的指令数 |
+| --- | ---: | ---: | ---: |
+| 两个服务和两个处理函数 | 106,853 | 2,371 | 45.7 亿 |
+| 四个服务，其中两个带有数据 | 81,004 | 1,818 | 34.0 亿 |
+
+以上为 Apple M5 Max 上 rustc 1.97.1 的调试构建。每次修改服务器都会重新编译这个 crate。
+
 ## 接受哪些请求
 
 `POST` 请求的内容类型必须是 `application/json` 或 `application/graphql-response+json`，启用 `multipart` 特性时也可以是 `multipart/form-data`。其它请求体会以状态码 415 拒绝，因为任何网页都能让浏览器带着用户的 cookie 发送它们。
@@ -118,4 +179,4 @@ let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
 
-客户端有 3 秒时间初始化连接；`connection_init_timeout` 可以更改它。
+客户端有 3 秒时间初始化连接；`connection_init_timeout` 可以更改它。此外还有 `on_connection_init`、`on_ping`、`keepalive_timeout` 和 `max_operations`。

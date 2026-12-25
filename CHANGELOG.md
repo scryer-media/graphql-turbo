@@ -97,6 +97,14 @@ Changes made to that work since are listed in the sections below.
   the stream to a transport that sends with the same object.
 - `GraphQLWebSocket::new` and `new_with_pair` of the axum integration need a sink and
   a stream that are `Send` and `'static`, and `serve` returns a `BoxFuture`.
+- `GraphQL` of the axum integration has `request_data`, which puts data that comes
+  from the headers, the URI or the extensions of the HTTP request into each GraphQL
+  request. `GraphQLSubscription` has it too, for each connection, and
+  `on_connection_init`, `on_ping`, `connection_init_timeout`, `keepalive_timeout` and
+  `max_operations`, as `GraphQLWebSocket` does. A server that uses these in place of
+  handlers of its own compiles less: the crate of `benches/compile-server` goes from
+  106,853 to 81,004 lines of LLVM IR, and the instructions that rustc 1.97.1 takes for
+  it from 4.57 to 3.40 billion on an Apple M5 Max.
 - `Debug` of a `SchemaError` shows its text and not the name of the variant.
 - `DataLoader` keeps its batches, running loads and cache without their types, so
   a further loader costs little more than its own `load`.

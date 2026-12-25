@@ -1,31 +1,22 @@
 //! A schema with data, limits and an extension, behind the routes that a server
-//! has: a service and a handler for requests, and the same for subscriptions.
+//! has: a service for requests and one for subscriptions, each also with what it
+//! needs of the HTTP request or of the client.
 
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering::Relaxed},
 };
 
-use axum::{
-    Router,
-    extract::{State, WebSocketUpgrade},
-    http::HeaderMap,
-    response::Response,
-    routing::{get, post},
-};
+use axum::{Router, http::request::Parts};
 use compile_schema::{common, merged, mutation, query};
 use graphql_turbo::{
     Data, MergedObject, MergedSubscription, Result, Schema, SchemaError, Value,
     dataloader::DataLoader,
     extensions::{Extension, ExtensionContext, ExtensionFactory, NextRequest},
     futures_util::future::BoxFuture,
-    http::ALL_WEBSOCKET_PROTOCOLS,
     runtime::{TokioSpawner, TokioTimer},
 };
-use graphql_turbo_axum::{
-    GraphQL, GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLSubscription,
-    GraphQLWebSocket,
-};
+use graphql_turbo_axum::{GraphQL, GraphQLSubscription};
 
 // Types of this crate, so nothing that is generic over them was compiled with
 // `compile-schema`.
@@ -91,27 +82,8 @@ fn schema() -> std::result::Result<AppSchema, SchemaError> {
     .finish()
 }
 
-async fn graphql(
-    State(schema): State<AppSchema>,
-    headers: HeaderMap,
-    request: GraphQLRequest,
-) -> GraphQLResponse {
-    let request = request.into_inner().data(headers);
-    schema.execute(request).await.into()
-}
-
-async fn subscribe(
-    State(schema): State<AppSchema>,
-    protocol: GraphQLProtocol,
-    upgrade: WebSocketUpgrade,
-) -> Response {
-    upgrade
-        .protocols(ALL_WEBSOCKET_PROTOCOLS)
-        .on_upgrade(move |stream| {
-            GraphQLWebSocket::new(stream, schema, protocol)
-                .on_connection_init(login)
-                .serve()
-        })
+fn headers(parts: &Parts, data: &mut Data) {
+    data.insert(parts.headers.clone());
 }
 
 async fn login(payload: Value) -> Result<Data> {
@@ -127,9 +99,14 @@ async fn serve() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route_service("/public", GraphQL::new(schema.clone()))
         .route_service("/public/ws", GraphQLSubscription::new(schema.clone()))
-        .route("/graphql", post(graphql))
-        .route("/ws", get(subscribe))
-        .with_state(schema);
+        .route_service(
+            "/graphql",
+            GraphQL::new(schema.clone()).request_data(headers),
+        )
+        .route_service(
+            "/ws",
+            GraphQLSubscription::new(schema).on_connection_init(login),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:8000").await?;
     axum::serve(listener, app).await?;
     Ok(())
