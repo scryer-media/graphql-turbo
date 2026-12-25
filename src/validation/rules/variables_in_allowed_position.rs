@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use graphql_turbo_value::Value;
+use graphql_turbo_value::{ConstValue, Value};
 
 use crate::{
     Name, Pos, Positioned,
@@ -15,10 +15,18 @@ use crate::{
     },
 };
 
+struct Usage<'a> {
+    name: &'a str,
+    pos: Pos,
+    ty: MetaTypeName<'a>,
+    /// Whether the position has a default, which stands for an omitted variable.
+    has_default: bool,
+}
+
 #[derive(Default)]
 pub struct VariableInAllowedPosition<'a> {
     spreads: HashMap<Scope<'a>, HashSet<&'a str>>,
-    variable_usages: HashMap<Scope<'a>, Vec<(&'a str, Pos, MetaTypeName<'a>)>>,
+    variable_usages: HashMap<Scope<'a>, Vec<Usage<'a>>>,
     variable_defs: HashMap<Scope<'a>, Vec<&'a Positioned<VariableDefinition>>>,
     current_scope: Option<Scope<'a>>,
 }
@@ -38,22 +46,30 @@ impl<'a> VariableInAllowedPosition<'a> {
         visited.insert(*from);
 
         if let Some(usages) = self.variable_usages.get(from) {
-            for (var_name, usage_pos, var_type) in usages {
-                if let Some(def) = var_defs.iter().find(|def| def.node.name.node == *var_name) {
-                    let expected_type =
-                        if def.node.var_type.node.nullable && def.node.default_value.is_some() {
-                            // A nullable type with a default value functions as a non-nullable
-                            format!("{}!", def.node.var_type.node)
-                        } else {
-                            def.node.var_type.node.to_string()
-                        };
+            for usage in usages {
+                if let Some(def) = var_defs
+                    .iter()
+                    .find(|def| def.node.name.node == *usage.name)
+                {
+                    let var_type = def.node.var_type.node.to_string();
+                    let has_value = usage.has_default
+                        || def
+                            .node
+                            .default_value
+                            .as_ref()
+                            .is_some_and(|value| value.node != ConstValue::Null);
+                    // A default makes a nullable variable fit where null does not.
+                    let position = match usage.ty {
+                        MetaTypeName::NonNull(ty) if has_value => MetaTypeName::create(ty),
+                        ty => ty,
+                    };
 
-                    if !var_type.is_subtype(&MetaTypeName::create(&expected_type)) {
+                    if !position.is_subtype(&MetaTypeName::create(&var_type)) {
                         ctx.report_error(
-                            vec![def.pos, *usage_pos],
+                            vec![def.pos, usage.pos],
                             format!(
                                 "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
-                                var_name, var_type, expected_type
+                                usage.name, var_type, usage.ty
                             ),
                         );
                     }
@@ -122,7 +138,7 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition<'a> {
 
     fn enter_input_value(
         &mut self,
-        _ctx: &mut VisitorContext<'a>,
+        ctx: &mut VisitorContext<'a>,
         pos: Pos,
         expected_type: &Option<MetaTypeName<'a>>,
         value: &'a Value,
@@ -131,10 +147,12 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition<'a> {
             && let Some(expected_type) = expected_type
             && let Some(scope) = &self.current_scope
         {
-            self.variable_usages
-                .entry(*scope)
-                .or_default()
-                .push((name, pos, *expected_type));
+            self.variable_usages.entry(*scope).or_default().push(Usage {
+                name,
+                pos,
+                ty: *expected_type,
+                has_default: ctx.has_default,
+            });
         }
     }
 }
@@ -457,6 +475,51 @@ mod tests {
             r#"
           query Query($stringVar: String) {
             dog @include(if: $stringVar)
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn non_null_list_into_list() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query Query($list: [String!]!)
+          {
+            complicatedArgs {
+              stringListArgField(stringListArg: $list)
+            }
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn nullable_into_non_null_with_default() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query Query($opt: Int)
+          {
+            complicatedArgs {
+              multipleOpts(opt1: $opt)
+            }
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn null_default_into_non_null() {
+        expect_fails_rule!(
+            factory,
+            r#"
+          query Query($int: Int = null)
+          {
+            complicatedArgs {
+              nonNullIntArgField(nonNullIntArg: $int)
+            }
           }
         "#,
         );

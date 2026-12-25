@@ -9,7 +9,7 @@ use crate::{
     ServerResult, SimpleObject, Value,
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
-        field::FieldValueInner,
+        field::FieldValueInner, input_value::coerce_arguments,
     },
     extensions::ResolveInfo,
     parser::types::Selection,
@@ -235,31 +235,7 @@ fn collect_field<'a>(
     fields.push(
         async move {
             let ctx_field = ctx.with_field(field);
-            let arguments = ObjectAccessor(Cow::Owned({
-                let mut args = field
-                    .node
-                    .arguments
-                    .iter()
-                    .map(|(name, value)| {
-                        // Drop omitted variable-backed arguments instead of materializing them as
-                        // `null`.
-                        ctx_field
-                            .resolve_input_value(value.clone())
-                            .map(|value| value.map(|value| (name.node.clone(), value)))
-                    })
-                    .collect::<ServerResult<Vec<_>>>()?
-                    .into_iter()
-                    .flatten()
-                    .collect::<IndexMap<_, _>>();
-                field_def.arguments.iter().for_each(|(name, arg)| {
-                    if let Some(def) = &arg.default_value
-                        && !args.contains_key(name.as_str())
-                    {
-                        args.insert(Name::new(name), def.clone());
-                    }
-                });
-                args
-            }));
+            let arguments = coerce_arguments(schema, &ctx_field, &field_def.arguments)?;
 
             let resolve_info = ResolveInfo {
                 path_node: ctx_field.path_node.as_ref().unwrap(),

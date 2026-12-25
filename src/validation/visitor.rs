@@ -7,12 +7,13 @@ use graphql_turbo_value::Value;
 
 use crate::{
     InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
+    context::Argument,
     parser::types::{
         Directive, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, InlineFragment,
         OperationDefinition, OperationType, Selection, SelectionSet, TypeCondition,
         VariableDefinition,
     },
-    registry::{self, MetaType, MetaTypeName},
+    registry::{self, MetaInputValue, MetaType, MetaTypeName},
 };
 
 #[doc(hidden)]
@@ -23,6 +24,8 @@ pub struct VisitorContext<'a> {
     pub(crate) errors: Vec<RuleError>,
     type_stack: Vec<Option<&'a registry::MetaType>>,
     input_type: Vec<Option<MetaTypeName<'a>>>,
+    /// Whether the argument or input field that is visited has a default.
+    pub(crate) has_default: bool,
     fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
     /// How many operations were entered.
     operations: usize,
@@ -53,6 +56,7 @@ impl<'a> VisitorContext<'a> {
             errors: Default::default(),
             type_stack: Default::default(),
             input_type: Default::default(),
+            has_default: false,
             fragments: &doc.fragments,
             operations: 0,
             inlined: Default::default(),
@@ -118,50 +122,30 @@ impl<'a> VisitorContext<'a> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<T> {
-        let value = field.get_argument(name).cloned();
+        self.argument(variable_definitions, field, name)
+            .parse(default)
+            .map(|(_, value)| value)
+    }
 
-        if value.is_none()
-            && let Some(default) = default
-        {
-            return Ok(default());
-        }
-
-        let (pos, value) = match value {
-            Some(value) => {
-                let pos = value.pos;
-                (
-                    pos,
-                    Some(value.node.into_const_with(|name| {
-                        variable_definitions
-                            .iter()
-                            .find(|def| def.node.name.node == name)
-                            .and_then(|def| {
-                                if let Some(variables) = self.variables {
-                                    variables
-                                        .get(&def.node.name.node)
-                                        // Only fallback to default for variables that explicit have
-                                        // one set, otherwise keep track of undefined state.
-                                        .or_else(|| {
-                                            def.node.default_value.as_ref().map(|value| &value.node)
-                                        })
-                                } else {
-                                    None
-                                }
-                            })
-                            .cloned()
-                            .ok_or_else(|| {
-                                ServerError::new(
-                                    format!("Variable {} is not defined.", name),
-                                    Some(pos),
-                                )
-                            })
-                    })?),
-                )
-            }
-            None => (Pos::default(), None),
-        };
-
-        T::parse(value).map_err(|e| e.into_server_error(pos))
+    fn argument(
+        &self,
+        variable_definitions: &[Positioned<VariableDefinition>],
+        field: &Field,
+        name: &str,
+    ) -> Argument {
+        Argument::find(field.get_argument(name), &|name, pos| {
+            let def = variable_definitions
+                .iter()
+                .find(|def| def.node.name.node == name)
+                .ok_or_else(|| {
+                    ServerError::new(format!("Variable {} is not defined.", name), Some(pos))
+                })?;
+            Ok(self
+                .variables
+                .and_then(|variables| variables.get(&def.node.name.node))
+                .or_else(|| def.node.default_value.as_ref().map(|value| &value.node))
+                .cloned())
+        })
     }
 }
 
@@ -700,20 +684,32 @@ fn visit_field<'a, V: Visitor<'a>>(
 
     for (name, value) in &field.node.arguments {
         v.enter_argument(ctx, name, value);
-        let expected_ty = ctx
+        let expected = ctx
             .parent_type()
             .and_then(|ty| ty.field_by_name(&field.node.name.node))
-            .and_then(|schema_field| schema_field.args.get(&*name.node))
-            .map(|input_ty| MetaTypeName::create(&input_ty.ty));
-        ctx.with_input_type(expected_ty, |ctx| {
-            visit_input_value(v, ctx, field.pos, expected_ty, &value.node)
-        });
+            .and_then(|schema_field| schema_field.args.get(&*name.node));
+        visit_input_position(v, ctx, field.pos, expected, &value.node);
         v.exit_argument(ctx, name, value);
     }
 
     visit_directives(v, ctx, &field.node.directives);
     visit_selection_set(v, ctx, &field.node.selection_set);
     v.exit_field(ctx, field);
+}
+
+/// Visits the value of an argument.
+fn visit_input_position<'a, V: Visitor<'a>>(
+    v: &mut V,
+    ctx: &mut VisitorContext<'a>,
+    pos: Pos,
+    expected: Option<&'a MetaInputValue>,
+    value: &'a Value,
+) {
+    let expected_ty = expected.map(|expected| MetaTypeName::create(&expected.ty));
+    ctx.has_default = expected.is_some_and(|expected| expected.default_value.is_some());
+    ctx.with_input_type(expected_ty, |ctx| {
+        visit_input_value(v, ctx, pos, expected_ty, value)
+    });
 }
 
 fn visit_input_value<'a, V: Visitor<'a>>(
@@ -731,6 +727,7 @@ fn visit_input_value<'a, V: Visitor<'a>>(
                 let elem_ty = expected_ty.unwrap_non_null();
                 if let MetaTypeName::List(expected_ty) = elem_ty {
                     values.iter().for_each(|value| {
+                        ctx.has_default = false;
                         visit_input_value(
                             v,
                             ctx,
@@ -753,6 +750,7 @@ fn visit_input_value<'a, V: Visitor<'a>>(
                 {
                     for (item_key, item_value) in values {
                         if let Some(input_value) = input_fields.get(item_key.as_str()) {
+                            ctx.has_default = input_value.default_value.is_some();
                             visit_input_value(
                                 v,
                                 ctx,
@@ -794,12 +792,9 @@ fn visit_directives<'a, V: Visitor<'a>>(
 
         for (name, value) in &d.node.arguments {
             v.enter_argument(ctx, name, value);
-            let expected_ty = schema_directive
-                .and_then(|schema_directive| schema_directive.args.get(&*name.node))
-                .map(|input_ty| MetaTypeName::create(&input_ty.ty));
-            ctx.with_input_type(expected_ty, |ctx| {
-                visit_input_value(v, ctx, d.pos, expected_ty, &value.node)
-            });
+            let expected = schema_directive
+                .and_then(|schema_directive| schema_directive.args.get(&*name.node));
+            visit_input_position(v, ctx, d.pos, expected, &value.node);
             v.exit_argument(ctx, name, value);
         }
 

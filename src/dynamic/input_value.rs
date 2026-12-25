@@ -1,7 +1,11 @@
+use std::borrow::Cow;
+
+use indexmap::IndexMap;
+
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
-    Value,
-    dynamic::TypeRef,
+    Context, Name, ServerResult, Value,
+    dynamic::{ObjectAccessor, Schema, Type, TypeRef},
     registry::{Deprecation, MetaInputValue},
 };
 
@@ -65,5 +69,69 @@ impl InputValue {
             is_secret: false,
             directive_invocations: to_meta_directive_invocation(self.directives.clone()),
         }
+    }
+}
+
+/// The arguments of a field, with the defaults of what the request leaves out.
+pub(crate) fn coerce_arguments(
+    schema: &Schema,
+    ctx: &Context<'_>,
+    definitions: &IndexMap<String, InputValue>,
+) -> ServerResult<ObjectAccessor<'static>> {
+    let mut args = IndexMap::new();
+    for (name, value) in &ctx.item.node.arguments {
+        // Drop omitted variable-backed arguments instead of materializing them as
+        // `null`.
+        if let Some(value) = ctx.resolve_input_value(value.clone())? {
+            args.insert(name.node.clone(), value);
+        }
+    }
+    add_defaults(schema, definitions, &mut args, &mut Vec::new());
+    Ok(ObjectAccessor(Cow::Owned(args)))
+}
+
+/// `within` has the fields whose defaults are being completed. One that leads to
+/// itself is not completed again.
+fn add_defaults<'a>(
+    schema: &'a Schema,
+    definitions: &'a IndexMap<String, InputValue>,
+    values: &mut IndexMap<Name, Value>,
+    within: &mut Vec<&'a InputValue>,
+) {
+    for (name, definition) in definitions {
+        if let Some(value) = values.get_mut(name.as_str()) {
+            complete_value(schema, &definition.ty, value, within);
+        } else if let Some(default) = &definition.default_value {
+            let mut value = default.clone();
+            if !within.iter().any(|it| std::ptr::eq(*it, definition)) {
+                within.push(definition);
+                complete_value(schema, &definition.ty, &mut value, within);
+                within.pop();
+            }
+            values.insert(Name::new(name), value);
+        }
+    }
+}
+
+fn complete_value<'a>(
+    schema: &'a Schema,
+    ty: &'a TypeRef,
+    value: &mut Value,
+    within: &mut Vec<&'a InputValue>,
+) {
+    match (ty, value) {
+        (TypeRef::NonNull(ty), value) => complete_value(schema, ty, value, within),
+        (TypeRef::List(ty), Value::List(items)) => {
+            for item in items {
+                complete_value(schema, ty, item, within);
+            }
+        }
+        (TypeRef::List(ty), value) => complete_value(schema, ty, value, within),
+        (TypeRef::Named(name), Value::Object(values)) => {
+            if let Some(Type::InputObject(object)) = schema.0.types.get(name.as_ref()) {
+                add_defaults(schema, &object.fields, values, within);
+            }
+        }
+        _ => {}
     }
 }

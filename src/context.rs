@@ -608,10 +608,11 @@ type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
 /// An argument that is not parsed yet. Generated code asks for arguments of a lot
 /// of types, and only [`Self::parse`] is compiled for each. It is long if it
 /// moves something out of `self`, as the compiler then notes what is left to drop.
-struct Argument {
+pub(crate) struct Argument {
     pos: Pos,
     /// `None` if the query, or the variable it names, leaves it out.
     value: Option<Value>,
+    /// Whether the default of the argument stands for it.
     is_absent: bool,
     /// Why there is no value.
     err: Option<ServerError>,
@@ -631,7 +632,26 @@ impl Argument {
         }
     }
 
-    fn parse<T: InputType>(mut self, default: Option<fn() -> T>) -> ServerResult<(Pos, T)> {
+    /// The value that a query gives for an argument, if it names the argument.
+    pub(crate) fn find(
+        value: Option<&Positioned<InputValue>>,
+        variable: &FindVariable<'_>,
+    ) -> Self {
+        let mut argument = match value {
+            Some(value) => Self::new(
+                value.pos,
+                resolve_input_value(value.node.clone(), value.pos, variable),
+            ),
+            None => Self::new(Pos::default(), Ok(None)),
+        };
+        argument.is_absent = argument.value.is_none() && argument.err.is_none();
+        argument
+    }
+
+    pub(crate) fn parse<T: InputType>(
+        mut self,
+        default: Option<fn() -> T>,
+    ) -> ServerResult<(Pos, T)> {
         if self.is_absent
             && let Some(default) = default
         {
@@ -649,16 +669,11 @@ impl Argument {
 
 impl QueryEnv {
     fn argument(&self, arguments: &Arguments, name: &str) -> Argument {
-        match arguments.iter().find(|(it, _)| it.node.as_str() == name) {
-            Some((_, value)) => {
-                let pos = value.pos;
-                Argument::new(pos, self.resolve_input_value(value.node.clone(), pos))
-            }
-            None => Argument {
-                is_absent: true,
-                ..Argument::new(Pos::default(), Ok(None))
-            },
-        }
+        let value = arguments
+            .iter()
+            .find(|(it, _)| it.node.as_str() == name)
+            .map(|(_, value)| value);
+        Argument::find(value, &|name, pos| self.var_value(name, pos))
     }
 
     /// All arguments as one object.
@@ -701,35 +716,46 @@ impl QueryEnv {
     }
 
     fn resolve_input_value(&self, value: InputValue, pos: Pos) -> ServerResult<Option<Value>> {
-        Ok(match value {
-            InputValue::Variable(name) => self.var_value(&name, pos)?,
-            InputValue::Null => Some(Value::Null),
-            InputValue::Number(num) => Some(Value::Number(num)),
-            InputValue::String(value) => Some(Value::String(value)),
-            InputValue::Boolean(value) => Some(Value::Boolean(value)),
-            InputValue::Binary(value) => Some(Value::Binary(value)),
-            InputValue::Enum(value) => Some(Value::Enum(value)),
-            InputValue::List(items) => {
-                let mut resolved_items = Vec::with_capacity(items.len());
-                for item in items {
-                    // Lists still need a concrete slot value, so omitted entries become `null`.
-                    resolved_items
-                        .push(self.resolve_input_value(item, pos)?.unwrap_or(Value::Null));
-                }
-                Some(Value::List(resolved_items))
-            }
-            InputValue::Object(object) => {
-                let mut resolved_object = IndexMap::with_capacity(object.len());
-                for (name, value) in object {
-                    // Omit object fields whose variables were not provided.
-                    if let Some(value) = self.resolve_input_value(value, pos)? {
-                        resolved_object.insert(name, value);
-                    }
-                }
-                Some(Value::Object(resolved_object))
-            }
-        })
+        resolve_input_value(value, pos, &|name, pos| self.var_value(name, pos))
     }
+}
+
+/// Gives the value of a variable, `None` if the request leaves it out.
+type FindVariable<'a> = dyn Fn(&str, Pos) -> ServerResult<Option<Value>> + 'a;
+
+fn resolve_input_value(
+    value: InputValue,
+    pos: Pos,
+    variable: &FindVariable<'_>,
+) -> ServerResult<Option<Value>> {
+    Ok(match value {
+        InputValue::Variable(name) => variable(&name, pos)?,
+        InputValue::Null => Some(Value::Null),
+        InputValue::Number(num) => Some(Value::Number(num)),
+        InputValue::String(value) => Some(Value::String(value)),
+        InputValue::Boolean(value) => Some(Value::Boolean(value)),
+        InputValue::Binary(value) => Some(Value::Binary(value)),
+        InputValue::Enum(value) => Some(Value::Enum(value)),
+        InputValue::List(items) => {
+            let mut resolved_items = Vec::with_capacity(items.len());
+            for item in items {
+                // Lists still need a concrete slot value, so omitted entries become `null`.
+                resolved_items
+                    .push(resolve_input_value(item, pos, variable)?.unwrap_or(Value::Null));
+            }
+            Some(Value::List(resolved_items))
+        }
+        InputValue::Object(object) => {
+            let mut resolved_object = IndexMap::with_capacity(object.len());
+            for (name, value) in object {
+                // Omit object fields whose variables were not provided.
+                if let Some(value) = resolve_input_value(value, pos, variable)? {
+                    resolved_object.insert(name, value);
+                }
+            }
+            Some(Value::Object(resolved_object))
+        }
+    })
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {

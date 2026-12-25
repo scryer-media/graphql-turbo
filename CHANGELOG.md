@@ -168,6 +168,20 @@ What a crate that uses the library has to change:
   connection parameters.
 - The `regex` validator compiles each pattern once instead of for every value.
 
+### GraphQL specification
+
+Where the library and the
+[specification](https://spec.graphql.org/September2025/) differed, the library
+follows the specification now:
+
+- An argument or input field with a default gets it when the request leaves out
+  the variable it is given. It was read as null before, or refused. This holds
+  for complexity expressions, and for the arguments and input objects of dynamic
+  schemas, whose subscriptions and input objects ignored their defaults.
+- A nullable variable may be used for a non-null argument or input field that has
+  a default, and a `[T]!` for a `[T]`. A nullable variable whose default is null
+  may not be used where null does not fit.
+
 ### Parser
 
 One hand-written parser reads all executable and type system documents in a

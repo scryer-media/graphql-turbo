@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashSet, fmt, fmt::Debug, sync::Arc};
+use std::{collections::HashSet, fmt, fmt::Debug, sync::Arc};
 
 use futures_util::{
     Future, FutureExt, Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream,
@@ -6,10 +6,10 @@ use futures_util::{
 use indexmap::IndexMap;
 
 use crate::{
-    ContextSelectionSet, Data, QueryPathNode, QueryPathSegment, Response, Result, ServerResult,
-    Value,
+    ContextSelectionSet, Data, QueryPathNode, QueryPathSegment, Response, Result, Value,
     dynamic::{
-        FieldValue, InputValue, ObjectAccessor, ResolverContext, Schema, SchemaError, TypeRef,
+        FieldValue, InputValue, ResolverContext, Schema, SchemaError, TypeRef,
+        input_value::coerce_arguments,
         resolve::{collect_fields, resolve},
     },
     extensions::ResolveInfo,
@@ -199,7 +199,7 @@ impl Subscription {
     }
 
     pub(crate) fn collect_streams<'a>(
-        &self,
+        &'a self,
         schema: &Schema,
         ctx: &ContextSelectionSet<'a>,
         streams: &mut Vec<BoxFieldStream<'a>>,
@@ -218,6 +218,7 @@ impl Subscription {
                 let schema = schema.clone();
                 let field_type = field_def.ty.clone();
                 let resolver_fn = field_def.resolver_fn.clone();
+                let arguments = &field_def.arguments;
                 let ctx = ctx.clone();
 
                 streams.push(
@@ -225,23 +226,7 @@ impl Subscription {
                         let field = &field;
                         let ctx_field = ctx.with_field(field);
                         let field_name = ctx_field.item.node.response_key().node.clone();
-                        let arguments = ObjectAccessor(Cow::Owned(
-                            field
-                                .node
-                                .arguments
-                                .iter()
-                                .map(|(name, value)| {
-                                    // Drop omitted variable-backed arguments instead of
-                                    // materializing them as `null`.
-                                    ctx_field
-                                        .resolve_input_value(value.clone())
-                                        .map(|value| value.map(|value| (name.node.clone(), value)))
-                                })
-                                .collect::<ServerResult<Vec<_>>>()?
-                                .into_iter()
-                                .flatten()
-                                .collect::<IndexMap<_, _>>(),
-                        ));
+                        let arguments = coerce_arguments(&schema, &ctx_field, &arguments)?;
 
                         let mut stream = resolver_fn(ResolverContext {
                             ctx: &ctx_field,

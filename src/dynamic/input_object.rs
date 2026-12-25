@@ -328,4 +328,67 @@ mod tests {
             "Field \"MyInput.b\" must not have a default value".to_string()
         );
     }
+
+    #[tokio::test]
+    async fn defaults_of_what_is_omitted() {
+        use futures_util::StreamExt;
+
+        let inner = InputObject::new("Inner")
+            .field(InputValue::new("x", TypeRef::named(TypeRef::INT)).default_value(1));
+        let outer = InputObject::new("Outer")
+            .field(InputValue::new("a", TypeRef::named(TypeRef::INT)).default_value(2))
+            .field(InputValue::new("inner", TypeRef::named("Inner")).default_value(value!({})))
+            .field(InputValue::new(
+                "list",
+                TypeRef::named_nn_list(inner.type_name()),
+            ));
+        let argument = || InputValue::new("input", TypeRef::named_nn(outer.type_name()));
+        let query = Object::new("Query").field(
+            Field::new("value", TypeRef::named(TypeRef::STRING), |ctx| {
+                FieldFuture::new(async move {
+                    Ok(Some(Value::from(
+                        ctx.args.try_get("input")?.as_value().to_string(),
+                    )))
+                })
+            })
+            .argument(argument()),
+        );
+        let subscription = Subscription::new("Subscription").field(
+            SubscriptionField::new("value", TypeRef::named(TypeRef::STRING), |ctx| {
+                SubscriptionFieldFuture::new(async move {
+                    let input = ctx.args.try_get("input")?.as_value().to_string();
+                    Ok(futures_util::stream::iter([Ok(Value::from(input))]))
+                })
+            })
+            .argument(argument().default_value(value!({}))),
+        );
+        let schema = Schema::build(query.type_name(), None, Some(subscription.type_name()))
+            .register(query)
+            .register(subscription)
+            .register(inner)
+            .register(outer)
+            .finish()
+            .unwrap();
+
+        assert_eq!(
+            schema
+                .execute("query($a: Int) { value(input: { a: $a, list: [{}, { x: null }] }) }")
+                .await
+                .into_result()
+                .unwrap()
+                .data,
+            value!({ "value": "{list: [{x: 1}, {x: null}], a: 2, inner: {x: 1}}" })
+        );
+        assert_eq!(
+            schema
+                .execute_stream("subscription($input: Outer) { value(input: $input) }")
+                .next()
+                .await
+                .unwrap()
+                .into_result()
+                .unwrap()
+                .data,
+            value!({ "value": "{a: 2, inner: {x: 1}}" })
+        );
+    }
 }
