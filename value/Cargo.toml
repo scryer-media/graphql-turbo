@@ -6,7 +6,6 @@ edition = "2024"
 description = "GraphQL value for graphql-turbo"
 license = "MIT OR Apache-2.0"
 documentation = "https://docs.rs/graphql-turbo/"
-homepage = "https://github.com/scryer-media/graphql-turbo"
 repository = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 categories = ["network-programming", "asynchronous"]

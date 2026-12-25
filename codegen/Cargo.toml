@@ -4,7 +4,6 @@ categories = ["network-programming", "asynchronous"]
 description = "The code generator behind the macros of graphql-turbo"
 documentation = "https://docs.rs/graphql-turbo/"
 edition = "2024"
-homepage = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo-codegen"

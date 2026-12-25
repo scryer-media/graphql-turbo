@@ -7,7 +7,6 @@ authors = ["Aumetra Weisman <aumetra@cryptolab.net>"]
 categories = ["network-programming", "asynchronous"]
 description = "Extra extensions for graphql-turbo"
 documentation = "https://docs.rs/graphql-turbo-extras/"
-homepage = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/scryer-media/graphql-turbo"
