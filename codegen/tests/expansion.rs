@@ -246,6 +246,26 @@ fn a_schema_alone_has_no_resolvers() {
         }
     }
 
+    // Nor what else names something that only the resolvers need.
+    let remote = "#[graphql(remote = \"app::Kind\")] pub enum Kind { A, B }";
+    let filter = "#[graphql(validator = \"app::Whole\")] pub struct Filter {
+        #[graphql(process_with = \"app::trim\", validator(custom = \"app::Checked\"))]
+        pub text: String,
+    }";
+    let film = "pub struct Film {
+        #[graphql(owned, derived(name = \"name\", into = \"Name\", with = \"app::name\"))]
+        pub title: String,
+    }";
+    for (kind, item) in [
+        (MacroKind::Enum, remote),
+        (MacroKind::InputObject, filter),
+        (MacroKind::SimpleObject, film),
+    ] {
+        assert!(text(kind, item).contains("app ::"), "{kind:?}");
+        let schema = text_in(Mode::SchemaOnly, kind, item);
+        assert!(!schema.contains("app ::"), "{kind:?}: {schema}");
+    }
+
     // The types of the library itself are not part of this.
     let internal = "#[graphql(internal)] pub struct Known { pub a: i32 }";
     assert_eq!(

@@ -17,6 +17,19 @@ mod service {
     pub fn allowed() -> bool {
         true
     }
+
+    pub enum Kind {
+        Colour,
+        BlackAndWhite,
+    }
+
+    pub fn trim(text: &mut String) {
+        text.truncate(text.trim_end().len());
+    }
+
+    pub fn title(text: String) -> super::Title {
+        super::Title(text)
+    }
 }
 
 const LIMIT: i32 = 25;
@@ -40,6 +53,7 @@ fn loud(#[graphql(default = 2)] times: i32) -> impl CustomDirective {
 
 /// Which films.
 #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+#[graphql(remote = "service::Kind")]
 enum Kind {
     /// In colour.
     Colour,
@@ -83,7 +97,7 @@ struct Page {
 #[graphql(concrete(name = "FilmFilter", params(Kind)))]
 struct Filter<T: InputType> {
     of: Option<T>,
-    #[graphql(default = "a \"title\"")]
+    #[graphql(default = "a \"title\"", process_with = "service::trim")]
     title: String,
     #[graphql(flatten)]
     page: Page,
@@ -109,7 +123,7 @@ struct Film {
     #[graphql(
         owned,
         deprecation = "use `name`",
-        derived(name = "name", into = "Title")
+        derived(name = "name", into = "Title", with = "service::title")
     )]
     title: String,
     #[graphql(flatten)]

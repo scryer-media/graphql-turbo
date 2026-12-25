@@ -140,7 +140,9 @@ pub fn generate(enum_args: &args::Enum, mode: Mode) -> GeneratorResult<TokenStre
         }
     }
 
-    let remote_conversion = if let Some(remote_ty) = &enum_args.remote {
+    // The remote type is often one of the crates that resolvers alone need.
+    let remote = enum_args.remote.as_ref().filter(|_| mode == Mode::Full);
+    let remote_conversion = if let Some(remote_ty) = remote {
         let local_to_remote_items = enum_items.iter().map(|item| {
             quote! {
                 #ident::#item => #remote_ty::#item,

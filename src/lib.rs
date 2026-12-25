@@ -96,7 +96,10 @@
 //! ```
 //!
 //! The text is the same as without the feature. The macros give each resolver an empty
-//! body, and leave out guards, validators and complexities.
+//! body, and leave out guards, validators and complexities. Nor do they name what else
+//! only resolvers need: the type of `remote` of an enum, and the functions of
+//! `process_with` and of `with` of a derived field. What is in the schema stays, such
+//! as `default_with` and the types of fields, arguments and variants.
 //!
 //! The crates that only resolvers use need not be built either. Make them optional,
 //! behind a default feature of your crate that the export does without:
