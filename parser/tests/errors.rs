@@ -297,12 +297,22 @@ fn strings() {
         ("\"\u{e6}\u{1f600}\\\n\"", 3),
         (r#""\u12""#, 1),
         (r#""\u12g4""#, 1),
-        (r#""\u{41}""#, 1),
+        (r#""\u{}""#, 1),
+        (r#""\u{41""#, 1),
+        (r#""\u{4 1}""#, 1),
+        (r#""\u{110000}""#, 1),
+        (r#""\u{FFFFFFFFFF}""#, 1),
+        (r#""\u{D800}""#, 1),
         (r#""\U0041""#, 1),
-        // Halves of characters, also when there are both.
+        // Halves of characters that are not one half after the other.
         (r#""a\uD800""#, 2),
         (r#""\udfff""#, 1),
-        (r#""\uD83D\uDE00""#, 1),
+        (r#""\uDEAD\uBEEF""#, 1),
+        (r#""\uDE00\uD83D""#, 1),
+        (r#""\uD83D\uD83D""#, 1),
+        (r#""\uD83D\u{DE00}""#, 1),
+        (r#""\uD83D-uDE00""#, 1),
+        (r#""\uD83D\u0041""#, 1),
     ] {
         assert_eq!(
             value_error(text),

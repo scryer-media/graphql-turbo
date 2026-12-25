@@ -118,11 +118,7 @@ impl InputValue<'_> {
         add_with(
             "arg",
             quote! {
-                #crate_name::registry::add_input_value(
-                    &mut #map,
-                    #name,
-                    <#ty as #crate_name::InputType>::create_type_info(registry),
-                )
+                #crate_name::registry::add_input::<#ty>(&mut #map, registry, #name)
             },
             &[],
             vec![

@@ -212,7 +212,7 @@ pub async fn test_validator_on_input_object_field() {
                 , Some(Pos {
                 line: 1,
                 column: 16
-            })).with_path(vec![PathSegment::Field("value".to_string())])]
+            })).with_extension("path", value!(["a"])).with_path(vec![PathSegment::Field("value".to_string())])]
     );
 
     assert_eq!(
@@ -225,7 +225,7 @@ pub async fn test_validator_on_input_object_field() {
                 , Some(Pos {
                 line: 1,
                 column: 16
-            })).with_path(vec![PathSegment::Field("value".to_string())])]
+            })).with_extension("path", value!(["b"])).with_path(vec![PathSegment::Field("value".to_string())])]
     );
 }
 
@@ -459,7 +459,7 @@ pub async fn test_custom_validator() {
                     , Some(Pos {
                 line: 1,
                 column: 16
-            })).with_path(vec![PathSegment::Field("input".to_string())])]
+            })).with_extension("path", value!(["n"])).with_path(vec![PathSegment::Field("input".to_string())])]
     );
 
     assert_eq!(
@@ -510,6 +510,8 @@ pub async fn test_custom_validator() {
                     column: 18
                 })
             )
+            .with_extension("index", 0)
+            .with_extension("path", value!([0]))
             .with_path(vec![PathSegment::Field("value2".to_string())])
         ]
     );
@@ -529,6 +531,8 @@ pub async fn test_custom_validator() {
                     column: 18
                 })
             )
+            .with_extension("index", 0)
+            .with_extension("path", value!([0]))
             .with_path(vec![PathSegment::Field("value3".to_string())])
         ]
     );
@@ -706,6 +710,8 @@ pub async fn test_list_validator() {
                     column: 12
                 })
             )
+            .with_extension("index", 3)
+            .with_extension("path", value!([3]))
             .with_path(vec![PathSegment::Field("value".to_string())])
         ]
     );
@@ -872,7 +878,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![limited(ErrorCode::ValueTooLong, 4, 3, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 17, line: 1})).with_path(vec![PathSegment::Field("value".to_string())])]
+        vec![limited(ErrorCode::ValueTooLong, 4, 3, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 17, line: 1})).with_extension("index", 1).with_extension("path", value!([1])).with_path(vec![PathSegment::Field("value".to_string())])]
     );
 
     assert_eq!(
@@ -902,7 +908,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![limited(ErrorCode::ValueTooLong, 4, 3, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
+        vec![limited(ErrorCode::ValueTooLong, 4, 3, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 18, line: 1})).with_extension("index", 1).with_extension("path", value!([1])).with_path(vec![PathSegment::Field("value2".to_string())])]
     );
 
     assert_eq!(
@@ -1104,7 +1110,7 @@ pub async fn errors_have_a_code_the_limit_and_the_actual_value() {
         ),
         (
             "{ list(items: [1, 10]) }",
-            value!({ "limit": 9, "actual": 10, "code": "VALUE_TOO_LARGE" }),
+            value!({ "limit": 9, "actual": 10, "index": 1, "path": [1], "code": "VALUE_TOO_LARGE" }),
         ),
     ] {
         assert_eq!(facts(&schema, query).await, expected, "{query}");
@@ -1225,7 +1231,7 @@ mod patterns {
         assert_eq!(schema.execute(query).await.errors, []);
         assert_eq!(
             facts(&schema, r#"{ input(input: { digits: "abc" }) }"#).await,
-            value!({ "pattern": "[0-9]+", "code": "VALUE_PATTERN_MISMATCH" })
+            value!({ "pattern": "[0-9]+", "path": ["digits"], "code": "VALUE_PATTERN_MISMATCH" })
         );
     }
 
@@ -1441,4 +1447,649 @@ mod patterns {
             r#"The pattern '(' of "OfArgument.field(text:)" is not valid at byte 0: unclosed group"#
         );
     }
+}
+
+/// The message and the extensions of the only error of a query.
+async fn refusal<Q: ObjectType + 'static>(
+    schema: &Schema<Q, EmptyMutation, EmptySubscription>,
+    request: impl Into<Request>,
+) -> (String, Value) {
+    let mut errors = schema.execute(request.into()).await.errors;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let err = errors.remove(0);
+    let extensions = err.sent_extensions();
+    let extensions = extensions
+        .iter()
+        .map(|(name, value)| (Name::new(name), value.clone()));
+    (err.message.clone(), Value::Object(extensions.collect()))
+}
+
+mod secrets {
+    use super::*;
+
+    #[derive(InputObject)]
+    struct Login {
+        name: String,
+        #[graphql(secret, validator(max_length = 4))]
+        password: String,
+        #[graphql(secret, default = 1234, validator(maximum = 9999))]
+        pin: i32,
+    }
+
+    /// Nothing in it is marked.
+    #[derive(InputObject)]
+    struct Card {
+        #[graphql(validator(maximum = 9999))]
+        pin: i32,
+        #[graphql(validator(list, minimum = 5))]
+        digits: Option<Vec<i32>>,
+        at: Option<DateTime>,
+    }
+
+    #[derive(OneofObject)]
+    enum Proof {
+        #[graphql(secret, validator(maximum = 9999))]
+        Pin(i32),
+        #[graphql(validator(maximum = 9999))]
+        Year(i32),
+    }
+
+    #[derive(Enum, Copy, Clone, PartialEq, Eq)]
+    enum Color {
+        Red,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[allow(clippy::too_many_arguments, unused_variables)]
+        async fn check(
+            &self,
+            #[graphql(secret, validator(minimum = 5, maximum = 10))] number: Option<i32>,
+            #[graphql(secret, validator(multiple_of = 3))] multiple: Option<i32>,
+            #[graphql(secret, validator(min_length = 5, max_length = 10))] bytes: Option<String>,
+            #[graphql(secret, validator(chars_min_length = 5, chars_max_length = 10))]
+            chars: Option<String>,
+            #[graphql(secret, validator(min_items = 1, max_items = 2, list, maximum = 10))]
+            items: Option<Vec<i32>>,
+            #[graphql(secret, default = 7, validator(maximum = 10))] with_default: i32,
+            login: Option<Login>,
+            #[graphql(secret)] card: Option<Card>,
+            proof: Option<Proof>,
+            #[graphql(secret)] day: Option<Date>,
+            #[graphql(secret)] color: Option<Color>,
+        ) -> bool {
+            true
+        }
+
+        async fn open(&self, #[allow(unused_variables)] day: Option<Date>) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn the_value_is_not_in_the_error() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        let int = |code: &str, limit: i32| value!({ "code": code, "limit": limit });
+        let text = |code: &str, limit: i32, unit: &str| value!({ "code": code, "limit": limit, "unit": unit });
+        let most = r#"Failed to parse "Int": the value is <secret>, must be less than or equal to"#;
+        for (argument, message, extensions) in [
+            ("number: 4321", format!("{most} 10"), int("VALUE_TOO_LARGE", 10)),
+            (
+                "number: -4321",
+                r#"Failed to parse "Int": the value is <secret>, must be greater than or equal to 5"#
+                    .to_string(),
+                int("VALUE_TOO_SMALL", 5),
+            ),
+            (
+                "multiple: 4321",
+                r#"Failed to parse "Int": the value is <secret>, must be a multiple of 3"#.to_string(),
+                int("VALUE_NOT_MULTIPLE", 3),
+            ),
+            (
+                r#"bytes: "4321""#,
+                r#"Failed to parse "String": the string length is <secret>, must be greater than or equal to 5"#
+                    .to_string(),
+                text("VALUE_TOO_SHORT", 5, "BYTES"),
+            ),
+            (
+                r#"bytes: "43214321432""#,
+                r#"Failed to parse "String": the string length is <secret>, must be less than or equal to 10"#
+                    .to_string(),
+                text("VALUE_TOO_LONG", 10, "BYTES"),
+            ),
+            (
+                r#"chars: "4321""#,
+                r#"Failed to parse "String": the chars length is <secret>, must be greater than or equal to 5"#
+                    .to_string(),
+                text("VALUE_TOO_SHORT", 5, "CHARACTERS"),
+            ),
+            (
+                r#"chars: "43214321432""#,
+                r#"Failed to parse "String": the chars length is <secret>, must be less than or equal to 10"#
+                    .to_string(),
+                text("VALUE_TOO_LONG", 10, "CHARACTERS"),
+            ),
+            (
+                "items: []",
+                r#"Failed to parse "[Int!]": the value length is <secret>, must be greater than or equal to 1"#
+                    .to_string(),
+                int("TOO_FEW_ITEMS", 1),
+            ),
+            (
+                "items: [1, 2, 3]",
+                r#"Failed to parse "[Int!]": the value length is <secret>, must be less than or equal to 2"#
+                    .to_string(),
+                int("TOO_MANY_ITEMS", 2),
+            ),
+            (
+                "items: [1, 4321]",
+                format!("{most} 10"),
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 10, "index": 1, "path": [1] }),
+            ),
+            ("withDefault: 4321", format!("{most} 10"), int("VALUE_TOO_LARGE", 10)),
+            (
+                r#"login: { name: "n", password: "43214" }"#,
+                r#"Failed to parse "String": the string length is <secret>, must be less than or equal to 4 (occurred while parsing "Login")"#
+                    .to_string(),
+                value!({ "code": "VALUE_TOO_LONG", "limit": 4, "unit": "BYTES", "path": ["password"] }),
+            ),
+            (
+                r#"login: { name: "n", password: "x", pin: 43214 }"#,
+                format!("{most} 9999 (occurred while parsing \"Login\")"),
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9999, "path": ["pin"] }),
+            ),
+            (
+                "card: { pin: 43214 }",
+                format!("{most} 9999 (occurred while parsing \"Card\")"),
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9999, "path": ["pin"] }),
+            ),
+            (
+                "card: { pin: 1, digits: [5, 6, 1] }",
+                r#"Failed to parse "Int": the value is <secret>, must be greater than or equal to 5 (occurred while parsing "Card")"#
+                    .to_string(),
+                value!({ "code": "VALUE_TOO_SMALL", "limit": 5, "index": 2, "path": ["digits", 2] }),
+            ),
+            (
+                "proof: { pin: 43214 }",
+                format!("{most} 9999 (occurred while parsing \"Proof\")"),
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9999, "path": ["pin"] }),
+            ),
+            (
+                r#"day: "4321""#,
+                r#"Invalid value for argument "day", expected type "Date": no YYYY-MM-DD in <secret>, expected a date such as 2024-02-29"#
+                    .to_string(),
+                value!({ "code": "BAD_USER_INPUT" }),
+            ),
+            (
+                "color: X4321",
+                r#"Invalid value for argument "color", enumeration type "Color" does not contain the value "<secret>""#
+                    .to_string(),
+                value!({ "code": "BAD_USER_INPUT" }),
+            ),
+            (
+                r#"card: { pin: 1, at: "4321" }"#,
+                r#"Invalid value for argument "card.at", expected type "DateTime": no YYYY-MM-DDThh:mm:ss at the start in <secret>, expected a date and time with an offset from UTC, such as 2024-02-29T12:30:00Z"#
+                    .to_string(),
+                value!({ "code": "BAD_USER_INPUT" }),
+            ),
+            (
+                "proof: { year: 43214 }",
+                r#"Failed to parse "Int": the value is 43214, must be less than or equal to 9999 (occurred while parsing "Proof")"#
+                    .to_string(),
+                value!({
+                    "code": "VALUE_TOO_LARGE", "limit": 9999, "actual": 43214, "path": ["year"]
+                }),
+            ),
+        ] {
+            let found = refusal(&schema, format!("{{ check({argument}) }}")).await;
+            assert_eq!(found, (message, extensions), "{argument}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nor_in_a_representation_of_an_entity() {
+        #[derive(SimpleObject)]
+        struct User {
+            pin: i32,
+        }
+
+        struct OfEntity;
+
+        #[Object]
+        impl OfEntity {
+            #[graphql(entity)]
+            async fn find_user(
+                &self,
+                #[graphql(secret, validator(maximum = 9999))] pin: i32,
+            ) -> User {
+                User { pin }
+            }
+        }
+
+        let schema = Schema::new(OfEntity, EmptyMutation, EmptySubscription).unwrap();
+        for pin in ["43214", r#""43214""#] {
+            let query = format!(
+                r#"{{ _entities(representations: [{{ __typename: "User", pin: {pin} }}]) {{ ... on User {{ pin }} }} }}"#
+            );
+            let response = schema.execute(query).await;
+            assert_eq!(response.errors.len(), 1);
+            let answer = serde_json::to_string(&response).unwrap();
+            assert!(!answer.contains("43214"), "{answer}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nor_if_it_is_that_of_a_variable() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        let day = value!({ "day": "4321" });
+        for (query, variables, is_secret) in [
+            ("query ($day: Date) { check(day: $day) }", day.clone(), true),
+            (
+                "query ($day: Date) { ...F } fragment F on Query { check(day: $day) }",
+                day.clone(),
+                true,
+            ),
+            (
+                "query ($day: Date) { open(day: $day) check(day: $day) }",
+                day.clone(),
+                true,
+            ),
+            ("query ($day: Date) { open(day: $day) }", day, false),
+            (
+                "query ($card: Card) { check(card: $card) }",
+                value!({ "card": { "pin": 1, "at": "4321" } }),
+                true,
+            ),
+        ] {
+            let request = Request::new(query).variables(Variables::from_value(variables));
+            let (message, extensions) = refusal(&schema, request).await;
+            assert_eq!(message.contains("<secret>"), is_secret, "{message}");
+            assert_eq!(message.contains("4321"), !is_secret, "{message}");
+            assert!(!extensions.to_string().contains("4321"), "{extensions}");
+        }
+    }
+
+    #[Directive(location = "Field")]
+    fn pinned(
+        #[graphql(secret, validator(maximum = 9999))] pin: i32,
+        #[graphql(validator(maximum = 9999))] year: Option<i32>,
+    ) -> impl CustomDirective {
+        let _ = (pin, year);
+        Nothing
+    }
+
+    struct Nothing;
+
+    impl CustomDirective for Nothing {}
+
+    #[tokio::test]
+    async fn nor_for_a_directive() {
+        let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+            .directive(pinned)
+            .finish()
+            .unwrap();
+        let (message, extensions) = refusal(&schema, "{ check @pinned(pin: 43214) }").await;
+        assert!(!message.contains("43214"), "{message}");
+        assert_eq!(
+            extensions,
+            value!({ "code": "VALUE_TOO_LARGE", "limit": 9999 })
+        );
+        let (message, _) = refusal(&schema, "{ check @pinned(pin: 1, year: 43214) }").await;
+        assert!(message.contains("43214"), "{message}");
+    }
+}
+
+mod items {
+    use std::collections::{BTreeSet, HashSet};
+
+    use super::*;
+
+    #[derive(InputObject)]
+    struct Row {
+        #[graphql(validator(list, max_length = 2))]
+        cells: Vec<String>,
+        rows: Option<Vec<Row>>,
+    }
+
+    fn short(row: &Vec<String>) -> Result<(), String> {
+        if row.len() > 1 {
+            return Err("long".to_string());
+        }
+        Ok(())
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[allow(unused_variables)]
+        async fn check(
+            &self,
+            #[graphql(validator(list, maximum = 5))] numbers: Option<Vec<i32>>,
+            #[graphql(validator(list, maximum = 5))] holes: Option<[Option<i32>; 3]>,
+            #[graphql(validator(list, custom = "short"))] table: Option<Vec<Vec<String>>>,
+            rows: Option<Vec<Row>>,
+            #[graphql(validator(list, maximum = 5))] sorted: Option<BTreeSet<i32>>,
+            #[graphql(validator(list, maximum = 5))] hashed: Option<HashSet<i32>>,
+        ) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_says_which_item() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        for (argument, index, path) in [
+            ("numbers: [1, 2, 6, 7]", Some(2), Some(value!([2]))),
+            ("numbers: 6", Some(0), Some(value!([0]))),
+            ("holes: [null, 1, 6]", Some(2), Some(value!([2]))),
+            (r#"table: [["a"], ["b", "c"]]"#, Some(1), Some(value!([1]))),
+            (
+                r#"rows: [{ cells: ["a"] }, { cells: ["a", "bcd"] }]"#,
+                Some(1),
+                Some(value!([1, "cells", 1])),
+            ),
+            (
+                r#"rows: [{ cells: [], rows: [{ cells: [] }, { cells: [] }, { cells: ["bcd"] }] }]"#,
+                Some(0),
+                Some(value!([0, "rows", 2, "cells", 0])),
+            ),
+            // They are not in the order of the request any more.
+            ("sorted: [6, 1]", None, None),
+            ("hashed: [6, 1]", None, None),
+        ] {
+            let (message, extensions) = refusal(&schema, format!("{{ check({argument}) }}")).await;
+            let Value::Object(mut extensions) = extensions else {
+                panic!("{message}");
+            };
+            assert_eq!(
+                (
+                    extensions.swap_remove("index"),
+                    extensions.swap_remove("path")
+                ),
+                (index.map(|index: i32| Value::from(index)), path),
+                "{argument}: {message}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_path_of_the_error_is_that_of_the_field() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        let errors = schema.execute("{ it: check(numbers: [6]) }").await.errors;
+        assert_eq!(errors[0].path(), [PathSegment::Field("it".into())]);
+    }
+}
+
+/// Numbers that are not one of the machine.
+#[cfg(feature = "big-numbers")]
+mod large_numbers {
+    use super::*;
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[allow(unused_variables)]
+        async fn check(
+            &self,
+            #[graphql(validator(minimum = -5, maximum = 3000000000, multiple_of = 5))] long: Option<
+                Long,
+            >,
+            #[graphql(validator(minimum = -5, maximum = 9000000000000000000))] big: Option<BigInt>,
+            #[graphql(validator(minimum = 0.1, maximum = 99.99, multiple_of = 0.01))] price: Option<
+                BigDecimal,
+            >,
+            #[graphql(validator(list, multiple_of = 7))] weeks: Option<Vec<BigInt>>,
+            #[graphql(validator(maximum = 100000000000000000000))] wei: Option<BigInt>,
+        ) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn are_checked_without_rounding() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        for args in [
+            "long: -5",
+            "long: 3000000000",
+            "big: -5",
+            r#"big: "9000000000000000000""#,
+            r#"price: "0.1""#,
+            r#"price: "0.10""#,
+            r#"price: "99.99""#,
+            r#"price: "9.999e1""#,
+            r#"weeks: [0, -7, "700000000000000000000000000000"]"#,
+            r#"wei: "100000000000000000000""#,
+        ] {
+            let response = schema.execute(format!("{{ check({args}) }}")).await;
+            assert_eq!(response.errors, [], "{args}");
+        }
+        for (args, message, extensions) in [
+            (
+                "long: 3000000005",
+                r#"Failed to parse "Long": the value is 3000000005, must be less than or equal to 3000000000"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 3000000000_i64, "actual": 3000000005_i64 }),
+            ),
+            (
+                "long: 7",
+                r#"Failed to parse "Long": the value is 7, must be a multiple of 5"#,
+                value!({ "code": "VALUE_NOT_MULTIPLE", "limit": 5, "actual": 7 }),
+            ),
+            (
+                r#"big: "9000000000000000001""#,
+                r#"Failed to parse "BigInt": the value is 9000000000000000001, must be less than or equal to 9000000000000000000"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9000000000000000000_i64, "actual": "9000000000000000001" }),
+            ),
+            (
+                r#"big: "-6""#,
+                r#"Failed to parse "BigInt": the value is -6, must be greater than or equal to -5"#,
+                value!({ "code": "VALUE_TOO_SMALL", "limit": -5, "actual": "-6" }),
+            ),
+            (
+                r#"price: "0.09""#,
+                r#"Failed to parse "BigDecimal": the value is 0.09, must be greater than or equal to 0.1"#,
+                value!({ "code": "VALUE_TOO_SMALL", "limit": 0.1, "actual": "0.09" }),
+            ),
+            (
+                r#"price: "19.905""#,
+                r#"Failed to parse "BigDecimal": the value is 19.905, must be a multiple of 0.01"#,
+                value!({ "code": "VALUE_NOT_MULTIPLE", "limit": 0.01, "actual": "19.905" }),
+            ),
+            (
+                r#"weeks: [7, "700000000000000000000000000001"]"#,
+                r#"Failed to parse "BigInt": the value is 700000000000000000000000000001, must be a multiple of 7"#,
+                value!({ "code": "VALUE_NOT_MULTIPLE", "limit": 7, "actual": "700000000000000000000000000001", "index": 1, "path": [1] }),
+            ),
+            (
+                r#"wei: "100000000000000000001""#,
+                r#"Failed to parse "BigInt": the value is 100000000000000000001, must be less than or equal to 100000000000000000000"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": "100000000000000000000", "actual": "100000000000000000001" }),
+            ),
+        ] {
+            assert_eq!(
+                refusal(&schema, format!("{{ check({args}) }}")).await,
+                (message.to_string(), extensions),
+                "{args}"
+            );
+        }
+    }
+}
+
+/// Types whose values are secret wherever they are.
+#[cfg(feature = "secrecy")]
+mod secret_types {
+    use secrecy::{SecretBox, SecretString};
+
+    use super::*;
+
+    #[derive(InputObject)]
+    #[allow(dead_code)]
+    struct Login {
+        #[graphql(validator(chars_min_length = 8))]
+        password: SecretString,
+        pins: Option<Vec<SecretBox<i32>>>,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[allow(unused_variables)]
+        async fn check(
+            &self,
+            #[graphql(validator(max_length = 5))] text: Option<SecretString>,
+            #[graphql(validator(maximum = 9999))] pin: Option<SecretBox<i32>>,
+            #[graphql(validator(list, maximum = 9999))] pins: Option<Vec<SecretBox<i32>>>,
+            login: Option<Login>,
+        ) -> bool {
+            true
+        }
+
+        #[cfg(feature = "regex")]
+        #[allow(unused_variables)]
+        async fn pattern(
+            &self,
+            #[graphql(validator(regex = "^[a-z]+$"))] text: SecretString,
+        ) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn are_checked_and_not_in_the_error() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        for query in [
+            r#"{ check(text: "abcde") }"#,
+            "{ check(pin: 1234, pins: [1, 2]) }",
+            r#"{ check(login: { password: "long enough" }) }"#,
+        ] {
+            assert_eq!(schema.execute(query).await.errors, [], "{query}");
+        }
+        for (query, message, extensions) in [
+            (
+                r#"{ check(text: "abcdef") }"#,
+                r#"Failed to parse "String": the string length is <secret>, must be less than or equal to 5"#,
+                value!({ "code": "VALUE_TOO_LONG", "limit": 5, "unit": "BYTES" }),
+            ),
+            (
+                "{ check(pin: 43210) }",
+                r#"Failed to parse "Int": the value is <secret>, must be less than or equal to 9999"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9999 }),
+            ),
+            (
+                "{ check(pins: [1, 43210]) }",
+                r#"Failed to parse "Int": the value is <secret>, must be less than or equal to 9999"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9999, "index": 1, "path": [1] }),
+            ),
+            (
+                r#"{ check(login: { password: "short" }) }"#,
+                r#"Failed to parse "String": the chars length is <secret>, must be greater than or equal to 8 (occurred while parsing "Login")"#,
+                value!({ "code": "VALUE_TOO_SHORT", "limit": 8, "unit": "CHARACTERS", "path": ["password"] }),
+            ),
+            #[cfg(feature = "regex")]
+            (
+                r#"{ pattern(text: "ABC") }"#,
+                r#"Failed to parse "String": value doesn't match expected format '^[a-z]+$'"#,
+                value!({ "code": "VALUE_PATTERN_MISMATCH", "pattern": "^[a-z]+$" }),
+            ),
+        ] {
+            assert_eq!(
+                refusal(&schema, query).await,
+                (message.to_string(), extensions),
+                "{query}"
+            );
+        }
+    }
+}
+
+/// The cheap ones first, in whatever order they are written.
+#[cfg(feature = "regex")]
+#[tokio::test]
+async fn a_text_that_is_too_long_does_not_get_to_the_pattern() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CUSTOM: AtomicUsize = AtomicUsize::new(0);
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn check(
+            &self,
+            #[graphql(validator(
+                custom = "|_: &String| { CUSTOM.fetch_add(1, Ordering::Relaxed); Ok::<_, String>(()) }",
+                regex = "^[a-z]+$",
+                max_length = 5
+            ))]
+            text: String,
+        ) -> bool {
+            !text.is_empty()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).expect("the schema is valid");
+    for (query, code, custom) in [
+        (
+            r#"{ check(text: "123456") }"#,
+            Some(ErrorCode::ValueTooLong),
+            0,
+        ),
+        (
+            r#"{ check(text: "12345") }"#,
+            Some(ErrorCode::ValuePatternMismatch),
+            0,
+        ),
+        (r#"{ check(text: "abcde") }"#, None, 1),
+    ] {
+        let response = schema.execute(query).await;
+        let got = response.errors.first().and_then(|err| err.code.clone());
+        assert_eq!(got, code, "{query}");
+        assert_eq!(CUSTOM.load(Ordering::Relaxed), custom, "{query}");
+    }
+}
+
+/// What is for the input is on the fields of a type that is an output as well.
+#[tokio::test]
+async fn of_a_type_that_is_input_and_output() {
+    #[derive(SimpleObject, InputObject)]
+    #[graphql(input_name = "PairInput")]
+    struct Pair {
+        #[graphql(validator(maximum = 5), default = 1)]
+        a: i32,
+    }
+
+    #[derive(SimpleObject, InputObject)]
+    #[graphql(concrete(name = "IntPage", input_name = "IntPageInput", params(i32)))]
+    struct Page<T>
+    where
+        T: InputType + OutputType,
+    {
+        #[graphql(validator(max_items = 1))]
+        items: Vec<T>,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn pair(&self, pair: Pair) -> Pair {
+            pair
+        }
+
+        async fn page(&self, page: Page<i32>) -> Page<i32> {
+            page
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = "{ pair(pair: {}) { a } page(page: { items: [2] }) { items } }";
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "pair": { "a": 1 }, "page": { "items": [2] } })
+    );
+    let query = "{ page(page: { items: [2, 3] }) { items } }";
+    assert_eq!(schema.execute(query).await.errors.len(), 1);
 }

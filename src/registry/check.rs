@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use crate::hash::{HashMap, IndexMap, IndexSet};
+use crate::hash::{HashMap, HashSet, IndexMap, IndexSet};
 use crate::{
     Value as ConstValue,
     parser::{parse_const_value, types::OperationType},
@@ -615,7 +615,7 @@ impl Registry {
         }
         #[cfg(feature = "regex")]
         if let Some(pattern) = &value.pattern
-            && let Err(error) = crate::validators::compile(pattern)
+            && let Err(error) = crate::validators::check_pattern(pattern)
         {
             return Err(SchemaError::InvalidPattern {
                 at: at.to_string(),
@@ -778,43 +778,90 @@ impl Registry {
         }
     }
 
-    /// Checks that no input object has to have itself in it.
+    /// `InputObjectHasUnbreakableCycle` for all input objects: each has a value that
+    /// ends.
     ///
-    /// Each is gone into once, without the stack: the chains of them can be long.
+    /// Found from those that need no other one, without the stack: the chains of
+    /// them can be long.
     fn check_input_cycles(&self) -> Result {
-        let fields = |name| match self.types.get(name) {
-            Some(MetaType::InputObject { input_fields, .. }) => Some(input_fields.values()),
-            _ => None,
-        };
-        // Whether all that an input object leads to is known to end.
-        let mut ends: HashMap<&str, bool> = HashMap::default();
-        for name in self.types.keys() {
-            let mut path = Vec::new();
-            if !ends.contains_key(name.as_ref())
-                && let Some(fields) = fields(name.as_ref())
-            {
-                ends.insert(name, false);
-                path.push((name.as_ref(), fields));
+        // The input object that a value of the field has in it, if it has to.
+        let needed = |field: &MetaInputValue, oneof| {
+            let ty = match MetaTypeName::create(&field.ty) {
+                MetaTypeName::NonNull(ty) => ty,
+                MetaTypeName::Named(ty) if oneof => ty,
+                _ => return None,
+            };
+            match self.types.get_key_value(ty) {
+                Some((name, MetaType::InputObject { .. })) => Some(name.as_ref()),
+                _ => None,
             }
-            while let Some((name, rest)) = path.last_mut() {
-                let name = *name;
-                let Some(field) = rest.next() else {
-                    ends.insert(name, true);
-                    path.pop();
+        };
+        // How many of those that it needs are not known to end, and who needs them.
+        let mut open: HashMap<&str, usize> = HashMap::default();
+        let mut users: HashMap<&str, Vec<&str>> = HashMap::default();
+        let mut ends = Vec::new();
+        for (name, ty) in &self.types {
+            let MetaType::InputObject {
+                input_fields,
+                oneof,
+                ..
+            } = ty
+            else {
+                continue;
+            };
+            let found = input_fields.values().map(|field| needed(field, *oneof));
+            let left = match oneof {
+                // One field that ends is enough.
+                true => usize::from(found.clone().all(|name| name.is_some())),
+                false => found.clone().flatten().count(),
+            };
+            if left == 0 {
+                ends.push(name.as_ref());
+                continue;
+            }
+            open.insert(name.as_ref(), left);
+            for needed in found.flatten() {
+                users.entry(needed).or_default().push(name.as_ref());
+            }
+        }
+        while let Some(name) = ends.pop() {
+            for user in users.remove(name).unwrap_or_default() {
+                let Some(left) = open.get_mut(user) else {
                     continue;
                 };
-                let MetaTypeName::NonNull(ty) = MetaTypeName::create(&field.ty) else {
-                    continue;
-                };
-                match (ends.get(ty), fields(ty)) {
-                    (Some(false), _) => {
+                *left -= 1;
+                if *left == 0 {
+                    open.remove(user);
+                    ends.push(user);
+                }
+            }
+        }
+        // Each of the others needs another one of them: from the first, that leads to
+        // a field that comes back.
+        let mut next = self.types.keys().map(|name| name.as_ref());
+        let mut next = next.find(|name| open.contains_key(name));
+        let mut seen = HashSet::default();
+        while let Some(name) = next.take() {
+            seen.insert(name);
+            open.remove(name);
+            let Some(MetaType::InputObject {
+                input_fields,
+                oneof,
+                ..
+            }) = self.types.get(name)
+            else {
+                break;
+            };
+            for field in input_fields.values() {
+                match needed(field, *oneof) {
+                    Some(needed) if open.contains_key(needed) => {
+                        next = Some(needed);
+                        break;
+                    }
+                    Some(needed) if seen.contains(needed) => {
                         return Err(SchemaError::EndlessInputObject {
                             at: format!("{name}.{}", field.name),
                         });
-                    }
-                    (None, Some(fields)) => {
-                        ends.insert(ty, false);
-                        path.push((ty, fields));
                     }
                     _ => {}
                 }

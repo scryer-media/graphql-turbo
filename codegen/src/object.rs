@@ -15,6 +15,7 @@ use crate::{
         get_rustdoc, get_type_path_and_name, is_trait_object, parse_graphql_attrs,
         remove_graphql_attrs, some_text, type_name_of,
     },
+    validators::Check,
 };
 
 pub fn generate(
@@ -121,18 +122,21 @@ pub fn generate(
                     let validators = arg.validator.clone().unwrap_or_default().create_validators(
                         &crate_name,
                         quote!(&#ident),
-                        &|check| {
+                        arg.secret,
+                        &|Check { result, complete }| {
                             quote! {
-                                if let ::std::result::Result::Err(err) = #check {
+                                if let ::std::result::Result::Err(err) = #result {
                                     return ::std::option::Option::Some(
                                         #crate_name::resolver_utils::Call::fail(
-                                            err.into_server_error(ctx.item.pos),
+                                            err #complete .into_server_error(ctx.item.pos),
                                         ),
                                     );
                                 }
                             }
                         },
                     );
+                    let mutable_err = arg.secret.then(|| quote!(mut));
+                    let hide = arg.secret.then(|| quote!(err.hide_value();));
                     if let Some(pattern) = crate::validators::pattern(&arg.validator) {
                         let method = method.sig.ident.unraw().to_string();
                         create_entity_types.push(quote! {
@@ -147,7 +151,8 @@ pub fn generate(
                     getters.push(quote! {
                         let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(params, #name, ctx) {
                             ::std::result::Result::Ok(value) => value,
-                            ::std::result::Result::Err(err) => {
+                            ::std::result::Result::Err(#mutable_err err) => {
+                                #hide
                                 return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(err));
                             }
                         };

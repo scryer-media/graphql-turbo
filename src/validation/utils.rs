@@ -5,6 +5,7 @@ use graphql_turbo_value::{ConstValue, Name, Number, Value, Variables};
 use crate::{
     ErrorExtensionValues, QueryPathSegment,
     context::QueryPathNode,
+    error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text},
 };
@@ -18,6 +19,22 @@ pub struct InvalidValue {
     message: String,
     /// What a scalar has to say about it.
     pub extensions: ErrorExtensionValues,
+    shown: Shown,
+}
+
+impl InvalidValue {
+    /// Takes the value out, which is secret.
+    pub fn hide_value(&mut self) {
+        hide_value(&mut self.message, &mut self.shown, &mut self.extensions);
+    }
+
+    /// Adds text to the message, of which `shown` is the value.
+    fn go_on(mut self, text: &str, shown: Shown) -> Self {
+        let start = self.message.len();
+        self.message.push_str(text);
+        self.shown = shown.map(|shown| start + shown.start..start + shown.end);
+        self
+    }
 }
 
 impl Display for InvalidValue {
@@ -38,6 +55,7 @@ fn valid_error(path_node: &QueryPathNode, msg: String) -> InvalidValue {
         path,
         message: format!("\"{}\", {}", crate::echo::echo_path(path_node), msg),
         extensions: ErrorExtensionValues::default(),
+        shown: None,
     }
 }
 
@@ -267,14 +285,14 @@ pub fn is_valid_input_value(
                         }
                     };
                     let (reason, extensions) = checked.err()?.parts.into_reason();
-                    let mut message = format!("expected type \"{type_name}\"");
-                    if let Some(reason) = reason {
-                        message.push_str(": ");
-                        message.push_str(&reason);
+                    let mut invalid =
+                        valid_error(&path_node, format!("expected type \"{type_name}\""));
+                    if let Some(Reason { text, shown }) = reason {
+                        invalid = invalid.go_on(": ", None).go_on(&text, shown);
                     }
                     Some(InvalidValue {
                         extensions,
-                        ..valid_error(&path_node, message)
+                        ..invalid
                     })
                 }
                 MetaType::Enum {
@@ -286,14 +304,14 @@ pub fn is_valid_input_value(
                         return expected(type_name);
                     };
                     (!enum_values.contains_key(name)).then(|| {
+                        let name = crate::echo(&name).to_string();
                         valid_error(
                             &path_node,
                             format!(
-                                "enumeration type \"{}\" does not contain the value \"{}\"",
-                                enum_name,
-                                crate::echo(&name)
+                                "enumeration type \"{enum_name}\" does not contain the value \""
                             ),
                         )
+                        .go_on(&format!("{name}\""), Some(0..name.len()))
                     })
                 }
                 MetaType::InputObject {
@@ -318,11 +336,13 @@ pub fn is_valid_input_value(
                                 parent: Some(&path_node),
                                 segment: QueryPathSegment::Name(&field.name),
                             };
-                            let reason = is_valid_input_value(
+                            if let Some(mut invalid) = is_valid_input_value(
                                 registry, variables, &field.ty, value, path_node,
-                            );
-                            if reason.is_some() {
-                                return reason;
+                            ) {
+                                if field.is_secret {
+                                    invalid.hide_value();
+                                }
+                                return Some(invalid);
                             }
                         } else if MetaTypeName::create(&field.ty).is_non_null()
                             && field.default_value.is_none()

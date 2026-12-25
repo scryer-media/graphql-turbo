@@ -31,7 +31,7 @@ use crate::{
     int_width::InputRules,
     parser::{
         Positioned, parse_query,
-        types::{BaseType, OperationType, VariableDefinition},
+        types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
     },
     persisted_queries::{Lookup, Origin, Persisted, PersistedQueryError},
     registry::{MetaTypeName, Registry, SDLExportOptions, SchemaError},
@@ -1152,6 +1152,7 @@ impl From<ServerError> for Refusal {
 /// its value again.
 fn check_variables(
     registry: &Registry,
+    document: &ExecutableDocument,
     definitions: &[Positioned<VariableDefinition>],
     variables: &Variables,
 ) -> ServerResult<()> {
@@ -1208,12 +1209,17 @@ fn check_variables(
                 };
                 let input = Input::Variable(value);
                 match is_valid_input_value(registry, None, ty, input, root) {
-                    Some(invalid) => (
-                        format!("Invalid value for variable {invalid}"),
-                        // Without the variable itself.
-                        invalid.path.into_iter().skip(1).collect(),
-                        invalid.extensions,
-                    ),
+                    Some(mut invalid) => {
+                        if registry.is_secret_variable(document, name) {
+                            invalid.hide_value();
+                        }
+                        (
+                            format!("Invalid value for variable {invalid}"),
+                            // Without the variable itself.
+                            invalid.path.into_iter().skip(1).collect(),
+                            invalid.extensions,
+                        )
+                    }
                     None => continue,
                 }
             }
@@ -1310,7 +1316,7 @@ pub(crate) fn prepare_request<'a>(
             let operation = selected_operation(&document, request.operation_name.as_deref());
             let definitions =
                 operation.map_or(&[][..], |operation| &operation.node.variable_definitions);
-            check_variables(registry, definitions, &request.variables).map_err(Box::new)
+            check_variables(registry, &document, definitions, &request.variables).map_err(Box::new)
         });
 
         // check rules

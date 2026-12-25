@@ -72,7 +72,7 @@ axum = "0.8"
 | `http::GraphiQLSource` | 启用 `graphiql` |
 | 上传 | 启用 `tempfile` 把文件放在磁盘上，或只启用 `multipart` 把文件放在内存中。**两者都不启用时仍能编译，但每次上传都会得到状态码 415** |
 | 通过 WebSocket 的订阅 | 启用 `graphql-turbo-axum` 或 `graphql-turbo-actix-web` 的 `ws` |
-| 校验器 `regex` | 启用 `regex` |
+| 校验器 `regex` | 启用 `regex`。与以前一样，表达式会在值的任意位置中查找：[针对整个值的规则写成 `^…$`](input_value_validators.md#正则表达式) |
 | `apollo_persisted_queries` | 启用 `persisted-queries`，参见[相应章节](../../en/src/persisted_queries.md)（英文） |
 | axum 的 `serve`、`axum::Json` | 启用 `axum` 的 `http1`、`tokio` 和 `json`，或保留 `axum` 的默认特性。集成不再启用它们 |
 
