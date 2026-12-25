@@ -54,7 +54,7 @@ impl IntWidth {
 }
 
 impl InputRules {
-    const DEFAULT: Self = Self {
+    pub(crate) const DEFAULT: Self = Self {
         int_width: IntWidth::Bits32,
         #[cfg(feature = "big-numbers")]
         digits: crate::types::BIG_NUMBER_DIGITS,

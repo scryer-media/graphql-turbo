@@ -680,9 +680,12 @@ impl Argument {
     }
 
     /// The value to parse. The rules of the schema are those of this thread until
-    /// this is dropped.
+    /// this is dropped. The default ones are there already, and asking for them
+    /// takes less than the variable of a thread.
     fn take(&mut self) -> Option<Value> {
-        self.before = Some(self.rules.enter());
+        if self.rules != InputRules::DEFAULT {
+            self.before = Some(self.rules.enter());
+        }
         self.value.take()
     }
 

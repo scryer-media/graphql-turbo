@@ -97,6 +97,19 @@ impl Arguments {
     async fn id(&self, value: ID) -> bool {
         value.is_empty()
     }
+
+    async fn text(&self, value: String) -> bool {
+        value.is_empty()
+    }
+}
+
+struct Asked;
+
+#[Object]
+impl Asked {
+    async fn arguments(&self) -> [Arguments; 100] {
+        [const { Arguments }; 100]
+    }
 }
 
 struct Lists {
@@ -237,6 +250,7 @@ fn main() {
         ("int", "{ arguments { int(value: 7) } }".to_owned()),
         ("bool", "{ arguments { boolean(value: true) } }".to_owned()),
         ("id", r#"{ arguments { id(value: "7") } }"#.to_owned()),
+        ("text", r#"{ arguments { text(value: "7") } }"#.to_owned()),
         ("numbers", "{ numbers }".to_owned()),
         ("strings", "{ strings }".to_owned()),
         ("row", "{ rows { __typename } }".to_owned()),
@@ -248,6 +262,22 @@ fn main() {
     for (name, query) in cases {
         measure(name, 1000, || {
             let response = schema.execute(&*query).now_or_never().unwrap();
+            assert!(response.is_ok());
+        });
+    }
+
+    // An argument has to know the rules of a schema that has other ones.
+    let schema = Schema::build(Asked, EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .int_width(IntWidth::Bits64)
+        .finish()
+        .unwrap();
+    for (name, query) in [
+        ("wide-int", "{ arguments { int(value: 7) } }"),
+        ("wide-text", r#"{ arguments { text(value: "7") } }"#),
+    ] {
+        measure(name, 1000, || {
+            let response = schema.execute(query).now_or_never().unwrap();
             assert!(response.is_ok());
         });
     }

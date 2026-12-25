@@ -219,6 +219,14 @@ What a crate that implements the traits of the library itself has to change:
 - `View::value` and `Returned::value` are no longer `const fn`.
 - Strings of less than 16 bytes and numbers of up to three digits are written with
   fewer instructions: a list of 1,000 numbers takes a tenth fewer.
+- An argument sets the width of integers and the limits of its schema for the
+  thread only where they are not the default ones, which takes 54 instructions
+  less for each argument.
+- A document in which no selection set has a fragment or a name twice is not
+  compared for fields that cannot be merged, and does not count towards
+  `limit_field_comparisons`. A document without `@skip` and `@include` is not
+  copied. The smallest query takes a fifth fewer instructions and 32 allocations
+  in place of 45.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   and `request_stages` those of each stage.
 
@@ -1140,6 +1148,9 @@ Documents that are read differently:
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
+- `benches/versus` runs one schema with this library and with async-graphql
+  8.0.0-rc.5, and compares instructions, allocations and time, also over HTTP. It
+  is a workspace of its own, which no other command builds.
 - `cargo bench --bench request_stages` measures what each stage of a request
   takes, and how much it allocates.
 

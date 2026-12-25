@@ -28,11 +28,16 @@ pub(crate) const MAX_COMPARISONS: usize = 1_000_000;
 /// not compared again.
 ///
 /// The selections of fields that are equal are one selection set from then on.
+///
+/// None of this is done where no selection set has a fragment or a name twice, as
+/// no two fields can meet then.
 #[derive(Default)]
 pub struct OverlappingFieldsCanBeMerged<'a> {
     /// How many there are in the document.
     selection_set_count: usize,
     selection_count: usize,
+    /// Whether two fields may have one name in one object of the response.
+    may_meet: bool,
     /// Those of the fragments are first, with the indices of these.
     parts: Vec<Part<'a>>,
     /// The selection sets of the parts.
@@ -154,6 +159,29 @@ fn start_of(name: &str) -> u64 {
     u64::from_be_bytes(start)
 }
 
+/// Whether all of the selections are fields, each with a name of its own. This is
+/// false for a long list, for which it is not looked at.
+fn has_own_names(selection_set: &SelectionSet) -> bool {
+    const LONG: usize = 24;
+
+    let mut names = [""; LONG];
+    let items = &*selection_set.items;
+    if items.len() > LONG {
+        return false;
+    }
+    for (index, item) in items.iter().enumerate() {
+        let Selection::Field(field) = &item.node else {
+            return false;
+        };
+        let name = field.node.response_key().node.as_str();
+        if names[..index].contains(&name) {
+            return false;
+        }
+        names[index] = name;
+    }
+    true
+}
+
 /// Puts equal fields next to each other, the first one in the document first.
 fn sort_equal(fields: &mut [FieldUse<'_>]) {
     fields.sort_unstable_by(|a, b| {
@@ -169,9 +197,13 @@ impl<'a> Visitor<'a> for OverlappingFieldsCanBeMerged<'a> {
     ) {
         self.selection_set_count += 1;
         self.selection_count += selection_set.node.items.len();
+        self.may_meet = self.may_meet || !has_own_names(&selection_set.node);
     }
 
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
+        if !self.may_meet {
+            return;
+        }
         self.steps = ctx.max_comparisons;
         self.parts.reserve(self.selection_set_count);
         self.selection_sets.reserve(self.selection_set_count);

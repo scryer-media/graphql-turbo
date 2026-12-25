@@ -558,6 +558,13 @@ impl PreparedOperation {
         let mut fragments = document.fragments;
         // The maps are not shared with the document.
         let mut size = size_of::<Self>() + size::map(&fragments);
+        // Most have nothing to skip, and all of it stays shared then.
+        let mut sets = std::iter::once(&operation.node.selection_set).chain(
+            fragments
+                .values()
+                .map(|fragment| &fragment.node.selection_set),
+        );
+        let variables = variables.filter(|_| sets.any(|set| has_condition(&set.node)));
         if let Some(variables) = variables {
             let operation = &mut operation.node;
             let definitions = operation.variable_definitions.as_slice();
@@ -596,6 +603,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The directives that decide whether a selection is there at all.
 fn is_condition(directive: &Directive) -> bool {
     matches!(&*directive.name.node, "skip" | "include")
+}
+
+/// Whether something in it can be skipped.
+fn has_condition(selection_set: &SelectionSet) -> bool {
+    selection_set.items.iter().any(|selection| {
+        let selection = &selection.node;
+        let mut directives = selection.directives().iter();
+        directives.any(|directive| is_condition(&directive.node))
+            || match selection {
+                Selection::Field(field) => has_condition(&field.node.selection_set.node),
+                Selection::FragmentSpread(_) => false,
+                Selection::InlineFragment(inline_fragment) => {
+                    has_condition(&inline_fragment.node.selection_set.node)
+                }
+            }
+    })
 }
 
 fn collect_conditions(selection_set: &SelectionSet, conditions: &mut Vec<Directive>) {
