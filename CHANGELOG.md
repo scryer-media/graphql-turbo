@@ -532,6 +532,8 @@ What a crate that implements the traits of the library itself has to change:
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
+- The document cache does not copy the name of an operation for each way to run it. A
+  long name took more than the limit of the cache allows.
 - The registry borrows the names, types, descriptions and default values that a
   program holds as `&'static str` and no longer copies them. Its fields, maps and
   sets are `registry::Text`, which is `Cow<'static, str>`, and so are the results

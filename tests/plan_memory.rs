@@ -115,6 +115,27 @@ async fn memory_stays_small() {
     plans_take_little_memory().await;
     a_huge_object_does_not_make_the_next_ones_huge().await;
     the_cache_counts_what_it_takes().await;
+    a_long_name_is_kept_once().await;
+}
+
+/// Each way to run a document has the name of its operation.
+async fn a_long_name_is_kept_once() {
+    let requests = (0..8 * 64).map(|n| {
+        let name = format!("Q{}{}", n / 8, "x".repeat(50 * KB));
+        let used =
+            ["a", "b", "c"].map(|it| format!("{it}: node @skip(if: ${it}) {{ __typename }}"));
+        let query = format!(
+            "query {name}($a: Boolean!, $b: Boolean!, $c: Boolean!) {{ __typename {} }}",
+            used.join(" ")
+        );
+        let variables = value!({ "a": n & 1 == 0, "b": n & 2 == 0, "c": n & 4 == 0 });
+        Request::new(query)
+            .variables(Variables::from_value(variables))
+            .operation_name(name)
+    });
+    let (_, held) = run(requests).await;
+    // The texts of 64 documents, and the names in them.
+    assert!(held < 64 * 200 * KB, "{} KB", held / KB);
 }
 
 async fn the_cache_counts_what_it_takes() {
