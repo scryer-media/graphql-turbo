@@ -87,7 +87,7 @@ pub(crate) fn coerce_arguments(
     for (name, value) in &ctx.item.node.arguments {
         // Drop omitted variable-backed arguments instead of materializing them as
         // `null`.
-        if let Some(value) = ctx.resolve_input_value(value.clone())? {
+        if let Some(value) = ctx.resolve_input_value(value)? {
             args.insert(name.node.clone(), value);
         }
     }

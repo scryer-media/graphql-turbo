@@ -139,6 +139,9 @@ error_codes! {
     /// This is the last error, and the others are left out. The extensions have the
     /// `limit`.
     TooManyExecutionErrors = "TOO_MANY_EXECUTION_ERRORS",
+    /// The arguments of a request take more values than `limit_input_values`
+    /// allows. The extensions have the `limit`.
+    TooManyInputValues = "TOO_MANY_INPUT_VALUES",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.
     AliasLimitExceeded = "ALIAS_LIMIT_EXCEEDED",
@@ -264,6 +267,7 @@ impl ErrorCode {
             | Self::TooManySelections
             | Self::IntrospectionTooDeep
             | Self::TooManyExecutionErrors
+            | Self::TooManyInputValues
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded
             | Self::BatchTooLarge

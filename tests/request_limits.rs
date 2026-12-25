@@ -17,6 +17,10 @@ impl Item {
         Item
     }
 
+    async fn sum(&self, numbers: Vec<i32>) -> i32 {
+        numbers.into_iter().sum()
+    }
+
     async fn broken(&self) -> Result<Option<i32>> {
         Err("no".into())
     }
@@ -24,8 +28,26 @@ impl Item {
 
 struct Query;
 
+#[derive(InputObject)]
+struct Numbers {
+    numbers: Option<Vec<i32>>,
+}
+
 #[Object]
 impl Query {
+    async fn count(&self, numbers: Vec<Numbers>) -> usize {
+        let numbers = numbers.into_iter().filter_map(|item| item.numbers);
+        numbers.map(|numbers| numbers.len()).sum()
+    }
+
+    async fn length(&self, text: String) -> usize {
+        text.len()
+    }
+
+    async fn size(&self, any: Json<serde_json::Value>) -> usize {
+        any.as_array().map_or(0, Vec::len)
+    }
+
     async fn item(&self) -> Item {
         Item
     }
@@ -180,4 +202,138 @@ async fn each_event_has_errors_of_its_own() {
         assert!(event.errors.iter().all(|err| err.message == "no"));
     }
     assert_cut(&events.next().await.unwrap(), 10, 10);
+}
+
+fn numbers(count: usize) -> Variables {
+    Variables::from_value(value!({ "n": (vec![1; count]) }))
+}
+
+/// A field that takes too many values is null, and what is wrong is said there.
+#[track_caller]
+fn assert_too_many_values(response: &Response, limit: usize) {
+    let error = response.errors.last().expect("an error");
+    assert_eq!(error.code, Some(ErrorCode::TooManyInputValues));
+    let extensions = serde_json::to_value(error).unwrap()["extensions"].clone();
+    assert_eq!(extensions["limit"], limit);
+}
+
+#[tokio::test]
+async fn a_variable_is_not_read_without_an_end() {
+    let schema = build().finish().unwrap();
+    let query = |uses: usize| {
+        let items = "{numbers: $n}".repeat(uses);
+        Request::new(format!("query($n: [Int!]) {{ count(numbers: [{items}]) }}"))
+    };
+    // 20 KB for 6,000,000 numbers, and those of the request.
+    let response = schema.execute(query(1000).variables(numbers(6000))).await;
+    assert_too_many_values(&response, 2_000_000);
+    let response = schema.execute(query(300).variables(numbers(6000))).await;
+    assert_eq!(response.data, value!({ "count": 1_800_000 }));
+
+    // The same as defaults, and in fields of their own.
+    let default = vec!["1"; 6000].join(" ");
+    let fields = (0..1000).map(|n| format!("a{n}: length(text: $t) "));
+    let text = Variables::from_value(value!({ "t": ("a".repeat(400_000)) }));
+    let request = Request::new(format!(
+        "query($t: String!) {{ {} }}",
+        fields.collect::<String>()
+    ));
+    assert_too_many_values(&schema.execute(request.variables(text)).await, 2_000_000);
+    let items = "{numbers: $n}".repeat(1000);
+    let query = format!("query($n: [Int!] = [{default}]) {{ count(numbers: [{items}]) }}");
+    assert_too_many_values(&schema.execute(query).await, 2_000_000);
+}
+
+#[tokio::test]
+async fn an_argument_is_not_read_for_each_object_without_an_end() {
+    let schema = build().limit_input_values(50_000).finish().unwrap();
+    let query = |numbers| format!("{{ items {{ sum(numbers: [{}]) }} }}", "1 ".repeat(numbers));
+    assert_eq!(schema.execute(query(400)).await.errors, []);
+    assert_too_many_values(&schema.execute(query(700)).await, 50_000);
+}
+
+#[tokio::test]
+async fn validation_does_not_read_a_variable_without_an_end() {
+    let schema = build().limit_input_values(50_000).finish().unwrap();
+    // The variables of a JSON scalar have no type of their own.
+    let query = |uses| {
+        format!(
+            "query($n: [Int!]) {{ count(numbers: {{numbers: $n}}) size(any: [{}]) }}",
+            "$n ".repeat(uses)
+        )
+    };
+    let request = Request::new(query(20)).variables(numbers(1000));
+    assert_eq!(schema.execute(request).await.errors, []);
+    let request = Request::new(query(100)).variables(numbers(1000));
+    let response = schema.execute(request).await;
+    assert_eq!(response.data, Value::Null);
+    assert_too_many_values(&response, 50_000);
+}
+
+#[tokio::test]
+async fn a_request_can_always_read_its_own_values() {
+    let schema = build().limit_input_values(0).finish().unwrap();
+    let query = "query($n: [Int!]!) { item { sum(numbers: $n) } }";
+    let request = Request::new(query).variables(numbers(100_000));
+    let response = schema.execute(request).await;
+    assert_eq!(response.data, value!({ "item": { "sum": 100_000 } }));
+    let query = format!("{{ item {{ sum(numbers: [{}]) }} }}", "1 ".repeat(100_000));
+    let response = schema.execute(query).await;
+    assert_eq!(response.data, value!({ "item": { "sum": 100_000 } }));
+}
+
+#[tokio::test]
+async fn the_requests_of_a_batch_read_so_many_values_only() {
+    let schema = build().limit_input_values(100_000).finish().unwrap();
+    let request = |_| {
+        let query = "query($n: [Int!]!) { items { sum(numbers: $n) } }";
+        Request::new(query).variables(numbers(600))
+    };
+    let batch = BatchRequest::Batch((0..3).map(request).collect());
+    let BatchResponse::Batch(responses) = schema.execute_batch(batch).await else {
+        panic!("one response");
+    };
+    assert_eq!(responses[0].errors, []);
+    assert_too_many_values(&responses[1], 100_000);
+    assert_too_many_values(&responses[2], 100_000);
+}
+
+/// The type of an input object may have a lot more fields than are written.
+#[cfg(feature = "dynamic-schema")]
+#[tokio::test]
+async fn objects_without_their_fields_count_too() {
+    use graphql_turbo::dynamic::{
+        Field, FieldFuture, InputObject, InputValue, Object, Schema, TypeRef,
+    };
+
+    let wide = (0..400).fold(InputObject::new("Wide"), |wide, n| {
+        wide.field(InputValue::new(
+            format!("f{n}"),
+            TypeRef::named(TypeRef::INT),
+        ))
+    });
+    let items = Field::new("items", TypeRef::named(TypeRef::INT), |ctx| {
+        FieldFuture::new(
+            async move { Ok(Some(Value::from(ctx.args.try_get("by")?.list()?.len()))) },
+        )
+    });
+    let by = InputValue::new("by", TypeRef::named_list("Wide"));
+    let schema = Schema::build("Query", None, None)
+        .register(wide)
+        .register(Object::new("Query").field(items.argument(by)))
+        .limit_input_values(100_000)
+        .finish()
+        .unwrap();
+    let literal = |items: usize| format!("{{ items(by: [{}]) }}", "{f399: 1} ".repeat(items));
+    let response = schema.execute(literal(900)).await;
+    assert_eq!(response.data, value!({ "items": 900 }));
+    assert_too_many_values(&schema.execute(literal(2000)).await, 100_000);
+    let variable = |items: usize| {
+        let by = vec![value!({ "f399": 1 }); items];
+        Request::new("query($by: [Wide]) { items(by: $by) }")
+            .variables(Variables::from_value(value!({ "by": by })))
+    };
+    let response = schema.execute(variable(900)).await;
+    assert_eq!(response.data, value!({ "items": 900 }));
+    assert_too_many_values(&schema.execute(variable(2000)).await, 100_000);
 }

@@ -30,6 +30,10 @@ const MAX_INTROSPECTION_DEPTH: usize = 2;
 /// otherwise. There can be one for each field in each item of a list.
 const MAX_EXECUTION_ERRORS: usize = 10_000;
 
+/// How many input values a request reads at most without its own, unless the schema
+/// says otherwise. One takes up to about 80 bytes while a field runs.
+const MAX_INPUT_VALUES: usize = 2_000_000;
+
 /// The limits of a schema.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Limits {
@@ -39,6 +43,7 @@ pub(crate) struct Limits {
     pub(crate) selections: usize,
     pub(crate) introspection_depth: usize,
     pub(crate) execution_errors: usize,
+    pub(crate) input_values: usize,
     pub(crate) directives: Option<usize>,
     pub(crate) aliases: Option<usize>,
     pub(crate) complexity: Option<usize>,
@@ -54,6 +59,7 @@ impl Default for Limits {
             selections: MAX_SELECTIONS,
             introspection_depth: MAX_INTROSPECTION_DEPTH,
             execution_errors: MAX_EXECUTION_ERRORS,
+            input_values: MAX_INPUT_VALUES,
             directives: None,
             aliases: None,
             complexity: None,
@@ -605,6 +611,7 @@ mod tests {
         selections: usize::MAX,
         introspection_depth: usize::MAX,
         execution_errors: usize::MAX,
+        input_values: usize::MAX,
         directives: None,
         aliases: None,
         complexity: None,

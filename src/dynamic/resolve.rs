@@ -210,7 +210,7 @@ fn collect_entities_field<'a>(
                         // Drop omitted variable-backed arguments instead of materializing them as
                         // `null`.
                         ctx_field
-                            .resolve_input_value(value.clone())
+                            .resolve_input_value(value)
                             .map(|value| value.map(|value| (name.node.clone(), value)))
                     })
                     .collect::<ServerResult<Vec<_>>>()?

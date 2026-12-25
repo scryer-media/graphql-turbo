@@ -166,6 +166,22 @@ impl SchemaBuilder {
         self
     }
 
+    /// Set how many input values a request may read. (default: 2,000,000)
+    ///
+    /// The value of a variable is read wherever the variable is used, and each
+    /// argument for each object whose field has it, so a request can read a lot more
+    /// than it has. What it has itself does not count towards the limit. Text
+    /// counts for each 64 bytes, and an input object for each 4 fields of its type
+    /// as well. A field whose arguments take more has an error with the code
+    /// [`ErrorCode::TooManyInputValues`](crate::ErrorCode::TooManyInputValues), and
+    /// the request is refused if its validation does. The requests of a batch
+    /// count together.
+    #[must_use]
+    pub fn limit_input_values(mut self, max_values: usize) -> Self {
+        self.checks.limits.input_values = max_values;
+        self
+    }
+
     /// Set how many selections an operation may have with its fragments written
     /// out. (default: 250,000)
     ///

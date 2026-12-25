@@ -25,7 +25,7 @@ use crate::{
     int_width::InputRules,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
-    spent::{Answer, Spent},
+    spent::{Answer, Spent, Values},
 };
 
 /// Data related functions of the context.
@@ -285,6 +285,8 @@ pub struct QueryEnvInner {
     pub introspection_mode: IntrospectionMode,
     /// How many errors of fields there may be.
     pub(crate) max_errors: usize,
+    /// See [`Values`].
+    pub(crate) max_values: usize,
     pub(crate) answer: Answer,
     /// What the other requests of the same batch use up as well.
     pub(crate) batch: Option<Arc<Spent>>,
@@ -319,7 +321,8 @@ impl QueryEnv {
     // Share request metadata/uploads, but never another event's completion errors,
     // or what it used up.
     pub(crate) fn with_fresh_answer(&self) -> Self {
-        Self(self.0.clone(), Some(Arc::default()))
+        let answer = Answer::for_event(&self.0.answer);
+        Self(self.0.clone(), Some(Arc::new(answer)))
     }
 
     fn answer(&self) -> &Answer {
@@ -638,9 +641,9 @@ impl<'a, T> ContextBase<'a, T> {
 
     pub(crate) fn resolve_input_value(
         &self,
-        value: Positioned<InputValue>,
+        value: &Positioned<InputValue>,
     ) -> ServerResult<Option<Value>> {
-        self.query_env.resolve_input_value(value.node, value.pos)
+        self.query_env.resolve_input_value(value)
     }
 
     #[doc(hidden)]
@@ -719,14 +722,11 @@ impl Argument {
     pub(crate) fn find(
         value: Option<&Positioned<InputValue>>,
         variable: &FindVariable<'_>,
+        values: Values<'_>,
         rules: InputRules,
     ) -> Self {
         let mut argument = match value {
-            Some(value) => Self::new(
-                value.pos,
-                resolve_input_value(value.node.clone(), value.pos, variable),
-                rules,
-            ),
+            Some(value) => Self::new(value.pos, read_input_value(value, values, variable), rules),
             None => Self::new(Pos::default(), Ok(None), rules),
         };
         argument.is_absent = argument.value.is_none() && argument.err.is_none();
@@ -758,7 +758,8 @@ impl QueryEnv {
             .iter()
             .find(|(it, _)| it.node.as_str() == name)
             .map(|(_, value)| value);
-        Argument::find(value, &|name, pos| self.var_value(name, pos), rules)
+        let variable = |name: &str, pos| self.var_value(name, pos);
+        Argument::find(value, &variable, self.values(), rules)
     }
 
     /// All arguments as one object.
@@ -767,7 +768,7 @@ impl QueryEnv {
         for (name, value) in arguments {
             // Skip omitted variable-backed arguments so input objects can observe
             // `Undefined`.
-            if let Some(value) = self.resolve_input_value(value.node.clone(), value.pos)? {
+            if let Some(value) = self.resolve_input_value(value)? {
                 object.insert(name.node.clone(), value);
             }
         }
@@ -785,25 +786,36 @@ impl QueryEnv {
 
         // Preserve omitted variables as `None`; only explicit variable defaults become
         // values.
-        Ok(self
+        let value = self
             .variables
             .get(&def.node.name.node)
-            .cloned()
-            .or_else(|| {
-                def.node
-                    .default_value
-                    .as_ref()
-                    .map(|value| value.node.clone())
-            }))
+            .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
+        if let Some(value) = value {
+            self.values().read(value, pos)?;
+        }
+        Ok(value.cloned())
     }
 
-    fn resolve_input_value(&self, value: InputValue, pos: Pos) -> ServerResult<Option<Value>> {
-        resolve_input_value(value, pos, &|name, pos| self.var_value(name, pos))
+    fn values(&self) -> Values<'_> {
+        Values::new(self.spent(), self.0.max_values)
+    }
+
+    fn resolve_input_value(&self, value: &Positioned<InputValue>) -> ServerResult<Option<Value>> {
+        read_input_value(value, self.values(), &|name, pos| self.var_value(name, pos))
     }
 }
 
 /// Gives the value of a variable, `None` if the request leaves it out.
 type FindVariable<'a> = dyn Fn(&str, Pos) -> ServerResult<Option<Value>> + 'a;
+
+fn read_input_value(
+    value: &Positioned<InputValue>,
+    values: Values<'_>,
+    variable: &FindVariable<'_>,
+) -> ServerResult<Option<Value>> {
+    values.read_literal(&value.node, value.pos)?;
+    resolve_input_value(value.node.clone(), value.pos, variable)
+}
 
 fn resolve_input_value(
     value: InputValue,
@@ -1027,7 +1039,7 @@ impl<'a> SelectionField<'a> {
             let mut arguments = Vec::with_capacity(directive.arguments.len());
             for (name, value) in &directive.arguments {
                 // Preserve omission when exposing directive arguments through the context API.
-                if let Some(resolved_value) = self.context.resolve_input_value(value.clone())? {
+                if let Some(resolved_value) = self.context.resolve_input_value(value)? {
                     arguments.push((name.clone(), value.position_node(resolved_value)));
                 }
             }
@@ -1046,7 +1058,7 @@ impl<'a> SelectionField<'a> {
         let mut arguments = Vec::with_capacity(self.field.arguments.len());
         for (name, value) in &self.field.arguments {
             // Preserve omission when exposing field arguments through the context API.
-            if let Some(value) = self.context.resolve_input_value(value.clone())? {
+            if let Some(value) = self.context.resolve_input_value(value)? {
                 arguments.push((name.node.clone(), value));
             }
         }

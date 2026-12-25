@@ -986,6 +986,15 @@ follows the specification now:
   10 KB of aliases for a field that fails were answered with 92 MB for 1,000 items.
   The last error has the code `ErrorCode::TooManyExecutionErrors` if others are
   left out, and `limit_execution_errors` changes the number.
+- The fields of a request read at most 2,000,000 input values more than it has
+  itself, and so do the requests of a batch together. A variable is copied wherever
+  it is used: 65 KB with one list in 4,000 places took 4.7 GB. A field that needs
+  more has an error with the code `ErrorCode::TooManyInputValues`, and
+  `limit_input_values` of the schema builders changes the number. Text counts for
+  each 64 bytes, and an input object for each 4 fields of its type.
+- What is wrong with an input object is said for its fields in the order in which
+  they are written, then for a field that is missing, and then for one that its type
+  does not have. A type with a lot of fields takes less time for an object with few.
 - The arguments of a document in the cache are only checked again if a variable is
   part of the literal of a scalar.
 - Null for a nullable variable is an error of the field if it does not fit the

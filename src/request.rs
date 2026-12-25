@@ -73,6 +73,10 @@ pub struct Request {
     /// What the requests of its batch use up together.
     #[serde(skip)]
     pub(crate) batch: Option<Arc<Spent>>,
+
+    /// How long the query was, once it is taken for the cache.
+    #[serde(skip)]
+    pub(crate) query_bytes: u32,
 }
 
 /// What a request has in JSON.
@@ -136,6 +140,7 @@ impl Request {
             queries_only: false,
             response_format: ResponseFormat::default(),
             batch: None,
+            query_bytes: 0,
         }
     }
 
