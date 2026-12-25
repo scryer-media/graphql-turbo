@@ -34,6 +34,8 @@ A value that `parse` refuses is an error of the request, and nothing of the requ
 
 If that takes long, write `ScalarType::check` too. It gets the value without a copy of it, and says why it is not one of the scalar. What it does not find is found by `parse`, and is an error of the field.
 
+A value in the query may be an object or a list with variables in it, as `{ from: $start }` for a scalar that takes any JSON. It is checked with the values that the variables have in this request, so the same query may be refused for one request and not for another. If one of the variables has no value, nothing is checked before the request runs. Its key is left out of the object, and an error in the rest is that of the field.
+
 ## Dates and times
 
 `DateTime` is an instant with an offset from UTC, as text in the format of RFC 3339. No feature has to be turned on for it:

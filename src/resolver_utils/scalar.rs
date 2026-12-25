@@ -32,15 +32,15 @@ use crate::{
 /// ```
 ///
 /// An `Int` has 32 bits, and a larger `i64` or `u64` in a response is an error.
-/// A scalar of your own can have more:
+/// [`Long`](crate::Long) has 64, and so can a scalar of your own:
 ///
 /// ```rust
 /// use graphql_turbo::*;
 ///
-/// /// A whole number of 64 bits.
+/// /// A size in bytes.
 /// #[derive(NewType)]
-/// #[graphql(name = "Long")]
-/// struct Long(i64);
+/// #[graphql(name = "FileSize")]
+/// struct FileSize(i64);
 /// ```
 pub trait ScalarType: Sized + Send {
     /// Parse a scalar value.

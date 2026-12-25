@@ -278,3 +278,26 @@ fn a_default_is_checked() {
         "{err:?}"
     );
 }
+
+/// The value of a scalar may be an object in the query, with variables in it.
+#[tokio::test]
+async fn variables_in_the_value_of_a_scalar() {
+    let request = |variables| {
+        Request::new("query ($n: Int) { map(of: { a: 1, b: $n }) }")
+            .variables(Variables::from_value(variables))
+    };
+    let response = schema().execute(request(value!({ "n": 2 }))).await;
+    assert_eq!(response.data, value!({ "map": 2 }));
+
+    // Checked with the values of the variables.
+    let err = refused(request(value!({ "n": null }))).await;
+    assert_eq!(err.code, Some(ErrorCode::BadUserInput));
+
+    // Without one, its key is left out, and the rest is up to the field.
+    let response = schema().execute(request(value!({}))).await;
+    assert_eq!(response.data, value!({ "map": 1 }));
+    let query = "query ($n: Int) { map(of: { a: \"x\", b: $n }) }";
+    let response = schema().execute(query).await;
+    assert_eq!(response.data, value!({ "map": null }));
+    assert_eq!(response.errors.len(), 1);
+}
