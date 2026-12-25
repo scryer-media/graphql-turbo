@@ -1,26 +1,34 @@
-use std::{convert::Infallible, future::Future, str::FromStr, time::Duration};
+use std::{
+    convert::Infallible,
+    future::Future,
+    pin::{Pin, pin},
+    str::FromStr,
+    time::Duration,
+};
 
 use axum::{
     Error,
-    body::{Body, HttpBody},
+    body::{Body, Bytes, HttpBody},
     extract::{
         FromRequestParts, WebSocketUpgrade,
-        ws::{CloseFrame, Message},
+        ws::{CloseFrame, Message, WebSocket},
     },
     http::{self, Request, Response, StatusCode, request::Parts},
     response::IntoResponse,
 };
 use futures_util::{
-    Sink, SinkExt, Stream, StreamExt, future,
+    FutureExt, Sink, Stream, StreamExt,
     future::BoxFuture,
+    ready,
     stream::{SplitSink, SplitStream},
 };
 use graphql_turbo::{
     Data, Executor, Result, Value,
     futures_util::task::{Context, Poll},
     http::{
-        ALL_WEBSOCKET_PROTOCOLS, DefaultOnConnInitType, DefaultOnPingType, WebSocketProtocols,
-        WsMessage, default_on_connection_init, default_on_ping,
+        ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, DefaultOnConnInitType,
+        DefaultOnPingType, WebSocketProtocols, WsMessage, default_on_connection_init,
+        default_on_ping,
     },
     runtime::TokioTimer,
 };
@@ -96,35 +104,44 @@ where
 
     fn call(&mut self, req: Request<B>) -> Self::Future {
         let executor = self.executor.clone();
-
-        Box::pin(async move {
-            let (mut parts, _body) = req.into_parts();
-
-            let protocol = match GraphQLProtocol::from_request_parts(&mut parts, &()).await {
-                Ok(protocol) => protocol,
-                Err(err) => return Ok(err.into_response()),
-            };
-            let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
-                Ok(upgrade) => upgrade,
-                Err(err) => return Ok(err.into_response()),
-            };
-
-            let executor = executor.clone();
-
-            #[cfg(feature = "tracing")]
-            let span = Span::current();
-
-            let resp = upgrade
-                .protocols(ALL_WEBSOCKET_PROTOCOLS)
-                .on_upgrade(move |stream| {
-                    let task = GraphQLWebSocket::new(stream, executor, protocol).serve();
-                    #[cfg(feature = "tracing")]
-                    let task = task.instrument(span);
-                    task
-                });
-            Ok(resp.into_response())
-        })
+        let serve = move |stream, protocol| {
+            GraphQLWebSocket::new(stream, executor, protocol)
+                .serve()
+                .boxed()
+        };
+        upgrade(req.into_parts().0, Box::new(serve))
     }
+}
+
+type Serve = Box<dyn FnOnce(WebSocket, GraphQLProtocol) -> BoxFuture<'static, ()> + Send>;
+
+fn upgrade(
+    mut parts: Parts,
+    serve: Serve,
+) -> BoxFuture<'static, Result<Response<Body>, Infallible>> {
+    Box::pin(async move {
+        let protocol = match GraphQLProtocol::from_request_parts(&mut parts, &()).await {
+            Ok(protocol) => protocol,
+            Err(err) => return Ok(err.into_response()),
+        };
+        let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+            Ok(upgrade) => upgrade,
+            Err(err) => return Ok(err.into_response()),
+        };
+
+        #[cfg(feature = "tracing")]
+        let span = Span::current();
+
+        let resp = upgrade
+            .protocols(ALL_WEBSOCKET_PROTOCOLS)
+            .on_upgrade(move |stream| {
+                let task = serve(stream, protocol);
+                #[cfg(feature = "tracing")]
+                let task = task.instrument(span);
+                task
+            });
+        Ok(resp.into_response())
+    })
 }
 
 /// A Websocket connection for GraphQL subscription.
@@ -137,6 +154,7 @@ pub struct GraphQLWebSocket<Sink, Stream, E, OnConnInit, OnPing> {
     on_ping: OnPing,
     protocol: GraphQLProtocol,
     keepalive_timeout: Option<Duration>,
+    connection_init_timeout: Option<Duration>,
 }
 
 impl<S, E>
@@ -180,6 +198,7 @@ where
             on_ping: default_on_ping,
             protocol,
             keepalive_timeout: None,
+            connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
         }
     }
 }
@@ -226,6 +245,7 @@ where
             on_ping: self.on_ping,
             protocol: self.protocol,
             keepalive_timeout: self.keepalive_timeout,
+            connection_init_timeout: self.connection_init_timeout,
         }
     }
 
@@ -252,15 +272,27 @@ where
             on_ping: callback,
             protocol: self.protocol,
             keepalive_timeout: self.keepalive_timeout,
+            connection_init_timeout: self.connection_init_timeout,
         }
     }
 
-    /// Sets a timeout for receiving an acknowledgement of the keep-alive ping.
+    /// Sets how long a client can take to initialise the connection before it is
+    /// closed. The default is [`DEFAULT_CONNECTION_INIT_TIMEOUT`], and `None`
+    /// waits without an end.
+    #[must_use]
+    pub fn connection_init_timeout(self, timeout: impl Into<Option<Duration>>) -> Self {
+        Self {
+            connection_init_timeout: timeout.into(),
+            ..self
+        }
+    }
+
+    /// Sets how a connection that is no longer used is noticed.
     ///
-    /// If the ping is not acknowledged within the timeout, the connection will
-    /// be closed.
-    ///
-    /// NOTE: Only used for the `graphql-ws` protocol.
+    /// With the `graphql-transport-ws` protocol the connection is closed if no
+    /// message of the client comes in this time. With the older `graphql-ws`
+    /// protocol the server sends a keep-alive message after it accepted the
+    /// connection, and then each time this time has passed.
     #[must_use]
     pub fn keepalive_timeout(self, timeout: impl Into<Option<Duration>>) -> Self {
         Self {
@@ -270,41 +302,252 @@ where
     }
 
     /// Processing subscription requests.
-    pub async fn serve(self) {
-        let input = self
-            .stream
-            .take_while(|res| future::ready(res.is_ok()))
-            .map(Result::unwrap)
-            .filter_map(|msg| {
-                if let Message::Text(_) | Message::Binary(_) = msg {
-                    future::ready(Some(msg))
-                } else {
-                    future::ready(None)
-                }
-            })
-            .map(Message::into_data);
-
-        let stream =
-            graphql_turbo::http::WebSocket::new(self.executor.clone(), input, self.protocol.0)
+    pub async fn serve(self)
+    where
+        Sink: Send,
+        Stream: Send,
+    {
+        let input = pin!(self.stream);
+        let sink = pin!(self.sink);
+        let output = pin!(
+            graphql_turbo::http::WebSocket::new(self.executor, Input(input), self.protocol.0)
                 .connection_data(self.data)
                 .on_connection_init(self.on_connection_init)
-                .on_ping(self.on_ping.clone())
+                .on_ping(self.on_ping)
                 .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout)
-                .map(|msg| match msg {
-                    WsMessage::Text(text) => Message::Text(text.into()),
-                    WsMessage::Close(code, status) => Message::Close(Some(CloseFrame {
-                        code,
-                        reason: status.into(),
-                    })),
-                });
+                .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout)
+        );
+        Forward {
+            output,
+            sink,
+            message: None,
+            is_sending: false,
+        }
+        .await;
+    }
+}
 
-        let sink = self.sink;
-        futures_util::pin_mut!(stream, sink);
+// An application has its own copy of what is generic over its executor, its
+// callbacks or its socket. So the sides of a connection are used without their
+// types.
 
-        while let Some(item) = stream.next().await {
-            if sink.send(item).await.is_err() {
-                break;
+/// The messages of the client.
+struct Input<'a>(Pin<&'a mut (dyn Stream<Item = Result<Message, Error>> + Send + 'a)>);
+
+impl Stream for Input<'_> {
+    type Item = Bytes;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        loop {
+            match ready!(self.0.as_mut().poll_next(cx)) {
+                Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
+                    return Poll::Ready(Some(msg.into_data()));
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => return Poll::Ready(None),
             }
         }
+    }
+}
+
+/// A sink whose errors only say that it is of no use any more.
+trait Output {
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Closed>>;
+
+    fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Closed>;
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Closed>>;
+}
+
+struct Closed;
+
+impl<S: Sink<Message>> Output for S {
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Closed>> {
+        Sink::poll_ready(self, cx).map_err(|_| Closed)
+    }
+
+    fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Closed> {
+        Sink::start_send(self, message).map_err(|_| Closed)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Closed>> {
+        Sink::poll_flush(self, cx).map_err(|_| Closed)
+    }
+}
+
+/// Sends the messages of the server, each once the one before it is out, until
+/// there are no more or the client is gone.
+struct Forward<'a> {
+    output: Pin<&'a mut (dyn Stream<Item = WsMessage> + Send + 'a)>,
+    sink: Pin<&'a mut (dyn Output + Send + 'a)>,
+    /// The message that waits for the sink.
+    message: Option<Message>,
+    /// Whether the last message is not out yet.
+    is_sending: bool,
+}
+
+impl Forward<'_> {
+    fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Closed>> {
+        if !self.is_sending {
+            return Poll::Ready(Ok(()));
+        }
+        if self.message.is_some() {
+            ready!(self.sink.as_mut().poll_ready(cx))?;
+            if let Some(message) = self.message.take() {
+                self.sink.as_mut().start_send(message)?;
+            }
+        }
+        ready!(self.sink.as_mut().poll_flush(cx))?;
+        self.is_sending = false;
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl Future for Forward<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        loop {
+            if ready!(self.poll_send(cx)).is_err() {
+                return Poll::Ready(());
+            }
+            match ready!(self.output.as_mut().poll_next(cx)) {
+                Some(msg) => {
+                    self.message = Some(message(msg));
+                    self.is_sending = true;
+                }
+                None => return Poll::Ready(()),
+            }
+        }
+    }
+}
+
+fn message(msg: WsMessage) -> Message {
+    match msg {
+        WsMessage::Text(text) => Message::Text(text.into()),
+        WsMessage::Close(code, reason) => Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.into(),
+        })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use futures_util::{stream, task::noop_waker};
+    use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+
+    use super::*;
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            10
+        }
+    }
+
+    /// Is busy every other time it is asked, and fails after `limit` messages.
+    #[derive(Clone)]
+    struct SlowSink {
+        sent: Arc<Mutex<Vec<String>>>,
+        limit: usize,
+        is_busy: bool,
+        is_flushed: bool,
+    }
+
+    impl SlowSink {
+        fn poll(&mut self) -> Poll<Result<(), ()>> {
+            self.is_busy = !self.is_busy;
+            if self.is_busy {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+
+    impl Sink<Message> for SlowSink {
+        type Error = ();
+
+        fn poll_ready(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            assert!(self.is_flushed);
+            if self.sent.lock().unwrap().len() == self.limit {
+                return Poll::Ready(Err(()));
+            }
+            self.poll()
+        }
+
+        fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), ()> {
+            self.is_flushed = false;
+            let text = message.into_text().unwrap();
+            self.sent.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            ready!(self.poll())?;
+            self.is_flushed = true;
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), ()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// What a client gets for a query, and whether the connection ended then.
+    fn answers(limit: usize) -> (Vec<String>, bool) {
+        let messages = [
+            Message::Ping(Bytes::new()),
+            Message::Text(r#"{"type":"connection_init"}"#.into()),
+            Message::Binary(
+                r#"{"type":"subscribe","id":"1","payload":{"query":"{ value }"}}"#.into(),
+            ),
+        ];
+        let sink = SlowSink {
+            sent: Arc::default(),
+            limit,
+            is_busy: false,
+            is_flushed: true,
+        };
+        let sent = sink.sent.clone();
+        let mut serve = pin!(
+            GraphQLWebSocket::new_with_pair(
+                sink,
+                stream::iter(messages.map(Ok)).chain(stream::pending()),
+                Schema::new(Query, EmptyMutation, EmptySubscription).unwrap(),
+                GraphQLProtocol(WebSocketProtocols::GraphQLWS),
+            )
+            .serve()
+        );
+        let waker = noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        let ended = (0..100).any(|_| serve.as_mut().poll(&mut cx).is_ready());
+        let sent = sent.lock().unwrap().clone();
+        (sent, ended)
+    }
+
+    #[tokio::test]
+    async fn test_waits_for_a_slow_client() {
+        let expected = [
+            r#"{"type":"connection_ack"}"#,
+            r#"{"type":"next","id":"1","payload":{"data":{"value":10}}}"#,
+            r#"{"type":"complete","id":"1"}"#,
+        ];
+        assert_eq!(
+            answers(usize::MAX),
+            (expected.map(String::from).to_vec(), false)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_ends_when_the_client_is_gone() {
+        let (sent, ended) = answers(1);
+        assert_eq!(sent, [r#"{"type":"connection_ack"}"#]);
+        assert!(ended);
     }
 }

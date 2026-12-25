@@ -75,7 +75,7 @@ mod time_tests {
 
     #[tokio::test]
     async fn what_has_no_text_is_an_error_at_its_field() {
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let response = schema.execute("{ date old }").await;
         assert_eq!(response.data, value!({ "date": "2024-02-29", "old": null }));
         assert_eq!(response.errors.len(), 1, "{:?}", response.errors);

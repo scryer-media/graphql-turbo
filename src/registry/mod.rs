@@ -1,4 +1,5 @@
 mod cache_control;
+mod check;
 mod export_sdl;
 #[allow(unsafe_code)]
 mod static_desc;
@@ -7,11 +8,12 @@ mod stringify_exec_doc;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    fmt::{self, Display, Formatter, Write},
+    fmt::{self, Display, Formatter},
     sync::Arc,
 };
 
 pub use cache_control::CacheControl;
+pub use check::SchemaError;
 pub use export_sdl::SDLExportOptions;
 use indexmap::{map::IndexMap, set::IndexSet};
 #[doc(hidden)]
@@ -92,9 +94,11 @@ impl MetaTypeName<'_> {
     #[inline]
     pub fn is_subtype(&self, sub: &MetaTypeName<'_>) -> bool {
         match (self, sub) {
-            (MetaTypeName::NonNull(super_type), MetaTypeName::NonNull(sub_type))
-            | (MetaTypeName::Named(super_type), MetaTypeName::NonNull(sub_type)) => {
+            (MetaTypeName::NonNull(super_type), MetaTypeName::NonNull(sub_type)) => {
                 MetaTypeName::create(super_type).is_subtype(&MetaTypeName::create(sub_type))
+            }
+            (_, MetaTypeName::NonNull(sub_type)) => {
+                self.is_subtype(&MetaTypeName::create(sub_type))
             }
             (MetaTypeName::Named(super_type), MetaTypeName::Named(sub_type)) => {
                 super_type == sub_type
@@ -204,17 +208,22 @@ pub enum Deprecation {
     },
 }
 
+const DEFAULT_DEPRECATION_REASON: &str = "No longer supported";
+
 impl Deprecation {
     #[inline]
     pub fn is_deprecated(&self) -> bool {
         matches!(self, Deprecation::Deprecated { .. })
     }
 
+    /// The reason, or the default of the directive if there is none.
     #[inline]
     pub fn reason(&self) -> Option<&str> {
         match self {
             Deprecation::NoDeprecated => None,
-            Deprecation::Deprecated { reason } => reason.as_deref(),
+            Deprecation::Deprecated { reason } => {
+                Some(reason.as_deref().unwrap_or(DEFAULT_DEPRECATION_REASON))
+            }
         }
     }
 }
@@ -499,19 +508,6 @@ impl MetaTypeId {
                 directive_invocations: vec![],
             },
         }
-    }
-}
-
-impl Display for MetaTypeId {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            MetaTypeId::Scalar => "Scalar",
-            MetaTypeId::Object => "Object",
-            MetaTypeId::Interface => "Interface",
-            MetaTypeId::Union => "Union",
-            MetaTypeId::Enum => "Enum",
-            MetaTypeId::InputObject => "InputObject",
-        })
     }
 }
 
@@ -1230,57 +1226,15 @@ pub struct MetaDirective {
     pub composable: Option<Text>,
 }
 
-impl MetaDirective {
-    pub(crate) fn sdl(&self, options: &SDLExportOptions) -> String {
-        let mut sdl = String::new();
-
-        if let Some(description) = &self.description {
-            self::export_sdl::write_description(&mut sdl, options, 0, description);
-        }
-
-        write!(sdl, "directive @{}", self.name).ok();
-
-        if !self.args.is_empty() {
-            let args = self
-                .args
-                .values()
-                .map(|value| self.argument_sdl(value))
-                .collect::<Vec<_>>()
-                .join(", ");
-            write!(sdl, "({})", args).ok();
-        }
-        let locations = self
-            .locations
-            .iter()
-            .map(|location| location.to_value().to_string())
-            .collect::<Vec<_>>()
-            .join(" | ");
-
-        if self.is_repeatable {
-            write!(sdl, " repeatable").ok();
-        }
-
-        write!(sdl, " on {}", locations).ok();
-        sdl
-    }
-
-    pub(crate) fn argument_sdl(&self, argument: &MetaInputValue) -> String {
-        let argument_default = match &argument.default_value {
-            Some(default) => format!(" = {default}"),
-            None => String::new(),
-        };
-
-        let mut sdl = format!("{}: {}{}", argument.name, argument.ty, argument_default);
-        for directive in &argument.directive_invocations {
-            write!(sdl, " {}", directive.sdl()).ok();
-        }
-        sdl
-    }
-}
-
 /// A type registry for build schemas
 #[derive(Default)]
 pub struct Registry {
+    /// The description of the schema.
+    pub description: Option<Text>,
+    /// The seconds that fields may be cached which need a max age and have none.
+    pub default_max_age: Option<u32>,
+    /// Whether anything in the schema says how long it may be cached.
+    pub(crate) uses_cache_control: bool,
     pub types: BTreeMap<Text, MetaType>,
     pub directives: BTreeMap<Text, MetaDirective>,
     pub implements: HashMap<Text, IndexSet<Text>>,
@@ -1292,6 +1246,8 @@ pub struct Registry {
     pub federation_subscription: bool,
     pub ignore_name_conflicts: HashSet<Text>,
     pub enable_suggestions: bool,
+    /// The first thing that went wrong while the registry was made.
+    pub(crate) error: Option<SchemaError>,
 }
 
 /// Something of a schema that a directive can be used in the definition of.
@@ -1382,7 +1338,7 @@ impl Registry {
                             "A reason for why it is deprecated, formatted using Markdown syntax"
                                 .into(),
                         ),
-                        ty: Text::Borrowed("String"),
+                        ty: Text::Borrowed("String!"),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: Some(r#""No longer supported""#.into()),
                         visible: None,
@@ -1454,8 +1410,13 @@ impl Registry {
         T: InputType,
         F: FnMut(&mut Registry) -> MetaType,
     {
-        self.create_type(&mut f, T::type_name(), std::any::type_name::<T>(), type_id);
-        T::qualified_type_name()
+        self.create_named(
+            &mut f,
+            type_id,
+            std::any::type_name::<T>(),
+            T::type_name,
+            T::qualified_type_name,
+        )
     }
 
     pub fn create_output_type<T, F>(&mut self, type_id: MetaTypeId, mut f: F) -> Text
@@ -1463,8 +1424,13 @@ impl Registry {
         T: OutputType + ?Sized,
         F: FnMut(&mut Registry) -> MetaType,
     {
-        self.create_type(&mut f, T::type_name(), std::any::type_name::<T>(), type_id);
-        T::qualified_type_name()
+        self.create_named(
+            &mut f,
+            type_id,
+            std::any::type_name::<T>(),
+            T::type_name,
+            T::qualified_type_name,
+        )
     }
 
     pub fn create_subscription_type<T, F>(&mut self, mut f: F) -> Text
@@ -1472,13 +1438,27 @@ impl Registry {
         T: SubscriptionType + ?Sized,
         F: FnMut(&mut Registry) -> MetaType,
     {
-        self.create_type(
+        self.create_named(
             &mut f,
-            T::type_name(),
-            std::any::type_name::<T>(),
             MetaTypeId::Object,
-        );
-        T::qualified_type_name()
+            std::any::type_name::<T>(),
+            T::type_name,
+            T::qualified_type_name,
+        )
+    }
+
+    /// Adds a type unless it is there, and returns its qualified name.
+    #[inline(never)]
+    fn create_named(
+        &mut self,
+        f: &mut dyn FnMut(&mut Registry) -> MetaType,
+        type_id: MetaTypeId,
+        rust_typename: &'static str,
+        name: fn() -> Cow<'static, str>,
+        qualified_name: fn() -> Text,
+    ) -> Text {
+        self.create_type(f, name(), rust_typename, type_id);
+        qualified_name()
     }
 
     pub(crate) fn create_type(
@@ -1495,21 +1475,14 @@ impl Registry {
                         return;
                     }
 
-                    if rust_typename != prev_typename && !self.ignore_name_conflicts.contains(&name)
-                    {
-                        panic!(
-                            "`{}` and `{}` have the same GraphQL name `{}`",
-                            prev_typename, rust_typename, name,
-                        );
-                    }
-
-                    if ty.type_id() != type_id {
-                        panic!(
-                            "Register `{}` as `{}`, but it is already registered as `{}`",
-                            name,
-                            type_id,
-                            ty.type_id()
-                        );
+                    let is_other = rust_typename != prev_typename
+                        && !self.ignore_name_conflicts.contains(&name);
+                    if is_other || ty.type_id() != type_id {
+                        self.error
+                            .get_or_insert_with(|| SchemaError::DuplicateType {
+                                name: name.to_string(),
+                                rust_types: Some([prev_typename, rust_typename]),
+                            });
                     }
                 }
             }
@@ -1524,10 +1497,17 @@ impl Registry {
         }
     }
 
-    pub fn create_fake_output_type<T: OutputType>(&mut self) -> MetaType {
-        T::create_type_info(self);
+    /// Adds a type and returns a copy. Not generic, so that copying one, which is
+    /// long, is compiled once.
+    #[inline(never)]
+    fn create_and_get(
+        &mut self,
+        create: fn(&mut Registry) -> Text,
+        name: fn() -> Cow<'static, str>,
+    ) -> MetaType {
+        create(self);
         self.types
-            .get(&*T::type_name())
+            .get(&*name())
             .cloned()
             .expect("You definitely encountered a bug!")
     }
@@ -1593,20 +1573,16 @@ impl Registry {
         };
     }
 
+    pub fn create_fake_output_type<T: OutputType>(&mut self) -> MetaType {
+        self.create_and_get(T::create_type_info, T::type_name)
+    }
+
     pub fn create_fake_input_type<T: InputType>(&mut self) -> MetaType {
-        T::create_type_info(self);
-        self.types
-            .get(&*T::type_name())
-            .cloned()
-            .expect("You definitely encountered a bug!")
+        self.create_and_get(T::create_type_info, T::type_name)
     }
 
     pub fn create_fake_subscription_type<T: SubscriptionType>(&mut self) -> MetaType {
-        T::create_type_info(self);
-        self.types
-            .get(&*T::type_name())
-            .cloned()
-            .expect("You definitely encountered a bug!")
+        self.create_and_get(T::create_type_info, T::type_name)
     }
 
     /// Whether a directive is not there yet. From then on it is, until
@@ -1632,11 +1608,8 @@ impl Registry {
     /// arguments, in the type of one, or in a directive that is there. It is
     /// where the last use on the way back to it is, such as `@directive(argument:)`
     /// or `Type.field`.
-    // The check of the whole schema, which has the type for such errors, is to
-    // report it.
-    #[doc(hidden)]
     #[must_use]
-    pub fn directive_cycle(&self) -> Option<String> {
+    fn directive_cycle(&self) -> Option<String> {
         self.directives.keys().find_map(|directive| {
             let mut seen = HashSet::new();
             let mut left = vec![Defined::Directive(directive)];
@@ -1718,6 +1691,42 @@ impl Registry {
         .unwrap_or_default()
     }
 
+    /// A type says that it implements an interface, and not which interfaces that
+    /// one implements. A schema has to name them all, and the objects that an
+    /// interface can be do not include other interfaces.
+    pub(crate) fn inherit_interfaces(&mut self) {
+        let mut objects = Vec::new();
+        for (name, ty) in &self.types {
+            let Some(own) = self.implements.get(name) else {
+                continue;
+            };
+            let mut all = own.clone();
+            let mut idx = 0;
+            while let Some(interface) = all.get_index(idx) {
+                if let Some(inherited) = self.implements.get(interface) {
+                    all.extend(inherited.iter().cloned().collect::<Vec<_>>());
+                }
+                idx += 1;
+            }
+            objects.push((name.clone(), matches!(ty, MetaType::Object { .. }), all));
+        }
+
+        for (name, is_object, interfaces) in objects {
+            for interface in &interfaces {
+                if let Some(MetaType::Interface { possible_types, .. }) =
+                    self.types.get_mut(interface)
+                {
+                    if is_object {
+                        possible_types.insert(name.clone());
+                    } else {
+                        possible_types.shift_remove(&name);
+                    }
+                }
+            }
+            self.implements.insert(name, interfaces);
+        }
+    }
+
     pub fn add_directive(&mut self, directive: MetaDirective) {
         self.directives.insert(directive.name.clone(), directive);
     }
@@ -1795,6 +1804,39 @@ impl Registry {
         }
     }
 
+    /// Finds out whether responses say how long they may be cached.
+    pub(crate) fn find_cache_control(&mut self) {
+        let none = CacheControl::default();
+        self.uses_cache_control = self.default_max_age.is_some()
+            || self.types.values().any(|ty| {
+                let of_type = match ty {
+                    MetaType::Object { cache_control, .. } => *cache_control,
+                    _ => none,
+                };
+                let mut fields = ty.fields().into_iter().flat_map(IndexMap::values);
+                of_type != none || fields.any(|field| field.cache_control != none)
+            });
+    }
+
+    /// What holds for a field that has to have a max age, and has none.
+    pub(crate) fn max_age_if_unset(&self) -> CacheControl {
+        let max_age = match self.default_max_age {
+            None | Some(0) => CacheControl::NO_STORE,
+            Some(seconds) => i32::try_from(seconds).unwrap_or(i32::MAX),
+        };
+        CacheControl {
+            public: true,
+            max_age,
+        }
+    }
+
+    /// Whether operations start at this object.
+    pub(crate) fn is_root(&self, name: &str) -> bool {
+        self.query_type == name
+            || self.mutation_type.as_deref() == Some(name)
+            || self.subscription_type.as_deref() == Some(name)
+    }
+
     pub(crate) fn has_entities(&self) -> bool {
         self.types.values().any(|ty| match ty {
             MetaType::Object {
@@ -1809,30 +1851,49 @@ impl Registry {
         })
     }
 
+    /// The objects that a representation can name. Objects of an interface with
+    /// `@key` are among them, as its entity resolver returns one of those.
+    fn entities(&self) -> IndexSet<Text> {
+        let mut entities = IndexSet::new();
+        for ty in self.types.values() {
+            match ty {
+                MetaType::Object {
+                    name,
+                    keys: Some(keys),
+                    resolvable: true,
+                    ..
+                } if !keys.is_empty() => {
+                    entities.insert(name.clone());
+                }
+                MetaType::Interface {
+                    keys: Some(keys),
+                    possible_types,
+                    ..
+                } if !keys.is_empty() => {
+                    let objects = possible_types.iter().filter(|name| {
+                        matches!(
+                            self.types.get(*name),
+                            Some(MetaType::Object {
+                                resolvable: true,
+                                ..
+                            })
+                        )
+                    });
+                    entities.extend(objects.cloned());
+                }
+                _ => {}
+            }
+        }
+        entities
+    }
+
     /// Each type annotated with @key should be added to the _Entity union.
     /// If no types are annotated with the key directive, then the _Entity union
     /// and Query._entities field should be removed from the schema.
     ///
     /// [Reference](https://www.apollographql.com/docs/federation/federation-spec/#resolve-requests-for-entities).
     fn create_entity_type_and_root_field(&mut self) {
-        let possible_types: IndexSet<Text> = self
-            .types
-            .values()
-            .filter_map(|ty| match ty {
-                MetaType::Object {
-                    name,
-                    keys: Some(keys),
-                    resolvable: true,
-                    ..
-                } if !keys.is_empty() => Some(name.clone()),
-                MetaType::Interface {
-                    name,
-                    keys: Some(keys),
-                    ..
-                } if !keys.is_empty() => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
+        let possible_types = self.entities();
 
         if let MetaType::Object { fields, .. } = self
             .types
@@ -1935,7 +1996,7 @@ impl Registry {
                         "Access the current type schema of this server.",
                     )),
                     args: Default::default(),
-                    ty: Text::Borrowed("__Schema"),
+                    ty: Text::Borrowed("__Schema!"),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -2013,7 +2074,7 @@ impl Registry {
                             name: Text::Borrowed("sdl"),
                             description: None,
                             args: Default::default(),
-                            ty: Text::Borrowed("String"),
+                            ty: Text::Borrowed("String!"),
                             deprecation: Default::default(),
                             cache_control: Default::default(),
                             external: false,
@@ -2112,34 +2173,34 @@ impl Registry {
         let mut unused_types = BTreeSet::new();
 
         fn traverse_field<'a>(
-            types: &'a BTreeMap<Text, MetaType>,
+            registry: &'a Registry,
             used_types: &mut BTreeSet<&'a str>,
             field: &'a MetaField,
         ) {
             traverse_type(
-                types,
+                registry,
                 used_types,
                 MetaTypeName::concrete_typename(&field.ty),
             );
             for arg in field.args.values() {
-                traverse_input_value(types, used_types, arg);
+                traverse_input_value(registry, used_types, arg);
             }
         }
 
         fn traverse_input_value<'a>(
-            types: &'a BTreeMap<Text, MetaType>,
+            registry: &'a Registry,
             used_types: &mut BTreeSet<&'a str>,
             input_value: &'a MetaInputValue,
         ) {
             traverse_type(
-                types,
+                registry,
                 used_types,
                 MetaTypeName::concrete_typename(&input_value.ty),
             );
         }
 
         fn traverse_type<'a>(
-            types: &'a BTreeMap<Text, MetaType>,
+            registry: &'a Registry,
             used_types: &mut BTreeSet<&'a str>,
             type_name: &'a str,
         ) {
@@ -2147,12 +2208,15 @@ impl Registry {
                 return;
             }
 
-            if let Some(ty) = types.get(type_name) {
+            if let Some(ty) = registry.types.get(type_name) {
                 used_types.insert(type_name);
+                for name in registry.implements.get(type_name).into_iter().flatten() {
+                    traverse_type(registry, used_types, name);
+                }
                 match ty {
                     MetaType::Object { fields, .. } => {
                         for field in fields.values() {
-                            traverse_field(types, used_types, field);
+                            traverse_field(registry, used_types, field);
                         }
                     }
                     MetaType::Interface {
@@ -2161,20 +2225,20 @@ impl Registry {
                         ..
                     } => {
                         for field in fields.values() {
-                            traverse_field(types, used_types, field);
+                            traverse_field(registry, used_types, field);
                         }
                         for type_name in possible_types.iter() {
-                            traverse_type(types, used_types, type_name);
+                            traverse_type(registry, used_types, type_name);
                         }
                     }
                     MetaType::Union { possible_types, .. } => {
                         for type_name in possible_types.iter() {
-                            traverse_type(types, used_types, type_name);
+                            traverse_type(registry, used_types, type_name);
                         }
                     }
                     MetaType::InputObject { input_fields, .. } => {
                         for field in input_fields.values() {
-                            traverse_input_value(types, used_types, field);
+                            traverse_input_value(registry, used_types, field);
                         }
                     }
                     _ => {}
@@ -2184,7 +2248,7 @@ impl Registry {
 
         for directive in self.directives.values() {
             for arg in directive.args.values() {
-                traverse_input_value(&self.types, &mut used_types, arg);
+                traverse_input_value(self, &mut used_types, arg);
             }
         }
 
@@ -2193,7 +2257,7 @@ impl Registry {
             .chain(self.mutation_type.iter())
             .chain(self.subscription_type.iter())
         {
-            traverse_type(&self.types, &mut used_types, type_name);
+            traverse_type(self, &mut used_types, type_name);
         }
 
         for ty in self.types.values().filter(|ty| match ty {
@@ -2205,7 +2269,7 @@ impl Registry {
             } => !keys.is_empty(),
             _ => false,
         }) {
-            traverse_type(&self.types, &mut used_types, ty.name());
+            traverse_type(self, &mut used_types, ty.name());
         }
 
         for ty in self.types.values() {
@@ -2225,7 +2289,7 @@ impl Registry {
 
         fn traverse_field<'a>(
             ctx: &Context<'_>,
-            types: &'a BTreeMap<Text, MetaType>,
+            registry: &'a Registry,
             visible_types: &mut HashSet<&'a str>,
             field: &'a MetaField,
         ) {
@@ -2235,18 +2299,18 @@ impl Registry {
 
             traverse_type(
                 ctx,
-                types,
+                registry,
                 visible_types,
                 MetaTypeName::concrete_typename(&field.ty),
             );
             for arg in field.args.values() {
-                traverse_input_value(ctx, types, visible_types, arg);
+                traverse_input_value(ctx, registry, visible_types, arg);
             }
         }
 
         fn traverse_input_value<'a>(
             ctx: &Context<'_>,
-            types: &'a BTreeMap<Text, MetaType>,
+            registry: &'a Registry,
             visible_types: &mut HashSet<&'a str>,
             input_value: &'a MetaInputValue,
         ) {
@@ -2256,7 +2320,7 @@ impl Registry {
 
             traverse_type(
                 ctx,
-                types,
+                registry,
                 visible_types,
                 MetaTypeName::concrete_typename(&input_value.ty),
             );
@@ -2264,7 +2328,7 @@ impl Registry {
 
         fn traverse_type<'a>(
             ctx: &Context<'_>,
-            types: &'a BTreeMap<Text, MetaType>,
+            registry: &'a Registry,
             visible_types: &mut HashSet<&'a str>,
             type_name: &'a str,
         ) {
@@ -2272,16 +2336,19 @@ impl Registry {
                 return;
             }
 
-            if let Some(ty) = types.get(type_name) {
+            if let Some(ty) = registry.types.get(type_name) {
                 if !ty.is_visible(ctx) {
                     return;
                 }
 
                 visible_types.insert(type_name);
+                for name in registry.implements.get(type_name).into_iter().flatten() {
+                    traverse_type(ctx, registry, visible_types, name);
+                }
                 match ty {
                     MetaType::Object { fields, .. } => {
                         for field in fields.values() {
-                            traverse_field(ctx, types, visible_types, field);
+                            traverse_field(ctx, registry, visible_types, field);
                         }
                     }
                     MetaType::Interface {
@@ -2290,20 +2357,20 @@ impl Registry {
                         ..
                     } => {
                         for field in fields.values() {
-                            traverse_field(ctx, types, visible_types, field);
+                            traverse_field(ctx, registry, visible_types, field);
                         }
                         for type_name in possible_types.iter() {
-                            traverse_type(ctx, types, visible_types, type_name);
+                            traverse_type(ctx, registry, visible_types, type_name);
                         }
                     }
                     MetaType::Union { possible_types, .. } => {
                         for type_name in possible_types.iter() {
-                            traverse_type(ctx, types, visible_types, type_name);
+                            traverse_type(ctx, registry, visible_types, type_name);
                         }
                     }
                     MetaType::InputObject { input_fields, .. } => {
                         for field in input_fields.values() {
-                            traverse_input_value(ctx, types, visible_types, field);
+                            traverse_input_value(ctx, registry, visible_types, field);
                         }
                     }
                     _ => {}
@@ -2314,7 +2381,7 @@ impl Registry {
         for directive in self.directives.values() {
             if is_visible(ctx, &directive.visible) {
                 for arg in directive.args.values() {
-                    traverse_input_value(ctx, &self.types, &mut visible_types, arg);
+                    traverse_input_value(ctx, self, &mut visible_types, arg);
                 }
             }
         }
@@ -2324,7 +2391,7 @@ impl Registry {
             .chain(self.mutation_type.iter())
             .chain(self.subscription_type.iter())
         {
-            traverse_type(ctx, &self.types, &mut visible_types, type_name);
+            traverse_type(ctx, self, &mut visible_types, type_name);
         }
 
         for ty in self.types.values().filter(|ty| match ty {
@@ -2336,7 +2403,7 @@ impl Registry {
             } => !keys.is_empty(),
             _ => false,
         }) {
-            traverse_type(ctx, &self.types, &mut visible_types, ty.name());
+            traverse_type(ctx, self, &mut visible_types, ty.name());
         }
 
         for ty in self.types.values() {
@@ -2346,7 +2413,7 @@ impl Registry {
             {
                 for type_name in possible_types.iter() {
                     if visible_types.contains(type_name.as_ref()) {
-                        traverse_type(ctx, &self.types, &mut visible_types, ty.name());
+                        traverse_type(ctx, self, &mut visible_types, ty.name());
                         break;
                     }
                 }
@@ -2357,7 +2424,7 @@ impl Registry {
             .values()
             .filter_map(|ty| {
                 let name = ty.name();
-                if is_system_type(name) || visible_types.contains(name) {
+                if name.starts_with("__") || visible_types.contains(name) {
                     Some(name)
                 } else {
                     None
@@ -2384,10 +2451,7 @@ fn is_system_type(name: &str) -> bool {
 
 #[cfg(test)]
 mod test {
-    use crate::{
-        SDLExportOptions,
-        registry::{__DirectiveLocation, MetaDirective, MetaDirectiveInvocation},
-    };
+    use crate::registry::MetaDirectiveInvocation;
 
     #[test]
     fn test_directive_invocation_dsl() {
@@ -2403,46 +2467,6 @@ mod test {
                 .into(),
             }
             .sdl()
-        )
-    }
-
-    #[test]
-    fn test_repeatable_directive_dsl() {
-        let expected = r#"directive @testDirective repeatable on OBJECT | INTERFACE"#;
-        let export_options = SDLExportOptions::default();
-
-        assert_eq!(
-            expected.to_string(),
-            MetaDirective {
-                name: "testDirective".into(),
-                description: None,
-                locations: vec![__DirectiveLocation::OBJECT, __DirectiveLocation::INTERFACE,],
-                args: Default::default(),
-                is_repeatable: true,
-                visible: None,
-                composable: None,
-            }
-            .sdl(&export_options)
-        )
-    }
-
-    #[test]
-    fn test_non_repeatable_directive_dsl() {
-        let expected = r#"directive @testDirective on OBJECT | INTERFACE"#;
-        let export_options = SDLExportOptions::default();
-
-        assert_eq!(
-            expected.to_string(),
-            MetaDirective {
-                name: "testDirective".into(),
-                description: None,
-                locations: vec![__DirectiveLocation::OBJECT, __DirectiveLocation::INTERFACE,],
-                args: Default::default(),
-                is_repeatable: false,
-                visible: None,
-                composable: None,
-            }
-            .sdl(&export_options)
         )
     }
 }
@@ -2470,10 +2494,10 @@ mod tests {
         }
 
         // Making the schema ends, and the check tells.
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let at = "@right(b:)".to_owned();
         assert_eq!(
-            schema.registry().directive_cycle().as_deref(),
-            Some("@right(b:)")
+            Schema::new(Query, EmptyMutation, EmptySubscription).err(),
+            Some(registry::SchemaError::EndlessDirective { at })
         );
     }
 
@@ -2499,10 +2523,10 @@ mod tests {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let at = "Limits.most".to_owned();
         assert_eq!(
-            schema.registry().directive_cycle().as_deref(),
-            Some("Limits.most")
+            Schema::new(Query, EmptyMutation, EmptySubscription).err(),
+            Some(registry::SchemaError::EndlessDirective { at })
         );
     }
 
@@ -2530,7 +2554,7 @@ mod tests {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let registry = schema.registry();
         assert_eq!(registry.directive_cycle(), None);
         let used = registry.used_in(Defined::Type("Tree"));

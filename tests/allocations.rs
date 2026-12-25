@@ -172,6 +172,7 @@ fn schema() -> Items {
     Schema::build(Query { items }, EmptyMutation, EmptySubscription)
         .document_cache(NonZeroUsize::new(1 << 20).unwrap())
         .finish()
+        .unwrap()
 }
 
 /// The allocations and their bytes for a query that the schema has seen.

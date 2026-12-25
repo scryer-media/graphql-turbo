@@ -50,7 +50,8 @@ pub async fn test_optional_type() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     let query = r#"{
             value1
             value1Ref

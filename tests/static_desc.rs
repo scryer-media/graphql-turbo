@@ -116,7 +116,7 @@ fn derived_types_have_tables() {
 
 #[test]
 fn sdl_from_tables() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let sdl = schema.sdl();
     for expected in [
         "\"\"\"\nAn enum.\n\"\"\"\nenum Color {\n\t\"\"\"\n\tRed.\n\t\"\"\"\n\tRED\n\tCRIMSON @deprecated(reason: \"use red\")\n}",

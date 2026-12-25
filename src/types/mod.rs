@@ -23,7 +23,13 @@ pub use id::ID;
 pub use json::Json;
 pub use made_late::{MadeLate, MakeOutput};
 pub use maybe_undefined::MaybeUndefined;
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use query_root::check_introspection;
 pub(crate) use query_root::{introspection_only, resolve_meta_field};
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
+#[cfg(feature = "tempfile")]
+pub(crate) use upload::FILE_BUFFER;
+#[cfg(feature = "tempfile")]
+pub use upload::UploadFile;
 pub use upload::{Upload, UploadValue};

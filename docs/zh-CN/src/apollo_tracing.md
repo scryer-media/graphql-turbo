@@ -15,6 +15,6 @@ use graphql_turbo::extensions::ApolloTracing;
 
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .extension(ApolloTracing) // 启用 ApolloTracing 扩展
-    .finish();
+    .finish().unwrap();
 
 ```

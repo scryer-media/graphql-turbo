@@ -1,7 +1,6 @@
 use crate::{
-    Positioned,
+    ErrorCode, Positioned,
     parser::types::Field,
-    registry,
     validation::{
         suggestion::make_suggestion,
         visitor::{Visitor, VisitorContext},
@@ -14,28 +13,20 @@ pub struct FieldsOnCorrectType;
 impl<'a> Visitor<'a> for FieldsOnCorrectType {
     fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
         if let Some(parent_type) = ctx.parent_type() {
-            if let Some(registry::MetaType::Union { .. })
-            | Some(registry::MetaType::Interface { .. }) = ctx.parent_type()
-                && field.node.name.node == "__typename"
-            {
-                return;
-            }
-
-            if parent_type
-                .fields()
-                .and_then(|fields| fields.get(field.node.name.node.as_str()))
-                .is_none()
-                && !field
-                    .node
-                    .directives
-                    .iter()
-                    .any(|directive| directive.node.name.node == "ifdef")
-            {
-                ctx.report_error(
+            if !ctx.is_stopped() && ctx.field.is_none() {
+                let introspection = matches!(field.node.name.node.as_str(), "__schema" | "__type")
+                    && parent_type.name() == ctx.registry.query_type;
+                let code = if introspection {
+                    ErrorCode::IntrospectionDisabled
+                } else {
+                    ErrorCode::ValidationFailed
+                };
+                ctx.report_coded_error(
+                    code,
                     vec![field.pos],
                     format!(
                         "Unknown field \"{}\" on type \"{}\".{}",
-                        field.node.name,
+                        crate::echo(&field.node.name),
                         parent_type.name(),
                         if ctx.registry.enable_suggestions {
                             make_suggestion(

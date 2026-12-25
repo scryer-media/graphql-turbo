@@ -1,12 +1,19 @@
+#[cfg(feature = "tempfile")]
+use std::io;
 use std::{borrow::Cow, ops::Deref, sync::Arc};
 
 use futures_util::AsyncRead;
 
 use crate::{
-    Context, InputType, InputValueError, InputValueResult, Value, registry, registry::MetaTypeId,
+    Context, Error, ErrorCode, InputType, InputValueError, InputValueResult, Value, registry,
+    registry::MetaTypeId,
 };
 
 /// A file upload value.
+///
+/// A clone reads the file from where this one stands, and each on its own from
+/// there.
+#[derive(Clone)]
 pub struct UploadValue {
     /// The name of the file.
     pub filename: String,
@@ -14,44 +21,18 @@ pub struct UploadValue {
     pub content_type: Option<String>,
     /// The file data.
     #[cfg(feature = "tempfile")]
-    pub content: std::fs::File,
+    pub content: UploadFile,
     /// The file data.
     #[cfg(not(feature = "tempfile"))]
     pub content: bytes::Bytes,
 }
 
 impl UploadValue {
-    /// Attempt to clone the upload value. This type's `Clone` implementation
-    /// simply calls this and panics on failure.
-    ///
-    /// # Errors
-    ///
-    /// Fails if cloning the inner `File` fails.
-    pub fn try_clone(&self) -> std::io::Result<Self> {
-        #[cfg(feature = "tempfile")]
-        {
-            Ok(Self {
-                filename: self.filename.clone(),
-                content_type: self.content_type.clone(),
-                content: self.content.try_clone()?,
-            })
-        }
-
-        #[cfg(not(feature = "tempfile"))]
-        {
-            Ok(Self {
-                filename: self.filename.clone(),
-                content_type: self.content_type.clone(),
-                content: self.content.clone(),
-            })
-        }
-    }
-
     /// Convert to a `AsyncRead`.
     pub fn into_async_read(self) -> impl AsyncRead + Sync + Send + 'static {
         #[cfg(feature = "tempfile")]
         {
-            blocking::Unblock::new(self.content)
+            blocking::Unblock::with_capacity(FILE_BUFFER, self.content)
         }
 
         #[cfg(not(feature = "tempfile"))]
@@ -61,16 +42,112 @@ impl UploadValue {
     }
 
     /// Returns the size of the file, in bytes.
-    pub fn size(&self) -> std::io::Result<u64> {
+    #[must_use]
+    pub fn size(&self) -> u64 {
         #[cfg(feature = "tempfile")]
         {
-            self.content.metadata().map(|meta| meta.len())
+            self.content.len()
         }
 
         #[cfg(not(feature = "tempfile"))]
         {
-            Ok(self.content.len() as u64)
+            self.content.len() as u64
         }
+    }
+}
+
+/// What is read or written ahead of a file, in bytes.
+#[cfg(feature = "tempfile")]
+pub(crate) const FILE_BUFFER: usize = 256 * 1024;
+
+/// The data of an uploaded file, in a temporary file.
+///
+/// All files of a request are in one temporary file, which is gone once nothing
+/// refers to it any more. This is a part of it, with a position of its own:
+/// clones share the open file, and reading one does not move another.
+#[cfg(feature = "tempfile")]
+#[derive(Debug, Clone)]
+pub struct UploadFile {
+    file: Arc<std::fs::File>,
+    start: u64,
+    len: u64,
+    position: u64,
+}
+
+#[cfg(feature = "tempfile")]
+impl UploadFile {
+    /// All that `file` has now, from its start.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the size of the file cannot be read.
+    pub fn new(file: std::fs::File) -> io::Result<Self> {
+        let len = file.metadata()?.len();
+        Ok(Self::part(Arc::new(file), 0, len))
+    }
+
+    /// The `len` bytes of `file` at `start`.
+    pub(crate) fn part(file: Arc<std::fs::File>, start: u64, len: u64) -> Self {
+        Self {
+            file,
+            start,
+            len,
+            position: 0,
+        }
+    }
+
+    /// The size of the data, in bytes, wherever it is read.
+    #[must_use]
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether there is no data.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+#[cfg(feature = "tempfile")]
+impl io::Read for UploadFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(not(windows))]
+        use std::os::unix::fs::FileExt;
+        #[cfg(windows)]
+        use std::os::windows::fs::FileExt;
+
+        let left = self.len.saturating_sub(self.position);
+        let wanted = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        let Some(buf) = buf.get_mut(..wanted).filter(|buf| !buf.is_empty()) else {
+            return Ok(0);
+        };
+        // The position is within the part, and that is within the file.
+        let at = self.start + self.position;
+        #[cfg(not(windows))]
+        let read = self.file.read_at(buf, at)?;
+        #[cfg(windows)]
+        let read = self.file.seek_read(buf, at)?;
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+#[cfg(feature = "tempfile")]
+impl io::Seek for UploadFile {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        let position = match to {
+            io::SeekFrom::Start(position) => Some(position),
+            io::SeekFrom::End(by) => self.len.checked_add_signed(by),
+            io::SeekFrom::Current(by) => self.position.checked_add_signed(by),
+        };
+        self.position = position.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek to a position before the file or past every file",
+            )
+        })?;
+        Ok(self.position)
     }
 }
 
@@ -80,8 +157,8 @@ impl UploadValue {
 ///
 ///
 /// Graphql supports file uploads via `multipart/form-data`, which needs the
-/// `multipart` feature. Files are kept in memory, or in temporary files with
-/// the `tempfile` feature.
+/// `multipart` feature. Files are kept in memory, or in a temporary file for
+/// each request with the `tempfile` feature.
 /// Enable this feature by accepting an argument of type `Upload` (single file)
 /// or `Vec<Upload>` (multiple files) in your mutation like in the example blow.
 ///
@@ -109,6 +186,7 @@ impl UploadValue {
 ///
 /// ```curl
 /// curl 'localhost:8000' \
+/// --header 'x-graphql-turbo-preflight: 1' \
 /// --form 'operations={
 ///         "query": "mutation ($file: Upload!) { upload(file: $file)  }",
 ///         "variables": { "file": null }}' \
@@ -119,16 +197,16 @@ impl UploadValue {
 pub struct Upload(pub usize);
 
 impl Upload {
-    /// Get the upload value.
+    /// Get the upload value, which reads the file from its start.
     ///
     /// # Errors
     ///
-    /// Fails if the request has no such file, or if the file cannot be cloned.
-    pub fn value(&self, ctx: &Context<'_>) -> std::io::Result<UploadValue> {
+    /// Fails if the request has no such file.
+    pub fn value(&self, ctx: &Context<'_>) -> crate::Result<UploadValue> {
         match ctx.query_env.uploads.get(self.0) {
-            Some(upload) => upload.try_clone(),
-            None => Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
+            Some(upload) => Ok(UploadValue::clone(upload)),
+            None => Err(Error::coded(
+                ErrorCode::UploadMissingFile,
                 "The request has no such file",
             )),
         }
@@ -192,6 +270,55 @@ impl InputType for Upload {
 mod tests {
     use crate::*;
 
+    #[cfg(feature = "tempfile")]
+    #[test]
+    fn test_part_of_a_file() {
+        use std::{
+            io::{Read, Seek, SeekFrom, Write},
+            sync::Arc,
+        };
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"0123456789").unwrap();
+        let mut whole = UploadFile::new(file.try_clone().unwrap()).unwrap();
+        let mut text = String::new();
+        whole.read_to_string(&mut text).unwrap();
+        assert_eq!((whole.len(), &*text), (10, "0123456789"));
+
+        let file = Arc::new(file);
+        let mut part = UploadFile::part(file.clone(), 3, 4);
+        let mut two = [0; 2];
+        part.read_exact(&mut two).unwrap();
+        assert_eq!(&two, b"34");
+        // The clone goes on from there, and neither moves the other.
+        let mut clone = part.clone();
+        for part in [&mut part, &mut clone] {
+            let mut rest = String::new();
+            part.read_to_string(&mut rest).unwrap();
+            assert_eq!(rest, "56");
+            assert_eq!(part.read(&mut two).unwrap(), 0);
+        }
+
+        assert_eq!(part.seek(SeekFrom::End(-1)).unwrap(), 3);
+        assert_eq!(part.read(&mut two).unwrap(), 1);
+        assert_eq!(part.seek(SeekFrom::Current(-3)).unwrap(), 1);
+        assert_eq!(part.read(&mut two).unwrap(), 2);
+        assert_eq!(&two, b"45");
+        for to in [
+            SeekFrom::Start(4),
+            SeekFrom::Start(u64::MAX),
+            SeekFrom::End(1),
+        ] {
+            part.seek(to).unwrap();
+            assert_eq!(part.read(&mut two).unwrap(), 0);
+        }
+        for to in [SeekFrom::End(-5), SeekFrom::End(i64::MIN)] {
+            assert!(part.seek(to).is_err());
+        }
+
+        assert!(UploadFile::part(file, 3, 0).is_empty());
+    }
+
     #[tokio::test]
     async fn test_a_file_that_was_not_sent() {
         struct Query;
@@ -203,7 +330,7 @@ mod tests {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         for (file, message) in [
             ("#__graphql_file__:0", "The request has no such file"),
             (

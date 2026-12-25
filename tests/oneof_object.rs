@@ -75,7 +75,7 @@ async fn test_oneof_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -163,7 +163,7 @@ async fn test_oneof_object_concrete() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -296,7 +296,7 @@ async fn test_oneof_object_vec() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
     {
         searchUsers(by: [
@@ -338,7 +338,7 @@ async fn test_issue_923() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let query = r#"{ query(filter: {any: ["a", "b"]}) }"#;
     schema.execute(query).await.into_result().unwrap();

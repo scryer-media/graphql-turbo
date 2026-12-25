@@ -1,5 +1,5 @@
 use crate::{
-    Error, InputValueResult, JsonWriter, Value,
+    Error, ErrorCode, InputValueResult, JsonWriter, Value,
     resolver_utils::{Returned, View},
 };
 
@@ -111,7 +111,6 @@ pub trait ScalarType: Sized + Send {
 
 /// The error for a value that a scalar has no JSON for. What was wrong is in
 /// its source: the text may have some of the value in it.
-// The one place that makes these errors, so the one to give them a code.
 #[doc(hidden)]
 #[must_use]
 pub fn no_json(scalar: &str, err: impl std::error::Error + Send + Sync + 'static) -> Error {
@@ -119,6 +118,7 @@ pub fn no_json(scalar: &str, err: impl std::error::Error + Send + Sync + 'static
         message: format!("{scalar} cannot represent the value."),
         source: Some(std::sync::Arc::new(err)),
         extensions: None,
+        code: Some(ErrorCode::InternalServerError),
     }
 }
 
@@ -164,7 +164,7 @@ pub fn no_json(scalar: &str, err: impl std::error::Error + Send + Sync + 'static
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 /// let res = schema.execute(r#"{ value(input: {a: 10, b: {v1: 1, v2: 2} }) }"#).await.into_result().unwrap().data;
 /// assert_eq!(res, value!({
 ///     "value": {

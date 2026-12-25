@@ -8,6 +8,10 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+[features]
+# What `--server` adds: the schema behind an HTTP and WebSocket server.
+server = ["dep:axum", "dep:graphql-turbo-axum"]
+
 [dependencies]
 graphql-turbo = { path = "../..", default-features = false, features = [
   "chrono",
@@ -15,6 +19,12 @@ graphql-turbo = { path = "../..", default-features = false, features = [
   "serde_json",
   "tokio",
 ] }
+graphql-turbo-axum = { path = "../../integrations/axum", features = [
+  "ws",
+], optional = true }
+axum = { version = "0.8.1", default-features = false, features = [
+  "ws",
+], optional = true }
 chrono = { version = "0.4.37", default-features = false, features = [
   "clock",
   "std",

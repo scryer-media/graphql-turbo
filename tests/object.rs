@@ -31,7 +31,7 @@ async fn test_flatten() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ __type(name: \"B\") { fields { name } } }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -78,7 +78,7 @@ async fn test_non_async_resolvers() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let res = schema
         .execute(Request::from("{ a b(v: 2) c }").data(40i32))
         .await
@@ -126,7 +126,7 @@ async fn test_flatten_with_context() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ __type(name: \"B\") { fields { name } } }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -168,7 +168,7 @@ async fn test_object_process_with_field() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ test(processedArg: \"smol\") }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -213,7 +213,8 @@ async fn ignore_name_conflicts() {
         EmptySubscription,
         ["MyObj"],
     )
-    .finish();
+    .finish()
+    .unwrap();
 
     let query = r#"
     {
@@ -266,7 +267,7 @@ async fn test_impl_dyn_trait() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let res = schema
         .execute("{ objs { name } }")
@@ -302,7 +303,7 @@ async fn test_optional_output_with_try() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let res = schema
         .execute(Request::from("{ obj }").data(B { some: Some(true) }))

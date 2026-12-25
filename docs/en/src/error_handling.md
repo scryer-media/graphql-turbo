@@ -36,3 +36,37 @@ async fn my_subscription_resolver(&self) -> impl Stream<Item = Result<MyItem, My
 ```
 
 Note however that the `MyError` struct must have `Clone` implemented, due to the restrictions placed by the `Subscription` macro. One way to accomplish this is by creating a custom error type, with `#[derive(Clone)]`, as [seen here](https://github.com/async-graphql/async-graphql/issues/845#issuecomment-1090933464).
+
+#### Errors of the library
+
+An error that the library itself makes has an `ErrorCode`, which is sent as `extensions.code`, for example `GRAPHQL_VALIDATION_FAILED` or `QUERY_TOO_DEEP`. An error about a limit also has the `limit` in its extensions and, where it is known, the `actual` value. An error of a resolver has a code only if the resolver sets one, with `Error::coded` or with a `code` in its extensions.
+
+A response has at most 100 validation errors. The validation stops at the next one, and the last error then has the code `TOO_MANY_VALIDATION_ERRORS`. `SchemaBuilder::limit_validation_errors` changes the number.
+
+The limits on recursion depth, directives, aliases, complexity and depth are checked before anything else. A request that exceeds one has only that error.
+
+`SchemaBuilder::map_errors` sees each error once before it is sent, and can change it:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn value(&self) -> Result<i32> {
+        Err(Error::new("cannot connect to 10.0.0.1"))
+    }
+}
+
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .map_errors(|mut err| {
+        if err.sent_code().is_none() {
+            err.message = "Something went wrong.".to_string();
+            err.code = Some(ErrorCode::InternalServerError);
+        }
+        err
+    })
+    .finish().unwrap();
+```

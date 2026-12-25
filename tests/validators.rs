@@ -77,7 +77,7 @@ pub async fn test_regex_validator() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let data = schema
         .execute(r#"{ number(n: "12") listNumbers(n: ["1", "2"]) }"#)
         .await
@@ -110,7 +110,7 @@ pub async fn test_validator_on_object_field_args() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 5) }")
@@ -128,6 +128,7 @@ pub async fn test_validator_on_object_field_args() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -160,7 +161,7 @@ pub async fn test_validator_on_input_object_field() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(input: {a: 5}) }")
@@ -171,7 +172,7 @@ pub async fn test_validator_on_input_object_field() {
         value!({ "value": 5 })
     );
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(input: {a: 5, b: 7}) }")
@@ -189,6 +190,7 @@ pub async fn test_validator_on_input_object_field() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10 (occurred while parsing "MyInput")"#
                 .to_string(),
             source: None,
@@ -208,6 +210,7 @@ pub async fn test_validator_on_input_object_field() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10 (occurred while parsing "MyInput")"#
                 .to_string(),
             source: None,
@@ -236,7 +239,7 @@ pub async fn test_validator_on_complex_object_field_args() {
         }
     }
 
-    let schema = Schema::new(Query { a: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { a: 10 }, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 5) }")
@@ -254,6 +257,7 @@ pub async fn test_validator_on_complex_object_field_args() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -290,7 +294,7 @@ pub async fn test_validator_on_subscription_field_args() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     assert_eq!(
         schema
             .execute_stream("subscription { value(n: 5) }")
@@ -312,6 +316,7 @@ pub async fn test_validator_on_subscription_field_args() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -398,7 +403,7 @@ pub async fn test_custom_validator() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 100) }")
@@ -416,6 +421,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -443,6 +449,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message:
                 r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "MyInput")"#
                     .to_string(),
@@ -477,6 +484,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -495,6 +503,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 77"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -513,6 +522,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 77"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -556,7 +566,7 @@ pub async fn test_custom_validator_with_fn() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 100) }")
@@ -574,6 +584,7 @@ pub async fn test_custom_validator_with_fn() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -623,7 +634,7 @@ pub async fn test_custom_validator_with_extensions() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 100) }")
@@ -643,6 +654,7 @@ pub async fn test_custom_validator_with_extensions() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -666,7 +678,7 @@ pub async fn test_list_validator() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: [1, 2, 3]) }")
@@ -684,6 +696,7 @@ pub async fn test_list_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 4, must be less than or equal to 3"#
                 .to_string(),
             source: None,
@@ -743,7 +756,7 @@ pub async fn test_validate_wrapper_types() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let successes = [
         ("{ a(n: 5) }", value!({ "a": 5 })),
@@ -773,6 +786,7 @@ pub async fn test_validate_wrapper_types() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -789,6 +803,7 @@ pub async fn test_validate_wrapper_types() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -805,6 +820,7 @@ pub async fn test_validate_wrapper_types() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -836,7 +852,7 @@ pub async fn test_list_both_max_items_and_max_length() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ value(values: ["a", "b", "cdef"])}"#)
@@ -844,6 +860,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#.to_string(),
             source: None,
             locations: vec![Pos { column: 17, line: 1}],
@@ -859,6 +876,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#.to_string(),
             source: None,
             locations: vec![Pos { column: 17, line: 1}],
@@ -886,6 +904,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#.to_string(),
             source: None,
             locations: vec![Pos { column: 18, line: 1}],
@@ -901,6 +920,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#.to_string(),
             source: None,
             locations: vec![Pos { column: 18, line: 1}],
@@ -916,6 +936,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#.to_string(),
             source: None,
             locations: vec![Pos { column: 18, line: 1}],
@@ -973,7 +994,7 @@ pub async fn test_issue_1164() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -994,6 +1015,7 @@ pub async fn test_issue_1164() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": the string length is 3, must be greater than or equal to 6"#.to_string(),
             source: None,
             locations: vec![Pos { column: 12, line: 1}],
@@ -1009,6 +1031,7 @@ pub async fn test_issue_1164() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": the string length is 18, must be less than or equal to 16"#.to_string(),
             source: None,
             locations: vec![Pos { column: 12, line: 1}],
@@ -1024,6 +1047,7 @@ pub async fn test_issue_1164() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": illegal char in password: `abcdef`"#.to_string(),
             source: None,
             locations: vec![Pos {

@@ -23,3 +23,9 @@ name = "parse_query"
 path = "fuzz_targets/parse_query.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "parse_schema"
+path = "fuzz_targets/parse_schema.rs"
+test = false
+doc = false

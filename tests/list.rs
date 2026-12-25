@@ -71,7 +71,8 @@ pub async fn test_list_type() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     let json_value: serde_json::Value = vec![1, 2, 3, 4, 5].into();
     let query = format!(
         r#"{{
@@ -137,7 +138,7 @@ pub async fn test_array_type() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -170,6 +171,7 @@ pub async fn test_array_type() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "[Int!]": Expected input type "[Int; 6]", found [Int; 5]."#
                 .to_owned(),
             source: None,

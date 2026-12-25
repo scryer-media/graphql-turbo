@@ -34,7 +34,7 @@ fn schema() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
 
 #[tokio::test]
 async fn test_repeated_query_uses_new_variables() {
-    let schema = schema().finish();
+    let schema = schema().finish().unwrap();
     let query = "query($n: Int!, $skip: Boolean!) { double(n: $n) name @skip(if: $skip) }";
     for (n, skip) in [(1, false), (2, true), (3, false)] {
         let data = schema
@@ -57,7 +57,7 @@ async fn test_repeated_query_uses_new_variables() {
 
 #[tokio::test]
 async fn test_repeated_query_still_checks_variables() {
-    let schema = schema().finish();
+    let schema = schema().finish().unwrap();
     let query = "query($n: Int!) { double(n: $n) }";
     let run = |n: Value| {
         schema.execute(Request::new(query).variables(Variables::from_value(value!({ "n": n }))))
@@ -73,12 +73,12 @@ async fn test_repeated_query_still_checks_variables() {
 }
 
 fn schema_without_cache() -> Schema<Query, EmptyMutation, EmptySubscription> {
-    Schema::new(Query, EmptyMutation, EmptySubscription)
+    Schema::new(Query, EmptyMutation, EmptySubscription).unwrap()
 }
 
 #[tokio::test]
 async fn test_invalid_query_stays_invalid() {
-    let schema = schema().limit_depth(1).finish();
+    let schema = schema().limit_depth(1).finish().unwrap();
     for query in ["{ missing }", "{ name", "{ __schema { types { name } } }"] {
         let first = schema.execute(query).await.errors;
         assert!(!first.is_empty(), "{query}");
@@ -88,7 +88,7 @@ async fn test_invalid_query_stays_invalid() {
 
 #[tokio::test]
 async fn test_operation_name_picks_from_a_remembered_document() {
-    let schema = schema().finish();
+    let schema = schema().finish().unwrap();
     let query = "query A { double(n: 1) } query B { double(n: 2) }";
     for (name, expected) in [("A", 2), ("B", 4), ("A", 2)] {
         let data = schema
@@ -127,7 +127,7 @@ async fn test_extensions_see_every_document() {
     }
 
     let count = Arc::new(AtomicUsize::new(0));
-    let schema = schema().extension(Count(count.clone())).finish();
+    let schema = schema().extension(Count(count.clone())).finish().unwrap();
     for _ in 0..3 {
         assert!(schema.execute("{ name }").await.is_ok());
     }
@@ -166,7 +166,10 @@ impl Extension for Replace {
 #[tokio::test]
 async fn test_a_replaced_document_does_not_vouch_for_the_query() {
     let replacement = Arc::new(Mutex::new(Some("{ name }")));
-    let schema = schema().extension(Replace(replacement.clone())).finish();
+    let schema = schema()
+        .extension(Replace(replacement.clone()))
+        .finish()
+        .unwrap();
     let query = "{ missing }";
     let replaced = schema.execute(query).await.into_result().unwrap();
     assert_eq!(replaced.data, value!({ "name": "query" }));
@@ -180,7 +183,10 @@ async fn test_a_replaced_document_does_not_vouch_for_the_query() {
 #[tokio::test]
 async fn test_a_replacement_for_a_remembered_document_is_checked() {
     let replacement = Arc::new(Mutex::new(None));
-    let schema = schema().extension(Replace(replacement.clone())).finish();
+    let schema = schema()
+        .extension(Replace(replacement.clone()))
+        .finish()
+        .unwrap();
     assert!(schema.execute("{ name }").await.is_ok());
 
     let other = "{ missing }";
@@ -221,7 +227,7 @@ async fn test_a_document_that_skipped_the_rules_is_not_remembered() {
     }
 
     let trust = Arc::new(AtomicBool::new(true));
-    let schema = schema().extension(Trust(trust.clone())).finish();
+    let schema = schema().extension(Trust(trust.clone())).finish().unwrap();
     let query = "{ name missing }";
     schema.execute(query).await;
 
@@ -233,7 +239,7 @@ async fn test_a_document_that_skipped_the_rules_is_not_remembered() {
 
 #[tokio::test]
 async fn test_repeated_query_uses_variable_defaults() {
-    let schema = schema().finish();
+    let schema = schema().finish().unwrap();
     let query = "
         query A($skip: Boolean = true) { double(n: 1) name @skip(if: $skip) }
         query B($skip: Boolean = false) { double(n: 1) name @skip(if: $skip) }
@@ -259,5 +265,103 @@ async fn test_repeated_query_uses_variable_defaults() {
             .unwrap()
             .data;
         assert_eq!(&data, expected);
+    }
+}
+
+/// The value of a variable fits its type, and then the type fits where it is used.
+/// Only null may not, and what is in a scalar.
+#[tokio::test]
+async fn test_repeated_query_with_a_value_that_does_not_fit() {
+    struct Even;
+
+    #[Scalar]
+    impl ScalarType for Even {
+        fn parse(_: Value) -> InputValueResult<Self> {
+            Ok(Even)
+        }
+
+        fn is_valid(value: &Value) -> bool {
+            value != &value!({ "n": 1 })
+        }
+
+        fn to_value(&self) -> Value {
+            Value::Null
+        }
+    }
+
+    #[derive(InputObject)]
+    struct Input {
+        n: i32,
+        #[graphql(default = 7)]
+        m: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn n(&self, n: i32) -> i32 {
+            n
+        }
+
+        async fn sum(&self, input: Input) -> i32 {
+            input.n + input.m
+        }
+
+        async fn len(&self, list: Vec<i32>) -> usize {
+            list.len()
+        }
+
+        async fn even(&self, even: Even) -> bool {
+            let _ = even;
+            true
+        }
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .document_cache(NonZeroUsize::new(9).unwrap())
+        .finish()
+        .unwrap();
+    for (query, good, bad) in [
+        ("query($n: Int = 1) { n(n: $n) }", value!(2), Value::Null),
+        (
+            "query($n: Int = 1) { sum(input: { n: $n }) }",
+            value!(2),
+            Value::Null,
+        ),
+        (
+            "query($n: Int) { sum(input: { n: 1, m: $n }) }",
+            value!(2),
+            Value::Null,
+        ),
+        (
+            "query($n: Int = 1) { len(list: [1, $n]) }",
+            value!(2),
+            Value::Null,
+        ),
+        (
+            "query($n: Int = 1) { ...F } fragment F on Query { n(n: $n) }",
+            value!(2),
+            Value::Null,
+        ),
+        (
+            "query($n: Int!) { even(even: { n: $n }) }",
+            value!(2),
+            value!(1),
+        ),
+    ] {
+        let ask = |value: &Value| {
+            let variables = Variables::from_value(value!({ "n": (value.clone()) }));
+            schema.execute(Request::new(query).variables(variables))
+        };
+        for _ in 0..3 {
+            assert_eq!(ask(&good).await.errors, [], "{query}");
+            let errors = ask(&bad).await.errors;
+            assert_eq!(errors.len(), 1, "{query}");
+            assert!(
+                errors[0].message.starts_with("Invalid value for argument"),
+                "{query}: {errors:?}"
+            );
+        }
     }
 }

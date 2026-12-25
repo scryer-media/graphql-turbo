@@ -141,20 +141,6 @@ pub fn simple_name(ty: &Type) -> Option<String> {
     }
 }
 
-/// Whether an integer type has a number. Not if it is of any other type.
-fn holds(ty: &Type, value: i32) -> bool {
-    let value = i64::from(value);
-    match simple_name(ty).as_deref() {
-        Some("i32" | "i64" | "isize") => true,
-        Some("u32" | "u64" | "usize") => value >= 0,
-        Some("i8") => i8::try_from(value).is_ok(),
-        Some("u8") => u8::try_from(value).is_ok(),
-        Some("i16") => i16::try_from(value).is_ok(),
-        Some("u16") => u16::try_from(value).is_ok(),
-        _ => false,
-    }
-}
-
 fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> {
     match lit {
         Lit::Str(value) =>{
@@ -162,12 +148,21 @@ fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> 
             Ok(quote!({ ::std::borrow::ToOwned::to_owned(#value) }))
         }
         Lit::Int(value) => {
-            let value = value.base10_parse::<i32>()?;
-            if holds(ty, value) {
-                // The compiler has nothing to work out for a plain number.
-                return Ok(Literal::i32_unsuffixed(value).into_token_stream());
+            let number = value.base10_parse::<i128>()?;
+            // It has the type that the place asks for, and the compiler refuses one
+            // that does not fit.
+            let mut literal = Literal::i128_unsuffixed(number);
+            literal.set_span(value.span());
+            match simple_name(ty).as_deref() {
+                Some(
+                    "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize",
+                ) => Ok(literal.into_token_stream()),
+                Some("f32" | "f64") => {
+                    Ok(Literal::f64_unsuffixed(number as f64).into_token_stream())
+                }
+                // What the type is made from tells. It is `i32` if there is a choice.
+                _ => Ok(quote!({ ::std::convert::TryInto::try_into(#literal).unwrap_or_default() })),
             }
-            Ok(quote!({ ::std::convert::TryInto::try_into(#value).unwrap_or_default() }))
         }
         Lit::Float(value) => {
             let value = value.base10_parse::<f64>()?;

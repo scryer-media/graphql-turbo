@@ -222,7 +222,7 @@ impl Numbers {
 }
 
 async fn numbers(query: &str) -> Json {
-    let schema = Schema::new(Numbers, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Numbers, EmptyMutation, EmptySubscription).unwrap();
     serde_json::to_value(schema.execute(query).await).unwrap()
 }
 
@@ -231,6 +231,7 @@ fn too_wide(column: usize, path: Json) -> Json {
         "message": "Int cannot represent a value that does not fit in 32 bits.",
         "locations": [{ "line": 1, "column": column }],
         "path": path,
+        "extensions": { "code": "INTERNAL_SERVER_ERROR" },
     })
 }
 
@@ -307,7 +308,7 @@ async fn a_scalar_of_another_name_has_64_bits() {
 }
 
 async fn answer(query: &str) -> Json {
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     serde_json::to_value(schema.execute(query).await).unwrap()
 }
 
@@ -316,6 +317,7 @@ fn error(value: &str, column: usize, path: Json) -> Json {
         "message": format!("Float cannot represent the value {value}."),
         "locations": [{ "line": 1, "column": column }],
         "path": path,
+        "extensions": { "code": "INTERNAL_SERVER_ERROR" },
     })
 }
 
@@ -374,7 +376,7 @@ async fn others_go_to_the_parent_where_it_is_not() {
 
 #[tokio::test]
 async fn in_a_subscription() {
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let answers: Vec<_> = schema
         .execute_stream("subscription { floats }")
         .map(|response| serde_json::to_value(response).unwrap())

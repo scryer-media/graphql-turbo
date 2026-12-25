@@ -31,7 +31,7 @@ pub async fn test_subscription() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 
     {
         let mut stream = schema
@@ -91,17 +91,19 @@ pub async fn test_subscription_with_ctx_data() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 
-    {
-        let mut stream = schema
-            .execute_stream(Request::new("subscription { values objects { value } }").data(100i32))
-            .map(|resp| resp.data);
-        assert_eq!(value!({ "values": 100 }), stream.next().await.unwrap());
-        assert_eq!(
+    for (query, data) in [
+        ("subscription { values }", value!({ "values": 100 })),
+        (
+            "subscription { objects { value } }",
             value!({ "objects": { "value": 100 } }),
-            stream.next().await.unwrap()
-        );
+        ),
+    ] {
+        let mut stream = schema
+            .execute_stream(Request::new(query).data(100i32))
+            .map(|resp| resp.data);
+        assert_eq!(data, stream.next().await.unwrap());
         assert!(stream.next().await.is_none());
     }
 }
@@ -131,7 +133,7 @@ pub async fn test_subscription_with_token() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 
     {
         let mut stream = schema
@@ -183,7 +185,7 @@ pub async fn test_subscription_inline_fragment() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let mut stream = schema
         .execute_stream(
             r#"
@@ -233,7 +235,8 @@ pub async fn test_subscription_fragment() {
 
     let schema = Schema::build(Query, EmptyMutation, Subscription)
         .register_output_type::<MyInterface>()
-        .finish();
+        .finish()
+        .unwrap();
     let mut stream = schema
         .execute_stream(
             r#"
@@ -283,7 +286,8 @@ pub async fn test_subscription_fragment2() {
 
     let schema = Schema::build(Query, EmptyMutation, Subscription)
         .register_output_type::<MyInterface>()
-        .finish();
+        .finish()
+        .unwrap();
     let mut stream = schema
         .execute_stream(
             r#"
@@ -334,7 +338,7 @@ pub async fn test_subscription_error() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let mut stream = schema
         .execute_stream("subscription { events { value } }")
         .map(|resp| resp.into_result())
@@ -350,6 +354,7 @@ pub async fn test_subscription_error() {
     assert_eq!(
         stream.next().await,
         Some(Err(vec![ServerError {
+            code: None,
             message: "TestError".to_string(),
             source: None,
             locations: vec![Pos {
@@ -390,7 +395,7 @@ pub async fn test_subscription_fieldresult() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let mut stream = schema.execute_stream("subscription { values }");
 
     for i in 0i32..5 {
@@ -404,6 +409,7 @@ pub async fn test_subscription_fieldresult() {
     assert_eq!(
         resp.errors,
         vec![ServerError {
+            code: None,
             message: "StreamErr".to_string(),
             source: None,
             locations: vec![Pos {
@@ -427,21 +433,15 @@ pub async fn test_subscription_fieldresult() {
 
 #[tokio::test]
 pub async fn test_errors_stay_with_their_message() {
-    use std::sync::Arc;
-
-    use tokio::sync::Notify;
-
-    struct Waiting(Arc<Notify>);
+    struct Item(i32);
 
     #[Object]
-    impl Waiting {
-        async fn fails(&self) -> Option<Result<i32>> {
-            Some(Err("failed".into()))
-        }
-
-        async fn waits(&self) -> i32 {
-            self.0.notified().await;
-            1
+    impl Item {
+        async fn odd(&self) -> Option<Result<i32>> {
+            Some(match self.0 % 2 {
+                0 => Err("failed".into()),
+                _ => Ok(self.0),
+            })
         }
     }
 
@@ -454,38 +454,30 @@ pub async fn test_errors_stay_with_their_message() {
         }
     }
 
-    struct Subscription(Arc<Notify>);
+    struct Subscription;
 
     #[Subscription]
     impl Subscription {
-        async fn waiting(&self) -> impl Stream<Item = Waiting> + '_ {
-            futures_util::stream::once(async { Waiting(self.0.clone()) })
-        }
-
-        async fn quick(&self) -> impl Stream<Item = i32> + '_ {
-            futures_util::stream::once(async {
-                self.0.notify_one();
-                2
-            })
+        async fn items(&self) -> impl Stream<Item = Item> {
+            futures_util::stream::iter([Item(1), Item(2), Item(3), Item(4)])
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription(Arc::default()));
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let responses: Vec<_> = schema
-        .execute_stream("subscription { waiting { fails waits } quick }")
+        .execute_stream("subscription { items { odd } }")
+        .map(|response| (response.data, response.errors.len()))
         .collect()
         .await;
-    let quick = responses
-        .iter()
-        .find(|response| response.data == value!({ "quick": 2 }))
-        .unwrap();
-    assert!(quick.errors.is_empty(), "{:?}", quick.errors);
-    let waiting = responses
-        .iter()
-        .find(|response| response.data == value!({ "waiting": { "fails": null, "waits": 1 } }))
-        .unwrap();
-    assert_eq!(waiting.errors.len(), 1);
-    assert_eq!(waiting.errors[0].message, "failed");
+    assert_eq!(
+        responses,
+        [
+            (value!({ "items": { "odd": 1 } }), 0),
+            (value!({ "items": { "odd": null } }), 1),
+            (value!({ "items": { "odd": 3 } }), 0),
+            (value!({ "items": { "odd": null } }), 1),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -502,6 +494,114 @@ async fn a_reference_is_as_empty_as_what_it_refers_to() {
     static NONE: EmptySubscription = EmptySubscription;
 
     assert!(<&EmptySubscription as SubscriptionType>::is_empty());
-    let schema = Schema::new(Query, EmptyMutation, &NONE);
+    let schema = Schema::new(Query, EmptyMutation, &NONE).unwrap();
     assert!(!schema.sdl().contains("subscription"), "{}", schema.sdl());
+}
+
+mod root_fields {
+    use graphql_turbo::*;
+
+    use super::*;
+
+    #[derive(SimpleObject)]
+    struct Event {
+        a: i32,
+        b: i32,
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn events(&self) -> impl Stream<Item = Event> {
+            futures_util::stream::iter([Event { a: 1, b: 2 }])
+        }
+
+        async fn value(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::iter([7])
+        }
+    }
+
+    async fn run(query: &str, mode: ValidationMode) -> Vec<Response> {
+        Schema::build(Query, EmptyMutation, Subscription)
+            .validation_mode(mode)
+            .finish()
+            .unwrap()
+            .execute_stream(query)
+            .collect()
+            .await
+    }
+
+    #[tokio::test]
+    async fn fragments_are_followed() {
+        for query in [
+            "subscription { ...F } fragment F on Subscription { value }",
+            "subscription { ... on Subscription { value } }",
+            "subscription { ... { value } }",
+            "subscription { ... { ...F } } fragment F on Subscription { ... { value } }",
+            "subscription { value ...F } fragment F on Subscription { value }",
+        ] {
+            for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+                let responses = run(query, mode).await;
+                assert_eq!(responses.len(), 1, "{query}");
+                assert_eq!(responses[0].errors, [], "{query}");
+                assert_eq!(responses[0].data, value!({ "value": 7 }), "{query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn selections_of_one_field_are_merged() {
+        let query =
+            "subscription { events { a } ...F } fragment F on Subscription { events { b } }";
+        let responses = run(query, ValidationMode::Strict).await;
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].errors, []);
+        assert_eq!(responses[0].data, value!({ "events": { "a": 1, "b": 2 } }));
+    }
+
+    #[tokio::test]
+    async fn exactly_one_field() {
+        for (query, message) in [
+            (
+                "subscription { value events { a } }",
+                "An anonymous subscription must select only one root field.",
+            ),
+            (
+                "subscription S { value other: value }",
+                "Subscription \"S\" must select only one root field.",
+            ),
+            (
+                "subscription S { value ...F } fragment F on Subscription { events { a } }",
+                "Subscription \"S\" must select only one root field.",
+            ),
+            (
+                "subscription { ... { value } ... on Subscription { events { a } } }",
+                "An anonymous subscription must select only one root field.",
+            ),
+            (
+                "subscription { __typename }",
+                "Unknown field \"__typename\" on type \"Subscription\".",
+            ),
+            (
+                "subscription { value ...F } fragment F on Subscription { __typename }",
+                "Unknown field \"__typename\" on type \"Subscription\".",
+            ),
+            (
+                "subscription { value @include(if: true) }",
+                "\"@include\" is not allowed on the root field of a subscription.",
+            ),
+            (
+                "subscription { ...F @skip(if: false) } fragment F on Subscription { value }",
+                "\"@skip\" is not allowed on the root field of a subscription.",
+            ),
+        ] {
+            for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+                let responses = run(query, mode).await;
+                assert_eq!(responses.len(), 1, "{query}");
+                assert_eq!(responses[0].data, Value::Null, "{query}");
+                assert_eq!(responses[0].errors[0].message, message, "{query}");
+            }
+        }
+    }
 }

@@ -1,41 +1,28 @@
-use std::collections::HashMap;
-
 use crate::{
     Positioned,
-    parser::types::{ExecutableDocument, FragmentSpread, InlineFragment, TypeCondition},
+    parser::types::{FragmentSpread, InlineFragment, TypeCondition},
     validation::visitor::{Visitor, VisitorContext},
 };
 
-#[derive(Default)]
-pub struct PossibleFragmentSpreads<'a> {
-    fragment_types: HashMap<&'a str, &'a str>,
-}
+pub struct PossibleFragmentSpreads;
 
-impl<'a> Visitor<'a> for PossibleFragmentSpreads<'a> {
-    fn enter_document(&mut self, _ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
-        for (name, fragment) in doc.fragments.iter() {
-            self.fragment_types
-                .insert(name.as_str(), &fragment.node.type_condition.node.on.node);
-        }
-    }
-
+impl<'a> Visitor<'a> for PossibleFragmentSpreads {
     fn enter_fragment_spread(
         &mut self,
         ctx: &mut VisitorContext<'a>,
         fragment_spread: &'a Positioned<FragmentSpread>,
     ) {
-        if let Some(fragment_type) = self
-            .fragment_types
-            .get(&*fragment_spread.node.fragment_name.node)
+        if let Some(fragment) = ctx.spread
             && let Some(current_type) = ctx.current_type()
-            && let Some(on_type) = ctx.registry.types.get(*fragment_type)
+            && let fragment_type = &fragment.node.type_condition.node.on.node
+            && let Some(on_type) = ctx.type_by_name(fragment_type)
             && !current_type.type_overlap(on_type)
         {
             ctx.report_error(
                             vec![fragment_spread.pos],
                             format!(
                                 "Fragment \"{}\" cannot be spread here as objects of type \"{}\" can never be of type \"{}\"",
-                                fragment_spread.node.fragment_name.node, current_type.name(), fragment_type
+                                crate::echo(&fragment_spread.node.fragment_name.node), current_type.name(), fragment_type
                             ),
                         );
         }
@@ -52,8 +39,8 @@ impl<'a> Visitor<'a> for PossibleFragmentSpreads<'a> {
                 .type_condition
                 .as_ref()
                 .map(|c| &c.node)
-            && let Some(on_type) = ctx.registry.types.get(fragment_type.node.as_str())
-            && !parent_type.type_overlap(&on_type)
+            && let Some(on_type) = ctx.type_by_name(&fragment_type.node)
+            && !parent_type.type_overlap(on_type)
         {
             ctx.report_error(
                 vec![inline_fragment.pos],
@@ -72,8 +59,8 @@ impl<'a> Visitor<'a> for PossibleFragmentSpreads<'a> {
 mod tests {
     use super::*;
 
-    pub fn factory<'a>() -> PossibleFragmentSpreads<'a> {
-        PossibleFragmentSpreads::default()
+    pub fn factory() -> PossibleFragmentSpreads {
+        PossibleFragmentSpreads
     }
 
     #[test]

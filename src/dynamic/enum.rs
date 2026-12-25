@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 
-use super::{Directive, directive::to_meta_directive_invocation};
+use super::{Directive, directive::to_meta_directive_invocation, insert};
 use crate::{
     dynamic::SchemaError,
     registry::Text,
@@ -52,6 +52,8 @@ pub struct Enum {
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) enum_values: IndexMap<Text, EnumItem>,
+    /// The first name that was added twice.
+    duplicate: Option<Text>,
     inaccessible: bool,
     tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
@@ -66,6 +68,7 @@ impl Enum {
             name: Text::Owned(name.into()),
             description: None,
             enum_values: Default::default(),
+            duplicate: None,
             inaccessible: false,
             tags: Vec::new(),
             directives: Vec::new(),
@@ -80,15 +83,15 @@ impl Enum {
     #[inline]
     pub fn item(mut self, item: impl Into<EnumItem>) -> Self {
         let item = item.into();
-        self.enum_values.insert(item.name.clone(), item);
+        let name = item.name.clone();
+        insert(&mut self.enum_values, &mut self.duplicate, name, item);
         self
     }
 
     /// Add items
     pub fn items(mut self, items: impl IntoIterator<Item = impl Into<EnumItem>>) -> Self {
         for item in items {
-            let item = item.into();
-            self.enum_values.insert(item.name.clone(), item);
+            self = self.item(item);
         }
         self
     }
@@ -103,6 +106,11 @@ impl Enum {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+        if let Some(name) = &self.duplicate {
+            return Err(SchemaError::Duplicate {
+                at: format!("{}.{name}", self.name),
+            });
+        }
         let mut enum_values = IndexMap::new();
 
         for item in self.enum_values.values() {
@@ -198,6 +206,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError {
                 message: "internal: invalid item for enum \"MyEnum\"".to_owned(),
+                code: Some(crate::ErrorCode::InternalServerError),
                 source: None,
                 locations: vec![Pos { column: 3, line: 1 }],
                 path: vec![PathSegment::Field("errValue".to_owned())],

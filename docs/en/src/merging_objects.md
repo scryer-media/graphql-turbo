@@ -58,7 +58,7 @@ let schema = Schema::new(
     Query::default(),
     EmptyMutation,
     EmptySubscription
-);
+).unwrap();
 ```
 
 > ⚠️ **MergedObject cannot be used in Interface.**
@@ -104,5 +104,5 @@ let schema = Schema::new(
     Query::default(),
     EmptyMutation,
     Subscription::default()
-);
+).unwrap();
 ```

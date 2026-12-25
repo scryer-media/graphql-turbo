@@ -12,7 +12,7 @@ pub use cursor::{CursorType, OpaqueCursor};
 pub use edge::Edge;
 pub use page_info::PageInfo;
 
-use crate::{Error, ObjectType, OutputType, Result, SimpleObject};
+use crate::{Error, ErrorCode, ObjectType, OutputType, Result, SimpleObject};
 
 /// Empty additional fields
 #[derive(Default, Copy, Clone, SimpleObject)]
@@ -128,7 +128,7 @@ pub struct DisableNodesField;
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 ///
 /// assert_eq!(schema.execute("{ numbers(first: 2) { edges { node diff } } }").await.into_result().unwrap().data, value!({
 ///     "numbers": {
@@ -197,7 +197,7 @@ pub struct DisableNodesField;
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 ///
 /// let query = r#"{
 ///     numbers(first: 2) {
@@ -317,7 +317,7 @@ where
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 ///
 /// assert_eq!(schema.execute("{ numbers(first: 2) { edges { node diff } } }").await.into_result().unwrap().data, value!({
 ///     "numbers": {
@@ -352,64 +352,48 @@ where
     R: Future<Output = Result<T, E>>,
     E: Into<Error>,
 {
-    let page = page(after, before, first, last)?;
-    match f(page.after, page.before, page.first, page.last).await {
-        Ok(connection) => Ok(connection),
-        Err(err) => Err(err.into()),
-    }
+    let (after, before, first, last) = arguments(after, before, first, last)?;
+    f(after, before, first, last).await.map_err(Into::into)
 }
 
-struct Page<Cursor> {
-    after: Option<Cursor>,
-    before: Option<Cursor>,
-    first: Option<usize>,
-    last: Option<usize>,
-}
+type Arguments<Cursor> = (Option<Cursor>, Option<Cursor>, Option<usize>, Option<usize>);
 
-fn page<Cursor>(
+/// Compiled once for a type of cursor and not again for every connection.
+fn arguments<Cursor>(
     after: Option<String>,
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
-) -> Result<Page<Cursor>>
+) -> Result<Arguments<Cursor>>
 where
     Cursor: CursorType,
     <Cursor as CursorType>::Error: Display + Send + Sync + 'static,
 {
-    let first = count("first", first)?;
-    let last = count("last", last)?;
-    let before = cursor(before)?;
-    let after = cursor(after)?;
-    Ok(Page {
-        after,
-        before,
-        first,
-        last,
-    })
+    let decode = |cursor: Option<String>| {
+        cursor
+            .map(|cursor| Cursor::decode_cursor(&cursor))
+            .transpose()
+            .map_err(|err| Error {
+                code: Some(ErrorCode::BadUserInput),
+                ..Error::new_with_source(err)
+            })
+    };
+    let first = limit("first", first)?;
+    let last = limit("last", last)?;
+    let before = decode(before)?;
+    let after = decode(after)?;
+    Ok((after, before, first, last))
 }
 
-fn count(name: &str, value: Option<i32>) -> Result<Option<usize>> {
-    value
-        .map(|value| {
-            usize::try_from(value).map_err(|_| {
-                Error::new(format!(
-                    "The \"{name}\" parameter must be a non-negative number"
-                ))
+fn limit(name: &str, limit: Option<i32>) -> Result<Option<usize>> {
+    limit
+        .map(|limit| {
+            usize::try_from(limit).map_err(|_| {
+                Error::coded(
+                    ErrorCode::BadUserInput,
+                    format!("The \"{name}\" parameter must be a non-negative number"),
+                )
             })
         })
         .transpose()
-}
-
-fn cursor<Cursor>(text: Option<String>) -> Result<Option<Cursor>>
-where
-    Cursor: CursorType,
-    <Cursor as CursorType>::Error: Display + Send + Sync + 'static,
-{
-    let Some(text) = text else {
-        return Ok(None);
-    };
-    match Cursor::decode_cursor(&text) {
-        Ok(cursor) => Ok(Some(cursor)),
-        Err(err) => Err(Error::new_with_source(err)),
-    }
 }

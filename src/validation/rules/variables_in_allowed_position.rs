@@ -1,141 +1,100 @@
-use std::collections::{HashMap, HashSet};
-
-use graphql_turbo_value::Value;
+use graphql_turbo_value::ConstValue;
 
 use crate::{
-    Name, Pos, Positioned,
-    parser::types::{
-        ExecutableDocument, FragmentDefinition, FragmentSpread, OperationDefinition,
-        VariableDefinition,
-    },
+    parser::types::{BaseType, ExecutableDocument, Type},
     registry::MetaTypeName,
     validation::{
-        utils::Scope,
-        visitor::{Visitor, VisitorContext},
+        usage::Variables,
+        visitor::{Misfits, RuleError, Visitor, VisitorContext},
     },
 };
 
-#[derive(Default)]
-pub struct VariableInAllowedPosition<'a> {
-    spreads: HashMap<Scope<'a>, HashSet<&'a str>>,
-    variable_usages: HashMap<Scope<'a>, Vec<(&'a str, Pos, MetaTypeName<'a>)>>,
-    variable_defs: HashMap<Scope<'a>, Vec<&'a Positioned<VariableDefinition>>>,
-    current_scope: Option<Scope<'a>>,
-}
+pub struct VariableInAllowedPosition;
 
-impl<'a> VariableInAllowedPosition<'a> {
-    fn collect_incorrect_usages(
-        &self,
-        from: &Scope<'a>,
-        var_defs: &[&'a Positioned<VariableDefinition>],
-        ctx: &mut VisitorContext<'a>,
-        visited: &mut HashSet<Scope<'a>>,
-    ) {
-        if visited.contains(from) {
-            return;
-        }
-
-        visited.insert(*from);
-
-        if let Some(usages) = self.variable_usages.get(from) {
-            for (var_name, usage_pos, var_type) in usages {
-                if let Some(def) = var_defs.iter().find(|def| def.node.name.node == *var_name) {
-                    let expected_type =
-                        if def.node.var_type.node.nullable && def.node.default_value.is_some() {
-                            // A nullable type with a default value functions as a non-nullable
-                            format!("{}!", def.node.var_type.node)
-                        } else {
-                            def.node.var_type.node.to_string()
-                        };
-
-                    if !var_type.is_subtype(&MetaTypeName::create(&expected_type)) {
-                        ctx.report_error(
-                            vec![def.pos, *usage_pos],
-                            format!(
-                                "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
-                                var_name, var_type, expected_type
-                            ),
-                        );
-                    }
+impl<'a> Visitor<'a> for VariableInAllowedPosition {
+    fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
+        let mut reached = std::mem::take(&mut ctx.reached);
+        let (usage, registry) = (&ctx.usage, ctx.registry);
+        let mut errors = Vec::new();
+        let mut is_null_wrong = false;
+        for index in usage.operations() {
+            if errors.len() > ctx.max_errors {
+                break;
+            }
+            let definitions = &usage.operation(index).1.node.variable_definitions;
+            if definitions.is_empty() {
+                continue;
+            }
+            let variables = Variables::new(definitions);
+            for index in reached.only_from(usage, index) {
+                for used in usage.positions(*index) {
+                    let Some(at) = variables.find(used.name) else {
+                        continue;
+                    };
+                    let definition = &definitions[at];
+                    let ty = &definition.node.var_type.node;
+                    let default = definition.node.default_value.as_ref();
+                    let has_value = used.has_default
+                        || default.is_some_and(|value| value.node != ConstValue::Null);
+                    // A default makes a nullable variable fit where null does not.
+                    let position = match used.ty {
+                        MetaTypeName::NonNull(ty) if has_value => MetaTypeName::create(ty),
+                        ty => ty,
+                    };
+                    // It can be null all the same.
+                    is_null_wrong |= used.ty.is_non_null() && ty.nullable;
+                    let message = if registry.concrete_type_by_parsed_type(ty).is_none() {
+                        // Reported for the definition.
+                        continue;
+                    } else if !accepts(position, ty) {
+                        format!(
+                            "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
+                            crate::echo(&used.name),
+                            crate::echo(ty),
+                            used.ty
+                        )
+                    } else if let Some(one_of) = used.one_of
+                        && ty.nullable
+                        && !has_value
+                    {
+                        // Its one field may be neither null nor left out. With a
+                        // default, null is an error once it is given.
+                        format!(
+                            "Variable \"{}\" of type \"{}\" must be non-nullable to be used for OneOf Input Object \"{}\"",
+                            crate::echo(&used.name),
+                            crate::echo(ty),
+                            one_of
+                        )
+                    } else {
+                        continue;
+                    };
+                    errors.push(RuleError::new(vec![definition.pos, used.pos], message));
                 }
             }
         }
-
-        if let Some(spreads) = self.spreads.get(from) {
-            for spread in spreads {
-                self.collect_incorrect_usages(&Scope::Fragment(spread), var_defs, ctx, visited);
-            }
-        }
+        ctx.append_errors(errors);
+        ctx.reached = reached;
+        ctx.misfits = if ctx.usage.has_untyped_variables() {
+            Misfits::Any
+        } else if is_null_wrong {
+            Misfits::Null
+        } else {
+            Misfits::None
+        };
     }
 }
 
-impl<'a> Visitor<'a> for VariableInAllowedPosition<'a> {
-    fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
-        for (op_scope, var_defs) in &self.variable_defs {
-            self.collect_incorrect_usages(op_scope, var_defs, ctx, &mut HashSet::new());
+/// Whether the values of a variable of type `ty` may be used in the position.
+fn accepts(position: MetaTypeName<'_>, ty: &Type) -> bool {
+    if position.is_non_null() && ty.nullable {
+        return false;
+    }
+    match (position.unwrap_non_null(), &ty.base) {
+        (MetaTypeName::Named(position), BaseType::Named(ty)) => position == ty.as_str(),
+        (MetaTypeName::List(position), BaseType::List(ty)) => {
+            accepts(MetaTypeName::create(position), ty)
         }
-    }
-
-    fn enter_operation_definition(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        name: Option<&'a Name>,
-        _operation_definition: &'a Positioned<OperationDefinition>,
-    ) {
-        self.current_scope = Some(Scope::Operation(name.map(Name::as_str)));
-    }
-
-    fn enter_fragment_definition(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        name: &'a Name,
-        _fragment_definition: &'a Positioned<FragmentDefinition>,
-    ) {
-        self.current_scope = Some(Scope::Fragment(name));
-    }
-
-    fn enter_variable_definition(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        variable_definition: &'a Positioned<VariableDefinition>,
-    ) {
-        if let Some(ref scope) = self.current_scope {
-            self.variable_defs
-                .entry(*scope)
-                .or_default()
-                .push(variable_definition);
-        }
-    }
-
-    fn enter_fragment_spread(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        fragment_spread: &'a Positioned<FragmentSpread>,
-    ) {
-        if let Some(ref scope) = self.current_scope {
-            self.spreads
-                .entry(*scope)
-                .or_default()
-                .insert(&fragment_spread.node.fragment_name.node);
-        }
-    }
-
-    fn enter_input_value(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        pos: Pos,
-        expected_type: &Option<MetaTypeName<'a>>,
-        value: &'a Value,
-    ) {
-        if let Value::Variable(name) = value
-            && let Some(expected_type) = expected_type
-            && let Some(scope) = &self.current_scope
-        {
-            self.variable_usages
-                .entry(*scope)
-                .or_default()
-                .push((name, pos, *expected_type));
-        }
+        _ => false,
     }
 }
 
@@ -143,8 +102,8 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition<'a> {
 mod tests {
     use super::*;
 
-    pub fn factory<'a>() -> VariableInAllowedPosition<'a> {
-        VariableInAllowedPosition::default()
+    pub fn factory() -> VariableInAllowedPosition {
+        VariableInAllowedPosition
     }
 
     #[test]
@@ -457,6 +416,108 @@ mod tests {
             r#"
           query Query($stringVar: String) {
             dog @include(if: $stringVar)
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn non_null_list_into_list() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query Query($list: [String!]!)
+          {
+            complicatedArgs {
+              stringListArgField(stringListArg: $list)
+            }
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn nullable_into_non_null_with_default() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query Query($opt: Int)
+          {
+            complicatedArgs {
+              multipleOpts(opt1: $opt)
+            }
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn null_default_into_non_null() {
+        expect_fails_rule!(
+            factory,
+            r#"
+          query Query($int: Int = null)
+          {
+            complicatedArgs {
+              nonNullIntArgField(nonNullIntArg: $int)
+            }
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn non_null_variable_in_one_of() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query Query($a: Int!, $b: String!) {
+            oneofArg(arg: { a: $a })
+            oneofOpt(arg: { b: $b })
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn nullable_variable_in_one_of() {
+        expect_fails_rule!(
+            factory,
+            r#"
+          query Query($a: Int) {
+            oneofArg(arg: { a: $a })
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn nullable_variable_with_default_in_one_of() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query Query($b: String = "b") {
+            oneofOpt(arg: { b: $b })
+          }
+        "#,
+        );
+        expect_fails_rule!(
+            factory,
+            r#"
+          query Query($b: String = null) {
+            oneofOpt(arg: { b: $b })
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn nullable_variable_for_one_of() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query Query($arg: OneofArg) {
+            oneofOpt(arg: $arg)
           }
         "#,
         );

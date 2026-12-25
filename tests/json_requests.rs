@@ -2,12 +2,12 @@
 //! the same whichever library reads and writes it.
 
 #[cfg(feature = "multipart")]
-use graphql_turbo::http::receive_body;
+use graphql_turbo::http::{MultipartOptions, receive_body};
 use graphql_turbo::{
     futures_util::{FutureExt, Stream, StreamExt, stream},
     http::{
-        ClientMessage, MultipartOptions, WebSocket, WebSocketProtocols, WsMessage,
-        receive_batch_body, receive_json,
+        ClientMessage, RequestOptions, WebSocket, WebSocketProtocols, WsMessage,
+        parse_query_string, receive_batch_body, receive_json,
     },
     *,
 };
@@ -42,7 +42,7 @@ impl Subscription {
 }
 
 fn schema() -> Schema<Query, EmptyMutation, Subscription> {
-    Schema::new(Query, EmptyMutation, Subscription)
+    Schema::new(Query, EmptyMutation, Subscription).unwrap()
 }
 
 /// What a client gets for a body it sends.
@@ -50,7 +50,7 @@ async fn post(body: &str) -> String {
     let request = receive_batch_body(
         Some("application/json"),
         body.as_bytes(),
-        MultipartOptions::default(),
+        RequestOptions::default(),
     )
     .await
     .unwrap();
@@ -210,7 +210,7 @@ pub async fn test_raw_json_is_written_as_it_is() {
 
     check_raw(&Rendered::from_json(r#"{ "b": 1.00 }"#).unwrap().into());
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         String::from_utf8(schema.execute("{ raw }").await.to_json()).unwrap(),
         r#"{"data":{"raw":{"raw":{ "b": 1.00 }}}}"#
@@ -236,7 +236,7 @@ pub async fn test_serde_json_values_are_scalars() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let request = Request::new("query($v: JSON!) { echo(value: $v) }").variables(
         Variables::from_json(serde_json::json!({"v": {"a": [1.5, -1, null, "x"]}})),
     );
@@ -309,7 +309,9 @@ pub async fn test_bad_bodies() {
             "JSON is nested too deep at line 1 column 154",
         ),
     ] {
-        let ParseRequestError::InvalidRequest(err) = rejected(body).await else {
+        let (ParseRequestError::InvalidRequest(err) | ParseRequestError::NotARequest(err)) =
+            rejected(body).await
+        else {
             panic!("{}", String::from_utf8_lossy(body));
         };
         assert!(err.source().is_none());
@@ -329,10 +331,120 @@ pub async fn test_bad_bodies() {
     assert_eq!((err.line(), err.column()), (2, 12));
 }
 
+async fn receive(body: &str, options: RequestOptions) -> Result<BatchRequest, ParseRequestError> {
+    receive_batch_body(Some("application/json"), body.as_bytes(), options).await
+}
+
 #[tokio::test]
-pub async fn test_an_empty_list_is_an_empty_request() {
-    let request = receive_json(&b"[]"[..]).await.unwrap();
-    assert!(request.query.is_empty());
+pub async fn test_json_that_is_no_request() {
+    for body in [
+        "[]",
+        "[[]]",
+        r#"[["{ a }"]]"#,
+        "{}",
+        r#"{"query":null}"#,
+        r#"{"query":1}"#,
+        r#"{"variables":{},"extensions":{}}"#,
+        r#"[{"query":"{ a }"},{}]"#,
+    ] {
+        let ParseRequestError::NotARequest(err) =
+            receive(body, RequestOptions::default()).await.unwrap_err()
+        else {
+            panic!("{body}");
+        };
+        let err = err.downcast_ref::<json::Error>().unwrap();
+        assert_eq!(err.kind(), json::ErrorKind::Structure, "{body}");
+        assert!(serde_json::from_str::<BatchRequest>(body).is_err());
+    }
+    assert!(serde_json::from_str::<Request>(r#"["{ a }"]"#).is_err());
+}
+
+#[tokio::test]
+pub async fn test_batch_limits() {
+    let options = RequestOptions::default;
+    let batch = |n| format!("[{}]", vec![r#"{"query":"{a}"}"#; n].join(","));
+    for (options, n) in [(options(), 1_000), (options().max_batch_size(2), 2)] {
+        let BatchRequest::Batch(requests) = receive(&batch(n), options.clone()).await.unwrap()
+        else {
+            panic!("not a batch");
+        };
+        assert_eq!(requests.len(), n);
+        assert!(matches!(
+            receive(&batch(n + 1), options).await,
+            Err(ParseRequestError::BatchTooLarge(max)) if max == n
+        ));
+    }
+
+    // Nothing after the limit is read.
+    for (options, body) in [
+        (
+            options().max_batch_size(1),
+            r#"[{"query":"{a}"},{"query":"{a}"},hunter2"#,
+        ),
+        (options().allow_batch(false), "[hunter2"),
+    ] {
+        let err = receive(body, options).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ParseRequestError::BatchTooLarge(_) | ParseRequestError::UnsupportedBatch
+            ),
+            "{err}"
+        );
+    }
+    assert!(
+        receive(r#"{"query":"{a}"}"#, options().allow_batch(false))
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        rejected(b"[{},hunter2").await,
+        ParseRequestError::UnsupportedBatch
+    ));
+}
+
+#[tokio::test]
+pub async fn test_content_types() {
+    for content_type in [None, Some("text/plain"), Some("x"), Some("multipart/mixed")] {
+        let received = receive_batch_body(content_type, &b"{}"[..], RequestOptions::default());
+        assert!(
+            matches!(
+                received.await,
+                Err(ParseRequestError::UnsupportedContentType)
+            ),
+            "{content_type:?}"
+        );
+    }
+}
+
+#[tokio::test]
+pub async fn test_get_requests_are_queries() {
+    struct Mutation;
+
+    #[Object]
+    impl Mutation {
+        async fn change(&self) -> i32 {
+            panic!("this must not be executed")
+        }
+    }
+
+    async fn check(executor: impl Executor) {
+        const ALL: &str = "query=query%20Q%7B__typename%7Dmutation%20M%7Bchange%7D\
+            subscription%20S%7Becho(value:1)%7D&operationName=";
+        for (name, status) in [("Q", 200), ("M", 405), ("S", 405)] {
+            let request = || parse_query_string(&format!("{ALL}{name}")).unwrap();
+            let streamed = executor.execute_stream(request(), None).next().await;
+            for response in [executor.execute(request()).await, streamed.unwrap()] {
+                assert_eq!(response.http_status(), status, "{name} {response:?}");
+                assert_eq!(response.is_ok(), status == 200);
+                assert_eq!(response.is_request_error(), status == 405);
+                let allow = response.http_headers.get("allow");
+                assert_eq!(allow.is_some_and(|allow| allow == "POST"), status == 405);
+            }
+        }
+    }
+
+    check(Schema::new(Query, Mutation, Subscription).unwrap()).await;
 }
 
 #[tokio::test]
@@ -363,7 +475,7 @@ async fn receive_multipart(operations: &str, map: &str) -> Result<Request, Parse
     receive_body(
         Some("multipart/form-data; boundary=part"),
         body.as_bytes(),
-        MultipartOptions::default(),
+        RequestOptions::default(),
     )
     .await
 }
@@ -401,9 +513,13 @@ pub async fn test_multipart_inside_multipart() {
         .max_file_size(usize::MAX)
         .max_num_files(2);
     let content_type = Some("multipart/form-data; boundary=part");
-    let err = receive_body(content_type, body.as_bytes(), options)
-        .await
-        .unwrap_err();
+    let err = receive_body(
+        content_type,
+        body.as_bytes(),
+        RequestOptions::default().multipart(options),
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(err, ParseRequestError::InvalidRequest(_)));
 }
 
@@ -426,9 +542,13 @@ fn test_websocket_messages() {
     let received: Vec<_> = NUMBERS.iter().map(|(_, received)| *received).collect();
     let (sent, received) = (sent.join(","), received.join(","));
 
-    for (protocol, kind) in [
-        (WebSocketProtocols::GraphQLWS, "next"),
-        (WebSocketProtocols::SubscriptionsTransportWS, "data"),
+    for (protocol, start, kind) in [
+        (WebSocketProtocols::GraphQLWS, "subscribe", "next"),
+        (
+            WebSocketProtocols::SubscriptionsTransportWS,
+            "start",
+            "data",
+        ),
     ] {
         let answers = talk(
             protocol,
@@ -437,7 +557,7 @@ fn test_websocket_messages() {
                 format!(r#"{{"type":"ping","payload":[{sent},"\"\n"]}}"#),
                 // The kind of a message may come last.
                 format!(
-                    r#"{{"id":"a\"1","payload":{{"query":"subscription($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":[{sent}]}}}},"type":"start"}}"#
+                    r#"{{"id":"a\"1","payload":{{"query":"subscription($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":[{sent}]}}}},"type":"{start}"}}"#
                 ),
             ],
         );
@@ -461,7 +581,7 @@ fn test_bad_websocket_messages() {
         r#"{"type":"ping"} hunter2"#,
     ] {
         let answers = talk(WebSocketProtocols::GraphQLWS, vec![message.to_string()]);
-        let [WsMessage::Close(1002, reason)] = &answers[..] else {
+        let [WsMessage::Close(4400, reason)] = &answers[..] else {
             panic!("{answers:?}");
         };
         assert!(!reason.contains("hunter2"), "{reason}");

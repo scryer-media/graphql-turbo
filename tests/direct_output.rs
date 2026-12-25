@@ -205,7 +205,7 @@ fragment P on Place { tags near { id } }";
 
 #[tokio::test]
 async fn values_that_wait_end_up_in_their_places() {
-    let response = schema().finish().execute(EVERYTHING).await;
+    let response = schema().finish().unwrap().execute(EVERYTHING).await;
     assert_eq!(response.errors, []);
     let place = |id: &str, note: &str, near: &str| {
         format!(
@@ -237,14 +237,19 @@ async fn values_that_wait_end_up_in_their_places() {
 
 #[tokio::test]
 async fn an_extension_that_watches_fields_changes_nothing() {
-    let direct = schema().finish().execute(EVERYTHING).await;
-    let watched = schema().extension(Watch).finish().execute(EVERYTHING).await;
+    let direct = schema().finish().unwrap().execute(EVERYTHING).await;
+    let watched = schema()
+        .extension(Watch)
+        .finish()
+        .unwrap()
+        .execute(EVERYTHING)
+        .await;
     assert_eq!(text(&direct), text(&watched));
 }
 
 #[tokio::test]
 async fn a_field_selected_twice_is_resolved_once() {
-    let schema = schema().data(Notes::default()).finish();
+    let schema = schema().data(Notes::default()).finish().unwrap();
     let response = schema
         .execute(
             "{ places { note near { id } note ...N } }
@@ -260,7 +265,7 @@ async fn a_field_selected_twice_is_resolved_once() {
 
 #[tokio::test]
 async fn errors_say_where_and_nulls_go_up() {
-    let schema = schema().finish();
+    let schema = schema().finish().unwrap();
     let ask = async |query: &str| text(&schema.execute(query).await);
     assert_eq!(
         ask("{ places { id maybeStars } }").await,
@@ -274,7 +279,10 @@ async fn errors_say_where_and_nulls_go_up() {
 
 #[tokio::test]
 async fn mutations_run_one_after_another() {
-    let schema = schema().data(Mutex::new(Vec::<usize>::new())).finish();
+    let schema = schema()
+        .data(Mutex::new(Vec::<usize>::new()))
+        .finish()
+        .unwrap();
     let response = schema
         .execute("mutation { a: push(n: 1) b: push(n: 2) c: push(n: 3) }")
         .await;
@@ -286,7 +294,7 @@ async fn mutations_run_one_after_another() {
 
 #[tokio::test]
 async fn a_known_query_still_follows_its_variables() {
-    let schema = cached().finish();
+    let schema = cached().finish().unwrap();
     let query = "query A($yes: Boolean!, $no: Boolean!) { places { id @include(if: $yes) ...F } }
         query B { maybePlaces { id } }
         fragment F on Place { near @skip(if: $no) { id } name @include(if: $no) }";
@@ -300,7 +308,7 @@ async fn a_known_query_still_follows_its_variables() {
                 text(&schema.execute(request).await)
             };
             let answer = ask(schema.clone()).await;
-            assert_eq!(answer, ask(self::schema().finish()).await);
+            assert_eq!(answer, ask(self::schema().finish().unwrap()).await);
             assert_eq!(answer.contains(r#"{"id":"1""#), yes);
             assert_eq!(answer.contains(r#""near""#), !no);
             assert_eq!(answer.contains(r#""name""#), no);
@@ -326,7 +334,7 @@ async fn a_known_query_still_follows_its_variables() {
 
 #[tokio::test]
 async fn a_known_query_is_still_measured_and_checked() {
-    let schema = cached().limit_complexity(10).finish();
+    let schema = cached().limit_complexity(10).finish().unwrap();
     let ask = |count: Value| {
         let request = Request::new("query($n: Int!) { many(count: $n) { id name } }")
             .variables(Variables::from_value(value!({ "n": count })));
@@ -340,7 +348,7 @@ async fn a_known_query_is_still_measured_and_checked() {
         );
         assert!(ask("x".into()).await.is_err());
     }
-    let schema = cached().limit_depth(1).finish();
+    let schema = cached().limit_depth(1).finish().unwrap();
     for _ in 0..3 {
         let response = schema.execute("{ places { id } }").await;
         assert_eq!(response.errors[0].message, "Query is nested too deep.");
@@ -386,7 +394,7 @@ impl Extension for Shorten {
 
 #[tokio::test]
 async fn an_extension_may_change_a_known_query() {
-    let schema = cached().extension(Shorten).finish();
+    let schema = cached().extension(Shorten).finish().unwrap();
     for _ in 0..3 {
         let response = schema
             .execute("query shorten { maybePlaces { id lat } }")

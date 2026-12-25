@@ -65,7 +65,7 @@ message `Query is nested too deep` will be returned.
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .limit_depth(5) // Limit the maximum depth to 5
-    .finish();
+    .finish().unwrap();
 ```
 
 ## Limiting Query complexity
@@ -94,7 +94,7 @@ and `Query is too complex` will be returned.
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .limit_complexity(5) // Limit the maximum complexity to 5
-    .finish();
+    .finish().unwrap();
 ```
 
 ## Custom Complexity Calculation

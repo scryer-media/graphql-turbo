@@ -9,7 +9,7 @@ use graphql_turbo_value::Mark;
 use rustc_hash::FxBuildHasher;
 
 use crate::{
-    Context, ContextBase, ContextSelectionSet, JsonWriter, Positioned, QueryPathNode,
+    Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     QueryPathSegment, ServerError, ServerResult, Value,
     parser::types::{
         Field,
@@ -393,7 +393,8 @@ fn batch_values<'a>(
     if values.len() == objects {
         return Ok(values);
     }
-    Err(ServerError::new(
+    Err(ServerError::coded(
+        ErrorCode::InternalServerError,
         format!(
             "The resolver returned {} values for {objects} objects.",
             values.len()

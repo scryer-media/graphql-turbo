@@ -26,7 +26,7 @@ use crate::{
 ///     }
 /// }
 ///
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 /// ```
 #[derive(Default, Copy, Clone)]
 pub struct EmptyMutation;

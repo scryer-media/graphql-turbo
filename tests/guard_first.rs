@@ -322,7 +322,8 @@ fn schema(open: bool) -> (Schema<Query, Mutation, Subscription>, Ran) {
         Subscription(ran.clone()),
     )
     .data(Open(open))
-    .finish();
+    .finish()
+    .unwrap();
     (schema, ran)
 }
 
@@ -416,8 +417,8 @@ async fn a_limit_keeps_the_resolver_from_running() {
     let build =
         || Schema::build(Query(ran.clone()), EmptyMutation, EmptySubscription).data(Open(true));
     for schema in [
-        build().limit_complexity(1).finish(),
-        build().limit_depth(1).finish(),
+        build().limit_complexity(1).finish().unwrap(),
+        build().limit_depth(1).finish().unwrap(),
     ] {
         for query in FIELDS.iter().filter(|query| !query.starts_with("mutation")) {
             let response = schema.execute(*query).await;
@@ -484,7 +485,7 @@ async fn a_plain_resolver_says_where_it_failed() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     for name in ["fails", "failsLater"] {
         let response = schema
             .execute(format!("{{ inner {{ here: {name} }} }}"))

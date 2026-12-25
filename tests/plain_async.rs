@@ -118,7 +118,7 @@ impl Query {
 
 fn schema() -> (Schema<Query, EmptyMutation, EmptySubscription>, Calls) {
     let calls = Calls::default();
-    let schema = Schema::new(Query(calls.clone()), EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query(calls.clone()), EmptyMutation, EmptySubscription).unwrap();
     (schema, calls)
 }
 
@@ -229,7 +229,8 @@ async fn errors_and_null() {
 async fn places_with_the_same_key_are_kept_apart() {
     let schema = Schema::build(Query(Calls::default()), EmptyMutation, EmptySubscription)
         .document_cache(std::num::NonZeroUsize::MIN)
-        .finish();
+        .finish()
+        .unwrap();
     let query = "{
         a: items { a: me { a: number } b: me { a: twice } }
         b: items { a: me { a: twice a2: number } b: me { b: number } }

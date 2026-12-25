@@ -12,7 +12,7 @@ pub async fn test_directive_skip() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let data = schema
         .execute(
             r#"
@@ -59,7 +59,7 @@ pub async fn test_directive_include() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let resp = schema
         .execute(
             r#"
@@ -89,7 +89,7 @@ pub async fn test_directive_skip_and_include() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let data = schema
         .execute(
             r#"
@@ -146,7 +146,7 @@ pub async fn test_directive_skip_and_include_with_variable_defaults() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let data = schema
         .execute(Request::new(
             r#"
@@ -221,7 +221,8 @@ pub async fn test_custom_directive() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .directive(concat)
-        .finish();
+        .finish()
+        .unwrap();
     assert_eq!(
         schema
             .execute(r#"{ value @concat(prefix: "&", suffix: "*") }"#)
@@ -244,7 +245,9 @@ pub async fn test_no_unused_directives() {
         }
     }
 
-    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription).sdl();
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
+        .sdl();
 
     assert!(!sdl.contains("directive @deprecated"));
     assert!(!sdl.contains("directive @specifiedBy"));
@@ -268,14 +271,19 @@ pub async fn test_includes_deprecated_directive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
-    assert!(schema.sdl().contains(
+    assert!(sdl(&schema).contains(
         r#"
 """
 Marks an element of a GraphQL schema as no longer supported.
 """
-directive @deprecated(reason: String = "No longer supported") on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE"#,
+directive @deprecated(
+	"""
+	A reason for why it is deprecated, formatted using Markdown syntax
+	"""
+	reason: String! = "No longer supported"
+) on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE"#,
     ))
 }
 
@@ -302,13 +310,16 @@ pub async fn test_includes_specified_by_directive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
-    assert!(
-        schema
-            .sdl()
-            .contains(r#"directive @specifiedBy(url: String!) on SCALAR"#)
-    )
+    assert!(sdl(&schema).contains(
+        r#"directive @specifiedBy(
+	"""
+	URL that specifies the behavior of this scalar.
+	"""
+	url: String!
+) on SCALAR"#
+    ))
 }
 
 #[tokio::test]
@@ -328,7 +339,20 @@ pub async fn test_includes_one_of_directive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
-    assert!(schema.sdl().contains(r#"directive @oneOf on INPUT_OBJECT"#))
+    assert!(sdl(&schema).contains(r#"directive @oneOf on INPUT_OBJECT"#))
+}
+
+/// With the directives that every schema has, which are not in the SDL otherwise.
+fn sdl(schema: &Schema<impl ObjectType + 'static, EmptyMutation, EmptySubscription>) -> String {
+    let without = schema.sdl();
+    for name in ["skip", "include", "deprecated", "specifiedBy", "oneOf"] {
+        assert!(!without.contains(&format!("directive @{name}")), "{name}");
+    }
+    let with = schema.sdl_with_options(SDLExportOptions::new().include_builtin_directives());
+    for name in ["skip", "include", "deprecated", "specifiedBy", "oneOf"] {
+        assert!(with.contains(&format!("directive @{name}")), "{name}");
+    }
+    with
 }

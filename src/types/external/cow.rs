@@ -93,7 +93,8 @@ mod test {
             },
             EmptyMutation,
             EmptySubscription,
-        );
+        )
+        .unwrap();
 
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,

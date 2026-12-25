@@ -135,7 +135,7 @@ impl Query {
 }
 
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription);
+let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription).unwrap();
 let res = schema.execute(r#"{
     value
     valueRef
@@ -193,7 +193,7 @@ impl Query {
 }
 
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 let res = schema.execute("{ objs { name } }").await.into_result().unwrap().data;
 assert_eq!(res, value!({
     "objs": [

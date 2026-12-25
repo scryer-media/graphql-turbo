@@ -4,12 +4,14 @@
 
 ```toml
 [dependencies]
-graphql-turbo = "8.0.0-rc.5"
-graphql-turbo-actix-web = "8.0.0-rc.5" # If you need to integrate into actix-web
-graphql-turbo-axum = "8.0.0-rc.5" # If you need to integrate into axum
+graphql-turbo = "8.0.0"
+graphql-turbo-actix-web = "8.0.0" # If you need to integrate into actix-web
+graphql-turbo-axum = "8.0.0" # If you need to integrate into axum
 ```
 
 JSON is read and written with `serde_json`. The feature `sonic-rs` of these crates uses [sonic-rs](https://crates.io/crates/sonic-rs) instead; turn their default features off to build without `serde_json`.
+
+Other features are off until you ask for them, among them `graphiql`, `dynamic-schema`, `dataloader`, `multipart` for file uploads, and `ws` of the integration crates for subscriptions over WebSockets.
 
 ## Write a Schema
 
@@ -48,7 +50,7 @@ In our example, there is only a Query without a Mutation or Subscription, so we 
 #   async fn version(&self) -> &str { "1.0" }    
 # }
 # async fn other() {
-let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 let res = schema.execute("{ add(a: 10, b: 20) }").await;
 # }
 ```

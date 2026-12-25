@@ -35,7 +35,7 @@ pub async fn test_error_extensions() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         serde_json::to_value(&schema.execute("{ extendErr }").await).unwrap(),
@@ -115,7 +115,7 @@ pub async fn test_failure() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let err = schema
         .execute("{ failure }")
         .await

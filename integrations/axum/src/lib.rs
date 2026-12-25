@@ -1,4 +1,4 @@
-//! Async-graphql integration with Axum
+//! graphql-turbo integration with Axum
 //!
 //! Subscriptions over WebSockets need the `ws` feature.
 #![forbid(unsafe_code)]

@@ -29,7 +29,7 @@ use crate::{InputType, InputValueResult, Value, registry};
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 /// let query = r#"
 ///     {
 ///         v1:value1(input: 99)

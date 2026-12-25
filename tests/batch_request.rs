@@ -11,7 +11,7 @@ pub async fn test_batch_request() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let batch: BatchRequest = vec![
         Request::new("{ value(a: 10, b: 20) }"),
         Request::new("{ value(a: 30, b: 40) }"),
@@ -24,8 +24,9 @@ pub async fn test_batch_request() {
         serde_json::json!([
             {"data": { "value": 30 }},
             {"data": { "value": 70 }},
-            {"data": null, "errors": [{
+            {"errors": [{
                 "message": r#"Unknown field "value1" on type "Query". Did you mean "value"?"#,
+                "extensions": {"code": "GRAPHQL_VALIDATION_FAILED"},
                 "locations": [{"line": 1, "column": 3}]
             }]},
         ])

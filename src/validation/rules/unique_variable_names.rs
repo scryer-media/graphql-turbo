@@ -1,14 +1,15 @@
-use std::collections::HashSet;
-
 use crate::{
     Name, Positioned,
     parser::types::{OperationDefinition, VariableDefinition},
-    validation::visitor::{Visitor, VisitorContext},
+    validation::{
+        utils::UniqueNames,
+        visitor::{Visitor, VisitorContext},
+    },
 };
 
 #[derive(Default)]
 pub struct UniqueVariableNames<'a> {
-    names: HashSet<&'a str>,
+    names: UniqueNames<'a>,
 }
 
 impl<'a> Visitor<'a> for UniqueVariableNames<'a> {
@@ -31,7 +32,7 @@ impl<'a> Visitor<'a> for UniqueVariableNames<'a> {
                 vec![variable_definition.pos],
                 format!(
                     "There can only be one variable named \"${}\"",
-                    variable_definition.node.name.node
+                    crate::echo(&variable_definition.node.name.node)
                 ),
             );
         }

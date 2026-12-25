@@ -363,3 +363,31 @@ pub trait ComplexObject: Send + Sync {
         Call::none()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pointers_and_results_are_named_like_what_they_hold() {
+        fn check<T: OutputType>() {
+            assert_eq!(T::qualified_type_name(), "Int");
+            assert_eq!(Vec::<T>::qualified_type_name(), "[Int]!");
+        }
+        check::<Option<i32>>();
+        check::<&Option<i32>>();
+        check::<Box<Option<i32>>>();
+        check::<Arc<Option<i32>>>();
+        check::<Weak<i32>>();
+        check::<Result<Option<i32>, Error>>();
+        assert_eq!(
+            <Box<Option<i32>> as InputType>::qualified_type_name(),
+            "Int"
+        );
+        assert_eq!(
+            <Arc<Option<i32>> as InputType>::qualified_type_name(),
+            "Int"
+        );
+        assert_eq!(<&i32 as OutputType>::qualified_type_name(), "Int!");
+    }
+}

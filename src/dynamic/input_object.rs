@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 
-use super::{Directive, directive::to_meta_directive_invocation};
+use super::{Directive, directive::to_meta_directive_invocation, insert};
 use crate::{
     dynamic::InputValue,
     registry::Text,
@@ -56,6 +56,8 @@ pub struct InputObject {
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) fields: IndexMap<Text, InputValue>,
+    /// The first name that was added twice.
+    duplicate: Option<Text>,
     pub(crate) oneof: bool,
     inaccessible: bool,
     tags: Vec<Text>,
@@ -70,6 +72,7 @@ impl InputObject {
             name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
+            duplicate: None,
             oneof: false,
             inaccessible: false,
             tags: Vec::new(),
@@ -85,12 +88,8 @@ impl InputObject {
     /// Add a field
     #[inline]
     pub fn field(mut self, field: InputValue) -> Self {
-        assert!(
-            !self.fields.contains_key(&field.name),
-            "Field `{}` already exists",
-            field.name
-        );
-        self.fields.insert(field.name.clone(), field);
+        let name = field.name.clone();
+        insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
 
@@ -109,6 +108,11 @@ impl InputObject {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), super::SchemaError> {
+        if let Some(name) = &self.duplicate {
+            return Err(super::SchemaError::Duplicate {
+                at: format!("{}.{name}", self.name),
+            });
+        }
         let mut input_fields = IndexMap::new();
 
         for field in self.fields.values() {
@@ -260,6 +264,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError {
                 message: "Invalid value for argument \"input\", Oneof input objects requires have exactly one field".to_owned(),
+                code: Some(crate::ErrorCode::BadUserInput),
                 source: None,
                 locations: vec![Pos { column: 9, line: 1 }],
                 path: vec![],
@@ -275,6 +280,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError {
                 message: "Invalid value for argument \"input\", Oneof input objects requires have exactly one field".to_owned(),
+                code: Some(crate::ErrorCode::BadUserInput),
                 source: None,
                 locations: vec![Pos { column: 9, line: 1 }],
                 path: vec![],
@@ -305,7 +311,10 @@ mod tests {
             .register(myinput)
             .finish()
             .unwrap_err();
-        assert_eq!(err.0, "Field \"MyInput.b\" must be nullable".to_string());
+        let expected = SchemaError::InvalidOneOfField {
+            at: "MyInput.b".to_string(),
+        };
+        assert_eq!(err, expected);
 
         let myinput = InputObject::new("MyInput")
             .oneof()
@@ -327,9 +336,69 @@ mod tests {
             .register(myinput)
             .finish()
             .unwrap_err();
+        assert_eq!(err, expected);
+    }
+
+    #[tokio::test]
+    async fn defaults_of_what_is_omitted() {
+        use futures_util::StreamExt;
+
+        let inner = InputObject::new("Inner")
+            .field(InputValue::new("x", TypeRef::named(TypeRef::INT)).default_value(1));
+        let outer = InputObject::new("Outer")
+            .field(InputValue::new("a", TypeRef::named(TypeRef::INT)).default_value(2))
+            .field(InputValue::new("inner", TypeRef::named("Inner")).default_value(value!({})))
+            .field(InputValue::new(
+                "list",
+                TypeRef::named_nn_list(inner.type_name()),
+            ));
+        let argument = || InputValue::new("input", TypeRef::named_nn(outer.type_name()));
+        let query = Object::new("Query").field(
+            Field::new("value", TypeRef::named(TypeRef::STRING), |ctx| {
+                FieldFuture::new(async move {
+                    Ok(Some(Value::from(
+                        ctx.args.try_get("input")?.as_value().to_string(),
+                    )))
+                })
+            })
+            .argument(argument()),
+        );
+        let subscription = Subscription::new("Subscription").field(
+            SubscriptionField::new("value", TypeRef::named(TypeRef::STRING), |ctx| {
+                SubscriptionFieldFuture::new(async move {
+                    let input = ctx.args.try_get("input")?.as_value().to_string();
+                    Ok(futures_util::stream::iter([Ok(Value::from(input))]))
+                })
+            })
+            .argument(argument().default_value(value!({}))),
+        );
+        let schema = Schema::build(query.type_name(), None, Some(subscription.type_name()))
+            .register(query)
+            .register(subscription)
+            .register(inner)
+            .register(outer)
+            .finish()
+            .unwrap();
+
         assert_eq!(
-            err.0,
-            "Field \"MyInput.b\" must not have a default value".to_string()
+            schema
+                .execute("query($a: Int) { value(input: { a: $a, list: [{}, { x: null }] }) }")
+                .await
+                .into_result()
+                .unwrap()
+                .data,
+            value!({ "value": "{list: [{x: 1}, {x: null}], a: 2, inner: {x: 1}}" })
+        );
+        assert_eq!(
+            schema
+                .execute_stream("subscription($input: Outer) { value(input: $input) }")
+                .next()
+                .await
+                .unwrap()
+                .into_result()
+                .unwrap()
+                .data,
+            value!({ "value": "{a: 2, inner: {x: 1}}" })
         );
     }
 }

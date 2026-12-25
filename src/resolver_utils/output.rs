@@ -7,8 +7,8 @@
 use std::{future::Future, pin::Pin, task::Poll};
 
 use crate::{
-    Context, Error, Guard, InputType, JsonWriter, Name, OutputType, ScalarType, ServerError,
-    ServerResult, Value, resolver_utils::ContainerType,
+    Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, OutputType, ScalarType,
+    ServerError, ServerResult, Value, resolver_utils::ContainerType,
 };
 
 /// A value that can go into a response. The derive macros implement it.
@@ -462,7 +462,11 @@ impl<'a> Call<'a> {
     /// There is a guard and it is not here, so nothing gets past it.
     #[must_use]
     pub fn refuse(ctx: &Context<'_>) -> Self {
-        Self::fail(ServerError::new("Forbidden", Some(ctx.item.pos)))
+        Self::fail(ServerError::coded(
+            ErrorCode::InternalServerError,
+            "Forbidden",
+            Some(ctx.item.pos),
+        ))
     }
 
     /// There is no such resolver.

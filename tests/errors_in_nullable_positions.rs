@@ -95,6 +95,23 @@ impl Query {
         Some(n)
     }
 
+    async fn even(&self, n: Even) -> Option<i32> {
+        Some(n.0)
+    }
+
+    async fn even_rows(&self, n: Even) -> Option<Row> {
+        rows().nth(n.0.unsigned_abs() as usize)
+    }
+
+    async fn even_late(&self, n: Even) -> Option<i32> {
+        tokio::task::yield_now().await;
+        Some(n.0)
+    }
+
+    async fn strict_even(&self, n: Even) -> i32 {
+        n.0
+    }
+
     #[graphql(guard = "Refuse")]
     async fn guarded(&self) -> Result<Option<i32>> {
         Ok(Some(1))
@@ -133,12 +150,37 @@ impl Query {
     }
 }
 
+/// A number that validation does not look at.
+struct Even(i32);
+
+#[Scalar]
+impl ScalarType for Even {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        match &value {
+            Value::Number(number) if number.as_i64() == Some(4) => Ok(Even(4)),
+            _ => Err(InputValueError::custom("odd")),
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        Value::from(self.0)
+    }
+}
+
 struct Subscription;
 
 #[Subscription]
 impl Subscription {
     async fn numbers(&self) -> impl stream::Stream<Item = Result<Option<i32>>> {
         stream::iter([Ok(Some(1)), bad(), Ok(Some(3))])
+    }
+
+    async fn never(&self) -> Result<stream::Empty<Option<i32>>> {
+        bad()
+    }
+
+    async fn even(&self, n: Even) -> impl stream::Stream<Item = Option<i32>> {
+        stream::iter([Some(n.0)])
     }
 
     async fn strict(&self) -> impl stream::Stream<Item = Result<i32>> {
@@ -167,11 +209,12 @@ impl Extension for Watch {
 }
 
 async fn run(query: &str) -> Json {
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let answer = serde_json::to_value(schema.execute(query).await).unwrap();
     let watched = Schema::build(Query, EmptyMutation, Subscription)
         .extension(Watch)
-        .finish();
+        .finish()
+        .unwrap();
     let mut other = serde_json::to_value(watched.execute(query).await).unwrap();
     if let Some(errors) = other["errors"].as_array_mut() {
         errors.sort_by_key(|error| error["path"].to_string());
@@ -224,6 +267,28 @@ async fn an_argument_that_is_refused() {
         answer["errors"][0]["locations"],
         json!([{ "line": 1, "column": 15 }])
     );
+}
+
+/// The type of the argument refuses the value, which validation does not see.
+#[tokio::test]
+async fn an_argument_that_is_not_parsed() {
+    for (name, rest) in [("even", ""), ("evenLate", ""), ("evenRows", " { id }")] {
+        let answer = run(&format!("{{ {name}(n: 3){rest} __typename }}")).await;
+        assert_eq!(
+            answer["data"],
+            json!({ name: null, "__typename": "Query" }),
+            "{answer}"
+        );
+        assert_eq!(answer["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["errors"][0]["path"], json!([name]));
+        assert_eq!(
+            answer["errors"][0]["extensions"],
+            json!({ "code": "BAD_USER_INPUT" })
+        );
+    }
+    let answer = run("{ strictEven(n: 3) __typename }").await;
+    assert_eq!(answer["data"], json!(null));
+    assert_eq!(answer["errors"][0]["path"], json!(["strictEven"]));
 }
 
 #[tokio::test]
@@ -316,7 +381,7 @@ async fn an_error_goes_up_to_the_nearest_place() {
 
 #[tokio::test]
 async fn messages_of_a_subscription() {
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let run = async |query: &str| -> Vec<Json> {
         schema
             .execute_stream(query)
@@ -341,5 +406,17 @@ async fn messages_of_a_subscription() {
             json!({ "data": null, "errors": [error("bad", 16, json!(["strict"]))] }),
             json!({ "data": { "strict": 3 } }),
         ],
+    );
+    // There is no stream, so there is one answer and no data.
+    assert_eq!(
+        run("subscription { never }").await,
+        [json!({ "errors": [error("bad", 16, json!(["never"]))] })],
+    );
+    let answers = run("subscription { even(n: 3) }").await;
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].get("data"), None);
+    assert_eq!(
+        answers[0]["errors"][0]["extensions"],
+        json!({ "code": "BAD_USER_INPUT" })
     );
 }

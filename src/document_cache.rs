@@ -3,7 +3,7 @@ use std::{
     num::NonZeroUsize,
     ops::Deref,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -12,12 +12,12 @@ use graphql_turbo_value::ConstValue;
 use lru::LruCache;
 
 use crate::{
-    InputType, Name, Positioned, ServerError, Variables,
+    ErrorCode, InputType, Name, Pos, Positioned, ServerError, Variables,
     parser::types::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
         Selection, SelectionSet, VariableDefinition,
     },
-    validation::ValidationResult,
+    validation::{Misfits, ValidationResult},
 };
 
 /// The longest query text kept, in bytes, so a few huge ones cannot fill the
@@ -55,8 +55,9 @@ impl DocumentCache {
         &self,
         query: &str,
         document: Arc<ExecutableDocument>,
+        misfits: Misfits,
     ) -> Arc<KnownDocument> {
-        let known = Arc::new(KnownDocument::new(document));
+        let known = Arc::new(KnownDocument::new(document, misfits));
         if query.len() <= MAX_QUERY_LEN {
             lock(&self.0).put(query.to_string(), known.clone());
         }
@@ -68,10 +69,11 @@ impl DocumentCache {
 /// the plans the executor made for them.
 pub(crate) struct KnownDocument {
     pub(crate) document: Arc<ExecutableDocument>,
-    /// Whether any of its operations takes variables.
-    pub(crate) has_variables: bool,
-    /// What it costs to run, unless a field works that out from its arguments.
-    pub(crate) costs: OnceLock<ValidationResult>,
+    /// Which values of its variables have to be looked for.
+    pub(crate) misfits: Misfits,
+    /// What each operation costs that was run, by where it is, unless a field works
+    /// that out from its arguments.
+    costs: Mutex<HashMap<Pos, ValidationResult>>,
     /// Every `@skip` and `@include` in the document.
     conditions: Vec<Directive>,
     /// From the one used longest ago to the last one.
@@ -87,7 +89,7 @@ struct PreparedKey {
 }
 
 impl KnownDocument {
-    fn new(document: Arc<ExecutableDocument>) -> Self {
+    fn new(document: Arc<ExecutableDocument>, misfits: Misfits) -> Self {
         let mut conditions = Vec::new();
         for (_, operation) in document.operations.iter() {
             collect_conditions(&operation.node.selection_set.node, &mut conditions);
@@ -96,15 +98,27 @@ impl KnownDocument {
             collect_conditions(&fragment.node.selection_set.node, &mut conditions);
         }
         Self {
-            has_variables: document
-                .operations
-                .iter()
-                .any(|(_, operation)| !operation.node.variable_definitions.is_empty()),
-            costs: OnceLock::new(),
+            misfits,
+            costs: Mutex::default(),
             document,
             conditions,
             prepared: Mutex::default(),
         }
+    }
+
+    pub(crate) fn costs(
+        &self,
+        operation: &Positioned<OperationDefinition>,
+    ) -> Option<ValidationResult> {
+        lock(&self.costs).get(&operation.pos).copied()
+    }
+
+    pub(crate) fn set_costs(
+        &self,
+        operation: &Positioned<OperationDefinition>,
+        costs: ValidationResult,
+    ) {
+        lock(&self.costs).insert(operation.pos, costs);
     }
 
     /// The operation to run, made the first time.
@@ -125,7 +139,8 @@ impl KnownDocument {
         operation_name: Option<&str>,
         variables: &Variables,
     ) -> Result<Arc<PreparedOperation>, ServerError> {
-        let definitions = variable_definitions(&self.document, operation_name);
+        let definitions = selected_operation(&self.document, operation_name)
+            .map_or(&[][..], |operation| &operation.node.variable_definitions);
         let key = PreparedKey {
             operation_name: operation_name.map(ToString::to_string),
             skipped: self
@@ -225,7 +240,11 @@ impl PreparedOperation {
                     .map(|operation| (Some(name.to_string()), operation)),
             }
             .ok_or_else(|| {
-                ServerError::new(format!(r#"Unknown operation named "{}""#, name), None)
+                ServerError::coded(
+                    ErrorCode::OperationResolutionFailure,
+                    format!(r#"Unknown operation named "{}""#, crate::echo(&name)),
+                    None,
+                )
             })?
         } else {
             match document.operations {
@@ -235,7 +254,8 @@ impl PreparedOperation {
                     (Some(name.to_string()), operation)
                 }
                 DocumentOperations::Multiple(_) => {
-                    return Err(ServerError::new(
+                    return Err(ServerError::coded(
+                        ErrorCode::OperationResolutionFailure,
                         "Operation name required in request.",
                         None,
                     ));
@@ -307,21 +327,21 @@ fn collect_conditions(selection_set: &SelectionSet, conditions: &mut Vec<Directi
     }
 }
 
-/// The variables of the operation a request asks for. None if there is no such
-/// operation, which is an error once it is to be prepared.
-fn variable_definitions<'a>(
+/// The operation a request asks for. None if there is no such operation, or more
+/// than one, which is an error once it is to be prepared.
+pub(crate) fn selected_operation<'a>(
     document: &'a ExecutableDocument,
     operation_name: Option<&str>,
-) -> &'a [Positioned<VariableDefinition>] {
-    let operation = match (&document.operations, operation_name) {
+) -> Option<&'a Positioned<OperationDefinition>> {
+    match (&document.operations, operation_name) {
         (DocumentOperations::Single(operation), None) => Some(operation),
         (DocumentOperations::Single(_), Some(_)) => None,
         (DocumentOperations::Multiple(operations), Some(name)) => operations.get(name),
-        (DocumentOperations::Multiple(operations), None) => operations.values().next(),
-    };
-    operation.map_or(&[], |operation| {
-        operation.node.variable_definitions.as_slice()
-    })
+        (DocumentOperations::Multiple(operations), None) => {
+            let mut operations = operations.values();
+            operations.next().filter(|_| operations.next().is_none())
+        }
+    }
 }
 
 /// Whether a directive takes out the selection it is on. A variable the request

@@ -12,7 +12,7 @@ pub async fn test_batch_request() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute("{ data }").await.into_result().unwrap().data,
         value!({

@@ -209,18 +209,20 @@ impl Extension for Hooks {
 /// counted.
 async fn same(query: &str) -> (Response, Arc<Counts>) {
     let counts = Arc::new(Counts::default());
-    let whole = Schema::new(Whole(Arc::default()), EmptyMutation, EmptySubscription);
-    let late = Schema::new(Late(counts.clone()), EmptyMutation, EmptySubscription);
+    let whole = Schema::new(Whole(Arc::default()), EmptyMutation, EmptySubscription).unwrap();
+    let late = Schema::new(Late(counts.clone()), EmptyMutation, EmptySubscription).unwrap();
     let (expected, got) = (whole.execute(query).await, late.execute(query).await);
     assert_eq!(text(&expected), text(&got), "{query}");
     assert_eq!(counts.alive.load(Ordering::Relaxed), 0);
 
     let whole = Schema::build(Whole(Arc::default()), EmptyMutation, EmptySubscription)
         .extension(Hooks)
-        .finish();
+        .finish()
+        .unwrap();
     let late = Schema::build(Late(Arc::default()), EmptyMutation, EmptySubscription)
         .extension(Hooks)
-        .finish();
+        .finish()
+        .unwrap();
     let (expected, hooked) = (whole.execute(query).await, late.execute(query).await);
     assert_eq!(text(&expected), text(&hooked), "{query}");
     (got, counts)
@@ -232,8 +234,8 @@ fn text(response: &Response) -> String {
 
 #[tokio::test]
 pub async fn test_schema_is_the_same() {
-    let whole = Schema::new(Whole(Arc::default()), EmptyMutation, EmptySubscription);
-    let late = Schema::new(Late(Arc::default()), EmptyMutation, EmptySubscription);
+    let whole = Schema::new(Whole(Arc::default()), EmptyMutation, EmptySubscription).unwrap();
+    let late = Schema::new(Late(Arc::default()), EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(whole.sdl(), late.sdl());
 }
 

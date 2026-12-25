@@ -7,8 +7,8 @@ use graphql_turbo_value::Key;
 use indexmap::IndexMap;
 
 use crate::{
-    Context, ContextBase, Data, Name, Positioned, QueryPathNode, QueryPathSegment, SchemaEnv,
-    ServerError, ServerResult,
+    Context, ContextBase, Data, ErrorCode, Name, Positioned, QueryPathNode, QueryPathSegment,
+    SchemaEnv, ServerError, ServerResult,
     context::QueryEnv,
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
@@ -170,7 +170,11 @@ impl<'a> WriteScope<'a> {
                     let name = &found.node.fragment_name.node;
                     let fragments = &self.query_env.prepared.fragments;
                     let (name, fragment) = fragments.get_key_value(name).ok_or_else(|| {
-                        ServerError::new(format!(r#"Unknown fragment "{name}"."#), Some(found.pos))
+                        ServerError::coded(
+                            ErrorCode::ValidationFailed,
+                            format!(r#"Unknown fragment "{}"."#, crate::echo(name)),
+                            Some(found.pos),
+                        )
                     })?;
                     if self.applies(Some(&fragment.node.type_condition), type_name)
                         && spread.insert(name)

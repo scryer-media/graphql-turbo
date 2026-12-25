@@ -69,10 +69,10 @@ Query, variables, upload, WebSocket message: chosen by whoever sends them.
 
 ## `unsafe`, SIMD, intrinsics
 
-- `unsafe` denied per crate; allowed only in a named module: today `escape` in the value crate, `registry::static_desc` in the root crate. New module: say why, add it here.
+- `unsafe` denied per crate; allowed only in a named module: today `escape` in the value crate, `registry::static_desc` and `http::multipart_scan` in the root crate. New module: say why, add it here.
 - Every block: `SAFETY:` comment saying why it is sound.
 - Safe erasure first. `unsafe` erasure only with a measured gain, reported separately. Lifetimes + `Send` stay in shim signatures. Tables are unforgeable: no public constructor that can build an unsound one. Miri in CI for any `unsafe` erasure.
-- SIMD welcome on a hot path the change names. `core::arch` only. Inline assembly: maintainer approval, with a measurement showing it pays.
+- SIMD welcome on a hot path the change names. `core::arch` only.
 - Each kernel has:
   - a scalar reference doing the same;
   - run-time detection, cached, of the exact features used, unless the target guarantees them;

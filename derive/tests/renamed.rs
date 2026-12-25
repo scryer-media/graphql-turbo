@@ -31,7 +31,7 @@ fn both_names_are_the_same_library() {
 
 #[test]
 fn a_renamed_dependency_is_found() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let sdl = schema.sdl();
     assert!(
         sdl.contains("user(name: String! = \"Ada\"): User!"),

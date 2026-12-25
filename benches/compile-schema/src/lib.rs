@@ -13,6 +13,8 @@ pub mod part7;
 pub mod part8;
 pub mod part9;
 pub mod query;
+#[cfg(feature = "server")]
+pub mod server;
 
 use graphql_turbo::{
     Request, Response, Schema,
@@ -41,7 +43,7 @@ pub fn schema() -> AppSchema {
     Schema::build(queries, mutations, subscriptions)
         .data(common::Store)
         .data(names)
-        .finish()
+        .finish().unwrap()
 }
 
 pub async fn execute(schema: &AppSchema, request: Request) -> Response {

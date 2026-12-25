@@ -110,15 +110,16 @@ impl User {
 }
 ```
 
-To expose `UserNameLoader` in the `ctx`, you have to register it with the schema, along with a task spawner, e.g. `async_std::task::spawn`:
+To expose `UserNameLoader` in the `ctx`, you have to register it with the schema. `DataLoader::new` takes the loader, what spawns its tasks, and a timer. The feature `tokio` provides `TokioSpawner` and `TokioTimer`, in `graphql_turbo::runtime`; for another runtime, implement `futures_util::task::Spawn` and `runtime::Timer`:
 
 ```rust,ignore
 let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
     .data(DataLoader::new(
         UserNameLoader,
-        async_std::task::spawn, // or `tokio::spawn`
+        TokioSpawner::current(),
+        TokioTimer::default(),
     ))
-    .finish();
+    .finish().unwrap();
 ```
 
 In the end, only two SQLs are needed to query the results we want!
@@ -126,6 +127,30 @@ In the end, only two SQLs are needed to query the results we want!
 ```sql
 SELECT id, todo, user_id FROM todo
 SELECT name FROM user WHERE id IN (1, 2, 3, 4)
+```
+
+## Errors
+
+A load fails with a `LoadError`. It is `LoadError::Loader` with the error that the `Loader` returned, or `LoadError::NotLoaded` if the load ended without a result, because the runtime dropped its task or the loader panicked. In a resolver, `?` turns either into a GraphQL error. To look at the error of the loader, match on it:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::dataloader::*;
+# use std::collections::HashMap;
+# struct UserNameLoader;
+# impl Loader<u64> for UserNameLoader {
+#     type Value = String;
+#     type Error = String;
+#     async fn load(&self, _: &[u64]) -> Result<HashMap<u64, String>, String> { todo!() }
+# }
+async fn name(loader: &DataLoader<UserNameLoader>, id: u64) -> Result<Option<String>> {
+    match loader.load_one(id).await {
+        Ok(name) => Ok(name),
+        Err(LoadError::Loader(err)) => Err(Error::new(err)),
+        Err(LoadError::NotLoaded) => Err("Try again later".into()),
+    }
+}
 ```
 
 ## Load the values of a whole list
@@ -165,7 +190,7 @@ impl Loader<UserId> for PostgresLoader {
 
 impl Loader<TodoId> for PostgresLoader {
     type Value = Todo;
-    type Error = sqlx::Error;
+    type Error = Arc<sqlx::Error>;
 
     async fn load(&self, keys: &[TodoId]) -> Result<HashMap<TodoId, Self::Value>, Self::Error> {
         // Load todos from database

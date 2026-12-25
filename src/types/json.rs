@@ -207,7 +207,7 @@ mod test {
         }
 
         let query = r#"{ obj(input: { a: 1, b: 2, c: { a: 11, b: 22 } } ) }"#;
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,
             value!({
@@ -249,7 +249,7 @@ mod test {
         }
 
         let query = r#"{ obj }"#;
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,
             value!({

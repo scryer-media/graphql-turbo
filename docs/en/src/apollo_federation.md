@@ -19,7 +19,7 @@ Apollo Federation is a GraphQL architecture for combining multiple GraphQL servi
 fn main() {
   let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .enable_federation()
-    .finish();
+    .finish().unwrap();
   // ... Start your server of choice
 }
 ```

@@ -54,9 +54,9 @@
 //!
 //! ## Crate features
 //!
-//! This crate offers the following features. Only `macros` and `serde_json` are
-//! activated by default. One of `serde_json` and `sonic-rs` has to be; to build
-//! without `serde_json`, turn the default features off and `sonic-rs` on.
+//! This crate offers the following features. Only `serde_json` is activated by
+//! default. One of `serde_json` and `sonic-rs` has to be; to build without
+//! `serde_json`, turn the default features off and `sonic-rs` on.
 //!
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -70,7 +70,6 @@
 //! | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
 //! | **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
 //! | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
-//! | **`macros`**                   | Expand the macros while compiling, instead of using generated code.                                                                                                                           |
 //! | **`multipart`**                | Accept [uploaded files](types/struct.Upload.html), and keep them in memory.                                                                                                                   |
 //! | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. For other JSON text there is [Rendered::from_json].                                                       |
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
@@ -176,7 +175,9 @@ pub mod assertions;
 mod base;
 mod custom_directive;
 mod document_cache;
+mod echo;
 mod error;
+mod error_code;
 mod executor;
 mod guard;
 mod look_ahead;
@@ -214,10 +215,15 @@ pub use base::{
 pub use context::ContextSelectionSet;
 pub use context::*;
 pub use custom_directive::{CustomDirective, CustomDirectiveFactory, TypeDirective};
+pub(crate) use echo::echo;
+#[cfg(feature = "multipart")]
+#[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
+pub use error::MultipartError;
 pub use error::{
     Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult,
     ParseRequestError, PathSegment, Result, ResultExt, ServerError, ServerResult,
 };
+pub use error_code::ErrorCode;
 pub use executor::Executor;
 pub use extensions::{BoxFuture, ResolveFut};
 #[doc(hidden)]
@@ -233,7 +239,7 @@ pub use indexmap;
 pub use look_ahead::Lookahead;
 #[doc(no_inline)]
 pub use parser::{Pos, Positioned};
-pub use registry::{CacheControl, SDLExportOptions};
+pub use registry::{CacheControl, SDLExportOptions, SchemaError};
 pub use request::{BatchRequest, Request};
 #[doc(no_inline)]
 pub use resolver_utils::{ContainerType, EnumType, Output, ScalarType};

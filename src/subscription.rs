@@ -1,13 +1,13 @@
-use std::{borrow::Cow, future::Future, pin::Pin};
+use std::{borrow::Cow, collections::HashSet, future::Future, pin::Pin};
 
 use futures_util::stream::{Stream, StreamExt};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, map::Entry};
 
 use crate::{
-    Context, ContextSelectionSet, Data, Error, OutputType, QueryPathNode, QueryPathSegment,
-    Response, ServerError, ServerResult, Value,
+    Context, ContextSelectionSet, Data, Error, ErrorCode, Name, OutputType, Positioned,
+    QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value,
     extensions::ResolveInfo,
-    parser::types::Selection,
+    parser::types::{Field, Selection, SelectionSet},
     registry,
     registry::Registry,
     resolver_utils::{Output, Returned, resolve_returned},
@@ -78,10 +78,11 @@ impl<'a> Subscribed<'a> {
     /// Waits for the resolver to return its stream.
     async fn messages(self, ctx: &Context<'_>, type_name: &str) -> ServerResult<Messages<'a>> {
         let err = match self.0 {
-            Start::Unknown => ServerError::new(
+            Start::Unknown => ServerError::coded(
+                ErrorCode::ValidationFailed,
                 format!(
                     r#"Cannot query field "{}" on type "{type_name}"."#,
-                    ctx.item.node.name.node
+                    crate::echo(&ctx.item.node.name.node)
                 ),
                 Some(ctx.item.pos),
             ),
@@ -162,34 +163,93 @@ pub(crate) fn collect_subscription_streams<'a>(
     ctx: &ContextSelectionSet<'a>,
     root: &'a dyn RootSubscription,
 ) -> Vec<BoxFieldStream<'a>> {
-    let mut streams: Vec<BoxFieldStream<'a>> = Vec::new();
-    for selection in &ctx.item.node.items {
-        if let Selection::Field(field) = &selection.node {
-            streams.push(Box::pin({
-                let ctx = ctx.clone();
-                asynk_strim::stream_fn(move |mut yielder| async move {
-                    if root.is_empty() {
-                        let err =
-                            ServerError::new("Schema is not configured for subscription.", None);
-                        yielder.yield_item(Response::from_errors(vec![err])).await;
-                        return;
-                    }
-                    let ctx = ctx.with_field(field);
-                    let type_name = root.type_name();
-                    match root.subscribe(&ctx).messages(&ctx, &type_name).await {
-                        Ok(mut messages) => {
-                            while let Some(message) = messages.next().await {
-                                let response = respond(&ctx, &type_name, message).await;
-                                yielder.yield_item(response).await;
-                            }
+    if root.is_empty() {
+        let err = ServerError::coded(
+            ErrorCode::OperationNotSupported,
+            "Schema is not configured for subscription.",
+            None,
+        );
+        let response = Response::from_request_errors(vec![err]);
+        return vec![Box::pin(futures_util::stream::iter([response]))];
+    }
+    let mut fields = IndexMap::new();
+    collect_root_fields(
+        ctx,
+        &root.type_name(),
+        &ctx.item.node,
+        &mut HashSet::new(),
+        &mut fields,
+    );
+    fields
+        .into_values()
+        .map(|field| -> BoxFieldStream<'a> {
+            let ctx = ctx.clone();
+            Box::pin(asynk_strim::stream_fn(move |mut yielder| async move {
+                let ctx = ctx.with_field(&field);
+                let type_name = root.type_name();
+                match root.subscribe(&ctx).messages(&ctx, &type_name).await {
+                    Ok(mut messages) => {
+                        while let Some(message) = messages.next().await {
+                            let response = respond(&ctx, &type_name, message).await;
+                            yielder.yield_item(response).await;
                         }
-                        Err(err) => yielder.yield_item(Response::from_errors(vec![err])).await,
                     }
-                })
+                    // There is no stream, so this is the only response.
+                    Err(err) => {
+                        yielder
+                            .yield_item(Response::from_request_errors(vec![err]))
+                            .await;
+                    }
+                }
             }))
+        })
+        .collect()
+}
+
+/// Finds the fields of the root, by the name each has in the response. The
+/// selections of those with one name are merged. The checks of the document leave
+/// one name.
+fn collect_root_fields<'a>(
+    ctx: &ContextSelectionSet<'a>,
+    type_name: &str,
+    selection_set: &'a SelectionSet,
+    fragments: &mut HashSet<&'a str>,
+    fields: &mut IndexMap<&'a Name, Cow<'a, Positioned<Field>>>,
+) {
+    for selection in &selection_set.items {
+        let (condition, selection_set) = match &selection.node {
+            Selection::Field(field) => {
+                match fields.entry(&field.node.response_key().node) {
+                    Entry::Occupied(mut entry) => {
+                        let items = field.node.selection_set.node.items.iter().cloned();
+                        let merged = &mut entry.get_mut().to_mut().node;
+                        merged.selection_set.node.items.extend(items);
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(Cow::Borrowed(field));
+                    }
+                }
+                continue;
+            }
+            Selection::InlineFragment(fragment) => (
+                fragment.node.type_condition.as_ref(),
+                &fragment.node.selection_set,
+            ),
+            Selection::FragmentSpread(spread) => {
+                let name = &spread.node.fragment_name.node;
+                match ctx.query_env.prepared.fragments.get(name) {
+                    Some(fragment) if fragments.insert(name) => (
+                        Some(&fragment.node.type_condition),
+                        &fragment.node.selection_set,
+                    ),
+                    _ => continue,
+                }
+            }
+        };
+        if condition.is_none_or(|condition| condition.node.on.node == type_name) {
+            collect_root_fields(ctx, type_name, &selection_set.node, fragments, fields);
         }
     }
-    streams
 }
 
 /// The response to a message, which is executed like a query of its own.
@@ -232,7 +292,15 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
                 .await
                 .map(Some)
         });
-        let mut response = match env.extensions.resolve(info, &mut resolve).await {
+        let result = match env.extensions.resolve(info, &mut resolve).await {
+            // The error is that of this event, and others may follow.
+            Err(err) if !return_type.ends_with('!') => {
+                ctx.add_error(err);
+                Ok(None)
+            }
+            result => result,
+        };
+        let mut response = match result {
             Ok(value) => Response::new(Value::Object(IndexMap::from_iter([(
                 key.clone(),
                 value.unwrap_or_default(),

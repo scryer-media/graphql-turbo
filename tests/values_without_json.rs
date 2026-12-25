@@ -90,7 +90,7 @@ impl Query {
 }
 
 async fn answer(query: &str) -> serde_json::Value {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     serde_json::to_value(schema.execute(query).await).unwrap()
 }
 
@@ -99,6 +99,7 @@ fn error(scalar: &str, column: usize, path: serde_json::Value) -> serde_json::Va
         "message": format!("{scalar} cannot represent the value."),
         "locations": [{ "line": 1, "column": column }],
         "path": path,
+        "extensions": { "code": "INTERNAL_SERVER_ERROR" },
     })
 }
 
@@ -168,7 +169,7 @@ async fn in_an_object() {
 
 #[tokio::test]
 async fn why_is_in_the_source_only() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let response = schema.execute("{ needed }").await;
     let source = response.errors[0].source::<SerializerError>().unwrap();
     assert_eq!(source.to_string(), "a secret");

@@ -12,24 +12,28 @@ use futures_util::{
     future::BoxFuture,
     stream::{self, BoxStream, FuturesOrdered, StreamExt},
 };
-use graphql_turbo_parser::types::ExecutableDocument;
 
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, EmptyMutation,
-    EmptySubscription, Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response,
-    ServerError, ServerResult, SubscriptionType, Value,
-    context::{Data, QueryEnvInner},
+    EmptySubscription, ErrorCode, Executor, InputType, ObjectType, OutputType, QueryEnv,
+    QueryPathSegment, Request, Response, ServerError, ServerResult, SubscriptionType, Value,
+    Variables,
+    context::{Data, QueryEnvInner, QueryPathNode},
     custom_directive::CustomDirectiveFactory,
-    document_cache::{DocumentCache, Prepared, PreparedOperation},
+    document_cache::{DocumentCache, Prepared, PreparedOperation, selected_operation},
     extensions::{ExtensionFactory, Extensions},
+    http::ResponseFormat,
     parser::{
         Positioned, parse_query,
-        types::{OperationType, Selection, SelectionSet},
+        types::{OperationType, VariableDefinition},
     },
-    registry::{Registry, SDLExportOptions},
+    registry::{MetaTypeName, Registry, SDLExportOptions, SchemaError},
     resolver_utils::{Output, Root, resolve_object},
     subscription::{RootSubscription, collect_subscription_streams},
-    validation::{ValidationMode, check_rules},
+    validation::{
+        Input, Limits, MAX_COMPARISONS, MAX_ERRORS, ValidationMode, check_rules,
+        is_valid_input_value,
+    },
 };
 
 /// Introspection mode
@@ -53,6 +57,9 @@ pub struct SchemaBuilder<Query, Mutation, Subscription> {
 /// The types of the roots, which nothing is held of.
 type Roots<Query, Mutation, Subscription> = fn() -> (Query, Mutation, Subscription);
 
+/// What a schema does with each error before it is sent.
+pub(crate) type ErrorMapper = Box<dyn Fn(ServerError) -> ServerError + Send + Sync>;
+
 /// What a [`SchemaBuilder`] holds. It does not name the types of the roots, so
 /// neither does what is done with it.
 struct Parts {
@@ -67,7 +74,10 @@ struct Parts {
     recursive_depth: usize,
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
+    max_errors: usize,
+    max_comparisons: usize,
     document_cache: Option<DocumentCache>,
+    error_mapper: Option<ErrorMapper>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
 }
@@ -90,6 +100,22 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn register_output_type<T: OutputType>(mut self) -> Self {
         T::create_type_info(&mut self.parts.registry);
+        self
+    }
+
+    /// Set the description of the schema, which introspection and the SDL show.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.parts.registry.description = Some(description.into().into());
+        self
+    }
+
+    /// Sets how many seconds a field may be cached that has to say so and does
+    /// not: one of a root object, or one with an object, an interface or a union.
+    /// Without it the response is not to be cached. See [`CacheControl`].
+    #[must_use]
+    pub fn default_max_age(mut self, seconds: u32) -> Self {
+        self.parts.registry.default_max_age = Some(seconds);
         self
     }
 
@@ -128,8 +154,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// passed validation, so that the same query text is not parsed and checked
     /// against the schema again.
     ///
-    /// The limits, and the rule that checks the values of variables, still run
-    /// for every request. An [`Extension`](crate::extensions::Extension) still
+    /// The limits, and the checks of the values of variables, still run for every
+    /// request. An [`Extension`](crate::extensions::Extension) still
     /// sees the document of every request in `parse_query`. If it returns another
     /// one, that one is checked in full and not remembered. Neither is a document
     /// for which an extension's `validation` did not call the next one. By
@@ -164,6 +190,76 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
         self
     }
 
+    /// Set the maximum number of validation errors in a response. (default: 100)
+    ///
+    /// The validation stops at the next one, and an error with the code
+    /// [`ErrorCode::TooManyValidationErrors`](crate::ErrorCode::TooManyValidationErrors)
+    /// comes after the others.
+    #[must_use]
+    pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
+        self.parts.max_errors = max_errors;
+        self
+    }
+
+    /// Set how much fields may be compared with each other. (default: 1,000,000)
+    ///
+    /// Fields with one name in the response have to be the same, also those of
+    /// different fragments. That takes a few steps for each selection, but there
+    /// are documents that merge ever new combinations of them. Validation refuses
+    /// what takes more steps than this, with the code
+    /// [`ErrorCode::TooManyFieldComparisons`](crate::ErrorCode::TooManyFieldComparisons).
+    #[must_use]
+    pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
+        self.parts.max_comparisons = max_comparisons;
+        self
+    }
+
+    /// Change the errors of a response before it is sent. The function is called
+    /// once for each of them, after the extensions, and what it returns takes
+    /// the place of the error.
+    ///
+    /// This is the place to log an error or to hide what a client is not to
+    /// see. An HTTP request that is refused before it gets to the schema has no
+    /// such call.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use graphql_turbo::*;
+    ///
+    /// struct Query;
+    ///
+    /// #[Object]
+    /// impl Query {
+    ///     async fn value(&self) -> Result<i32> {
+    ///         Err(Error::new("cannot connect to 10.0.0.1"))
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .map_errors(|mut err| {
+    ///         if err.sent_code().is_none() {
+    ///             err.message = "Something went wrong.".to_string();
+    ///             err.code = Some(ErrorCode::InternalServerError);
+    ///         }
+    ///         err
+    ///     })
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ value }").await;
+    /// assert_eq!(response.errors[0].message, "Something went wrong.");
+    /// # });
+    /// ```
+    #[must_use]
+    pub fn map_errors(
+        mut self,
+        f: impl Fn(ServerError) -> ServerError + Send + Sync + 'static,
+    ) -> Self {
+        self.parts.error_mapper = Some(Box::new(f));
+        self
+    }
+
     /// Add an extension to the schema.
     ///
     /// # Examples
@@ -182,7 +278,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     ///
     /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     ///     .extension(extensions::Logger)
-    ///     .finish();
+    ///     .finish()
+    ///     .unwrap();
     /// ```
     #[must_use]
     pub fn extension(mut self, extension: impl ExtensionFactory) -> Self {
@@ -239,9 +336,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
 
     /// Register a custom directive.
     ///
-    /// # Panics
-    ///
-    /// Panics if the directive with the same name is already registered.
+    /// The schema can have only one of a name: [`finish`](Self::finish) returns
+    /// the error.
     #[must_use]
     pub fn directive<T: CustomDirectiveFactory>(mut self, directive: T) -> Self {
         let name = directive.name();
@@ -257,7 +353,12 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
                 .insert(name.clone().into(), instance)
                 .is_some()
         {
-            panic!("Directive `{}` already exists", name);
+            self.parts
+                .registry
+                .error
+                .get_or_insert_with(|| SchemaError::Duplicate {
+                    at: format!("@{name}"),
+                });
         }
 
         self
@@ -301,8 +402,17 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     }
 
     /// Consumes this builder and returns a schema.
-    pub fn finish(self) -> Schema<Query, Mutation, Subscription> {
-        Schema(self.parts.finish(), PhantomData)
+    ///
+    /// Rust, and the macros, rule out only some of what is not valid: an
+    /// interface whose object does not have one of its arguments, for example,
+    /// compiles. The schema is checked here.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first rule of the specification for type systems that the
+    /// schema breaks.
+    pub fn finish(self) -> Result<Schema<Query, Mutation, Subscription>, SchemaError> {
+        Ok(Schema(self.parts.finish()?, PhantomData))
     }
 }
 
@@ -325,19 +435,26 @@ impl Parts {
             recursive_depth: 32,
             max_directives: None,
             max_aliases: None,
+            max_errors: MAX_ERRORS,
+            max_comparisons: MAX_COMPARISONS,
             document_cache: None,
+            error_mapper: None,
             extensions: Default::default(),
             custom_directives: Default::default(),
         })
     }
 
-    fn finish(mut self: Box<Self>) -> Arc<SchemaInner> {
+    fn finish(mut self: Box<Self>) -> Result<Arc<SchemaInner>, SchemaError> {
+        // Types may have been added since the registry was created.
+        self.registry.inherit_interfaces();
         // federation
         if self.registry.enable_federation || self.registry.has_entities() {
             self.registry.create_federation_types();
         }
+        self.registry.check()?;
+        self.registry.find_cache_control();
 
-        Arc::new(SchemaInner {
+        Ok(Arc::new(SchemaInner {
             validation_mode: self.validation_mode,
             query: self.query,
             mutation: self.mutation,
@@ -347,14 +464,17 @@ impl Parts {
             recursive_depth: self.recursive_depth,
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
+            max_errors: self.max_errors,
+            max_comparisons: self.max_comparisons,
             document_cache: self.document_cache,
+            error_mapper: self.error_mapper,
             extensions: self.extensions,
             env: SchemaEnv(Arc::new(SchemaEnvInner {
                 registry: self.registry,
                 data: self.data,
                 custom_directives: self.custom_directives,
             })),
-        })
+        }))
     }
 }
 
@@ -389,7 +509,10 @@ pub(crate) struct SchemaInner {
     pub(crate) recursive_depth: usize,
     pub(crate) max_directives: Option<usize>,
     pub(crate) max_aliases: Option<usize>,
+    max_errors: usize,
+    max_comparisons: usize,
     pub(crate) document_cache: Option<DocumentCache>,
+    error_mapper: Option<ErrorMapper>,
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
     pub(crate) env: SchemaEnv,
 }
@@ -405,21 +528,6 @@ pub struct Schema<Query, Mutation, Subscription>(
 impl<Query, Mutation, Subscription> Clone for Schema<Query, Mutation, Subscription> {
     fn clone(&self) -> Self {
         Schema(self.0.clone(), PhantomData)
-    }
-}
-
-impl<Query, Mutation, Subscription> Default for Schema<Query, Mutation, Subscription>
-where
-    Query: Default + ObjectType + 'static,
-    Mutation: Default + ObjectType + 'static,
-    Subscription: Default + SubscriptionType + 'static,
-{
-    fn default() -> Self {
-        Schema::new(
-            Query::default(),
-            Mutation::default(),
-            Subscription::default(),
-        )
     }
 }
 
@@ -495,11 +603,15 @@ where
     }
 
     /// Create a schema
+    ///
+    /// # Errors
+    ///
+    /// See [`SchemaBuilder::finish`].
     pub fn new(
         query: Query,
         mutation: Mutation,
         subscription: Subscription,
-    ) -> Schema<Query, Mutation, Subscription> {
+    ) -> Result<Schema<Query, Mutation, Subscription>, SchemaError> {
         Self::build(query, mutation, subscription).finish()
     }
 
@@ -604,6 +716,9 @@ fn create_registry(
 ) -> Registry {
     let name = |root: &RootType| root.name.clone();
     let mut registry = Registry {
+        description: None,
+        default_max_age: None,
+        uses_cache_control: false,
         types: Default::default(),
         directives: Default::default(),
         implements: Default::default(),
@@ -615,6 +730,7 @@ fn create_registry(
         federation_subscription: false,
         ignore_name_conflicts,
         enable_suggestions: true,
+        error: None,
     };
     registry.add_system_types();
 
@@ -624,6 +740,7 @@ fn create_registry(
         (root.create)(&mut registry);
     }
 
+    registry.inherit_interfaces();
     registry.remove_unused_types();
     registry
 }
@@ -642,7 +759,7 @@ impl SchemaInner {
         extensions: Extensions,
         request: Request,
         session_data: Arc<Data>,
-    ) -> Result<(QueryEnv, CacheControl), Vec<ServerError>> {
+    ) -> Result<(QueryEnv, CacheControl), Refusal> {
         prepare_request(
             extensions,
             request,
@@ -654,6 +771,8 @@ impl SchemaInner {
             self.max_aliases,
             self.complexity,
             self.depth,
+            self.max_errors,
+            self.max_comparisons,
             self.document_cache.as_ref(),
         )
         .await
@@ -685,10 +804,7 @@ impl SchemaInner {
                 };
                 resolve_root(&ctx, root, Root::Mutation).await
             }
-            OperationType::Subscription => Err(ServerError::new(
-                "Subscriptions are not supported on this transport.",
-                None,
-            )),
+            OperationType::Subscription => return no_stream(),
         };
 
         let mut resp = match res {
@@ -706,6 +822,7 @@ impl SchemaInner {
     // that turns a future into a `dyn Future` is the one that compiles it.
 
     fn execute(&self, request: Request) -> BoxFuture<'_, Response> {
+        let format = request.response_format;
         Box::pin(async move {
             let extensions = self.create_extensions(Default::default());
             let request_fut = {
@@ -725,12 +842,13 @@ impl SchemaInner {
                                 .execute(env.operation_name.as_deref(), f)
                                 .await
                         }
-                        Err(errors) => Response::from_errors(errors),
+                        Err(refusal) => refusal.into_response(),
                     }
                 }
             };
             futures_util::pin_mut!(request_fut);
-            extensions.request(&mut request_fut).await
+            let response = extensions.request(&mut request_fut).await;
+            complete(response, format, self.error_mapper.as_ref())
         })
     }
 
@@ -755,6 +873,7 @@ impl SchemaInner {
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
         let schema = self.clone();
+        let format = request.response_format;
         let extensions = self.create_extensions(session_data.clone());
 
         let stream = futures_util::stream::StreamExt::boxed({
@@ -763,8 +882,8 @@ impl SchemaInner {
                 let (env, cache_control) =
                     match schema.prepare(extensions, request, session_data).await {
                         Ok(res) => res,
-                        Err(errors) => {
-                            yielder.yield_item(Response::from_errors(errors)).await;
+                        Err(refusal) => {
+                            yielder.yield_item(refusal.into_response()).await;
                             return;
                         }
                     };
@@ -809,233 +928,129 @@ impl SchemaInner {
                 }
             })
         });
-        extensions.subscribe(stream)
+        let schema = self.clone();
+        extensions
+            .subscribe(stream)
+            .map(move |response| complete(response, format, schema.error_mapper.as_ref()))
+            .boxed()
     }
 }
 
-// The checks below follow fragment spreads. Each remembers what it found in a
-// fragment: spreads that lead to the same one can multiply with every fragment on
-// the way, so to go every way takes exponential time.
+/// The response to a subscription where there can only be one response.
+pub(crate) fn no_stream() -> Response {
+    Response::from_request_errors(vec![ServerError::coded(
+        ErrorCode::OperationNotSupported,
+        "Subscriptions are not supported on this transport.",
+        None,
+    )])
+}
 
-fn check_max_directives(doc: &ExecutableDocument, max_directives: usize) -> ServerResult<()> {
-    fn check_selection_set<'a>(
-        doc: &'a ExecutableDocument,
-        selection_set: &'a Positioned<SelectionSet>,
-        limit_directives: usize,
-        // The fragments that were gone into.
-        seen: &mut HashSet<&'a str>,
-    ) -> ServerResult<()> {
-        for selection in &selection_set.node.items {
-            match &selection.node {
-                Selection::Field(field) => {
-                    if field.node.directives.len() > limit_directives {
-                        return Err(ServerError::new(
-                            format!(
-                                "The number of directives on the field `{}` cannot be greater than `{}`",
-                                field.node.name.node, limit_directives
-                            ),
-                            Some(field.pos),
-                        ));
-                    }
-                    check_selection_set(doc, &field.node.selection_set, limit_directives, seen)?;
-                }
-                Selection::FragmentSpread(fragment_spread) => {
-                    let name = &fragment_spread.node.fragment_name.node;
-                    if let Some(fragment) = doc.fragments.get(name)
-                        && seen.insert(name)
-                    {
-                        check_selection_set(
-                            doc,
-                            &fragment.node.selection_set,
-                            limit_directives,
-                            seen,
-                        )?;
-                    }
-                }
-                Selection::InlineFragment(inline_fragment) => {
-                    check_selection_set(
-                        doc,
-                        &inline_fragment.node.selection_set,
-                        limit_directives,
-                        seen,
-                    )?;
-                }
-            }
+/// The last thing that is done with a response before a transport gets it.
+pub(crate) fn complete(
+    mut response: Response,
+    format: ResponseFormat,
+    error_mapper: Option<&ErrorMapper>,
+) -> Response {
+    if let Some(error_mapper) = error_mapper {
+        response.errors = response.errors.into_iter().map(error_mapper).collect();
+    }
+    response.format(format)
+}
+
+/// Why a request is not executed.
+pub(crate) enum Refusal {
+    Errors(Vec<ServerError>),
+    /// It is no query, and came with `GET`.
+    NeedsPost,
+}
+
+impl Refusal {
+    pub(crate) fn into_response(self) -> Response {
+        match self {
+            Self::Errors(errors) => Response::from_request_errors(errors),
+            Self::NeedsPost => Response::needs_post(),
         }
-
-        Ok(())
     }
-
-    let mut seen = HashSet::new();
-    for (_, operation) in doc.operations.iter() {
-        check_selection_set(
-            doc,
-            &operation.node.selection_set,
-            max_directives,
-            &mut seen,
-        )?;
-    }
-
-    Ok(())
 }
 
-fn check_alias_count(doc: &ExecutableDocument, max_aliases: usize) -> ServerResult<()> {
-    fn check_selection_set<'a>(
-        doc: &'a ExecutableDocument,
-        selection_set: &'a Positioned<SelectionSet>,
-        current_aliases: &mut usize,
-        max_aliases: usize,
-        // The aliases in each fragment, with those in the fragments it spreads.
-        counts: &mut HashMap<&'a str, usize>,
-    ) -> ServerResult<()> {
-        for selection in &selection_set.node.items {
-            match &selection.node {
-                Selection::Field(field) => {
-                    if field.node.alias.is_some() {
-                        *current_aliases += 1;
-                    }
-                    if !field.node.selection_set.node.items.is_empty() {
-                        check_selection_set(
-                            doc,
-                            &field.node.selection_set,
-                            current_aliases,
-                            max_aliases,
-                            counts,
-                        )?;
-                    }
-                }
-                Selection::FragmentSpread(fragment_spread) => {
-                    let name = &fragment_spread.node.fragment_name.node;
-                    if let Some(fragment) = doc.fragments.get(name) {
-                        let before = *current_aliases;
-                        match counts
-                            .get(name.as_str())
-                            .and_then(|count| before.checked_add(*count))
-                            .filter(|after| *after <= max_aliases)
-                        {
-                            Some(after) => *current_aliases = after,
-                            // Also when it does not fit, for where that is.
-                            None => {
-                                check_selection_set(
-                                    doc,
-                                    &fragment.node.selection_set,
-                                    current_aliases,
-                                    max_aliases,
-                                    counts,
-                                )?;
-                                counts.insert(name, *current_aliases - before);
-                            }
-                        }
-                    }
-                }
-                Selection::InlineFragment(inline_fragment) => {
-                    check_selection_set(
-                        doc,
-                        &inline_fragment.node.selection_set,
-                        current_aliases,
-                        max_aliases,
-                        counts,
-                    )?;
-                }
-            }
-
-            if *current_aliases > max_aliases {
-                return Err(ServerError::new(
-                    format!(
-                        "The amount of aliases of the query cannot be greater than `{}`",
-                        max_aliases
-                    ),
-                    Some(selection_set.pos),
-                ));
-            }
-        }
-
-        Ok(())
+impl From<Vec<ServerError>> for Refusal {
+    fn from(errors: Vec<ServerError>) -> Self {
+        Self::Errors(errors)
     }
-
-    let mut current_aliases = 0;
-    let mut counts = HashMap::new();
-    for (_, operation) in doc.operations.iter() {
-        check_selection_set(
-            doc,
-            &operation.node.selection_set,
-            &mut current_aliases,
-            max_aliases,
-            &mut counts,
-        )?;
-    }
-
-    Ok(())
 }
 
-fn check_recursive_depth(doc: &ExecutableDocument, max_depth: usize) -> ServerResult<()> {
-    /// Returns how many levels are under the selection set.
-    fn check_selection_set<'a>(
-        doc: &'a ExecutableDocument,
-        selection_set: &'a Positioned<SelectionSet>,
-        current_depth: usize,
-        max_depth: usize,
-        // What this returned for each fragment.
-        levels: &mut HashMap<&'a str, usize>,
-    ) -> ServerResult<usize> {
-        if current_depth > max_depth {
-            return Err(ServerError::new(
+impl From<ServerError> for Refusal {
+    fn from(error: ServerError) -> Self {
+        Self::Errors(vec![error])
+    }
+}
+
+/// Checks the variables of a request against the types that the operation declares
+/// for them, whether or not it uses them.
+///
+/// This is the only place that does, so what uses a variable does not have to check
+/// its value again.
+fn check_variables(
+    registry: &Registry,
+    definitions: &[Positioned<VariableDefinition>],
+    variables: &Variables,
+) -> ServerResult<()> {
+    for definition in definitions {
+        let VariableDefinition {
+            name,
+            var_type,
+            default_value,
+            ..
+        } = &definition.node;
+        let (name, ty) = (&name.node, &var_type.node);
+        let (message, path) = match variables.get(name) {
+            None if ty.nullable || default_value.is_some() => continue,
+            None => (
                 format!(
-                    "The recursion depth of the query cannot be greater than `{}`",
-                    max_depth
+                    "Variable \"${}\" of the required type \"{}\" was not provided.",
+                    crate::echo(name),
+                    crate::echo(ty)
                 ),
-                Some(selection_set.pos),
-            ));
-        }
-
-        let mut deepest = 0;
-        for selection in &selection_set.node.items {
-            let (inner, fragment) = match &selection.node {
-                Selection::Field(field) => {
-                    if field.node.selection_set.node.items.is_empty() {
-                        continue;
-                    }
-                    (&field.node.selection_set, None)
+                Vec::new(),
+            ),
+            Some(Value::Null) if ty.nullable => continue,
+            Some(Value::Null) => (
+                format!(
+                    "Variable \"${}\" of the type \"{}\" must not be null.",
+                    crate::echo(name),
+                    crate::echo(ty)
+                ),
+                Vec::new(),
+            ),
+            Some(value) => {
+                let ty = ty.to_string();
+                // Without all rules of validation the type may not be there. Then
+                // no argument can take the variable.
+                if !registry
+                    .types
+                    .contains_key(MetaTypeName::concrete_typename(&ty))
+                {
+                    continue;
                 }
-                Selection::FragmentSpread(fragment_spread) => {
-                    let name = &fragment_spread.node.fragment_name.node;
-                    let Some(fragment) = doc.fragments.get(name) else {
-                        continue;
-                    };
-                    (&fragment.node.selection_set, Some(name.as_str()))
+                let root = QueryPathNode {
+                    parent: None,
+                    segment: QueryPathSegment::Name(name),
+                };
+                match is_valid_input_value(registry, None, &ty, Input::Variable(value), root) {
+                    Some(invalid) => (
+                        format!("Invalid value for variable {invalid}"),
+                        // Without the variable itself.
+                        invalid.path.into_iter().skip(1).collect(),
+                    ),
+                    None => continue,
                 }
-                Selection::InlineFragment(inline_fragment) => {
-                    (&inline_fragment.node.selection_set, None)
-                }
-            };
-            let known = fragment
-                .and_then(|name| levels.get(name).copied())
-                .filter(|under| current_depth + 1 + under <= max_depth);
-            let under = match known {
-                Some(under) => under,
-                // Also when it is too deep here, for where that is.
-                None => check_selection_set(doc, inner, current_depth + 1, max_depth, levels)?,
-            };
-            if let Some(name) = fragment {
-                levels.insert(name, under);
             }
-            deepest = deepest.max(under + 1);
-        }
-
-        Ok(deepest)
+        };
+        let err = ServerError::coded(ErrorCode::BadUserInput, message, Some(definition.pos))
+            .with_extension("variable", name.to_string())
+            .with_extension("path", Value::List(path));
+        return Err(err);
     }
-
-    let mut levels = HashMap::new();
-    for (_, operation) in doc.operations.iter() {
-        check_selection_set(
-            doc,
-            &operation.node.selection_set,
-            0,
-            max_depth,
-            &mut levels,
-        )?;
-    }
-
     Ok(())
 }
 
@@ -1051,9 +1066,25 @@ pub(crate) async fn prepare_request(
     max_aliases: Option<usize>,
     complexity: Option<usize>,
     depth: Option<usize>,
+    max_errors: usize,
+    max_comparisons: usize,
     documents: Option<&DocumentCache>,
-) -> Result<(QueryEnv, CacheControl), Vec<ServerError>> {
+) -> Result<(QueryEnv, CacheControl), Refusal> {
     let mut request = extensions.prepare_request(request).await?;
+    // An extension that knows such queries has taken this out, or has put a
+    // query there.
+    if request.query.is_empty() && request.parsed_query.is_none() && !request.extensions.is_empty()
+    {
+        let (code, message) = if request.extensions.contains_key("persistedQuery") {
+            (
+                ErrorCode::PersistedQueryNotSupported,
+                "PersistedQueryNotSupported",
+            )
+        } else {
+            (ErrorCode::BadRequest, "The request has no query.")
+        };
+        return Err(ServerError::coded(code, message, None).into());
+    }
     let query_data = Arc::new(std::mem::take(&mut request.data));
     extensions.attach_query_data(query_data.clone());
 
@@ -1072,19 +1103,10 @@ pub(crate) async fn prepare_request(
             if let Some(known) = known_document {
                 return Ok(known);
             }
-            let doc = match parsed_doc {
+            let doc = Arc::new(match parsed_doc {
                 Some(parsed_doc) => parsed_doc,
                 None => parse_query(query)?,
-            };
-            check_recursive_depth(&doc, recursive_depth)?;
-            if let Some(max_directives) = max_directives {
-                check_max_directives(&doc, max_directives)?;
-            }
-
-            if let Some(max_aliases) = max_aliases {
-                check_alias_count(&doc, max_aliases)?;
-            }
-            let doc = Arc::new(doc);
+            });
             if documents.is_some() {
                 *parsed = Some(doc.clone());
             }
@@ -1102,31 +1124,50 @@ pub(crate) async fn prepare_request(
     let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
     let parsed = parsed.filter(|parsed| Arc::ptr_eq(parsed, &document));
 
+    let operation_name = request.operation_name.as_deref();
+    let definitions = selected_operation(&document, operation_name)
+        .map_or(&[][..], |operation| &operation.node.variable_definitions);
+    let variables_checked = check_variables(registry, definitions, &request.variables);
+
     // check rules
-    let mut passed = false;
+    let limits = Limits {
+        errors: max_errors,
+        comparisons: max_comparisons,
+        recursive_depth,
+        directives: max_directives,
+        aliases: max_aliases,
+        complexity,
+        depth,
+    };
+    // What to look for in the variables of one that passed.
+    let mut passed = None;
     let validation_result = {
         let validation_fut = async {
             let result = check_rules(
                 registry,
                 &document,
-                Some(&request.variables),
-                request.operation_name.as_deref(),
+                // Wrong ones say nothing about the document, whose errors go first.
+                variables_checked.is_ok().then_some(&request.variables),
+                operation_name,
                 validation_mode,
-                complexity,
-                depth,
+                &limits,
                 known.as_deref(),
             );
-            passed = result.is_ok();
-            result
+            passed = result.as_ref().ok().map(|checked| checked.misfits);
+            if passed.is_some()
+                && let Err(err) = &variables_checked
+            {
+                return Err(vec![err.clone()]);
+            }
+            result.map(|checked| checked.costs)
         };
         futures_util::pin_mut!(validation_fut);
         extensions.validation(&mut validation_fut).await?
     };
     // An extension may also have answered without running the rules.
-    let parsed = parsed.filter(|_| passed);
-    let known = known.or_else(|| Some(documents?.insert(&request.query, parsed?)));
+    let known = known.or_else(|| Some(documents?.insert(&request.query, parsed?, passed?)));
 
-    let operation_name = request.operation_name.as_deref();
+    variables_checked?;
     let prepared = match known {
         Some(known) => known.prepare(operation_name, &request.variables),
         None => PreparedOperation::new(
@@ -1135,8 +1176,10 @@ pub(crate) async fn prepare_request(
             Some(&request.variables),
         )
         .map(Prepared::once),
+    }?;
+    if request.queries_only && prepared.operation.node.ty != OperationType::Query {
+        return Err(Refusal::NeedsPost);
     }
-    .map_err(|err| vec![err])?;
 
     let env = QueryEnvInner {
         extensions,
@@ -1162,89 +1205,10 @@ async fn resolve_root(
     let view = root.view();
     match view.as_object() {
         Some(object) => resolve_object(ctx, object, Some(which)).await,
-        None => Err(ServerError::new("A root is not an object.", None)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::{sync::mpsc, thread, time::Duration};
-
-    use super::*;
-
-    /// Each fragment but the last spreads the next one twice, so there are
-    /// `2 ^ (length - 1)` ways to the last one.
-    fn chain(length: usize, last: &str) -> ExecutableDocument {
-        let mut query = "{ ...F1 }".to_string();
-        for n in 1..length {
-            query += &format!(" fragment F{n} on Query {{ ...F{0} ...F{0} }}", n + 1);
-        }
-        query += &format!(" fragment F{length} on Query {{ {last} }}");
-        parse_query(query).unwrap()
-    }
-
-    /// Runs a check that takes no time unless it goes every way.
-    fn finishes(
-        doc: ExecutableDocument,
-        check: fn(&ExecutableDocument) -> ServerResult<()>,
-    ) -> ServerResult<()> {
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || sender.send(check(&doc)));
-        receiver
-            .recv_timeout(Duration::from_secs(60))
-            .expect("the check to finish")
-    }
-
-    #[test]
-    fn recursive_depth_of_chained_fragments() {
-        let check = |doc: &ExecutableDocument| check_recursive_depth(doc, 40);
-        assert!(finishes(chain(40, "a"), check).is_ok());
-        let err = finishes(chain(40, "a { b }"), check).unwrap_err();
-        assert_eq!(
-            err.message,
-            "The recursion depth of the query cannot be greater than `40`"
-        );
-    }
-
-    #[test]
-    fn directives_of_chained_fragments() {
-        let check = |doc: &ExecutableDocument| check_max_directives(doc, 1);
-        assert!(finishes(chain(40, "a @x"), check).is_ok());
-        let err = finishes(chain(40, "a @x @y"), check).unwrap_err();
-        assert_eq!(
-            err.message,
-            "The number of directives on the field `a` cannot be greater than `1`"
-        );
-    }
-
-    #[test]
-    fn aliases_of_chained_fragments() {
-        let check = |doc: &ExecutableDocument| check_alias_count(doc, 1 << 39);
-        assert!(finishes(chain(40, "a"), check).is_ok());
-        // One alias for each way to the last fragment.
-        assert!(finishes(chain(40, "b: a"), check).is_ok());
-        let err = finishes(chain(41, "b: a"), check).unwrap_err();
-        assert_eq!(
-            err.message,
-            format!(
-                "The amount of aliases of the query cannot be greater than `{}`",
-                1_u64 << 39
-            )
-        );
-    }
-
-    #[test]
-    fn a_fragment_that_fits_once_may_not_fit_deeper() {
-        let doc = parse_query("{ ...F a { b { ...F } } } fragment F on Query { c { d } }").unwrap();
-        assert!(check_recursive_depth(&doc, 4).is_ok());
-        assert!(check_recursive_depth(&doc, 3).is_err());
-    }
-
-    #[test]
-    fn an_alias_error_is_where_the_limit_is_passed() {
-        let doc = parse_query("{ ...F\n...F }\nfragment F on Query { x: a y: b }").unwrap();
-        assert!(check_alias_count(&doc, 4).is_ok());
-        let err = check_alias_count(&doc, 3).unwrap_err();
-        assert_eq!(err.locations, [doc.fragments["F"].node.selection_set.pos]);
+        None => Err(ServerError::coded(
+            ErrorCode::InternalServerError,
+            "A root is not an object.",
+            None,
+        )),
     }
 }

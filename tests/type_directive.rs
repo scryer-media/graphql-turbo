@@ -78,7 +78,8 @@ pub fn test_type_directive_1() {
 
     let schema = Schema::build(Query, EmptyMutation, Subscription)
         .enable_subscription_in_federation()
-        .finish();
+        .finish()
+        .unwrap();
 
     let sdl = schema.sdl_with_options(SDLExportOptions::new().federation().compose_directive());
 
@@ -247,7 +248,8 @@ fn test_type_directive_2() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<TestInterface>()
-        .finish();
+        .finish()
+        .unwrap();
     let sdl = schema.sdl();
     let expected = include_str!("schemas/test_fed2_compose_2.schema.graphql");
     assert_eq!(expected, sdl);
@@ -287,7 +289,9 @@ fn test_type_directive_on_scalar() {
         }
     }
 
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .finish()
+        .unwrap();
     let sdl = schema.sdl();
     assert!(
         sdl.contains(
@@ -331,7 +335,9 @@ fn directives_of_the_arguments_of_a_directive() {
         }
     }
 
-    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription).sdl();
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
+        .sdl();
     for line in [
         r#"directive @note(text: String!) on ARGUMENT_DEFINITION"#,
         r#"directive @owned_by(team: String! @note(text: "A team.")) on OBJECT"#,

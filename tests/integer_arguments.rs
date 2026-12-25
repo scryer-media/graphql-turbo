@@ -62,7 +62,7 @@ impl Query {
 
 /// The answer with the value in the query, and with it as a variable.
 async fn both(field: &str, ty: &str, value: i128) -> [Response; 2] {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let literal = format!("{{ {field}(value: {value}) }}");
     let variable = Request::new(format!("query($value: {ty}!) {{ {field}(value: $value) }}"))
         .variables(json::from_str(&format!("{{\"value\": {value}}}")).unwrap());

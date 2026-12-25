@@ -49,7 +49,7 @@ async fn grouped_root_fragments_complete_combined_selection_once_with_directives
         .field(Field::new(
             "excluded",
             TypeRef::named_nn(TypeRef::STRING),
-            |_| panic!("skipped root fragment must not contribute its child selection"),
+            |_| panic!("skipped fragment must not contribute its child selection"),
         ));
     let subscription = Subscription::new("Subscription").field(
         SubscriptionField::new("changed", TypeRef::named_nn("Post"), move |ctx| {
@@ -73,12 +73,14 @@ async fn grouped_root_fragments_complete_combined_selection_once_with_directives
                 visible: changed(start: $start) { first }
                 ...Root
                 ...Root
-                ...Excluded @skip(if: true)
+                ...Excluded
             }
             fragment Root on Subscription {
                 ... on Subscription { visible: changed(start: $start) { second @include(if: $more) } }
             }
-            fragment Excluded on Subscription { visible: changed(start: $start) { excluded } }
+            fragment Excluded on Subscription {
+                visible: changed(start: $start) { ... @skip(if: true) { excluded } }
+            }
         "#).variables(Variables::from_value(value!({"more": more, "start": 7}))).data(Subscriber("alice"));
         let responses = schema.execute_stream(request).collect::<Vec<_>>().await;
         assert_eq!(responses.len(), 1);

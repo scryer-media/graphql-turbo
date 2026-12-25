@@ -5,7 +5,8 @@ use indexmap::IndexMap;
 use indexmap::map::Entry;
 
 use crate::{
-    Context, ContextBase, ContextSelectionSet, Name, Positioned, ServerError, ServerResult, Value,
+    Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
+    ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
     parser::types::{
         Field,
@@ -642,7 +643,8 @@ pub(crate) async fn resolve_field_with_hooks(
         {
             Some(ty) => &ty,
             None => {
-                return Err(ServerError::new(
+                return Err(ServerError::coded(
+                    ErrorCode::ValidationFailed,
                     format!(
                         r#"Cannot query field "{}" on type "{}"."#,
                         field_name, type_name

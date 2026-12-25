@@ -204,6 +204,7 @@ mod tests {
             vec![ServerError {
                 message: "internal: invalid value for scalar \"MyScalar\", expected \"FieldValue::Value\""
                     .to_owned(),
+                code: Some(crate::ErrorCode::InternalServerError),
                 source: None,
                 locations: vec![Pos { column: 3, line: 1 }],
                 path: vec![PathSegment::Field("value".to_owned())],

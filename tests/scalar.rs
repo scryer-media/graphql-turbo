@@ -30,7 +30,7 @@ pub async fn test_scalar_macro() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name:"MV") { name description specifiedByURL } }"#)
@@ -59,11 +59,12 @@ pub async fn test_float_inf() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute("{ value }").await.into_result().unwrap_err(),
         vec![ServerError {
             message: "Float cannot represent the value inf.".to_string(),
+            code: Some(ErrorCode::InternalServerError),
             source: None,
             locations: vec![Pos { line: 1, column: 3 }],
             path: vec![PathSegment::Field("value".to_owned().into())],

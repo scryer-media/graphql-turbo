@@ -52,3 +52,27 @@ The following are different queries corresponding to different cache control res
 # max_age=60
 { value3 }
 ```
+
+## Fields that need a max age
+
+A response must not be cached because of what somebody forgot. If anything in the schema says how long it may be cached, a field needs a max age:
+
+- if it has an object, an interface or a union: its own, or that of the object;
+- if it is a field of a root object and has a scalar or an enum: its own, or that of the root object.
+
+If one of them has none, the header is `no-store`. All other scalars are cached as the object they are in. The field `_entities` of a subgraph has the max age of the entities that are asked for.
+
+`SchemaBuilder::default_max_age` sets the seconds for fields that need a max age and have none:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .default_max_age(30)
+    .finish().unwrap();
+```
+
+There is no header if nothing in the schema says anything about caches.

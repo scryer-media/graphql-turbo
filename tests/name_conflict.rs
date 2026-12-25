@@ -1,7 +1,22 @@
 use graphql_turbo::*;
 
+/// Two Rust types of one name are an error of the schema, which names both.
+fn assert_duplicate<Q, M, S>(schema: Result<Schema<Q, M, S>, SchemaError>, expected: &str) {
+    let error = schema.map(|_| ()).unwrap_err();
+    let message = error.to_string();
+    let SchemaError::DuplicateType {
+        name,
+        rust_types: Some([first, second]),
+    } = error
+    else {
+        panic!("{message}");
+    };
+    assert_eq!(name, expected);
+    assert_ne!(first, second);
+    assert!(message.contains(first) && message.contains(second));
+}
+
 #[test]
-#[should_panic]
 fn object() {
     mod t {
         use graphql_turbo::*;
@@ -31,18 +46,20 @@ fn object() {
         b: t::MyObj,
     }
 
-    Schema::new(
-        Query {
-            a: MyObj,
-            b: t::MyObj,
-        },
-        EmptyMutation,
-        EmptySubscription,
+    assert_duplicate(
+        Schema::new(
+            Query {
+                a: MyObj,
+                b: t::MyObj,
+            },
+            EmptyMutation,
+            EmptySubscription,
+        ),
+        "MyObj",
     );
 }
 
 #[test]
-#[should_panic]
 fn simple_object() {
     mod t {
         use graphql_turbo::*;
@@ -64,18 +81,20 @@ fn simple_object() {
         b: t::MyObj,
     }
 
-    Schema::new(
-        Query {
-            a: MyObj::default(),
-            b: t::MyObj::default(),
-        },
-        EmptyMutation,
-        EmptySubscription,
+    assert_duplicate(
+        Schema::new(
+            Query {
+                a: MyObj::default(),
+                b: t::MyObj::default(),
+            },
+            EmptyMutation,
+            EmptySubscription,
+        ),
+        "MyObj",
     );
 }
 
 #[test]
-#[should_panic]
 fn merged_object() {
     mod t {
         use graphql_turbo::*;
@@ -94,15 +113,17 @@ fn merged_object() {
     #[derive(MergedObject)]
     struct QueryRoot(Query, t::Query);
 
-    Schema::new(
-        QueryRoot(Query::default(), t::Query::default()),
-        EmptyMutation,
-        EmptySubscription,
+    assert_duplicate(
+        Schema::new(
+            QueryRoot(Query::default(), t::Query::default()),
+            EmptyMutation,
+            EmptySubscription,
+        ),
+        "Query",
     );
 }
 
 #[test]
-#[should_panic]
 fn merged_object_root() {
     mod example {
         use graphql_turbo::{MergedObject, SimpleObject};
@@ -124,11 +145,13 @@ fn merged_object_root() {
     #[derive(MergedObject, Default)]
     pub struct Merged(example::Merged, Obj2);
 
-    Schema::new(Merged::default(), EmptyMutation, EmptySubscription);
+    assert_duplicate(
+        Schema::new(Merged::default(), EmptyMutation, EmptySubscription),
+        "Merged",
+    );
 }
 
 #[test]
-#[should_panic]
 fn enum_type() {
     mod t {
         use graphql_turbo::*;
@@ -150,18 +173,20 @@ fn enum_type() {
         b: t::MyEnum,
     }
 
-    Schema::new(
-        Query {
-            a: MyEnum::B,
-            b: t::MyEnum::A,
-        },
-        EmptyMutation,
-        EmptySubscription,
+    assert_duplicate(
+        Schema::new(
+            Query {
+                a: MyEnum::B,
+                b: t::MyEnum::A,
+            },
+            EmptyMutation,
+            EmptySubscription,
+        ),
+        "MyEnum",
     );
 }
 
 #[test]
-#[should_panic]
 fn union() {
     mod t {
         use graphql_turbo::*;
@@ -201,18 +226,20 @@ fn union() {
         b: t::MyUnion,
     }
 
-    Schema::new(
-        Query {
-            a: MyUnion::ObjA(t::ObjA::default()),
-            b: t::MyUnion::ObjB(t::ObjB::default()),
-        },
-        EmptyMutation,
-        EmptySubscription,
+    assert_duplicate(
+        Schema::new(
+            Query {
+                a: MyUnion::ObjA(t::ObjA::default()),
+                b: t::MyUnion::ObjB(t::ObjB::default()),
+            },
+            EmptyMutation,
+            EmptySubscription,
+        ),
+        "MyUnion",
     );
 }
 
 #[test]
-#[should_panic]
 fn interface() {
     mod t {
         use graphql_turbo::*;
@@ -257,12 +284,47 @@ fn interface() {
         b: t::MyInterface,
     }
 
-    Schema::new(
-        Query {
-            a: MyInterface::ObjA(t::ObjA::default()),
-            b: t::MyInterface::ObjB(t::ObjB::default()),
-        },
-        EmptyMutation,
-        EmptySubscription,
+    assert_duplicate(
+        Schema::new(
+            Query {
+                a: MyInterface::ObjA(t::ObjA::default()),
+                b: t::MyInterface::ObjB(t::ObjB::default()),
+            },
+            EmptyMutation,
+            EmptySubscription,
+        ),
+        "MyInterface",
     );
+}
+
+#[test]
+fn directive() {
+    struct Nothing;
+
+    impl CustomDirective for Nothing {}
+
+    #[Directive(location = "Field")]
+    fn nothing() -> impl CustomDirective {
+        Nothing
+    }
+
+    #[Directive(name = "skip", location = "Field")]
+    fn other_skip() -> impl CustomDirective {
+        Nothing
+    }
+
+    #[derive(SimpleObject)]
+    struct Query {
+        a: i32,
+    }
+
+    let build = || Schema::build(Query { a: 1 }, EmptyMutation, EmptySubscription);
+    let error = |builder: SchemaBuilder<Query, EmptyMutation, EmptySubscription>| {
+        builder.finish().map(|_| ()).unwrap_err()
+    };
+    let duplicate = |at: &str| SchemaError::Duplicate { at: at.into() };
+    assert!(build().directive(nothing).finish().is_ok());
+    let builder = build().directive(nothing).directive(nothing);
+    assert_eq!(error(builder), duplicate("@nothing"));
+    assert_eq!(error(build().directive(other_skip)), duplicate("@skip"));
 }

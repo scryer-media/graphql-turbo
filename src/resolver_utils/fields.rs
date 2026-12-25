@@ -6,8 +6,8 @@ use std::{
 };
 
 use crate::{
-    Context, ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, ServerError, ServerResult,
-    Value,
+    Context, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode, ServerError,
+    ServerResult, Value,
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
@@ -743,7 +743,8 @@ fn settle(returned: Returned<'_>, ctx: &Context<'_>) -> Result<Value, Box<Server
 
 #[cold]
 fn no_value(ctx: &Context<'_>) -> ServerError {
-    ctx.set_error_path(ServerError::new(
+    ctx.set_error_path(ServerError::coded(
+        ErrorCode::InternalServerError,
         "The resolver did not return a value.",
         Some(ctx.item.pos),
     ))

@@ -1,8 +1,8 @@
 use std::{future::Future, pin::Pin};
 
 use crate::{
-    ContextSelectionSet, JsonWriter, Name, Positioned, QueryPathNode, ServerError, ServerResult,
-    Value,
+    ContextSelectionSet, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode, ServerError,
+    ServerResult, Value,
     parser::types::Field,
     resolver_utils::{
         WriteScope,
@@ -43,7 +43,8 @@ pub(super) async fn resolve_view<'a>(
             .value()
             .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
         kind if let Some(err) = out_of_range(kind) => {
-            Err(ctx.set_error_path(ServerError::new(err, Some(field.pos))))
+            let code = ErrorCode::InternalServerError;
+            Err(ctx.set_error_path(ServerError::coded(code, err, Some(field.pos))))
         }
         kind => Ok(simple(kind)),
     };
@@ -57,7 +58,6 @@ pub(super) async fn resolve_view<'a>(
 }
 
 /// What is wrong with a number that its scalar cannot represent.
-// The one place that makes these errors, so the one to give them a code.
 fn out_of_range(kind: &Kind<'_>) -> Option<String> {
     match kind {
         Kind::WideInt(value) if !signed_fits(*value) => {}

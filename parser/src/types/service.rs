@@ -33,6 +33,9 @@ pub enum TypeSystemDefinition {
 pub struct SchemaDefinition {
     /// Whether the schema is an extension of another schema.
     pub extend: bool,
+    /// The description of the schema, if present. This is never present on an
+    /// extension.
+    pub description: Option<Positioned<String>>,
     /// The directives of the schema definition.
     pub directives: Vec<Positioned<ConstDirective>>,
     /// The query root. This is always `Some` when the schema is not extended.

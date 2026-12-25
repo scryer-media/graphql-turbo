@@ -24,7 +24,7 @@ pub async fn test_default_value_arg() {
     }
 
     let query = "{ value1 value2 value3 value4 }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -36,7 +36,7 @@ pub async fn test_default_value_arg() {
     );
 
     let query = "{ value1(input: 1) value2(input: 2) value3(input: 3) }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -87,7 +87,7 @@ pub async fn test_default_value_inputobject() {
     }
 
     let query = "{ value(input: {}) { value1 value2 value3 value4 } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -101,7 +101,7 @@ pub async fn test_default_value_inputobject() {
     );
 
     let query = "{ value(input: { value1: 1, value2: 2, value3: 3, value4: 88.0 }) { value1 value2 value3 value4 } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -115,20 +115,86 @@ pub async fn test_default_value_inputobject() {
     );
 }
 
+/// An omitted variable leaves out the argument or the field it is given for.
+/// https://spec.graphql.org/September2025/#sec-Coercing-Field-Arguments
 #[tokio::test]
-pub async fn test_omitted_variable_takes_the_default() {
+pub async fn test_default_value_of_omitted_variable() {
+    #[derive(InputObject)]
+    struct MyInput {
+        #[graphql(default = 100)]
+        a: i32,
+        #[graphql(default = 200)]
+        b: Option<i32>,
+    }
+
     struct Query;
 
     #[Object]
     impl Query {
-        async fn add(&self, #[graphql(default = 5)] a: i32, b: Option<i32>) -> i32 {
-            a + b.unwrap_or(1)
+        async fn arg(&self, #[graphql(default = 100)] a: i32) -> i32 {
+            a
+        }
+
+        async fn opt(&self, #[graphql(default = 200)] a: Option<i32>) -> Option<i32> {
+            a
+        }
+
+        async fn input(&self, input: MyInput) -> Vec<Option<i32>> {
+            vec![Some(input.a), input.b]
+        }
+
+        #[graphql(complexity = "count as usize * child_complexity")]
+        async fn items(&self, #[graphql(default = 4)] count: i32) -> Vec<Item> {
+            (0..count).map(|id| Item { id }).collect()
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
-    let query = "query($a: Int, $b: Int) { add(a: $a, b: $b) }";
-    assert_eq!(schema.execute(query).await.data, value!({ "add": 6 }));
-    let request = Request::new(query).variables(Variables::from_value(value!({ "a": 2 })));
-    assert_eq!(schema.execute(request).await.data, value!({ "add": 3 }));
+    #[derive(SimpleObject)]
+    struct Item {
+        id: i32,
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .limit_complexity(8)
+        .finish()
+        .unwrap();
+    let query = "query($a: Int, $b: Int) {
+        arg(a: $a) opt(a: $b) input(input: { a: $a, b: $b })
+    }";
+
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "arg": 100, "opt": 200, "input": [100, 200] })
+    );
+    assert_eq!(
+        schema
+            .execute(Request::new(query).variables(Variables::from_value(value!({
+                "a": 1, "b": null
+            }))))
+            .await
+            .into_result()
+            .unwrap()
+            .data,
+        value!({ "arg": 1, "opt": null, "input": [1, null] })
+    );
+
+    // null is a value, and does not fit an argument that is not nullable.
+    let response = schema
+        .execute(
+            Request::new("query($a: Int) { arg(a: $a) }")
+                .variables(Variables::from_value(value!({ "a": null }))),
+        )
+        .await;
+    assert_eq!(response.errors.len(), 1);
+
+    // The complexity is calculated with the default too.
+    let query = "query($count: Int) { items(count: $count) { id } }";
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "items": [{ "id": 0 }, { "id": 1 }, { "id": 2 }, { "id": 3 }] })
+    );
+    let response = schema
+        .execute(Request::new(query).variables(Variables::from_value(value!({ "count": 9 }))))
+        .await;
+    assert_eq!(response.errors[0].message, "Query is too complex.");
 }

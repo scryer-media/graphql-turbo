@@ -53,7 +53,10 @@ fn find_name(
         .ok_or_else(|| {
             InputErrorParts::custom(
                 type_name,
-                &format_args!(r#"Enumeration type does not contain value "{}"."#, name),
+                &format_args!(
+                    r#"Enumeration type does not contain value "{}"."#,
+                    crate::echo(&name)
+                ),
             )
         })
 }

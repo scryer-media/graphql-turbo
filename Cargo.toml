@@ -24,7 +24,7 @@ default = ["serde_json"]
 log = ["dep:log"]
 jiff = ["dep:jiff"]
 # Accept multipart requests, which carry uploaded files.
-multipart = ["dep:multer"]
+multipart = []
 string_number = []
 # Keep uploaded files in temporary files instead of in memory.
 tempfile = ["multipart", "dep:blocking", "dep:tempfile"]
@@ -63,7 +63,6 @@ futures-util = { workspace = true, features = [
 indexmap.workspace = true
 lru = "0.19.0"
 mime = "0.3.17"
-multer = { version = "3.0.0", optional = true }
 num-traits = "0.2.18"
 pin-project-lite = "0.2.14"
 serde.workspace = true
@@ -113,6 +112,7 @@ tokio = { version = "1.37.0", features = [
   "macros",
   "rt-multi-thread",
   "sync",
+  "test-util",
   "time",
 ] }
 criterion = { version = "0.8.1", features = ["html_reports", "async_tokio"] }
@@ -120,7 +120,8 @@ slab = "0.4.9"
 uuid = { version = "1.8.0", features = ["serde", "v4"] }
 expect-test = "1.5.1"
 thiserror.workspace = true
-serde_json.workspace = true
+# The tests compare floats with those that it reads.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [package.metadata.docs.rs]
 all-features = true
