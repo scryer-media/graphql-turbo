@@ -994,7 +994,7 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 
 ### DataLoader cache
 
-A `HashMapCache` holds at most 100,000 entries for each type of keys, and then forgets those that nobody asked for in a while. It had no limit. A loader that has to keep more says how many:
+A `HashMapCache` holds at most 10,000 entries for each type of keys, and then forgets those that nobody asked for in a while. It had no limit. A loader that has to keep more says how many:
 
 Before:
 
@@ -2010,7 +2010,7 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [Limits count the operation that runs](#limits-on-queries) | Documents with several operations | Nothing |
 | [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 256 MiB | Set the limits of `SchemaBuilder` |
 | [Loaders wait for no time](#dataloader-delay) | Resolvers that wait before they load, and `block_on` in a resolver | Set a delay |
-| [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 100,000 entries | Set `max_entries` |
+| [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 10,000 entries | Set `max_entries` |
 | [Spans have no personal data](#the-extension-tracing) | Dashboards that read the document or messages in `Tracing` or `OpenTelemetry` | Turn them on, or use the codes |
 | [`GraphQL` for actix-web answers batches](#batches-with-actix-web) | Servers that relied on a refusal | `allow_batch(false)` |
 | [`Cache-Control` is stricter](#cache-control) | Caches | Give a max age to every field that may be cached |

@@ -92,12 +92,13 @@ where
 }
 
 /// How many entries a [`HashMapCache`] holds if nothing else is set.
-const ENTRIES: usize = 100_000;
+const ENTRIES: usize = 10_000;
 
 /// [std::collections::HashMap] cache.
 ///
-/// It holds at most 100,000 entries of each key type, or as many as
-/// [`max_entries`](Self::max_entries) says. After that it forgets those that nobody
+/// It holds at most 10,000 entries of each key type, or as many as
+/// [`max_entries`](Self::max_entries) says, whatever their size: with values of 10 KB
+/// that is 100 MB in each loader. After that it forgets those that nobody
 /// asked for in a while, though not exactly the oldest first, which
 /// [`LruCache`] does. An entry has no memory beside that in the map.
 pub struct HashMapCache<S = HashState> {
@@ -200,8 +201,9 @@ where
 
     #[inline]
     fn clear(&mut self) {
-        self.new.clear();
-        self.old.clear();
+        // Without their memory.
+        self.new = HashMap::default();
+        self.old = HashMap::default();
     }
 
     fn iter(&self) -> Box<dyn Iterator<Item = (&'_ Self::Key, &'_ Self::Value)> + '_> {

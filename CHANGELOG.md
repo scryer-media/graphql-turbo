@@ -485,9 +485,10 @@ What a crate that implements the traits of the library itself has to change:
 - `ApolloTracing` gives each event of a subscription its own resolvers. It kept those of
   all events before, and sent them again with each one. A response has the first 10,000
   resolvers; 100,000 of them took 300 MB.
-- `HashMapCache` holds at most 100,000 entries for each type of keys of a
+- `HashMapCache` holds at most 10,000 entries for each type of keys of a
   `DataLoader`, and `max_entries` sets another number. It grew without a limit.
-  Once it is full, it forgets entries that nobody asked for in a while.
+  Once it is full, it forgets entries that nobody asked for in a while, and `clear`
+  gives back its memory.
 - A program with `codegen-units = 1` takes about as many instructions as one with the
   default, and 3% more at most.
   What is written for each field was not compiled into the function that writes it

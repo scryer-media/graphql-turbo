@@ -994,7 +994,7 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 
 ### DataLoader 的缓存
 
-`HashMapCache` 对每种键最多保存 100,000 个条目，超过之后会丢弃一段时间内没有使用的条目。以前没有限制。需要保存更多条目的加载器可以指定数量：
+`HashMapCache` 对每种键最多保存 10,000 个条目，超过之后会丢弃一段时间内没有使用的条目。以前没有限制。需要保存更多条目的加载器可以指定数量：
 
 以前：
 
@@ -2010,7 +2010,7 @@ impl CustomDirective for Upper {
 | [限制只计算要执行的操作](#查询的限制) | 含有多个操作的文档 | 无需处理 |
 | [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 256 MiB 的响应 | 设置 `SchemaBuilder` 的限制 |
 | [加载器不再等待一段时间](#dataloader-的延迟) | 在加载之前等待的解析函数，以及解析函数中的 `block_on` | 设置延迟 |
-| [`HashMapCache` 有上限](#dataloader-的缓存) | 保存超过 100,000 个条目的加载器 | 设置 `max_entries` |
+| [`HashMapCache` 有上限](#dataloader-的缓存) | 保存超过 10,000 个条目的加载器 | 设置 `max_entries` |
 | [span 不含个人数据](#tracing-扩展) | 从 `Tracing` 或 `OpenTelemetry` 读取文档或消息的监控 | 重新开启，或使用错误码 |
 | [actix-web 的 `GraphQL` 会回答批量请求](#actix-web-的批量请求) | 依赖其拒绝批量请求的服务器 | `allow_batch(false)` |
 | [`Cache-Control` 更严格](#cache-control) | 缓存 | 为每个可以缓存的字段设置最大时间 |
