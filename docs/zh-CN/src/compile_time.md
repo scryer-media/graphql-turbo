@@ -77,7 +77,14 @@ resolver 本身不需要这样做。本库通过函数指针表调用它们，�
 | 转交给 `pub async fn`       |                37.4 |             37.0 |
 | 返回装箱的 future           |                36.6 |             38.2 |
 
-只有一个 Schema 时总和不变。变短的是只修改了 Schema 的构建，因为不再需要编译这些方法。如果还有第二个 crate 等待它们（例如测试用的 crate），总和也会减少。
+这只是把工作从一个 crate 移到另一个 crate。构建是否变短，取决于需要编译什么：
+
+- **只修改了等待方法的 crate**：会变短，省去的是该 crate 不再编译的所有函数体。在上表中是 37.4 而不是 65.4。
+  如果 Schema 分成多个 crate，对每一个都成立：修改其中一个，只会重新编译这一个，以及它自己等待的方法。
+- **多个 crate 等待同一个方法**：会变短，从零开始的构建也一样，第一个 crate 之后的每个 crate 都省去一个函数体。测试用的 crate 也算一个。
+- **从零开始的构建，且每个方法只在一个 crate 中被等待**：不会变短。无论 Schema 分成多少个 crate，总和都不变。
+  构建可能更早也可能更晚结束，因为方法要先于依赖它们的 crate 编译。
+- **修改了方法所在的 crate**：不会变短，因为依赖它的 crate 都要重新编译。
 
 ## 导出 Schema 的程序
 
@@ -100,4 +107,24 @@ cargo run --bin export-schema --no-default-features > schema.graphql
 axum 和 actix-web 的集成会启用 `resolvers`；构建中只要有一个 crate 启用它，所有 crate 都会启用。
 因此服务器始终包含 resolver，而导出程序不能依赖这些集成。
 只有 resolver 使用的 crate 如果是 Schema 的可选依赖，也可以省略。
+只有服务器需要的本库特性（例如 `tempfile`）也可以省略：把它们写在 `graphql-turbo/resolvers` 旁边。
 crate 文档的 "Writing the schema to a file" 一节有示例。
+
+## 不要优化宏
+
+Cargo 可以只优化宏以及构建宏所需的 crate，而程序本身保持不变：
+
+```toml
+[profile.dev.build-override]
+opt-level = 3
+```
+
+这很少划算。下表是仓库中 `benches/compile-schema` 的开销，单位是十亿条指令，使用 rustc 1.97.1 在 Apple M5 Max 上进行调试构建：
+
+| 宏       | 从零开始的整个构建 | 其中 Schema 所在的 crate |
+|----------|-------------------:|-------------------------:|
+| 保持默认 |              230.7 |                     29.9 |
+| 优化     |              588.9 |                     29.1 |
+
+该 crate 大约要构建 450 次，才能抵消第一次构建多出的开销。每次都从零开始构建的机器（例如 CI）应当保持默认设置。
+只有长期保留 `target` 目录时才可能值得。
