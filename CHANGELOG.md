@@ -16,7 +16,7 @@ that commit. async-graphql's own changelog continues below.
 
 What an application on async-graphql 7.x will not find, with what the release
 candidates of 8.0.0 had removed. The
-[migration guide](docs/en/src/migrating_from_async_graphql.md) says what to use.
+[migration guide](docs/src/content/docs/migrating_from_async_graphql.md) says what to use.
 
 - The integrations for poem, rocket, warp and tide, and WebAssembly as a target.
 - The pages of GraphQL Playground and Altair, and `GraphiQLSource::plugins`.

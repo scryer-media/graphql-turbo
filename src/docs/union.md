@@ -1,6 +1,6 @@
 Define a GraphQL union
 
-*[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/define_union.md).*
+*[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/define_union.md).*
 
 # Macro attributes
 
@@ -8,7 +8,7 @@ Define a GraphQL union
 |--------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|--------|----------|
 | name         | Object name                                                                                                                                                 | string | Y        |
 | name_type    | If `true`, the object name will be specified from [`graphql_turbo::TypeName`](https://docs.rs/graphql-turbo/latest/graphql_turbo/trait.TypeName.html) trait | bool   | Y        |
-| visible      | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/visibility.md).*             | bool   | Y        |
+| visible      | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/visibility.md).*             | bool   | Y        |
 | visible      | Call the specified function. If the return value is `false`, it will not be displayed in introspection.                                                     | string | Y        |
 | inaccessible | Indicate that an union is not accessible from a supergraph when using Apollo Federation                                                                     | bool   | Y        |
 | tag          | Arbitrary string metadata that will be propagated to the supergraph when using Apollo Federation. This attribute is repeatable                              | string | Y        |
