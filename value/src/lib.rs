@@ -19,6 +19,7 @@ mod extensions;
 pub mod hash;
 #[cfg(feature = "json")]
 pub mod json;
+#[cfg(feature = "json")]
 mod key;
 #[cfg(feature = "json")]
 mod leaf;
@@ -46,6 +47,7 @@ use hash::IndexMap;
 #[doc(hidden)]
 pub use indexmap;
 #[doc(hidden)]
+#[cfg(feature = "json")]
 pub use key::Key;
 pub use number::{Number, ParseNumberError};
 #[cfg(feature = "json")]
