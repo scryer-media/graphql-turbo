@@ -25,6 +25,9 @@ use crate::{
 /// How many operations a connection has at once if nothing else is set.
 pub const DEFAULT_MAX_OPERATIONS: usize = 1_000;
 
+/// How long the id of an operation can be. Each message of it has the id again.
+const MAX_ID: usize = 1_024;
+
 /// How long a server should wait for the message that initialises a connection.
 /// The integrations do so by default.
 pub const DEFAULT_CONNECTION_INIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -550,6 +553,13 @@ impl Connection {
                         Protocols::GraphQLWS => self.close(4401, "Unauthorized"),
                     });
                 };
+                if id.len() > MAX_ID {
+                    let code = match protocol {
+                        Protocols::SubscriptionsTransportWS => 1002,
+                        Protocols::GraphQLWS => 4400,
+                    };
+                    return Some(self.close(code, "The id is longer than 1024 bytes"));
+                }
                 if protocol == Protocols::GraphQLWS && self.streams.contains_key(&id) {
                     return Some(self.close(4409, "Subscriber for this id already exists"));
                 }
@@ -726,8 +736,66 @@ impl ClientMessage {
         Self::parse(message.as_ref())
     }
 
+    /// Reads the message twice, first for its type only. The derived implementation
+    /// keeps a copy of all that comes with the type, until it knows the type.
     fn parse(message: &[u8]) -> json::Result<Self> {
-        json::from_slice(message)
+        #[derive(Deserialize)]
+        struct Typed {
+            r#type: Type,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Type {
+            ConnectionInit,
+            Start,
+            Subscribe,
+            Stop,
+            Complete,
+            ConnectionTerminate,
+            Ping,
+            Pong,
+        }
+
+        #[derive(Deserialize)]
+        struct Operation {
+            id: String,
+            payload: Request,
+        }
+
+        #[derive(Deserialize)]
+        struct End {
+            id: String,
+        }
+
+        #[derive(Deserialize)]
+        struct Details {
+            payload: Option<Value>,
+        }
+
+        let details = || json::from_slice(message).map(|Details { payload }| payload);
+        let end = || json::from_slice(message).map(|End { id }| id);
+        Ok(match json::from_slice::<Typed>(message)?.r#type {
+            Type::ConnectionInit => Self::ConnectionInit {
+                payload: details()?,
+            },
+            Type::Start => {
+                let Operation { id, payload } = json::from_slice(message)?;
+                Self::Start { id, payload }
+            }
+            Type::Subscribe => {
+                let Operation { id, payload } = json::from_slice(message)?;
+                Self::Subscribe { id, payload }
+            }
+            Type::Stop => Self::Stop { id: end()? },
+            Type::Complete => Self::Complete { id: end()? },
+            Type::ConnectionTerminate => Self::ConnectionTerminate,
+            Type::Ping => Self::Ping {
+                payload: details()?,
+            },
+            // Nothing reads it.
+            Type::Pong => Self::Pong { payload: None },
+        })
     }
 }
 

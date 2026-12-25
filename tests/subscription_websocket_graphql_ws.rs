@@ -1354,3 +1354,33 @@ async fn operations_take_turns() {
     }
     assert_eq!(counts, [5; 20]);
 }
+
+#[tokio::test]
+async fn an_id_has_a_length_limit() {
+    let schema = Schema::new(AnyQuery, EmptyMutation, EmptySubscription).unwrap();
+    for (length, code) in [(1024, None), (1025, Some(4400))] {
+        let id = "a".repeat(length);
+        let subscribe =
+            value!({ "type": "subscribe", "id": id, "payload": { "query": "{ value }" } });
+        let messages = [value!({ "type": "connection_init" }), subscribe]
+            .map(|message| serde_json::to_string(&message).unwrap());
+        let messages = futures_util::stream::iter(messages);
+        let protocol = WebSocketProtocols::GraphQLWS;
+        let mut stream = http::WebSocket::new(schema.clone(), messages, protocol);
+        stream.next().await.unwrap();
+        match (stream.next().await, code) {
+            (Some(WsMessage::Close(closed, _)), Some(code)) => assert_eq!(closed, code),
+            (_, None) => {}
+            (message, _) => panic!("{message:?}"),
+        }
+    }
+}
+
+struct AnyQuery;
+
+#[Object]
+impl AnyQuery {
+    async fn value(&self) -> i32 {
+        10
+    }
+}

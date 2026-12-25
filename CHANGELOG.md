@@ -588,6 +588,10 @@ And with both protocols:
 - A connection has at most 1,000 operations at once, and `max_operations` changes
   this. One more is answered with an `error` message, which has the code
   `ErrorCode::TooManyOperations`, and the connection stays. There was no limit.
+- The id of an operation has at most 1,024 bytes. The connection is closed for a
+  longer one, which would be in each message of its operation.
+- `ClientMessage::from_bytes` keeps no copy of a payload while it reads it, and
+  leaves out that of a `pong`.
 - A message has at most `max_json_size` bytes, 16 MiB, with `GraphQLSubscription`
   of both integrations. It was 64 MiB with axum. With actix-web there was no limit
   for a message in parts, which is now refused with the code 1009, and only 16
