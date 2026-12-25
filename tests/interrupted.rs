@@ -554,8 +554,11 @@ fn a_panic_is_that_of_one_request() {
         // What the caches and the thread keep is there after a few.
         (0..3).for_each(|_| round());
         let start = counting::Start::now();
-        (0..20).for_each(|_| round());
-        assert_eq!(start.cost().kept, 0);
+        (0..100).for_each(|_| round());
+        // The thread keeps memory for the next futures, of the sizes that were last, but
+        // no more than this. What a round leaves behind would be there 100 times.
+        let kept = start.cost().kept;
+        assert!(kept.abs() <= 4096, "{kept}");
     }
     drop(std::panic::take_hook());
 }

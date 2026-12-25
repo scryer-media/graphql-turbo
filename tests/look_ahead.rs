@@ -1,6 +1,8 @@
 //! What a resolver is told about the selections of a request, for all types and
 //! for one of them.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::{Arc, Mutex};
 
 use futures_util::{FutureExt, future::BoxFuture};
