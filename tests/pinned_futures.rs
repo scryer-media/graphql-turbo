@@ -1,6 +1,6 @@
 //! What happens while an object has its memory for futures lent to a resolver.
 
-#![cfg(feature = "resolvers")]
+#![cfg(all(feature = "resolvers", feature = "serde_json"))]
 
 use std::{
     future::ready,

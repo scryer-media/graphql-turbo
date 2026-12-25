@@ -37,6 +37,8 @@ const MAX_FRAGMENTS: usize = 16;
 /// - The operation has variables.
 /// - There is a directive on `__schema`, on anything selected in it, or on a fragment
 ///   that is used in it.
+/// - There was an error in it, which is not in the answer that is kept.
+/// - It is the `__schema` of a field that returns the root again.
 /// - There are two `__schema` in the operation, or a fragment on its root, in which
 ///   there may be one.
 ///

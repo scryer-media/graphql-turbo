@@ -347,6 +347,7 @@ mod tests {
             .extension(extension)
             .finish()
             .unwrap();
+        let _another = tracing::Dispatch::new(Spans::default());
         let answers = tracing::subscriber::with_default(spans.clone(), || {
             let responses = schema.execute_stream(query);
             futures_util::FutureExt::now_or_never(responses.collect::<Vec<_>>()).unwrap()
@@ -405,6 +406,9 @@ mod tests {
         }
 
         let spans = Spans::default();
+        // With a single one, a span that another thread is the first to come to is off
+        // for all, as that thread has none.
+        let _another = tracing::Dispatch::new(Spans::default());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()

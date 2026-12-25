@@ -58,8 +58,13 @@ async fn find_entity(root: &dyn ContainerType, ctx: Context<'_>, representation:
 pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     check_introspection(ctx)?;
     let known = ctx.query_env.known_schema.as_deref();
-    // An extension may do something else for each field, every time.
-    let known = known.filter(|_| !ctx.query_env.extensions.has_resolve_hooks());
+    // It is that of the operation itself. A field may return the root again, and then
+    // there is another one in it. An extension may do something else for each field,
+    // every time.
+    let is_first = ctx.path_node.is_some_and(|node| node.parent.is_none());
+    let known = known.filter(|_| is_first && !ctx.query_env.extensions.has_resolve_hooks());
+    let errors = || ctx.query_env.errors.get().map_or(0, |errors| errors.len());
+    let before = errors();
     if let Some(value) = known.and_then(KnownSchema::value) {
         return Ok(value);
     }
@@ -68,7 +73,10 @@ pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
     let schema = __Schema::new(&ctx.schema_env.registry, &visible_types);
     let value = resolve_output(&schema, &ctx_obj, ctx.item, Some("__Schema!")).await?;
-    if let Some(known) = known {
+    // An error is not in the value. With `ValidationMode::Fast` there may be some.
+    if let Some(known) = known
+        && errors() == before
+    {
         known.keep(&value);
     }
     Ok(value)
