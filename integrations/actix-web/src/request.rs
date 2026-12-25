@@ -1,7 +1,5 @@
 use std::{
-    future::Future,
     io::{self, ErrorKind},
-    pin::Pin,
     str::FromStr,
 };
 
@@ -11,21 +9,19 @@ use actix_http::{
     header::{HeaderName, HeaderValue},
 };
 use actix_web::{
-    Error, FromRequest, HttpRequest, HttpResponse, Responder, Result,
-    dev::Payload,
-    http,
-    http::{Method, StatusCode},
+    Error, FromRequest, HttpRequest, HttpResponse, Responder, Result, dev::Payload,
+    error::InternalError, http, http::StatusCode,
 };
-use futures_util::{
-    StreamExt, TryStreamExt,
-    future::{self, FutureExt},
+use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture};
+use graphql_turbo::{
+    BatchRequest, ParseRequestError,
+    http::{RequestOptions, RequestSource, check_request, parse_query_string, receive_batch_body},
 };
-use graphql_turbo::{ParseRequestError, http::MultipartOptions};
 
 /// Extractor for GraphQL request.
 ///
-/// `graphql_turbo::http::MultipartOptions` allows to configure extraction
-/// process.
+/// The [`RequestOptions`] come from the `app_data` of the application, the scope
+/// or the resource.
 pub struct GraphQLRequest(pub graphql_turbo::Request);
 
 impl GraphQLRequest {
@@ -36,23 +32,20 @@ impl GraphQLRequest {
     }
 }
 
-type BatchToRequestMapper =
-    fn(<<GraphQLBatchRequest as FromRequest>::Future as Future>::Output) -> Result<GraphQLRequest>;
-
 impl FromRequest for GraphQLRequest {
     type Error = Error;
-    type Future = future::Map<<GraphQLBatchRequest as FromRequest>::Future, BatchToRequestMapper>;
+    type Future = LocalBoxFuture<'static, Result<Self>>;
 
     fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
-        GraphQLBatchRequest::from_request(req, payload)
-            .map(|res| Ok(Self(res?.0.into_single().map_err(reject)?)))
+        let request = read(req, payload, options(req).allow_batch(false));
+        Box::pin(async move { Ok(Self(request.await?.into_single().map_err(reject)?)) })
     }
 }
 
 /// Extractor for GraphQL batch request.
 ///
-/// `graphql_turbo::http::MultipartOptions` allows to configure extraction
-/// process.
+/// The [`RequestOptions`] come from the `app_data` of the application, the scope
+/// or the resource.
 pub struct GraphQLBatchRequest(pub graphql_turbo::BatchRequest);
 
 impl GraphQLBatchRequest {
@@ -65,86 +58,98 @@ impl GraphQLBatchRequest {
 
 impl FromRequest for GraphQLBatchRequest {
     type Error = Error;
-    type Future = Pin<Box<dyn Future<Output = Result<GraphQLBatchRequest>>>>;
+    type Future = LocalBoxFuture<'static, Result<Self>>;
 
     fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
-        let config = req
-            .app_data::<MultipartOptions>()
-            .cloned()
-            .unwrap_or_default();
+        let request = read(req, payload, options(req));
+        Box::pin(async move { Ok(Self(request.await?)) })
+    }
+}
 
-        if req.method() == Method::GET {
-            let res = graphql_turbo::http::parse_query_string(req.query_string()).map_err(reject);
-            Box::pin(async move { Ok(Self(graphql_turbo::BatchRequest::Single(res?))) })
-        } else if req.method() == Method::POST {
-            let content_type = req
-                .headers()
-                .get(http::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .map(|value| value.to_string());
+fn options(req: &HttpRequest) -> RequestOptions {
+    req.app_data::<RequestOptions>()
+        .cloned()
+        .unwrap_or_default()
+}
 
-            let (tx, rx) = async_channel::bounded(16);
-
-            // Payload is !Send so we create indirection with a channel
-            let mut payload = payload.take();
-            actix_web::rt::spawn(async move {
-                while let Some(item) = payload.next().await {
-                    if tx.send(item).await.is_err() {
-                        return;
-                    }
-                }
-            });
-
-            Box::pin(async move {
-                Ok(GraphQLBatchRequest(
-                    graphql_turbo::http::receive_batch_body(
-                        content_type,
-                        rx.map_err(|e| match e {
-                            PayloadError::Incomplete(Some(e)) | PayloadError::Io(e) => e,
-                            PayloadError::Incomplete(None) => {
-                                io::Error::from(ErrorKind::UnexpectedEof)
-                            }
-                            PayloadError::EncodingCorrupted => io::Error::new(
-                                ErrorKind::InvalidData,
-                                "cannot decode content-encoding",
-                            ),
-                            PayloadError::Overflow => io::Error::new(
-                                ErrorKind::InvalidData,
-                                "a payload reached size limit",
-                            ),
-                            PayloadError::UnknownLength => {
-                                io::Error::other("a payload length is unknown")
-                            }
-                            #[cfg(feature = "http2")]
-                            PayloadError::Http2Payload(e) if e.is_io() => e.into_io().unwrap(),
-                            #[cfg(feature = "http2")]
-                            PayloadError::Http2Payload(e) => io::Error::other(e),
-                            _ => io::Error::other(e),
-                        })
-                        .into_async_read(),
-                        config,
-                    )
-                    .await
-                    .map_err(reject)?,
-                ))
-            })
-        } else {
-            Box::pin(async move {
-                Err(actix_web::error::ErrorMethodNotAllowed(
-                    "GraphQL only supports GET and POST requests",
-                ))
-            })
+fn read(
+    req: &HttpRequest,
+    payload: &mut Payload,
+    options: RequestOptions,
+) -> LocalBoxFuture<'static, Result<BatchRequest>> {
+    let headers = req.headers();
+    let content_type = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok());
+    let has_header = |name: &str| headers.get(name).is_some_and(|value| !value.is_empty());
+    let source = check_request(req.method().as_str(), content_type, &has_header, &options);
+    let content_type = match source {
+        Ok(RequestSource::Body) => content_type.map(ToString::to_string),
+        Ok(RequestSource::QueryString) => {
+            let request = parse_query_string(req.query_string());
+            return Box::pin(async move { request.map(BatchRequest::Single).map_err(reject) });
         }
+        Err(err) => return Box::pin(async move { Err(reject(err)) }),
+    };
+
+    let (tx, rx) = async_channel::bounded(16);
+
+    // Payload is !Send so we create indirection with a channel
+    let mut payload = payload.take();
+    actix_web::rt::spawn(async move {
+        while let Some(item) = payload.next().await {
+            if tx.send(item).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    Box::pin(async move {
+        let body = rx.map_err(body_error).into_async_read();
+        receive_batch_body(content_type, body, options)
+            .await
+            .map_err(reject)
+    })
+}
+
+fn body_error(err: PayloadError) -> io::Error {
+    match err {
+        PayloadError::Incomplete(Some(e)) | PayloadError::Io(e) => e,
+        PayloadError::Incomplete(None) => io::Error::from(ErrorKind::UnexpectedEof),
+        PayloadError::EncodingCorrupted => {
+            io::Error::new(ErrorKind::InvalidData, "cannot decode content-encoding")
+        }
+        PayloadError::Overflow => {
+            io::Error::new(ErrorKind::InvalidData, "a payload reached size limit")
+        }
+        PayloadError::UnknownLength => io::Error::other("a payload length is unknown"),
+        #[cfg(feature = "http2")]
+        PayloadError::Http2Payload(e) if e.is_io() => {
+            e.into_io().unwrap_or_else(|| ErrorKind::Other.into())
+        }
+        #[cfg(feature = "http2")]
+        PayloadError::Http2Payload(e) => io::Error::other(e),
+        _ => io::Error::other(err),
     }
 }
 
 /// The response to a request that cannot be read.
 fn reject(err: ParseRequestError) -> Error {
-    match err {
-        ParseRequestError::PayloadTooLarge => actix_web::error::ErrorPayloadTooLarge(err),
-        ParseRequestError::UnsupportedMultipart => actix_web::error::ErrorUnsupportedMediaType(err),
-        _ => actix_web::error::ErrorBadRequest(err),
+    let status = status(err.http_status().as_u16());
+    if matches!(err, ParseRequestError::UnsupportedMethod) {
+        let response = HttpResponse::build(status)
+            .insert_header((http::header::ALLOW, ParseRequestError::ALLOWED_METHODS))
+            .content_type("text/plain; charset=utf-8")
+            .body(err.to_string());
+        InternalError::from_response(err, response).into()
+    } else {
+        InternalError::new(err, status).into()
     }
+}
+
+/// The core has the types of another version of `http`.
+fn status(status: u16) -> StatusCode {
+    StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Responder for a GraphQL response.
@@ -169,7 +174,7 @@ impl Responder for GraphQLResponse {
     type Body = BoxBody;
 
     fn respond_to(self, _req: &HttpRequest) -> HttpResponse {
-        let mut builder = HttpResponse::build(StatusCode::OK);
+        let mut builder = HttpResponse::build(status(self.0.http_status().as_u16()));
 
         if self.0.is_ok()
             && let Some(cache_control) = self.0.cache_control().value()

@@ -540,8 +540,56 @@ pub enum ParseRequestError {
     /// requests.
     UnsupportedBatch,
 
+    /// The list of requests is longer than
+    /// [`RequestOptions::max_batch_size`](crate::http::RequestOptions::max_batch_size).
+    BatchTooLarge,
+
     /// The request is a multipart request, but the `multipart` feature is off.
     UnsupportedMultipart,
+
+    /// The body has no content type, or not one of a GraphQL request.
+    UnsupportedContentType,
+
+    /// The HTTP method is neither `GET` nor `POST`.
+    UnsupportedMethod,
+
+    /// Any web page could have made a browser send this request, and none of
+    /// the [`RequestOptions::preflight_headers`](crate::http::RequestOptions::preflight_headers)
+    /// shows that it was not so.
+    MissingPreflightHeader,
+}
+
+impl ParseRequestError {
+    /// The status of the HTTP response to a request that is refused with this
+    /// error.
+    ///
+    /// The response with the status 405 also needs the header `Allow` with
+    /// [`ParseRequestError::ALLOWED_METHODS`].
+    #[must_use]
+    pub fn http_status(&self) -> http::StatusCode {
+        match self {
+            Self::PayloadTooLarge => http::StatusCode::PAYLOAD_TOO_LARGE,
+            Self::UnsupportedMultipart | Self::UnsupportedContentType => {
+                http::StatusCode::UNSUPPORTED_MEDIA_TYPE
+            }
+            Self::UnsupportedMethod => http::StatusCode::METHOD_NOT_ALLOWED,
+            Self::Io(_)
+            | Self::InvalidRequest(_)
+            | Self::InvalidFilesMap(_)
+            | Self::MissingOperatorsPart
+            | Self::MissingMapPart
+            | Self::NotUpload
+            | Self::MissingFiles
+            | Self::UnsupportedBatch
+            | Self::BatchTooLarge
+            | Self::MissingPreflightHeader => http::StatusCode::BAD_REQUEST,
+            #[cfg(feature = "multipart")]
+            Self::InvalidMultipart(_) => http::StatusCode::BAD_REQUEST,
+        }
+    }
+
+    /// The value of the header `Allow` for [`ParseRequestError::UnsupportedMethod`].
+    pub const ALLOWED_METHODS: &str = "GET, POST";
 }
 
 impl Display for ParseRequestError {
@@ -558,7 +606,17 @@ impl Display for ParseRequestError {
             Self::MissingFiles => "Missing files",
             Self::PayloadTooLarge => "Payload too large",
             Self::UnsupportedBatch => "Batch requests are not supported",
+            Self::BatchTooLarge => "Too many requests in one batch",
             Self::UnsupportedMultipart => "Multipart requests are not supported",
+            Self::UnsupportedContentType => {
+                "The content type has to be one of a GraphQL request, such as application/json"
+            }
+            Self::UnsupportedMethod => "GraphQL only supports GET and POST requests",
+            Self::MissingPreflightHeader => {
+                "This request could come from any web page. Send a header that needs a CORS \
+                 preflight request, such as x-graphql-turbo-preflight or the one this server is \
+                 set up with"
+            }
         })
     }
 }
@@ -582,12 +640,6 @@ impl From<std::io::Error> for ParseRequestError {
 impl From<MultipartError> for ParseRequestError {
     fn from(err: MultipartError) -> Self {
         Self::InvalidMultipart(err)
-    }
-}
-
-impl From<mime::FromStrError> for ParseRequestError {
-    fn from(e: mime::FromStrError) -> Self {
-        Self::InvalidRequest(Box::new(e))
     }
 }
 

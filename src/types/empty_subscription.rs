@@ -50,7 +50,7 @@ impl SubscriptionType for EmptySubscription {
     {
         Some(Box::pin(stream::once(async move {
             let err = ServerError::new("Schema is not configured for subscription.", None);
-            Response::from_errors(vec![err])
+            Response::from_request_errors(vec![err])
         })))
     }
 }

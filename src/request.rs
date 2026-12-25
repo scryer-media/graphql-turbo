@@ -4,7 +4,10 @@ use std::{
     sync::Arc,
 };
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as _, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
+};
 
 use crate::{
     Data, Extensions, ParseRequestError, ServerError, UploadValue, Value, Variables,
@@ -18,19 +21,16 @@ use crate::{
 /// name and the variables. The names are all in `camelCase` (e.g.
 /// `operationName`).
 #[non_exhaustive]
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     /// The query source of the request.
-    #[serde(default)]
     pub query: String,
 
     /// The operation name of the request.
-    #[serde(default, rename = "operationName")]
     pub operation_name: Option<String>,
 
     /// The variables of the request.
-    #[serde(default)]
     pub variables: Variables,
 
     /// Uploads sent with the request, one for each variable that is set to a
@@ -45,7 +45,6 @@ pub struct Request {
     pub data: Data,
 
     /// The extensions config of the request.
-    #[serde(default)]
     pub extensions: Extensions,
 
     #[serde(skip)]
@@ -55,6 +54,53 @@ pub struct Request {
     /// [IntrospectionMode::Enabled]).
     #[serde(skip)]
     pub introspection_mode: IntrospectionMode,
+
+    /// Whether a mutation or a subscription is refused, as it has to be for a
+    /// request that came with the HTTP method `GET`.
+    /// [`parse_query_string`](crate::http::parse_query_string) sets this.
+    #[serde(skip)]
+    pub queries_only: bool,
+}
+
+/// What a request has in JSON.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestFields {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    operation_name: Option<String>,
+    #[serde(default)]
+    variables: Variables,
+    #[serde(default)]
+    extensions: Extensions,
+}
+
+// The derived implementation would accept a list of the fields as well.
+impl<'de> Deserialize<'de> for Request {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(RequestVisitor)
+    }
+}
+
+struct RequestVisitor;
+
+impl<'de> Visitor<'de> for RequestVisitor {
+    type Value = Request;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a request")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Request, A::Error> {
+        let fields = RequestFields::deserialize(MapAccessDeserializer::new(map))?;
+        Ok(Request {
+            operation_name: fields.operation_name,
+            variables: fields.variables,
+            extensions: fields.extensions,
+            ..Request::new(fields.query)
+        })
+    }
 }
 
 impl Request {
@@ -69,7 +115,16 @@ impl Request {
             extensions: Default::default(),
             parsed_query: None,
             introspection_mode: IntrospectionMode::Enabled,
+            queries_only: false,
         }
+    }
+
+    /// Refuse a mutation or a subscription. See
+    /// [`queries_only`](Request::queries_only).
+    #[must_use]
+    pub fn only_queries(mut self) -> Self {
+        self.queries_only = true;
+        self
     }
 
     /// Specify the operation name of the request.
@@ -186,15 +241,13 @@ impl Debug for Request {
 /// array of queries
 ///
 /// **Reference:** <https://www.apollographql.com/blog/batching-client-graphql-queries-a685f5bcd41b/>
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // Request is at fault
 pub enum BatchRequest {
     /// Single query
     Single(Request),
 
     /// Non-empty array of queries
-    #[serde(deserialize_with = "deserialize_non_empty_vec")]
     Batch(Vec<Request>),
 }
 
@@ -269,18 +322,52 @@ impl BatchRequest {
     }
 }
 
-fn deserialize_non_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    use serde::de::Error as _;
+impl<'de> Deserialize<'de> for BatchRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(BatchVisitor {
+            max: Some(usize::MAX),
+            refusal: &mut None,
+        })
+    }
+}
 
-    let v = <Vec<T>>::deserialize(deserializer)?;
-    if v.is_empty() {
-        Err(D::Error::invalid_length(0, &"a non-empty sequence"))
-    } else {
-        Ok(v)
+/// Reads a request or a list of them, and stops where the list is too long.
+pub(crate) struct BatchVisitor<'a> {
+    /// The most requests that a list can have. `None` refuses any list.
+    pub(crate) max: Option<usize>,
+    /// Why the list was refused. The error of a visitor is one of the JSON
+    /// library, which has no place for it.
+    pub(crate) refusal: &'a mut Option<ParseRequestError>,
+}
+
+impl<'de> Visitor<'de> for BatchVisitor<'_> {
+    type Value = BatchRequest;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a request or a list of requests")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<BatchRequest, A::Error> {
+        RequestVisitor.visit_map(map).map(BatchRequest::Single)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<BatchRequest, A::Error> {
+        let Some(max) = self.max else {
+            *self.refusal = Some(ParseRequestError::UnsupportedBatch);
+            return Err(A::Error::custom(""));
+        };
+        let mut requests = Vec::new();
+        while let Some(request) = list.next_element()? {
+            if requests.len() == max {
+                *self.refusal = Some(ParseRequestError::BatchTooLarge);
+                return Err(A::Error::custom(""));
+            }
+            requests.push(request);
+        }
+        if requests.is_empty() {
+            return Err(A::Error::invalid_length(0, &"a list that is not empty"));
+        }
+        Ok(BatchRequest::Batch(requests))
     }
 }
 

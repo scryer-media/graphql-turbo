@@ -83,9 +83,12 @@ Clients send the files as the [GraphQL multipart request specification](https://
 
 ```shell
 curl localhost:8000 \
+  --header 'x-graphql-turbo-preflight: 1' \
   --form 'operations={ "query": "mutation ($file: Upload!) { countBytes(file: $file) }", "variables": { "file": null } }' \
   --form 'map={ "0": ["variables.file"] }' \
   --form '0=@file.txt'
 ```
 
-`http::MultipartOptions` has the limits of such a request. The size and the number of files have none until you set them. With actix-web, register the options with `App::app_data`; with axum, limit the size of the body, or call `http::receive_batch_body` with the options in a handler of your own.
+The header shows that no other web page made the browser send this request: a page can send a multipart request to any server, but a header only after the browser asked that server. Without `x-graphql-turbo-preflight` or `apollo-require-preflight`, a multipart request is refused.
+
+`http::MultipartOptions` has the limits of such a request. The size and the number of files have none until you set them. It is a part of `http::RequestOptions`, which the pages of [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md) show how to set.

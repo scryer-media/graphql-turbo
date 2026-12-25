@@ -183,6 +183,7 @@ impl io::Seek for UploadFile {
 ///
 /// ```curl
 /// curl 'localhost:8000' \
+/// --header 'x-graphql-turbo-preflight: 1' \
 /// --form 'operations={
 ///         "query": "mutation ($file: Upload!) { upload(file: $file)  }",
 ///         "variables": { "file": null }}' \

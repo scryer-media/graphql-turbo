@@ -637,7 +637,7 @@ impl SchemaInner {
         extensions: Extensions,
         request: Request,
         session_data: Arc<Data>,
-    ) -> Result<(QueryEnv, CacheControl), Vec<ServerError>> {
+    ) -> Result<(QueryEnv, CacheControl), Refusal> {
         prepare_request(
             extensions,
             request,
@@ -722,7 +722,7 @@ impl SchemaInner {
                                 .execute(env.operation_name.as_deref(), f)
                                 .await
                         }
-                        Err(errors) => Response::from_errors(errors),
+                        Err(refusal) => refusal.into_response(),
                     }
                 }
             };
@@ -760,8 +760,8 @@ impl SchemaInner {
                 let (env, cache_control) =
                     match schema.prepare(extensions, request, session_data).await {
                         Ok(res) => res,
-                        Err(errors) => {
-                            yielder.yield_item(Response::from_errors(errors)).await;
+                        Err(refusal) => {
+                            yielder.yield_item(refusal.into_response()).await;
                             return;
                         }
                     };
@@ -1036,6 +1036,34 @@ fn check_recursive_depth(doc: &ExecutableDocument, max_depth: usize) -> ServerRe
     Ok(())
 }
 
+/// Why a request is not executed.
+pub(crate) enum Refusal {
+    Errors(Vec<ServerError>),
+    /// It is no query, and came with `GET`.
+    NeedsPost,
+}
+
+impl Refusal {
+    pub(crate) fn into_response(self) -> Response {
+        match self {
+            Self::Errors(errors) => Response::from_request_errors(errors),
+            Self::NeedsPost => Response::needs_post(),
+        }
+    }
+}
+
+impl From<Vec<ServerError>> for Refusal {
+    fn from(errors: Vec<ServerError>) -> Self {
+        Self::Errors(errors)
+    }
+}
+
+impl From<ServerError> for Refusal {
+    fn from(error: ServerError) -> Self {
+        Self::Errors(vec![error])
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare_request(
     mut extensions: Extensions,
@@ -1049,7 +1077,7 @@ pub(crate) async fn prepare_request(
     complexity: Option<usize>,
     depth: Option<usize>,
     documents: Option<&DocumentCache>,
-) -> Result<(QueryEnv, CacheControl), Vec<ServerError>> {
+) -> Result<(QueryEnv, CacheControl), Refusal> {
     let mut request = extensions.prepare_request(request).await?;
     let query_data = Arc::new(std::mem::take(&mut request.data));
     extensions.attach_query_data(query_data.clone());
@@ -1132,8 +1160,10 @@ pub(crate) async fn prepare_request(
             Some(&request.variables),
         )
         .map(Prepared::once),
+    }?;
+    if request.queries_only && prepared.operation.node.ty != OperationType::Query {
+        return Err(Refusal::NeedsPost);
     }
-    .map_err(|err| vec![err])?;
 
     let env = QueryEnvInner {
         extensions,

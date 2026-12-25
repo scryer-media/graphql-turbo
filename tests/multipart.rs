@@ -3,7 +3,7 @@
 use futures_util::AsyncReadExt;
 use graphql_turbo::{
     BatchRequest, MultipartError, ParseRequestError, Schema, Upload,
-    http::{MultipartOptions, receive_batch_body},
+    http::{MultipartOptions, RequestOptions, receive_batch_body},
     *,
 };
 
@@ -31,7 +31,7 @@ async fn receive(
     receive_batch_body(
         Some("multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW"),
         body.as_bytes(),
-        options,
+        RequestOptions::default().multipart(options),
     )
     .await
 }
@@ -178,12 +178,29 @@ async fn test_file_limits() {
 }
 
 #[tokio::test]
+async fn test_batch_limits() {
+    let body = body(&[("operations", None, "[{},{}]"), ("map", None, "{}")]);
+    let content_type = "multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW";
+    let receive = |options| receive_batch_body(Some(content_type), body.as_bytes(), options);
+    let options = RequestOptions::default;
+    assert!(receive(options().max_batch_size(2)).await.is_ok());
+    assert!(matches!(
+        receive(options().max_batch_size(1)).await,
+        Err(ParseRequestError::BatchTooLarge)
+    ));
+    assert!(matches!(
+        receive(options().allow_batch(false)).await,
+        Err(ParseRequestError::UnsupportedBatch)
+    ));
+}
+
+#[tokio::test]
 async fn test_errors() {
     let receive_as = |content_type: &'static str| {
         receive_batch_body(
             Some(content_type),
             &b"--a b\r\nhunter2\r\n\r\n\r\n--a b--"[..],
-            MultipartOptions::default(),
+            RequestOptions::default(),
         )
     };
     let err = receive_as("multipart/form-data").await.unwrap_err();

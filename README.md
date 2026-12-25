@@ -114,6 +114,8 @@ I strongly recommend limiting the [complexity and depth](docs/en/src/depth_and_c
 - [SchemaBuilder.limit_depth](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_depth)
 - [SchemaBuilder.limit_directives](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_directives)
 
+The integrations refuse the requests that any web page can make a browser send to your server with the cookies of its user, that is cross-site request forgery: a `POST` request needs a JSON content type, and a `GET` or a multipart request the header `x-graphql-turbo-preflight` or `apollo-require-preflight`. A `GET` request never executes a mutation. `http::RequestOptions` has the settings for this and for the number of requests in a batch.
+
 ## Features
 
 - Static and dynamic schemas are fully supported

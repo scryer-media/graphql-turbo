@@ -5,7 +5,7 @@ use std::{collections::HashMap, fmt, sync::Arc};
 use graphql_turbo_value::json;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
-use super::{MultipartOptions, multipart_reader::MultipartReader};
+use super::{MultipartOptions, RequestOptions, multipart_reader::MultipartReader};
 #[cfg(feature = "tempfile")]
 use crate::types::{FILE_BUFFER, UploadFile};
 use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue};
@@ -13,8 +13,9 @@ use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue};
 pub(super) async fn receive_batch_multipart(
     body: super::DynBody<'_>,
     boundary: &str,
-    opts: MultipartOptions,
+    request_opts: &RequestOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
+    let opts = request_opts.multipart;
     let mut multipart = MultipartReader::new(body, boundary, opts)?;
 
     let mut request = None;
@@ -35,7 +36,7 @@ pub(super) async fn receive_batch_multipart(
                     ));
                 }
                 let body = multipart.content().await?;
-                request = Some(super::parse_batch(&body)?);
+                request = Some(super::parse_batch(&body, request_opts)?);
             }
             Some("map") => {
                 let body = multipart.content().await?;

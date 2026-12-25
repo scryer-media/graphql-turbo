@@ -229,6 +229,35 @@ Documents that are read differently:
   or a `Content-Disposition` other than `form-data`.
 - The limits on recursion depth, directives and aliases go into each fragment
   once, however many spreads lead to it.
+- A request with the HTTP method `GET` only executes queries. A mutation or a
+  subscription is answered with status 405 and `Allow: POST`.
+  `parse_query_string` sets the new `Request::queries_only` for this, and
+  `Response::http_status` and `BatchResponse::http_status` have the status.
+- A body is only read as a request if its content type is `application/json`,
+  `application/graphql-response+json` or, with the feature `multipart`,
+  `multipart/form-data`. Any other one, and none, is refused with status 415; it
+  used to be read as JSON.
+- A multipart request and a `GET` request need the header
+  `x-graphql-turbo-preflight` or `apollo-require-preflight`, or are refused with
+  status 400, as a web page of anybody could have sent them. For a `GET` request a
+  JSON content type does as well. `RequestOptions` has other names for the
+  headers, and turns the check off.
+- `http::check_request` decides this for an integration from the method and the
+  headers, and `ParseRequestError::http_status` has the status of each refusal.
+- `http::RequestOptions` is new and has the `MultipartOptions` in it.
+  `receive_body`, `receive_batch_body` and `receive_batch_json` take it.
+- A batch has at most 1,000 requests, which `RequestOptions::max_batch_size`
+  changes, and `RequestOptions::allow_batch` refuses all of them. Reading stops
+  where the limit is passed. `receive_body` and `receive_json` stop at the start of
+  a list.
+- An empty list is refused; it was a request without a query. So is a list of the
+  fields of a request.
+- A request that is refused before it is executed, for example by the validation,
+  has no `data` in its response; it was `null`. `Response::from_request_errors`
+  makes such a response, and `Response::is_request_error` tells it from others.
+  `data` stays `null` for an error of a field that takes everything with it.
+- A `Response` cannot be written as a literal any more, as it has a field that is
+  not public. `Response::new` and `Response::default` make one.
 
 ### JSON
 
@@ -279,6 +308,11 @@ What a crate that uses the library has to change:
 - The body of a rejected request is the text of the error in both integrations.
   With axum it was the `Debug` form of `ParseRequestError`, and it was empty for a
   request that is too large.
+- `RequestOptions` are set in axum with the layer `axum::Extension(options)` or
+  with `GraphQL::options`, and in actix-web with `app_data`. In actix-web they
+  replace `MultipartOptions`, which has no effect in `app_data` any more.
+- A method other than `GET` and `POST` is answered with status 405 and `Allow:
+  GET, POST`. The axum integration used to read a request of any other method.
 - `parse_query_string` fails with `ParseRequestError::InvalidRequest` for
   `variables` or `extensions` that are not valid JSON; it used to be `Io`.
 - The fork supports axum and actix-web.
