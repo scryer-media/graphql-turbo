@@ -539,7 +539,8 @@ What a crate that implements the traits of the library itself has to change:
   the next one gets, and has a limit: 16 KiB for a text and 4 KiB for the futures of an
   object. Of many objects that wait, each that begins leaves the next one half of it,
   down to 512 bytes. A query for large objects made the same query for 1,000 small ones
-  reserve gigabytes; those take 1.8 MB now, 1.3 MB of it their own.
+  reserve gigabytes; those take 1.8 MB now, 1.3 MB of it their own. All objects of a
+  request together get 1 MiB for this reason, besides what the response has so far.
 - A deep query takes about a third of the stack in a build without optimizations. With
   32 objects in one another, lists of lists of them and an extension with `resolve`,
   that was 2,500 KiB, more than the 2 MiB that a thread most often has, and is 860 KiB.

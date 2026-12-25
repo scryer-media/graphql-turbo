@@ -144,6 +144,7 @@ async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
 
 #[tokio::test]
 async fn memory_stays_small() {
+    many_plans_share_one_allowance().await;
     plans_take_little_memory().await;
     a_huge_object_does_not_make_the_next_ones_huge().await;
     huge_objects_do_not_make_the_next_ones_huge().await;
@@ -314,6 +315,41 @@ async fn the_first_item_does_not_stand_for_all_of_them() {
     let taken = peak(&parts(), &query, 1, 300).await;
     println!("lists: {} KB", taken / KB);
     assert!(taken < 6000 * KB, "300 lists take {} KB", taken / KB);
+}
+
+/// A short query with hundreds of plans, each of which remembers large objects.
+async fn many_plans_share_one_allowance() {
+    let nested: String = (0..800)
+        .map(|n| format!("a{n}: parts {{ ...F }} "))
+        .collect();
+    let roots: String = (0..1000)
+        .map(|n| format!("a{n}: parts(size: $size, after: $after) {{ ...F }} "))
+        .collect();
+    for (name, selection) in [
+        (
+            "nested",
+            format!("parts(size: $size, after: $after) {{ {nested} }}"),
+        ),
+        ("roots", roots),
+    ] {
+        let query = format!(
+            "query($size: Int!, $after: Int!) {{ {selection} }} \
+             fragment F on Part {{ waits numbers later }}"
+        );
+        let schema = parts();
+        for _ in 0..4 {
+            peak(&schema, &query, 5000, 0).await;
+        }
+        let taken = peak(&schema, &query, 1, 0).await;
+        let first = peak(&parts(), &query, 1, 0).await;
+        println!("{name}: {} KB, {} KB", taken / KB, first / KB);
+        assert!(
+            taken < first + 1500 * KB,
+            "{name}: {} KB after large ones, {} KB without",
+            taken / KB,
+            first / KB
+        );
+    }
 }
 
 async fn plans_take_little_memory() {

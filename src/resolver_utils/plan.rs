@@ -13,6 +13,7 @@ use crate::{
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::container::{Found, Located, ObjectRef, locate},
+    spent::Spent,
     validation::UniqueNames,
 };
 
@@ -77,6 +78,11 @@ impl<'a> WriteScope<'a> {
     pub(super) fn check_over(&self) -> Result<(), Box<ServerError>> {
         let spent = self.query_env.spent();
         spent.check(&self.schema_env.limits).map_err(Box::new)
+    }
+
+    /// What the request has used up.
+    pub(super) fn spent(&self) -> &'a Spent {
+        self.query_env.spent()
     }
 
     /// How much longer the response may get.
