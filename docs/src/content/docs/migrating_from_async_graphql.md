@@ -1141,8 +1141,22 @@ let users: std::collections::HashMap<u64, User> = loader.load_many(ids).await?;
 
 Now:
 
-```rust,ignore
+```rust
+# extern crate graphql_turbo;
+# use std::convert::Infallible;
+# use graphql_turbo::dataloader::{DataLoader, LoadError, Loader};
+# #[derive(Clone)]
+# struct User;
+# struct UserLoader;
+# impl Loader<u64> for UserLoader {
+#     type Value = User;
+#     type Error = Infallible;
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<User>>, Infallible> { Ok(vec![None; ids.len()]) }
+# }
+# async fn load(loader: &DataLoader<UserLoader>, ids: Vec<u64>) -> Result<(), LoadError<Infallible>> {
 let users: graphql_turbo::hash::HashMap<u64, User> = loader.load_many(ids).await?;
+# Ok(())
+# }
 ```
 
 ### DataLoader delay
@@ -1546,7 +1560,7 @@ These did nothing either and are an error now. Remove them:
 
 Two others did nothing and work now, so look at them before you upgrade. `cache_control` on a `MergedObject` is part of the `Cache-Control` of a response that has the object, and `input_name` in a `concrete` of a `OneofObject` is the name of the type in the schema.
 
-A `ComplexObject` whose type has no `#[graphql(complex)]` is an error too, since its resolvers were not in the schema: add `complex`, or remove the impl. So is an `Option` in a variant of a `OneofObject`, whose field is never null: write the type without `Option`.
+A `ComplexObject` whose type has no `#[graphql(complex)]` is an error too, since its resolvers were not in the schema: add `complex`, or remove the impl. So is an `Option` in a variant of a `OneofObject`, whose field is never null: write the type without `Option`. A field of an `InputObject` cannot be a reference either, such as `&'static str`, also if you implement `InputType` for that reference: use `String`, `Vec` or the type itself.
 
 ### Types by hand
 
@@ -2461,7 +2475,7 @@ subscription Tick { tick { __typename } }
 
 `limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives`, `limit_nested_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
 
-Some limits have a default now, see [Query complexity and depth](depth_and_complexity.md#limits-that-are-always-there).
+Some limits have a default now, see [Limits](limits.md).
 
 ### Cache-Control
 
@@ -2470,6 +2484,7 @@ A response is cacheable if every field that needs a max age has one. A field nee
 - If one has none, the header is `no-store`. Such a field was ignored before, so a response could be cached that should not be.
 - `max_age = 0` means that the response is not stored. It was the same as no max age.
 - `private` without a max age gives `no-store`.
+- A header that a resolver sets takes the place of the one of the library, except for `Vary`, which has both.
 - `SchemaBuilder::default_max_age` is for the fields that have none.
 - Only the operation that runs counts.
 - A schema without any cache control gets no header, as before. A refused request has `no-store`, and so has a response with an error of a field, which had no header.
@@ -2665,7 +2680,7 @@ let options = RequestOptions::default()
 let app = App::new().app_data(options);
 ```
 
-Its WebSockets use a channel of `tokio` in place of `async-channel`, which changes nothing in your code.
+The WebSockets of actix-web use a channel of `tokio` in place of `async-channel`, which changes nothing in your code.
 
 **A handler without the type of the schema.** `GraphQL` and `GraphQLSubscription`, and `GraphQLWebSocket` of the axum integration, have no type parameters. Leave them out where your code names one of these types:
 
@@ -2694,11 +2709,11 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 }
 ```
 
-`http::WebSocket`, for an integration of your own, only has the type of its stream: `WebSocket<S>` in place of `WebSocket<S, E, OnInit, OnPing>`.
+`http::WebSocket`, for an integration of your own, only has the type of its stream: `WebSocket<S>` in place of `WebSocket<S, E, OnInit, OnPing>`. `http::ClientMessage` does not implement `Deserialize`: read one with `ClientMessage::from_bytes`. The stream and the sink of `GraphQLWebSocket` in axum have to be `Send + 'static`.
 
 ### What a real port ran into
 
-**Data of the HTTP request without a handler.** A handler whose only purpose is to pass a header or an extension on still works. `GraphQL::request_data` does that too, and `GraphQLSubscription` has `request_data` and the callbacks and timeouts of `GraphQLWebSocket`. The last crate of the benchmark of this library, a server with four routes, takes 80,037 lines of LLVM IR with services alone, and 105,832 if two of the routes are handlers. See [the chapter on axum](integrations_to_axum.md#services-and-handlers).
+**Data of the HTTP request without a handler.** A handler whose only purpose is to pass a header or an extension on still works. `GraphQL::request_data` does that too, and `GraphQLSubscription` has `request_data` and the callbacks and timeouts of `GraphQLWebSocket`. The services take less to compile, since axum compiles a handler again for its types. See [the chapter on axum](integrations_to_axum.md#services-and-handlers).
 
 Before, and still possible:
 
@@ -2993,7 +3008,7 @@ With the protocol `graphql-transport-ws`:
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
 - A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
 - The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, and its error has the `unit` `BYTES`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
-- With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB.
+- With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB. In axum it was 64 MiB.
 - With the older protocol `graphql-ws`, `keepalive_timeout` is the time between two `ka` messages. It closed the connection of a client that sent nothing.
 
 A client that takes longer for `connection_init`, before and now:
@@ -3376,6 +3391,8 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 - [Codes for errors](error_handling.md): `Error::coded` gives an error one of the codes, and `SchemaBuilder::map_errors` sees each error once before it is sent, to hide the text of internal ones or to log them.
 - `RequestOptions` and `MultipartOptions` have all limits of requests in one place, for [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md).
 - `Lookahead::on::<T>()` and `Lookahead::for_type` ask what is selected for one type of an [interface or a union](context.md#interfaces-and-unions). Without them `look_ahead` still answers for any type, so a resolver that loads by it may read more than a request needs.
+- [Conditional GET requests](http_requests.md#requests-for-what-has-changed): with `RequestOptions::conditional_get(true)`, a response has an `ETag`, and a client that has it already gets the status 304.
+- `Extension::wants` and `Extension::has_resolve` say which fields an [extension](extensions.md) is told of. One that is told of few costs less.
 - The feature `sonic-rs`. Responses are written by this library itself with either engine, so the choice is about reading: request bodies, variables, and JSON scalars. It can pay off for a server that reads large ones, and makes little difference for small queries. Measure it with your own requests. `serde_json` is still built if `axum` has its feature `json`, and always with `actix-web`.
 - The features `hash-rapidhash` and `hash-siphash`. The default is foldhash, which is fast and has a random seed in each process. Take `hash-siphash` if your policy asks for the hasher of the standard library.
 

@@ -112,7 +112,9 @@ request, such as `Schema::execute` and `Request`, is not there in such a build. 
 `graphql_turbo::futures_util` is not in such a build. A subscription whose signatures name `Stream` takes it
 from the crate `futures-core`, and imports the rest for its resolvers alone:
 
-```rust,ignore
+```rust
+# extern crate futures_util as futures_core;
+# extern crate graphql_turbo;
 use futures_core::Stream;
 use graphql_turbo::BoxStream;
 #[cfg(feature = "resolvers")]
@@ -122,27 +124,22 @@ use graphql_turbo::futures_util::stream::{self, StreamExt};
 What only resolvers use, such as the private fields of an object, is then dead code to the compiler. If warnings are errors
 in the build, allow it in the crate of the schema:
 
-```rust,ignore
+```rust
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code, unused_imports))]
 ```
 
 ## A build from nothing
 
-What it takes to build the library and all that it depends on, against version 8.0.0-rc.5 of `async-graphql`, for a debug
-build with rustc 1.97.1 on an Apple M5 Max. The crates are what `cargo tree` lists:
+With its default features, the library and all that it depends on are 33 crates, which `cargo tree` lists. What each feature adds
+is in the [table of the README](https://github.com/scryer-media/graphql-turbo#crate-features). In a checkout of the repository,
+this measures it on your Mac, in instructions of rustc, which do not depend on what else the machine is doing:
 
-| Dependencies                                                         | Crates | Runs of rustc | Billions of instructions |
-|----------------------------------------------------------------------|-------:|--------------:|-------------------------:|
-| `async-graphql`, default features                                    |    103 |           126 |                    410.0 |
-| `graphql-turbo`, default features                                    |     33 |            39 |                    148.5 |
-| `async-graphql` and `async-graphql-axum`, for a server               |    149 |           183 |                    537.3 |
-| `graphql-turbo` and `graphql-turbo-axum`, for a server               |     89 |           106 |                    294.7 |
+```shell
+cargo xtask compile-bench features
+```
 
-The default features are not the same: those of `async-graphql` also have dynamic schemas, GraphiQL and uploads. The two
-servers have the same: dates of `chrono`, data loaders, `tokio`, uploads to files and WebSockets.
-
-The feature `sonic-rs` makes reading JSON faster and the build longer: with it in place of `serde_json`, the default features
-take 211.0. Where the export of a schema or a test does not need it, activate it only in the crate of the server.
+The feature `sonic-rs` makes reading JSON faster and the build longer. Where the export of a schema or a test does not need it,
+activate it only in the crate of the server.
 
 ## Do not optimise the macros
 
@@ -153,13 +150,6 @@ Cargo can optimise the macros and what they are built with, and leave the progra
 opt-level = 3
 ```
 
-This rarely pays. For the schema of `benches/compile-schema` in the repository, in billions of instructions of rustc 1.97.1 for
-a debug build on an Apple M5 Max:
-
-| The macros    | All of a build from nothing | Of that, the crate of the schema |
-|---------------|----------------------------:|---------------------------------:|
-| as they are   |                       187.8 |                             17.1 |
-| optimised     |                       545.8 |                             16.6 |
-
-It takes some 800 builds of that crate to make up for the first one. A machine that builds from nothing, as in CI, should keep
-the default. It can be worth it where the directory `target` is kept for months.
+This rarely pays. The macros and the crates they are built with then take far longer to compile, and an expansion in a debug build
+is a small part of what the compiler does for the crate of a schema. A machine that builds from nothing, as in CI, should keep the
+default. It can be worth it where the directory `target` is kept for months.

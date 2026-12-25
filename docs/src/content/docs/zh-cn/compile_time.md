@@ -21,7 +21,7 @@ use graphql_turbo::{dataloader::Loader, *};
 pub struct Store;
 
 impl Store {
-    /// 由 resolver 调用。
+    /// What the resolvers call.
     pub fn user(&self, id: u64) -> impl Future<Output = Result<String>> + Send + '_ {
         body::user(self, id)
     }
@@ -46,7 +46,7 @@ impl Loader<u64> for UserNames {
     }
 }
 
-/// 只在这个 crate 中编译。
+/// Compiled in this crate alone.
 mod body {
     use super::*;
 
@@ -107,7 +107,9 @@ crate 文档的 "Writing the schema to a file" 一节有示例。
 这样的构建没有 `graphql_turbo::futures_util`。如果订阅的签名用到 `Stream`，请从 `futures-core` crate 导入，
 其余内容只为 resolver 导入：
 
-```rust,ignore
+```rust
+# extern crate futures_util as futures_core;
+# extern crate graphql_turbo;
 use futures_core::Stream;
 use graphql_turbo::BoxStream;
 #[cfg(feature = "resolvers")]
@@ -116,27 +118,21 @@ use graphql_turbo::futures_util::stream::{self, StreamExt};
 
 此时，只有 resolver 使用的内容（例如对象的私有字段）对编译器来说是死代码。如果构建把警告当作错误，请在 Schema 所在的 crate 中允许它：
 
-```rust,ignore
+```rust
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code, unused_imports))]
 ```
 
 ## 从零开始的构建
 
-下表是构建本库及其全部依赖的开销，与 `async-graphql` 8.0.0-rc.5 对比，使用 rustc 1.97.1 在 Apple M5 Max 上进行调试构建。
-crate 数以 `cargo tree` 的列表为准：
+使用默认特性时，本库及其全部依赖共有 33 个 crate，可以用 `cargo tree` 列出。每个特性增加多少，见
+[README 中的表格](https://github.com/scryer-media/graphql-turbo#crate-features)。在仓库的检出目录中，可以用下面的命令在你的 Mac 上测量，
+单位是 rustc 的指令数，它与机器上同时运行的其他程序无关：
 
-| 依赖                                                   | crate 数 | rustc 运行次数 | 十亿条指令 |
-|--------------------------------------------------------|---------:|---------------:|-----------:|
-| `async-graphql`，默认特性                              |      103 |            126 |      410.0 |
-| `graphql-turbo`，默认特性                              |       33 |             39 |      148.5 |
-| `async-graphql` 和 `async-graphql-axum`，用于服务器    |      149 |            183 |      537.3 |
-| `graphql-turbo` 和 `graphql-turbo-axum`，用于服务器    |       89 |            106 |      294.7 |
+```shell
+cargo xtask compile-bench features
+```
 
-两者的默认特性并不相同：`async-graphql` 的默认特性还包括动态 Schema、GraphiQL 和上传。两个服务器的功能相同：`chrono` 日期、
-DataLoader、`tokio`、上传到文件以及 WebSocket。
-
-特性 `sonic-rs` 使读取 JSON 更快，但构建更久：用它代替 `serde_json` 时，默认特性需要 211.0。如果导出 Schema 的程序或测试
-不需要它，只在服务器的 crate 中启用它。
+特性 `sonic-rs` 使读取 JSON 更快，但构建更久。如果导出 Schema 的程序或测试不需要它，只在服务器的 crate 中启用它。
 
 ## 不要优化宏
 
@@ -147,12 +143,5 @@ Cargo 可以只优化宏以及构建宏所需的 crate，而程序本身保持�
 opt-level = 3
 ```
 
-这很少划算。下表是仓库中 `benches/compile-schema` 的开销，单位是十亿条指令，使用 rustc 1.97.1 在 Apple M5 Max 上进行调试构建：
-
-| 宏       | 从零开始的整个构建 | 其中 Schema 所在的 crate |
-|----------|-------------------:|-------------------------:|
-| 保持默认 |              187.8 |                     17.1 |
-| 优化     |              545.8 |                     16.6 |
-
-该 crate 大约要构建 800 次，才能抵消第一次构建多出的开销。每次都从零开始构建的机器（例如 CI）应当保持默认设置。
-只有长期保留 `target` 目录时才可能值得。
+这很少划算。宏以及构建宏所需的 crate 的编译时间会长得多，而在调试构建中，宏展开只占编译器处理 Schema 所在 crate 的一小部分。
+每次都从零开始构建的机器（例如 CI）应当保持默认设置。只有长期保留 `target` 目录时才可能值得。

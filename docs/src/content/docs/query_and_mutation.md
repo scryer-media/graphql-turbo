@@ -4,7 +4,7 @@ title: Query and Mutation
 
 ## Query root object
 
-The query root object is a GraphQL object with a definition similar to other objects. Resolver functions for all fields of the query object are executed concurrently.
+The query root object is a GraphQL object with a definition similar to other objects. Its fields are resolved concurrently.
 
 ```rust
 # extern crate graphql_turbo;
@@ -26,7 +26,7 @@ impl Query {
 
 ## Mutation root object
 
-The mutation root object is also a GraphQL object, but it executes sequentially. One mutation following from another will only be executed only after the first mutation is completed.
+The mutation root object is also a GraphQL object, but its fields are resolved one after the other: the second mutation of a request starts when the first one has ended.
 
 The following mutation root object provides an example of user registration and login:
 
@@ -54,8 +54,20 @@ impl Mutation {
 
 A resolver may borrow from `&self` and its arguments, and hold what it borrowed across an `.await`: a `Vec<&str>`, or a closure that captures one. The Rust compiler has a limit at one form of this, with the error ``implementation of `FnOnce` is not general enough``: `map` on a stream whose items are borrowed, with `buffered` or `buffer_unordered` after it. It is the same in any `async fn` whose future has to be `Send`, as that of a resolver has.
 
-```rust,ignore
+```rust,compile_fail
+# extern crate graphql_turbo;
+# extern crate futures_util;
+# use futures_util::{StreamExt, stream};
+# use graphql_turbo::*;
+# async fn fetch(id: &str) -> String { format!("name of {id}") }
+# struct Query { ids: Vec<String> }
+# #[Object]
+# impl Query {
+#     async fn names(&self) -> Vec<String> {
 let names = stream::iter(&self.ids).map(|id| async move { fetch(id).await }).buffered(4);
+#         names.collect().await
+#     }
+# }
 ```
 
 Make the futures first, so that the closure is not a part of the stream:
@@ -131,7 +143,7 @@ curl localhost:8000 \
 
 The header shows that no other web page made the browser send this request: a page can send a multipart request to any server, but a header only after the browser asked that server. Without `x-graphql-turbo-preflight` or `apollo-require-preflight`, a multipart request is refused.
 
-`http::MultipartOptions` has the limits of such a request. A file has at most 256 MiB and a request at most 64 files. Without the feature `tempfile`, files are kept in memory, and have at most 64 MiB together. `None` removes one of these limits. A request that passes a limit is refused, and one whose files the server cannot store has the status 500 and the code `UPLOAD_STORAGE_FAILED`. `MultipartOptions` is a part of `http::RequestOptions`, which the pages of [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md) show how to set.
+`http::MultipartOptions` has the limits of such a request. A file has at most 256 MiB, a request at most 64 files, and all of them together at most 1 GiB. Without the feature `tempfile`, files are kept in memory, and have at most 64 MiB together. `None` removes one of these limits. [Limits](limits.md) has the others. A request that passes a limit is refused, and one whose files the server cannot store has the status 500 and the code `UPLOAD_STORAGE_FAILED`. `MultipartOptions` is a part of `http::RequestOptions`, which the pages of [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md) show how to set.
 
 ## Lints
 

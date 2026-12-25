@@ -463,7 +463,7 @@ let sdl = schema.sdl();
 assert!(sdl.contains("scalar Date @specifiedBy(url:"));
 assert!(!sdl.contains("directive @skip"));
 
-// 用于不认识 `@skip` 等指令的工具。
+// For a tool that does not know `@skip` and the others.
 let sdl = schema.sdl_with_options(SDLExportOptions::new().include_builtin_directives());
 assert!(sdl.contains("directive @skip"));
 ```
@@ -507,7 +507,7 @@ impl ScalarType for Even {
         }
     }
 
-    // 只有解析较慢的标量才需要。
+    // Only for a scalar that is slow to parse.
     fn check(value: &Value) -> Result<(), InputValueError<Self>> {
         match value {
             Value::Number(number) if number.as_i64().is_some_and(|n| n % 2 == 0) => Ok(()),
@@ -523,7 +523,7 @@ impl ScalarType for Even {
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
 # let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-// 请求会被拒绝。以前这是字段的错误，其它字段可能已经执行。
+// The request is refused. It was an error of the field, after others had run.
 let response = schema.execute("{ half(of: 3) }").await;
 assert!(response.is_request_error());
 assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
@@ -549,7 +549,7 @@ struct Query;
 
 #[Object]
 impl Query {
-    /// 磁盘的剩余空间，以字节计。
+    /// The free space of the disk, in bytes.
     async fn free_space(&self, at_least: Long) -> Long {
         Long(at_least.0.max(3_000_000_000))
     }
@@ -627,7 +627,7 @@ async fn created_at(&self) -> chrono::DateTime<chrono::Utc> { self.created_at }
 # struct Post { created_at: SystemTime }
 # #[Object]
 # impl Post {
-// 不需要特性。
+// No feature.
 async fn created_at(&self) -> Result<DateTime> { Ok(DateTime::try_from(self.created_at)?) }
 # }
 ```
@@ -639,7 +639,7 @@ async fn created_at(&self) -> Result<DateTime> { Ok(DateTime::try_from(self.crea
 # extern crate tokio;
 # extern crate chrono;
 # use graphql_turbo::*;
-// 按名称导入，因为两个库都有 `DateTime`。
+// Named imports, as both libraries have a `DateTime`.
 use chrono::{DateTime, NaiveDate, Utc};
 
 # struct Query;
@@ -690,7 +690,7 @@ impl Query {
 # async fn main() {
 # let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 let data = schema.execute("{ icon }").await.into_result().unwrap().data;
-// 对 `bytes::Bytes`，以前是 `[1, 2]`。
+// It was `[1, 2]` for a `bytes::Bytes`.
 assert_eq!(data, value!({ "icon": "AQI=" }));
 
 assert!(schema.execute(r#"{ id(id: "936da01f-9abd-4d9d-80c7-02af85c822a8") }"#).await.is_ok());
@@ -722,7 +722,7 @@ struct Filter {
 #[derive(InputObject)]
 struct Filter {
     extra: Option<Json<Value>>,
-    // SDL 中是 `{a: 1}`。以前是字符串 `"{\"a\":1}"`。
+    // `{a: 1}` in the SDL. It was the string `"{\"a\":1}"`.
     #[graphql(default_with = "Json(value!({ \"a\": 1 }))")]
     settings: Json<Value>,
 }
@@ -780,11 +780,11 @@ let code = err.extensions.as_ref().and_then(|it| it.get("code"));
 # extern crate graphql_turbo;
 use graphql_turbo::{Error, ErrorCode};
 
-// 只有消息，和以前一样。
+// A message only, as before.
 let err = Error::new("The name is taken.");
 assert_eq!(err.code, None);
 
-// 带有库的错误码。
+// With one of the codes of the library.
 let err = Error::coded(ErrorCode::BadUserInput, "The name is taken.");
 assert_eq!(err.code, Some(ErrorCode::BadUserInput));
 ```
@@ -807,14 +807,14 @@ assert_eq!(err.code, Some(ErrorCode::BadUserInput));
 # extern crate graphql_turbo;
 use graphql_turbo::{Error, ErrorCode, ErrorExtensionValues, PathSegment, Pos};
 
-// 代替字面量。
+// Takes the place of a literal.
 let err = Error::new("The name is taken.")
     .with_code(ErrorCode::BadUserInput)
     .with_source(std::fmt::Error)
     .with_extensions(ErrorExtensionValues::from_iter([("field", "name")]));
 assert!(err.source::<std::fmt::Error>().is_some());
 
-// `ServerError` 也有同样的方法，另有设置出错位置的方法。
+// The same methods are on `ServerError`, and those for the place of the error.
 let mut err = err
     .into_server_error(Pos { line: 1, column: 3 })
     .with_path(vec![PathSegment::Field("rename".to_string())]);
@@ -992,7 +992,7 @@ async fn user(loader: &DataLoader<UserLoader>, id: u64) -> Result<Option<String>
 # async fn main() {
 use graphql_turbo::runtime::{TokioSpawner, TokioTimer};
 
-// 以前：DataLoader::new(UserLoader, tokio::spawn)
+// Before: DataLoader::new(UserLoader, tokio::spawn)
 let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::default());
 # assert_eq!(loader.load_one(1).await, Ok(None));
 # }
@@ -1141,8 +1141,22 @@ let users: std::collections::HashMap<u64, User> = loader.load_many(ids).await?;
 
 现在：
 
-```rust,ignore
+```rust
+# extern crate graphql_turbo;
+# use std::convert::Infallible;
+# use graphql_turbo::dataloader::{DataLoader, LoadError, Loader};
+# #[derive(Clone)]
+# struct User;
+# struct UserLoader;
+# impl Loader<u64> for UserLoader {
+#     type Value = User;
+#     type Error = Infallible;
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<User>>, Infallible> { Ok(vec![None; ids.len()]) }
+# }
+# async fn load(loader: &DataLoader<UserLoader>, ids: Vec<u64>) -> Result<(), LoadError<Infallible>> {
 let users: graphql_turbo::hash::HashMap<u64, User> = loader.load_many(ids).await?;
+# Ok(())
+# }
 ```
 
 ### DataLoader 的延迟
@@ -1272,7 +1286,7 @@ impl From<RequestRefusal> for MyRejection {
 
 impl IntoResponse for MyRejection {
     fn into_response(self) -> Response {
-        // 保留拒绝的状态码、响应头和错误码。
+        // The status, the headers and the code of the refusal are kept.
         GraphQLResponse::from(self.0.to_response()).into_response()
     }
 }
@@ -1546,7 +1560,7 @@ struct NewUser {
 
 另外两个以前不起作用，现在会起作用，升级前请检查它们：`MergedObject` 上的 `cache_control` 会计入包含该对象的响应的 `Cache-Control`；`OneofObject` 的 `concrete` 中的 `input_name` 是该类型在模式中的名称。
 
-类型没有 `#[graphql(complex)]` 的 `ComplexObject` 现在也是错误，因为它的解析函数以前不在模式中：请加上 `complex`，或删除该 impl。`OneofObject` 变体中的 `Option` 同样是错误，因为该字段从不为空：请直接写类型，不用 `Option`。
+类型没有 `#[graphql(complex)]` 的 `ComplexObject` 现在也是错误，因为它的解析函数以前不在模式中：请加上 `complex`，或删除该 impl。`OneofObject` 变体中的 `Option` 同样是错误，因为该字段从不为空：请直接写类型，不用 `Option`。 `InputObject` 的字段也不能是引用，例如 `&'static str`，即使你为该引用实现了 `InputType` 也不行：请使用 `String`、`Vec` 或类型本身。
 
 ### 手写的类型
 
@@ -1782,7 +1796,7 @@ let text = serde_json::to_string(&response)?;
 # async fn main() {
 # let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 # let response = schema.execute("{ value }").await;
-// 使用特性选择的引擎。没有值的浮点数是错误，而不是 `null`。
+// The engine of the features. A float without a value is an error and not `null`.
 let text = json::to_string(&response).unwrap();
 assert_eq!(text, r#"{"data":{"value":1}}"#);
 assert!(json::to_string(&f64::NAN).is_err());
@@ -1922,7 +1936,7 @@ fn prepare_request<'a>(
     Box::pin(async move { next.run(ctx, request).await })
 }
 
-// 文档放在 `Arc` 中。
+// The document is in an `Arc`.
 fn parse_query<'a>(
     &'a self,
     ctx: &'a ExtensionContext<'_>,
@@ -2097,7 +2111,7 @@ let run = |document: &str, variables: Value| {
 assert!(run("query ($id: String!) { user(id: $id) }", value!({ "id": "a" })).await.is_err());
 assert!(run("query ($id: ID!) { user(id: $id) }", value!({ "id": "a" })).await.is_ok());
 
-// 变量没有值时，参数使用默认值。
+// Without a value for the variable, the argument has its default.
 let response = run("query ($n: Int) { page(size: $n) }", value!({})).await.into_result().unwrap();
 assert_eq!(response.data, value!({ "page": 20 }));
 # }
@@ -2367,7 +2381,7 @@ use graphql_turbo::connection::{CursorType, FloatCursorError};
 
 let at = DateTime::from_timestamp(0, 123_456_789).unwrap();
 assert_eq!(at.encode_cursor()?, "1970-01-01T00:00:00.123456789Z");
-// async-graphql 的游标。
+// One of async-graphql.
 assert!(DateTime::<Utc>::decode_cursor("1970-01-01T00:00:00.123456Z").is_ok());
 
 let score: Result<f64, FloatCursorError> = f64::decode_cursor("NaN");
@@ -2387,7 +2401,7 @@ assert!(f64::NAN.encode_cursor().is_err());
 ```rust,ignore
 #[Subscription]
 impl Subscription {
-    // `Err` 之后仍会发送后面的价格。
+    // After an `Err`, the next prices are sent.
     async fn price(&self) -> impl Stream<Item = Result<i32>> { prices() }
 }
 ```
@@ -2415,12 +2429,12 @@ enum Tick { Price(Price), Unknown(Unknown) }
 # struct Subscription;
 #[Subscription]
 impl Subscription {
-    // 第一个 `Err` 是最后一个事件。
+    // The first `Err` is the last event.
     async fn price(&self) -> impl Stream<Item = Result<i32>> {
         stream::iter([Ok(1), Err("closed".into()), Ok(2)])
     }
 
-    // 以值表示失败：流会继续。
+    // A failure as a value: the stream goes on.
     async fn tick(&self) -> impl Stream<Item = Tick> {
         stream::iter([
             Tick::Unknown(Unknown { reason: "closed".to_string() }),
@@ -2461,7 +2475,7 @@ subscription Tick { tick { __typename } }
 
 `limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其它操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
 
-有些限制现在带有默认值，见[查询的深度和复杂度](depth_and_complexity.md#始终存在的限制)。
+有些限制现在带有默认值，见[限制](limits.md)。
 
 ### Cache-Control
 
@@ -2470,6 +2484,7 @@ subscription Tick { tick { __typename } }
 - 如果有一个字段没有，响应头是 `no-store`。以前会忽略这样的字段，因此不应缓存的响应可能被缓存。
 - `max_age = 0` 表示不保存响应。以前等同于没有设置。
 - 只有 `private` 而没有最大时间时，响应头是 `no-store`。
+- Resolver 设置的响应头会代替本库的同名响应头，`Vary` 除外，它包含两者。
 - `SchemaBuilder::default_max_age` 用于没有设置的字段。
 - 只计算要执行的操作。
 - 完全没有使用缓存控制的模式和以前一样没有响应头。被拒绝的请求是 `no-store`，字段出错的响应也是（以前没有响应头）。
@@ -2484,7 +2499,7 @@ impl Query {
     #[graphql(cache_control(max_age = 60))]
     async fn news(&self) -> i32 { 1 }
 
-    // 被忽略：响应带有 `max-age=60`。
+    // Ignored: the response had `max-age=60`.
     async fn weather(&self) -> i32 { 2 }
 }
 ```
@@ -2665,7 +2680,7 @@ let options = RequestOptions::default()
 let app = App::new().app_data(options);
 ```
 
-它的 WebSocket 使用 `tokio` 的通道代替 `async-channel`，你的代码不受影响。
+actix-web 的 WebSocket 使用 `tokio` 的通道代替 `async-channel`，你的代码不受影响。
 
 **不带 schema 类型的处理器。** `GraphQL` 和 `GraphQLSubscription`，以及 axum 集成的 `GraphQLWebSocket`，不再有类型参数。代码中写出这些类型的地方请去掉参数：
 
@@ -2694,11 +2709,11 @@ fn endpoint(schema: AppSchema) -> GraphQL {
 }
 ```
 
-用于自己编写的集成的 `http::WebSocket` 只带流的类型：用 `WebSocket<S>` 代替 `WebSocket<S, E, OnInit, OnPing>`。
+用于自己编写的集成的 `http::WebSocket` 只带流的类型：用 `WebSocket<S>` 代替 `WebSocket<S, E, OnInit, OnPing>`。`http::ClientMessage` 没有实现 `Deserialize`：用 `ClientMessage::from_bytes` 读取。axum 的 `GraphQLWebSocket` 的流和 sink 必须是 `Send + 'static`。
 
 ### 一次真实迁移中遇到的问题
 
-**不用处理函数传递 HTTP 请求中的数据。** 只为传递请求头或扩展而编写的处理函数仍然有效。`GraphQL::request_data` 也能做到，而 `GraphQLSubscription` 有 `request_data`，以及 `GraphQLWebSocket` 的回调和超时设置。在本库的基准测试中，最后一个 crate 是有四条路由的服务器：只用服务时有 80,037 行 LLVM IR，其中两条路由改用处理函数时有 105,832 行。参见[关于 axum 的一章](integrations_to_axum.md#服务和处理函数)。
+**不用处理函数传递 HTTP 请求中的数据。** 只为传递请求头或扩展而编写的处理函数仍然有效。`GraphQL::request_data` 也能做到，而 `GraphQLSubscription` 有 `request_data`，以及 `GraphQLWebSocket` 的回调和超时设置。使用服务时需要编译的内容更少，因为 axum 会为处理函数的类型再次编译它。参见[关于 axum 的一章](integrations_to_axum.md#服务和处理函数)。
 
 以前（现在仍然可用）：
 
@@ -2993,7 +3008,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 - 被拒绝的操作以一条 `error` 消息结束，不再是一条 `next` 和一条 `complete`。
 - 一个连接最多同时有 10,000 个操作，用 `max_operations` 更改。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
 - 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，其错误的 `unit` 为 `BYTES`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
-- 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。
+- 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。在 axum 中原来是 64 MiB。
 - 使用较旧的协议 `graphql-ws` 时，`keepalive_timeout` 是两条 `ka` 消息之间的时间。以前它会关闭客户端没有发送任何内容的连接。
 
 需要更长时间才发送 `connection_init` 的客户端，以前和现在：
@@ -3376,6 +3391,8 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 - [错误的错误码](error_handling.md)：`Error::coded` 为错误设置错误码，`SchemaBuilder::map_errors` 在发送之前处理每个错误一次，可以隐藏内部错误的文字或记录日志。
 - `RequestOptions` 和 `MultipartOptions` 把请求的所有限制放在一处，用于 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md)。
 - `Lookahead::on::<T>()` 和 `Lookahead::for_type` 询问对[接口或联合](context.md#接口和联合)中某一个类型选择了什么。不使用它们时，`look_ahead` 仍然对任意类型回答，因此据此加载数据的解析器可能读取多于请求所需的内容。
+- [条件 GET 请求](http_requests.md#请求有变化的内容)：设置 `RequestOptions::conditional_get(true)` 后，响应带有 `ETag`，已经有该响应的客户端得到状态 304。
+- `Extension::wants` 和 `Extension::has_resolve` 说明哪些字段会通知[扩展](extensions.md)。通知得少的扩展开销也小。
 - 特性 `sonic-rs`。无论选择哪个引擎，响应都由本库自己写出，所以差别在于读取：请求体、变量和 JSON 标量。对于读取大量此类内容的服务器可能有好处，对于小的查询差别很小。请用你自己的请求测量。如果 `axum` 启用了特性 `json`，仍会构建 `serde_json`；使用 `actix-web` 时总会构建。
 - 特性 `hash-rapidhash` 和 `hash-siphash`。默认是 foldhash，速度快，并且每个进程使用随机种子。如果你的规范要求使用标准库的哈希算法，请选择 `hash-siphash`。
 

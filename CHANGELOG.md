@@ -213,6 +213,8 @@ Changes made to that work since are listed in the sections below.
 - A `ComplexObject` for a type without `#[graphql(complex)]` does not compile. Its
   resolvers were not in the schema. Nor does an `Option` in a variant of a
   `OneofObject`, whose field is never null.
+- A field of an `InputObject` whose type is a reference does not compile, also if the
+  application implements `InputType` for that reference.
 - `Description` can be derived next to the other macros on a type with arguments of
   theirs in `#[graphql(..)]`.
 - An input object can contain itself through `Box`, `Option<Box<_>>` or `Vec<_>`.
