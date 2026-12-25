@@ -440,6 +440,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-stream",
+ "tower-http",
 ]
 
 [[package]]
