@@ -123,13 +123,16 @@ crate 数以 `cargo tree` 的列表为准：
 
 | 依赖                                                   | crate 数 | rustc 运行次数 | 十亿条指令 |
 |--------------------------------------------------------|---------:|---------------:|-----------:|
-| `async-graphql`，默认特性                              |      103 |            127 |      411.2 |
-| `graphql-turbo`，默认特性                              |       35 |             43 |      162.9 |
-| `async-graphql` 和 `async-graphql-axum`，用于服务器    |      150 |            186 |      539.9 |
-| `graphql-turbo` 和 `graphql-turbo-axum`，用于服务器    |       91 |            110 |      309.1 |
+| `async-graphql`，默认特性                              |      103 |            126 |      410.0 |
+| `graphql-turbo`，默认特性                              |       33 |             39 |      150.2 |
+| `async-graphql` 和 `async-graphql-axum`，用于服务器    |      149 |            183 |      537.3 |
+| `graphql-turbo` 和 `graphql-turbo-axum`，用于服务器    |       89 |            106 |      295.4 |
 
 两者的默认特性并不相同：`async-graphql` 的默认特性还包括动态 Schema、GraphiQL 和上传。两个服务器的功能相同：`chrono` 日期、
 DataLoader、`tokio`、上传到文件以及 WebSocket。
+
+特性 `sonic-rs` 使读取 JSON 更快，但构建更久：用它代替 `serde_json` 时，默认特性需要 211.8。如果导出 Schema 的程序或测试
+不需要它，只在服务器的 crate 中启用它。
 
 ## 不要优化宏
 
