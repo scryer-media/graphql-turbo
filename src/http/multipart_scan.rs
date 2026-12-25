@@ -22,9 +22,7 @@ pub(super) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     // The standard library keeps the answers of the detection.
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
     {
-        if std::arch::is_x86_feature_detected!("avx512f")
-            && std::arch::is_x86_feature_detected!("avx512bw")
-        {
+        if avx512::is_available() {
             // SAFETY: the processor has both features that the function asks for.
             return unsafe { avx512::find(haystack, needle) };
         }
@@ -279,6 +277,18 @@ mod avx512 {
     use core::arch::x86_64::*;
 
     use super::STEP;
+
+    /// Whether to use this module.
+    ///
+    /// VBMI2 is not used. It leaves out the processors before Ice Lake, which
+    /// lower their clock when they use vectors of this size, for everything else
+    /// that they run as well.
+    #[inline]
+    pub(super) fn is_available() -> bool {
+        std::arch::is_x86_feature_detected!("avx512f")
+            && std::arch::is_x86_feature_detected!("avx512bw")
+            && std::arch::is_x86_feature_detected!("avx512vbmi2")
+    }
 
     /// # Safety
     ///
