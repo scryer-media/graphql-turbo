@@ -541,6 +541,7 @@ impl InputErrorParts {
         expected_type(type_name, actual)
     }
 
+    #[cfg(feature = "regex")]
     pub(crate) fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<Self> {
         custom(type_name, msg)
     }
@@ -688,6 +689,17 @@ impl<T: InputType> InputValueError<T> {
     pub fn hide_value(mut self) -> Self {
         self.parts.hide_value();
         self
+    }
+
+    /// The same, if the type of the value says that it is secret.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn hide_if_secret<V: InputType>(self, _value: &V) -> Self {
+        if V::TYPE_REF.is_secret() {
+            self.hide_value()
+        } else {
+            self
+        }
     }
 }
 

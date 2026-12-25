@@ -348,14 +348,25 @@ pub fn push_field<'a>(
 
 /// Inserts an argument or input field into its map and returns it for further
 /// setup. See [`add_field`].
-#[doc(hidden)]
-pub fn add_input_value<'a>(
+pub(crate) fn add_input_value<'a>(
     values: &'a mut IndexMap<Text, MetaInputValue>,
     name: &'static str,
     ty: Text,
 ) -> &'a mut MetaInputValue {
     let (index, _) = values.insert_full(Text::Borrowed(name), MetaInputValue::new(name, ty));
     &mut values[index]
+}
+
+/// The same for a type that is not in a static table.
+#[doc(hidden)]
+pub fn add_input<'a, T: InputType>(
+    values: &'a mut IndexMap<Text, MetaInputValue>,
+    registry: &mut Registry,
+    name: &'static str,
+) -> &'a mut MetaInputValue {
+    let value = add_input_value(values, name, T::create_type_info(registry));
+    value.is_secret = T::TYPE_REF.is_secret();
+    value
 }
 
 impl MetaField {

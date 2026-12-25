@@ -11,6 +11,7 @@ use crate::{
     InputValueError, InputValueResult, JsonWriter, Number, ScalarType, Value,
     int_width::InputRules,
     resolver_utils::{Returned, View},
+    validators::Digits,
 };
 
 /// How many digits a number may have if nothing else is set on the schema.
@@ -177,6 +178,11 @@ impl BigInt {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub(crate) fn digits(&self) -> Digits<'_> {
+        let (negative, digits) = split_sign(&self.0);
+        Digits::of(negative, digits, "")
+    }
 }
 
 /// A decimal number in parts, none of which is copied.
@@ -342,40 +348,25 @@ impl BigDecimal {
         (negative, integer, fraction)
     }
 
-    /// The parts that make its value.
-    fn value(&self) -> (bool, &str, &str) {
+    pub(crate) fn digits(&self) -> Digits<'_> {
         let (negative, integer, fraction) = self.parts();
-        (negative, integer, fraction.trim_end_matches('0'))
+        Digits::of(negative, integer, fraction)
     }
 
     /// The integer that it is.
     fn integer(&self) -> Result<&str, BigDecimalError> {
         let text = self.0.split('.').next().unwrap_or(&self.0);
-        match self.value() {
-            (_, _, "") => Ok(text),
-            _ => Err(BigDecimalError::Fraction),
+        if is_zero(self.parts().2) {
+            Ok(text)
+        } else {
+            Err(BigDecimalError::Fraction)
         }
-    }
-}
-
-/// Of two numbers with a sign, whose digits before the point do not start with a
-/// zero, unless that is the only one.
-fn compare(a: (bool, &str, &str), b: (bool, &str, &str)) -> Ordering {
-    let ((a_negative, a_integer, a_fraction), (b_negative, b_integer, b_fraction)) = (a, b);
-    let size =
-        || (a_integer.len(), a_integer, a_fraction).cmp(&(b_integer.len(), b_integer, b_fraction));
-    match (a_negative, b_negative) {
-        (false, true) => Ordering::Greater,
-        (true, false) => Ordering::Less,
-        (false, false) => size(),
-        (true, true) => size().reverse(),
     }
 }
 
 impl Ord for BigInt {
     fn cmp(&self, other: &Self) -> Ordering {
-        let ((a_negative, a), (b_negative, b)) = (split_sign(&self.0), split_sign(&other.0));
-        compare((a_negative, a, ""), (b_negative, b, ""))
+        self.digits().cmp(&other.digits())
     }
 }
 
@@ -387,7 +378,7 @@ impl PartialOrd for BigInt {
 
 impl Ord for BigDecimal {
     fn cmp(&self, other: &Self) -> Ordering {
-        compare(self.value(), other.value())
+        self.digits().cmp(&other.digits())
     }
 }
 
@@ -399,7 +390,7 @@ impl PartialOrd for BigDecimal {
 
 impl PartialEq for BigDecimal {
     fn eq(&self, other: &Self) -> bool {
-        self.value() == other.value()
+        self.digits() == other.digits()
     }
 }
 
@@ -407,7 +398,7 @@ impl Eq for BigDecimal {}
 
 impl Hash for BigDecimal {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.value().hash(state);
+        self.digits().hash(state);
     }
 }
 

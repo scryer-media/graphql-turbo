@@ -643,4 +643,50 @@ mod tests {
             assert_eq!(text, expected);
         }
     }
+
+    /// A type may say it too.
+    #[cfg(feature = "secrecy")]
+    #[test]
+    fn test_stringify_secret_types() {
+        use secrecy::{SecretBox, SecretString};
+
+        #[derive(InputObject)]
+        #[graphql(internal)]
+        #[allow(dead_code)]
+        struct Login {
+            password: SecretString,
+            pins: Option<std::collections::VecDeque<SecretBox<i32>>>,
+        }
+
+        // Without a static table.
+        #[derive(InputObject)]
+        #[graphql(internal, concrete(name = "Of", params(i32)))]
+        #[allow(dead_code)]
+        struct Of<T: InputType> {
+            key: MaybeUndefined<SecretString>,
+            value: T,
+        }
+
+        struct Query;
+
+        #[Object(internal)]
+        #[allow(unreachable_code, unused_variables)]
+        impl Query {
+            async fn value(&self, a: SecretString, b: Login, c: Of<i32>) -> i32 {
+                todo!()
+            }
+        }
+
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        let query =
+            r#"{ value(a: "x", b: { password: "x", pins: [1] }, c: { key: "x", value: 1 }) }"#;
+        let text = schema
+            .registry()
+            .stringify_exec_doc(&Default::default(), &parse_query(query).unwrap())
+            .unwrap();
+        assert_eq!(
+            text,
+            r#"query { value(a: "<secret>", b: {password: "<secret>", pins: "<secret>"}, c: {key: "<secret>", value: 1}) }"#
+        );
+    }
 }

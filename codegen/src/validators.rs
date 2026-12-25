@@ -151,7 +151,11 @@ impl Validators {
         on_check: &dyn Fn(Check) -> TokenStream,
     ) -> TokenStream {
         let this = &self.0;
-        let hide = secret.then(|| quote!(.hide_value()));
+        let hide = if secret {
+            quote!(.hide_value())
+        } else {
+            quote!(.hide_if_secret(#value))
+        };
         let on_check = |result: TokenStream, is_item: bool| {
             let item = is_item.then(|| quote!(.at_item(__list, __index)));
             on_check(Check {

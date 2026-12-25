@@ -6,7 +6,7 @@ use std::{
 
 use regex::Regex;
 
-use super::{Message, refuse};
+use super::{Message, Text, refuse};
 use crate::{ErrorCode, InputType, InputValueError, error::InputErrorParts};
 
 /// A regular expression that is compiled once.
@@ -179,12 +179,12 @@ impl std::error::Error for PatternError {}
 /// # Errors
 ///
 /// [`ErrorCode::ValuePatternMismatch`] if it does not.
-pub fn regex<T: AsRef<str> + InputType>(
+pub fn regex<T: Text + ?Sized>(
     value: &T,
     pattern: &Pattern,
-) -> Result<(), InputValueError<T>> {
+) -> Result<(), InputValueError<T::Input>> {
     pattern
-        .check(value.as_ref(), T::type_name)
+        .check(value.text(), T::Input::type_name)
         .map_err(InputValueError::from_parts)
 }
 

@@ -1635,3 +1635,178 @@ mod items {
         assert_eq!(errors[0].path(), [PathSegment::Field("it".into())]);
     }
 }
+
+/// Numbers that are not one of the machine.
+#[cfg(feature = "big-numbers")]
+mod large_numbers {
+    use super::*;
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[allow(unused_variables)]
+        async fn check(
+            &self,
+            #[graphql(validator(minimum = -5, maximum = 3000000000, multiple_of = 5))] long: Option<
+                Long,
+            >,
+            #[graphql(validator(minimum = -5, maximum = 9000000000000000000))] big: Option<BigInt>,
+            #[graphql(validator(minimum = 0.1, maximum = 99.99, multiple_of = 0.01))] price: Option<
+                BigDecimal,
+            >,
+            #[graphql(validator(list, multiple_of = 7))] weeks: Option<Vec<BigInt>>,
+        ) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn are_checked_without_rounding() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        for args in [
+            "long: -5",
+            "long: 3000000000",
+            "big: -5",
+            r#"big: "9000000000000000000""#,
+            r#"price: "0.1""#,
+            r#"price: "0.10""#,
+            r#"price: "99.99""#,
+            r#"price: "9.999e1""#,
+            r#"weeks: [0, -7, "700000000000000000000000000000"]"#,
+        ] {
+            let response = schema.execute(format!("{{ check({args}) }}")).await;
+            assert_eq!(response.errors, [], "{args}");
+        }
+        for (args, message, extensions) in [
+            (
+                "long: 3000000005",
+                r#"Failed to parse "Long": the value is 3000000005, must be less than or equal to 3000000000"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 3000000000_i64, "actual": 3000000005_i64 }),
+            ),
+            (
+                "long: 7",
+                r#"Failed to parse "Long": the value is 7, must be a multiple of 5"#,
+                value!({ "code": "VALUE_NOT_MULTIPLE", "limit": 5, "actual": 7 }),
+            ),
+            (
+                r#"big: "9000000000000000001""#,
+                r#"Failed to parse "BigInt": the value is 9000000000000000001, must be less than or equal to 9000000000000000000"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9000000000000000000_i64, "actual": "9000000000000000001" }),
+            ),
+            (
+                r#"big: "-6""#,
+                r#"Failed to parse "BigInt": the value is -6, must be greater than or equal to -5"#,
+                value!({ "code": "VALUE_TOO_SMALL", "limit": -5, "actual": "-6" }),
+            ),
+            (
+                r#"price: "0.09""#,
+                r#"Failed to parse "BigDecimal": the value is 0.09, must be greater than or equal to 0.1"#,
+                value!({ "code": "VALUE_TOO_SMALL", "limit": 0.1, "actual": "0.09" }),
+            ),
+            (
+                r#"price: "19.905""#,
+                r#"Failed to parse "BigDecimal": the value is 19.905, must be a multiple of 0.01"#,
+                value!({ "code": "VALUE_NOT_MULTIPLE", "limit": 0.01, "actual": "19.905" }),
+            ),
+            (
+                r#"weeks: [7, "700000000000000000000000000001"]"#,
+                r#"Failed to parse "BigInt": the value is 700000000000000000000000000001, must be a multiple of 7"#,
+                value!({ "code": "VALUE_NOT_MULTIPLE", "limit": 7, "actual": "700000000000000000000000000001", "index": 1, "path": [1] }),
+            ),
+        ] {
+            assert_eq!(
+                refusal(&schema, format!("{{ check({args}) }}")).await,
+                (message.to_string(), extensions),
+                "{args}"
+            );
+        }
+    }
+}
+
+/// Types whose values are secret wherever they are.
+#[cfg(feature = "secrecy")]
+mod secret_types {
+    use secrecy::{SecretBox, SecretString};
+
+    use super::*;
+
+    #[derive(InputObject)]
+    #[allow(dead_code)]
+    struct Login {
+        #[graphql(validator(chars_min_length = 8))]
+        password: SecretString,
+        pins: Option<Vec<SecretBox<i32>>>,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[allow(unused_variables)]
+        async fn check(
+            &self,
+            #[graphql(validator(max_length = 5))] text: Option<SecretString>,
+            #[graphql(validator(maximum = 9999))] pin: Option<SecretBox<i32>>,
+            #[graphql(validator(list, maximum = 9999))] pins: Option<Vec<SecretBox<i32>>>,
+            login: Option<Login>,
+        ) -> bool {
+            true
+        }
+
+        #[cfg(feature = "regex")]
+        #[allow(unused_variables)]
+        async fn pattern(
+            &self,
+            #[graphql(validator(regex = "^[a-z]+$"))] text: SecretString,
+        ) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn are_checked_and_not_in_the_error() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        for query in [
+            r#"{ check(text: "abcde") }"#,
+            "{ check(pin: 1234, pins: [1, 2]) }",
+            r#"{ check(login: { password: "long enough" }) }"#,
+        ] {
+            assert_eq!(schema.execute(query).await.errors, [], "{query}");
+        }
+        for (query, message, extensions) in [
+            (
+                r#"{ check(text: "abcdef") }"#,
+                r#"Failed to parse "String": the string length is <secret>, must be less than or equal to 5"#,
+                value!({ "code": "VALUE_TOO_LONG", "limit": 5, "unit": "BYTES" }),
+            ),
+            (
+                "{ check(pin: 43210) }",
+                r#"Failed to parse "Int": the value is <secret>, must be less than or equal to 9999"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9999 }),
+            ),
+            (
+                "{ check(pins: [1, 43210]) }",
+                r#"Failed to parse "Int": the value is <secret>, must be less than or equal to 9999"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": 9999, "index": 1, "path": [1] }),
+            ),
+            (
+                r#"{ check(login: { password: "short" }) }"#,
+                r#"Failed to parse "String": the chars length is <secret>, must be greater than or equal to 8 (occurred while parsing "Login")"#,
+                value!({ "code": "VALUE_TOO_SHORT", "limit": 8, "unit": "CHARACTERS", "path": ["password"] }),
+            ),
+            #[cfg(feature = "regex")]
+            (
+                r#"{ pattern(text: "ABC") }"#,
+                r#"Failed to parse "String": value doesn't match expected format '^[a-z]+$'"#,
+                value!({ "code": "VALUE_PATTERN_MISMATCH", "pattern": "^[a-z]+$" }),
+            ),
+        ] {
+            assert_eq!(
+                refusal(&schema, query).await,
+                (message.to_string(), extensions),
+                "{query}"
+            );
+        }
+    }
+}

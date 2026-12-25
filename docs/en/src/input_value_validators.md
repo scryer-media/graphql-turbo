@@ -14,6 +14,8 @@
 - **regex=RE** a part of the string must match `RE`. For all of it, begin the pattern with `^` and end it with `$`. It needs the `regex` feature, which is off by default.
 - **custom=EXPR** the validator of your own that `EXPR` makes, [as below](#custom-validator).
 
+The first three also check a `Long`, a `BigInt` and a `BigDecimal`. Nothing is rounded for the last two: `0.3` is a multiple of `0.1`, which it is not as a `Float`.
+
 For an email address, a URL, an IP address or a UUID, use a type that only holds valid ones: `EmailAddress` of `graphql-turbo-extras`, `url::Url`, `std::net::IpAddr` or `uuid::Uuid`.
 
 ```rust
@@ -69,11 +71,11 @@ The `unit` is `BYTES` or `CHARACTERS`.
 
 If the value is inside of the argument, the extensions have the `path` to it, such as `["rows", 2, "name"]`. The error of a `list` validator also has the `index` of the item, unless the type is a set. The `path` beside the `message` is that of the field, as the specification says.
 
-The value of an argument or input field that is marked `secret` is not in the error: `<secret>` stands for it in the message, and there is no `actual`. This holds for all that is inside of it. What a `custom` validator says is up to you.
+The value of an argument or input field that is marked `secret` is not in the error: `<secret>` stands for it in the message, and there is no `actual`. This holds for all that is inside of it. A `SecretString` or `SecretBox` is secret without the mark. What a `custom` validator says is up to you.
 
 ## Mistakes in a validator
 
-A validator that can refuse nothing, or everything, is an error of the macro: `min_length = 5, max_length = 3`, `multiple_of = 0`, or `list` with no validator for the items. So is one for a type it cannot check. For `minimum`, `maximum` and `multiple_of` on a scalar of your own, implement `validators::Number`.
+A validator that can refuse nothing, or everything, is an error of the macro: `min_length = 5, max_length = 3`, `multiple_of = 0`, or `list` with no validator for the items. So is one for a type it cannot check. For `minimum`, `maximum` and `multiple_of` on a scalar of your own, implement `validators::Number`; for the lengths and `regex`, implement `AsRef<str>`.
 
 A pattern that is not a regular expression is a `SchemaError::InvalidPattern` when the schema is built. It names the argument and the place in the pattern.
 

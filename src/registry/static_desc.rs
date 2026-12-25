@@ -61,12 +61,23 @@ impl TypeRef {
         match self.kind() {
             TypeRefKind::Code(_) => false,
             TypeRefKind::Library(_) => true,
-            TypeRefKind::Nullable(inner) | TypeRefKind::List(inner) => inner.is_sure(),
+            TypeRefKind::Nullable(inner)
+            | TypeRefKind::List(inner)
+            | TypeRefKind::Secret(inner) => inner.is_sure(),
             TypeRefKind::OneOf(_, types) => all_sure(types),
             TypeRefKind::Desc(desc) => match &desc.kind {
                 TypeDescKind::Union(union) => all_sure(union.possible_types),
                 _ => true,
             },
+        }
+    }
+
+    /// Whether a value is secret by its type.
+    pub fn is_secret(self) -> bool {
+        match self.kind() {
+            TypeRefKind::Secret(_) => true,
+            TypeRefKind::Nullable(inner) | TypeRefKind::List(inner) => inner.is_secret(),
+            _ => false,
         }
     }
 
@@ -101,6 +112,8 @@ pub enum TypeRefKind {
     Nullable(TypeRef),
     /// A non-null list of the inner type (`Vec<T>`, slices).
     List(TypeRef),
+    /// The inner type, whose values are secret (`SecretBox<T>`).
+    Secret(TypeRef),
     /// A type described by a table.
     Desc(TypeDesc),
 }
@@ -428,6 +441,7 @@ impl Registry {
             | TypeRefKind::Library(create_type_info)
             | TypeRefKind::OneOf(create_type_info, _) => create_type_info(self),
             TypeRefKind::Nullable(inner) => nullable(self.create_type_by_ref(*inner)),
+            TypeRefKind::Secret(inner) => self.create_type_by_ref(*inner),
             TypeRefKind::List(inner) => {
                 let inner = self.create_type_by_ref(*inner);
                 Text::Owned(format!("[{}]!", inner))
@@ -567,12 +581,13 @@ impl Registry {
             DefaultValue::Text(text) => Text::Borrowed(text),
             DefaultValue::Code(code) => code(),
         });
+        value.is_secret = desc.ty.is_secret();
         if let Some(extra) = desc.extra {
             value.deprecation = deprecation(extra.deprecation);
             value.visible = extra.visible;
             value.inaccessible = extra.inaccessible;
             value.tags = strings(extra.tags);
-            value.is_secret = extra.is_secret;
+            value.is_secret |= extra.is_secret;
             value.pattern = extra.pattern.map(Text::Borrowed);
         }
     }

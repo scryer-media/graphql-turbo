@@ -1,16 +1,19 @@
 use std::{cmp::Ordering, fmt::Display, num::NonZero};
 
-use super::{Message, refuse};
+use super::{Digits, Message, refuse};
 use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts};
 
-/// A number as the validators compare it. No integer or float that
-/// [`Number`] is implemented for loses anything in it.
+/// A number as the validators compare it. No number that [`Number`] is
+/// implemented for loses anything in it.
 #[derive(Debug, Clone, Copy)]
-pub enum Num {
+#[non_exhaustive]
+pub enum Num<'a> {
     /// An integer.
     Int(i128),
     /// A number that may have a fraction.
     Float(f64),
+    /// A number of any size, which is decimal.
+    Digits(Digits<'a>),
 }
 
 /// A type that `minimum`, `maximum` and `multiple_of` can check.
@@ -23,22 +26,22 @@ pub enum Num {
 )]
 pub trait Number: Display {
     /// The value.
-    fn number(&self) -> Num;
+    fn number(&self) -> Num<'_>;
 }
 
 macro_rules! numbers {
     ($($ty:ident)*) => {
         $(
             impl Number for $ty {
-                fn number(&self) -> Num {
+                fn number(&self) -> Num<'_> {
                     // `isize` and `usize` have no `From`, and at most 64 bits.
                     Num::Int(*self as i128)
                 }
             }
 
             impl Number for NonZero<$ty> {
-                fn number(&self) -> Num {
-                    self.get().number()
+                fn number(&self) -> Num<'_> {
+                    Num::Int(self.get() as i128)
                 }
             }
         )*
@@ -48,24 +51,38 @@ macro_rules! numbers {
 numbers!(i8 i16 i32 i64 isize u8 u16 u32 u64 usize);
 
 impl Number for crate::Long {
-    fn number(&self) -> Num {
+    fn number(&self) -> Num<'_> {
         self.0.number()
     }
 }
 
 impl Number for f32 {
-    fn number(&self) -> Num {
+    fn number(&self) -> Num<'_> {
         Num::Float(f64::from(*self))
     }
 }
 
 impl Number for f64 {
-    fn number(&self) -> Num {
+    fn number(&self) -> Num<'_> {
         Num::Float(*self)
     }
 }
 
-impl Num {
+#[cfg(feature = "big-numbers")]
+impl Number for crate::BigInt {
+    fn number(&self) -> Num<'_> {
+        Num::Digits(self.digits())
+    }
+}
+
+#[cfg(feature = "big-numbers")]
+impl Number for crate::BigDecimal {
+    fn number(&self) -> Num<'_> {
+        Num::Digits(self.digits())
+    }
+}
+
+impl Num<'_> {
     /// How it compares with `other`. Nothing is rounded for it. `None` if one of
     /// them is not a number.
     fn compare(self, other: Self) -> Option<Ordering> {
@@ -74,20 +91,40 @@ impl Num {
             (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b),
             (Self::Int(a), Self::Float(b)) => compare_int(a, b),
             (Self::Float(a), Self::Int(b)) => compare_int(b, a).map(Ordering::reverse),
+            (a, b) => with_digits(a, b, |a, b| a.cmp(&b)),
         }
     }
 
     fn is_multiple_of(self, of: Self) -> bool {
         match (self, of) {
             (Self::Int(value), Self::Int(of)) => value.checked_rem(of) == Some(0),
-            (value, of) => value.float() % of.float() == 0.0,
+            (Self::Int(value), Self::Float(of)) => value as f64 % of == 0.0,
+            (Self::Float(value), Self::Int(of)) => value % of as f64 == 0.0,
+            (Self::Float(value), Self::Float(of)) => value % of == 0.0,
+            (value, of) => {
+                with_digits(value, of, |value, of| value.is_multiple_of(&of)) == Some(true)
+            }
         }
     }
 
-    fn float(self) -> f64 {
+    /// Its text without an exponent, if it is no digits yet. A number with a
+    /// fraction is the shortest decimal number that is read as the same one.
+    fn text(self) -> String {
         match self {
-            Self::Int(value) => value as f64,
-            Self::Float(value) => value,
+            Self::Int(value) => value.to_string(),
+            Self::Float(value) => value.to_string(),
+            Self::Digits(_) => String::new(),
+        }
+    }
+
+    /// `None` if it is not a number. `text` is its [`text`](Self::text).
+    fn digits<'a>(self, text: &'a str) -> Option<Digits<'a>>
+    where
+        Self: 'a,
+    {
+        match self {
+            Self::Digits(digits) => Some(digits),
+            _ => Digits::parse(text),
         }
     }
 
@@ -98,8 +135,18 @@ impl Num {
                 .or_else(|_| u64::try_from(value).map(Value::from))
                 .unwrap_or_else(|_| float(value as f64)),
             Self::Float(value) => float(value),
+            Self::Digits(digits) => digits.to_string().into(),
         }
     }
+}
+
+fn with_digits<T>(
+    a: Num<'_>,
+    b: Num<'_>,
+    f: impl FnOnce(Digits<'_>, Digits<'_>) -> T,
+) -> Option<T> {
+    let texts = (a.text(), b.text());
+    Some(f(a.digits(&texts.0)?, b.digits(&texts.1)?))
 }
 
 /// `null` for what is not finite, which JSON has no number for.
@@ -149,7 +196,7 @@ fn check_side(
             code,
             Message::Value(
                 &"the value is ",
-                value,
+                &crate::echo(&value),
                 &format_args!(", must be {words} than or equal to {limit}"),
             ),
             [("limit", bound.value()), ("actual", number.value())],
@@ -171,7 +218,7 @@ fn check_multiple(
         ErrorCode::ValueNotMultiple,
         Message::Value(
             &"the value is ",
-            value,
+            &crate::echo(&value),
             &format_args!(", must be a multiple of {of}"),
         ),
         [("limit", limit.value()), ("actual", number.value())],
@@ -199,7 +246,9 @@ pub fn minimum<T: Number + InputType>(value: &T, n: impl Number) -> Result<(), I
 /// Checks that a number is a multiple of `n`, as 0 is.
 ///
 /// With a fraction in one of them it is the remainder of the two binary numbers
-/// that has to be 0, and 0.3 is no multiple of 0.1 then.
+/// that has to be 0, and 0.3 is no multiple of 0.1 then. For a
+/// [`BigInt`](crate::BigInt) or a [`BigDecimal`](crate::BigDecimal) the numbers are
+/// decimal, and it is one.
 ///
 /// # Errors
 ///

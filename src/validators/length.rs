@@ -1,6 +1,6 @@
 use std::ops::Deref;
 
-use super::{Message, refuse};
+use super::{Message, Text, refuse};
 use crate::{ErrorCode, InputType, InputValueError, error::InputErrorParts};
 
 /// What is counted.
@@ -88,11 +88,11 @@ fn at_least<T: InputType>(
 /// # Errors
 ///
 /// [`ErrorCode::ValueTooLong`] if it has more.
-pub fn max_length<T: AsRef<str> + InputType>(
+pub fn max_length<T: Text + ?Sized>(
     value: &T,
     len: usize,
-) -> Result<(), InputValueError<T>> {
-    at_most(Unit::Bytes, value.as_ref().len(), len)
+) -> Result<(), InputValueError<T::Input>> {
+    at_most(Unit::Bytes, value.text().len(), len)
 }
 
 /// Checks that a string has no fewer than `len` bytes of UTF-8.
@@ -100,11 +100,11 @@ pub fn max_length<T: AsRef<str> + InputType>(
 /// # Errors
 ///
 /// [`ErrorCode::ValueTooShort`] if it has fewer.
-pub fn min_length<T: AsRef<str> + InputType>(
+pub fn min_length<T: Text + ?Sized>(
     value: &T,
     len: usize,
-) -> Result<(), InputValueError<T>> {
-    at_least(Unit::Bytes, value.as_ref().len(), len)
+) -> Result<(), InputValueError<T::Input>> {
+    at_least(Unit::Bytes, value.text().len(), len)
 }
 
 /// Checks that a string has no more than `len` characters.
@@ -112,11 +112,11 @@ pub fn min_length<T: AsRef<str> + InputType>(
 /// # Errors
 ///
 /// [`ErrorCode::ValueTooLong`] if it has more.
-pub fn chars_max_length<T: AsRef<str> + InputType>(
+pub fn chars_max_length<T: Text + ?Sized>(
     value: &T,
     len: usize,
-) -> Result<(), InputValueError<T>> {
-    let value = value.as_ref();
+) -> Result<(), InputValueError<T::Input>> {
+    let value = value.text();
     // There are no more characters than bytes.
     if value.len() <= len {
         return Ok(());
@@ -129,11 +129,11 @@ pub fn chars_max_length<T: AsRef<str> + InputType>(
 /// # Errors
 ///
 /// [`ErrorCode::ValueTooShort`] if it has fewer.
-pub fn chars_min_length<T: AsRef<str> + InputType>(
+pub fn chars_min_length<T: Text + ?Sized>(
     value: &T,
     len: usize,
-) -> Result<(), InputValueError<T>> {
-    at_least(Unit::Chars, value.as_ref().chars().count(), len)
+) -> Result<(), InputValueError<T::Input>> {
+    at_least(Unit::Chars, value.text().chars().count(), len)
 }
 
 /// Checks that a list has no more than `len` items.

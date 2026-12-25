@@ -14,6 +14,8 @@
 - **regex=RE** 字符串中必须有一部分匹配 `RE`。要匹配整个字符串，请让表达式以 `^` 开头并以 `$` 结尾。需要启用 `regex` 特性，默认不启用
 - **custom=EXPR** 由 `EXPR` 创建的[自定义校验器](#自定义校验器)
 
+前三个也能校验 `Long`、`BigInt` 和 `BigDecimal`。后两种不做任何舍入：`0.3` 是 `0.1` 的倍数，而作为 `Float` 则不是。
+
 对于电子邮件地址、URL、IP 地址或 UUID，请使用只能容纳有效值的类型：`graphql-turbo-extras` 的 `EmailAddress`、`url::Url`、`std::net::IpAddr` 或 `uuid::Uuid`。
 
 ```rust
@@ -69,11 +71,11 @@ impl Query {
 
 如果出错的值在参数的内部，扩展中会有指向它的 `path`，例如 `["rows", 2, "name"]`。`list` 校验器的错误还有该成员的 `index`，除非类型是集合。与 `message` 并列的 `path` 则按照规范是字段的路径。
 
-标记为 `secret` 的参数或输入字段，其值不会出现在错误中：消息里以 `<secret>` 代替，并且没有 `actual`。这也适用于它内部的所有值。`custom` 校验器说什么由你决定。
+标记为 `secret` 的参数或输入字段，其值不会出现在错误中：消息里以 `<secret>` 代替，并且没有 `actual`。这也适用于它内部的所有值。`SecretString` 和 `SecretBox` 无需标记就是保密的。`custom` 校验器说什么由你决定。
 
 ## 校验器中的错误
 
-什么都不拒绝或拒绝一切的校验器是宏的编译错误：`min_length = 5, max_length = 3`、`multiple_of = 0`，或没有成员校验器的 `list`。用在无法校验的类型上也是编译错误。要在自己的标量上使用 `minimum`、`maximum` 和 `multiple_of`，请实现 `validators::Number`。
+什么都不拒绝或拒绝一切的校验器是宏的编译错误：`min_length = 5, max_length = 3`、`multiple_of = 0`，或没有成员校验器的 `list`。用在无法校验的类型上也是编译错误。要在自己的标量上使用 `minimum`、`maximum` 和 `multiple_of`，请实现 `validators::Number`；长度校验器和 `regex` 则需要实现 `AsRef<str>`。
 
 不是正则表达式的模式会在构建 schema 时成为 `SchemaError::InvalidPattern`，其中指出参数以及模式中出错的位置。
 

@@ -428,6 +428,13 @@ What a crate that implements the traits of the library itself has to change:
 - The value of a `secret` argument or input field is not in the error of a
   validator, nor in one about reading it or about a variable that is used there:
   the message has `<secret>` in its place, and there is no `actual`.
+- `SecretString` and `SecretBox` are secret without the `secret` attribute, also in
+  what the extensions `Logger` and `Tracing` write of a document. The validators of
+  strings check a `SecretString`.
+- The validators `minimum`, `maximum` and `multiple_of` check a `BigInt` and a
+  `BigDecimal`, with nothing rounded. A limit with a fraction is the decimal number
+  that is written. `validators::Num` has a lifetime and the variant `Digits` for
+  them, and may get more variants.
 - A response has at most 100 validation errors, which
   `SchemaBuilder::limit_validation_errors` changes, also for dynamic schemas. The
   validation stops at the next one, and the last error is then

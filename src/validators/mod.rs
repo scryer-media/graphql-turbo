@@ -4,12 +4,14 @@ use std::{borrow::Cow, fmt::Display};
 
 use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts};
 
+mod digits;
 mod length;
 mod number;
 #[cfg(feature = "regex")]
 #[cfg_attr(docsrs, doc(cfg(feature = "regex")))]
 mod regex;
 
+pub use digits::Digits;
 pub use length::{
     chars_max_length, chars_min_length, max_items, max_length, min_items, min_length,
 };
@@ -21,6 +23,38 @@ pub(crate) use self::regex::compile;
 #[cfg_attr(docsrs, doc(cfg(feature = "regex")))]
 pub use self::regex::{Pattern, PatternError, PatternErrorKind, regex};
 
+/// Text that the validators of strings can check: an input type that is text, or
+/// what is in a `SecretString`.
+#[diagnostic::on_unimplemented(
+    message = "the validators of lengths and `regex` check strings, and `{Self}` is not one",
+    label = "not a string",
+    note = "implement `AsRef<str>` for it, or use `validator(custom = ...)`"
+)]
+pub trait Text {
+    /// The input type.
+    type Input: InputType;
+
+    /// The text.
+    fn text(&self) -> &str;
+}
+
+impl<T: AsRef<str> + InputType> Text for T {
+    type Input = T;
+
+    fn text(&self) -> &str {
+        self.as_ref()
+    }
+}
+
+/// That of a `SecretString`.
+impl Text for str {
+    type Input = String;
+
+    fn text(&self) -> &str {
+        self
+    }
+}
+
 type TypeName = fn() -> Cow<'static, str>;
 
 /// What the error of a validator says.
@@ -28,6 +62,7 @@ enum Message<'a> {
     /// Something about the value that is in the middle.
     Value(&'a dyn Display, &'a dyn Display, &'a dyn Display),
     /// Nothing that tells the value.
+    #[cfg(feature = "regex")]
     Without(&'a dyn Display),
 }
 
@@ -43,6 +78,7 @@ fn refuse(
         Message::Value(before, value, after) => {
             InputErrorParts::about(type_name, before, value, after)
         }
+        #[cfg(feature = "regex")]
         Message::Without(message) => InputErrorParts::custom(type_name, message),
     };
     parts.set_code(code);
