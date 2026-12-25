@@ -287,7 +287,7 @@ mod tests {
                 (
                     "POST",
                     OLD,
-                    r#"{"query":"{ value(a:true) }"}"#,
+                    r#"{"query":"query($a:Int!){ value(a:$a) }"}"#,
                     refused,
                     false,
                     Some("BAD_USER_INPUT"),

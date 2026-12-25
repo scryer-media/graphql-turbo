@@ -68,6 +68,15 @@ async fn errors_of_the_library_have_a_code() {
         (Request::new("{ value(n: \"a\") }"), "BAD_USER_INPUT"),
         (Request::new("{ value(n: 6) }"), "BAD_USER_INPUT"),
         (
+            Request::new("query($n: Int!) { value(n: $n) }"),
+            "BAD_USER_INPUT",
+        ),
+        (
+            Request::new("query($n: Int!) { value(n: $n) }")
+                .variables(Variables::from_json(json!({"n": null}))),
+            "BAD_USER_INPUT",
+        ),
+        (
             Request::new("query($n: Int) { value(n: $n) }")
                 .variables(Variables::from_json(json!({"n": "a"}))),
             "BAD_USER_INPUT",
@@ -165,7 +174,7 @@ async fn status_and_type_come_from_the_format() {
         ("{ fails }", 200),
         ("{ missing }", 400),
         ("{", 400),
-        ("{ value(n: \"a\") }", 400),
+        ("query($n: Int!) { value(n: $n) }", 400),
         ("query A { value } query B { value }", 400),
         ("subscription { numbers }", 400),
     ] {

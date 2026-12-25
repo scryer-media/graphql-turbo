@@ -17,7 +17,7 @@ use graphql_turbo_parser::types::ExecutableDocument;
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, EmptySubscription,
     ErrorCode, Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response,
-    ServerError, ServerResult, SubscriptionType,
+    ServerError, ServerResult, SubscriptionType, Value, Variables,
     context::{Data, QueryEnvInner},
     custom_directive::CustomDirectiveFactory,
     document_cache::{DocumentCache, Prepared, PreparedOperation},
@@ -25,7 +25,7 @@ use crate::{
     http::ResponseFormat,
     parser::{
         Positioned, parse_query,
-        types::{OperationType, Selection, SelectionSet},
+        types::{OperationDefinition, OperationType, Selection, SelectionSet},
     },
     registry::{Registry, SDLExportOptions},
     resolver_utils::resolve_container_dyn,
@@ -1148,6 +1148,36 @@ impl From<ServerError> for Refusal {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A variable that cannot be null and has no default needs a value, also where
+/// the argument that it is for does not need one.
+fn check_required_variables(
+    operation: &Positioned<OperationDefinition>,
+    variables: &Variables,
+) -> ServerResult<()> {
+    for definition in &operation.node.variable_definitions {
+        let ty = &definition.node.var_type.node;
+        if ty.nullable {
+            continue;
+        }
+        let name = &definition.node.name.node;
+        let message = match variables.get(name) {
+            None if definition.node.default_value.is_none() => {
+                format!("Variable \"${name}\" of the required type \"{ty}\" was not provided.")
+            }
+            Some(Value::Null) => {
+                format!("Variable \"${name}\" of the type \"{ty}\" must not be null.")
+            }
+            _ => continue,
+        };
+        return Err(ServerError::coded(
+            ErrorCode::BadUserInput,
+            message,
+            Some(definition.pos),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn prepare_request(
     mut extensions: Extensions,
     request: Request,
@@ -1260,6 +1290,7 @@ pub(crate) async fn prepare_request(
     if request.queries_only && prepared.operation.node.ty != OperationType::Query {
         return Err(Refusal::NeedsPost);
     }
+    check_required_variables(&prepared.operation, &request.variables)?;
 
     let env = QueryEnvInner {
         extensions,

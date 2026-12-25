@@ -395,7 +395,7 @@ async fn test_accept() {
             (
                 Method::POST,
                 OLD,
-                r#"{"query":"{ value(a:true) }"}"#,
+                r#"{"query":"query($a:Int!){ value(a:$a) }"}"#,
                 refused,
                 Some("BAD_USER_INPUT"),
             ),

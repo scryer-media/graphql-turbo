@@ -185,6 +185,8 @@ Changes made to that work since are listed in the sections below.
   `Response::http_status`.
 - A client that accepts neither type is refused with status 406, before anything
   is executed. `RequestOptions::accept_check` turns this off.
+- A request without a value for a variable that needs one, or with `null` for it, is
+  refused, also if the argument that uses the variable does not need a value.
 - A subscription that is sent to `Schema::execute` is refused before it is
   executed, so the response has no `data`.
 - With `ApolloPersistedQueries`, a query is saved only after it passed the
