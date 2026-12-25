@@ -419,13 +419,7 @@ pub async fn test_subscription_fieldresult() {
         ]
     );
 
-    for i in 5i32..10 {
-        assert_eq!(
-            Response::new(value!({ "values": i })),
-            stream.next().await.unwrap()
-        );
-    }
-
+    // It ends the stream, whatever else there is in it.
     assert!(stream.next().await.is_none());
 }
 

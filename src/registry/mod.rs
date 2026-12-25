@@ -20,9 +20,10 @@ pub use static_desc::*;
 
 pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::{
-    Any, Context, ID, InputType, IntWidth, OutputType, Positioned, ServerResult, SubscriptionType,
-    Value, VisitorContext,
+    Any, Context, ID, InputType, InputValueError, InputValueResult, IntWidth, OutputType,
+    Positioned, ScalarType, ServerResult, SubscriptionType, Value, VisitorContext,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
+    int_width::InputRules,
     model::__Schema,
     parser::types::{BaseType as ParsedBaseType, Field, Type as ParsedType, VariableDefinition},
     schema::IntrospectionMode,
@@ -466,13 +467,14 @@ impl MetaTypeId {
             MetaTypeId::Scalar => MetaType::Scalar {
                 name: Text::Borrowed(""),
                 description: None,
-                is_valid: None,
+                check: None,
                 visible: None,
                 inaccessible: false,
                 tags: vec![],
                 specified_by_url: None,
                 directive_invocations: vec![],
                 requires_scopes: vec![],
+                rust_typename: Some(rust_typename),
             },
             MetaTypeId::Object => MetaType::Object {
                 name: Text::Borrowed(""),
@@ -542,8 +544,24 @@ impl MetaTypeId {
     }
 }
 
-/// A validator for scalar
-pub type ScalarValidatorFn = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
+/// The name of a Rust type without its parameters.
+fn generic_name(rust_typename: &str) -> &str {
+    rust_typename
+        .split_once('<')
+        .map_or(rust_typename, |(name, _)| name)
+}
+
+/// Says why a value is not one of a scalar.
+pub type ScalarCheckFn = Arc<dyn Fn(&Value) -> InputValueResult<()> + Send + Sync>;
+
+/// The check of a Rust type that is a scalar.
+#[doc(hidden)]
+#[must_use]
+pub fn scalar_check<T: ScalarType>() -> Option<ScalarCheckFn> {
+    Some(Arc::new(|value| {
+        T::check(value).map_err(InputValueError::retyped)
+    }))
+}
 
 /// Type metadata
 #[derive(Clone)]
@@ -556,8 +574,8 @@ pub enum MetaType {
         name: Text,
         /// the description of the scalar
         description: Option<Text>,
-        /// A function that uses to check if the scalar is valid
-        is_valid: Option<ScalarValidatorFn>,
+        /// Says why a value is not one of the scalar. Without it, any is.
+        check: Option<ScalarCheckFn>,
         /// A function that uses to check if the scalar should be exported to
         /// schemas
         visible: Option<MetaVisibleFn>,
@@ -581,6 +599,8 @@ pub enum MetaType {
         /// to the authenticated supergraph users with the appropriate
         /// JWT scopes when using Apollo Federation.
         requires_scopes: Vec<Text>,
+        /// The Rust type, or one of them if several are this scalar.
+        rust_typename: Option<&'static str>,
     },
     /// Object
     ///
@@ -1237,7 +1257,7 @@ impl MetaType {
 
     pub fn rust_typename(&self) -> Option<&'static str> {
         match self {
-            MetaType::Scalar { .. } => None,
+            MetaType::Scalar { rust_typename, .. } => *rust_typename,
             MetaType::Object { rust_typename, .. } => *rust_typename,
             MetaType::Interface { rust_typename, .. } => *rust_typename,
             MetaType::Union { rust_typename, .. } => *rust_typename,
@@ -1266,6 +1286,8 @@ pub struct Registry {
     pub default_max_age: Option<u32>,
     /// How many bits an `Int` has.
     pub int_width: IntWidth,
+    /// What a scalar goes by while it is parsed.
+    pub(crate) input: InputRules,
     /// Whether anything in the schema says how long it may be cached.
     pub(crate) uses_cache_control: bool,
     pub types: BTreeMap<Text, MetaType>,
@@ -1508,8 +1530,13 @@ impl Registry {
                         return;
                     }
 
-                    let is_other = rust_typename != prev_typename
-                        && !self.ignore_name_conflicts.contains(&name);
+                    let is_other = match type_id {
+                        // A generic scalar is one for all of its parameters.
+                        MetaTypeId::Scalar => {
+                            generic_name(rust_typename) != generic_name(prev_typename)
+                        }
+                        _ => rust_typename != prev_typename,
+                    } && !self.ignore_name_conflicts.contains(&name);
                     if is_other || ty.type_id() != type_id {
                         self.error
                             .get_or_insert_with(|| SchemaError::DuplicateType {
@@ -2215,6 +2242,21 @@ impl Registry {
             Some(MetaType::InputObject { description, .. }) => *description = Some(desc),
             None => {}
         }
+    }
+
+    /// Whether a field, an argument or an input value has the type.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn refers_to(&self, name: &str) -> bool {
+        let is = |ty: &str| MetaTypeName::concrete_typename(ty) == name;
+        self.types.values().any(|ty| match ty {
+            MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => fields
+                .values()
+                .any(|field| is(&field.ty) || field.args.values().any(|arg| is(&arg.ty))),
+            MetaType::InputObject { input_fields, .. } => {
+                input_fields.values().any(|field| is(&field.ty))
+            }
+            MetaType::Scalar { .. } | MetaType::Union { .. } | MetaType::Enum { .. } => false,
+        })
     }
 
     pub fn remove_unused_types(&mut self) {

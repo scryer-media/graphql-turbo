@@ -1,23 +1,50 @@
 use jiff::{
-    Span, Timestamp, Zoned,
+    SignedDuration, Span, Timestamp, Zoned,
     civil::{Date, Time},
+    fmt::temporal::SpanParser,
+    tz::{Offset, TimeZone},
 };
 
-use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
+use crate::{
+    DateError, DateTimeError, DurationError, InputValueError, InputValueResult, JsonWriter,
+    LocalTime, LocalTimeError, Scalar, ScalarType, Value,
+    types::{
+        duration::signed_duration,
+        native::{native_scalar, parse_as},
+    },
+};
 
-/// The `printf`-style format string for serializing/deserializing [`Date`].
+/// The `printf`-style format string for serializing [`Date`].
 const DATE_FORMAT: &str = "%Y-%m-%d";
 
-/// The `printf`-style format string for serializing/deserializing [`Time`].
+/// The `printf`-style format string for serializing [`Time`].
 const TIME_FORMAT: &str = "%H:%M:%S%.f";
 
-#[Scalar(internal, name = "Date")]
+impl TryFrom<Date> for crate::Date {
+    type Error = DateError;
+
+    fn try_from(value: Date) -> Result<Self, Self::Error> {
+        let part = |part: i8| u32::from(part.unsigned_abs());
+        let year = u32::try_from(value.year()).map_err(|_| DateError::OutOfRange)?;
+        Self::new(year, part(value.month()), part(value.day()))
+    }
+}
+
+impl TryFrom<crate::Date> for Date {
+    type Error = DateError;
+
+    fn try_from(value: crate::Date) -> Result<Self, Self::Error> {
+        let part = |part| i8::try_from(part).map_err(|_| DateError::OutOfRange);
+        let year = i16::try_from(value.year()).map_err(|_| DateError::OutOfRange)?;
+        Self::new(year, part(value.month())?, part(value.day())?).map_err(|_| DateError::OutOfRange)
+    }
+}
+
+native_scalar!(Date as crate::Date);
+
 impl ScalarType for Date {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::String(s) => Ok(Date::strptime(DATE_FORMAT, s)?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        parse_as::<crate::Date, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -29,13 +56,39 @@ impl ScalarType for Date {
     }
 }
 
-#[Scalar(internal, name = "Time")]
+impl TryFrom<Time> for LocalTime {
+    type Error = LocalTimeError;
+
+    fn try_from(value: Time) -> Result<Self, Self::Error> {
+        let part = |part: i8| u32::from(part.unsigned_abs());
+        Self::new(
+            part(value.hour()),
+            part(value.minute()),
+            part(value.second()),
+            value.subsec_nanosecond().unsigned_abs(),
+        )
+    }
+}
+
+impl TryFrom<LocalTime> for Time {
+    type Error = LocalTimeError;
+
+    fn try_from(value: LocalTime) -> Result<Self, Self::Error> {
+        let hour = i8::try_from(value.hour()).map_err(|_| LocalTimeError::Hour)?;
+        let minute = i8::try_from(value.minute()).map_err(|_| LocalTimeError::Minute)?;
+        let second = i8::try_from(value.second()).map_err(|_| LocalTimeError::Second)?;
+        i32::try_from(value.subsec_nanos())
+            .ok()
+            .and_then(|nanos| Self::new(hour, minute, second, nanos).ok())
+            .ok_or(LocalTimeError::Nanoseconds)
+    }
+}
+
+native_scalar!(Time as LocalTime);
+
 impl ScalarType for Time {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::String(s) => Ok(Time::strptime(TIME_FORMAT, s)?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        parse_as::<LocalTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -47,17 +100,52 @@ impl ScalarType for Time {
     }
 }
 
-#[Scalar(
-    internal,
-    name = "DateTime",
-    specified_by_url = "https://datatracker.ietf.org/doc/html/rfc3339"
-)]
+impl TryFrom<Timestamp> for crate::DateTime {
+    type Error = DateTimeError;
+
+    fn try_from(value: Timestamp) -> Result<Self, Self::Error> {
+        // Before 1970 the nanoseconds are negative too.
+        let nanos = value.subsec_nanosecond();
+        let seconds = value.as_second() - i64::from(nanos < 0);
+        Self::from_unix(seconds, nanos.rem_euclid(1_000_000_000).unsigned_abs())
+    }
+}
+
+impl TryFrom<&Zoned> for crate::DateTime {
+    type Error = DateTimeError;
+
+    fn try_from(value: &Zoned) -> Result<Self, Self::Error> {
+        Self::try_from(value.timestamp())?.with_offset(value.offset().seconds())
+    }
+}
+
+impl TryFrom<crate::DateTime> for Timestamp {
+    type Error = DateTimeError;
+
+    fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
+        i32::try_from(value.subsec_nanos())
+            .ok()
+            .and_then(|nanos| Self::new(value.unix_seconds(), nanos).ok())
+            .ok_or(DateTimeError::OutOfRange)
+    }
+}
+
+/// In a time zone that has the offset at all times.
+impl TryFrom<crate::DateTime> for Zoned {
+    type Error = DateTimeError;
+
+    fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
+        let offset =
+            Offset::from_seconds(value.offset_seconds()).map_err(|_| DateTimeError::Offset)?;
+        Ok(Timestamp::try_from(value)?.to_zoned(TimeZone::fixed(offset)))
+    }
+}
+
+native_scalar!(Timestamp as crate::DateTime);
+
 impl ScalarType for Timestamp {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::String(s) => Ok(s.parse()?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        parse_as::<crate::DateTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -87,15 +175,43 @@ impl ScalarType for Zoned {
     }
 }
 
+/// If it is not negative.
+impl TryFrom<SignedDuration> for crate::Duration {
+    type Error = DurationError;
+
+    fn try_from(value: SignedDuration) -> Result<Self, Self::Error> {
+        value
+            .try_into()
+            .map(Self)
+            .map_err(|_| DurationError::Negative)
+    }
+}
+
+impl TryFrom<crate::Duration> for SignedDuration {
+    type Error = DurationError;
+
+    fn try_from(value: crate::Duration) -> Result<Self, Self::Error> {
+        value.0.try_into().map_err(|_| DurationError::OutOfRange)
+    }
+}
+
+signed_duration!(SignedDuration);
+
+/// Reads ISO 8601, and not the other text that `jiff` has for a span.
+static SPAN: SpanParser = SpanParser::new();
+
+/// A span of time in years, months, weeks, days, hours, minutes and seconds, in
+/// the format of ISO 8601, such as `P1Y2M10DT2H30M`. How long it is may depend
+/// on when it starts. It may be negative: `-P1M`.
 #[Scalar(
     internal,
-    name = "Duration",
-    specified_by_url = "https://en.wikipedia.org/wiki/ISO_8601#Durations"
+    name = "Span",
+    specified_by_url = "https://scalars.graphql.org/chillicream/duration.html"
 )]
 impl ScalarType for Span {
     fn parse(value: Value) -> InputValueResult<Self> {
         match &value {
-            Value::String(s) => Ok(s.parse()?),
+            Value::String(s) => Ok(SPAN.parse_span(s)?),
             _ => Err(InputValueError::expected_type(value)),
         }
     }
@@ -183,6 +299,18 @@ mod tests {
             let value = Value::String(value.to_string());
             let parsed = <Span as ScalarType>::parse(value).unwrap();
             assert_eq!(parsed.fieldwise(), expected.fieldwise());
+        }
+    }
+
+    #[test]
+    fn a_span_is_iso_8601() {
+        for text in ["-PT15M", "P2Y3M1W4DT5H6M7.008S"] {
+            let span = <Span as ScalarType>::parse(text.into()).unwrap();
+            assert_eq!(span.to_value(), Value::from(text));
+        }
+        // `jiff` itself reads the first two.
+        for text in ["1 year 2 months", "2h30m", "", "90", "01:00:00"] {
+            assert!(<Span as ScalarType>::parse(text.into()).is_err(), "{text}");
         }
     }
 

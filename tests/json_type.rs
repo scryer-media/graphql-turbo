@@ -55,3 +55,57 @@ pub async fn test_json_scalar() {
         })
     );
 }
+
+/// All types of the scalar in one schema.
+#[tokio::test]
+async fn a_schema_has_the_scalar_once() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn any(&self, value: Json<Value>) -> Json<Value> {
+            value
+        }
+
+        async fn list(&self, value: Json<Vec<i32>>) -> Json<Vec<i32>> {
+            value
+        }
+
+        #[cfg(feature = "serde_json")]
+        async fn other(&self, value: serde_json::Value) -> serde_json::Value {
+            value
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let sdl = schema.sdl();
+    let scalar = "\"\"\"\nA scalar that can represent any JSON value.\n\"\"\"\nscalar JSON\n";
+    assert_eq!(sdl.matches(scalar).count(), 1, "{sdl}");
+    assert_eq!(sdl.matches("scalar JSON").count(), 1, "{sdl}");
+
+    let response = schema
+        .execute("{ any(value: {a: [1, null]}) list(value: [1]) }")
+        .await;
+    let expected = value!({ "any": { "a": [1, null] }, "list": [1] });
+    assert_eq!(response.into_result().unwrap().data, expected);
+}
+
+#[cfg(feature = "dynamic-schema")]
+#[tokio::test]
+async fn a_dynamic_schema_has_it() {
+    use graphql_turbo::dynamic::*;
+
+    let field = Field::new("same", TypeRef::named(TypeRef::JSON), |ctx| {
+        FieldFuture::new(async move { Ok(Some(ctx.args.try_get("value")?.as_value().clone())) })
+    });
+    let value = InputValue::new("value", TypeRef::named(TypeRef::JSON));
+    let query = Object::new("Query").field(field.argument(value));
+    let schema = Schema::build("Query", None, None)
+        .register(query)
+        .finish()
+        .unwrap();
+    assert!(schema.sdl().contains("scalar JSON"));
+    let response = schema.execute("{ same(value: {a: [1, null]}) }").await;
+    let expected = value!({ "same": { "a": [1, null] } });
+    assert_eq!(response.into_result().unwrap().data, expected);
+}

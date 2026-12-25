@@ -1,5 +1,5 @@
 use crate::{
-    ErrorCode, Positioned, QueryPathSegment,
+    Positioned, QueryPathSegment,
     context::QueryPathNode,
     parser::types::VariableDefinition,
     validation::{
@@ -28,11 +28,11 @@ impl<'a> Visitor<'a> for DefaultValuesOfCorrectType {
                 },
             )
         {
-            ctx.report_coded_error(
-                ErrorCode::BadUserInput,
-                vec![variable_definition.pos],
-                format!("Invalid default value for argument: {}", reason),
-            )
+            ctx.report_value(
+                variable_definition.pos,
+                "Invalid default value for argument:",
+                reason,
+            );
         }
     }
 }

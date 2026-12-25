@@ -130,11 +130,11 @@ impl ScalarType for ID {
         }
     }
 
-    fn is_valid(value: &Value) -> bool {
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
         match value {
-            Value::Number(n) if n.is_i64() => true,
-            Value::String(_) => true,
-            _ => false,
+            Value::Number(n) if n.is_i64() => Ok(()),
+            Value::String(_) => Ok(()),
+            _ => Err(InputValueError::expected_type(value.clone())),
         }
     }
 

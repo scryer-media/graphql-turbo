@@ -1,7 +1,7 @@
-use graphql_turbo_value::{ConstValue, Value};
+use graphql_turbo_value::Value;
 
 use crate::{
-    ErrorCode, Name, Positioned, QueryPathSegment,
+    Name, Positioned, QueryPathSegment,
     context::QueryPathNode,
     validation::{
         utils::{Input, is_valid_input_value},
@@ -37,18 +37,6 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
         if let Some(arg) = ctx.argument {
             // The variables are for the operation that is selected.
             let variables = ctx.variables.filter(|_| !self.in_unselected_operation);
-            // The value of a variable is checked against the type of the variable, and
-            // that one fits the argument. Only `null` may still not: the type of a
-            // variable with a default can be nullable where that of the argument is
-            // not.
-            if let Value::Variable(name) = &value.node {
-                let is_null = variables
-                    .and_then(|variables| variables.get(name))
-                    .is_some_and(|value| *value == ConstValue::Null);
-                if !is_null || !arg.ty.ends_with('!') {
-                    return;
-                }
-            }
             if let Some(reason) = is_valid_input_value(
                 ctx.registry,
                 variables,
@@ -59,11 +47,7 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
                     segment: QueryPathSegment::Name(&arg.name),
                 },
             ) {
-                ctx.report_coded_error(
-                    ErrorCode::BadUserInput,
-                    vec![name.pos],
-                    format!("Invalid value for argument {}", reason),
-                );
+                ctx.report_value(name.pos, "Invalid value for argument", reason);
             }
         }
     }

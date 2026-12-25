@@ -3,7 +3,16 @@ use crate::{Request, dynamic::FieldValue};
 /// GraphQL request for dynamic schema.
 pub struct DynamicRequest {
     pub(crate) inner: Request,
-    pub(crate) root_value: FieldValue<'static>,
+    // Few requests have one, and it is as large as an eighth of all that a
+    // request needs while it runs.
+    root_value: Option<Box<FieldValue<'static>>>,
+}
+
+impl DynamicRequest {
+    pub(crate) fn root_value(&self) -> &FieldValue<'static> {
+        static NULL: FieldValue<'static> = FieldValue::NULL;
+        self.root_value.as_deref().unwrap_or(&NULL)
+    }
 }
 
 /// A trait for [`DynamicRequest`]
@@ -16,7 +25,7 @@ impl<T: Into<Request>> DynamicRequestExt for T {
     fn root_value(self, value: FieldValue<'static>) -> DynamicRequest {
         DynamicRequest {
             inner: self.into(),
-            root_value: value,
+            root_value: Some(Box::new(value)),
         }
     }
 }
@@ -25,7 +34,7 @@ impl<T: Into<Request>> From<T> for DynamicRequest {
     fn from(req: T) -> Self {
         Self {
             inner: req.into(),
-            root_value: FieldValue::NULL,
+            root_value: None,
         }
     }
 }

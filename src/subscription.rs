@@ -38,7 +38,13 @@ pub trait SubscriptionType: Send + Sync {
     fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a>;
 }
 
-type Messages<'a> = Pin<Box<dyn Stream<Item = Returned<'a>> + Send + 'a>>;
+type Messages<'a> = Pin<Box<dyn Stream<Item = Message<'a>> + Send + 'a>>;
+
+struct Message<'a> {
+    /// Whether it is an error of the stream, which ends with it.
+    is_last: bool,
+    value: Returned<'a>,
+}
 
 /// What became of subscribing to a field. The code the macros generate makes
 /// these.
@@ -102,7 +108,10 @@ where
     S: Stream + Send + 'a,
     S::Item: OutputType + 'a,
 {
-    Box::pin(stream.map(Output::into_returned))
+    Box::pin(stream.map(|item| Message {
+        is_last: item.is_error(),
+        value: item.into_returned(),
+    }))
 }
 
 /// The resolver returns a stream.
@@ -191,8 +200,11 @@ pub(crate) fn collect_subscription_streams<'a>(
                 match root.subscribe(&ctx).messages(&ctx, &type_name).await {
                     Ok(mut messages) => {
                         while let Some(message) = messages.next().await {
-                            let response = respond(&ctx, &type_name, message).await;
+                            let response = respond(&ctx, &type_name, message.value).await;
                             yielder.yield_item(response).await;
+                            if message.is_last {
+                                break;
+                            }
                         }
                     }
                     // There is no stream, so this is the only response.
@@ -294,7 +306,7 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
                 .map(Some)
         });
         let result = match env.extensions.resolve(info, &mut resolve).await {
-            // The error is that of this event, and others may follow.
+            // The error is that of this event.
             Err(err) if !return_type.ends_with('!') => {
                 ctx.add_error(err);
                 Ok(None)

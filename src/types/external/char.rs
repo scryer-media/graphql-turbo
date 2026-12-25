@@ -21,10 +21,6 @@ impl ScalarType for char {
         }
     }
 
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::String(_))
-    }
-
     fn to_value(&self) -> Value {
         Value::String((*self).into())
     }

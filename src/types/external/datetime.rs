@@ -1,22 +1,18 @@
-use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
+use chrono::{FixedOffset, Local, Offset, TimeZone, Utc};
 
-use super::date_text::DateText;
-use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
+use crate::{
+    DateTimeError, InputValueResult, JsonWriter, ScalarType, Value,
+    types::{
+        ShortText,
+        native::{native_scalar, parse_as, returned_short},
+    },
+};
 
-/// Implement the DateTime<FixedOffset> scalar
-///
-/// The input/output is a string in RFC3339 format.
-#[Scalar(
-    internal,
-    name = "DateTime",
-    specified_by_url = "https://datatracker.ietf.org/doc/html/rfc3339"
-)]
-impl ScalarType for DateTime<FixedOffset> {
+native_scalar!(chrono::DateTime<FixedOffset> as crate::DateTime);
+
+impl ScalarType for chrono::DateTime<FixedOffset> {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
-            Value::String(s) => Ok(s.parse::<DateTime<FixedOffset>>()?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        parse_as::<crate::DateTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -25,65 +21,92 @@ impl ScalarType for DateTime<FixedOffset> {
 
     fn write_json(&self, out: &mut JsonWriter) {
         write_date_time(self, out);
+    }
+
+    returned_short!(ChronoDateTime, |value| value);
+}
+
+native_scalar!(chrono::DateTime<Local> as crate::DateTime);
+
+impl ScalarType for chrono::DateTime<Local> {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        parse_as::<crate::DateTime, _>(&value)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::String(self.to_rfc3339())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        write_date_time(self, out);
+    }
+
+    returned_short!(ChronoDateTime, |value| value.fixed_offset());
+}
+
+native_scalar!(chrono::DateTime<Utc> as crate::DateTime);
+
+impl ScalarType for chrono::DateTime<Utc> {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        parse_as::<crate::DateTime, _>(&value)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::String(self.to_rfc3339())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        write_date_time(self, out);
+    }
+
+    returned_short!(ChronoDateTime, |value| value.fixed_offset());
+}
+
+impl<Tz: TimeZone> TryFrom<chrono::DateTime<Tz>> for crate::DateTime {
+    type Error = DateTimeError;
+
+    fn try_from(value: chrono::DateTime<Tz>) -> Result<Self, Self::Error> {
+        // `chrono` has a leap second as one with too many nanoseconds.
+        match value.timestamp_subsec_nanos() {
+            nanos @ ..1_000_000_000 => Self::from_unix(value.timestamp(), nanos)?
+                .with_offset(value.offset().fix().local_minus_utc()),
+            _ => Err(DateTimeError::LeapSecond),
+        }
     }
 }
 
-/// Implement the DateTime<Local> scalar
-///
-/// The input/output is a string in RFC3339 format.
-#[Scalar(
-    internal,
-    name = "DateTime",
-    specified_by_url = "https://datatracker.ietf.org/doc/html/rfc3339"
-)]
-impl ScalarType for DateTime<Local> {
-    fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
-            Value::String(s) => Ok(s.parse::<DateTime<Local>>()?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
-    }
+impl TryFrom<crate::DateTime> for chrono::DateTime<FixedOffset> {
+    type Error = DateTimeError;
 
-    fn to_value(&self) -> Value {
-        Value::String(self.to_rfc3339())
-    }
-
-    fn write_json(&self, out: &mut JsonWriter) {
-        write_date_time(self, out);
+    fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
+        let offset = FixedOffset::east_opt(value.offset_seconds()).ok_or(DateTimeError::Offset)?;
+        Ok(chrono::DateTime::<Utc>::try_from(value)?.with_timezone(&offset))
     }
 }
 
-/// Implement the DateTime<Utc> scalar
-///
-/// The input/output is a string in RFC3339 format.
-#[Scalar(
-    internal,
-    name = "DateTime",
-    specified_by_url = "https://datatracker.ietf.org/doc/html/rfc3339"
-)]
-impl ScalarType for DateTime<Utc> {
-    fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
-            Value::String(s) => Ok(s.parse::<DateTime<Utc>>()?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
-    }
+impl TryFrom<crate::DateTime> for chrono::DateTime<Local> {
+    type Error = DateTimeError;
 
-    fn to_value(&self) -> Value {
-        Value::String(self.to_rfc3339())
+    fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
+        Ok(chrono::DateTime::<Utc>::try_from(value)?.with_timezone(&Local))
     }
+}
 
-    fn write_json(&self, out: &mut JsonWriter) {
-        write_date_time(self, out);
+impl TryFrom<crate::DateTime> for chrono::DateTime<Utc> {
+    type Error = DateTimeError;
+
+    fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
+        Self::from_timestamp(value.unix_seconds(), value.subsec_nanos())
+            .ok_or(DateTimeError::OutOfRange)
     }
 }
 
 /// The same text as `to_rfc3339`.
-fn write_date_time<Tz: TimeZone>(value: &DateTime<Tz>, out: &mut JsonWriter) {
-    let mut text = DateText::new();
+fn write_date_time<Tz: TimeZone>(value: &chrono::DateTime<Tz>, out: &mut JsonWriter) {
+    let mut text = ShortText::new();
     let local = value.naive_local();
     text.date(local.date());
-    text.separator(b'T');
+    text.push(b'T');
     text.time(local.time());
     text.offset(value.offset().fix());
     match text.as_str() {
@@ -118,7 +141,7 @@ mod tests {
             ("-0001-01-01T00:00:00Z", "-0001-01-01T00:00:00+00:00"),
             ("2016-12-31T23:59:60.25Z", "2016-12-31T23:59:60.250+00:00"),
         ] {
-            let value: DateTime<FixedOffset> = value.parse().unwrap();
+            let value: chrono::DateTime<FixedOffset> = value.parse().unwrap();
             assert_eq!(ScalarType::to_value(&value), Value::from(expected));
             let mut out = JsonWriter::default();
             ScalarType::write_json(&value, &mut out);
@@ -134,7 +157,7 @@ mod tests {
             (-3570, "2023-12-31T23:00:30-01:00"),
         ] {
             let offset = FixedOffset::east_opt(seconds).unwrap();
-            let value: DateTime<Utc> = "2024-01-01T00:00:00Z".parse().unwrap();
+            let value: chrono::DateTime<Utc> = "2024-01-01T00:00:00Z".parse().unwrap();
             let value = value.with_timezone(&offset);
             let mut out = JsonWriter::default();
             ScalarType::write_json(&value, &mut out);

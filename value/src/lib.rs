@@ -16,6 +16,8 @@ mod deserializer;
 #[allow(unsafe_code)]
 mod escape;
 mod extensions;
+#[cfg(feature = "json")]
+mod finite;
 pub mod hash;
 #[cfg(feature = "json")]
 pub mod json;
@@ -258,17 +260,32 @@ macro_rules! from_integer {
 
 from_integer!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
-impl From<f32> for ConstValue {
+impl From<Number> for ConstValue {
     #[inline]
-    fn from(f: f32) -> Self {
-        From::from(f as f64)
+    fn from(number: Number) -> Self {
+        ConstValue::Number(number)
     }
 }
 
-impl From<f64> for ConstValue {
+/// An error for a float that is infinite or not a number, for which GraphQL has
+/// no value. See also [`ConstValue::from_f64`].
+impl TryFrom<f64> for ConstValue {
+    type Error = SerializerError;
+
     #[inline]
-    fn from(f: f64) -> Self {
-        Number::from_f64(f).map_or(ConstValue::Null, ConstValue::Number)
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Number::try_from(value).map(ConstValue::Number)
+    }
+}
+
+/// An error for a float that is infinite or not a number, for which GraphQL has
+/// no value.
+impl TryFrom<f32> for ConstValue {
+    type Error = SerializerError;
+
+    #[inline]
+    fn try_from(value: f32) -> Result<Self, Self::Error> {
+        Number::try_from(value).map(ConstValue::Number)
     }
 }
 
@@ -349,6 +366,13 @@ impl From<IndexMap<Name, ConstValue>> for ConstValue {
 }
 
 impl ConstValue {
+    /// The float as a value, or `None` when it is infinite or not a number.
+    #[inline]
+    #[must_use]
+    pub fn from_f64(value: f64) -> Option<Self> {
+        Number::from_f64(value).map(ConstValue::Number)
+    }
+
     /// Convert this `ConstValue` into a `Value`.
     ///
     /// # Errors

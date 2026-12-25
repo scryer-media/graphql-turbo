@@ -91,10 +91,6 @@ impl ScalarType for TestScalar {
         Ok(TestScalar(42))
     }
 
-    fn is_valid(_value: &Value) -> bool {
-        true
-    }
-
     fn to_value(&self) -> Value {
         Value::Number(self.0.into())
     }

@@ -370,6 +370,69 @@ async fn test_parts_without_a_place() {
     assert!(receive(&body, MultipartOptions::default()).await.is_ok());
 }
 
+/// Each path of the map leads to a variable of the request.
+#[tokio::test]
+async fn test_paths_to_no_variable() {
+    let single = r#"{"query": "{ value }", "variables": {"files": [null], "of": {"a": null}}}"#;
+    let batch = format!("[{single}, {single}]");
+    let cases = [
+        (single, "variables.files.0", true),
+        (single, "variables.of.a", true),
+        (single, "variables.file", false),
+        (single, "variables.files.1", false),
+        (single, "variables.files.x", false),
+        (single, "variables.files.0.a", false),
+        (single, "variables.of.b", false),
+        (single, "variables", false),
+        (single, "variables.", false),
+        (single, "files.0", false),
+        (single, "0.variables.files.0", false),
+        (single, "", false),
+        (&batch, "1.variables.files.0", true),
+        (&batch, "2.variables.files.0", false),
+        (&batch, "x.variables.files.0", false),
+        (&batch, "variables.files.0", false),
+        (&batch, "1", false),
+        (&batch, "", false),
+    ];
+    for (operations, path, is_there) in cases {
+        let first = if operations.starts_with('[') {
+            "0."
+        } else {
+            ""
+        };
+        let map = serde_json::json!({ "0": [format!("{first}variables.of.a"), path] }).to_string();
+        let operations = ("operations", None, operations);
+        let file = ("0", Some(("a", "text/plain")), "hunter2");
+        for parts in [
+            [operations, ("map", None, map.as_str()), file],
+            [file, ("map", None, map.as_str()), operations],
+        ] {
+            let result = receive(&body(&parts), MultipartOptions::default()).await;
+            let Err(err) = result else {
+                assert!(is_there, "{path}");
+                continue;
+            };
+            assert!(!is_there, "{path}: {err}");
+            let ParseRequestError::InvalidMultipart(MultipartError::UnknownMapPath {
+                part,
+                path: refused,
+            }) = &err
+            else {
+                panic!("{path}: {err:?}");
+            };
+            assert_eq!((part.as_str(), refused.as_str()), ("0", path));
+            let response = err.to_response(http::ResponseFormat::Json);
+            assert_eq!(response.http_status(), 400);
+            let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+            assert_eq!(
+                json["errors"][0]["extensions"],
+                serde_json::json!({ "code": "UPLOAD_MALFORMED", "part": "0" })
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn test_encoded_file() {
     let file = [

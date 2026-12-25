@@ -1,0 +1,329 @@
+//! What the scalars that several Rust types stand for have in common.
+
+use std::{any::type_name, borrow::Cow, fmt::Display};
+
+use crate::{
+    InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
+    registry::{MetaType, MetaTypeId, Registry, Text, scalar_check},
+    resolver_utils::Leaf,
+};
+
+/// A scalar of the library. A type of another crate that is the same scalar is
+/// registered as this one, so that a schema can have both.
+pub(crate) trait NativeScalar: ScalarType + InputType + OutputType + 'static {
+    const NAME: &'static str;
+    const QUALIFIED_NAME: &'static str;
+    const DESCRIPTION: &'static str;
+    const SPECIFIED_BY_URL: Option<&'static str>;
+    /// What is said to be expected, for a value that cannot be read.
+    const EXPECTED: &'static str;
+}
+
+pub(crate) fn meta_type<N: NativeScalar>() -> MetaType {
+    MetaType::Scalar {
+        name: Cow::Borrowed(N::NAME),
+        description: Some(Cow::Borrowed(N::DESCRIPTION)),
+        check: scalar_check::<N>(),
+        visible: None,
+        inaccessible: false,
+        tags: Vec::new(),
+        specified_by_url: N::SPECIFIED_BY_URL.map(Cow::Borrowed),
+        directive_invocations: Vec::new(),
+        requires_scopes: Vec::new(),
+        rust_typename: Some(type_name::<N>()),
+    }
+}
+
+pub(crate) fn create_input<N: NativeScalar>(registry: &mut Registry) -> Text {
+    registry.create_input_type::<N, _>(MetaTypeId::Scalar, |_| meta_type::<N>())
+}
+
+pub(crate) fn create_output<N: NativeScalar>(registry: &mut Registry) -> Text {
+    registry.create_output_type::<N, _>(MetaTypeId::Scalar, |_| meta_type::<N>())
+}
+
+/// Reads a scalar that is text, as `N` does, and makes a `T` of it.
+pub(crate) fn parse_text<N, T, E>(
+    value: &Value,
+    parse: impl FnOnce(&str) -> Result<T, E>,
+) -> InputValueResult<T>
+where
+    N: NativeScalar,
+    T: InputType,
+    E: Display,
+{
+    match value {
+        Value::String(text) => parse(text).map_err(|err| unreadable::<N, T>(&err, value)),
+        _ => Err(InputValueError::expected_type(value.clone())),
+    }
+}
+
+/// Reads a scalar as `N` and makes the type of another crate of it.
+#[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
+pub(crate) fn parse_as<N, T>(value: &Value) -> InputValueResult<T>
+where
+    N: NativeScalar + std::str::FromStr,
+    T: InputType + TryFrom<N, Error: Into<N::Err>>,
+    N::Err: Display,
+{
+    parse_text::<N, T, N::Err>(value, |text| T::try_from(text.parse()?).map_err(Into::into))
+}
+
+/// The error for a value of the right kind that cannot be read.
+pub(crate) fn unreadable<N: NativeScalar, T: InputType>(
+    why: &dyn Display,
+    value: &Value,
+) -> InputValueError<T> {
+    InputValueError::custom(format_args!(
+        "{why} in {}, expected {}",
+        crate::echo(value),
+        N::EXPECTED,
+    ))
+}
+
+/// Makes a type with an implementation of `ScalarType` the scalar `$native`.
+macro_rules! native_scalar {
+    ($ty:ty as $native:ty) => {
+        impl $crate::InputType for $ty {
+            type RawValueType = Self;
+
+            fn type_name() -> ::std::borrow::Cow<'static, str> {
+                ::std::borrow::Cow::Borrowed(<$native as $crate::types::NativeScalar>::NAME)
+            }
+
+            fn qualified_type_name() -> $crate::registry::Text {
+                ::std::borrow::Cow::Borrowed(
+                    <$native as $crate::types::NativeScalar>::QUALIFIED_NAME,
+                )
+            }
+
+            fn create_type_info(
+                registry: &mut $crate::registry::Registry,
+            ) -> $crate::registry::Text {
+                $crate::types::native::create_input::<$native>(registry)
+            }
+
+            fn parse(value: Option<$crate::Value>) -> $crate::InputValueResult<Self> {
+                <$ty as $crate::ScalarType>::parse(value.unwrap_or_default())
+            }
+
+            fn to_value(&self) -> $crate::Result<$crate::Value> {
+                $crate::ScalarType::try_to_value(self, None)
+            }
+
+            fn as_raw_value(&self) -> Option<&Self::RawValueType> {
+                Some(self)
+            }
+        }
+
+        impl $crate::OutputType for $ty {
+            fn type_name() -> ::std::borrow::Cow<'static, str> {
+                ::std::borrow::Cow::Borrowed(<$native as $crate::types::NativeScalar>::NAME)
+            }
+
+            fn qualified_type_name() -> $crate::registry::Text {
+                ::std::borrow::Cow::Borrowed(
+                    <$native as $crate::types::NativeScalar>::QUALIFIED_NAME,
+                )
+            }
+
+            fn create_type_info(
+                registry: &mut $crate::registry::Registry,
+            ) -> $crate::registry::Text {
+                $crate::types::native::create_output::<$native>(registry)
+            }
+        }
+
+        impl $crate::Output for $ty {
+            fn view(&self) -> $crate::resolver_utils::View<'_> {
+                $crate::ScalarType::scalar_view(self)
+            }
+
+            fn into_returned<'a>(self) -> $crate::resolver_utils::Returned<'a>
+            where
+                Self: 'a,
+            {
+                $crate::ScalarType::into_scalar_returned(self, None)
+            }
+        }
+    };
+}
+pub(crate) use native_scalar;
+
+/// The conversions of a scalar that is text: from it with its `parse`, and to it
+/// with its `Display`.
+macro_rules! native_text {
+    ($ty:ident, $err:ident) => {
+        impl ::std::str::FromStr for $ty {
+            type Err = $err;
+
+            fn from_str(text: &str) -> ::std::result::Result<Self, Self::Err> {
+                Self::parse(text)
+            }
+        }
+
+        impl ::serde::Serialize for $ty {
+            fn serialize<S: ::serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> ::std::result::Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $ty {
+            fn deserialize<D: ::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> ::std::result::Result<Self, D::Error> {
+                struct Text;
+
+                impl ::serde::de::Visitor<'_> for Text {
+                    type Value = $ty;
+
+                    fn expecting(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                        f.write_str(<$ty as $crate::types::NativeScalar>::EXPECTED)
+                    }
+
+                    fn visit_str<E: ::serde::de::Error>(
+                        self,
+                        text: &str,
+                    ) -> ::std::result::Result<$ty, E> {
+                        $ty::parse(text).map_err(E::custom)
+                    }
+                }
+
+                deserializer.deserialize_str(Text)
+            }
+        }
+
+        impl From<$ty> for $crate::Value {
+            fn from(value: $ty) -> Self {
+                Self::String(value.to_string())
+            }
+        }
+    };
+}
+pub(crate) use native_text;
+
+/// A scalar that is short text, itself. A view holds it as it is, where the text
+/// would have to be allocated.
+#[derive(Clone, Copy)]
+pub(crate) enum ShortScalar {
+    DateTime(crate::DateTime),
+    Date(crate::Date),
+    LocalTime(crate::LocalTime),
+    Uuid(crate::Uuid),
+    Duration(crate::Duration),
+    #[cfg(feature = "chrono")]
+    ChronoDateTime(chrono::DateTime<chrono::FixedOffset>),
+    #[cfg(feature = "chrono")]
+    NaiveDate(chrono::NaiveDate),
+    #[cfg(feature = "chrono")]
+    NaiveTime(chrono::NaiveTime),
+    #[cfg(feature = "chrono")]
+    NaiveDateTime(chrono::NaiveDateTime),
+}
+
+impl ShortScalar {
+    pub(crate) fn leaf(&self) -> &dyn Leaf {
+        match self {
+            Self::DateTime(value) => value,
+            Self::Date(value) => value,
+            Self::LocalTime(value) => value,
+            Self::Uuid(value) => value,
+            Self::Duration(value) => value,
+            #[cfg(feature = "chrono")]
+            Self::ChronoDateTime(value) => value,
+            #[cfg(feature = "chrono")]
+            Self::NaiveDate(value) => value,
+            #[cfg(feature = "chrono")]
+            Self::NaiveTime(value) => value,
+            #[cfg(feature = "chrono")]
+            Self::NaiveDateTime(value) => value,
+        }
+    }
+}
+
+/// How a scalar that is not needed any more goes into a response: as the
+/// [`ShortScalar`] made of it.
+macro_rules! returned_short {
+    ($kind:ident, $value:expr) => {
+        fn into_scalar_returned<'a>(
+            self,
+            _name: Option<&str>,
+        ) -> $crate::resolver_utils::Returned<'a> {
+            let make: fn(Self) -> _ = $value;
+            $crate::resolver_utils::Returned::view($crate::resolver_utils::View::short(
+                $crate::types::native::ShortScalar::$kind(make(self)),
+            ))
+        }
+    };
+}
+pub(crate) use returned_short;
+
+/// All of a scalar with a `parse`, and with a `text` that makes a `ShortText`.
+macro_rules! short_scalar {
+    ($ty:ident, $err:ident) => {
+        impl ::std::fmt::Display for $ty {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.pad(self.text().bare().ok_or(::std::fmt::Error)?)
+            }
+        }
+
+        impl $crate::ScalarType for $ty {
+            fn parse(value: $crate::Value) -> $crate::InputValueResult<Self> {
+                $crate::types::native::parse_text::<Self, _, _>(&value, Self::parse)
+            }
+
+            fn check(value: &$crate::Value) -> Result<(), $crate::InputValueError<Self>> {
+                $crate::types::native::parse_text::<Self, _, _>(value, Self::parse).map(drop)
+            }
+
+            fn to_value(&self) -> $crate::Value {
+                (*self).into()
+            }
+
+            fn write_json(&self, out: &mut $crate::JsonWriter) {
+                match self.text().as_str() {
+                    Some(text) => out.raw(text),
+                    None => out.display(self),
+                }
+            }
+
+            $crate::types::native::returned_short!($ty, |value| value);
+        }
+
+        $crate::types::native::native_scalar!($ty as $ty);
+        $crate::types::native::native_text!($ty, $err);
+    };
+}
+pub(crate) use short_scalar;
+
+/// Declares why there is no value of a scalar: one variant for each cause, with
+/// the text of it.
+macro_rules! native_error {
+    (
+        $(#[$doc:meta])*
+        pub enum $name:ident {
+            $($(#[$variant_doc:meta])* $variant:ident => $text:literal,)*
+        }
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
+        pub enum $name {
+            $($(#[$variant_doc])* $variant,)*
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(match self {
+                    $(Self::$variant => $text,)*
+                })
+            }
+        }
+
+        impl ::std::error::Error for $name {}
+    };
+}
+pub(crate) use native_error;

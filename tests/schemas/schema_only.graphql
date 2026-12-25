@@ -1,4 +1,24 @@
 """
+Any bytes, as base64 text of RFC 4648 with padding. An argument may also be URL-safe or without padding.
+"""
+scalar Bytes
+
+"""
+A date without a time, in the format of RFC 3339, such as `2024-02-29`.
+"""
+scalar Date @specifiedBy(url: "https://scalars.graphql.org/chillicream/date.html")
+
+"""
+A date and time with its offset from UTC, in the format of RFC 3339, such as `2024-02-29T12:30:00Z`.
+"""
+scalar DateTime @specifiedBy(url: "https://scalars.graphql.org/chillicream/date-time.html")
+
+"""
+A length of time in days of 24 hours, hours, minutes and seconds, in the format of ISO 8601, such as `PT1H30M`. It is not negative, and has no years or months.
+"""
+scalar Duration
+
+"""
 A film.
 """
 type Film implements Node @audited(by: "the house") {
@@ -43,6 +63,11 @@ type FilmList {
 union Found = Film | Series
 
 """
+A scalar that can represent any JSON value.
+"""
+scalar JSON
+
+"""
 Which films.
 """
 enum Kind {
@@ -52,6 +77,16 @@ enum Kind {
 	COLOUR
 	BW @deprecated(reason: "nobody asks")
 }
+
+"""
+A time of day without a date or an offset from UTC, in the format of RFC 3339, such as `12:30:00`.
+"""
+scalar LocalTime @specifiedBy(url: "https://scalars.graphql.org/chillicream/local-time.html")
+
+"""
+A whole number from -9223372036854775808 to 9223372036854775807.
+"""
+scalar Long @specifiedBy(url: "https://scalars.graphql.org/chillicream/long.html")
 
 """
 How long a film is.
@@ -81,10 +116,39 @@ type Query {
 	list(filter: FilmFilter): FilmList!
 	stars: Int!
 	sameFilm(by: FilmBy!): Film
+	scalars(of: ScalarsInput!): Scalars!
 	node: Node!
 	search(text: String!): [Found!]!
 	_service: _Service!
 	_entities(representations: [_Any!]!): [_Entity]!
+}
+
+"""
+The scalars that come with the library.
+"""
+type Scalars {
+	at: DateTime!
+	day: Date!
+	time: LocalTime!
+	length: Duration!
+	size: Long!
+	key: UUID!
+	data: Bytes!
+	more: JSON
+}
+
+"""
+The scalars that come with the library.
+"""
+input ScalarsInput {
+	at: DateTime!
+	day: Date!
+	time: LocalTime!
+	length: Duration!
+	size: Long! = 1099511627776
+	key: UUID!
+	data: Bytes!
+	more: JSON
 }
 
 type Series implements Node {
@@ -98,6 +162,11 @@ type Subscriptions {
 	checked: Int!
 	names: String!
 }
+
+"""
+An identifier of 128 bits, in the format of RFC 9562, such as `f81d4fae-7dec-11d0-a765-00a0c91e6bf6`.
+"""
+scalar UUID @specifiedBy(url: "https://scalars.graphql.org/chillicream/uuid.html")
 
 """
 The `_Any` scalar is used to pass representations of entities from external

@@ -110,9 +110,62 @@ impl Query {
             .collect()
     }
 
+    /// Scalars that are text, each made by a resolver.
+    async fn made(&self, first: usize) -> Vec<Made> {
+        self.items[..first]
+            .iter()
+            .map(|item| Made(item.id))
+            .collect()
+    }
+
     /// The items behind resolvers.
     async fn shown(&self, first: usize) -> Vec<Shown<'_>> {
         self.items[..first].iter().map(Shown).collect()
+    }
+}
+
+struct Made(i32);
+
+/// As resolvers return them: none is held by the object.
+#[Object]
+impl Made {
+    async fn at(&self) -> DateTime {
+        DateTime::from_unix(i64::from(self.0), 999_999_999).unwrap()
+    }
+
+    async fn day(&self) -> Option<Date> {
+        Date::new(2026, 12, 24).ok()
+    }
+
+    async fn time(&self) -> Result<LocalTime> {
+        Ok(LocalTime::new(23, 59, 59, 999_999_999)?)
+    }
+
+    async fn uuid(&self) -> Uuid {
+        Uuid([0xab; 16])
+    }
+
+    async fn took(&self) -> std::time::Duration {
+        std::time::Duration::MAX
+    }
+}
+
+#[cfg(feature = "chrono")]
+struct ChronoMade;
+
+#[cfg(feature = "chrono")]
+#[Object]
+impl ChronoMade {
+    async fn at(&self) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::from_timestamp(0, 999_999_999).unwrap()
+    }
+
+    async fn day(&self) -> chrono::NaiveDate {
+        chrono::NaiveDate::MIN
+    }
+
+    async fn time(&self) -> chrono::NaiveTime {
+        chrono::NaiveTime::MIN
     }
 }
 
@@ -205,6 +258,7 @@ fn held_fields_and_resolvers_that_do_not_wait_allocate_nothing() {
         "items(first: $first) { id title note score }",
         "items(first: $first) { id id2: id t2: title title note score n: note }",
         "shown(first: $first) { title double t: double(by: 3) }",
+        "made(first: $first) { at day time uuid took }",
         "longs(first: $first) { newType serde byHand returned returnedSerde }",
     ] {
         let (few, _) = run(&schema, fields, 100);
@@ -215,6 +269,40 @@ fn held_fields_and_resolvers_that_do_not_wait_allocate_nothing() {
             "{fields}: {few} for 100, {many} for 400"
         );
     }
+}
+
+#[cfg(feature = "chrono")]
+#[test]
+fn dates_of_chrono_are_not_made_into_strings() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn made(&self, first: usize) -> Vec<ChronoMade> {
+            (0..first).map(|_| ChronoMade).collect()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let run = |first: usize| {
+        let request = || format!("{{ made(first: {first}) {{ at time }} }}");
+        schema.execute(request()).now_or_never().unwrap();
+        let request = request();
+        let (allocations, _, response) = count(|| schema.execute(request).now_or_never().unwrap());
+        assert!(response.is_ok(), "{:?}", response.errors);
+        allocations
+    };
+    let (few, many) = (run(100), run(400));
+    assert!(many <= few + GROWTH, "{few} for 100, {many} for 400");
+    let response = schema
+        .execute("{ made(first: 1) { at day } }")
+        .now_or_never()
+        .unwrap();
+    let made = value!([{
+        "at": "1970-01-01T00:00:00.999999999+00:00",
+        "day": chrono::NaiveDate::MIN.to_string(),
+    }]);
+    assert_eq!(response.data, value!({ "made": made }));
 }
 
 #[test]

@@ -15,9 +15,9 @@ use futures_util::{
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, EmptyMutation,
-    EmptySubscription, ErrorCode, Executor, InputType, IntWidth, ObjectType, OutputType, QueryEnv,
-    QueryPathSegment, Request, Response, ServerError, ServerResult, SubscriptionType, Value,
-    Variables,
+    EmptySubscription, ErrorCode, ErrorExtensionValues, Executor, InputType, IntWidth, ObjectType,
+    OutputType, QueryEnv, QueryPathSegment, Request, Response, ServerError, ServerResult,
+    SubscriptionType, Value, Variables,
     context::{Data, QueryEnvInner, QueryPathNode, SharedData},
     custom_directive::CustomDirectiveFactory,
     document_cache::{
@@ -27,6 +27,7 @@ use crate::{
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet},
     http::ResponseFormat,
+    int_width::InputRules,
     parser::{
         Positioned, parse_query,
         types::{BaseType, OperationType, VariableDefinition},
@@ -159,13 +160,13 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// type still has the name `Int`, so typed clients that are generated from
     /// them store it in 32 bits, and may fail or cut off a larger number.
     /// JavaScript loses precision above 9007199254740991 (2^53 - 1). Use it where
-    /// all the clients are your own and expect such numbers. For others, a scalar
-    /// with a name of its own says what it is:
-    /// `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`. Those
-    /// always have all the bits of their type, whatever this is set to.
+    /// all the clients are your own and expect such numbers. For others, the
+    /// scalar [`Long`](crate::Long) says what it is. It always has 64 bits,
+    /// whatever this is set to, and so has a scalar of your own.
     #[must_use]
     pub fn int_width(mut self, int_width: IntWidth) -> Self {
         self.parts.registry.int_width = int_width;
+        self.parts.registry.input.int_width = int_width;
         self
     }
 
@@ -285,6 +286,31 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
         self.parts.checks.limits.comparisons = max_comparisons;
+        self
+    }
+
+    /// Set how many bytes the text of an argument of the scalar
+    /// [`Bytes`](crate::Bytes) may stand for, default is 16 MiB.
+    ///
+    /// Text for more is refused before it is decoded. What a resolver returns has
+    /// no limit. The size of a request over HTTP has a limit of its own, which is
+    /// 16 MiB too: raise both.
+    #[must_use]
+    pub fn limit_decoded_bytes(mut self, max_bytes: u32) -> Self {
+        self.parts.registry.input.bytes = max_bytes;
+        self
+    }
+
+    /// Set how many digits an argument of the scalars
+    /// [`BigInt`](crate::BigInt) and [`BigDecimal`](crate::BigDecimal) may have,
+    /// default is 4,096.
+    ///
+    /// They are counted without an exponent, so `1e3` has four. What a resolver
+    /// returns has no limit.
+    #[cfg(feature = "big-numbers")]
+    #[must_use]
+    pub fn limit_big_number_digits(mut self, max_digits: u32) -> Self {
+        self.parts.registry.input.digits = max_digits;
         self
     }
 
@@ -792,6 +818,7 @@ fn create_registry(
         description: None,
         default_max_age: None,
         int_width: IntWidth::default(),
+        input: InputRules::default(),
         uses_cache_control: false,
         types: Default::default(),
         directives: Default::default(),
@@ -1094,7 +1121,7 @@ fn check_variables(
             ..
         } = &definition.node;
         let (name, ty) = (&name.node, &var_type.node);
-        let (message, path) = match variables.get(name) {
+        let (message, path, extensions) = match variables.get(name) {
             None if ty.nullable || default_value.is_some() => continue,
             None => (
                 format!(
@@ -1103,6 +1130,7 @@ fn check_variables(
                     crate::echo(ty)
                 ),
                 Vec::new(),
+                ErrorExtensionValues::default(),
             ),
             Some(Value::Null) if ty.nullable => continue,
             Some(Value::Null) => (
@@ -1112,6 +1140,7 @@ fn check_variables(
                     crate::echo(ty)
                 ),
                 Vec::new(),
+                ErrorExtensionValues::default(),
             ),
             Some(value) => {
                 // The value is not null, so whether it may be makes no difference.
@@ -1141,12 +1170,14 @@ fn check_variables(
                         format!("Invalid value for variable {invalid}"),
                         // Without the variable itself.
                         invalid.path.into_iter().skip(1).collect(),
+                        invalid.extensions,
                     ),
                     None => continue,
                 }
             }
         };
         let err = ServerError::coded(ErrorCode::BadUserInput, message, Some(definition.pos))
+            .with_extensions(extensions)
             .with_extension("variable", name.to_string())
             .with_extension("path", Value::List(path));
         return Err(err);

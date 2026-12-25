@@ -1,24 +1,24 @@
 use std::{any::Any, fmt::Debug, sync::Arc};
 
-use futures_util::{StreamExt, TryFutureExt, future::BoxFuture, stream::BoxStream};
+use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
 use graphql_turbo_parser::types::OperationType;
 
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
-    Data, ErrorCode, Executor, ID, IntWidth, IntrospectionMode, QueryEnv, Request, Response,
-    SDLExportOptions, ScalarType, SchemaEnv, ServerError, ServerResult, SharedData, ValidationMode,
+    Data, ErrorCode, Executor, ID, InputValueError, IntWidth, IntrospectionMode, QueryEnv, Request,
+    Response, SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, ValidationMode,
     Value,
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
         Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
-        r#type::Type,
+        scalar::NATIVE, r#type::Type,
     },
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, IndexMap},
-    registry::Text,
-    registry::{MetaType, Registry},
+    int_width::InputRules,
+    registry::{MetaType, Registry, ScalarCheckFn, Text, scalar_check},
     schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
 };
 
@@ -36,7 +36,7 @@ pub struct SchemaBuilder {
     checks: Checks,
     error_mapper: Option<ErrorMapper>,
     enable_suggestions: bool,
-    int_width: IntWidth,
+    input: InputRules,
     introspection_mode: IntrospectionMode,
     enable_federation: bool,
     entity_resolver: Option<BoxResolverFn>,
@@ -199,13 +199,37 @@ impl SchemaBuilder {
     /// type still has the name `Int`, so typed clients that are generated from
     /// them store it in 32 bits, and may fail or cut off a larger number.
     /// JavaScript loses precision above 9007199254740991 (2^53 - 1). Use it where
-    /// all the clients are your own and expect such numbers. For others, a scalar
-    /// with a name of its own says what it is:
-    /// `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`. Those
-    /// always have all the bits of their type, whatever this is set to.
+    /// all the clients are your own and expect such numbers. For others, the
+    /// scalar [`Long`](crate::Long) says what it is. It always has 64 bits,
+    /// whatever this is set to, and so has a scalar of your own.
     #[must_use]
     pub fn int_width(mut self, int_width: IntWidth) -> Self {
-        self.int_width = int_width;
+        self.input.int_width = int_width;
+        self
+    }
+
+    /// Set how many bytes the text of an argument of the scalar
+    /// [`Bytes`](crate::Bytes) may stand for, default is 16 MiB.
+    ///
+    /// Text for more is refused before it is decoded. What a resolver returns has
+    /// no limit. The size of a request over HTTP has a limit of its own, which is
+    /// 16 MiB too: raise both.
+    #[must_use]
+    pub fn limit_decoded_bytes(mut self, max_bytes: u32) -> Self {
+        self.input.bytes = max_bytes;
+        self
+    }
+
+    /// Set how many digits an argument of the scalars
+    /// [`BigInt`](crate::BigInt) and [`BigDecimal`](crate::BigDecimal) may have,
+    /// default is 4,096.
+    ///
+    /// They are counted without an exponent, so `1e3` has four. What a resolver
+    /// returns has no limit.
+    #[cfg(feature = "big-numbers")]
+    #[must_use]
+    pub fn limit_big_number_digits(mut self, max_digits: u32) -> Self {
+        self.input.digits = max_digits;
         self
     }
 
@@ -262,7 +286,8 @@ impl SchemaBuilder {
         let mut registry = Registry {
             description: self.description,
             default_max_age: None,
-            int_width: self.int_width,
+            int_width: self.input.int_width,
+            input: self.input,
             uses_cache_control: false,
             types: Default::default(),
             directives: Default::default(),
@@ -288,21 +313,31 @@ impl SchemaBuilder {
         for ty in self.types.values() {
             ty.register(&mut registry)?;
         }
+        for (name, scalar) in NATIVE {
+            if !self.types.contains_key(*name) && registry.refers_to(name) {
+                let scalar = Type::Scalar(scalar());
+                scalar.register(&mut registry)?;
+                self.types.insert(Text::Borrowed(name), scalar);
+            }
+        }
         update_interface_possible_types(&mut self.types, &mut registry);
 
         // create system scalars
-        let scalars: [(&str, fn(&Value) -> bool); 5] = [
-            (
-                TypeRef::INT,
-                |value| matches!(value, Value::Number(n) if n.is_i64() || n.is_u64()),
-            ),
-            (TypeRef::FLOAT, <f64 as ScalarType>::is_valid),
-            (TypeRef::BOOLEAN, <bool as ScalarType>::is_valid),
-            (TypeRef::STRING, <String as ScalarType>::is_valid),
-            (TypeRef::ID, <ID as ScalarType>::is_valid),
+        // How wide an `Int` is, is checked where it is read and written.
+        let whole: ScalarCheckFn = Arc::new(|value| match value {
+            Value::Number(number) if !number.is_f64() => Ok(()),
+            _ => Err(InputValueError::refused(&"not a whole number")),
+        });
+        let scalars = [
+            (TypeRef::INT, Some(whole)),
+            (TypeRef::FLOAT, scalar_check::<f64>()),
+            (TypeRef::BOOLEAN, scalar_check::<bool>()),
+            (TypeRef::STRING, scalar_check::<String>()),
+            (TypeRef::ID, scalar_check::<ID>()),
         ];
-        for (name, is_valid) in scalars {
-            let scalar = Scalar::new(name).validator(is_valid);
+        for (name, validator) in scalars {
+            let mut scalar = Scalar::new(name);
+            scalar.validator = validator;
             self.types
                 .insert(Text::Borrowed(name), Type::Scalar(scalar));
         }
@@ -389,7 +424,7 @@ impl Schema {
             checks: Checks::default(),
             error_mapper: None,
             enable_suggestions: true,
-            int_width: IntWidth::default(),
+            input: InputRules::default(),
             introspection_mode: IntrospectionMode::Enabled,
             entity_resolver: None,
             enable_federation: false,
@@ -462,31 +497,23 @@ impl Schema {
         &self,
         env: &QueryEnv,
         root_value: &FieldValue<'static>,
-        execute_data: Option<Data>,
+        execute_data: Option<&Data>,
     ) -> Response {
         // execute
         let ctx = env.create_context(
             &self.0.env,
             None,
             &env.prepared.operation.node.selection_set,
-            execute_data.as_ref(),
+            execute_data,
         );
-        let res = match &env.prepared.operation.node.ty {
-            OperationType::Query => {
-                async move { self.query_root() }
-                    .and_then(|query_root| {
-                        resolve_container(self, query_root, &ctx, root_value, false)
-                    })
-                    .await
-            }
-            OperationType::Mutation => {
-                async move { self.mutation_root() }
-                    .and_then(|query_root| {
-                        resolve_container(self, query_root, &ctx, root_value, true)
-                    })
-                    .await
-            }
+        let (root, serial) = match &env.prepared.operation.node.ty {
+            OperationType::Query => (self.query_root(), false),
+            OperationType::Mutation => (self.mutation_root(), true),
             OperationType::Subscription => return no_stream(),
+        };
+        let res = match root {
+            Ok(root) => resolve_container(self, root, &ctx, root_value, serial).await,
+            Err(err) => Err(err),
         };
 
         let mut resp = match res {
@@ -524,8 +551,8 @@ impl Schema {
     }
 
     /// Execute a GraphQL query.
-    pub async fn execute(&self, request: impl Into<DynamicRequest>) -> Response {
-        self.execute_boxed(request.into()).await
+    pub fn execute(&self, request: impl Into<DynamicRequest>) -> BoxFuture<'_, Response> {
+        self.execute_boxed(request.into())
     }
 
     fn execute_boxed(&self, mut request: DynamicRequest) -> BoxFuture<'_, Response> {
@@ -569,9 +596,9 @@ impl Schema {
                 Ok(prepared) => prepared,
                 Err(refusal) => return refusal.into_response(),
             };
-            let (env, root_value) = (&env, &request.root_value);
-            let execute = move |execute_data| async move {
-                self.execute_once(env, root_value, execute_data)
+            let (env, root_value) = (&env, request.root_value());
+            let execute = move |execute_data: Option<Data>| async move {
+                self.execute_once(env, root_value, execute_data.as_ref())
                     .await
                     .cache_control(cache_control)
             };
@@ -598,7 +625,7 @@ impl Schema {
             let extensions = extensions.clone();
 
             asynk_strim::stream_fn(|mut yielder| async move {
-                let (env, _) = match prepare_request(
+                let (env, cache_control) = match prepare_request(
                     extensions,
                     &mut request.inner,
                     &schema.0.env.registry,
@@ -614,9 +641,18 @@ impl Schema {
                 };
 
                 if env.prepared.operation.node.ty != OperationType::Subscription {
-                    yielder
-                        .yield_item(schema.execute_once(&env, &request.root_value, None).await)
+                    let (env, schema, root_value) = (&env, &schema, request.root_value());
+                    let execute = move |execute_data: Option<Data>| async move {
+                        schema
+                            .execute_once(env, root_value, execute_data.as_ref())
+                            .await
+                            .cache_control(cache_control)
+                    };
+                    let response = env
+                        .extensions
+                        .execute(env.prepared.name.as_deref(), execute)
                         .await;
+                    yielder.yield_item(response).await;
                     return;
                 }
 
@@ -637,7 +673,7 @@ impl Schema {
                     None,
                 );
                 let mut streams = Vec::new();
-                subscription.collect_streams(&schema, &ctx, &mut streams, &request.root_value);
+                subscription.collect_streams(&schema, &ctx, &mut streams, request.root_value());
 
                 let mut stream = futures_util::stream::select_all(streams);
                 while let Some(resp) = stream.next().await {
@@ -666,8 +702,8 @@ impl Schema {
 }
 
 impl Executor for Schema {
-    async fn execute(&self, request: Request) -> Response {
-        Schema::execute(self, request).await
+    fn execute(&self, request: Request) -> impl Future<Output = Response> + Send {
+        Schema::execute(self, request)
     }
 
     fn execute_stream(
@@ -720,6 +756,21 @@ mod tests {
         PathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value,
         dynamic::*, extensions::*, value,
     };
+
+    #[tokio::test]
+    async fn the_future_of_a_request_is_small() {
+        let query =
+            Object::new("Query").field(Field::new("value", TypeRef::named(TypeRef::INT), |_| {
+                FieldFuture::new(async { Ok(Some(Value::from(100))) })
+            }));
+        let schema = Schema::build("Query", None, None)
+            .register(query)
+            .finish()
+            .unwrap();
+        // The bound is the one of a schema of types.
+        let size = size_of_val(&*schema.execute("{ value }"));
+        assert!(size <= 512, "{size} bytes");
+    }
 
     #[tokio::test]
     async fn basic_query() {
@@ -1210,6 +1261,21 @@ mod tests {
                 })
                 .finish()
                 .unwrap();
+
+            // One that is no subscription is executed like any other.
+            let mut stream = schema.execute_stream("query Abc { value1 }");
+            while stream.next().await.is_some() {}
+            let once = std::mem::take(&mut *calls.lock().await);
+            assert_eq!(
+                once[once.len() - 5..],
+                [
+                    "execute_start",
+                    "resolve_start",
+                    "resolve_end",
+                    "execute_end",
+                    "subscribe_end",
+                ]
+            );
 
             let mut stream = schema.execute_stream("subscription Abc { value }");
             while stream.next().await.is_some() {}

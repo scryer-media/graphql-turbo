@@ -16,8 +16,6 @@ mod string;
 #[cfg(feature = "chrono-tz")]
 mod chrono_tz;
 #[cfg(feature = "chrono")]
-mod date_text;
-#[cfg(feature = "chrono")]
 mod datetime;
 #[cfg(feature = "decimal")]
 mod decimal;
@@ -39,6 +37,8 @@ mod time_primitive_date_time;
 mod url;
 #[cfg(feature = "uuid")]
 mod uuid;
+
+pub(crate) use integers::{As, Bounds, check_whole, parse_whole};
 
 /// Text that a format may have failed to make, which is an error at the field.
 #[cfg(feature = "time")]

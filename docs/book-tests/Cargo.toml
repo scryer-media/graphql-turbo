@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 graphql-turbo = { path = "../..", features = [
     "apollo_tracing",
+    "big-numbers",
     "chrono",
     "chrono-duration",
     "dataloader",

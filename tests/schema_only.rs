@@ -244,10 +244,30 @@ impl Films {
     }
 }
 
+/// The scalars that come with the library.
+#[derive(SimpleObject, InputObject)]
+#[graphql(input_name = "ScalarsInput")]
+struct Scalars {
+    at: DateTime,
+    day: Date,
+    time: LocalTime,
+    length: Duration,
+    #[graphql(default_with = "Long(1 << 40)")]
+    size: Long,
+    key: Uuid,
+    data: Bytes,
+    more: Option<Json<Vec<i32>>>,
+}
+
 struct Search;
 
 #[Object]
 impl Search {
+    async fn scalars(&self, of: Scalars) -> Scalars {
+        let _ = service::count();
+        of
+    }
+
     async fn node(&self) -> Node {
         let _ = service::count();
         film().into()

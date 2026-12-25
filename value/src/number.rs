@@ -8,6 +8,8 @@ use std::{
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Visitor};
 
+use crate::SerializerError;
+
 /// A number: a signed integer, an unsigned integer or a finite float.
 ///
 /// Integers that fit in an `i64` or a `u64` are kept exactly. Any other number
@@ -145,6 +147,24 @@ macro_rules! from_signed {
 
 from_unsigned!(u8, u16, u32, u64, usize);
 from_signed!(i8, i16, i32, i64, isize);
+
+impl TryFrom<f64> for Number {
+    type Error = SerializerError;
+
+    #[inline]
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        Self::from_f64(value).ok_or_else(|| SerializerError::not_finite(value))
+    }
+}
+
+impl TryFrom<f32> for Number {
+    type Error = SerializerError;
+
+    #[inline]
+    fn try_from(value: f32) -> Result<Self, Self::Error> {
+        f64::from(value).try_into()
+    }
+}
 
 impl PartialEq for Number {
     fn eq(&self, other: &Self) -> bool {

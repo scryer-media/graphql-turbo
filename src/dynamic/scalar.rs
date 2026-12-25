@@ -1,15 +1,32 @@
 use std::{
-    fmt::{self, Debug},
+    fmt::{self, Debug, Display},
     sync::Arc,
 };
 
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
-    Value,
-    dynamic::SchemaError,
-    registry::Text,
-    registry::{MetaType, Registry, ScalarValidatorFn},
+    Date, DateTime, InputValueError, LocalTime, Value,
+    dynamic::{SchemaError, TypeRef},
+    registry::{MetaType, Registry, ScalarCheckFn, Text, scalar_check},
+    types::{NativeScalar, json},
 };
+
+/// The scalars of the library that a schema has without registering them, if it
+/// refers to them.
+pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] = &[
+    (TypeRef::DATE_TIME, Scalar::native::<DateTime>),
+    (TypeRef::DATE, Scalar::native::<Date>),
+    (TypeRef::LOCAL_TIME, Scalar::native::<LocalTime>),
+    (TypeRef::DURATION, Scalar::native::<crate::Duration>),
+    (TypeRef::UUID, Scalar::native::<crate::Uuid>),
+    (TypeRef::BYTES, Scalar::native::<crate::Bytes>),
+    (TypeRef::JSON, Scalar::json),
+    (TypeRef::LONG, Scalar::native::<crate::Long>),
+    #[cfg(feature = "big-numbers")]
+    (TypeRef::BIG_INT, Scalar::native::<crate::BigInt>),
+    #[cfg(feature = "big-numbers")]
+    (TypeRef::BIG_DECIMAL, Scalar::native::<crate::BigDecimal>),
+];
 
 /// A GraphQL scalar type
 ///
@@ -48,7 +65,7 @@ pub struct Scalar {
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) specified_by_url: Option<Text>,
-    pub(crate) validator: Option<ScalarValidatorFn>,
+    pub(crate) validator: Option<ScalarCheckFn>,
     inaccessible: bool,
     tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
@@ -84,16 +101,46 @@ impl Scalar {
         }
     }
 
+    /// A scalar of the library. All of a value is checked, since nothing else
+    /// reads it.
+    fn native<N: NativeScalar>() -> Self {
+        Self {
+            name: Text::Borrowed(N::NAME),
+            description: Some(Text::Borrowed(N::DESCRIPTION)),
+            specified_by_url: N::SPECIFIED_BY_URL.map(Text::Borrowed),
+            validator: scalar_check::<N>(),
+            ..Self::new(N::NAME)
+        }
+    }
+
+    /// The scalar of [`Json`](crate::Json), which takes any value.
+    fn json() -> Self {
+        Self::new(json::NAME).description(json::DESCRIPTION)
+    }
+
     impl_set_description!();
     impl_set_inaccessible!();
     impl_set_tags!();
     impl_directive!();
 
-    /// Set the validator
-    #[inline]
-    pub fn validator(self, validator: impl Fn(&Value) -> bool + Send + Sync + 'static) -> Self {
+    /// Set what says why a value is not one of the scalar.
+    ///
+    /// ```
+    /// use graphql_turbo::{Value, dynamic::Scalar};
+    ///
+    /// let even = Scalar::new("Even").validator(|value| match value {
+    ///     Value::Number(number) if number.as_i64().is_some_and(|n| n % 2 == 0) => Ok(()),
+    ///     _ => Err("only even numbers"),
+    /// });
+    /// ```
+    pub fn validator<E: Display>(
+        self,
+        validator: impl Fn(&Value) -> Result<(), E> + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            validator: Some(Arc::new(validator)),
+            validator: Some(Arc::new(move |value| {
+                validator(value).map_err(|reason| InputValueError::refused(&reason))
+            })),
             ..self
         }
     }
@@ -101,7 +148,7 @@ impl Scalar {
     #[inline]
     pub(crate) fn validate(&self, value: &Value) -> bool {
         match &self.validator {
-            Some(validator) => (validator)(value),
+            Some(validator) => validator(value).is_ok(),
             None => true,
         }
     }
@@ -127,13 +174,14 @@ impl Scalar {
             MetaType::Scalar {
                 name: self.name.clone(),
                 description: self.description.clone(),
-                is_valid: self.validator.clone(),
+                check: self.validator.clone(),
                 visible: None,
                 inaccessible: self.inaccessible,
                 tags: self.tags.clone(),
                 specified_by_url: self.specified_by_url.clone(),
                 directive_invocations: to_meta_directive_invocation(self.directives.clone()),
                 requires_scopes: self.requires_scopes.clone(),
+                rust_typename: None,
             },
         );
         Ok(())

@@ -1,4 +1,4 @@
-use crate::{InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
 
 /// Any scalar (For [Apollo Federation](https://www.apollographql.com/docs/apollo-server/federation/introduction))
 ///
@@ -15,8 +15,8 @@ impl ScalarType for Any {
         Ok(Self(value))
     }
 
-    fn is_valid(_value: &Value) -> bool {
-        true
+    fn check(_value: &Value) -> Result<(), InputValueError<Self>> {
+        Ok(())
     }
 
     fn to_value(&self) -> Value {
