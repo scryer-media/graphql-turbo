@@ -42,7 +42,7 @@ fn mixed_stream<'a>(
             match select(input.next(), &mut heartbeat).await {
                 Either::Left((Some(resp), _)) => {
                     yielder.yield_item(PART_HEADER.clone()).await;
-                    yielder.yield_item(Bytes::from(resp.to_json())).await;
+                    yielder.yield_item(Bytes::from(resp.into_json_text())).await;
                     yielder.yield_item(CRLF.clone()).await;
                 }
                 Either::Left((None, _)) => break,

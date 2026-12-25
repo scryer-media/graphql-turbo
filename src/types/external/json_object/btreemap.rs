@@ -1,7 +1,6 @@
 use std::{borrow::Cow, collections::BTreeMap, fmt::Display, str::FromStr};
 
 use graphql_turbo_value::{from_value, to_value};
-use indexmap::IndexMap;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
@@ -56,7 +55,7 @@ where
     }
 
     fn to_value(&self) -> Value {
-        let mut map = IndexMap::new();
+        let mut map = crate::hash::map();
         for (name, value) in self {
             map.insert(
                 Name::new(name.to_string()),

@@ -21,6 +21,7 @@ use crate::{
     document_cache::{KnownDocument, selected_operation},
     parser::types::ExecutableDocument,
     registry::Registry,
+    schema::Checks,
 };
 
 /// Validation results.
@@ -75,10 +76,10 @@ pub(crate) fn check_rules(
     doc: &ExecutableDocument,
     variables: Option<&Variables>,
     operation_name: Option<&str>,
-    mode: ValidationMode,
-    limits: &Limits,
+    checks: &Checks,
     known: Option<&KnownDocument>,
 ) -> Result<Checked, Vec<ServerError>> {
+    let limits = &checks.limits;
     // Without an operation there is an error once it is to be prepared.
     let operation = selected_operation(doc, operation_name);
     let costs_known = known
@@ -118,40 +119,14 @@ pub(crate) fn check_rules(
     };
     limits.check(&costs, is_exact).map_err(|err| vec![err])?;
 
-    match (mode, known) {
+    match (checks.validation_mode, known) {
         (_, Some(_)) if is_sure => {}
         (_, Some(_)) => {
             // The one rule that reads the values of variables.
             let mut visitor = VisitorNil.with(rules::ArgumentsOfCorrectType::default());
             visit(&mut visitor, &mut ctx, doc);
         }
-        (ValidationMode::Strict, None) => {
-            let mut visitor = VisitorNil
-                .with(rules::ArgumentsOfCorrectType::default())
-                .with(rules::DefaultValuesOfCorrectType)
-                .with(rules::FieldsOnCorrectType)
-                .with(rules::FragmentsOnCompositeTypes)
-                .with(rules::KnownArgumentNames::default())
-                .with(rules::NoFragmentCycles)
-                .with(rules::KnownFragmentNames)
-                .with(rules::KnownTypeNames)
-                .with(rules::NoUndefinedVariables)
-                .with(rules::NoUnusedFragments)
-                .with(rules::NoUnusedVariables)
-                .with(rules::UniqueArgumentNames::default())
-                .with(rules::UniqueVariableNames::default())
-                .with(rules::VariablesAreInputTypes)
-                .with(rules::VariableInAllowedPosition)
-                .with(rules::ScalarLeafs)
-                .with(rules::PossibleFragmentSpreads)
-                .with(rules::ProvidedNonNullArguments)
-                .with(rules::KnownDirectives)
-                .with(rules::DirectivesUnique)
-                .with(rules::OverlappingFieldsCanBeMerged::default())
-                .with(rules::SingleRootField)
-                .with(rules::UploadFile);
-            visit(&mut visitor, &mut ctx, doc);
-        }
+        (ValidationMode::Strict, None) => visit_all_rules(&mut ctx, doc),
         (ValidationMode::Fast, None) => {
             let mut visitor = VisitorNil
                 .with(rules::NoFragmentCycles)
@@ -161,6 +136,69 @@ pub(crate) fn check_rules(
         }
     }
 
+    if variables.is_some() {
+        ctx.append_errors(cost_errors);
+    }
+    Ok(Checked {
+        costs,
+        misfits: outcome(ctx, limits)?,
+    })
+}
+
+/// Checks a document against the schema, for any request: what depends on the
+/// values of variables is left out, and so is the limit of the complexity.
+#[cfg(feature = "persisted-queries")]
+pub(crate) fn check_document(
+    registry: &Registry,
+    doc: &ExecutableDocument,
+    checks: &Checks,
+) -> Result<Misfits, Vec<ServerError>> {
+    let mut ctx = VisitorContext::new(registry, doc, None, None);
+    let limits = Limits {
+        complexity: None,
+        ..checks.limits
+    };
+    ctx.max_errors = limits.errors;
+    ctx.max_comparisons = limits.comparisons;
+    for (_, operation) in doc.operations.iter() {
+        costs::calculate(&ctx, operation, &limits)
+            .and_then(|costs| limits.check(&costs.result, false))
+            .map_err(|err| vec![err])?;
+    }
+    visit_all_rules(&mut ctx, doc);
+    outcome(ctx, &limits)
+}
+
+fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
+    let mut visitor = VisitorNil
+        .with(rules::ArgumentsOfCorrectType::default())
+        .with(rules::DefaultValuesOfCorrectType)
+        .with(rules::FieldsOnCorrectType)
+        .with(rules::FragmentsOnCompositeTypes)
+        .with(rules::KnownArgumentNames::default())
+        .with(rules::NoFragmentCycles)
+        .with(rules::KnownFragmentNames)
+        .with(rules::KnownTypeNames)
+        .with(rules::NoUndefinedVariables)
+        .with(rules::NoUnusedFragments)
+        .with(rules::NoUnusedVariables)
+        .with(rules::UniqueArgumentNames::default())
+        .with(rules::UniqueVariableNames::default())
+        .with(rules::VariablesAreInputTypes)
+        .with(rules::VariableInAllowedPosition)
+        .with(rules::ScalarLeafs)
+        .with(rules::PossibleFragmentSpreads)
+        .with(rules::ProvidedNonNullArguments)
+        .with(rules::KnownDirectives)
+        .with(rules::DirectivesUnique)
+        .with(rules::OverlappingFieldsCanBeMerged::default())
+        .with(rules::SingleRootField)
+        .with(rules::UploadFile);
+    visit(&mut visitor, ctx, doc);
+}
+
+/// What the rules found.
+fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<ServerError>> {
     if ctx.reached.is_exhausted {
         return Err(vec![ServerError::coded(
             ErrorCode::ValidationFailed,
@@ -178,10 +216,8 @@ pub(crate) fn check_rules(
             .with_limit(limits.comparisons, None),
         ]);
     }
-    if variables.is_some() {
-        ctx.append_errors(cost_errors);
-    }
     let is_stopped = ctx.is_stopped();
+    let misfits = ctx.misfits;
     let mut errors = ctx.errors.into_iter().map(Into::into).collect::<Vec<_>>();
     if is_stopped {
         errors.push(
@@ -193,13 +229,11 @@ pub(crate) fn check_rules(
             .with_limit(limits.errors, None),
         );
     }
-    if !errors.is_empty() {
-        return Err(errors);
+    if errors.is_empty() {
+        Ok(misfits)
+    } else {
+        Err(errors)
     }
-    Ok(Checked {
-        costs,
-        misfits: ctx.misfits,
-    })
 }
 
 #[cfg(test)]
@@ -215,6 +249,51 @@ mod tests {
             types::{Directive, Field, VariableDefinition},
         },
     };
+
+    /// The numbers from 0 to 9, not in order.
+    const ORDER: [usize; 10] = [7, 2, 9, 4, 1, 6, 3, 8, 5, 0];
+
+    #[test]
+    fn errors_follow_the_order_of_the_document() {
+        let mut query = String::new();
+        let mut unused_fragments = Vec::new();
+        let mut unused_variables = Vec::new();
+        let mut undefined_variables = Vec::new();
+        let mut wrong_variables = Vec::new();
+        for at in ORDER {
+            query += &format!(
+                "fragment F{at} on Dog {{ name }} \
+                 query Q{at}($z{at}: Int, $y{at}: Int, $w{at}: Int) \
+                 {{ dog {{ isHousetrained(atOtherHomes: $w{at}) a: name @skip(if: $u{at}) }} }} "
+            );
+            unused_fragments.push(format!("Fragment \"F{at}\" is never used"));
+            for name in ["z", "y"] {
+                unused_variables.push(format!(
+                    "Variable \"${name}{at}\" is not used by operation \"Q{at}\""
+                ));
+            }
+            undefined_variables.push(format!(
+                "Variable \"$u{at}\" is not defined by operation \"Q{at}\""
+            ));
+            wrong_variables.push(format!(
+                "Variable \"w{at}\" of type \"Int\" used in position expecting type \"Boolean!\""
+            ));
+        }
+        let query = parse_query(&query).unwrap();
+        macro_rules! errors {
+            ($rule:expr) => {{
+                let errors = super::test_harness::validate(&query, || $rule).unwrap_err();
+                errors
+                    .into_iter()
+                    .map(|err| err.message)
+                    .collect::<Vec<_>>()
+            }};
+        }
+        assert_eq!(errors!(rules::NoUnusedFragments), unused_fragments);
+        assert_eq!(errors!(rules::NoUnusedVariables), unused_variables);
+        assert_eq!(errors!(rules::NoUndefinedVariables), undefined_variables);
+        assert_eq!(errors!(rules::VariableInAllowedPosition), wrong_variables);
+    }
 
     struct Query;
 

@@ -185,7 +185,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                         name: #gql_typename,
                         description: #desc,
                         input_fields: {
-                            let mut fields = #crate_name::indexmap::IndexMap::new();
+                            let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },
@@ -249,7 +249,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                         name: ::std::borrow::Cow::Borrowed(name),
                         description: #desc,
                         input_fields: {
-                            let mut fields = #crate_name::indexmap::IndexMap::new();
+                            let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },

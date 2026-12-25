@@ -1,9 +1,8 @@
-use std::{collections::HashSet, fmt, fmt::Debug, sync::Arc};
+use std::{fmt, fmt::Debug, sync::Arc};
 
 use futures_util::{
     Future, FutureExt, Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream,
 };
-use indexmap::IndexMap;
 
 use super::insert;
 use crate::{
@@ -14,6 +13,7 @@ use crate::{
         resolve::{collect_fields, resolve},
     },
     extensions::ResolveInfo,
+    hash::{HashSet, IndexMap},
     registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry},
     subscription::BoxFieldStream,
@@ -151,7 +151,7 @@ impl Subscription {
                 at: format!("{}.{name}", self.name),
             });
         }
-        let mut fields = IndexMap::new();
+        let mut fields = IndexMap::default();
 
         for field in self.fields.values() {
             if let Some(argument) = &field.duplicate {
@@ -159,7 +159,7 @@ impl Subscription {
                     at: format!("{}.{}({argument}:)", self.name, field.name),
                 });
             }
-            let mut args = IndexMap::new();
+            let mut args = IndexMap::default();
 
             for argument in field.arguments.values() {
                 args.insert(argument.name.clone(), argument.to_meta_input_value());
@@ -221,9 +221,13 @@ impl Subscription {
         streams: &mut Vec<BoxFieldStream<'a>>,
         root_value: &'a FieldValue<'static>,
     ) {
-        let mut grouped_fields = IndexMap::new();
-        if let Err(err) = collect_fields(&mut grouped_fields, &self.name, ctx, &mut HashSet::new())
-        {
+        let mut grouped_fields = IndexMap::default();
+        if let Err(err) = collect_fields(
+            &mut grouped_fields,
+            &self.name,
+            ctx,
+            &mut HashSet::default(),
+        ) {
             streams.push(
                 futures_util::stream::once(async move { Response::from_request_errors(vec![err]) })
                     .boxed(),
@@ -318,7 +322,7 @@ impl Subscription {
 
                                     let mut response = match value {
                                         Ok(value) => {
-                                            let mut map = IndexMap::new();
+                                            let mut map = IndexMap::default();
                                             map.insert(
                                                 field_name.clone(),
                                                 value.unwrap_or_default(),
@@ -336,7 +340,7 @@ impl Subscription {
                             let resp = ctx_field
                                 .query_env
                                 .extensions
-                                .execute(ctx_field.query_env.operation_name.as_deref(), f)
+                                .execute(ctx_field.query_env.prepared.name.as_deref(), f)
                                 .await;
                             yielder.yield_ok(resp).await;
                         }

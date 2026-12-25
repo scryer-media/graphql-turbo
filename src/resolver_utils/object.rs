@@ -1,5 +1,4 @@
-use indexmap::IndexMap;
-
+use crate::hash::IndexMap;
 use crate::{
     Context, ErrorCode, InputType, Name, ServerError, ServerResult, Value,
     resolver_utils::ContainerType,

@@ -1,13 +1,12 @@
 use std::{
     cell::Cell,
-    collections::HashMap,
     fmt::{self, Display, Formatter},
     sync::LazyLock,
 };
 
 use graphql_turbo_value::{ConstValue, Value};
-use indexmap::IndexMap;
 
+use crate::hash::IndexMap;
 use crate::{
     ErrorCode, InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
     context::Argument,
@@ -85,7 +84,7 @@ pub struct VisitorContext<'a> {
     known_fields: Memo<'a, MetaField, 64>,
     /// Whether the argument or input field that is visited has a default.
     pub(crate) has_default: bool,
-    fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+    fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
 }
 
 /// What was found by its name, for the names that were looked for last. A document

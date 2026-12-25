@@ -1,12 +1,8 @@
 //! Whether a schema is valid, section 3 of the specification.
 
-use std::{
-    collections::HashMap,
-    fmt::{self, Display, Formatter},
-};
+use std::fmt::{self, Display, Formatter};
 
-use indexmap::{IndexMap, IndexSet};
-
+use crate::hash::{HashMap, IndexMap, IndexSet};
 use crate::{
     Value as ConstValue,
     parser::{parse_const_value, types::OperationType},
@@ -755,7 +751,7 @@ impl Registry {
             _ => None,
         };
         // Whether all that an input object leads to is known to end.
-        let mut ends: HashMap<&str, bool> = HashMap::new();
+        let mut ends: HashMap<&str, bool> = HashMap::default();
         for name in self.types.keys() {
             let mut path = Vec::new();
             if !ends.contains_key(name.as_ref())
@@ -797,7 +793,7 @@ impl Registry {
     /// is gone into once.
     fn check_default_cycles(&self) -> Result {
         // Whether all that a default leads to is known to end.
-        let mut ends: HashMap<Coordinate<'_>, bool> = HashMap::new();
+        let mut ends: HashMap<Coordinate<'_>, bool> = HashMap::default();
         for (name, ty) in &self.types {
             let MetaType::InputObject { input_fields, .. } = ty else {
                 continue;

@@ -11,7 +11,7 @@ use graphql_turbo_value::Name;
 fn syntax_error<T: std::fmt::Debug>(
     text: &str,
     result: Result<T, Error>,
-) -> (SyntaxError, (usize, usize)) {
+) -> (SyntaxError, (u32, u32)) {
     match result {
         Err(Error::Syntax { kind, pos }) => (kind, (pos.line, pos.column)),
         other => panic!("{text}: {other:?}"),
@@ -19,12 +19,12 @@ fn syntax_error<T: std::fmt::Debug>(
 }
 
 #[track_caller]
-fn query_error(text: &str) -> (SyntaxError, (usize, usize)) {
+fn query_error(text: &str) -> (SyntaxError, (u32, u32)) {
     syntax_error(text, parse_query(text))
 }
 
 #[track_caller]
-fn schema_error(text: &str) -> (SyntaxError, (usize, usize)) {
+fn schema_error(text: &str) -> (SyntaxError, (u32, u32)) {
     syntax_error(text, parse_schema(text))
 }
 
@@ -32,7 +32,7 @@ fn unexpected(expected: Expected, found: Option<char>) -> SyntaxError {
     SyntaxError::Unexpected { expected, found }
 }
 
-fn pos(line: usize, column: usize) -> Pos {
+fn pos(line: u32, column: u32) -> Pos {
     Pos { line, column }
 }
 
@@ -125,6 +125,7 @@ fn unexpected_in_documents_of_the_type_system() {
         ("extendtype A @b", 1, TypeSystemDefinition, Some('e')),
         ("\"a\"", 4, DescribedDefinition, None),
         ("\"a\" \"b\" type A", 5, DescribedDefinition, Some('"')),
+        ("\"a\" extend schema @b", 5, DescribedDefinition, Some('e')),
         ("\"a\" extend type A @b", 5, DescribedDefinition, Some('e')),
         ("extend", 7, ExtendedDefinition, None),
         ("extend extend type A", 8, ExtendedDefinition, Some('e')),
@@ -229,7 +230,7 @@ fn reserved_names() {
 
 /// The error of a value, and how far from its begin it is.
 #[track_caller]
-fn value_error(value: &str) -> (SyntaxError, usize) {
+fn value_error(value: &str) -> (SyntaxError, u32) {
     let (kind, (line, column)) = query_error(&format!("{{\r\n a(b:\u{feff}{value})}}"));
     // The same in the other kind of document.
     let schema = schema_error(&format!("input A {{\n b :C={value}}}"));

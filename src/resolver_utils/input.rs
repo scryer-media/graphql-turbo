@@ -4,8 +4,7 @@
 
 use std::borrow::Cow;
 
-use indexmap::IndexMap;
-
+use crate::hash::IndexMap;
 use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts};
 
 /// An input object that is being read. It keeps the first error, after which
@@ -30,7 +29,7 @@ pub fn input_fields(
     let (values, error) = match value.unwrap_or_default() {
         Value::Object(values) => (values, None),
         value => (
-            IndexMap::new(),
+            IndexMap::default(),
             Some(InputErrorParts::expected_type(type_name, value)),
         ),
     };
@@ -122,7 +121,7 @@ pub struct InputValues(IndexMap<Name, Value>);
 /// Starts an input object's value.
 #[doc(hidden)]
 pub fn input_values() -> InputValues {
-    InputValues(IndexMap::new())
+    InputValues(IndexMap::default())
 }
 
 impl InputValues {

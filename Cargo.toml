@@ -14,11 +14,10 @@ repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0"
 
 [features]
-apollo_persisted_queries = ["dep:scc", "dep:sha2"]
 apollo_tracing = ["dep:chrono"]
 chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono", "dep:iso8601"]
-dataloader = ["dep:foldhash"]
+dataloader = []
 decimal = ["dep:rust_decimal"]
 default = ["serde_json"]
 log = ["dep:log"]
@@ -36,6 +35,12 @@ uuid = ["dep:uuid"]
 tracing = ["dep:tracing", "dep:tracing-futures"]
 dynamic-schema = []
 graphiql = []
+# What the hash tables hash with instead of foldhash. If both are enabled, it is
+# SipHash of the standard library.
+hash-rapidhash = ["graphql-turbo-value/hash-rapidhash"]
+hash-siphash = ["graphql-turbo-value/hash-siphash"]
+# Run queries by their hash, or only those of a list.
+persisted-queries = ["dep:sha2"]
 raw_value = ["serde_json", "graphql-turbo-value/raw_value"]
 # JSON is read and written with one of these two, and with sonic-rs if both are
 # enabled. The first one also brings the conversions from and to its types.
@@ -46,6 +51,11 @@ sonic-rs = ["graphql-turbo-value/sonic-rs"]
 [[bench]]
 harness = false
 name = "static_schema"
+
+[[bench]]
+harness = false
+name = "request_stages"
+required-features = ["chrono", "dataloader", "tokio"]
 
 [dependencies]
 graphql-turbo-derive.workspace = true
@@ -67,7 +77,7 @@ num-traits = "0.2.18"
 pin-project-lite = "0.2.14"
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
-base64 = "0.22.0"
+base64-simd = "0.8.0"
 http.workspace = true
 rustc-hash = "2.1.1"
 
@@ -101,9 +111,7 @@ tempfile = { version = "3.10.1", optional = true }
 
 # Non-feature optional dependencies
 blocking = { version = "1.6.1", optional = true }
-foldhash = { version = "0.2.0", optional = true, features = ["std"] }
-sha2 = { version = "0.10.8", optional = true }
-scc = { version = "3.4.13", optional = true }
+sha2 = { version = "0.11.3", optional = true }
 
 [dev-dependencies]
 futures-channel = { version = "0.3.30", features = ["sink"] }

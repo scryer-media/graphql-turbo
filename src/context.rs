@@ -2,7 +2,6 @@
 
 use std::{
     any::{Any, TypeId},
-    collections::HashMap,
     fmt::{self, Debug, Display, Formatter},
     ops::Deref,
     sync::{Arc, Mutex},
@@ -10,8 +9,7 @@ use std::{
 
 use graphql_turbo_parser::types::ConstDirective;
 use graphql_turbo_value::{Value as InputValue, Variables};
-use indexmap::IndexMap;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use serde::{
     Serialize,
     ser::{SerializeSeq, Serializer},
@@ -23,6 +21,7 @@ use crate::{
     document_cache::Prepared,
     error::input_server_error,
     extensions::Extensions,
+    hash::IndexMap,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
 };
@@ -79,6 +78,33 @@ impl Data {
 impl Debug for Data {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         f.debug_tuple("Data").finish()
+    }
+}
+
+/// The data of a connection or a request, for all that runs for it. Most have
+/// none, which takes no memory.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct SharedData(Option<Arc<Data>>);
+
+impl Deref for SharedData {
+    type Target = Data;
+
+    fn deref(&self) -> &Data {
+        static NONE: Data = Data(FxHashMap::with_hasher(FxBuildHasher));
+        self.0.as_deref().unwrap_or(&NONE)
+    }
+}
+
+impl From<Data> for SharedData {
+    fn from(data: Data) -> Self {
+        Self((!data.is_empty()).then(|| Arc::new(data)))
+    }
+}
+
+impl From<Arc<Data>> for SharedData {
+    fn from(data: Arc<Data>) -> Self {
+        Self((!data.is_empty()).then_some(data))
     }
 }
 
@@ -250,12 +276,10 @@ pub struct ContextBase<'a, T> {
 pub struct QueryEnvInner {
     pub extensions: Extensions,
     pub variables: Variables,
-    pub operation_name: Option<String>,
     pub prepared: Prepared,
     pub uploads: Vec<Arc<UploadValue>>,
-    pub session_data: Arc<Data>,
-    pub query_data: Arc<Data>,
-    pub http_headers: Mutex<http::HeaderMap>,
+    /// Most requests set none, so there is only a pointer until one does.
+    pub http_headers: Mutex<Option<Box<http::HeaderMap>>>,
     pub introspection_mode: IntrospectionMode,
     pub errors: Mutex<Vec<ServerError>>,
 }
@@ -269,6 +293,14 @@ impl Deref for QueryEnv {
 
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+impl QueryEnvInner {
+    /// The headers that the resolvers set, which are the ones of the response.
+    pub(crate) fn take_http_headers(&self) -> http::HeaderMap {
+        let headers = self.http_headers.lock().unwrap().take();
+        headers.map_or_else(Default::default, |headers| *headers)
     }
 }
 
@@ -428,8 +460,7 @@ impl<'a, T> ContextBase<'a, T> {
         self.execute_data
             .as_ref()
             .and_then(|execute_data| execute_data.get(&TypeId::of::<D>()))
-            .or_else(|| self.query_env.query_data.0.get(&TypeId::of::<D>()))
-            .or_else(|| self.query_env.session_data.0.get(&TypeId::of::<D>()))
+            .or_else(|| self.query_env.extensions.data(&TypeId::of::<D>()))
             .or_else(|| self.schema_env.data.0.get(&TypeId::of::<D>()))
             .and_then(|d| d.downcast_ref::<D>())
     }
@@ -464,7 +495,8 @@ impl<'a, T> ContextBase<'a, T> {
             .http_headers
             .lock()
             .unwrap()
-            .contains_key(key)
+            .as_ref()
+            .is_some_and(|headers| headers.contains_key(key))
     }
 
     /// Sets a HTTP header to response.
@@ -518,6 +550,7 @@ impl<'a, T> ContextBase<'a, T> {
                 .http_headers
                 .lock()
                 .unwrap()
+                .get_or_insert_default()
                 .insert(name, value)
         } else {
             None
@@ -569,6 +602,7 @@ impl<'a, T> ContextBase<'a, T> {
                 .http_headers
                 .lock()
                 .unwrap()
+                .get_or_insert_default()
                 .append(name, value)
         } else {
             false
@@ -677,7 +711,7 @@ impl QueryEnv {
 
     /// All arguments as one object.
     fn arguments_as_object(&self, arguments: &Arguments) -> ServerResult<Option<Value>> {
-        let mut object = IndexMap::new();
+        let mut object = IndexMap::default();
         for (name, value) in arguments {
             // Skip omitted variable-backed arguments so input objects can observe
             // `Undefined`.
@@ -749,7 +783,8 @@ fn resolve_input_value(
             Some(Value::List(resolved_items))
         }
         InputValue::Object(object) => {
-            let mut resolved_object = IndexMap::with_capacity(object.len());
+            let mut resolved_object =
+                IndexMap::with_capacity_and_hasher(object.len(), Default::default());
             for (name, value) in object {
                 // Omit object fields whose variables were not provided.
                 if let Some(value) = resolve_input_value(value, pos, variable)? {
@@ -911,7 +946,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
 /// Selection field.
 #[derive(Clone, Copy)]
 pub struct SelectionField<'a> {
-    pub(crate) fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+    pub(crate) fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     pub(crate) field: &'a Field,
     pub(crate) context: &'a Context<'a>,
 }
@@ -996,7 +1031,7 @@ impl Debug for SelectionField<'_> {
 }
 
 struct SelectionFieldsIter<'a> {
-    fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+    fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     iter: Vec<std::slice::Iter<'a, Positioned<Selection>>>,
     context: &'a Context<'a>,
 }

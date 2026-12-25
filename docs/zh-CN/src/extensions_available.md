@@ -7,28 +7,6 @@
 
 `Analyzer` 扩展将在每个响应的扩展中输出 `complexity` 和 `depth` 字段。
 
-## Apollo Persisted Queries
-*Available in the repository*
-
-要提高大型查询的性能，你可以启用此扩展，每个查询语句都将与一个唯一 ID 相关联，因此客户端可以直接发送此 ID 查询以减少请求的大小。
-
-这个扩展不会强迫你使用一些缓存策略，你可以选择你想要的缓存策略，你只需要实现 `CacheStorage` trait：
-
-```rust
-# extern crate graphql_turbo;
-# use graphql_turbo::*;
-pub trait CacheStorage: Send + Sync + Clone + 'static {
-    /// Load the query by `key`.
-    fn get(&self, key: String) -> impl Future<Output = Option<String>> + Send;
-    /// Save the query by `key`.
-    fn set(&self, key: String, query: String) -> impl Future<Output = ()> + Send;
-}
-```
-
-查询通过验证之后才会保存。如果没有与哈希对应的已保存查询，错误的扩展信息中会有代码 `PERSISTED_QUERY_NOT_FOUND`，客户端随后会重新发送查询。没有启用此扩展的服务器会返回 `PERSISTED_QUERY_NOT_SUPPORTED`。
-
-References: [Apollo doc - Persisted Queries](https://www.apollographql.com/docs/react/api/link/persisted-queries/)
-
 ## Apollo Tracing
 *Available in the repository*
 

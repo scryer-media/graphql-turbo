@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::num::NonZeroUsize;
 
 use graphql_turbo::*;
 
@@ -473,7 +472,7 @@ async fn test_variable_of_another_type_than_its_position() {
             response.errors[0].message,
             format!(r#"Variable "v" of type "{ty}" used in position expecting type "Int!""#),
         );
-        let positions = [7, 15 + ty.len()];
+        let positions = [7, 15 + ty.len() as u32];
         let columns = response.errors[0].locations.iter().map(|pos| pos.column);
         assert_eq!(columns.collect::<Vec<_>>(), positions);
     }
@@ -516,7 +515,7 @@ pub async fn test_variables_are_checked_against_their_types() {
             let mut schema =
                 Schema::build(Query, EmptyMutation, EmptySubscription).validation_mode(mode);
             if cached {
-                schema = schema.document_cache(NonZeroUsize::MIN.saturating_add(7));
+                schema = schema.document_cache(DocumentCacheOptions::default());
             }
             let schema = schema.finish().unwrap();
             let execute = |query: &str, variables| {
@@ -673,7 +672,7 @@ pub async fn test_order_of_the_errors_of_variables() {
     for cached in [false, true] {
         let mut schema = Schema::build(Query, EmptyMutation, EmptySubscription).limit_depth(1);
         if cached {
-            schema = schema.document_cache(NonZeroUsize::MIN);
+            schema = schema.document_cache(DocumentCacheOptions::default());
         }
         let schema = schema.finish().unwrap();
         let execute = |query: &str, variables| {

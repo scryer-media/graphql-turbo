@@ -218,7 +218,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                             name: #gql_typename,
                             description: #desc,
                             possible_types: {
-                                let mut possible_types = #crate_name::indexmap::IndexSet::new();
+                                let mut possible_types = #crate_name::hash::set();
                                 #(#possible_types)*
                                 possible_types
                             },
@@ -362,7 +362,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                                 name: ::std::borrow::Cow::Borrowed(#gql_typename),
                                 description: #desc,
                                 possible_types: {
-                                    let mut possible_types = #crate_name::indexmap::IndexSet::new();
+                                    let mut possible_types = #crate_name::hash::set();
                                     #(#possible_types)*
                                     possible_types
                                 },

@@ -116,6 +116,13 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
 
     /// The next piece of the content of this part.
     pub(super) async fn chunk(&mut self) -> Result<Option<&[u8]>, ParseRequestError> {
+        self.chunk_within(self.options.max_file_size).await
+    }
+
+    async fn chunk_within(
+        &mut self,
+        max: Option<usize>,
+    ) -> Result<Option<&[u8]>, ParseRequestError> {
         let State::Content { size } = self.state else {
             return Ok(None);
         };
@@ -124,7 +131,7 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
             return Ok(None);
         };
         let size = size.saturating_add(range.len());
-        if let Some(max) = self.options.max_file_size
+        if let Some(max) = max
             && size > max
         {
             return Err(ParseRequestError::PayloadTooLarge(max));
@@ -133,13 +140,10 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
         Ok(Some(&self.buffer[range]))
     }
 
-    /// The rest of the content of this part, if it is no more than `max` bytes.
+    /// The content of this part, which is no file, if it is no more than `max` bytes.
     pub(super) async fn content(&mut self, max: usize) -> Result<Vec<u8>, ParseRequestError> {
         let mut content = Vec::new();
-        while let Some(chunk) = self.chunk().await? {
-            if chunk.len() > max.saturating_sub(content.len()) {
-                return Err(ParseRequestError::PayloadTooLarge(max));
-            }
+        while let Some(chunk) = self.chunk_within(Some(max)).await? {
             content.extend_from_slice(chunk);
         }
         Ok(content)
@@ -431,7 +435,11 @@ mod tests {
         let mut reader = MultipartReader::new(Chunks { body, chunk }, boundary, options)?;
         let mut parts = Vec::new();
         while let Some(part) = reader.next_part().await? {
-            parts.push((part, reader.content(usize::MAX).await?));
+            let mut content = Vec::new();
+            while let Some(chunk) = reader.chunk().await? {
+                content.extend_from_slice(chunk);
+            }
+            parts.push((part, content));
             // Reading on after the end of a part does nothing.
             assert!(reader.chunk().await?.is_none());
         }

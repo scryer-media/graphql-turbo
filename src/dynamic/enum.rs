@@ -1,6 +1,5 @@
-use indexmap::IndexMap;
-
 use super::{Directive, directive::to_meta_directive_invocation, insert};
+use crate::hash::IndexMap;
 use crate::{
     dynamic::SchemaError,
     registry::Text,
@@ -111,7 +110,7 @@ impl Enum {
                 at: format!("{}.{name}", self.name),
             });
         }
-        let mut enum_values = IndexMap::new();
+        let mut enum_values = IndexMap::default();
 
         for item in self.enum_values.values() {
             enum_values.insert(

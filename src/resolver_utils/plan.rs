@@ -1,15 +1,13 @@
-use std::{
-    collections::HashSet,
-    sync::atomic::{AtomicBool, AtomicUsize},
-};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use graphql_turbo_value::Key;
-use indexmap::IndexMap;
 
+use crate::hash::HashSet;
 use crate::{
     Context, ContextBase, Data, ErrorCode, Name, Positioned, QueryPathNode, QueryPathSegment,
     SchemaEnv, ServerError, ServerResult,
     context::QueryEnv,
+    hash::IndexMap,
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{Plan, PlannedField, Source},
@@ -88,11 +86,16 @@ impl<'a> WriteScope<'a> {
         type_name: &str,
         object: &dyn ContainerType,
     ) -> ServerResult<Plan> {
-        let mut selected = IndexMap::new();
-        self.select(selection_set, type_name, &mut selected, &mut HashSet::new())?;
+        let mut selected = IndexMap::default();
+        self.select(
+            selection_set,
+            type_name,
+            &mut selected,
+            &mut HashSet::default(),
+        )?;
 
         let ty = self.schema_env.registry.types.get(type_name);
-        let fields: Vec<_> = selected
+        let mut fields: Vec<_> = selected
             .into_iter()
             .map(|(key, field)| {
                 let mut planned = plan_field(object, Key::new(&key), field);
@@ -102,10 +105,12 @@ impl<'a> WriteScope<'a> {
                 planned
             })
             .collect();
+        // It may be in the memory of the map, which has room for more.
+        fields.shrink_to_fit();
         let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
         self.query_env
             .prepared
-            .grew(size_of_val(fields.as_slice()) + keys);
+            .grew(size_of::<Plan>() + size_of_val(fields.as_slice()) + keys);
         let any =
             |wanted: &dyn Fn(&Source) -> bool| fields.iter().any(|field| wanted(&field.source));
         let quick = any(&|source| matches!(source, Source::Quick(_)));
@@ -158,11 +163,9 @@ impl<'a> WriteScope<'a> {
                                 return;
                             }
                             let first = &mut first.node.selection_set.node.items;
-                            first.extend(more.iter().cloned());
+                            first.to_mut().extend(more.iter().cloned());
                             // The list is no longer the one in the query.
-                            self.query_env
-                                .prepared
-                                .grew(2 * size_of_val(more.as_slice()));
+                            self.query_env.prepared.grew(2 * size_of_val(&**more));
                         })
                         .or_insert_with(|| field.clone());
                 }

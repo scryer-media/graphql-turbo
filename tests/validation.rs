@@ -1,4 +1,4 @@
-use std::{fmt::Write, num::NonZeroUsize};
+use std::fmt::Write;
 
 use graphql_turbo::*;
 
@@ -147,7 +147,13 @@ async fn run<Q: ObjectType + 'static>(
     query: &str,
     operations: &[&str],
 ) -> Vec<Result<CacheControl, String>> {
-    let schema = schema.document_cache(NonZeroUsize::MIN).finish().unwrap();
+    let schema = schema
+        .document_cache(DocumentCacheOptions {
+            entries: 1,
+            ..Default::default()
+        })
+        .finish()
+        .unwrap();
     let mut results = Vec::new();
     for turn in 0..2 {
         for (n, operation) in operations.iter().enumerate() {

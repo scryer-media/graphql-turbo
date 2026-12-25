@@ -1,8 +1,9 @@
-use std::{borrow::Cow, collections::HashSet, future::Future, pin::Pin};
+use std::{borrow::Cow, future::Future, pin::Pin};
 
 use futures_util::stream::{Stream, StreamExt};
-use indexmap::{IndexMap, map::Entry};
+use indexmap::map::Entry;
 
+use crate::hash::{HashSet, IndexMap};
 use crate::{
     Context, ContextSelectionSet, Data, Error, ErrorCode, Name, OutputType, Positioned,
     QueryPathNode, QueryPathSegment, Response, ServerError, ServerResult, Value,
@@ -172,12 +173,12 @@ pub(crate) fn collect_subscription_streams<'a>(
         let response = Response::from_request_errors(vec![err]);
         return vec![Box::pin(futures_util::stream::iter([response]))];
     }
-    let mut fields = IndexMap::new();
+    let mut fields = IndexMap::default();
     collect_root_fields(
         ctx,
         &root.type_name(),
         &ctx.item.node,
-        &mut HashSet::new(),
+        &mut HashSet::default(),
         &mut fields,
     );
     fields
@@ -223,7 +224,7 @@ fn collect_root_fields<'a>(
                     Entry::Occupied(mut entry) => {
                         let items = field.node.selection_set.node.items.iter().cloned();
                         let merged = &mut entry.get_mut().to_mut().node;
-                        merged.selection_set.node.items.extend(items);
+                        merged.selection_set.node.items.to_mut().extend(items);
                     }
                     Entry::Vacant(entry) => {
                         entry.insert(Cow::Borrowed(field));
@@ -312,7 +313,7 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
     };
     query_env
         .extensions
-        .execute(query_env.operation_name.as_deref(), run)
+        .execute(query_env.prepared.name.as_deref(), run)
         .await
 }
 

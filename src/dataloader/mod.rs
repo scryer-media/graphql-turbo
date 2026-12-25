@@ -85,7 +85,10 @@ use rustc_hash::FxBuildHasher;
 #[cfg(feature = "tracing")]
 use tracing::{Instrument, info_span, instrument};
 
-use crate::runtime::Timer;
+use crate::{
+    hash::{self, HashState},
+    runtime::Timer,
+};
 
 // Every key type of every loader gets its own copy of any code that is generic
 // over it, and a large schema has hundreds. So the keys, the cache and the
@@ -116,7 +119,7 @@ fn lock<V: ?Sized>(mutex: &Mutex<V>) -> MutexGuard<'_, V> {
 
 /// A key that is asked for.
 trait Key {
-    fn hash(&self, hasher: &foldhash::fast::RandomState) -> u64;
+    fn hash(&self, hasher: &HashState) -> u64;
 
     /// Whether it is the key at `at`.
     fn is(&self, keys: &Keys, at: usize) -> bool;
@@ -125,7 +128,7 @@ trait Key {
 }
 
 impl<K: Send + Sync + Hash + Eq + Clone + 'static> Key for K {
-    fn hash(&self, hasher: &foldhash::fast::RandomState) -> u64 {
+    fn hash(&self, hasher: &HashState) -> u64 {
         hasher.hash_one(self)
     }
 
@@ -181,9 +184,9 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> LoadKeys for Ty
 /// Where each key is in its list, by the hash of the key.
 #[derive(Default)]
 struct Index {
-    last: HashMap<u64, usize, FxBuildHasher>,
+    last: hash::HashMap<u64, usize>,
     /// For a key that has the hash of an earlier one: where that one is.
-    earlier: HashMap<usize, usize, FxBuildHasher>,
+    earlier: hash::HashMap<usize, usize>,
     len: usize,
 }
 
@@ -352,9 +355,7 @@ struct SlotState {
     /// The keys of the next batch, and its answer once there are any.
     keys: Box<Keys>,
     index: Index,
-    /// Hashes the keys with a seed of its own, but quicker than the standard
-    /// library does it: each key a request asks for goes through here.
-    hasher: foldhash::fast::RandomState,
+    hasher: HashState,
     answer: Option<Arc<Answer>>,
     running: Vec<Running>,
     next_id: u64,

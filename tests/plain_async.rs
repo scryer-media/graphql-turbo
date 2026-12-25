@@ -228,7 +228,10 @@ async fn errors_and_null() {
 #[tokio::test]
 async fn places_with_the_same_key_are_kept_apart() {
     let schema = Schema::build(Query(Calls::default()), EmptyMutation, EmptySubscription)
-        .document_cache(std::num::NonZeroUsize::MIN)
+        .document_cache(DocumentCacheOptions {
+            entries: 1,
+            ..Default::default()
+        })
         .finish()
         .unwrap();
     let query = "{

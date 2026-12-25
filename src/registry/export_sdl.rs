@@ -878,7 +878,7 @@ fn tab(options: &SDLExportOptions) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use indexmap::IndexMap;
+    use crate::hash::IndexMap;
 
     use crate::{
         Name, Positioned, Value,
@@ -998,7 +998,8 @@ extend schema @link(
                     },
                 ),
             ]
-            .into(),
+            .into_iter()
+            .collect(),
             is_repeatable: false,
             visible: None,
             composable: None,

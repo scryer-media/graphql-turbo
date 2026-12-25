@@ -72,7 +72,7 @@ use crate::registry::Text;
 /// Adds what a builder is given. Builders do not fail, so a name that is there
 /// already is kept for [`SchemaBuilder::finish`] to report.
 fn insert<T>(
-    all: &mut indexmap::IndexMap<Text, T>,
+    all: &mut crate::hash::IndexMap<Text, T>,
     duplicate: &mut Option<Text>,
     name: Text,
     value: T,

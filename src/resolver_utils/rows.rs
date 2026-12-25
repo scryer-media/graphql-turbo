@@ -1,13 +1,13 @@
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::hash_map::Entry,
     future::{Future, poll_fn},
     pin::Pin,
     task::{Context as TaskContext, Poll},
 };
 
 use graphql_turbo_value::Mark;
-use rustc_hash::FxBuildHasher;
 
+use crate::hash::HashMap;
 use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode,
     QueryPathSegment, ServerError, ServerResult, Value,
@@ -87,7 +87,7 @@ fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
         };
         let mut values = Vec::with_capacity(views.len());
         let mut objects: Vec<&dyn ContainerType> = Vec::with_capacity(views.len());
-        let mut seen = HashMap::with_capacity_and_hasher(views.len(), FxBuildHasher);
+        let mut seen = HashMap::with_capacity_and_hasher(views.len(), Default::default());
         for (row, view) in (0..).zip(&views) {
             if matches!(view.kind, Kind::Null) {
                 rows.picks.push(NONE);

@@ -215,7 +215,7 @@ pub fn generate(
                 &'__gql self,
                 ctx: &'__gql #crate_name::Context<'__gql>,
                 typename: &::std::primitive::str,
-                params: &'__gql #crate_name::indexmap::IndexMap<#crate_name::Name, #crate_name::Value>,
+                params: &'__gql #crate_name::hash::IndexMap<#crate_name::Name, #crate_name::Value>,
             ) -> ::std::option::Option<#crate_name::resolver_utils::Call<'__gql>> {
                 #(#find_entities_iter)*
                 ::std::option::Option::None
@@ -255,7 +255,7 @@ pub fn generate(
                     #crate_name::registry::ObjectBuilder::new(
                         #gql_typename,
                         {
-                            let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                            let mut fields = #crate_name::hash::map_for(#field_count);
                             #(#schema_fields)*
                             fields
                         },
@@ -318,7 +318,7 @@ pub fn generate(
                             #crate_name::registry::ObjectBuilder::new(
                                 ::std::borrow::Cow::Borrowed(name),
                                 {
-                                    let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                                    let mut fields = #crate_name::hash::map_for(#field_count);
                                     #(#schema_fields)*
                                     fields
                                 },

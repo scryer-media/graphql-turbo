@@ -50,7 +50,7 @@
 //! * Error Extensions
 //! * Apollo Federation(v2)
 //! * Batch Queries
-//! * Apollo Persisted Queries
+//! * Persisted queries, registered by clients or from a list
 //!
 //! ## Crate features
 //!
@@ -61,16 +61,18 @@
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 //! | **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |
-//! | **`apollo_persisted_queries`** | Enable the [Apollo persisted queries extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/apollo_persisted_queries/struct.ApolloPersistedQueries.html).                   |
 //! | **`chrono`**                   | Integrate with the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                         |
 //! | **`chrono-tz`**                | Integrate with the [`chrono-tz` crate](https://crates.io/crates/chrono-tz).                                                                                                                   |
 //! | **`dataloader`**               | Support [DataLoader](dataloader/struct.DataLoader.html).                                                                                                                                      |
 //! | **`decimal`**                  | Integrate with the [`rust_decimal` crate](https://crates.io/crates/rust_decimal).                                                                                                             |
 //! | **`dynamic-schema`**           | Support dynamic schema                                                                                                                                                                        |
 //! | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
+//! | **`hash-rapidhash`**           | Hash with [`rapidhash`](https://crates.io/crates/rapidhash) in the hash tables, instead of with [`foldhash`](https://crates.io/crates/foldhash).                                              |
+//! | **`hash-siphash`**             | Hash with the hasher of the standard library in the hash tables, also when `hash-rapidhash` is activated.                                                                                     |
 //! | **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
 //! | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
 //! | **`multipart`**                | Accept [uploaded files](types/struct.Upload.html), and keep them in memory.                                                                                                                   |
+//! | **`persisted-queries`**        | Accept the hash of a query in place of its text, with [persisted queries](persisted_queries/index.html).                                                                                      |
 //! | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. For other JSON text there is [Rendered::from_json].                                                       |
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
@@ -197,6 +199,7 @@ pub mod dataloader;
 pub mod dynamic;
 pub mod extensions;
 pub mod http;
+pub mod persisted_queries;
 pub mod resolver_utils;
 pub mod runtime;
 pub mod types;
@@ -215,6 +218,7 @@ pub use base::{
 pub use context::ContextSelectionSet;
 pub use context::*;
 pub use custom_directive::{CustomDirective, CustomDirectiveFactory, TypeDirective};
+pub use document_cache::DocumentCacheOptions;
 pub(crate) use echo::echo;
 #[cfg(feature = "multipart")]
 #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
@@ -231,7 +235,7 @@ pub use futures_util;
 pub use graphql_turbo_parser as parser;
 pub use graphql_turbo_value::{
     ConstValue as Value, DeserializerError, Extensions, JsonWriter, Name, Number, Rendered,
-    SerializerError, Variables, from_value, json, to_value, value,
+    SerializerError, Variables, from_value, hash, json, to_value, value,
 };
 pub use guard::{Guard, GuardExt};
 #[doc(hidden)]

@@ -7,7 +7,7 @@ mod stringify_exec_doc;
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter},
     sync::Arc,
 };
@@ -15,7 +15,6 @@ use std::{
 pub use cache_control::CacheControl;
 pub use check::SchemaError;
 pub use export_sdl::SDLExportOptions;
-use indexmap::{map::IndexMap, set::IndexSet};
 #[doc(hidden)]
 pub use static_desc::*;
 
@@ -23,6 +22,7 @@ pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::{
     Any, Context, ID, InputType, OutputType, Positioned, ServerResult, SubscriptionType, Value,
     VisitorContext,
+    hash::{HashMap, HashSet, IndexMap, IndexSet},
     model::__Schema,
     parser::types::{BaseType as ParsedBaseType, Field, Type as ParsedType, VariableDefinition},
     schema::IntrospectionMode,
@@ -323,7 +323,7 @@ impl MetaField {
         Self {
             name: name.into(),
             description: None,
-            args: IndexMap::new(),
+            args: IndexMap::default(),
             ty: ty.into(),
             deprecation: Deprecation::NoDeprecated,
             cache_control: Default::default(),
@@ -1268,7 +1268,7 @@ impl Registry {
                 __DirectiveLocation::INLINE_FRAGMENT
             ],
             args: {
-                let mut args = IndexMap::new();
+                let mut args = IndexMap::default();
                 args.insert(Text::Borrowed("if"), MetaInputValue {
                     name: Text::Borrowed("if"),
                     description: Some(Text::Borrowed("Skipped when true.")),
@@ -1297,7 +1297,7 @@ impl Registry {
                 __DirectiveLocation::INLINE_FRAGMENT
             ],
             args: {
-                let mut args = IndexMap::new();
+                let mut args = IndexMap::default();
                 args.insert(Text::Borrowed("if"), MetaInputValue {
                     name: Text::Borrowed("if"),
                     description: Some(Text::Borrowed("Included when true.")),
@@ -1329,7 +1329,7 @@ impl Registry {
                 __DirectiveLocation::ENUM_VALUE,
             ],
             args: {
-                let mut args = IndexMap::new();
+                let mut args = IndexMap::default();
                 args.insert(
                     Text::Borrowed("reason"),
                     MetaInputValue {
@@ -1360,7 +1360,7 @@ impl Registry {
             description: Some(Text::Borrowed("Provides a scalar specification URL for specifying the behavior of custom scalar types.")),
             locations: vec![__DirectiveLocation::SCALAR],
             args: {
-                let mut args = IndexMap::new();
+                let mut args = IndexMap::default();
                 args.insert(
                     Text::Borrowed("url"),
                     MetaInputValue {
@@ -1546,7 +1546,7 @@ impl Registry {
         if is_mixed {
             merged_cache_control.max_age = 0;
         }
-        let mut merged = IndexMap::new();
+        let mut merged = IndexMap::default();
         for (fields, cache_control) in members {
             merged.extend(fields.iter().map(|(name, field)| {
                 let mut field = field.clone();
@@ -1596,7 +1596,7 @@ impl Registry {
             name: Cow::Owned(name.to_owned()),
             description: None,
             locations: Vec::new(),
-            args: IndexMap::new(),
+            args: IndexMap::default(),
             is_repeatable: false,
             visible: None,
             composable: None,
@@ -1611,7 +1611,7 @@ impl Registry {
     #[must_use]
     fn directive_cycle(&self) -> Option<String> {
         self.directives.keys().find_map(|directive| {
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             let mut left = vec![Defined::Directive(directive)];
             while let Some(defined) = left.pop() {
                 if !seen.insert(defined) {
@@ -1854,7 +1854,7 @@ impl Registry {
     /// The objects that a representation can name. Objects of an interface with
     /// `@key` are among them, as its entity resolver returns one of those.
     fn entities(&self) -> IndexSet<Text> {
-        let mut entities = IndexSet::new();
+        let mut entities = IndexSet::default();
         for ty in self.types.values() {
             match ty {
                 MetaType::Object {
@@ -1946,7 +1946,7 @@ impl Registry {
                         name: Text::Borrowed("_entities"),
                         description: None,
                         args: {
-                            let mut args = IndexMap::new();
+                            let mut args = IndexMap::default();
                             args.insert(
                                 Text::Borrowed("representations"),
                                 MetaInputValue {
@@ -2021,7 +2021,7 @@ impl Registry {
                         "Request the type information of a single type.",
                     )),
                     args: {
-                        let mut args = IndexMap::new();
+                        let mut args = IndexMap::default();
                         args.insert(
                             Text::Borrowed("name"),
                             MetaInputValue {
@@ -2067,7 +2067,7 @@ impl Registry {
                 name: Text::Borrowed("_Service"),
                 description: None,
                 fields: {
-                    let mut fields = IndexMap::new();
+                    let mut fields = IndexMap::default();
                     fields.insert(
                         Text::Borrowed("sdl"),
                         MetaField {
@@ -2112,7 +2112,7 @@ impl Registry {
     }
 
     pub fn names(&self) -> Vec<String> {
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
 
         for d in self.directives.values() {
             names.insert(d.name.clone());
@@ -2285,7 +2285,7 @@ impl Registry {
     }
 
     pub fn find_visible_types(&self, ctx: &Context<'_>) -> HashSet<&str> {
-        let mut visible_types = HashSet::new();
+        let mut visible_types = HashSet::default();
 
         fn traverse_field<'a>(
             ctx: &Context<'_>,
@@ -2464,7 +2464,8 @@ mod test {
                     ("int_value".into(), 1u32.into()),
                     ("str_value".into(), "abc".into())
                 ]
-                .into(),
+                .into_iter()
+                .collect(),
             }
             .sdl()
         )

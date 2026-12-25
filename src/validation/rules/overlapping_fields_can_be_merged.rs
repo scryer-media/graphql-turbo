@@ -1,10 +1,6 @@
-use std::{
-    cmp::Reverse,
-    collections::{HashMap, HashSet},
-    ops::Range,
-    slice,
-};
+use std::{cmp::Reverse, ops::Range, slice};
 
+use crate::hash::{HashMap, HashSet};
 use crate::{
     Positioned,
     parser::types::{ExecutableDocument, Field, Selection, SelectionSet},
@@ -607,7 +603,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             // interface may be those of any object.
             let mut of_objects = Vec::<Vec<_>>::new();
             let mut of_any = Vec::new();
-            let mut index = HashMap::new();
+            let mut index = HashMap::default();
             for field in group {
                 let Some(object) = object(field) else {
                     of_any.push(*field);

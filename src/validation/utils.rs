@@ -1,13 +1,11 @@
-use std::{
-    collections::HashSet,
-    fmt::{self, Display, Formatter},
-};
+use std::fmt::{self, Display, Formatter};
 
-use graphql_turbo_value::{ConstValue, Name, Number, Value, Variables, indexmap::IndexMap};
+use graphql_turbo_value::{ConstValue, Name, Number, Value, Variables};
 
 use crate::{
     QueryPathSegment,
     context::QueryPathNode,
+    hash::{HashSet, IndexMap},
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text},
 };
 
@@ -55,7 +53,7 @@ impl<'a> UniqueNames<'a> {
         self.names.clear();
         // Not `clear`, which goes over the room there is for each field.
         if !self.many.is_empty() {
-            self.many = HashSet::new();
+            self.many = HashSet::default();
         }
     }
 

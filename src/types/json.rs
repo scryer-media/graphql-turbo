@@ -238,7 +238,7 @@ mod test {
                     a: 1,
                     b: 2,
                     c: {
-                        let mut values = HashMap::new();
+                        let mut values = HashMap::default();
                         values.insert("a".to_string(), 11);
                         values.insert("b".to_string(), 22);
                         values

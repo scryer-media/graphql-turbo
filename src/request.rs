@@ -50,7 +50,7 @@ pub struct Request {
     pub extensions: Extensions,
 
     #[serde(skip)]
-    pub(crate) parsed_query: Option<ExecutableDocument>,
+    pub(crate) parsed_query: Option<Arc<ExecutableDocument>>,
 
     /// Sets the introspection mode for this request (defaults to
     /// [IntrospectionMode::Enabled]).
@@ -193,13 +193,11 @@ impl Request {
     /// This effectively allows to inspect query information, before passing
     /// request to schema for execution as long as query is valid.
     pub fn parsed_query(&mut self) -> Result<&ExecutableDocument, ServerError> {
-        if self.parsed_query.is_none() {
-            self.parsed_query = Some(parse_query(&self.query)?);
-        }
-
-        // forbid_unsafe effectively bans optimize away else branch here so use unwrap
-        // but this unwrap never panics
-        Ok(self.parsed_query.as_ref().unwrap())
+        let parsed = match self.parsed_query.take() {
+            Some(parsed) => parsed,
+            None => Arc::new(parse_query(&self.query)?),
+        };
+        Ok(self.parsed_query.insert(parsed))
     }
 
     /// Sets the parsed query into the request.
@@ -208,7 +206,7 @@ impl Request {
     /// parsed ahead of time. It can reduce performance overhead of parsing
     /// the query again.
     pub fn set_parsed_query(&mut self, doc: ExecutableDocument) {
-        self.parsed_query = Some(doc);
+        self.parsed_query = Some(Arc::new(doc));
     }
 
     /// Set a variable to an upload value.

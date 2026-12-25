@@ -18,7 +18,8 @@ cargo xtask ci <check>...
           with all of them, and the root crate and the actix-web integration
           with sonic-rs in place of their default features
   test    their tests, for which cargo-nextest has to be installed, with each
-          JSON library and with both, and their documentation examples
+          JSON library and with both, and with each hasher, and their
+          documentation examples
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
@@ -77,6 +78,10 @@ const SONIC_FEATURES: &[&str] = &["sonic-rs"];
 
 /// The features that need `serde_json`.
 const SERDE_JSON_FEATURES: &[&str] = &["default", "serde_json", "raw_value"];
+
+/// The features that choose another hasher. Each build of `test` has another
+/// one, so that all three are tested.
+const HASH_FEATURES: &[&str] = &["hash-rapidhash", "hash-siphash"];
 
 pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -168,9 +173,9 @@ fn build() -> bool {
 
 fn test() -> bool {
     let manifest = manifest();
-    let features = tested_features(&manifest, &[]);
+    let features = tested_features(&manifest, HASH_FEATURES);
     let features: &[&str] = &["--features", &features];
-    let serde_json = tested_features(&manifest, SONIC_FEATURES);
+    let serde_json = tested_features(&manifest, &[SONIC_FEATURES, &["hash-siphash"]].concat());
     let sonic = tested_features(&manifest, SERDE_JSON_FEATURES);
     cargo(&[
         &["nextest", "run", "--locked"],

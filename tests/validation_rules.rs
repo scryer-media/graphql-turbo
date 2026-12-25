@@ -187,7 +187,7 @@ impl CustomDirectiveFactory for Marker {
                 false => vec![VARIABLE_DEFINITION],
             },
             args: match everywhere {
-                true => [("a".into(), a), ("b".into(), b)].into(),
+                true => [("a".into(), a), ("b".into(), b)].into_iter().collect(),
                 false => Default::default(),
             },
             is_repeatable: !everywhere,

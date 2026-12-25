@@ -1,4 +1,6 @@
-use std::{collections::HashMap, fmt::Write};
+use std::fmt::Write;
+
+use crate::hash::HashMap;
 
 const MAX_SUGGESTIONS: usize = 5;
 
@@ -25,7 +27,7 @@ where
     A: AsRef<str>,
 {
     let mut selected = Vec::new();
-    let mut distances = HashMap::new();
+    let mut distances = HashMap::default();
 
     for opt in options {
         // One that is this much shorter is never close enough, and a client can

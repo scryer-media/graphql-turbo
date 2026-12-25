@@ -132,11 +132,29 @@ What a crate that implements the traits of the library itself has to change:
   info: ResolveInfo<'_>, next: NextResolve<'_>) -> T` into `fn resolve<'a>(&'a
   self, ctx: &'a ExtensionContext<'_>, info: ResolveInfo<'a>, next:
   NextResolve<'a>) -> BoxFuture<'a, T>`, and put the body in `Box::pin(async move
-  { .. })`. `CacheStorage` takes an `async fn` without the attribute.
+  { .. })`.
 - `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
   as it is, without a future of their own around it.
+- The boxed future of `Schema::execute` has 496 bytes in place of 2,960. It kept the
+  request five times over, and room for each hook of an extension. The hooks before
+  the execution have a boxed future each, which a schema without extensions does
+  not make. The state that the resolvers share has 216 bytes in place of 272.
+- `dynamic::Schema::execute` boxes its future, like `Schema::execute`.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
   that implements `Display`, write `ID(value.to_string())`.
+- The hash tables of the library hash with
+  [`foldhash`](https://crates.io/crates/foldhash), which `indexmap` needs anyway,
+  where most of them used SipHash. The feature `hash-rapidhash` takes
+  [`rapidhash`](https://crates.io/crates/rapidhash) in its place, and
+  `hash-siphash` the hasher of the standard library, which is used if both are
+  enabled. Every process has another random seed with all three.
+- The feature `persisted-queries` takes the place of `apollo_persisted_queries`.
+  It has `sha2` 0.11, which uses the SHA-256 instructions of AArch64 and x86-64
+  processors that have them, and no longer needs `scc`.
+- Maps and sets of the library that are part of its interface, such as the one in
+  `Value::Object` and in `Extensions`, are the types of the new module `hash`.
+  `IndexMap::new()` and `HashMap::new()` make other ones: write
+  `hash::IndexMap::default()`, or collect into it.
 
 ### Speed
 
@@ -149,6 +167,8 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Memory
 
+- What a query run keeps to run again is stored at its size, and all of it counts
+  toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
 - The registry borrows the names, types, descriptions and default values that a
   program holds as `&'static str` and no longer copies them. Its fields, maps and
@@ -159,11 +179,9 @@ What a crate that implements the traits of the library itself has to change:
   allocations; it was 9,005.
 - `qualified_type_name` of `&Option<T>`, `Box<Option<T>>` and other wrappers no
   longer calls the type non-null.
-- Dates, times, decimals, addresses, URLs, time zones, durations and characters
-  are written into a response without a `String` for each.
 - An edge of a connection takes no allocation of its own. A page of 100 edges takes
-  28 in all; it was about 290. A cursor type can write its text straight into the
-  response with the new `CursorType::write_cursor`.
+  28 in all; it was 1,189. The text of a cursor goes straight into the response,
+  which `CursorType::write_cursor` does for a cursor type of your own.
 - The text of a long list is not made by doubling a short one: the items that are
   written tell how much room the others need, at most 1 MiB at a time unless there
   is more already. A query whose answer is 242 KB peaks at 392 KB; it was 508 KB.
@@ -183,6 +201,8 @@ What a crate that implements the traits of the library itself has to change:
 - A guard is asked before the arguments are read that it does not use, so a
   refusal is reported and not an error in such an argument.
 - An error that a resolver without `async` returns keeps its own path.
+- A request without data of its own or of its connection, and a schema without
+  extensions, take no memory for these.
 
 ### Requests
 
@@ -218,8 +238,8 @@ What a crate that implements the traits of the library itself has to change:
   variables and fragments. Theirs was random.
 - Multipart requests are read by the library itself, and `multer` is no
   dependency any more, so the `multipart` feature adds no package to a build with
-  `axum`. The end of a part is looked for 64 bytes at a time with NEON, SSE2,
-  AVX2 or AVX-512.
+  `axum`. The end of a part is looked for 64 bytes at a time with NEON or
+  SSE2.
 - `ParseRequestError::InvalidMultipart` carries a `MultipartError`, which has a
   variant for each cause, and says which one it is when it is displayed. A read
   that fails in the middle of a multipart body is `ParseRequestError::Io`.
@@ -245,6 +265,16 @@ What a crate that implements the traits of the library itself has to change:
   500 and the code `UPLOAD_STORAGE_FAILED`, and is
   `ParseRequestError::UploadStorage`. It had status 400 and the message of the
   operating system, which is now only the source of the error.
+- A multipart request is refused with status 400 if it has a second `operations`, a
+  second `map` or two files with the same name, or if its `map` names a file twice,
+  with the code `UPLOAD_DUPLICATE_PART`; and if it has a file that the `map` does
+  not name, with `UPLOAD_UNMAPPED_FILE`. The last `operations` and the last `map`
+  used to win, and such files were dropped. The extensions have the name of the
+  `part`, and so do those of `UPLOAD_MISSING_FILE`.
+- `MultipartOptions::max_file_size` is for files only. The `operations` and the
+  `map` were refused as well if they were larger.
+- `ParseRequestError::MissingFile` has the name of the part, in place of
+  `MissingFiles`, and `MultipartError::part` is new.
 - `Request::uploads` holds `Arc<UploadValue>`, and `Request::set_upload` accepts
   one as well as an `UploadValue`.
 - `MultipartOptions` limits the number of files that the `map` part names, and the
@@ -255,6 +285,10 @@ What a crate that implements the traits of the library itself has to change:
   a boundary does not stand at the start of a line, if the headers of a part are
   not UTF-8, or if a part has a second `Content-Disposition` or `Content-Type`,
   or a `Content-Disposition` other than `form-data`.
+- A request is read in one pass. Whether a body is one request or a batch is seen
+  from its first byte, where all of it used to be kept in another form first.
+- A field of a request that has no meaning must be valid JSON, but which character
+  an escape or which number a literal in it stands for is not looked at.
 - A request with the HTTP method `GET` only executes queries. A mutation or a
   subscription is answered with status 405 and `Allow: POST`.
   `parse_query_string` sets the new `Request::queries_only` for this, and
@@ -351,11 +385,29 @@ What a crate that implements the traits of the library itself has to change:
   an error of the field.
 - A subscription that is sent to `Schema::execute` is refused before it is
   executed, so the response has no `data`.
-- With `ApolloPersistedQueries`, a query is saved only after it passed the
-  validation. Its error for an unknown hash has the code
-  `PERSISTED_QUERY_NOT_FOUND`. A server without the extension answers a request
-  that only has a hash with `PERSISTED_QUERY_NOT_SUPPORTED`; it was a syntax
+- Persisted queries are a part of the schema, set with
+  `SchemaBuilder::persisted_queries`, and no extension any more. A registered
+  query runs from its hash without its text being parsed, checked or hashed
+  again. `ApolloPersistedQueries`, `CacheStorage` and `LruCacheStorage` are gone:
+  use `PersistedQueries::Automatic`, with a `QueryStore` to share the queries
+  between servers.
+- `PersistedQueries::Allowlist` only runs the queries that
+  `Schema::load_persisted_queries` was given, which checks all of them and can
+  replace them while the server runs.
+- A persisted query is saved only after it passed the validation. Each refusal
+  has a code of its own: `PERSISTED_QUERY_NOT_FOUND`,
+  `PERSISTED_QUERY_NOT_SUPPORTED`, `PERSISTED_QUERY_HASH_MISMATCH`,
+  `PERSISTED_QUERY_NOT_IN_LIST` or `PERSISTED_QUERY_INVALID`. A request that only
+  has a hash gets one from a server without the feature as well; it was a syntax
   error.
+- `Extension::persisted_query` is told about each hit, miss, registration and
+  refusal.
+- `document_cache` takes `DocumentCacheOptions` in place of a number: how many
+  documents it keeps, how many bytes they take, how long the text of one is, and
+  for how long it is kept. Queries sent as text and registered ones share it, and
+  neither kind can take the half of the other.
+- A dynamic schema without a subscription type executes queries and mutations
+  that come over a WebSocket. It refused them.
 
 ### WebSockets
 
@@ -406,6 +458,18 @@ And with both protocols:
   (`json::MAX_DEPTH`), at most 4 GiB of text, integers beyond 64 bits as the
   nearest float, a negative zero in a GraphQL value as `0.0`, and a number that
   no float can hold as an error.
+- JSON in a field that nothing reads is refused with `sonic-rs` as well when a
+  `\u` in it has something else than four digits after it.
+- A body that is not UTF-8 is refused with `serde_json` as well when that is in a
+  field that nothing reads.
+- Dates, times, time zones, durations, URLs, 64-bit integers, decimals, IP
+  addresses and characters are written to a response without making a `Value` or a
+  string first.
+- The axum and actix-web integrations, `multipart/mixed` answers and WebSockets
+  send a long response from the memory that it was written to, without copying it.
+- `OpaqueCursor` uses `base64-simd` instead of `base64`, and reads a short cursor
+  without memory from the heap. The cursors are the same, and so is what is
+  refused.
 
 What a crate that uses the library has to change:
 
@@ -425,6 +489,8 @@ What a crate that uses the library has to change:
   `into_directive` of a constant directive return a `Result`. The conversion from
   a constant value to a `Value` with variables is `TryFrom`.
 - Cursors made by `OpaqueCursor` may have other bytes than before.
+- A cursor that is not base64 is refused with a text of its own, which does not
+  have any part of the cursor. The error is not a `base64::DecodeError`.
 - `graphql-turbo-axum` enables only the feature `ws` of axum. An application
   enables the others it needs, such as `http1`, `tokio` and `json`, itself.
 - `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
@@ -526,6 +592,17 @@ What a crate that uses the library has to change:
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
 - The `regex` validator compiles each pattern once instead of for every value.
+- `ExtensionContext::stringify_execute_doc`, which the logger, tracing and
+  OpenTelemetry extensions record, writes a valid document: with directives, with
+  the variables of an operation without a name, and with fragments that have one
+  closing brace. A variable that the request leaves out is written as its
+  default, or not at all. Secret values are hidden in lists, in inline fragments
+  without a type, in the arguments of directives and in the defaults of variables
+  as well.
+- Control characters in a string of a displayed value are escaped with their
+  number in hexadecimal. It was in decimal, which stands for another character.
+- "Variable of type X used in position expecting type Y" names the two types the
+  right way round.
 
 ### GraphQL specification
 
@@ -718,6 +795,19 @@ What a crate that uses the library has to change:
 - `parse_const_value` reads a single value without variables.
 - The first error in the document is the one returned. A duplicate operation, for
   example, is reported before a syntax error after it.
+- `Pos::line` and `Pos::column` are `u32`, and `Pos` is made from a pair of them.
+- `Shared` lists read like slices, not like a `Vec`. `Shared::to_mut` gives the
+  `Vec` to change, in place of `DerefMut` and of iterating over `&mut`.
+- `Selection::directives` returns a slice, and `Selection::directives_mut` a
+  `&mut Shared`.
+- `ExecutableDocument::fragments` and `DocumentOperations::Multiple` are
+  `IndexMap`s in the order of the document, not `HashMap`s.
+
+A list is allocated once, at its size, and a name that comes again soon shares
+the memory of the one before. A large query takes about a quarter of the
+allocations it took, and half the work.
+
+The errors of validation are in the order of the document, the same every time.
 
 Documents that are read differently:
 
@@ -747,6 +837,7 @@ Documents that are read differently:
 - `DirectiveDefinition::is_repeatable` is only true for directives that are
   `repeatable`.
 - Lists nest at most 128 deep in every type, on every target.
+- A `schema` definition may have a description, `SchemaDefinition::description`.
 
 ### Integrations
 
@@ -797,6 +888,8 @@ Documents that are read differently:
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
+- `cargo bench --bench request_stages` measures what each stage of a request
+  takes, and how much it allocates.
 
 # [Unreleased]
 

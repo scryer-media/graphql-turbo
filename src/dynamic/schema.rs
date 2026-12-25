@@ -1,22 +1,25 @@
-use std::{any::Any, collections::HashMap, fmt::Debug, sync::Arc};
+use std::{any::Any, fmt::Debug, sync::Arc};
 
-use futures_util::{StreamExt, TryFutureExt, stream::BoxStream};
+use futures_util::{StreamExt, TryFutureExt, future::BoxFuture, stream::BoxStream};
 use graphql_turbo_parser::types::OperationType;
-use indexmap::IndexMap;
 
+#[cfg(feature = "persisted-queries")]
+use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
     Data, ErrorCode, Executor, ID, IntrospectionMode, QueryEnv, Request, Response,
-    SDLExportOptions, ScalarType, SchemaEnv, ServerError, ServerResult, ValidationMode, Value,
+    SDLExportOptions, ScalarType, SchemaEnv, ServerError, ServerResult, SharedData, ValidationMode,
+    Value,
+    document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
         Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
         r#type::Type,
     },
     extensions::{ExtensionFactory, Extensions},
+    hash::{HashMap, IndexMap},
     registry::Text,
     registry::{MetaType, Registry},
-    schema::{ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
-    validation::{MAX_COMPARISONS, MAX_ERRORS},
+    schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
 };
 
 /// Dynamic schema builder
@@ -30,14 +33,7 @@ pub struct SchemaBuilder {
     duplicate: Option<Text>,
     data: Data,
     extensions: Vec<Box<dyn ExtensionFactory>>,
-    validation_mode: ValidationMode,
-    recursive_depth: usize,
-    max_directives: Option<usize>,
-    max_aliases: Option<usize>,
-    max_errors: usize,
-    max_comparisons: usize,
-    complexity: Option<usize>,
-    depth: Option<usize>,
+    checks: Checks,
     error_mapper: Option<ErrorMapper>,
     enable_suggestions: bool,
     introspection_mode: IntrospectionMode,
@@ -95,14 +91,14 @@ impl SchemaBuilder {
     /// limit.
     #[must_use]
     pub fn limit_complexity(mut self, complexity: usize) -> Self {
-        self.complexity = Some(complexity);
+        self.checks.limits.complexity = Some(complexity);
         self
     }
 
     /// Set the maximum depth a query can have. By default, there is no limit.
     #[must_use]
     pub fn limit_depth(mut self, depth: usize) -> Self {
-        self.depth = Some(depth);
+        self.checks.limits.depth = Some(depth);
         self
     }
 
@@ -112,21 +108,47 @@ impl SchemaBuilder {
     /// enough.
     #[must_use]
     pub fn limit_recursive_depth(mut self, depth: usize) -> Self {
-        self.recursive_depth = depth;
+        self.checks.limits.recursive_depth = depth;
         self
     }
 
     /// Set the maximum number of directives on a single field. (default: no
     /// limit)
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
-        self.max_directives = Some(max_directives);
+        self.checks.limits.directives = Some(max_directives);
         self
     }
 
     /// Set the maximum number of aliases on a single query. (default: no
     /// limit)
     pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
-        self.max_aliases = Some(max_aliases);
+        self.checks.limits.aliases = Some(max_aliases);
+        self
+    }
+
+    /// Remember the documents of the last different queries that passed
+    /// validation, so that the same query text is not parsed and checked against
+    /// the schema again.
+    ///
+    /// The limits, and the rule that checks the values of variables, still run
+    /// for every request. An [`Extension`](crate::extensions::Extension) still
+    /// sees the document of every request in `parse_query`. If it returns another
+    /// one, that one is checked in full and not remembered. Neither is a document
+    /// for which an extension's `validation` did not call the next one. By
+    /// default nothing is remembered.
+    #[must_use]
+    pub fn document_cache(mut self, options: DocumentCacheOptions) -> Self {
+        self.checks.documents = Some(DocumentCache::new(options));
+        self
+    }
+
+    /// Set which queries run, and whether a request may name one by its hash. By
+    /// default every query runs from its text.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn persisted_queries(mut self, mode: PersistedQueries) -> Self {
+        self.checks.set_persisted_queries(mode);
         self
     }
 
@@ -137,7 +159,7 @@ impl SchemaBuilder {
     /// comes after the others.
     #[must_use]
     pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
-        self.max_errors = max_errors;
+        self.checks.limits.errors = max_errors;
         self
     }
 
@@ -150,14 +172,14 @@ impl SchemaBuilder {
     /// [`ErrorCode::TooManyFieldComparisons`](crate::ErrorCode::TooManyFieldComparisons).
     #[must_use]
     pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
-        self.max_comparisons = max_comparisons;
+        self.checks.limits.comparisons = max_comparisons;
         self
     }
 
     /// Set the validation mode, default is `ValidationMode::Strict`.
     #[must_use]
     pub fn validation_mode(mut self, validation_mode: ValidationMode) -> Self {
-        self.validation_mode = validation_mode;
+        self.checks.validation_mode = validation_mode;
         self
     }
 
@@ -296,15 +318,8 @@ impl SchemaBuilder {
             })),
             extensions: self.extensions,
             types: self.types,
-            recursive_depth: self.recursive_depth,
-            max_directives: self.max_directives,
-            max_aliases: self.max_aliases,
-            max_errors: self.max_errors,
-            max_comparisons: self.max_comparisons,
-            complexity: self.complexity,
-            depth: self.depth,
+            checks: self.checks,
             error_mapper: self.error_mapper,
-            validation_mode: self.validation_mode,
             entity_resolver: self.entity_resolver,
         };
         Ok(Schema(Arc::new(inner)))
@@ -327,15 +342,8 @@ pub struct SchemaInner {
     pub(crate) env: SchemaEnv,
     pub(crate) types: IndexMap<Text, Type>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
-    recursive_depth: usize,
-    max_directives: Option<usize>,
-    max_aliases: Option<usize>,
-    max_errors: usize,
-    max_comparisons: usize,
-    complexity: Option<usize>,
-    depth: Option<usize>,
+    checks: Checks,
     error_mapper: Option<ErrorMapper>,
-    validation_mode: ValidationMode,
     pub(crate) entity_resolver: Option<BoxResolverFn>,
 }
 
@@ -351,14 +359,7 @@ impl Schema {
             duplicate: None,
             data: Default::default(),
             extensions: Default::default(),
-            validation_mode: ValidationMode::Strict,
-            recursive_depth: 32,
-            max_directives: None,
-            max_aliases: None,
-            max_errors: MAX_ERRORS,
-            max_comparisons: MAX_COMPARISONS,
-            complexity: None,
-            depth: None,
+            checks: Checks::default(),
             error_mapper: None,
             enable_suggestions: true,
             introspection_mode: IntrospectionMode::Enabled,
@@ -367,7 +368,7 @@ impl Schema {
         }
     }
 
-    fn create_extensions(&self, session_data: Arc<Data>) -> Extensions {
+    fn create_extensions(&self, session_data: SharedData) -> Extensions {
         Extensions::new(
             self.0.extensions.iter().map(|f| f.create()),
             self.0.env.clone(),
@@ -431,7 +432,7 @@ impl Schema {
 
     async fn execute_once(
         &self,
-        env: QueryEnv,
+        env: &QueryEnv,
         root_value: &FieldValue<'static>,
         execute_data: Option<Data>,
     ) -> Response {
@@ -464,60 +465,92 @@ impl Schema {
             Ok(value) => Response::new(value.unwrap_or_default()),
             Err(err) => Response::from_errors(vec![err]),
         }
-        .http_headers(std::mem::take(&mut *env.http_headers.lock().unwrap()));
+        .http_headers(env.take_http_headers());
 
         resp.errors
             .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
         resp
     }
 
+    /// Replace the queries that a schema with
+    /// [`PersistedQueries::Allowlist`] runs. Requests that run already go on.
+    ///
+    /// Each query is parsed and checked against the schema here, and not again
+    /// when it runs.
+    ///
+    /// # Errors
+    ///
+    /// Fails if one of the operations is not valid, and names all of these. Then
+    /// the queries of the call before are still the ones that run.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    pub fn load_persisted_queries(
+        &self,
+        manifest: PersistedQueryManifest,
+    ) -> Result<(), LoadError> {
+        let schema = &self.0;
+        schema
+            .checks
+            .persisted
+            .load(manifest, &schema.env.registry, &schema.checks)
+    }
+
     /// Execute a GraphQL query.
     pub async fn execute(&self, request: impl Into<DynamicRequest>) -> Response {
-        let request = request.into();
+        self.execute_boxed(request.into()).await
+    }
+
+    fn execute_boxed(&self, mut request: DynamicRequest) -> BoxFuture<'_, Response> {
         let format = request.inner.response_format;
-        let extensions = self.create_extensions(Default::default());
-        let request_fut = {
-            let extensions = extensions.clone();
-            async move {
-                match prepare_request(
-                    extensions,
-                    request.inner,
-                    Default::default(),
-                    &self.0.env.registry,
-                    self.0.validation_mode,
-                    self.0.recursive_depth,
-                    self.0.max_directives,
-                    self.0.max_aliases,
-                    self.0.complexity,
-                    self.0.depth,
-                    self.0.max_errors,
-                    self.0.max_comparisons,
-                    None,
-                )
+        Box::pin(async move {
+            let response = if self.0.extensions.is_empty() {
+                self.answer(None, &mut request).await
+            } else {
+                self.answer_with_hooks(&mut request).await
+            };
+            complete(response, format, self.0.error_mapper.as_ref())
+        })
+    }
+
+    fn answer_with_hooks<'a>(&'a self, request: &'a mut DynamicRequest) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let extensions = self.create_extensions(Default::default());
+            let answer = self.answer(Some(&extensions), request);
+            futures_util::pin_mut!(answer);
+            extensions.request(&mut answer).await
+        })
+    }
+
+    /// `extensions` are those of the request, if the schema has any.
+    fn answer<'a>(
+        &'a self,
+        extensions: Option<&'a Extensions>,
+        request: &'a mut DynamicRequest,
+    ) -> impl Future<Output = Response> + Send + 'a {
+        async move {
+            let prepared = prepare_request(
+                match extensions {
+                    Some(extensions) => extensions.clone(),
+                    None => self.create_extensions(Default::default()),
+                },
+                &mut request.inner,
+                &self.0.env.registry,
+                &self.0.checks,
+            );
+            let (env, cache_control) = match prepared.await {
+                Ok(prepared) => prepared,
+                Err(refusal) => return refusal.into_response(),
+            };
+            let (env, root_value) = (&env, &request.root_value);
+            let execute = move |execute_data| async move {
+                self.execute_once(env, root_value, execute_data)
+                    .await
+                    .cache_control(cache_control)
+            };
+            env.extensions
+                .execute(env.prepared.name.as_deref(), execute)
                 .await
-                {
-                    Ok((env, cache_control)) => {
-                        let f = {
-                            |execute_data| {
-                                let env = env.clone();
-                                async move {
-                                    self.execute_once(env, &request.root_value, execute_data)
-                                        .await
-                                        .cache_control(cache_control)
-                                }
-                            }
-                        };
-                        env.extensions
-                            .execute(env.operation_name.as_deref(), f)
-                            .await
-                    }
-                    Err(refusal) => refusal.into_response(),
-                }
-            }
-        };
-        futures_util::pin_mut!(request_fut);
-        let response = extensions.request(&mut request_fut).await;
-        complete(response, format, self.0.error_mapper.as_ref())
+        }
     }
 
     /// Execute a GraphQL subscription with session data.
@@ -527,39 +560,21 @@ impl Schema {
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
         let schema = self.clone();
-        let request = request.into();
+        let mut request = request.into();
         let format = request.inner.response_format;
-        let extensions = self.create_extensions(session_data.clone());
+        let session_data = SharedData::from(session_data);
+        let extensions = self.create_extensions(session_data);
 
         let stream = {
             let schema = schema.clone();
             let extensions = extensions.clone();
 
             asynk_strim::stream_fn(|mut yielder| async move {
-                let subscription = match schema.subscription_root() {
-                    Ok(subscription) => subscription,
-                    Err(err) => {
-                        yielder
-                            .yield_item(Response::from_request_errors(vec![err]))
-                            .await;
-                        return;
-                    }
-                };
-
                 let (env, _) = match prepare_request(
                     extensions,
-                    request.inner,
-                    session_data,
+                    &mut request.inner,
                     &schema.0.env.registry,
-                    schema.0.validation_mode,
-                    schema.0.recursive_depth,
-                    schema.0.max_directives,
-                    schema.0.max_aliases,
-                    schema.0.complexity,
-                    schema.0.depth,
-                    schema.0.max_errors,
-                    schema.0.max_comparisons,
-                    None,
+                    &schema.0.checks,
                 )
                 .await
                 {
@@ -572,10 +587,20 @@ impl Schema {
 
                 if env.prepared.operation.node.ty != OperationType::Subscription {
                     yielder
-                        .yield_item(schema.execute_once(env, &request.root_value, None).await)
+                        .yield_item(schema.execute_once(&env, &request.root_value, None).await)
                         .await;
                     return;
                 }
+
+                let subscription = match schema.subscription_root() {
+                    Ok(subscription) => subscription,
+                    Err(err) => {
+                        yielder
+                            .yield_item(Response::from_request_errors(vec![err]))
+                            .await;
+                        return;
+                    }
+                };
 
                 let ctx = env.create_context(
                     &schema.0.env,
@@ -658,7 +683,7 @@ fn update_interface_possible_types(types: &mut IndexMap<Text, Type>, registry: &
 mod tests {
     use std::sync::Arc;
 
-    use futures_util::{StreamExt, stream::BoxStream};
+    use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
     use graphql_turbo_parser::{Pos, types::ExecutableDocument};
     use graphql_turbo_value::Variables;
     use tokio::sync::Mutex;

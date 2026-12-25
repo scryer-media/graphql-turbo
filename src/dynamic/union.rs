@@ -1,8 +1,7 @@
-use indexmap::IndexSet;
-
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::SchemaError,
+    hash::IndexSet,
     registry::Text,
     registry::{MetaType, Registry},
 };

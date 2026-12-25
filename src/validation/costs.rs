@@ -4,16 +4,15 @@
 //! each type it is spread on: spreads that lead to the same one can multiply with
 //! every fragment on the way, so to go every way takes exponential time.
 
-use std::collections::HashMap;
-
 use crate::{
     CacheControl, ErrorCode, Positioned, ServerError, ServerResult,
+    hash::HashMap,
     parser::types::{
         Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet, TypeCondition,
     },
     registry::{MetaField, MetaType},
     validation::{
-        ValidationResult,
+        MAX_COMPARISONS, MAX_ERRORS, ValidationResult,
         visitor::{RuleError, VisitorContext},
     },
 };
@@ -28,6 +27,20 @@ pub(crate) struct Limits {
     pub(crate) aliases: Option<usize>,
     pub(crate) complexity: Option<usize>,
     pub(crate) depth: Option<usize>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            errors: MAX_ERRORS,
+            comparisons: MAX_COMPARISONS,
+            recursive_depth: 32,
+            directives: None,
+            aliases: None,
+            complexity: None,
+            depth: None,
+        }
+    }
 }
 
 impl Limits {
@@ -79,7 +92,7 @@ pub(super) fn calculate<'a>(
         ctx,
         operation: &operation.node,
         limits,
-        fragments: HashMap::new(),
+        fragments: HashMap::default(),
         aliases: 0,
         refused_directives: None,
         refused_aliases: None,

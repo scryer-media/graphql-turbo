@@ -9,15 +9,17 @@ use serde::{Deserialize, Serialize};
 
 /// Original position of an element in source code.
 ///
+/// A line or column past `u32::MAX` is given as that.
+///
 /// You can serialize and deserialize it to the GraphQL `locations` format
 /// ([reference](https://spec.graphql.org/October2021/#sec-Errors)).
 #[derive(PartialOrd, Ord, PartialEq, Eq, Clone, Copy, Default, Hash, Serialize, Deserialize)]
 pub struct Pos {
     /// One-based line number.
-    pub line: usize,
+    pub line: u32,
 
     /// One-based column number.
-    pub column: usize,
+    pub column: u32,
 }
 
 impl fmt::Debug for Pos {
@@ -32,8 +34,8 @@ impl fmt::Display for Pos {
     }
 }
 
-impl From<(usize, usize)> for Pos {
-    fn from((line, column): (usize, usize)) -> Self {
+impl From<(u32, u32)> for Pos {
+    fn from((line, column): (u32, u32)) -> Self {
         Self { line, column }
     }
 }

@@ -6,12 +6,12 @@ use std::{
 };
 
 use futures_util::{Future, FutureExt, future::BoxFuture};
-use indexmap::IndexMap;
 
 use super::{Directive, insert};
 use crate::{
     Context, Error, ErrorCode, Result, Value,
     dynamic::{InputValue, ObjectAccessor, TypeRef},
+    hash::IndexMap,
     registry::Deprecation,
     registry::Text,
 };

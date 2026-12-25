@@ -1,5 +1,4 @@
-use std::collections::HashSet;
-
+use crate::hash::HashSet;
 use crate::{
     Name, Positioned,
     parser::types::{Directive, OperationDefinition, OperationType, Selection, SelectionSet},
@@ -26,7 +25,7 @@ impl<'a> Visitor<'a> for SingleRootField {
         let mut root = Root {
             name,
             response_key: None,
-            fragments: HashSet::new(),
+            fragments: HashSet::default(),
         };
         root.check(ctx, &operation_definition.node.selection_set.node);
     }

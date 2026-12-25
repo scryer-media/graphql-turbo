@@ -4,7 +4,6 @@
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    num::NonZeroUsize,
 };
 
 use futures_util::FutureExt;
@@ -170,7 +169,10 @@ fn schema() -> Items {
         })
         .collect();
     Schema::build(Query { items }, EmptyMutation, EmptySubscription)
-        .document_cache(NonZeroUsize::new(1 << 20).unwrap())
+        .document_cache(DocumentCacheOptions {
+            entries: 1 << 20,
+            ..Default::default()
+        })
         .finish()
         .unwrap()
 }

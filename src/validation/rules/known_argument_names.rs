@@ -1,8 +1,8 @@
 use graphql_turbo_value::Value;
-use indexmap::map::IndexMap;
 
 use crate::{
     Name, Positioned,
+    hash::IndexMap,
     parser::types::{Directive, Field},
     registry::{MetaInputValue, Registry, Text},
     validation::{

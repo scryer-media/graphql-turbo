@@ -7,10 +7,11 @@
 //! None of this recurses from one fragment into the next: a document can have a
 //! chain of them that is longer than the stack is deep.
 
-use std::{collections::HashMap, ops::Range};
+use std::ops::Range;
 
 use graphql_turbo_value::Value;
 
+use crate::hash::HashMap;
 use crate::{
     Name, Pos, Positioned,
     parser::types::{
@@ -303,7 +304,7 @@ impl<'a> Variables<'a> {
     const FEW: usize = 8;
 
     pub(crate) fn new(definitions: &'a [Positioned<VariableDefinition>]) -> Self {
-        let mut index = HashMap::new();
+        let mut index = HashMap::default();
         if definitions.len() > Self::FEW {
             for (at, definition) in definitions.iter().enumerate() {
                 index

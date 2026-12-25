@@ -351,7 +351,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                     #crate_name::registry::ObjectBuilder::new(
                         #gql_typename,
                         {
-                            let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                            let mut fields = #crate_name::hash::map_for(#field_count);
                             #(#schema_fields)*
                             #concat_complex_fields
                             fields
@@ -422,14 +422,14 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                     name: &'static str,
                     add_complex: fn(
                         &mut #crate_name::registry::Registry,
-                        &mut #crate_name::indexmap::IndexMap<#crate_name::registry::Text, #crate_name::registry::MetaField>,
+                        &mut #crate_name::hash::IndexMap<#crate_name::registry::Text, #crate_name::registry::MetaField>,
                     ),
                 ) -> #crate_name::registry::Text where Self: #crate_name::OutputType {
                     registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                         #crate_name::registry::ObjectBuilder::new(
                             ::std::borrow::Cow::Borrowed(name),
                             {
-                                let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                                let mut fields = #crate_name::hash::map_for(#field_count);
                                 #(#schema_fields)*
                                 add_complex(registry, &mut fields);
                                 fields

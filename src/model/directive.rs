@@ -1,5 +1,4 @@
-use std::collections::HashSet;
-
+use crate::hash::HashSet;
 use crate::{Context, Enum, Object, model::__InputValue, registry, registry::is_visible};
 
 /// A Directive can be adjacent to many parts of the GraphQL language, a

@@ -1,6 +1,5 @@
-use indexmap::IndexMap;
-
 use super::{Directive, directive::to_meta_directive_invocation, insert};
+use crate::hash::IndexMap;
 use crate::{
     dynamic::InputValue,
     registry::Text,
@@ -113,7 +112,7 @@ impl InputObject {
                 at: format!("{}.{name}", self.name),
             });
         }
-        let mut input_fields = IndexMap::new();
+        let mut input_fields = IndexMap::default();
 
         for field in self.fields.values() {
             input_fields.insert(

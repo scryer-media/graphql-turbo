@@ -166,7 +166,7 @@ fn body_error(err: PayloadError) -> io::Error {
 
 /// The response to a request that cannot be read.
 fn reject(refusal: RequestRefusal) -> Error {
-    let response = respond(&refusal.to_response().into());
+    let response = respond(refusal.to_response().into());
     InternalError::from_response(refusal.error, response).into()
 }
 
@@ -198,11 +198,11 @@ impl Responder for GraphQLResponse {
     type Body = BoxBody;
 
     fn respond_to(self, _req: &HttpRequest) -> HttpResponse {
-        respond(&self.0)
+        respond(self.0)
     }
 }
 
-fn respond(response: &graphql_turbo::BatchResponse) -> HttpResponse {
+fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
     let mut builder = HttpResponse::build(status(response.http_status().as_u16()));
 
     if let Some(cache_control) = response.cache_control_header() {
@@ -213,11 +213,12 @@ fn respond(response: &graphql_turbo::BatchResponse) -> HttpResponse {
         }
     }
 
+    let headers = response.http_headers_iter();
     let mut resp = builder
         .content_type(response.content_type())
-        .body(response.to_json());
+        .body(response.into_json_text());
 
-    for (name, value) in response.http_headers_iter() {
+    for (name, value) in headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_str(name.as_str()),
             HeaderValue::from_bytes(value.as_bytes()),

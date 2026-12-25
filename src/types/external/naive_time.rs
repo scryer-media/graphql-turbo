@@ -1,5 +1,6 @@
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
+use super::date_text::DateText;
 use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 #[Scalar(internal)]
@@ -23,8 +24,12 @@ impl ScalarType for NaiveDate {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        // The same text as the format gives, which allocates.
-        out.display(format_args!("{self:?}"));
+        let mut text = DateText::new();
+        text.date(*self);
+        match text.as_str() {
+            Some(text) => out.raw(text),
+            None => out.display(self.format("%Y-%m-%d")),
+        }
     }
 }
 
@@ -49,8 +54,12 @@ impl ScalarType for NaiveTime {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        // The same text as the format gives, which allocates.
-        out.display(format_args!("{self:?}"));
+        let mut text = DateText::new();
+        text.time(*self);
+        match text.as_str() {
+            Some(text) => out.raw(text),
+            None => out.display(self.format("%H:%M:%S%.f")),
+        }
     }
 }
 
@@ -73,54 +82,53 @@ impl ScalarType for NaiveDateTime {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        // The same text as the format gives, which allocates.
-        out.display(format_args!("{self:?}"));
+        let mut text = DateText::new();
+        text.date(self.date());
+        text.separator(b'T');
+        text.time(self.time());
+        match text.as_str() {
+            Some(text) => out.raw(text),
+            None => out.display(self.format("%Y-%m-%dT%H:%M:%S%.f")),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
-
-    use crate::{JsonWriter, ScalarType};
-
-    fn text(value: &impl ScalarType) -> String {
-        let mut out = JsonWriter::default();
-        value.write_json(&mut out);
-        graphql_turbo_value::json::to_string(&out.finish()).unwrap()
-    }
+    use super::*;
 
     #[test]
-    fn written_as_formatted() {
-        let days = [
-            (-4, 1, 1),
-            (0, 12, 31),
-            (987, 2, 3),
-            (2024, 2, 29),
-            (10_000, 1, 1),
-        ]
-        .map(|(y, m, d)| NaiveDate::from_ymd_opt(y, m, d).unwrap());
-        let times = [
-            0,
-            5,
-            1_000,
-            120_000_000,
-            123_456_000,
-            999_999_999,
-            1_000_000_000,
-            1_500_000_000,
-        ]
-        .map(|nanos| NaiveTime::from_hms_nano_opt(8, 59, 59, nanos).unwrap());
-        for time in times {
-            assert_eq!(text(&time), format!("\"{}\"", time.format("%H:%M:%S%.f")));
-            for day in days {
-                assert_eq!(text(&day), format!("\"{}\"", day.format("%Y-%m-%d")));
-                let both = NaiveDateTime::new(day, time);
-                assert_eq!(
-                    text(&both),
-                    format!("\"{}\"", both.format("%Y-%m-%dT%H:%M:%S%.f"))
-                );
-            }
+    fn dates_and_times_are_written_as_they_are_read() {
+        fn check<T: ScalarType>(text: &str) {
+            let Ok(value) = T::parse(Value::from(text)) else {
+                panic!("cannot read {text}");
+            };
+            assert_eq!(value.to_value(), Value::from(text));
+            let mut out = JsonWriter::default();
+            value.write_json(&mut out);
+            assert_eq!(out.finish(), Value::from(text));
+        }
+
+        for text in [
+            "0000-01-01",
+            "2024-02-29",
+            "9999-12-31",
+            "+10000-01-01",
+            "-0044-03-15",
+        ] {
+            check::<NaiveDate>(text);
+            check::<NaiveDateTime>(&format!("{text}T12:34:56.789"));
+        }
+        for text in [
+            "00:00:00",
+            "23:59:59",
+            "01:02:03.004",
+            "01:02:03.000005",
+            "01:02:03.000000006",
+            "23:59:60",
+            "23:59:60.500",
+        ] {
+            check::<NaiveTime>(text);
         }
     }
 }

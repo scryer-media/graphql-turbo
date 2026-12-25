@@ -1,6 +1,6 @@
 #[cfg(feature = "tempfile")]
 use std::io;
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{fmt, sync::Arc};
 
 use graphql_turbo_value::json;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
@@ -8,7 +8,7 @@ use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visi
 use super::{MultipartOptions, RequestOptions, multipart_reader::MultipartReader};
 #[cfg(feature = "tempfile")]
 use crate::types::{FILE_BUFFER, UploadFile};
-use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue};
+use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue, hash::HashMap};
 
 pub(super) async fn receive_batch_multipart(
     body: super::DynBody<'_>,
@@ -36,7 +36,7 @@ async fn receive(
     let mut multipart = MultipartReader::new(body, boundary, opts)?;
 
     let mut request = None;
-    let mut map = None;
+    let mut map: Option<FilesMap> = None;
     let mut files = Vec::new();
     #[cfg(feature = "tempfile")]
     let mut contents: Option<Contents> = None;
@@ -45,6 +45,12 @@ async fn receive(
 
     while let Some(part) = multipart.next_part().await? {
         match part.name.as_deref() {
+            Some(name @ ("operations" | "map"))
+                if (name == "map" && map.is_some())
+                    || (name == "operations" && request.is_some()) =>
+            {
+                return Err(MultipartError::DuplicatePart(name.into()).into());
+            }
             Some("operations") => {
                 // A part can have a content type of its own.
                 if let Some(content_type) = &part.content_type
@@ -62,12 +68,19 @@ async fn receive(
                 map = Some(read_map(&body, &opts)?);
             }
             _ => {
-                if let (Some(name), Some(filename)) = (part.name, part.filename) {
+                if let Some(filename) = part.filename {
+                    let name = part.name.ok_or(MultipartError::UnmappedFile(None))?;
                     if let Some(max) = opts.max_num_files
                         && files.len() >= max
                     {
                         return Err(ParseRequestError::TooManyFiles(max));
                     }
+                    // Clients send the map before the files, so one that has no place
+                    // in the request is refused before it is read.
+                    let place = match &mut map {
+                        Some(map) => Place::Paths(take_paths(map, name)?),
+                        None => Place::Name(name),
+                    };
                     let content_type = part.content_type.map(|mime| mime.to_string());
 
                     #[cfg(feature = "tempfile")]
@@ -87,57 +100,63 @@ async fn receive(
                     let content =
                         keep_in_memory(&mut multipart, &mut kept, opts.max_upload_memory).await?;
 
-                    files.push((name, filename, content_type, content));
+                    files.push((place, filename, content_type, content));
                 }
             }
         }
     }
 
     let mut request: BatchRequest = request.ok_or(ParseRequestError::MissingOperatorsPart)?;
-    let map = map.as_mut().ok_or(ParseRequestError::MissingMapPart)?;
+    let mut map = map.ok_or(ParseRequestError::MissingMapPart)?;
     #[cfg(feature = "tempfile")]
     let contents = match contents {
         Some(contents) => Some(contents.finish().await?),
         None => None,
     };
 
-    for (name, filename, content_type, content) in files {
-        if let Some(var_paths) = map.remove(&name) {
-            #[cfg(feature = "tempfile")]
-            let content = {
-                let Some(contents) = &contents else { continue };
-                let (start, len) = content;
-                UploadFile::part(contents.clone(), start, len)
-            };
-            let upload = Arc::new(UploadValue {
-                filename,
-                content_type,
-                content,
-            });
+    for (place, filename, content_type, content) in files {
+        let var_paths = match place {
+            Place::Paths(paths) => paths,
+            Place::Name(name) => take_paths(&mut map, name)?,
+        };
+        #[cfg(feature = "tempfile")]
+        let content = {
+            let Some(contents) = &contents else { continue };
+            let (start, len) = content;
+            UploadFile::part(contents.clone(), start, len)
+        };
+        let upload = Arc::new(UploadValue {
+            filename,
+            content_type,
+            content,
+        });
 
-            for var_path in var_paths {
-                match &mut request {
-                    BatchRequest::Single(request) => {
-                        request.set_upload(&var_path, upload.clone());
-                    }
-                    BatchRequest::Batch(requests) => {
-                        let mut s = var_path.splitn(2, '.');
-                        let idx = s.next().and_then(|idx| idx.parse::<usize>().ok());
-                        let path = s.next();
+        for var_path in var_paths {
+            match &mut request {
+                BatchRequest::Single(request) => {
+                    request.set_upload(&var_path, upload.clone());
+                }
+                BatchRequest::Batch(requests) => {
+                    let mut s = var_path.splitn(2, '.');
+                    let idx = s.next().and_then(|idx| idx.parse::<usize>().ok());
+                    let path = s.next();
 
-                        if let (Some(idx), Some(path)) = (idx, path)
-                            && let Some(request) = requests.get_mut(idx)
-                        {
-                            request.set_upload(path, upload.clone());
-                        }
+                    if let (Some(idx), Some(path)) = (idx, path)
+                        && let Some(request) = requests.get_mut(idx)
+                    {
+                        request.set_upload(path, upload.clone());
                     }
                 }
             }
         }
     }
 
-    if !map.is_empty() {
-        return Err(ParseRequestError::MissingFiles);
+    let missing = map
+        .into_iter()
+        .filter_map(|(name, paths)| paths.map(|_| name))
+        .min();
+    if let Some(name) = missing {
+        return Err(ParseRequestError::MissingFile(name));
     }
 
     Ok(request)
@@ -200,29 +219,44 @@ impl Contents {
     }
 }
 
-/// The paths of the variables for each file, by the name of its part.
-type FilesMap = HashMap<String, Vec<String>>;
+/// The paths of the variables for each file, by the name of its part. They are gone
+/// once the file is there.
+type FilesMap = HashMap<String, Option<Vec<String>>>;
+
+/// Where a file goes in the request.
+enum Place {
+    Paths(Vec<String>),
+    /// The map was not there yet when the file with this name was.
+    Name(String),
+}
+
+fn take_paths(map: &mut FilesMap, name: String) -> Result<Vec<String>, MultipartError> {
+    match map.get_mut(&name) {
+        Some(paths) => paths.take().ok_or(MultipartError::DuplicatePart(name)),
+        None => Err(MultipartError::UnmappedFile(Some(name))),
+    }
+}
 
 fn read_map(body: &[u8], opts: &MultipartOptions) -> Result<FilesMap, ParseRequestError> {
     let body =
         std::str::from_utf8(body).map_err(|e| ParseRequestError::InvalidFilesMap(Box::new(e)))?;
     // The error of a visitor is one of the JSON library, which has no place for
-    // the limit.
-    let mut past = None;
+    // this one.
+    let mut refusal = None;
     let entries = Entries {
         opts,
-        past: &mut past,
+        refusal: &mut refusal,
     };
-    json::from_str_with(body, entries).map_err(|e| match past {
-        Some(limit) => limit.into(),
+    json::from_str_with(body, entries).map_err(|e| match refusal {
+        Some(err) => err.into(),
         None => ParseRequestError::InvalidFilesMap(Box::new(e)),
     })
 }
 
-/// Reads the map, and stops at its limits.
+/// Reads the map, and stops at its limits and at a name that is there again.
 struct Entries<'a> {
     opts: &'a MultipartOptions,
-    past: &'a mut Option<MultipartError>,
+    refusal: &'a mut Option<MultipartError>,
 }
 
 impl<'de> Visitor<'de> for Entries<'_> {
@@ -233,22 +267,23 @@ impl<'de> Visitor<'de> for Entries<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<FilesMap, A::Error> {
-        let mut map = FilesMap::new();
-        // A name that is there again counts as well.
-        let mut read = 0;
-        while let Some(name) = access.next_key()? {
-            if read == self.opts.max_num_map_entries {
-                *self.past = Some(MultipartError::TooManyMapEntries(
+        let mut map = FilesMap::default();
+        while let Some(name) = access.next_key::<String>()? {
+            if map.contains_key(&name) {
+                *self.refusal = Some(MultipartError::DuplicateMapEntry(name));
+                return Err(A::Error::custom(""));
+            }
+            if map.len() == self.opts.max_num_map_entries {
+                *self.refusal = Some(MultipartError::TooManyMapEntries(
                     self.opts.max_num_map_entries,
                 ));
                 return Err(A::Error::custom(""));
             }
-            read += 1;
             let paths = access.next_value_seed(Paths {
                 max: self.opts.max_num_map_paths,
-                past: self.past,
+                refusal: self.refusal,
             })?;
-            map.insert(name, paths);
+            map.insert(name, Some(paths));
         }
         Ok(map)
     }
@@ -256,7 +291,7 @@ impl<'de> Visitor<'de> for Entries<'_> {
 
 struct Paths<'a> {
     max: usize,
-    past: &'a mut Option<MultipartError>,
+    refusal: &'a mut Option<MultipartError>,
 }
 
 impl<'de> DeserializeSeed<'de> for Paths<'_> {
@@ -278,7 +313,7 @@ impl<'de> Visitor<'de> for Paths<'_> {
         let mut paths = Vec::new();
         while let Some(path) = access.next_element()? {
             if paths.len() == self.max {
-                *self.past = Some(MultipartError::TooManyMapPaths(self.max));
+                *self.refusal = Some(MultipartError::TooManyMapPaths(self.max));
                 return Err(A::Error::custom(""));
             }
             paths.push(path);

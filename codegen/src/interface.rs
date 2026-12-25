@@ -328,12 +328,12 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                         name: #gql_typename,
                         description: #desc,
                         fields: {
-                            let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                            let mut fields = #crate_name::hash::map_for(#field_count);
                             #(#schema_fields)*
                             fields
                         },
                         possible_types: {
-                            let mut possible_types = #crate_name::indexmap::IndexSet::new();
+                            let mut possible_types = #crate_name::hash::set();
                             #(#possible_types)*
                             possible_types
                         },

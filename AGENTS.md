@@ -77,8 +77,8 @@ Query, variables, upload, WebSocket message: chosen by whoever sends them.
   - a scalar reference doing the same;
   - run-time detection, cached, of the exact features used, unless the target guarantees them;
   - a test equal to the reference over: empty, shorter than a vector, straddling vector + chunk edges, every byte needing handling, and every length 0..=200 for masked forms.
-- Tiers: NEON; SSE2 baseline, AVX2, AVX-512 (`avx512f`/`bw`/`vl` as used). AVX-512 never the only x86 path.
-- Every x86 kernel compiles under `--target x86_64-apple-darwin`. CI runs the AVX2 tier, and prints which tiers ran; a runner without AVX-512 is reported loudly, never skipped in silence.
+- Tiers: NEON; SSE2 baseline, AVX2. No AVX-512: measured, does not beat the tier below.
+- Every x86 kernel compiles under `--target x86_64-apple-darwin`. CI runs the AVX2 tier; a runner without it is reported loudly, never skipped in silence.
 - A kernel is kept only if it beats the alternative in a measurement. Not measured on its hardware: say so.
 
 ## Typed, never stringly

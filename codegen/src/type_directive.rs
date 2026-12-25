@@ -144,7 +144,7 @@ pub fn generate(
                     locations: vec![#(#locations),*],
                     args: {
                         #[allow(unused_mut)]
-                        let mut args = #crate_name::indexmap::IndexMap::new();
+                        let mut args = #crate_name::hash::map();
                         #(#schema_args)*
                         args
                     },
@@ -163,7 +163,7 @@ pub fn generate(
             #[allow(missing_docs)]
             pub fn apply(#(#input_args),*) -> #crate_name::registry::MetaDirectiveInvocation {
                 let directive = #directive_name;
-                let mut args = #crate_name::indexmap::IndexMap::new();
+                let mut args = #crate_name::hash::map();
                 #(#directive_input_args)*;
                 #crate_name::registry::MetaDirectiveInvocation {
                     name: directive,

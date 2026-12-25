@@ -197,6 +197,9 @@ pub(super) struct Room {
     len: usize,
 }
 
+/// What a string asks for beyond its length, at least.
+const SPARE: usize = 32;
+
 /// The most room that is made at once for items that are not written yet, unless
 /// there is more than that already: then the text may double.
 const MAX_ROOM: usize = 1 << 20;
@@ -214,7 +217,8 @@ impl Room {
     #[inline]
     pub(super) fn make(&mut self, out: &mut JsonWriter, done: usize) {
         let before = std::mem::replace(&mut self.last, out.len());
-        if out.room() < out.len().saturating_sub(before) {
+        // The next may be longer, and a string asks for more room than it takes.
+        if out.room() / 2 < out.len().saturating_sub(before) + SPARE {
             self.grow(out, done);
         }
     }

@@ -1,7 +1,6 @@
-use std::collections::HashSet;
-
 use crate::{
     Context, Object,
+    hash::HashSet,
     model::{__EnumValue, __Field, __InputValue, __TypeKind},
     registry,
     registry::is_visible,

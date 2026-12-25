@@ -1,12 +1,11 @@
 use std::{error::Error, fmt};
 
-use indexmap::IndexMap;
 use serde::{
     Serialize,
     ser::{self, Impossible},
 };
 
-use crate::{ConstValue, Name, Number};
+use crate::{ConstValue, Name, Number, hash::IndexMap};
 
 /// This type represents errors that can occur when serializing.
 #[derive(Debug)]
@@ -187,7 +186,7 @@ impl ser::Serializer for Serializer {
         T: ser::Serialize + ?Sized,
     {
         value.serialize(self).map(|v| {
-            let mut map = IndexMap::new();
+            let mut map = IndexMap::default();
             map.insert(Name::new(variant), v);
             ConstValue::Object(map)
         })
@@ -229,7 +228,7 @@ impl ser::Serializer for Serializer {
     #[inline]
     fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
         Ok(SerializeMap {
-            map: IndexMap::new(),
+            map: IndexMap::default(),
             key: None,
         })
     }
@@ -240,7 +239,7 @@ impl ser::Serializer for Serializer {
         _name: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStruct, Self::Error> {
-        Ok(SerializeStruct(IndexMap::new()))
+        Ok(SerializeStruct(IndexMap::default()))
     }
 
     #[inline]
@@ -251,7 +250,10 @@ impl ser::Serializer for Serializer {
         variant: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
-        Ok(SerializeStructVariant(Name::new(variant), IndexMap::new()))
+        Ok(SerializeStructVariant(
+            Name::new(variant),
+            IndexMap::default(),
+        ))
     }
 
     #[inline]
@@ -344,7 +346,7 @@ impl ser::SerializeTupleVariant for SerializeTupleVariant {
 
     #[inline]
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        let mut map = IndexMap::new();
+        let mut map = IndexMap::default();
         map.insert(self.0, ConstValue::List(self.1));
         Ok(ConstValue::Object(map))
     }
@@ -442,7 +444,7 @@ impl ser::SerializeStructVariant for SerializeStructVariant {
 
     #[inline]
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        let mut map = IndexMap::new();
+        let mut map = IndexMap::default();
         map.insert(self.0, ConstValue::Object(self.1));
         Ok(ConstValue::Object(map))
     }

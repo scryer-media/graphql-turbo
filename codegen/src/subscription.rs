@@ -194,7 +194,7 @@ pub fn generate(
                     name: #gql_typename,
                     description: #desc,
                     fields: {
-                        let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                        let mut fields = #crate_name::hash::map_for(#field_count);
                         #(#schema_fields)*
                         fields
                     },

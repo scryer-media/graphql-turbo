@@ -24,6 +24,14 @@ fn schemas() {
         "extend schema@1:1 directive@1:15 a@1:16",
     );
     check(
+        "\"a\" schema @b { query: C }",
+        "schema@1:1 \"a\"@1:1 directive@1:12 b@1:13 query:C@1:24",
+    );
+    check(
+        "\"\"\"\n  a\n  b\n\"\"\"\nschema { query: C }",
+        "schema@1:1 \"a\\nb\"@1:1 query:C@5:17",
+    );
+    check(
         "extend schema { mutation: B }",
         "extend schema@1:1 mutation:B@1:27",
     );

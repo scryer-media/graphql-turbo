@@ -1,9 +1,6 @@
-use std::{
-    num::NonZeroUsize,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use graphql_turbo::{
@@ -28,8 +25,10 @@ impl Query {
 }
 
 fn schema() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
-    Schema::build(Query, EmptyMutation, EmptySubscription)
-        .document_cache(NonZeroUsize::new(2).unwrap())
+    Schema::build(Query, EmptyMutation, EmptySubscription).document_cache(DocumentCacheOptions {
+        entries: 2,
+        ..Default::default()
+    })
 }
 
 #[tokio::test]
@@ -319,7 +318,10 @@ async fn test_repeated_query_with_a_value_that_does_not_fit() {
     }
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-        .document_cache(NonZeroUsize::new(9).unwrap())
+        .document_cache(DocumentCacheOptions {
+            entries: 9,
+            ..Default::default()
+        })
         .finish()
         .unwrap();
     for (query, good, bad) in [
@@ -364,4 +366,24 @@ async fn test_repeated_query_with_a_value_that_does_not_fit() {
             );
         }
     }
+}
+
+#[cfg(not(feature = "persisted-queries"))]
+#[tokio::test]
+async fn a_hash_alone_needs_the_feature() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let mut request = Request::new("");
+    request.extensions.insert(
+        "persistedQuery".to_string(),
+        value!({ "version": 1, "sha256Hash": "00" }),
+    );
+    let response = schema.execute(request).await;
+    assert_eq!(response.errors.len(), 1);
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .and_then(|extensions| extensions.get("code")),
+        Some(&value!("PERSISTED_QUERY_NOT_SUPPORTED"))
+    );
 }

@@ -1,8 +1,7 @@
 use std::borrow::Cow;
 
-use indexmap::IndexMap;
-
 use super::{Directive, directive::to_meta_directive_invocation};
+use crate::hash::IndexMap;
 use crate::{
     Context, ErrorCode, Name, ServerError, ServerResult, Value,
     dynamic::{ObjectAccessor, Schema, Type, TypeRef},
@@ -80,7 +79,7 @@ pub(crate) fn coerce_arguments(
     ctx: &Context<'_>,
     definitions: &IndexMap<Text, InputValue>,
 ) -> ServerResult<ObjectAccessor<'static>> {
-    let mut args = IndexMap::new();
+    let mut args = IndexMap::default();
     for (name, value) in &ctx.item.node.arguments {
         // Drop omitted variable-backed arguments instead of materializing them as
         // `null`.

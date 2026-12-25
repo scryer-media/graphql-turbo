@@ -309,16 +309,6 @@ impl ServerError {
         self.source.as_ref().map(|err| err.downcast_ref()).flatten()
     }
 
-    /// Sets the code by its name.
-    #[cfg(feature = "apollo_persisted_queries")]
-    pub(crate) fn with_code(mut self, code: &str) -> Self {
-        self.code = ErrorCode::from_wire(code);
-        match self.code {
-            Some(_) => self,
-            None => self.with_extension("code", code),
-        }
-    }
-
     #[doc(hidden)]
     #[must_use]
     pub fn with_path(self, path: Vec<PathSegment>) -> Self {
@@ -688,6 +678,17 @@ pub enum MultipartError {
     /// [`max_num_map_paths`](crate::http::MultipartOptions::max_num_map_paths)
     /// allows.
     TooManyMapPaths(usize),
+
+    /// There is a second `operations`, a second `map` or a second file with the same
+    /// name. The name of the part is in here.
+    DuplicatePart(String),
+
+    /// The `map` names the same file twice. The name of its part is in here.
+    DuplicateMapEntry(String),
+
+    /// There is a file that the `map` does not name. The name of its part is in
+    /// here, if it has one.
+    UnmappedFile(Option<String>),
 }
 
 #[cfg(feature = "multipart")]
@@ -711,6 +712,9 @@ impl Display for MultipartError {
             }
             Self::TooManyMapEntries(_) => "the map names too many files",
             Self::TooManyMapPaths(_) => "the map has too many paths for a file",
+            Self::DuplicatePart(_) => "a part is there twice",
+            Self::DuplicateMapEntry(_) => "the map names a file twice",
+            Self::UnmappedFile(_) => "the map does not name a file that is there",
         })
     }
 }
@@ -738,7 +742,20 @@ impl MultipartError {
             | Self::InvalidHeader
             | Self::DuplicateHeader
             | Self::InvalidDisposition
-            | Self::UnsupportedTransferEncoding(_) => None,
+            | Self::UnsupportedTransferEncoding(_)
+            | Self::DuplicatePart(_)
+            | Self::DuplicateMapEntry(_)
+            | Self::UnmappedFile(_) => None,
+        }
+    }
+
+    /// The name of the part that is refused.
+    #[must_use]
+    pub fn part(&self) -> Option<&str> {
+        match self {
+            Self::UnsupportedTransferEncoding(name) | Self::UnmappedFile(name) => name.as_deref(),
+            Self::DuplicatePart(name) | Self::DuplicateMapEntry(name) => Some(name),
+            _ => None,
         }
     }
 }
@@ -774,8 +791,9 @@ pub enum ParseRequestError {
     /// It's not an upload operation
     NotUpload,
 
-    /// Files were missing the request.
-    MissingFiles,
+    /// The `map` names a file that the request does not have. The name of its part
+    /// is in here.
+    MissingFile(String),
 
     /// The files of the request could not be written to the temporary file for them.
     /// The server is at fault. The response does not say what happened, which is
@@ -866,7 +884,7 @@ impl ParseRequestError {
             | Self::MissingOperatorsPart
             | Self::MissingMapPart
             | Self::NotUpload
-            | Self::MissingFiles
+            | Self::MissingFile(_)
             | Self::MissingPreflightHeader => http::StatusCode::BAD_REQUEST,
             #[cfg(feature = "multipart")]
             Self::InvalidMultipart(_) => http::StatusCode::BAD_REQUEST,
@@ -889,11 +907,19 @@ impl ParseRequestError {
                 ErrorCode::UploadEncodingNotSupported
             }
             #[cfg(feature = "multipart")]
+            Self::InvalidMultipart(
+                MultipartError::DuplicatePart(_) | MultipartError::DuplicateMapEntry(_),
+            ) => ErrorCode::UploadDuplicatePart,
+            #[cfg(feature = "multipart")]
+            Self::InvalidMultipart(MultipartError::UnmappedFile(_)) => {
+                ErrorCode::UploadUnmappedFile
+            }
+            #[cfg(feature = "multipart")]
             Self::InvalidMultipart(err) => match err.limit() {
                 Some(_) => ErrorCode::UploadLimitExceeded,
                 None => ErrorCode::UploadMalformed,
             },
-            Self::MissingFiles => ErrorCode::UploadMissingFile,
+            Self::MissingFile(_) => ErrorCode::UploadMissingFile,
             #[cfg(feature = "tempfile")]
             Self::UploadStorage(_) => ErrorCode::UploadStorageFailed,
             Self::InvalidBodyEncoding => ErrorCode::InvalidBodyEncoding,
@@ -923,6 +949,16 @@ impl ParseRequestError {
         }
     }
 
+    /// The name of the part of a multipart request that is refused.
+    fn part(&self) -> Option<&str> {
+        match self {
+            Self::MissingFile(name) => Some(name),
+            #[cfg(feature = "multipart")]
+            Self::InvalidMultipart(err) => err.part(),
+            _ => None,
+        }
+    }
+
     /// Where the JSON of the request is wrong, if that is known.
     fn json_error(&self) -> Option<&json::Error> {
         let (Self::InvalidRequest(err) | Self::InvalidFilesMap(err)) = self else {
@@ -946,7 +982,7 @@ impl ParseRequestError {
     /// [`http_status`](ParseRequestError::http_status) and the header `Allow`
     /// or `Accept-Encoding` where that is needed. What the client has to know is in
     /// the extensions of the error: the `limit` it is past, the `line` and `column`
-    /// where its JSON is wrong, or the `part` that has an encoding.
+    /// where its JSON is wrong, or the `part` that it refuses.
     #[must_use]
     pub fn to_response(&self, format: ResponseFormat) -> Response {
         let mut err = ServerError::coded(self.code(), self.to_string(), None);
@@ -958,11 +994,8 @@ impl ParseRequestError {
                 .with_extension("line", json.line())
                 .with_extension("column", json.column());
         }
-        #[cfg(feature = "multipart")]
-        if let Self::InvalidMultipart(MultipartError::UnsupportedTransferEncoding(Some(part))) =
-            self
-        {
-            err = err.with_extension("part", crate::echo(part).to_string());
+        if let Some(part) = self.part() {
+            err = err.with_extension("part", crate::echo(&part).to_string());
         }
         let mut response = Response::refused_with(self.http_status(), err).format(format);
         let header = match self {
@@ -995,7 +1028,7 @@ impl Display for ParseRequestError {
             Self::MissingOperatorsPart => "Missing \"operators\" part",
             Self::MissingMapPart => "Missing \"map\" part",
             Self::NotUpload => "It's not an upload operation",
-            Self::MissingFiles => "Missing files",
+            Self::MissingFile(_) => "A file that the map names is missing",
             #[cfg(feature = "tempfile")]
             Self::UploadStorage(_) => "The server could not store the files",
             Self::PayloadTooLarge(_) | Self::BodyTooLarge => "Payload too large",

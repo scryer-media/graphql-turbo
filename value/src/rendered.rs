@@ -529,7 +529,12 @@ impl JsonWriter {
 
     /// Writes a boolean.
     pub fn bool(&mut self, value: bool) {
-        self.raw(if value { "true" } else { "false" });
+        // Copying a number of bytes that the compiler knows is one move.
+        if value {
+            self.raw("true");
+        } else {
+            self.raw("false");
+        }
     }
 
     /// Writes a string, with quotes, escaping what JSON needs escaped.
@@ -591,7 +596,13 @@ impl JsonWriter {
     #[doc(hidden)]
     #[inline]
     pub fn raw(&mut self, json: &str) {
-        self.0.0.text.extend_from_slice(json.as_bytes());
+        json::write_raw(&mut self.0.0.text, json.as_bytes());
+    }
+
+    /// The text, to append a value to it.
+    #[doc(hidden)]
+    pub fn text_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0.0.text
     }
 
     /// Writes the key of a field.
@@ -756,7 +767,7 @@ impl ConstValue {
             ConstValue::Boolean(true) => out.extend_from_slice(b"true"),
             ConstValue::Boolean(false) => out.extend_from_slice(b"false"),
             ConstValue::Number(number) => {
-                number.with_text(|text| out.extend_from_slice(text.as_bytes()));
+                number.with_text(|text| json::write_raw(out, text.as_bytes()));
             }
             ConstValue::String(text) => json::write_str(out, text),
             ConstValue::Enum(name) => json::write_str(out, name),

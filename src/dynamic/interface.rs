@@ -1,6 +1,5 @@
-use indexmap::{IndexMap, IndexSet};
-
 use super::{Directive, directive::to_meta_directive_invocation, insert};
+use crate::hash::{IndexMap, IndexSet};
 use crate::{
     dynamic::{InputValue, SchemaError, TypeRef},
     registry::Text,
@@ -234,7 +233,7 @@ impl Interface {
                 interface: interface.to_string(),
             });
         }
-        let mut fields = IndexMap::new();
+        let mut fields = IndexMap::default();
 
         for field in self.fields.values() {
             if let Some(argument) = &field.duplicate {
@@ -242,7 +241,7 @@ impl Interface {
                     at: format!("{}.{}({argument}:)", self.name, field.name),
                 });
             }
-            let mut args = IndexMap::new();
+            let mut args = IndexMap::default();
 
             for argument in field.arguments.values() {
                 args.insert(argument.name.clone(), argument.to_meta_input_value());

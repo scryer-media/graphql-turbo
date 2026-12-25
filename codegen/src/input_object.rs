@@ -284,7 +284,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                     #crate_name::registry::InputObjectBuilder::new(
                         #gql_typename,
                         {
-                            let mut fields = #crate_name::indexmap::IndexMap::new();
+                            let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },
@@ -336,7 +336,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                         #crate_name::registry::InputObjectBuilder::new(
                             ::std::borrow::Cow::Borrowed(name),
                             {
-                                let mut fields = #crate_name::indexmap::IndexMap::new();
+                                let mut fields = #crate_name::hash::map();
                                 #(#schema_fields)*
                                 fields
                             },

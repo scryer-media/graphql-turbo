@@ -29,6 +29,6 @@ tower-service = "0.3"
 tracing = { version = "0.1.40", optional = true, default-features = false }
 
 [dev-dependencies]
-graphql-turbo = { workspace = true, features = ["multipart"] }
+graphql-turbo = { workspace = true, features = ["multipart", "persisted-queries"] }
 flate2 = "1"
 tokio = { version = "1", features = ["macros", "rt", "time"] }

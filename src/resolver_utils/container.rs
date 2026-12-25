@@ -1,6 +1,5 @@
 use std::{any::Any, borrow::Cow, future::Future, pin::Pin};
 
-use indexmap::IndexMap;
 #[cfg(feature = "dynamic-schema")]
 use indexmap::map::Entry;
 
@@ -8,6 +7,7 @@ use crate::{
     Context, ContextBase, ContextSelectionSet, ErrorCode, Name, Positioned, ServerError,
     ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
+    hash::IndexMap,
     parser::types::{
         Field,
         plan::{PlannedField, Source},
@@ -584,7 +584,7 @@ pub fn resolve_output<'a>(
 
 #[cfg(feature = "dynamic-schema")]
 pub(crate) fn create_value_object(values: Vec<(Name, Value)>) -> Value {
-    let mut map = IndexMap::with_capacity(values.len());
+    let mut map = IndexMap::with_capacity_and_hasher(values.len(), Default::default());
     for (name, value) in values {
         insert_value(&mut map, name, value);
     }

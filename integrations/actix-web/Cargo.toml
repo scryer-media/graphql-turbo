@@ -30,7 +30,7 @@ sonic-rs = ["graphql-turbo/sonic-rs"]
 ws = ["actix-web/ws", "dep:actix-ws", "dep:tokio"]
 
 [dev-dependencies]
-graphql-turbo = { workspace = true, features = ["graphiql", "multipart"] }
+graphql-turbo = { workspace = true, features = ["graphiql", "multipart", "persisted-queries"] }
 actix-rt = "2.9.0"
 actix-web = { version = "4.5.1", default-features = false, features = ["compress-gzip"] }
 async-lock = "3.4.0"

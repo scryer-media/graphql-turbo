@@ -16,6 +16,7 @@ mod deserializer;
 #[allow(unsafe_code)]
 mod escape;
 mod extensions;
+pub mod hash;
 #[cfg(feature = "json")]
 pub mod json;
 mod key;
@@ -41,9 +42,9 @@ use std::{
 use bytes::Bytes;
 pub use deserializer::{DeserializerError, from_value};
 pub use extensions::Extensions;
+use hash::IndexMap;
 #[doc(hidden)]
 pub use indexmap;
-use indexmap::IndexMap;
 #[doc(hidden)]
 pub use key::Key;
 pub use number::{Number, ParseNumberError};
@@ -140,9 +141,22 @@ impl PartialEq<Name> for &'_ str {
 
 impl<'de> Deserialize<'de> for Name {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self(
-            String::deserialize(deserializer)?.into_boxed_str().into(),
-        ))
+        struct NameVisitor;
+
+        impl serde::de::Visitor<'_> for NameVisitor {
+            type Value = Name;
+
+            fn expecting(&self, f: &mut Formatter) -> fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E>(self, name: &str) -> Result<Name, E> {
+                Ok(Name::new(name))
+            }
+        }
+
+        // A name is copied where it stays, also when the format has it at hand.
+        deserializer.deserialize_str(NameVisitor)
     }
 }
 

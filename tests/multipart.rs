@@ -153,7 +153,7 @@ async fn test_batching() {
 async fn test_file_limits() {
     let body = body(&[
         ("operations", None, r#"{"query":"{a}"}"#),
-        ("map", None, "{}"),
+        ("map", None, r#"{ "0": [], "1": [] }"#),
         ("0", Some(("a", "text/plain")), "0123456789abcdef"),
         ("1", Some(("b", "text/plain")), "0123456789abcdef"),
     ]);
@@ -295,8 +295,79 @@ async fn test_errors() {
     ]);
     assert!(matches!(
         receive(&missing, MultipartOptions::default()).await,
-        Err(ParseRequestError::MissingFiles)
+        Err(ParseRequestError::MissingFile(name)) if name == "0"
     ));
+}
+
+/// Each part has one place in the request, and each place has one part.
+#[tokio::test]
+async fn test_parts_without_a_place() {
+    const OPERATIONS: (&str, Option<(&str, &str)>, &str) = ("operations", None, LIST);
+    const MAP: (&str, Option<(&str, &str)>, &str) = (
+        "map",
+        None,
+        r#"{ "0": ["variables.files.0"], "1": ["variables.files.1"] }"#,
+    );
+    const TWICE: (&str, Option<(&str, &str)>, &str) = (
+        "map",
+        None,
+        r#"{ "0": ["variables.files.0"], "\u0030": ["variables.files.1"] }"#,
+    );
+    let file = |name| (name, Some(("a", "text/plain")), "hunter2");
+    let duplicate = "UPLOAD_DUPLICATE_PART";
+    let unmapped = "UPLOAD_UNMAPPED_FILE";
+    let missing = "UPLOAD_MISSING_FILE";
+    for (parts, code, part) in [
+        (vec![OPERATIONS, OPERATIONS], duplicate, "operations"),
+        (vec![OPERATIONS, MAP, MAP], duplicate, "map"),
+        (vec![OPERATIONS, TWICE], duplicate, "0"),
+        (vec![OPERATIONS, MAP, file("0"), file("0")], duplicate, "0"),
+        (vec![file("0"), file("0"), OPERATIONS, MAP], duplicate, "0"),
+        (vec![file("0"), OPERATIONS, MAP, file("0")], duplicate, "0"),
+        (vec![OPERATIONS, MAP, file("2")], unmapped, "2"),
+        (vec![file("2"), OPERATIONS, MAP], unmapped, "2"),
+        (vec![OPERATIONS, MAP, file("1")], missing, "0"),
+        (vec![OPERATIONS, MAP, file("0")], missing, "1"),
+        // What is no file has no place either.
+        (
+            vec![OPERATIONS, MAP, file("0"), ("1", None, "a")],
+            missing,
+            "1",
+        ),
+    ] {
+        let err = receive(&body(&parts), MultipartOptions::default())
+            .await
+            .unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("hunter2"));
+        let response = err.to_response(http::ResponseFormat::Json);
+        assert_eq!(response.http_status(), 400);
+        let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+        assert_eq!(
+            json["errors"][0]["extensions"],
+            serde_json::json!({ "code": code, "part": part }),
+            "{parts:?}"
+        );
+    }
+
+    let nameless = body(&[OPERATIONS, MAP, file("0")]).replace("name=\"0\"; ", "");
+    let err = receive(&nameless, MultipartOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ParseRequestError::InvalidMultipart(MultipartError::UnmappedFile(None))
+    ));
+
+    // The order does not matter, and neither does a field that is no file.
+    let body = body(&[
+        file("1"),
+        ("extra", None, "a"),
+        MAP,
+        ("extra", None, "b"),
+        file("0"),
+        OPERATIONS,
+    ]);
+    assert!(receive(&body, MultipartOptions::default()).await.is_ok());
 }
 
 #[tokio::test]

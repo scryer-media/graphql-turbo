@@ -18,8 +18,6 @@
 
 use std::mem::MaybeUninit;
 
-use indexmap::{IndexMap, IndexSet};
-
 use crate::InputType;
 
 use super::{
@@ -27,6 +25,8 @@ use super::{
     MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
     add_input_value, enum_values,
 };
+
+use crate::hash::{IndexMap, IndexSet};
 
 /// A reference to a type's description, as found in a table.
 ///
@@ -206,7 +206,7 @@ impl FieldList {
     pub fn build(self, registry: &mut Registry) -> Vec<(Text, MetaField)> {
         match self {
             FieldList::Static(fields) => {
-                let mut map = IndexMap::with_capacity(fields.len());
+                let mut map = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
                 for field in fields {
                     registry.add_desc_field(&mut map, field);
                 }
@@ -408,7 +408,8 @@ impl Registry {
         let rust_typename = Some(desc.rust_typename);
         match &desc.kind {
             TypeDescKind::Object(object) => {
-                let mut fields = IndexMap::with_capacity(object.fields.len());
+                let mut fields =
+                    IndexMap::with_capacity_and_hasher(object.fields.len(), Default::default());
                 for field in object.fields {
                     self.add_desc_field(&mut fields, field);
                 }
@@ -435,7 +436,8 @@ impl Registry {
                 }
             }
             TypeDescKind::InputObject(input) => {
-                let mut input_fields = IndexMap::with_capacity(input.fields.len());
+                let mut input_fields =
+                    IndexMap::with_capacity_and_hasher(input.fields.len(), Default::default());
                 for value in input.fields {
                     self.add_desc_input_value(&mut input_fields, value);
                 }
@@ -466,7 +468,10 @@ impl Registry {
                 }
             }
             TypeDescKind::Union(union) => {
-                let mut possible_types = IndexSet::with_capacity(union.possible_types.len());
+                let mut possible_types = IndexSet::with_capacity_and_hasher(
+                    union.possible_types.len(),
+                    Default::default(),
+                );
                 for ty in union.possible_types {
                     possible_types.insert(nullable(self.create_type_by_ref(*ty)));
                 }

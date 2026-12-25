@@ -1,12 +1,9 @@
 //! Answers are written straight to JSON, with holes for the fields that wait.
 //! These check that nobody can tell.
 
-use std::{
-    num::NonZeroUsize,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use graphql_turbo::{
@@ -178,7 +175,10 @@ fn schema() -> SchemaBuilder<Query, Mutation, EmptySubscription> {
 }
 
 fn cached() -> SchemaBuilder<Query, Mutation, EmptySubscription> {
-    schema().document_cache(NonZeroUsize::new(10).unwrap())
+    schema().document_cache(DocumentCacheOptions {
+        entries: 10,
+        ..Default::default()
+    })
 }
 
 fn text(response: &Response) -> String {
@@ -380,11 +380,11 @@ impl Extension for Shorten {
                     parser::types::DocumentOperations::Multiple(all) => all.values_mut().collect(),
                 } {
                     let Selection::Field(field) =
-                        &mut operation.node.selection_set.node.items[0].node
+                        &mut operation.node.selection_set.node.items.to_mut()[0].node
                     else {
                         continue;
                     };
-                    field.node.selection_set.node.items.remove(0);
+                    field.node.selection_set.node.items.to_mut().remove(0);
                 }
             }
             Ok(document)

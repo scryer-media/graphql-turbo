@@ -1,19 +1,7 @@
-use chrono::{DateTime, Datelike, FixedOffset, Local, Offset, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
 
+use super::date_text::DateText;
 use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
-
-/// Writes the RFC3339 text, which chrono itself only gives as a `String`.
-fn write_rfc3339<Tz: TimeZone>(value: &DateTime<Tz>, out: &mut JsonWriter) {
-    let offset = value.offset().fix();
-    // The local time of a date at the very end of what there is may be past it.
-    let usual = (0..=9999).contains(&value.naive_utc().year());
-    if usual && offset.local_minus_utc() % 60 == 0 {
-        out.display(format_args!("{:?}{offset}", value.naive_local()));
-    } else {
-        // The offset is rounded to a minute.
-        out.string(&value.to_rfc3339());
-    }
-}
 
 /// Implement the DateTime<FixedOffset> scalar
 ///
@@ -36,7 +24,7 @@ impl ScalarType for DateTime<FixedOffset> {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        write_rfc3339(self, out);
+        write_date_time(self, out);
     }
 }
 
@@ -61,7 +49,7 @@ impl ScalarType for DateTime<Local> {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        write_rfc3339(self, out);
+        write_date_time(self, out);
     }
 }
 
@@ -86,34 +74,73 @@ impl ScalarType for DateTime<Utc> {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        write_rfc3339(self, out);
+        write_date_time(self, out);
+    }
+}
+
+/// The same text as `to_rfc3339`.
+fn write_date_time<Tz: TimeZone>(value: &DateTime<Tz>, out: &mut JsonWriter) {
+    let mut text = DateText::new();
+    let local = value.naive_local();
+    text.date(local.date());
+    text.separator(b'T');
+    text.time(local.time());
+    text.offset(value.offset().fix());
+    match text.as_str() {
+        Some(text) => out.raw(text),
+        None => out.string(&value.to_rfc3339()),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone};
+    use super::*;
 
-    use crate::{JsonWriter, ScalarType};
-
-    fn text(value: &impl ScalarType) -> String {
-        let mut out = JsonWriter::default();
-        value.write_json(&mut out);
-        graphql_turbo_value::json::to_string(&out.finish()).unwrap()
+    #[test]
+    fn dates_are_written_as_rfc3339() {
+        for (value, expected) in [
+            ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00+00:00"),
+            (
+                "2024-02-29T23:59:59.5-03:30",
+                "2024-02-29T23:59:59.500-03:30",
+            ),
+            (
+                "0000-12-31T01:02:03.000004+14:00",
+                "0000-12-31T01:02:03.000004+14:00",
+            ),
+            (
+                "9999-10-20T10:20:30.000000005+00:59",
+                "9999-10-20T10:20:30.000000005+00:59",
+            ),
+            ("1999-09-09T09:09:09.120Z", "1999-09-09T09:09:09.120+00:00"),
+            // These are left to `chrono`.
+            ("+10000-01-01T00:00:00Z", "+10000-01-01T00:00:00+00:00"),
+            ("-0001-01-01T00:00:00Z", "-0001-01-01T00:00:00+00:00"),
+            ("2016-12-31T23:59:60.25Z", "2016-12-31T23:59:60.250+00:00"),
+        ] {
+            let value: DateTime<FixedOffset> = value.parse().unwrap();
+            assert_eq!(ScalarType::to_value(&value), Value::from(expected));
+            let mut out = JsonWriter::default();
+            ScalarType::write_json(&value, &mut out);
+            assert_eq!(out.finish(), Value::from(expected));
+        }
     }
 
     #[test]
-    fn written_as_rfc3339() {
-        let start = [-70_000_000_000, -1, 0, 1_700_000_000, 300_000_000_000];
-        let nanos = [0, 1_000_000, 123_456_000, 999_999_999];
-        for (secs, nanos) in start.into_iter().flat_map(|s| nanos.map(|n| (s, n))) {
-            let time = DateTime::from_timestamp(secs, 0).unwrap() + TimeDelta::nanoseconds(nanos);
-            assert_eq!(text(&time), format!("\"{}\"", time.to_rfc3339()));
-            for offset in [0, 3_600, -12_600, 20_700, 1_234, -59] {
-                let zone = FixedOffset::east_opt(offset).unwrap();
-                let time = zone.from_utc_datetime(&time.naive_utc());
-                assert_eq!(text(&time), format!("\"{}\"", time.to_rfc3339()));
-            }
+    fn an_offset_with_seconds_is_written_to_the_minute() {
+        for (seconds, expected) in [
+            (30, "2024-01-01T00:00:30+00:01"),
+            (-29, "2023-12-31T23:59:31-00:00"),
+            (-3570, "2023-12-31T23:00:30-01:00"),
+        ] {
+            let offset = FixedOffset::east_opt(seconds).unwrap();
+            let value: DateTime<Utc> = "2024-01-01T00:00:00Z".parse().unwrap();
+            let value = value.with_timezone(&offset);
+            let mut out = JsonWriter::default();
+            ScalarType::write_json(&value, &mut out);
+            let written = out.finish();
+            assert_eq!(written, ScalarType::to_value(&value));
+            assert_eq!(written, Value::from(expected));
         }
     }
 }

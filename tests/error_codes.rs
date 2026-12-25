@@ -188,7 +188,7 @@ fn persisted_queries_have_these_statuses() {
 async fn persisted_queries_have_these_messages() {
     let request = || {
         let request = json!({"extensions": {
-            "persistedQuery": {"version": 1, "sha256Hash": "00"}
+            "persistedQuery": {"version": 1, "sha256Hash": "0".repeat(64)}
         }});
         serde_json::from_value::<Request>(request).unwrap()
     };
@@ -205,12 +205,10 @@ async fn persisted_queries_have_these_messages() {
         "PersistedQueryNotSupported",
         "PERSISTED_QUERY_NOT_SUPPORTED",
     );
-    #[cfg(feature = "apollo_persisted_queries")]
+    #[cfg(feature = "persisted-queries")]
     {
-        use extensions::apollo_persisted_queries::{ApolloPersistedQueries, LruCacheStorage};
-
-        let storage = LruCacheStorage::new(8);
-        let schema = build().extension(ApolloPersistedQueries::new(storage));
+        let schema = build()
+            .persisted_queries(persisted_queries::PersistedQueries::Automatic { store: None });
         check(
             schema.finish().unwrap().execute(request()).await,
             "PersistedQueryNotFound",

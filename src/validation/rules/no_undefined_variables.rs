@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-
+use crate::hash::HashMap;
 use crate::{
     parser::types::ExecutableDocument,
     validation::{
@@ -23,7 +22,7 @@ impl<'a> Visitor<'a> for NoUndefinedVariables {
             let variables = Variables::new(&operation.node.variable_definitions);
             for index in reached.only_from(usage, index) {
                 // One error for each variable of a definition, at its last use.
-                let mut undefined = HashMap::new();
+                let mut undefined = HashMap::default();
                 for variable in usage.variables(*index) {
                     if variables.find(variable.name).is_some() {
                         continue;

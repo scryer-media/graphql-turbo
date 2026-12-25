@@ -1,20 +1,19 @@
-use std::collections::HashMap;
-
 use crate::{
     Context, Name, Positioned, SelectionField,
+    hash::IndexMap,
     parser::types::{Field, FragmentDefinition, Selection, SelectionSet},
 };
 
 /// A selection performed by a query.
 pub struct Lookahead<'a> {
-    fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+    fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     fields: Vec<&'a Field>,
     context: &'a Context<'a>,
 }
 
 impl<'a> Lookahead<'a> {
     pub(crate) fn new(
-        fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+        fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
         field: &'a Field,
         context: &'a Context<'a>,
     ) -> Self {
@@ -103,7 +102,7 @@ impl<'a> TryFrom<&[SelectionField<'a>]> for Lookahead<'a> {
 
 fn filter<'a>(
     fields: &mut Vec<&'a Field>,
-    fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+    fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
     selection_set: &'a SelectionSet,
     name: &str,
 ) {

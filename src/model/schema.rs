@@ -1,7 +1,6 @@
-use std::collections::HashSet;
-
 use crate::{
     Context, Object,
+    hash::HashSet,
     model::{__Directive, __Type},
     registry,
     registry::is_visible,
