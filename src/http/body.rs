@@ -5,16 +5,18 @@ use futures_util::{
     future::BoxFuture,
     io::{AsyncRead, AsyncReadExt},
 };
-use graphql_turbo_value::{Extensions, json};
+use graphql_turbo_value::{Variables, json};
 
 #[cfg(feature = "multipart")]
 use super::multipart;
 use super::{
     RequestOptions,
-    query_string::{self, ParameterError},
+    query_string::{self, ParameterError, decode},
     request_options::BodyType,
 };
-use crate::{BatchRequest, ParseRequestError, Request, request::BatchVisitor};
+use crate::{
+    BatchRequest, ParseRequestError, Request, persisted_queries::Received, request::BatchVisitor,
+};
 
 /// Parse a GraphQL request from the query string of a `GET` request.
 ///
@@ -27,32 +29,32 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
         }
         _ => ParseRequestError::NotARequest(Box::new(err)),
     };
-    let request = query_string::Parameters::parse(input).map_err(invalid)?;
-    let variables = request
-        .variables
-        .map(|data| json::from_str(&data))
-        .transpose()
-        .map_err(|err| invalid(ParameterError::Invalid("variables", err)))?
-        .unwrap_or_default();
-    let extensions: Extensions = request
-        .extensions
-        .map(|data| json::from_str(&data))
-        .transpose()
-        .map_err(|err| invalid(ParameterError::Invalid("extensions", err)))?
-        .unwrap_or_default();
-    let query = match request.query {
-        Some(query) => query,
+    let parameters = query_string::Parameters::parse(input).map_err(invalid)?;
+    let mut buffer = Vec::new();
+    let variables = match parameters.variables {
+        Some(text) => json::from_str(&decode(text, &mut buffer))
+            .map_err(|err| invalid(ParameterError::Invalid("variables", err)))?,
+        None => Variables::default(),
+    };
+    let extensions = match parameters.extensions {
+        Some(text) => json::from_str(&decode(text, &mut buffer))
+            .map_err(|err| invalid(ParameterError::Invalid("extensions", err)))?,
+        None => Received::default(),
+    };
+    let query = match parameters.query {
+        Some(text) => decode(text, &mut buffer).into_owned(),
         // As in JSON, an extension may know the query by something else.
         None if !extensions.is_empty() => String::new(),
         None => return Err(invalid(ParameterError::Missing("query"))),
     };
 
-    Ok(Request {
-        operation_name: request.operation_name,
-        variables,
-        extensions,
-        ..Request::new(query).only_queries()
-    })
+    let mut request = Request::new(query).only_queries();
+    request.operation_name = parameters
+        .operation_name
+        .map(|text| decode(text, &mut buffer).into_owned());
+    request.variables = variables;
+    extensions.put_into(&mut request);
+    Ok(request)
 }
 
 /// Receive a GraphQL request from a content type and body. A list of requests is
@@ -237,10 +239,8 @@ pub(crate) fn parse_batch(
 
 #[cfg(test)]
 mod tests {
-    use crate::hash::HashMap;
-
     use super::*;
-    use crate::{Variables, value};
+    use crate::value;
 
     #[cfg(not(feature = "multipart"))]
     #[tokio::test]
@@ -289,14 +289,20 @@ mod tests {
         assert!(request.queries_only);
         assert_eq!(request.query.as_str(), "");
         assert_eq!(request.variables, Variables::default());
-        assert_eq!(request.extensions, {
-            let mut extensions = HashMap::default();
-            extensions.insert("persistedQuery".to_string(), value!({
+        #[cfg(feature = "persisted-queries")]
+        {
+            let hash = "cde5de0a350a19c59f8ddcd9646e5f260b2a7d5649ff6be8e63e9462934542c3";
+            assert_eq!(request.persisted_query, hash.parse().ok());
+            assert!(request.extensions.is_empty());
+        }
+        #[cfg(not(feature = "persisted-queries"))]
+        assert_eq!(
+            request.extensions["persistedQuery"],
+            value!({
                 "sha256Hash": "cde5de0a350a19c59f8ddcd9646e5f260b2a7d5649ff6be8e63e9462934542c3",
                 "version": 1,
-            }));
-            Extensions(extensions)
-        });
+            })
+        );
 
         let request = parse_query_string("query={a}&variables=%7B%22a%22%3A10%7D").unwrap();
         assert_eq!(request.query.as_str(), "{a}");

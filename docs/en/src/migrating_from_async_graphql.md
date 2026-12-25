@@ -2245,7 +2245,7 @@ A response is cacheable if every field that needs a max age has one. A field nee
 - `private` without a max age gives `no-store`.
 - `SchemaBuilder::default_max_age` is for the fields that have none.
 - Only the operation that runs counts.
-- A schema without any cache control gets no header, as before. A refused request has `no-store`.
+- A schema without any cache control gets no header, as before. A refused request has `no-store`, and so has a response with an error of a field, which had no header.
 
 See [Cache control](cache_control.md).
 
@@ -2843,6 +2843,27 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 ### Persisted queries
 
 The protocol of the clients is the same: `extensions.persistedQuery` with a `sha256Hash`. The answers have codes: `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` with status 200, so that a client sends the text, and `PERSISTED_QUERY_HASH_MISMATCH`, `PERSISTED_QUERY_INVALID` or `PERSISTED_QUERY_NOT_IN_LIST` for a refusal. The first two have the messages `PersistedQueryNotFound` and `PersistedQueryNotSupported`, which Apollo's clients look for. A query is registered only after it passed the validation.
+
+An extension that reads the hash finds it in `Request::persisted_query`. It is not in `Request::extensions` any more, which is a `BTreeMap` in place of a `HashMap`.
+
+Before:
+
+```rust,ignore
+let hash = request.extensions.get("persistedQuery");
+request.extensions = Extensions(HashMap::from([("name".to_string(), value!(1))]));
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# use std::collections::BTreeMap;
+# use graphql_turbo::*;
+# let mut request = Request::new("{ value }");
+let hash = request.persisted_query.map(|hash| hash.to_string());
+request.extensions = BTreeMap::from([("name".to_string(), value!(1))]).into();
+# assert_eq!(hash, None);
+```
 
 Without the feature or with `PersistedQueries::Off`, a request that only has a hash gets `PERSISTED_QUERY_NOT_SUPPORTED`. It was a syntax error.
 

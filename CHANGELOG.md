@@ -596,8 +596,9 @@ What a crate that implements the traits of the library itself has to change:
 - `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` have status 200
   for every client, with `Cache-Control: private, no-cache, must-revalidate`, as
   they ask the client to send the query. Any other request that is refused has
-  `Cache-Control: no-store`. `Response::cache_control_header` and
-  `BatchResponse::cache_control_header` have the value.
+  `Cache-Control: no-store`, and so has a response with an error of a field.
+  `Response::cache_control_header` and `BatchResponse::cache_control_header` have
+  the value.
 - A name or a value from the request has at most 64 characters in the message of
   an error, and the path to a value at most 256, and control characters in it are
   escaped. The extensions have the `variable` and the `path` in full.
@@ -628,6 +629,12 @@ What a crate that implements the traits of the library itself has to change:
   `PERSISTED_QUERY_NOT_IN_LIST` or `PERSISTED_QUERY_INVALID`. A request that only
   has a hash gets one from a server without the feature as well; it was a syntax
   error.
+- The hash of a persisted query is in `Request::persisted_query`, a `QueryHash`,
+  and not in `Request::extensions`. It is read where it is in the text of the
+  request, also in a query string, which has no text of its own for each parameter
+  any more. The extension stays in `extensions` if it does not have the right form.
+- `Extensions` of a request is a `BTreeMap` that takes no memory until something is
+  in it. It was a `HashMap` in a public field; `From` makes one from the other.
 - `Extension::persisted_query` is told about each hit, miss, registration and
   refusal.
 - `document_cache` takes `DocumentCacheOptions` in place of a number: how many
@@ -1268,6 +1275,16 @@ follows the specification now:
 - `CacheControl::NO_STORE` is the max age of what may not be stored, and
   `CacheControl::NO_CACHE` a name for `-1`. A max age of 0 is one that is unset.
 - There is still no header if nothing in the schema says anything about caches.
+- A response with an error of a field has `no-store`. It had no header, and a cache
+  may keep one of those for a time that it chooses.
+- `RequestOptions::conditional_get`, which needs the feature `persisted-queries`
+  and is off by default, is for `GET` requests. The response has an `ETag`, and is
+  `304 Not Modified` without a body if the client sends that tag in
+  `If-None-Match`. A response with errors, or one that is not to be stored, has
+  none. `Cache-Control` is `private` if the request has `Authorization` or
+  `Cookie`, or one of the headers in `RequestOptions::credential_headers`, and
+  `Vary` names them. It is `no-cache` if the schema says nothing. A resolver can set
+  the `ETag` itself, and then the response is not hashed.
 
 ### Federation
 
@@ -1365,6 +1382,12 @@ Documents that are read differently:
 - Without `Accept: application/graphql-response+json` the content type of a
   response is `application/json`. A response with `Cache-Control` also has `Vary:
   Accept`.
+- `BatchResponse::into_http` is the HTTP response with its status, headers and
+  body, which both integrations send. The headers of the resolvers take the place
+  of others in actix-web too, where `Cache-Control` could be there twice, and their
+  `Vary` adds to that of the library.
+- `Request::conditional` takes the headers of a `GET` request for
+  `RequestOptions::conditional_get`.
 - `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and
   the rejection of the extractors has to be made from one.
 - `RequestOptions` are set in axum with the layer `GraphQLOptions(options)` or

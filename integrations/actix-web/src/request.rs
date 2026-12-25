@@ -103,15 +103,18 @@ fn read(
     let content_type = headers
         .get(http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    let all = headers
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_bytes()));
-    let source = check_request(req.method().as_str(), all, &options);
+    let all = || {
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes()))
+    };
+    let source = check_request(req.method().as_str(), all(), &options);
     let content_type = match source {
         Ok(RequestSource::Json) => None,
         Ok(RequestSource::Multipart) => content_type.map(ToString::to_string),
         Ok(RequestSource::QueryString) => {
-            let request = parse_query_string(req.query_string());
+            let request = parse_query_string(req.query_string())
+                .map(|request| request.conditional(all(), &options));
             return Box::pin(async move {
                 match request {
                     Ok(request) => Ok(request.response_format(format).into()),
@@ -223,29 +226,15 @@ impl Responder for GraphQLResponse {
 }
 
 fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
-    let mut builder = HttpResponse::build(status(response.http_status().as_u16()));
-
-    if let Some(cache_control) = response.cache_control_header() {
-        builder.append_header((http::header::CACHE_CONTROL, cache_control.as_ref()));
-        if response.is_ok() {
-            // A cache is not to give it to a client that wants another type.
-            builder.append_header((http::header::VARY, "accept"));
-        }
-    }
-
-    let headers = response.http_headers_iter();
-    let mut resp = builder
-        .content_type(response.content_type())
-        .body(response.into_json_text());
-
-    for (name, value) in headers {
+    let (parts, body) = response.into_http().into_parts();
+    let mut response = HttpResponse::with_body(status(parts.status.as_u16()), BoxBody::new(body));
+    for (name, value) in &parts.headers {
         if let (Ok(name), Ok(value)) = (
             HeaderName::from_str(name.as_str()),
             HeaderValue::from_bytes(value.as_bytes()),
         ) {
-            resp.headers_mut().append(name, value);
+            response.headers_mut().append(name, value);
         }
     }
-
-    resp
+    response
 }

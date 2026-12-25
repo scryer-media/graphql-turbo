@@ -10,6 +10,10 @@ static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
     Cow::Borrowed("apollo-require-preflight"),
 ];
 
+#[cfg(feature = "persisted-queries")]
+static CREDENTIAL_HEADERS: [Cow<'static, str>; 2] =
+    [Cow::Borrowed("authorization"), Cow::Borrowed("cookie")];
+
 /// What a server accepts as a GraphQL request over HTTP.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -57,6 +61,31 @@ pub struct RequestOptions {
     /// a body that is not JSON, nor for a mutation that came with `GET`, nor for
     /// clients that prefer `application/graphql-response+json`.
     pub legacy_status: bool,
+    /// Whether the response to a `GET` request has an `ETag`, and is
+    /// `304 Not Modified` without a body if the client sends that tag in
+    /// `If-None-Match`. It is not by default.
+    ///
+    /// The request is executed for that in either case. The tag is a hash of the
+    /// response, or what a resolver sets as the header `ETag`. Only a response
+    /// without errors that may be kept has one:
+    ///
+    /// - A response has `Cache-Control: no-store`, and no tag, if it has errors or
+    ///   if the [cache control](crate::CacheControl) of the schema says so.
+    /// - It has `no-cache` if the schema says nothing, so that whoever keeps it asks
+    ///   each time.
+    /// - It is `private` if the request has one of the
+    ///   [`credential_headers`](RequestOptions::credential_headers), whatever the
+    ///   schema says.
+    /// - `Vary` names `accept` and those headers.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    pub conditional_get: bool,
+    /// The headers that say who the client is, for
+    /// [`conditional_get`](RequestOptions::conditional_get). `authorization` and
+    /// `cookie` by default.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    pub credential_headers: Cow<'static, [Cow<'static, str>]>,
 }
 
 impl Default for RequestOptions {
@@ -70,6 +99,10 @@ impl Default for RequestOptions {
             preflight_headers: Cow::Borrowed(&PREFLIGHT_HEADERS),
             accept_check: true,
             legacy_status: false,
+            #[cfg(feature = "persisted-queries")]
+            conditional_get: false,
+            #[cfg(feature = "persisted-queries")]
+            credential_headers: Cow::Borrowed(&CREDENTIAL_HEADERS),
         }
     }
 }
@@ -151,6 +184,34 @@ impl RequestOptions {
     pub fn legacy_status(self, legacy_status: bool) -> Self {
         Self {
             legacy_status,
+            ..self
+        }
+    }
+
+    /// Set whether the response to a `GET` request has an `ETag`, and is
+    /// `304 Not Modified` for a client that has it already. See
+    /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn conditional_get(self, conditional_get: bool) -> Self {
+        Self {
+            conditional_get,
+            ..self
+        }
+    }
+
+    /// Set the headers that say who the client is, for
+    /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn credential_headers<H: Into<Cow<'static, str>>>(
+        self,
+        headers: impl IntoIterator<Item = H>,
+    ) -> Self {
+        Self {
+            credential_headers: headers.into_iter().map(Into::into).collect(),
             ..self
         }
     }

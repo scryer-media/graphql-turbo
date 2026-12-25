@@ -226,27 +226,32 @@ impl Incoming {
 impl Source {
     fn new(parts: &Parts, body: Body, options: RequestOptions) -> Result<Self, ParseRequestError> {
         let headers = &parts.headers;
-        let all = headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_bytes()));
-        Ok(match check_request(parts.method.as_str(), all, &options)? {
-            RequestSource::QueryString => {
-                Self::QueryString(parse_query_string(parts.uri.query().unwrap_or_default())?.into())
-            }
-            RequestSource::Json => Self::Json(body, options),
-            RequestSource::Multipart => {
-                let content_type = headers
-                    .get(http::header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    .map(ToString::to_string);
-                let body = TryStreamExt::map_err(body.into_data_stream(), body_error);
-                Self::Multipart(receive_batch_body(
-                    content_type,
-                    body.into_async_read(),
-                    options,
-                ))
-            }
-        })
+        let all = || {
+            headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_bytes()))
+        };
+        Ok(
+            match check_request(parts.method.as_str(), all(), &options)? {
+                RequestSource::QueryString => {
+                    let request = parse_query_string(parts.uri.query().unwrap_or_default())?;
+                    Self::QueryString(request.conditional(all(), &options).into())
+                }
+                RequestSource::Json => Self::Json(body, options),
+                RequestSource::Multipart => {
+                    let content_type = headers
+                        .get(http::header::CONTENT_TYPE)
+                        .and_then(|value| value.to_str().ok())
+                        .map(ToString::to_string);
+                    let body = TryStreamExt::map_err(body.into_data_stream(), body_error);
+                    Self::Multipart(receive_batch_body(
+                        content_type,
+                        body.into_async_read(),
+                        options,
+                    ))
+                }
+            },
+        )
     }
 }
 

@@ -708,7 +708,9 @@ impl Schema {
                 }
                 .await
             };
-            complete(response, format, self.0.error_mapper.as_ref())
+            let mut response = complete(response, format, self.0.error_mapper.as_ref());
+            response.condition = std::mem::take(&mut request.inner.condition);
+            response
         })
     }
 

@@ -2245,7 +2245,7 @@ subscription Tick { tick { __typename } }
 - 只有 `private` 而没有最大时间时，响应头是 `no-store`。
 - `SchemaBuilder::default_max_age` 用于没有设置的字段。
 - 只计算要执行的操作。
-- 完全没有使用缓存控制的模式和以前一样没有响应头。被拒绝的请求是 `no-store`。
+- 完全没有使用缓存控制的模式和以前一样没有响应头。被拒绝的请求是 `no-store`，字段出错的响应也是（以前没有响应头）。
 
 参见[缓存控制](cache_control.md)。
 
@@ -2843,6 +2843,27 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 ### 持久化查询
 
 客户端的协议不变：`extensions.persistedQuery` 带有 `sha256Hash`。响应带有错误码：`PERSISTED_QUERY_NOT_FOUND` 和 `PERSISTED_QUERY_NOT_SUPPORTED` 的状态码为 200，让客户端发送文本；拒绝时是 `PERSISTED_QUERY_HASH_MISMATCH`、`PERSISTED_QUERY_INVALID` 或 `PERSISTED_QUERY_NOT_IN_LIST`。前两者的消息是 `PersistedQueryNotFound` 和 `PersistedQueryNotSupported`，Apollo 的客户端会查找它们。查询只有在通过校验之后才会登记。
+
+读取哈希的扩展应使用 `Request::persisted_query`。它不再位于 `Request::extensions` 中，后者现在是 `BTreeMap`，不再是 `HashMap`。
+
+以前：
+
+```rust,ignore
+let hash = request.extensions.get("persistedQuery");
+request.extensions = Extensions(HashMap::from([("name".to_string(), value!(1))]));
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# use std::collections::BTreeMap;
+# use graphql_turbo::*;
+# let mut request = Request::new("{ value }");
+let hash = request.persisted_query.map(|hash| hash.to_string());
+request.extensions = BTreeMap::from([("name".to_string(), value!(1))]).into();
+# assert_eq!(hash, None);
+```
 
 没有启用该特性，或使用 `PersistedQueries::Off` 时，只有哈希的请求会得到 `PERSISTED_QUERY_NOT_SUPPORTED`。以前是语法错误。
 

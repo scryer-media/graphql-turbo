@@ -2,10 +2,11 @@
 
 use axum::{
     body::{Body, to_bytes},
-    http::{Request, Response},
+    http::{HeaderValue, Request, Response},
 };
 use graphql_turbo::{
     EmptySubscription, Object, Schema,
+    http::RequestOptions,
     persisted_queries::{PersistedQueries, PersistedQueryManifest},
 };
 use graphql_turbo_axum::GraphQL;
@@ -161,4 +162,43 @@ async fn a_refusal_is_not_kept() {
         assert_eq!((actual, cache_control), (status, no_store()));
         assert!(body.contains(&format!(r#""code":"{code}""#)), "{body}");
     }
+}
+
+#[tokio::test]
+async fn a_client_that_has_the_answer_gets_no_body() {
+    let mut service = automatic().options(RequestOptions::default().conditional_get(true));
+    let query = "/?query=%7Bdouble(n%3A2)%7D";
+    let request = |tag: Option<&HeaderValue>| {
+        let mut request = Request::get(query)
+            .header("accept", "application/json")
+            .header("apollo-require-preflight", "true")
+            .body(Body::empty())
+            .unwrap();
+        if let Some(tag) = tag {
+            request.headers_mut().insert("if-none-match", tag.clone());
+        }
+        request
+    };
+    let first = service.call(request(None)).await.unwrap();
+    let tag = first.headers()["etag"].clone();
+    let max_age = Some("max-age=60".to_string());
+    assert_eq!(
+        read(first).await,
+        (200, max_age.clone(), r#"{"data":{"double":4}}"#.to_string())
+    );
+    let second = service.call(request(Some(&tag))).await.unwrap();
+    assert_eq!(second.headers()["etag"], tag);
+    assert_eq!(second.headers()["vary"], "accept, authorization, cookie");
+    assert!(!second.headers().contains_key("content-type"));
+    assert_eq!(read(second).await, (304, max_age, String::new()));
+
+    // There is no such thing for the other method.
+    let mut post = Request::post("/")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"query":"{double(n:2)}"}"#))
+        .unwrap();
+    post.headers_mut().insert("if-none-match", tag);
+    let response = service.call(post).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(!response.headers().contains_key("etag"));
 }

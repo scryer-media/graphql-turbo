@@ -22,11 +22,20 @@ use axum::{
     Error,
     body::Body,
     extract::{FromRequestParts, ws::Message},
-    http::{HeaderValue, Method, Request as HttpRequest, Response as HttpResponse, header},
+    http::{
+        HeaderName, HeaderValue, Method, Request as HttpRequest, Response as HttpResponse, Uri,
+        header,
+    },
 };
 use bytes::Bytes;
 use futures_util::{FutureExt, Sink, Stream, stream};
-use graphql_turbo::{EmptyMutation, Object, Request, Schema, SimpleObject, Subscription};
+use graphql_turbo::{
+    EmptyMutation, EmptySubscription, Object, Request, Schema, SimpleObject, Subscription,
+    Variables,
+    http::RequestOptions,
+    persisted_queries::{PersistedQueries, QueryHash},
+    value,
+};
 use graphql_turbo_axum::{GraphQL, GraphQLProtocol, GraphQLWebSocket};
 use http_body_util::BodyExt;
 use tower_service::Service;
@@ -39,6 +48,14 @@ struct Row {
     name: String,
 }
 
+fn rows(first: i32) -> Vec<Row> {
+    let row = |id| Row {
+        id,
+        name: "a row".to_string(),
+    };
+    (0..first).map(row).collect()
+}
+
 #[Object]
 impl Query {
     async fn value(&self) -> i32 {
@@ -46,11 +63,17 @@ impl Query {
     }
 
     async fn rows(&self, first: i32) -> Vec<Row> {
-        let row = |id| Row {
-            id,
-            name: "a row".to_string(),
-        };
-        (0..first).map(row).collect()
+        rows(first)
+    }
+}
+
+struct Cached;
+
+#[Object]
+impl Cached {
+    #[graphql(cache_control(max_age = 60))]
+    async fn rows(&self, first: i32) -> Vec<Row> {
+        rows(first)
     }
 }
 
@@ -85,6 +108,28 @@ fn request(body: &'static str) -> HttpRequest<Body> {
         let value = HeaderValue::from_static(value);
         request.headers_mut().insert(name, value);
     }
+    request
+}
+
+/// The query of [`ROWS`], and the parameters that name it by its hash.
+const LISTED: &str = "query Rows($first: Int!) { rows(first: $first) { id name } }";
+
+fn by_hash() -> String {
+    let hash = QueryHash::of(LISTED);
+    format!(
+        "/?operationName=Rows&extensions=%7B%22persistedQuery%22%3A%7B%22version%22%3A1%2C%22sha256Hash%22%3A%22{hash}%22%7D%7D&variables=%7B%22first%22%3A50%7D"
+    )
+}
+
+/// As a client sends one that asks for a query by its hash.
+fn get(uri: &Uri) -> HttpRequest<Body> {
+    let mut request = request("");
+    *request.method_mut() = Method::GET;
+    *request.uri_mut() = uri.clone();
+    let preflight = HeaderName::from_static("apollo-require-preflight");
+    let headers = request.headers_mut();
+    headers.remove(header::CONTENT_TYPE);
+    headers.insert(preflight, HeaderValue::from_static("true"));
     request
 }
 
@@ -160,6 +205,10 @@ impl Sink<Message> for Client {
     }
 }
 
+fn variables(first: i32) -> Variables {
+    Variables::from_value(value!({ "first": first }))
+}
+
 fn protocol() -> GraphQLProtocol {
     let request = HttpRequest::builder().header("sec-websocket-protocol", "graphql-transport-ws");
     let mut parts = request.body(()).unwrap().into_parts().0;
@@ -208,6 +257,62 @@ fn main() {
             },
         );
     }
+    let cached = Schema::build(Cached, EmptyMutation, EmptySubscription)
+        .persisted_queries(PersistedQueries::Automatic { store: None })
+        .finish()
+        .unwrap();
+    let mut register = Request::new(LISTED).variables(variables(50));
+    let hash = QueryHash::of(LISTED).to_string();
+    register.extensions.insert(
+        "persistedQuery".to_string(),
+        value!({ "version": 1, "sha256Hash": hash }),
+    );
+    let response = cached.execute(register).now_or_never().unwrap();
+    assert!(response.is_ok(), "{:?}", response.errors);
+    let uri: Uri = by_hash().parse().unwrap();
+    measure(
+        "text, schema",
+        || Request::new(LISTED).variables(variables(50)),
+        |request| {
+            let response = cached.execute(request).now_or_never().unwrap();
+            black_box(response.into_json_text());
+        },
+    );
+    let mut service = GraphQL::new(cached.clone());
+    measure(
+        "hash, service",
+        || get(&uri),
+        |request| {
+            let response = service.call(request).now_or_never().unwrap().unwrap();
+            black_box(read(response));
+        },
+    );
+    let mut service = service.options(RequestOptions::default().conditional_get(true));
+    measure(
+        "hash, tagged",
+        || get(&uri),
+        |request| {
+            let response = service.call(request).now_or_never().unwrap().unwrap();
+            black_box(read(response));
+        },
+    );
+    let response = service.call(get(&uri)).now_or_never().unwrap().unwrap();
+    let tag = response.headers()[header::ETAG].clone();
+    measure(
+        "hash, unchanged",
+        || {
+            let mut request = get(&uri);
+            request
+                .headers_mut()
+                .insert(header::IF_NONE_MATCH, tag.clone());
+            request
+        },
+        |request| {
+            let response = service.call(request).now_or_never().unwrap().unwrap();
+            assert_eq!(response.status(), 304);
+            black_box(response);
+        },
+    );
     let client = || {
         let messages = [
             r#"{"type":"connection_init"}"#,

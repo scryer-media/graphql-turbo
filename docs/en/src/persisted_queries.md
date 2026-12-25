@@ -142,7 +142,7 @@ A refused request has one error with a `code` in its extensions, and a `Cache-Co
 
 ## GET requests and CDNs
 
-A `GET` request with a hash has a short URL that is the same for every client: `?extensions={"persistedQuery":{"version":1,"sha256Hash":"…"}}&variables={"id":5}`, with both values percent-encoded. A CDN can keep the answer if it has a `Cache-Control` header, which the integrations set from the [cache control](cache_control.md) of the fields.
+A `GET` request with a hash has a short URL that is the same for every client: `?extensions={"persistedQuery":{"version":1,"sha256Hash":"…"}}&variables={"id":5}`, with both values percent-encoded. A CDN can keep the answer if it has a `Cache-Control` header, which the integrations set from the [cache control](cache_control.md) of the fields. With `RequestOptions::conditional_get` it also has an `ETag`, and [a client that has the answer](cache_control.md#requests-for-what-has-changed) gets it with no body.
 
 A `GET` request only executes queries, also from a hash. It needs the header `x-graphql-turbo-preflight` or `apollo-require-preflight`, or a JSON content type. The CDN has to pass that header on, and does not need it in its cache key.
 

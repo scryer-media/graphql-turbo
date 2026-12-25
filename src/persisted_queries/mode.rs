@@ -260,12 +260,15 @@ fn told(
 /// The hash in the extensions of a request. A document that is there already
 /// needs none.
 fn asked_for(request: &Request) -> Result<Option<QueryHash>, PersistedQueryError> {
-    let Some(extension) = request.extensions.get(EXTENSION) else {
-        return Ok(None);
-    };
     if request.parsed_query.is_some() {
         return Ok(None);
     }
+    if request.persisted_query.is_some() {
+        return Ok(request.persisted_query);
+    }
+    let Some(extension) = request.extensions.get(EXTENSION) else {
+        return Ok(None);
+    };
     let Value::Object(fields) = extension else {
         return Err(PersistedQueryError::Invalid);
     };

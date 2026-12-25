@@ -75,4 +75,41 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
-There is no header if nothing in the schema says anything about caches.
+There is no header if nothing in the schema says anything about caches. A response with errors has `no-store`.
+
+## Requests for what has changed
+
+With `RequestOptions::conditional_get`, the response to a `GET` request has an `ETag`. A client that sends it back in `If-None-Match` gets the status `304 Not Modified` and no body if the response would be the same. This needs the feature `persisted-queries`, and is off by default:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::http::RequestOptions;
+
+let options = RequestOptions::default().conditional_get(true);
+```
+
+In axum they are set with `GraphQL::options` or the layer `GraphQLOptions`, and in actix-web with `app_data`. With this option:
+
+- a response with errors, or with a field that is not to be stored, has `no-store` and no `ETag`;
+- a response has `private` if the request has the header `Authorization` or `Cookie`, whatever the fields say. `RequestOptions::credential_headers` sets other headers;
+- a response has `no-cache` if nothing in the schema says anything about caches, so a client can keep it, and asks each time;
+- `Vary` has `accept` and the headers above.
+
+The server keeps no responses. It runs the query for each request, and the tag is a hash of what comes out, so this saves the transfer and not the work. A resolver that knows a version of its data can set the tag, and then nothing is hashed:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+struct Query;
+
+#[Object]
+impl Query {
+    #[graphql(cache_control(max_age = 60))]
+    async fn news(&self, ctx: &Context<'_>) -> i32 {
+        ctx.insert_http_header("etag", "\"version-5\"");
+        1
+    }
+}
+```
+
+The tag of a resolver stands for the whole response, so this is for schemas whose clients ask for one such field at a time. The headers of a resolver take the place of those above.

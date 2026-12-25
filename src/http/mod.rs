@@ -6,6 +6,7 @@
 mod accept;
 #[cfg(feature = "resolvers")]
 mod body;
+mod condition;
 mod format;
 #[cfg(all(feature = "resolvers", feature = "graphiql"))]
 mod graphiql_source;
@@ -36,6 +37,7 @@ pub use body::{
     JsonBody, parse_query_string, receive_batch_body, receive_batch_json, receive_body,
     receive_json,
 };
+pub(crate) use condition::Condition;
 pub use format::ResponseFormat;
 #[cfg(all(feature = "resolvers", feature = "graphiql"))]
 pub use graphiql_source::{Credentials, GraphiQLSource};

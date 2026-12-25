@@ -4,7 +4,7 @@ use std::{
     any::{Any, TypeId},
     fmt::{self, Debug, Display, Formatter},
     ops::Deref,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use graphql_turbo_parser::types::ConstDirective;
@@ -285,8 +285,8 @@ pub struct QueryEnvInner {
     pub variables: Variables,
     pub prepared: Prepared,
     pub uploads: Vec<Arc<UploadValue>>,
-    /// Most requests set none, so there is only a pointer until one does.
-    pub http_headers: Mutex<Option<Box<http::HeaderMap>>>,
+    /// Most requests set none, and then there is nothing to lock.
+    pub http_headers: OnceLock<Box<Mutex<http::HeaderMap>>>,
     pub introspection_mode: IntrospectionMode,
     /// How many errors of fields there may be.
     pub(crate) max_errors: usize,
@@ -312,8 +312,10 @@ impl Deref for QueryEnv {
 impl QueryEnvInner {
     /// The headers that the resolvers set, which are the ones of the response.
     pub(crate) fn take_http_headers(&self) -> http::HeaderMap {
-        let headers = self.http_headers.lock().unwrap().take();
-        headers.map_or_else(Default::default, |headers| *headers)
+        self.http_headers
+            .get()
+            .map(|headers| std::mem::take(&mut *headers.lock().unwrap()))
+            .unwrap_or_default()
     }
 }
 
@@ -542,10 +544,8 @@ impl<'a, T> ContextBase<'a, T> {
     pub fn http_header_contains(&self, key: impl http::header::AsHeaderName) -> bool {
         self.query_env
             .http_headers
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|headers| headers.contains_key(key))
+            .get()
+            .is_some_and(|headers| headers.lock().unwrap().contains_key(key))
     }
 
     /// Sets a HTTP header to response.
@@ -597,9 +597,9 @@ impl<'a, T> ContextBase<'a, T> {
         if let Ok(value) = value.try_into() {
             self.query_env
                 .http_headers
+                .get_or_init(Default::default)
                 .lock()
                 .unwrap()
-                .get_or_insert_default()
                 .insert(name, value)
         } else {
             None
@@ -649,9 +649,9 @@ impl<'a, T> ContextBase<'a, T> {
         if let Ok(value) = value.try_into() {
             self.query_env
                 .http_headers
+                .get_or_init(Default::default)
                 .lock()
                 .unwrap()
-                .get_or_insert_default()
                 .append(name, value)
         } else {
             false

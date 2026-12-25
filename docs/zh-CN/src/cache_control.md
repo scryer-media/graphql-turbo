@@ -60,4 +60,15 @@ impl Query {
 - 返回对象、接口或联合类型的字段：使用字段自己的缓存时间，或者该对象的缓存时间；
 - 根对象中返回标量或枚举的字段：使用字段自己的缓存时间，或者根对象的缓存时间。
 
-如果其中某个字段没有缓存时间，HTTP 头为`no-store`。其它标量字段与所在的对象使用相同的缓存时间。可以用`SchemaBuilder::default_max_age`为没有缓存时间的字段设置默认值（单位为秒）。
+如果其中某个字段没有缓存时间，HTTP 头为`no-store`。其它标量字段与所在的对象使用相同的缓存时间。可以用`SchemaBuilder::default_max_age`为没有缓存时间的字段设置默认值（单位为秒）。带有错误的响应是`no-store`。
+
+## 条件请求
+
+启用特性`persisted-queries`并设置`RequestOptions::default().conditional_get(true)`后，`GET`请求的响应带有`ETag`。客户端在`If-None-Match`中发回它，如果响应没有变化，就会得到没有正文的`304 Not Modified`。默认关闭。
+
+- 带有错误或不应保存的响应是`no-store`，没有`ETag`；
+- 如果请求带有`Authorization`或`Cookie`，响应为`private`。可以用`RequestOptions::credential_headers`设置其它请求头；
+- 如果 Schema 中没有任何缓存参数，响应为`no-cache`；
+- `Vary`包含`accept`和上述请求头。
+
+服务器不保存响应，每个请求都会执行查询。Resolver 可以用`Context::insert_http_header`自己设置`etag`，这样就不会计算哈希。

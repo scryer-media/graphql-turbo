@@ -721,9 +721,13 @@ impl Extensions {
             let next = NextPrepareRequest {
                 chain: &self.extensions,
             };
+            // It is of the HTTP request, also if an extension makes another one.
+            let condition = std::mem::take(&mut request.condition);
             let taken = std::mem::replace(request, Request::new(String::new()));
-            *request = next.run(&self.create_context(), taken).await?;
-            Ok(())
+            let prepared = next.run(&self.create_context(), taken).await;
+            let prepared = prepared.map(|prepared| *request = prepared);
+            request.condition = condition;
+            prepared
         })
     }
 

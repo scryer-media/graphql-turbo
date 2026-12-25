@@ -1,11 +1,16 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use graphql_turbo_value::{JsonPieces, json};
+use http::{
+    HeaderValue,
+    header::{CACHE_CONTROL, CONTENT_TYPE, VARY},
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{
-    CacheControl, ErrorCode, Result, ServerError, Value, error_code::status_for,
-    http::ResponseFormat,
+    CacheControl, ErrorCode, Result, ServerError, Value,
+    error_code::status_for,
+    http::{Condition, ResponseFormat},
 };
 
 /// Query response
@@ -29,6 +34,8 @@ pub struct Response {
 
     outcome: Outcome,
     format: ResponseFormat,
+    /// The one of the request.
+    pub(crate) condition: Condition,
 }
 
 /// What a request is refused for with these errors. They are of one kind, as each
@@ -199,17 +206,17 @@ impl Response {
     ///
     /// For a request that was executed without an error it is that of
     /// [`cache_control`](Response#structfield.cache_control), and what depends on
-    /// the header `Accept` needs `Vary: accept` with it. A request that was refused
-    /// has `no-store`: another server, or this one with another schema, may take
-    /// it. The two answers that ask for the query of a persisted query have
-    /// `private, no-cache, must-revalidate`, as the next request may find it.
+    /// the header `Accept` needs `Vary: accept` with it. A response with errors has
+    /// `no-store`: the next one may have none, and what was refused may be taken by
+    /// another server, or by this one with another schema. The two answers that ask
+    /// for the query of a persisted query have `private, no-cache, must-revalidate`,
+    /// as the next request may find it.
     #[must_use]
     pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
         if self.is_ok() {
             return self.cache_control.header();
         }
         match self.outcome {
-            _ if !self.is_request_error() => None,
             Outcome::Refused(Some(code)) if code.is_protocol_reply() => {
                 Some(Cow::Borrowed("private, no-cache, must-revalidate"))
             }
@@ -482,6 +489,56 @@ impl BatchResponse {
         }
     }
 
+    /// The HTTP response to send this with: the status, the headers and the body.
+    ///
+    /// It has the content type, `Cache-Control` and `Vary`. The headers that the
+    /// resolvers set take the place of the first two, and add to the third. If the
+    /// request was a [conditional](crate::Request#method.conditional) one, it can
+    /// be `304 Not Modified`.
+    #[must_use]
+    pub fn into_http(mut self) -> http::Response<Vec<u8>> {
+        let is_ok = self.is_ok();
+        let status = self.http_status();
+        let content_type = self.content_type();
+        let (own, condition) = match &mut self {
+            BatchResponse::Single(response) => {
+                let condition = std::mem::take(&mut response.condition);
+                if is_ok {
+                    condition.restrict(&mut response.cache_control);
+                }
+                (std::mem::take(&mut response.http_headers), condition)
+            }
+            batch @ BatchResponse::Batch(_) => (batch.http_headers(), Condition::default()),
+        };
+        let cache_control = self.cache_control_header();
+
+        let mut response = http::Response::new(self.into_json_text());
+        *response.status_mut() = status;
+        let headers = response.headers_mut();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+        let cache_control = cache_control.and_then(|value| match value {
+            Cow::Borrowed(value) => Some(HeaderValue::from_static(value)),
+            Cow::Owned(value) => HeaderValue::try_from(value).ok(),
+        });
+        if let Some(value) = cache_control {
+            headers.insert(CACHE_CONTROL, value);
+        }
+        headers.extend(own);
+        // A cache is not to give it to a client that wants another type. What a
+        // resolver depends on stays there.
+        if is_ok && headers.contains_key(CACHE_CONTROL) {
+            let vary = condition.vary();
+            headers.append(
+                VARY,
+                vary.unwrap_or_else(|| HeaderValue::from_static("accept")),
+            );
+        }
+        if is_ok {
+            condition.check(&mut response);
+        }
+        response
+    }
+
     /// Gets cache control value
     pub fn cache_control(&self) -> CacheControl {
         match self {
@@ -495,16 +552,13 @@ impl BatchResponse {
     /// The value of the header `Cache-Control`, if there is one. See
     /// [`Response::cache_control_header`].
     ///
-    /// A list with a request that was refused has `no-store`.
+    /// A list with an error has `no-store`.
     #[must_use]
     pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
         match self {
             BatchResponse::Single(response) => response.cache_control_header(),
             batch if batch.is_ok() => batch.cache_control().header(),
-            BatchResponse::Batch(responses) => responses
-                .iter()
-                .any(Response::is_request_error)
-                .then_some(Cow::Borrowed(NO_STORE)),
+            BatchResponse::Batch(_) => Some(Cow::Borrowed(NO_STORE)),
         }
     }
 
