@@ -32,4 +32,4 @@ pub use string_number::StringNumber;
 pub(crate) use upload::FILE_BUFFER;
 #[cfg(feature = "tempfile")]
 pub use upload::UploadFile;
-pub use upload::{Upload, UploadValue};
+pub use upload::{Upload, UploadError, UploadValue};

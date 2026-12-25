@@ -108,6 +108,8 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``method `encode_cursor` has an incompatible type for trait`` | [Connections](#connections) |
 | ``method `to_value` has an incompatible type for trait`` | [Types by hand](#types-by-hand) |
 | ``missing field `code` in initializer`` | [Errors with a code](#errors-with-a-code) |
+| ``attempted to take value of method `extensions` on type `ServerError` ``, or `locations`, `path`, `source`, and also on `Error` | [Errors with a code](#errors-with-a-code) |
+| ``type annotations needed`` at `.layer(..)` | [What a real port ran into](#what-a-real-port-ran-into) |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [The document cache](#the-document-cache) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [Maps](#maps) |
 | ``expected `Value`, found a different `Value` ``, ``expected `Number`, found a different `Number` `` | [JSON types](#json-types) |
@@ -123,6 +125,22 @@ They are in the order in which a build shows them: first what Cargo and the impo
 ```diff
 -let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
 +let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish()?;
+```
+
+Return the error from the function that builds the schema, in place of an `expect`: the program that starts the server then says what is wrong with the schema and ends as it does for any other error.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+type AppSchema = Schema<Query, EmptyMutation, EmptySubscription>;
+
+fn build() -> std::result::Result<AppSchema, SchemaError> {
+    Schema::build(Query, EmptyMutation, EmptySubscription).finish()
+}
+# build().unwrap();
 ```
 
 `Schema` does not implement `Default`. `dynamic::SchemaError` was a text and is an enum now, which is also `graphql_turbo::SchemaError`. [What `finish` refuses](#the-schema-is-checked) is below.
@@ -286,6 +304,8 @@ Codes of your own in `extensions.code` stay as they are. `ErrorCode` is `#[non_e
 | `err.extensions = Some(values)` | `err.with_extensions(values)`, or `err.extensions_mut()` to change them |
 | `err.source` of an `Error` | `err.source::<T>()`, and `err.with_source(value)` to set it |
 | `ServerError { path, ..err }` | `err.with_path(path)`, and also `with_locations` |
+| `err.extensions` read for its `code` | `err.sent_code()`: your code or the one of the library |
+| `ServerError::new(err.message, None)` with the other fields of an `Error` | `err.into_server_error_without_position()` |
 
 ```rust
 # extern crate graphql_turbo;
@@ -308,6 +328,20 @@ assert_eq!(err.path().len(), 1);
 assert!(err.extensions().get("field").is_some());
 ```
 
+The field `code` has only codes of the library, and `extensions()` only what was set there. `sent_code()` is the one way to read the code that the client gets, and `sent_extensions()` has everything that is sent. A server that passes errors on in a format of its own needs one of these, or it loses the codes of the library:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Error, ErrorCode, ErrorExtensionValues, Value};
+
+let err = Error::coded(ErrorCode::BadUserInput, "The name is taken.")
+    .into_server_error_without_position();
+assert!(err.extensions().is_empty());
+assert_eq!(err.sent_code(), Some("BAD_USER_INPUT"));
+let sent: ErrorExtensionValues = err.sent_extensions();
+assert_eq!(sent.get("code"), Some(&Value::from("BAD_USER_INPUT")));
+```
+
 A `Response` cannot be written as a literal either: `Response::new`, `Response::from_errors` and `Response::default` make one.
 
 ### DataLoader
@@ -324,6 +358,13 @@ The errors of `load_one`, `load_many` and `load_each` are in a `LoadError`, as a
 +    Err(LoadError::Loader(MyError::Offline)) => Ok(None),
 +    Err(err) => Err(err.into()),
  }
+```
+
+A function that returns what `load_one` returns needs `Ok` and `?`. The two error types are not the same any more, also where the loader has `graphql_turbo::Error`, and only `?` converts:
+
+```diff
+-loaders.user.load_one(id).await
++Ok(loaders.user.load_one(id).await?)
 ```
 
 From 7.x, `DataLoader::new` also takes a timer, and a spawner in place of a function. Both for tokio come with the feature `tokio`:
@@ -372,6 +413,24 @@ The other limits are `bytes` (32 MiB), `query_bytes` (128 KiB, longer documents 
 ```
 
 `.collect()` and the macro `value!` need no change.
+
+The `fragments` of an `ExecutableDocument` are such a map too, where they were a `HashMap`. They are in the order of the document:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    Name, Positioned,
+    hash::IndexMap,
+    parser::{parse_query, types::FragmentDefinition},
+};
+
+fn names(fragments: &IndexMap<Name, Positioned<FragmentDefinition>>) -> Vec<&str> {
+    fragments.keys().map(Name::as_str).collect()
+}
+
+let document = parse_query("{ ...B ...A } fragment B on Query { b } fragment A on Query { a }").unwrap();
+assert_eq!(names(&document.fragments), ["B", "A"]);
+```
 
 ### JSON types
 
@@ -431,13 +490,15 @@ An uploaded file can be read more than once, and by several readers:
 
 ```diff
 -let upload: std::io::Result<UploadValue> = file.value(ctx);
-+let upload: graphql_turbo::Result<UploadValue> = file.value(ctx);
++let upload: Result<UploadValue, UploadError> = file.value(ctx);
  let upload = upload?;
 -let size = upload.size()?;
 -let copy = upload.try_clone()?;
 +let size = upload.size();
 +let copy = upload.clone();
 ```
+
+`UploadError` implements `Display` and `std::error::Error`, and `?` in a resolver keeps its code.
 
 With `tempfile`, `UploadValue::content` is an `UploadFile` in place of a `std::fs::File`. It implements `Read` and `Seek`, and `UploadFile::new` makes one of a `File`. `Request::uploads` holds `Arc<UploadValue>`.
 
@@ -517,6 +578,62 @@ impl OutputType for Celsius {
 | `InputType::to_value` returns a `Value` | It returns a `Result<Value>`. `ScalarType::to_value` is as before |
 | The `apply` of a function with `#[TypeDirective]` returns the directive | It returns a `Result`, which `#[graphql(directive = ..)]` takes as it is |
 | `InputType::federation_fields`, `OutputType::introspection_type_name` | Gone. The library does not need them |
+
+### What a real port ran into
+
+**A layer after another on one route.** With `axum::Extension(options)` as the second `.layer` of a `MethodRouter`, the compiler cannot tell the error type of the first (``type annotations needed``). `GraphQLOptions` of the axum integration needs no type:
+
+```rust
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
+# extern crate axum;
+# use axum::{Router, extract::DefaultBodyLimit, routing::post};
+use graphql_turbo::http::RequestOptions;
+use graphql_turbo_axum::{GraphQLOptions, GraphQLRequest};
+
+# async fn graphql(_request: GraphQLRequest) {}
+let options = RequestOptions::default().max_json_size(64 * 1024 * 1024);
+let app: Router = Router::new().route(
+    "/graphql",
+    post(graphql)
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(GraphQLOptions(options)),
+);
+```
+
+**The names of the root types in an extension.** The texts of a `registry::Registry` are a `registry::Text`, which is a `Cow<'static, str>` and has no `as_str`:
+
+```diff
+-registry.query_type.as_str()
++&*registry.query_type
+```
+
+**Uploads as bytes.** A file may be on disk now, so reading `UploadValue::content` blocks the thread. `into_async_read` does not:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Context, Result, Upload, futures_util::AsyncReadExt};
+
+async fn read(ctx: &Context<'_>, file: Upload) -> Result<Vec<u8>> {
+    let upload = file.value(ctx)?;
+    if upload.size() > 1024 * 1024 {
+        return Err("The file is too large".into());
+    }
+    let mut bytes = Vec::new();
+    upload.into_async_read().read_to_end(&mut bytes).await?;
+    Ok(bytes)
+}
+```
+
+**The text of an `Error`.** `Error` does not implement `Display`, as everything that does becomes an `Error` with `?`. Its text is `err.message`. All other errors of the library implement `Display` and `std::error::Error`, except `InputValueError`, for the same reason.
+
+**A payload of a WebSocket without a type.** Code that looks into a `serde_json::Value` can keep doing so, with the feature `serde_json`:
+
+```diff
+-.on_connection_init(move |value: serde_json::Value| async move {
++.on_connection_init(move |value: graphql_turbo::Value| async move {
++    let value = value.into_json()?;
+```
 
 ## Changes that compile
 
@@ -670,7 +787,7 @@ use graphql_turbo::http::RequestOptions;
 let options = RequestOptions::default().legacy_status(true);
 ```
 
-In axum, pass the options with `GraphQL::new(schema).options(options)`, or with the layer `axum::Extension(options)` for the extractors. In actix-web, use `App::new().app_data(options)`, without `web::Data`.
+In axum, pass the options with `GraphQL::new(schema).options(options)`, or with the layer `graphql_turbo_axum::GraphQLOptions(options)` for the extractors. In actix-web, use `App::new().app_data(options)`, without `web::Data`.
 
 ### Uploads and GET need a header
 
@@ -707,7 +824,7 @@ let options = RequestOptions::default()
     .multipart(MultipartOptions::default().max_file_size(2 * 1024 * 1024 * 1024));
 ```
 
-The `DefaultBodyLimit` of axum does not apply to the handler or the extractors. `max_num_files` counts files; it was a limit on the size of the whole request. A number or `None` is accepted for the limits on files.
+The `DefaultBodyLimit` of axum does not apply to the handler or the extractors. If you had raised it, set `max_json_size` to the same. `max_num_files` counts files; it was a limit on the size of the whole request. A number or `None` is accepted for the limits on files.
 
 An upload is also refused if it has a file that the `map` does not name, two parts of one name, or a `map` that names a file twice. These parts were dropped, or the last one won.
 
@@ -810,7 +927,7 @@ Dynamic schemas are also checked while they run: a value that is not of the scal
 
 An exported schema file changes once. The types and fields are the same, but:
 
-- The definitions of `@skip`, `@include`, `@deprecated`, `@specifiedBy` and `@oneOf` are left out. A tool that does not know them needs `SDLExportOptions::include_builtin_directives`.
+- The definitions of `@skip`, `@include`, `@deprecated`, `@specifiedBy` and `@oneOf` are left out, as `printSchema` of graphql-js does. A comparison with the last file by graphql-js 17 may report once that `@deprecated(reason:)` changed from `String` to `String!`, which is its type in graphql-js 17 and here. A tool that does not know them needs `SDLExportOptions::include_builtin_directives`.
 - There is no `schema` block if the root types are `Query`, `Mutation` and `Subscription` and the schema has no description.
 - `@specifiedBy` is written for each scalar that has a URL.
 - Descriptions that a block string cannot hold are strings with escapes.

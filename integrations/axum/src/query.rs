@@ -47,7 +47,7 @@ impl<E> GraphQL<E> {
     }
 
     /// Set what is accepted as a request. By default this comes from the layer
-    /// `axum::Extension(options)`, if there is one.
+    /// [`GraphQLOptions`](crate::GraphQLOptions), if there is one.
     #[must_use]
     pub fn options(self, options: RequestOptions) -> Self {
         Self {

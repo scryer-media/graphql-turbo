@@ -395,6 +395,17 @@ What a crate that implements the traits of the library itself has to change:
   `ServerError`, `with_locations` and `with_path` set it. `extensions()` returns an `ErrorExtensionValues`, which is
   empty where there was a `None`. That type can be collected from pairs and has
   `is_empty`.
+- `sent_code()` of a `ServerError` or an `Error` is the code that a client gets, and
+  `sent_extensions()` has all extensions as they are sent. `extensions()` does not
+  have a code of the library.
+- `Error::into_server_error_without_position` makes a `ServerError` that is about no
+  place in the document.
+- Every public error type implements `Display` and `std::error::Error`, now also
+  `ServerError`, `http::RequestRefusal`, `parser::SyntaxError` and the
+  `GraphQLRejection` of the axum integration. `Error` and `InputValueError` do not:
+  they are made of everything that implements `Display`.
+- `Upload::value` returns an `UploadError`, which was an `Error`. `?` makes an
+  `Error` with the same text and code of it.
 - `SchemaBuilder::map_errors` takes a function that is called once for each error
   before it is sent, and can change it. Dynamic schemas have it as well.
 - `ErrorCode`, `ParseRequestError` and `MultipartError` are `#[non_exhaustive]`: a
@@ -921,7 +932,7 @@ Documents that are read differently:
   Accept`.
 - `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and
   the rejection of the extractors has to be made from one.
-- `RequestOptions` are set in axum with the layer `axum::Extension(options)` or
+- `RequestOptions` are set in axum with the layer `GraphQLOptions(options)` or
   with `GraphQL::options`, and in actix-web with `app_data`. In actix-web
   `MultipartOptions` in `app_data` are used where there are no `RequestOptions`.
 - A method other than `GET` and `POST` is answered with status 405 and `Allow:

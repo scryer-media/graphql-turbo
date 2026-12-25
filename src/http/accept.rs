@@ -1,3 +1,5 @@
+use std::fmt;
+
 use super::{RequestOptions, is_accept_multipart_mixed};
 use crate::{ParseRequestError, Response};
 
@@ -216,6 +218,18 @@ impl RequestRefusal {
     #[must_use]
     pub fn to_response(&self) -> Response {
         self.error.to_response(self.format)
+    }
+}
+
+impl fmt::Display for RequestRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for RequestRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.error.source()
     }
 }
 

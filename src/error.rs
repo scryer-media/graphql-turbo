@@ -10,7 +10,9 @@ use std::{
 use graphql_turbo_value::json;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
-use crate::{ErrorCode, InputType, Pos, Response, Value, http::ResponseFormat, parser};
+use crate::{
+    ErrorCode, InputType, Pos, Response, UploadError, Value, http::ResponseFormat, parser,
+};
 
 /// Extensions to the error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -278,9 +280,23 @@ impl ServerError {
 
     /// The `code` that is sent in the extensions: the one that is set there, or
     /// else [`ServerError::code`].
+    ///
+    /// This is how a server reads the code of an error. The field
+    /// [`code`](Self::code) has only codes of this library, and
+    /// [`extensions`](Self::extensions) only what was set there.
     #[must_use]
     pub fn sent_code(&self) -> Option<&str> {
         sent_code(self.code, self.extensions())
+    }
+
+    /// All extensions as they are sent, with the `code` that
+    /// [`sent_code`](Self::sent_code) returns. A server that passes an error on
+    /// in a format of its own reads these.
+    #[must_use]
+    pub fn sent_extensions(&self) -> ErrorExtensionValues {
+        written_extensions(self.code, self.extensions())
+            .map(|(name, value)| (name, value.into_owned()))
+            .collect()
     }
 
     /// Where the error occurred in the document.
@@ -405,6 +421,8 @@ impl Display for ServerError {
         f.write_str(&self.message)
     }
 }
+
+impl std::error::Error for ServerError {}
 
 impl From<ServerError> for Vec<ServerError> {
     fn from(single: ServerError) -> Self {
@@ -575,6 +593,10 @@ impl<T: InputType, E: Display> From<E> for InputValueError<T> {
 pub type InputValueResult<T> = Result<T, InputValueError<T>>;
 
 /// An error with a message and optional extensions.
+///
+/// Everything that implements `Display` becomes one with `?`. For this reason it
+/// does not implement `Display` itself: the text is in
+/// [`message`](Self::message).
 #[derive(Clone)]
 pub struct Error {
     /// The error message.
@@ -635,8 +657,30 @@ impl Error {
     /// The error of a source, compiled once for all of them.
     fn of_source(message: String, source: Arc<dyn Any + Send + Sync>) -> Self {
         let mut err = Self::new(message);
+        err.code = source.downcast_ref().map(UploadError::code);
         err.details.get_mut().source = Some(source);
         err
+    }
+
+    /// The `code` that is sent in the extensions: the one that is set there, or
+    /// else [`Error::code`].
+    ///
+    /// This is how a server reads the code of an error. The field
+    /// [`code`](Self::code) has only codes of this library, and
+    /// [`extensions`](Self::extensions) only what was set there.
+    #[must_use]
+    pub fn sent_code(&self) -> Option<&str> {
+        sent_code(self.code, self.extensions())
+    }
+
+    /// All extensions as they are sent, with the `code` that
+    /// [`sent_code`](Self::sent_code) returns. A server that passes an error on
+    /// in a format of its own reads these.
+    #[must_use]
+    pub fn sent_extensions(&self) -> ErrorExtensionValues {
+        written_extensions(self.code, self.extensions())
+            .map(|(name, value)| (name, value.into_owned()))
+            .collect()
     }
 
     /// The source of the error, if it has one of this type.
@@ -692,15 +736,22 @@ impl Error {
         self
     }
 
-    /// Convert the error to a server error.
+    /// Convert the error to a server error at a place in the document.
     #[must_use]
     pub fn into_server_error(self, pos: Pos) -> ServerError {
+        self.into_server_error_without_position()
+            .with_locations(vec![pos])
+    }
+
+    /// Convert the error to a server error that is about no place in the
+    /// document, such as that a user is not signed in.
+    #[must_use]
+    pub fn into_server_error_without_position(self) -> ServerError {
         ServerError {
             message: self.message,
             code: self.code,
             details: self.details,
         }
-        .with_locations(vec![pos])
     }
 }
 

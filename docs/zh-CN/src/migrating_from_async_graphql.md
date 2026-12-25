@@ -108,6 +108,8 @@ graphql-turbo-axum = { version = "8.0.0", default-features = false, features = [
 | ``method `encode_cursor` has an incompatible type for trait`` | [游标连接](#游标连接) |
 | ``method `to_value` has an incompatible type for trait`` | [手写的类型](#手写的类型) |
 | ``missing field `code` in initializer`` | [带错误码的错误](#带错误码的错误) |
+| ``attempted to take value of method `extensions` on type `ServerError` ``，或 `locations`、`path`、`source`，`Error` 也一样 | [带错误码的错误](#带错误码的错误) |
+| `.layer(..)` 处的 ``type annotations needed`` | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [文档缓存](#文档缓存) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [映射](#映射) |
 | ``expected `Value`, found a different `Value` ``、``expected `Number`, found a different `Number` `` | [JSON 类型](#json-类型) |
@@ -123,6 +125,22 @@ graphql-turbo-axum = { version = "8.0.0", default-features = false, features = [
 ```diff
 -let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
 +let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish()?;
+```
+
+请从构建模式的函数返回这个错误，不要使用 `expect`：这样启动服务器的程序会说明模式有什么问题，并像遇到其它错误时一样结束。
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+type AppSchema = Schema<Query, EmptyMutation, EmptySubscription>;
+
+fn build() -> std::result::Result<AppSchema, SchemaError> {
+    Schema::build(Query, EmptyMutation, EmptySubscription).finish()
+}
+# build().unwrap();
 ```
 
 `Schema` 没有实现 `Default`。`dynamic::SchemaError` 以前是文本，现在是枚举，也就是 `graphql_turbo::SchemaError`。[`finish` 会拒绝什么](#模式会被检查)见下文。
@@ -286,6 +304,8 @@ assert_eq!(err.code, Some(ErrorCode::BadUserInput));
 | `err.extensions = Some(values)` | `err.with_extensions(values)`，或用 `err.extensions_mut()` 修改 |
 | `Error` 的 `err.source` | `err.source::<T>()`，用 `err.with_source(value)` 设置 |
 | `ServerError { path, ..err }` | `err.with_path(path)`，另有 `with_locations` |
+| 从 `err.extensions` 读取 `code` | `err.sent_code()`，返回你的错误码或库的错误码 |
+| 用 `ServerError::new(err.message, None)` 和 `Error` 的其余字段构造 | `err.into_server_error_without_position()` |
 
 ```rust
 # extern crate graphql_turbo;
@@ -308,6 +328,20 @@ assert_eq!(err.path().len(), 1);
 assert!(err.extensions().get("field").is_some());
 ```
 
+字段 `code` 只有库的错误码，`extensions()` 只有在那里设置的内容。要读取客户端收到的错误码，请使用 `sent_code()`，这是唯一的方法；`sent_extensions()` 包含发送的全部扩展。以自己的格式转发错误的服务器需要使用其中之一，否则会丢失库的错误码：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Error, ErrorCode, ErrorExtensionValues, Value};
+
+let err = Error::coded(ErrorCode::BadUserInput, "The name is taken.")
+    .into_server_error_without_position();
+assert!(err.extensions().is_empty());
+assert_eq!(err.sent_code(), Some("BAD_USER_INPUT"));
+let sent: ErrorExtensionValues = err.sent_extensions();
+assert_eq!(sent.get("code"), Some(&Value::from("BAD_USER_INPUT")));
+```
+
 `Response` 也不能再以字面量构造，请使用 `Response::new`、`Response::from_errors` 或 `Response::default`。
 
 ### DataLoader
@@ -324,6 +358,13 @@ assert!(err.extensions().get("field").is_some());
 +    Err(LoadError::Loader(MyError::Offline)) => Ok(None),
 +    Err(err) => Err(err.into()),
  }
+```
+
+直接返回 `load_one` 结果的函数需要 `Ok` 和 `?`。两个错误类型不再相同，即使加载器使用的是 `graphql_turbo::Error`；只有 `?` 会转换：
+
+```diff
+-loaders.user.load_one(id).await
++Ok(loaders.user.load_one(id).await?)
 ```
 
 从 7.x 迁移时，`DataLoader::new` 还需要一个定时器，并以任务生成器代替函数。特性 `tokio` 提供了 tokio 所用的两者：
@@ -372,6 +413,24 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 ```
 
 `.collect()` 和宏 `value!` 不需要修改。
+
+`ExecutableDocument` 的 `fragments` 也是这样的映射，以前是 `HashMap`。它们按文档中的顺序排列：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    Name, Positioned,
+    hash::IndexMap,
+    parser::{parse_query, types::FragmentDefinition},
+};
+
+fn names(fragments: &IndexMap<Name, Positioned<FragmentDefinition>>) -> Vec<&str> {
+    fragments.keys().map(Name::as_str).collect()
+}
+
+let document = parse_query("{ ...B ...A } fragment B on Query { b } fragment A on Query { a }").unwrap();
+assert_eq!(names(&document.fragments), ["B", "A"]);
+```
 
 ### JSON 类型
 
@@ -431,13 +490,15 @@ async fn on_connection_init(payload: Value) -> Result<Data> {
 
 ```diff
 -let upload: std::io::Result<UploadValue> = file.value(ctx);
-+let upload: graphql_turbo::Result<UploadValue> = file.value(ctx);
++let upload: Result<UploadValue, UploadError> = file.value(ctx);
  let upload = upload?;
 -let size = upload.size()?;
 -let copy = upload.try_clone()?;
 +let size = upload.size();
 +let copy = upload.clone();
 ```
+
+`UploadError` 实现了 `Display` 和 `std::error::Error`，解析函数中的 `?` 会保留它的错误码。
 
 启用 `tempfile` 时，`UploadValue::content` 是 `UploadFile`，而不再是 `std::fs::File`。它实现了 `Read` 和 `Seek`，`UploadFile::new` 可以从 `File` 创建它。`Request::uploads` 保存的是 `Arc<UploadValue>`。
 
@@ -517,6 +578,62 @@ impl OutputType for Celsius {
 | `InputType::to_value` 返回 `Value` | 返回 `Result<Value>`。`ScalarType::to_value` 不变 |
 | 带有 `#[TypeDirective]` 的函数的 `apply` 返回指令 | 返回 `Result`，`#[graphql(directive = ..)]` 可以直接使用 |
 | `InputType::federation_fields`、`OutputType::introspection_type_name` | 已移除。库不需要它们 |
+
+### 一次真实迁移中遇到的问题
+
+**同一路由上的第二个层。** 如果 `axum::Extension(options)` 是 `MethodRouter` 的第二个 `.layer`，编译器无法得知第一个层的错误类型（``type annotations needed``）。axum 集成的 `GraphQLOptions` 不需要写明类型：
+
+```rust
+# extern crate graphql_turbo_axum;
+# extern crate graphql_turbo;
+# extern crate axum;
+# use axum::{Router, extract::DefaultBodyLimit, routing::post};
+use graphql_turbo::http::RequestOptions;
+use graphql_turbo_axum::{GraphQLOptions, GraphQLRequest};
+
+# async fn graphql(_request: GraphQLRequest) {}
+let options = RequestOptions::default().max_json_size(64 * 1024 * 1024);
+let app: Router = Router::new().route(
+    "/graphql",
+    post(graphql)
+        .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(GraphQLOptions(options)),
+);
+```
+
+**扩展中根类型的名称。** `registry::Registry` 中的文本是 `registry::Text`，也就是 `Cow<'static, str>`，没有 `as_str`：
+
+```diff
+-registry.query_type.as_str()
++&*registry.query_type
+```
+
+**以字节读取上传的文件。** 文件现在可能在磁盘上，所以读取 `UploadValue::content` 会阻塞线程。`into_async_read` 不会：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Context, Result, Upload, futures_util::AsyncReadExt};
+
+async fn read(ctx: &Context<'_>, file: Upload) -> Result<Vec<u8>> {
+    let upload = file.value(ctx)?;
+    if upload.size() > 1024 * 1024 {
+        return Err("The file is too large".into());
+    }
+    let mut bytes = Vec::new();
+    upload.into_async_read().read_to_end(&mut bytes).await?;
+    Ok(bytes)
+}
+```
+
+**`Error` 的文字。** `Error` 没有实现 `Display`，因为所有实现了它的类型都能通过 `?` 变成 `Error`。它的文字是 `err.message`。库的其它错误都实现了 `Display` 和 `std::error::Error`，只有 `InputValueError` 因同样的原因除外。
+
+**没有类型的 WebSocket 载荷。** 直接读取 `serde_json::Value` 的代码可以继续这样做，需要特性 `serde_json`：
+
+```diff
+-.on_connection_init(move |value: serde_json::Value| async move {
++.on_connection_init(move |value: graphql_turbo::Value| async move {
++    let value = value.into_json()?;
+```
 
 ## 不会报错的变化
 
@@ -670,7 +787,7 @@ use graphql_turbo::http::RequestOptions;
 let options = RequestOptions::default().legacy_status(true);
 ```
 
-在 axum 中，用 `GraphQL::new(schema).options(options)` 传入选项，提取器则使用 `axum::Extension(options)` 层。在 actix-web 中，使用 `App::new().app_data(options)`，不要加 `web::Data`。
+在 axum 中，用 `GraphQL::new(schema).options(options)` 传入选项，提取器则使用 `graphql_turbo_axum::GraphQLOptions(options)` 层。在 actix-web 中，使用 `App::new().app_data(options)`，不要加 `web::Data`。
 
 ### 上传和 GET 需要请求头
 
@@ -707,7 +824,7 @@ let options = RequestOptions::default()
     .multipart(MultipartOptions::default().max_file_size(2 * 1024 * 1024 * 1024));
 ```
 
-axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。`max_num_files` 计算的是文件数；以前它限制的是整个请求的大小。文件的限制接受数字或 `None`。
+axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你以前提高了它，请把 `max_json_size` 设为相同的值。`max_num_files` 计算的是文件数；以前它限制的是整个请求的大小。文件的限制接受数字或 `None`。
 
 如果上传含有 `map` 没有列出的文件、两个同名的部分，或 `map` 两次列出同一个文件，也会被拒绝。以前这些部分会被丢弃，或以最后一个为准。
 
@@ -810,7 +927,7 @@ fn schema_is_valid() {
 
 导出的模式文件会改变一次。类型和字段相同，但是：
 
-- 省略了 `@skip`、`@include`、`@deprecated`、`@specifiedBy` 和 `@oneOf` 的定义。不认识它们的工具需要 `SDLExportOptions::include_builtin_directives`。
+- 省略了 `@skip`、`@include`、`@deprecated`、`@specifiedBy` 和 `@oneOf` 的定义，与 graphql-js 的 `printSchema` 相同。用 graphql-js 17 与上一个文件比较时，可能会报告一次 `@deprecated(reason:)` 从 `String` 变为 `String!`，这是它在 graphql-js 17 和本库中的类型。不认识它们的工具需要 `SDLExportOptions::include_builtin_directives`。
 - 如果根类型是 `Query`、`Mutation` 和 `Subscription`，且模式没有描述，就没有 `schema` 块。
 - 每个有 URL 的标量都会写出 `@specifiedBy`。
 - 块字符串无法表示的描述会写成带转义的字符串。

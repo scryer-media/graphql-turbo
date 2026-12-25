@@ -217,3 +217,71 @@ fn an_error_keeps_what_it_is_given() {
         .with_extensions(ErrorExtensionValues::default());
     assert_eq!(err, ServerError::coded(ErrorCode::BadUserInput, "no", None));
 }
+
+/// What a client gets for a code and how a server reads it are the same.
+#[test]
+fn the_code_that_is_sent_is_read_in_one_way() {
+    use graphql_turbo::{ErrorCode, ErrorExtensionValues, ServerError};
+
+    let set = |name: &str, value: Value| ErrorExtensionValues::from_iter([(name, value)]);
+    let library = Error::coded(ErrorCode::BadUserInput, "no");
+    for (err, code, sent) in [
+        (Error::new("no"), None, value!({})),
+        (
+            library.clone(),
+            Some("BAD_USER_INPUT"),
+            value!({ "code": "BAD_USER_INPUT" }),
+        ),
+        (
+            library.clone().with_extensions(set("a", value!(1))),
+            Some("BAD_USER_INPUT"),
+            value!({ "a": 1, "code": "BAD_USER_INPUT" }),
+        ),
+        (
+            library.clone().with_extensions(set("code", value!("MINE"))),
+            Some("MINE"),
+            value!({ "code": "MINE" }),
+        ),
+        (
+            library.with_extensions(set("code", value!(5))),
+            None,
+            value!({ "code": 5 }),
+        ),
+    ] {
+        assert_eq!(err.sent_code(), code);
+        assert_eq!(to_value(err.sent_extensions()).unwrap(), sent);
+
+        let err: ServerError = err.into_server_error_without_position();
+        assert!(err.locations().is_empty());
+        assert_eq!(err.sent_code(), code);
+        assert_eq!(to_value(err.sent_extensions()).unwrap(), sent);
+        let expected = if sent == value!({}) {
+            value!({ "message": "no" })
+        } else {
+            value!({ "message": "no", "extensions": sent })
+        };
+        assert_eq!(to_value(&err).unwrap(), expected);
+    }
+}
+
+#[test]
+fn errors_are_errors_of_the_standard_library() {
+    fn texts(err: &dyn std::error::Error) -> String {
+        err.to_string()
+    }
+
+    use graphql_turbo::{
+        ErrorCode, ParseRequestError, ServerError, UploadError, http::RequestRefusal,
+    };
+
+    assert_eq!(texts(&ServerError::new("no", None)), "no");
+    let refusal = RequestRefusal::from(ParseRequestError::Io(std::io::Error::other("broken")));
+    assert_eq!(texts(&refusal), texts(&refusal.error));
+
+    let err = UploadError::MissingFile;
+    assert_eq!(texts(&err), "The request has no such file");
+    // `?` keeps the code.
+    let err = Error::from(err);
+    assert_eq!(err.message, "The request has no such file");
+    assert_eq!(err.code, Some(ErrorCode::UploadMissingFile));
+}

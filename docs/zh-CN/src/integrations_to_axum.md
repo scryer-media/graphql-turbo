@@ -23,7 +23,7 @@ let app: Router = Router::new()
 
 multipart 请求和 `GET` 请求必须带有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 请求头，否则以状态码 400 拒绝；网页只有在浏览器先询问过你的服务器之后才能发送这样的请求头。`GET` 请求也可以改用 JSON 内容类型。`GET` 请求只执行查询，变更会以状态码 405 回应。
 
-`http::RequestOptions` 可以更改这些请求头或关闭该检查，限制一个批次中请求的数量（默认 1,000）和 JSON 的大小（默认 16 MiB），并设置上传的限制。`GraphQLRequest` 等提取器从 `axum::Extension(options)` 层获取这些选项。
+`http::RequestOptions` 可以更改这些请求头或关闭该检查，限制一个批次中请求的数量（默认 1,000）和 JSON 的大小（默认 16 MiB），并设置上传的限制。`GraphQLRequest` 等提取器从 `graphql_turbo_axum::GraphQLOptions(options)` 层获取这些选项，这个层可以加在一个路由或整个路由器上。
 
 ```rust
 # extern crate graphql_turbo_axum;

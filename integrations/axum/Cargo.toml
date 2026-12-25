@@ -25,6 +25,7 @@ axum = { version = "0.8.1", default-features = false }
 bytes.workspace = true
 futures-util.workspace = true
 http-body-util = { version = "0.1", default-features = false }
+tower-layer = "0.3"
 tower-service = "0.3"
 tracing = { version = "0.1.40", optional = true, default-features = false }
 
