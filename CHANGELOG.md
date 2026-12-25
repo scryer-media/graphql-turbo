@@ -566,6 +566,11 @@ What a crate that uses the library has to change:
   `NaiveTime`, and `jiff::civil::Time`, which was `Time`, are `LocalTime`. An
   argument with a year of more than four digits, with a leap second or without two
   digits for each part is refused.
+- `Uuid` is the scalar `UUID`, with no feature, and the type of the `uuid` crate is
+  it too. An argument has 36 characters with hyphens, as
+  <https://scalars.graphql.org/chillicream/uuid.html> has it: one in braces, after
+  `urn:uuid:` or without hyphens is refused. That page is now its `@specifiedBy`,
+  in place of RFC 4122. A dynamic schema has it as `TypeRef::UUID`.
 - `BigInt` and `BigDecimal`, with the feature `big-numbers`: exact numbers of any
   size, as text in a response. An argument is text, or an integer of 64 bits. Any
   other number is refused, as it is not exact any more. They have no arithmetic,

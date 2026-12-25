@@ -620,7 +620,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 `Date`参数由四位数的年份、两位数的月份和两位数的日组成。`LocalTime`参数必须包含秒，小数点后最多九位，不接受闰秒。
 
-`use graphql_turbo::*`现在包含`DateTime`、`Date`和`LocalTime`。按名称导入的类型（如`use chrono::DateTime`）优先于它。两个通配符导入无法决定使用哪一个，编译器会报错。
+`use graphql_turbo::*`现在包含`DateTime`、`Date`、`LocalTime`和`Uuid`。按名称导入的类型（如`use chrono::DateTime`）优先于它。两个通配符导入无法决定使用哪一个，编译器会报错。
 
 ### 变量按类型检查
 

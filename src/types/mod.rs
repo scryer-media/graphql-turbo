@@ -20,6 +20,7 @@ mod short_text;
 #[cfg(feature = "string_number")]
 mod string_number;
 mod upload;
+mod uuid;
 
 mod external;
 
@@ -50,3 +51,4 @@ pub(crate) use upload::FILE_BUFFER;
 #[cfg(feature = "tempfile")]
 pub use upload::UploadFile;
 pub use upload::{Upload, UploadValue};
+pub use uuid::{Uuid, UuidError};

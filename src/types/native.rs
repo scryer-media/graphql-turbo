@@ -57,12 +57,7 @@ where
 }
 
 /// Reads a scalar as `N` and makes the type of another crate of it.
-#[cfg(any(
-    feature = "chrono",
-    feature = "jiff",
-    feature = "time",
-    feature = "uuid"
-))]
+#[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
 pub(crate) fn parse_as<N, T>(value: Value) -> InputValueResult<T>
 where
     N: NativeScalar + std::str::FromStr,

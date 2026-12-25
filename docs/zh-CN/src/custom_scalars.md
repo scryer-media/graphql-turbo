@@ -84,6 +84,35 @@ assert_eq!(LocalTime::parse("09:30:00")?.hour(), 9);
 
 在动态模式中使用`TypeRef::DATE_TIME`、`TypeRef::DATE`和`TypeRef::LOCAL_TIME`，无需注册标量。
 
+## UUID
+
+`Uuid`（标量`UUID`）包含 16 个字节，不需要启用任何特性。启用`uuid`特性后，`uuid` crate 的类型是同一个标量，两者之间用`From`转换：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn same(&self, id: Uuid) -> Uuid {
+        id
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema
+    .execute(r#"{ same(id: "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6") }"#)
+    .await;
+assert_eq!(response.data, value!({ "same": "f81d4fae-7dec-11d0-a765-00a0c91e6bf6" }));
+# }
+```
+
+参数必须是带连字符的 36 个字符。在动态模式中使用`TypeRef::UUID`。
+
 ## 任意大小的数字
 
 启用特性`big-numbers`后可以使用`BigInt`和`BigDecimal`，它们是精确的。大多数客户端把 JSON 数字读作浮点数，因此它们在响应中是字符串：

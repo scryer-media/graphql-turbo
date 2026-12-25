@@ -620,7 +620,7 @@ A date and a time on their own have one name and one format each, too. For clien
 
 An argument of `Date` has a year of four digits, a month and a day of two. One of `LocalTime` has seconds, at most nine digits after the point, and no leap second.
 
-`use graphql_turbo::*` now has a `DateTime`, a `Date` and a `LocalTime`. One that is imported by its name, as in `use chrono::DateTime`, takes its place. Two glob imports do not decide which is meant, and the compiler says so.
+`use graphql_turbo::*` now has a `DateTime`, a `Date`, a `LocalTime` and a `Uuid`. One that is imported by its name, as in `use chrono::DateTime`, takes its place. Two glob imports do not decide which is meant, and the compiler says so.
 
 ### Variables are checked
 

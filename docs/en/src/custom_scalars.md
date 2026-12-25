@@ -82,6 +82,35 @@ assert_eq!(LocalTime::parse("09:30:00")?.hour(), 9);
 
 In a dynamic schema, use `TypeRef::DATE_TIME`, `TypeRef::DATE` and `TypeRef::LOCAL_TIME`. They need no scalar to be registered.
 
+## UUIDs
+
+`Uuid`, the scalar `UUID`, has the 16 bytes of one, and needs no feature. The type of the `uuid` crate, with the feature `uuid`, is the same scalar, and `From` converts between the two:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn same(&self, id: Uuid) -> Uuid {
+        id
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema
+    .execute(r#"{ same(id: "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6") }"#)
+    .await;
+assert_eq!(response.data, value!({ "same": "f81d4fae-7dec-11d0-a765-00a0c91e6bf6" }));
+# }
+```
+
+An argument has 36 characters, with hyphens. In a dynamic schema, use `TypeRef::UUID`.
+
 ## Numbers of any size
 
 `BigInt` and `BigDecimal`, with the feature `big-numbers`, are exact. They are text in a response, since most clients read a JSON number as a float:

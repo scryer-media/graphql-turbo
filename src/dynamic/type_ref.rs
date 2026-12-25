@@ -55,6 +55,10 @@ impl TypeRef {
     /// registered either.
     pub const LOCAL_TIME: &'static str = "LocalTime";
 
+    /// The scalar of [`Uuid`](crate::Uuid), which needs none to be registered
+    /// either.
+    pub const UUID: &'static str = "UUID";
+
     /// The scalar of [`BigInt`](crate::BigInt), which needs none to be registered
     /// either.
     #[cfg(feature = "big-numbers")]
