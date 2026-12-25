@@ -128,7 +128,7 @@ Query, variables, upload, WebSocket message: chosen by whoever sends them.
 
 - Only the maintainer starts one. Never run the `release` workflow, `cargo xtask release publish`/`tag`, `cargo publish`; never create or push a tag.
 - One version for every crate. Crates published + their order: `PACKAGES` in `xtask/src/release.rs`, nowhere else. New crate: added there after its dependencies, or `publish = false`.
-- Steps: version in every manifest + `[workspace.dependencies]`, `Cargo.lock`, `## <version> - <YYYY-MM-DD>` in `CHANGELOG.md` below `## Fork`; `ci-complete` green on `main`; workflow as dry run; workflow with `dry_run` off (publishes, tags `v<version>`, GitHub release). Stopped halfway: run again; it skips what crates.io has.
+- Steps: version in every manifest + `[workspace.dependencies]`, `Cargo.lock`, `## [<version>]` in `CHANGELOG.md`, on top and without a date; `ci-complete` green on `main`; workflow as dry run; workflow with `dry_run` off (publishes, tags `v<version>`, GitHub release). Stopped halfway: run again; it skips what crates.io has.
 - First upload of each crate is the maintainer's, by hand, then trusted publishing for it (`release.yml`, environment `crates-io`).
 
 ## Repository hygiene
