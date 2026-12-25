@@ -432,7 +432,7 @@ fn moved_to<T: ?Sized>(from: NonNull<T>, to: NonNull<u8>) -> NonNull<T> {
 }
 
 /// A future at a place of its own, as in a `Pin<Box<T>>`.
-pub(super) struct Pinned<T: ?Sized> {
+pub(crate) struct Pinned<T: ?Sized> {
     at: NonNull<T>,
     owns: PhantomData<T>,
 }
@@ -499,7 +499,7 @@ impl<T: ?Sized> Fresh<T> {
 }
 
 /// Puts a future of the library in its place.
-pub(super) fn pin<'a, T, F>(future: F) -> Pinned<dyn Future<Output = T> + Send + 'a>
+pub(crate) fn pin<'a, T, F>(future: F) -> Pinned<dyn Future<Output = T> + Send + 'a>
 where
     F: Future<Output = T> + Send + 'a,
 {

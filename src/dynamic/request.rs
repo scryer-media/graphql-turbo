@@ -10,9 +10,18 @@ pub struct DynamicRequest {
 
 impl DynamicRequest {
     pub(crate) fn root_value(&self) -> &FieldValue<'static> {
-        static NULL: FieldValue<'static> = FieldValue::NULL;
-        self.root_value.as_deref().unwrap_or(&NULL)
+        or_null(self.root_value.as_deref())
     }
+
+    /// The root value alone, for what outlives the request.
+    pub(crate) fn into_root_value(self) -> Option<Box<FieldValue<'static>>> {
+        self.root_value
+    }
+}
+
+pub(crate) fn or_null<'a>(root_value: Option<&'a FieldValue<'static>>) -> &'a FieldValue<'static> {
+    static NULL: FieldValue<'static> = FieldValue::NULL;
+    root_value.unwrap_or(&NULL)
 }
 
 /// A trait for [`DynamicRequest`]

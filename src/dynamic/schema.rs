@@ -16,8 +16,8 @@ use crate::{
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
-        Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
-        scalar::NATIVE, r#type::Type,
+        Subscription, TypeRef, Union, field::BoxResolverFn, request::or_null,
+        resolve::resolve_container, scalar::NATIVE, r#type::Type,
     },
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet, IndexMap},
@@ -27,6 +27,7 @@ use crate::{
         Text, scalar_check,
     },
     schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
+    subscription::{Begun, Responses},
 };
 
 /// Dynamic schema builder
@@ -766,20 +767,16 @@ impl Schema {
             let schema = schema.clone();
             let extensions = extensions.clone();
 
-            asynk_strim::stream_fn(|mut yielder| async move {
-                let (env, cache_control) = match prepare_request(
+            let begin = async move {
+                let prepared = prepare_request(
                     extensions,
                     &mut request.inner,
                     &schema.0.env.registry,
                     &schema.0.checks,
-                )
-                .await
-                {
-                    Ok(res) => res,
-                    Err(refusal) => {
-                        yielder.yield_item(refusal.into_response()).await;
-                        return;
-                    }
+                );
+                let (env, cache_control) = match prepared.await {
+                    Ok(prepared) => prepared,
+                    Err(refusal) => return Begun::Answered(refusal.into_response()),
                 };
 
                 if env.prepared.operation.node.ty != OperationType::Subscription {
@@ -792,36 +789,16 @@ impl Schema {
                     };
                     let response = env
                         .extensions
-                        .execute(env.prepared.name.as_deref(), execute)
-                        .await;
-                    yielder.yield_item(response).await;
-                    return;
+                        .execute(env.prepared.name.as_deref(), execute);
+                    return Begun::Answered(response.await);
                 }
 
-                let subscription = match schema.subscription_root() {
-                    Ok(subscription) => subscription,
-                    Err(err) => {
-                        yielder
-                            .yield_item(Response::from_request_errors(vec![err]))
-                            .await;
-                        return;
-                    }
-                };
-
-                let ctx = env.create_context(
-                    &schema.0.env,
-                    None,
-                    &env.prepared.operation.node.selection_set,
-                    None,
-                );
-                let mut streams = Vec::new();
-                subscription.collect_streams(&schema, &ctx, &mut streams, request.root_value());
-
-                let mut stream = futures_util::stream::select_all(streams);
-                while let Some(resp) = stream.next().await {
-                    yielder.yield_item(resp).await;
+                if let Err(err) = schema.subscription_root() {
+                    return Begun::Answered(Response::from_request_errors(vec![err]));
                 }
-            })
+                Begun::Subscribed(subscribe(schema, env, request.into_root_value()))
+            };
+            Responses::Beginning(Box::pin(begin))
         };
         OwnRulesStream(extensions.subscribe(stream.boxed()))
             .map(move |response| complete(response, format, schema.0.error_mapper.as_ref()))
@@ -872,6 +849,23 @@ impl Executor for Schema {
     fn into_any(self) -> AnyExecutor {
         AnyExecutor::new(self)
     }
+}
+
+/// The responses of a subscription. It may be there for days, so it holds what the
+/// request came to and not the request.
+fn subscribe(
+    schema: Schema,
+    env: QueryEnv,
+    root_value: Option<Box<FieldValue<'static>>>,
+) -> BoxStream<'static, Response> {
+    asynk_strim::stream_fn(|yielder| async move {
+        // It was there when the request was checked.
+        if let Ok(subscription) = schema.subscription_root() {
+            let root_value = or_null(root_value.as_deref());
+            subscription.run(&schema, &env, root_value, yielder).await;
+        }
+    })
+    .boxed()
 }
 
 fn update_interface_possible_types(types: &mut IndexMap<Text, Type>, registry: &mut Registry) {

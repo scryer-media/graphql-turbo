@@ -37,6 +37,8 @@ pub use object::{batch_objects, entity_param, has_keys};
 #[doc(hidden)]
 pub use output::{Call, Leaf, List, arg, arg_or, now, object, try_now};
 pub use output::{Output, Returned, View};
+#[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
+pub(crate) use pinned::pin;
 pub use pinned::{later, try_later};
 pub(crate) use plan::WriteScope;
 pub use scalar::*;

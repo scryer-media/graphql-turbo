@@ -1,9 +1,15 @@
+#[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
+use std::task::{self, Poll};
 use std::{borrow::Cow, future::Future, pin::Pin};
 
 use futures_util::stream::{Stream, StreamExt};
+#[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
+use futures_util::{future::BoxFuture, ready, stream::BoxStream};
 
+#[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
+use crate::Response;
 use crate::{
-    Context, Error, OutputType, Response, ServerError, registry,
+    Context, Error, OutputType, ServerError, registry,
     registry::Registry,
     resolver_utils::{Output, Returned},
 };
@@ -12,7 +18,7 @@ use crate::{
 mod run;
 
 #[cfg(feature = "resolvers")]
-pub(crate) use run::collect_subscription_streams;
+pub(crate) use run::run_subscription;
 
 /// A GraphQL subscription object
 pub trait SubscriptionType: Send + Sync {
@@ -124,7 +130,43 @@ where
     })))
 }
 
-pub(crate) type BoxFieldStream<'a> = Pin<Box<dyn Stream<Item = Response> + 'a + Send>>;
+/// What a request for a stream comes to, once it has been read and checked.
+#[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
+pub(crate) enum Begun {
+    /// It has one response.
+    Answered(Response),
+    Subscribed(BoxStream<'static, Response>),
+}
+
+/// The responses to a request for a stream. The request and the future that reads it
+/// are gone once there is a subscription, which may be there for days.
+#[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
+pub(crate) enum Responses {
+    Beginning(BoxFuture<'static, Begun>),
+    Subscribed(BoxStream<'static, Response>),
+    Ended,
+}
+
+#[cfg(any(feature = "resolvers", feature = "dynamic-schema"))]
+impl Stream for Responses {
+    type Item = Response;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<Option<Response>> {
+        loop {
+            match &mut *self {
+                Self::Beginning(begin) => match ready!(begin.as_mut().poll(cx)) {
+                    Begun::Answered(response) => {
+                        *self = Self::Ended;
+                        return Poll::Ready(Some(response));
+                    }
+                    Begun::Subscribed(responses) => *self = Self::Subscribed(responses),
+                },
+                Self::Subscribed(responses) => return responses.as_mut().poll_next(cx),
+                Self::Ended => return Poll::Ready(None),
+            }
+        }
+    }
+}
 
 /// A subscription object, without its type. A schema holds its root as this.
 pub(crate) trait RootSubscription: Send + Sync {

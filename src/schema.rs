@@ -8,11 +8,13 @@ use std::{
 
 use futures_util::{
     future::BoxFuture,
-    stream::{self, BoxStream, FuturesOrdered, StreamExt},
+    stream::{BoxStream, FuturesOrdered, StreamExt},
 };
 
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
+#[cfg(feature = "resolvers")]
+use crate::subscription::{Begun, Responses, run_subscription};
 use crate::{
     AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet,
     EmptyMutation, ErrorCode, ErrorExtensionValues, Executor, InputType, IntWidth, ObjectType,
@@ -45,8 +47,6 @@ use crate::{
     subscription::RootSubscription,
     validation::{Input, Limits, ValidationMode, check_rules, is_valid_input_value},
 };
-#[cfg(feature = "resolvers")]
-use crate::{EmptySubscription, subscription::collect_subscription_streams};
 
 /// Introspection mode
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
@@ -1130,62 +1130,44 @@ impl SchemaInner {
         extensions: Extensions,
         mut request: Request,
     ) -> BoxStream<'static, Response> {
-        asynk_strim::stream_fn(|mut yielder| async move {
+        let begin = async move {
             let prepared =
                 prepare_request(extensions, &mut request, &self.env.registry, &self.checks);
             let (env, cache_control) = match prepared.await {
                 Ok(prepared) => prepared,
-                Err(refusal) => {
-                    yielder.yield_item(refusal.into_response()).await;
-                    return;
-                }
+                Err(refusal) => return Begun::Answered(refusal.into_response()),
             };
 
             if env.prepared.operation.node.ty != OperationType::Subscription {
                 let (env, schema) = (&env, &self);
-                let f = move |execute_data: Option<Data>| async move {
+                let execute = move |execute_data: Option<Data>| async move {
                     schema
                         .execute_once(env, execute_data.as_ref())
                         .await
                         .cache_control(cache_control)
                 };
-                yielder
-                    .yield_item(
-                        env.extensions
-                            .execute(env.prepared.name.as_deref(), f)
-                            .await
-                            .cache_control(cache_control),
-                    )
-                    .await;
-                return;
+                let response = env
+                    .extensions
+                    .execute(env.prepared.name.as_deref(), execute);
+                return Begun::Answered(response.await.cache_control(cache_control));
             }
 
-            let ctx = env.create_context(
-                &self.env,
-                None,
-                &env.prepared.operation.node.selection_set,
-                None,
-            );
-
-            let root = if self.introspection_only(&env) {
-                &EmptySubscription
-            } else {
-                &*self.subscription
-            };
-            let mut fields = collect_subscription_streams(&ctx, root);
-            // An operation that passed the checks has one field.
-            let mut stream = match fields.pop() {
-                Some(field) if fields.is_empty() => field,
-                last => {
-                    fields.extend(last);
-                    Box::pin(stream::select_all(fields))
-                }
-            };
-            while let Some(resp) = stream.next().await {
-                yielder.yield_item(resp).await;
+            if self.introspection_only(&env) || self.subscription.is_empty() {
+                let err = ServerError::coded(
+                    ErrorCode::OperationNotSupported,
+                    "Schema is not configured for subscription.",
+                    None,
+                );
+                return Begun::Answered(Response::from_request_errors(vec![err]));
             }
-        })
-        .boxed()
+            Begun::Subscribed(
+                asynk_strim::stream_fn(|yielder| async move {
+                    run_subscription(&self.env, &env, &*self.subscription, yielder).await;
+                })
+                .boxed(),
+            )
+        };
+        Responses::Beginning(Box::pin(begin)).boxed()
     }
 
     /// The same where nothing is subscribed to.
@@ -1195,7 +1177,10 @@ impl SchemaInner {
         extensions: Extensions,
         mut request: Request,
     ) -> BoxStream<'static, Response> {
-        stream::once(async move { self.answer(Some(&extensions), &mut request).await }).boxed()
+        futures_util::stream::once(
+            async move { self.answer(Some(&extensions), &mut request).await },
+        )
+        .boxed()
     }
 }
 
