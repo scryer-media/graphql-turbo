@@ -450,7 +450,6 @@ dependencies = [
  "indexmap",
  "lru",
  "mime",
- "num-traits",
  "pin-project-lite",
  "rustc-hash",
  "serde",
