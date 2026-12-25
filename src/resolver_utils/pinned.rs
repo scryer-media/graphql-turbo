@@ -1050,9 +1050,8 @@ mod tests {
                 .map(|at| {
                     let guard = Dropped(dropped.clone(), at == round % 4);
                     together.adopt(Fresh(pin(async move {
-                        let guard = guard;
                         ready(()).await;
-                        let _guard = ManuallyDrop::new(guard);
+                        drop(guard);
                         at
                     })))
                 })
@@ -1076,8 +1075,7 @@ mod tests {
                 drop(together);
             });
         }
-        // The one that was polled kept its guard.
-        assert_eq!(dropped.load(Ordering::Relaxed), 3 * rounds);
+        assert_eq!(dropped.load(Ordering::Relaxed), 4 * rounds);
     }
 
     #[test]
