@@ -7,7 +7,10 @@ use crate::{
         ConnectionNameType, DefaultConnectionName, DefaultEdgeName, EdgeNameType, PageInfo,
         edge::Edge,
     },
-    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field},
+    registry::{
+        MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field, list_name,
+        non_null_name,
+    },
     resolver_utils::{ContainerType, List, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EmptyFields},
 };
@@ -274,14 +277,14 @@ fn create_type_info(
         );
         field(
             "edges",
-            format!("[{}]!", registry.create_type_by_ref(edge)).into(),
+            list_name(&registry.create_type_by_ref(edge)),
             "A list of edges.",
             edge.is_sure(),
         );
         if let Some(node) = node {
             field(
                 "nodes",
-                format!("[{}]!", registry.create_type_by_ref(node)).into(),
+                list_name(&registry.create_type_by_ref(node)),
                 "A list of nodes.",
                 node.is_sure(),
             );
@@ -293,7 +296,7 @@ fn create_type_info(
             .build()
     };
     registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
-    format!("{name}!").into()
+    non_null_name(&name)
 }
 
 impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> TypeName

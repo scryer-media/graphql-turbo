@@ -22,7 +22,7 @@ fn list_type_name(item: fn() -> crate::registry::Text) -> Cow<'static, str> {
 
 #[inline(never)]
 fn list_qualified_type_name(item: fn() -> crate::registry::Text) -> crate::registry::Text {
-    crate::registry::Text::Owned(format!("[{}]!", item()))
+    crate::registry::list_name(&item())
 }
 
 #[inline(never)]

@@ -1513,6 +1513,7 @@ assert_eq!(names(&document.fragments), ["B", "A"]);
 | `Variables::from_json(json)` | 需要特性 `serde_json`。否则使用 `Variables::from_value(value)` |
 | `Value::from_json`、`Value::into_json`、类型为 `serde_json::Value` 的字段 | 需要特性 `serde_json`。否则字段使用 `Json<Value>` |
 | 包 `graphql-turbo-value` 的 `ConstValue::into_value(value)` | 返回 `Result` |
+| `if let Value::Object(map) = &response.data` | 响应的数据是 JSON 文本，即 `Value::Rendered`。使用 `if let Value::Object(map) = response.data.into_tree()?`。与 `value!` 的比较和以前一样 |
 | 带有 `serde_json::Error` 的 `ParseRequestError::InvalidRequest` | 带有 `json::Error`，它有 `line` 和 `column`，不含请求的内容 |
 
 WebSocket 的回调：

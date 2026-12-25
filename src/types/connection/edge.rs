@@ -3,7 +3,9 @@ use std::{borrow::Cow, marker::PhantomData};
 use crate::{
     JsonWriter, ObjectType, OutputType, Result, TypeName, Value,
     connection::{DefaultEdgeName, EmptyFields},
-    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field},
+    registry::{
+        MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field, non_null_name,
+    },
     resolver_utils::{ContainerType, Leaf, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EdgeNameType},
 };
@@ -142,7 +144,7 @@ fn create_type_info(
             .build()
     };
     registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
-    format!("{name}!").into()
+    non_null_name(&name)
 }
 
 impl<Cursor, Node, EdgeFields, Name> TypeName for Edge<Cursor, Node, EdgeFields, Name>

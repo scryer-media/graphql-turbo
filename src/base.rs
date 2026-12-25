@@ -25,7 +25,7 @@ pub trait TypeName: Send + Sync {
 /// What a type is called that is not nullable.
 #[inline(never)]
 pub(crate) fn non_null(type_name: fn() -> Cow<'static, str>) -> registry::Text {
-    registry::Text::Owned(format!("{}!", type_name()))
+    registry::non_null_name(&type_name())
 }
 
 /// Represents a GraphQL input type.

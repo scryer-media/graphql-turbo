@@ -302,6 +302,9 @@ fn main() {
         Schema::build(star_wars::QueryRoot, EmptyMutation, EmptySubscription)
             .data(star_wars::StarWars::new())
     };
+    measure("build", 200, || {
+        black_box(star().finish().unwrap());
+    });
     let uncached = star().finish().unwrap();
     let cached = star().document_cache(cache()).finish().unwrap();
     for (name, schema) in [("star", uncached), ("star-cached", cached)] {

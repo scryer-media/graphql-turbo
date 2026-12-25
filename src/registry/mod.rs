@@ -8,7 +8,7 @@ mod stringify_exec_doc;
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt::{self, Display, Formatter},
     sync::Arc,
 };
@@ -35,6 +35,30 @@ use crate::{
 /// borrowed from the program itself. Only what is made while the program runs is
 /// owned: a dynamic schema's, and the name of a list type or a generic type.
 pub type Text = Cow<'static, str>;
+
+/// What a type is called that is not nullable. Every field of a schema asks for
+/// one, most often for that of a scalar or of the introspection.
+pub(crate) fn non_null_name(name: &str) -> Text {
+    Text::Borrowed(match name {
+        "Boolean" => "Boolean!",
+        "Float" => "Float!",
+        "ID" => "ID!",
+        "Int" => "Int!",
+        "String" => "String!",
+        "__Directive" => "__Directive!",
+        "__EnumValue" => "__EnumValue!",
+        "__Field" => "__Field!",
+        "__InputValue" => "__InputValue!",
+        "__Schema" => "__Schema!",
+        "__Type" => "__Type!",
+        name => return Text::Owned([name, "!"].concat()),
+    })
+}
+
+/// The name of a list, which is not nullable, of items of this type.
+pub(crate) fn list_name(item: &str) -> Text {
+    Text::Owned(["[", item, "]!"].concat())
+}
 
 fn strip_brackets(type_name: &str) -> Option<&str> {
     type_name
@@ -1639,7 +1663,11 @@ impl Registry {
                         MetaTypeId::Scalar => {
                             generic_name(rust_typename) != generic_name(prev_typename)
                         }
-                        _ => rust_typename != prev_typename,
+                        // Most often it is the same text in the same place.
+                        _ => {
+                            !std::ptr::eq(rust_typename, prev_typename)
+                                && rust_typename != prev_typename
+                        }
                     } && !self.ignore_name_conflicts.contains(&name);
                     if is_other || ty.type_id() != type_id {
                         self.error
@@ -1824,9 +1852,11 @@ impl Registry {
     /// or `Type.field`.
     #[must_use]
     fn directive_cycle(&self) -> Option<String> {
+        let mut seen = HashSet::default();
+        let mut left = Vec::new();
         self.directives.keys().find_map(|directive| {
-            let mut seen = HashSet::default();
-            let mut left = vec![Defined::Directive(directive)];
+            seen.clear();
+            left.push(Defined::Directive(directive));
             while let Some(defined) = left.pop() {
                 if !seen.insert(defined) {
                     continue;
@@ -2438,12 +2468,12 @@ impl Registry {
     }
 
     pub fn remove_unused_types(&mut self) {
-        let mut used_types = BTreeSet::new();
-        let mut unused_types = BTreeSet::new();
+        let mut used_types =
+            HashSet::with_capacity_and_hasher(self.types.len(), Default::default());
 
         fn traverse_field<'a>(
             registry: &'a Registry,
-            used_types: &mut BTreeSet<&'a str>,
+            used_types: &mut HashSet<&'a str>,
             field: &'a MetaField,
         ) {
             traverse_type(
@@ -2458,7 +2488,7 @@ impl Registry {
 
         fn traverse_input_value<'a>(
             registry: &'a Registry,
-            used_types: &mut BTreeSet<&'a str>,
+            used_types: &mut HashSet<&'a str>,
             input_value: &'a MetaInputValue,
         ) {
             traverse_type(
@@ -2470,7 +2500,7 @@ impl Registry {
 
         fn traverse_type<'a>(
             registry: &'a Registry,
-            used_types: &mut BTreeSet<&'a str>,
+            used_types: &mut HashSet<&'a str>,
             type_name: &'a str,
         ) {
             if used_types.contains(type_name) {
@@ -2541,15 +2571,14 @@ impl Registry {
             traverse_type(self, &mut used_types, ty.name());
         }
 
-        for ty in self.types.values() {
-            let name = ty.name();
-            if !is_system_type(name) && !used_types.contains(name) {
-                unused_types.insert(name.to_owned());
-            }
-        }
-
+        let unused_types: Vec<Text> = self
+            .types
+            .keys()
+            .filter(|name| !is_system_type(name) && !used_types.contains(name.as_ref()))
+            .cloned()
+            .collect();
         for type_name in unused_types {
-            self.types.remove(type_name.as_str());
+            self.types.remove(&type_name);
         }
     }
 

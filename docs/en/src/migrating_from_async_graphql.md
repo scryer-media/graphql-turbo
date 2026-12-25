@@ -1513,6 +1513,7 @@ assert_eq!(names(&document.fragments), ["B", "A"]);
 | `Variables::from_json(json)` | Needs the feature `serde_json`. Without it, `Variables::from_value(value)` |
 | `Value::from_json`, `Value::into_json`, a field of the type `serde_json::Value` | Need the feature `serde_json`. Without it, `Json<Value>` for the field |
 | `ConstValue::into_value(value)` of the crate `graphql-turbo-value` | Returns a `Result` |
+| `if let Value::Object(map) = &response.data` | The data of an answer is JSON text, `Value::Rendered`. Use `if let Value::Object(map) = response.data.into_tree()?`. Comparing it with `value!` works as before |
 | `ParseRequestError::InvalidRequest` with a `serde_json::Error` | With a `json::Error`, which has a `line` and a `column` and no text of the request |
 
 A callback of a WebSocket:

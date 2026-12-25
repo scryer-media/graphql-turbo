@@ -23,7 +23,7 @@ use crate::InputType;
 use super::{
     CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
     MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_input_value,
-    enum_values,
+    enum_values, list_name,
 };
 
 use crate::hash::{IndexMap, IndexSet};
@@ -485,7 +485,7 @@ impl Registry {
             TypeRefKind::Secret(inner) => self.create_type_by_ref(*inner),
             TypeRefKind::List(inner) => {
                 let inner = self.create_type_by_ref(*inner);
-                Text::Owned(format!("[{}]!", inner))
+                list_name(&inner)
             }
             TypeRefKind::Desc(desc) => {
                 self.create_type(
@@ -588,6 +588,7 @@ impl Registry {
 
     fn add_desc_field(&mut self, fields: &mut IndexMap<Text, MetaField>, desc: &'static FieldDesc) {
         let field = self.add_field(fields, desc.name, desc.ty);
+        field.args.reserve_exact(desc.args.len());
         for arg in desc.args {
             self.add_desc_input_value(&mut field.args, arg);
         }
