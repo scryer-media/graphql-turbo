@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use graphql_turbo_value::Value;
+use indexmap::IndexMap;
 
 use crate::{
     Name, Pos, Positioned,
@@ -16,7 +17,7 @@ use crate::{
 
 #[derive(Default)]
 pub struct NoUndefinedVariables<'a> {
-    defined_variables: HashMap<Option<&'a str>, (Pos, HashSet<&'a str>)>,
+    defined_variables: IndexMap<Option<&'a str>, (Pos, HashSet<&'a str>)>,
     used_variables: HashMap<Scope<'a>, HashMap<&'a str, Pos>>,
     current_scope: Option<Scope<'a>>,
     spreads: HashMap<Scope<'a>, Vec<&'a str>>,

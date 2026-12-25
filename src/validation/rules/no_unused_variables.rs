@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use graphql_turbo_value::Value;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::{
     Name, Pos, Positioned,
@@ -16,7 +17,7 @@ use crate::{
 
 #[derive(Default)]
 pub struct NoUnusedVariables<'a> {
-    defined_variables: HashMap<Option<&'a str>, HashSet<(&'a str, Pos)>>,
+    defined_variables: IndexMap<Option<&'a str>, IndexSet<(&'a str, Pos)>>,
     used_variables: HashMap<Scope<'a>, Vec<&'a str>>,
     current_scope: Option<Scope<'a>>,
     spreads: HashMap<Scope<'a>, Vec<&'a str>>,
@@ -88,7 +89,7 @@ impl<'a> Visitor<'a> for NoUnusedVariables<'a> {
     ) {
         let op_name = name.map(Name::as_str);
         self.current_scope = Some(Scope::Operation(op_name));
-        self.defined_variables.insert(op_name, HashSet::new());
+        self.defined_variables.insert(op_name, IndexSet::new());
     }
 
     fn enter_fragment_definition(

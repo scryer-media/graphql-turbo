@@ -169,3 +169,66 @@ pub(crate) fn check_rules(
 
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::rules;
+    use crate::parser::parse_query;
+
+    /// The numbers from 0 to 9, not in order.
+    const ORDER: [usize; 10] = [7, 2, 9, 4, 1, 6, 3, 8, 5, 0];
+
+    #[test]
+    fn errors_follow_the_order_of_the_document() {
+        let mut query = String::new();
+        let mut unused_fragments = Vec::new();
+        let mut unused_variables = Vec::new();
+        let mut undefined_variables = Vec::new();
+        let mut wrong_variables = Vec::new();
+        for at in ORDER {
+            query += &format!(
+                "fragment F{at} on Dog {{ name }} \
+                 query Q{at}($z{at}: Int, $y{at}: Int, $w{at}: Int) \
+                 {{ dog {{ isHousetrained(atOtherHomes: $w{at}) a: name @skip(if: $u{at}) }} }} "
+            );
+            unused_fragments.push(format!("Fragment \"F{at}\" is never used"));
+            for name in ["z", "y"] {
+                unused_variables.push(format!(
+                    "Variable \"${name}{at}\" is not used by operation \"Q{at}\""
+                ));
+            }
+            undefined_variables.push(format!(
+                "Variable \"$u{at}\" is not defined by operation \"Q{at}\""
+            ));
+            wrong_variables.push(format!(
+                "Variable \"w{at}\" of type \"Boolean!\" used in position expecting type \"Int\""
+            ));
+        }
+        let query = parse_query(&query).unwrap();
+        macro_rules! errors {
+            ($rule:expr) => {{
+                let errors = super::test_harness::validate(&query, || $rule).unwrap_err();
+                errors
+                    .into_iter()
+                    .map(|err| err.message)
+                    .collect::<Vec<_>>()
+            }};
+        }
+        assert_eq!(
+            errors!(rules::NoUnusedFragments::default()),
+            unused_fragments
+        );
+        assert_eq!(
+            errors!(rules::NoUnusedVariables::default()),
+            unused_variables
+        );
+        assert_eq!(
+            errors!(rules::NoUndefinedVariables::default()),
+            undefined_variables
+        );
+        assert_eq!(
+            errors!(rules::VariableInAllowedPosition::default()),
+            wrong_variables
+        );
+    }
+}

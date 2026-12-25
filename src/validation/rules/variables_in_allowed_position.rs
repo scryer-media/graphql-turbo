@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use graphql_turbo_value::Value;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::{
     Name, Pos, Positioned,
@@ -17,9 +18,9 @@ use crate::{
 
 #[derive(Default)]
 pub struct VariableInAllowedPosition<'a> {
-    spreads: HashMap<Scope<'a>, HashSet<&'a str>>,
+    spreads: HashMap<Scope<'a>, IndexSet<&'a str>>,
     variable_usages: HashMap<Scope<'a>, Vec<(&'a str, Pos, MetaTypeName<'a>)>>,
-    variable_defs: HashMap<Scope<'a>, Vec<&'a Positioned<VariableDefinition>>>,
+    variable_defs: IndexMap<Scope<'a>, Vec<&'a Positioned<VariableDefinition>>>,
     current_scope: Option<Scope<'a>>,
 }
 

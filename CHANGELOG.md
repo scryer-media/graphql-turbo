@@ -186,6 +186,8 @@ A list is allocated once, at its size, and a name that comes again soon shares
 the memory of the one before. A large query takes about a quarter of the
 allocations it took, and half the work.
 
+The errors of validation are in the order of the document, the same every time.
+
 Documents that are read differently:
 
 - A keyword has to be a whole name: `queryA { a }` and `typeA { b: C }` are

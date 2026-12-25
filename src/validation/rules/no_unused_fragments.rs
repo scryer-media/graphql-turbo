@@ -8,11 +8,12 @@ use crate::{
         visitor::{Visitor, VisitorContext},
     },
 };
+use indexmap::IndexSet;
 
 #[derive(Default)]
 pub struct NoUnusedFragments<'a> {
     spreads: HashMap<Scope<'a>, Vec<&'a str>>,
-    defined_fragments: HashSet<(&'a str, Pos)>,
+    defined_fragments: IndexSet<(&'a str, Pos)>,
     current_scope: Option<Scope<'a>>,
 }
 
