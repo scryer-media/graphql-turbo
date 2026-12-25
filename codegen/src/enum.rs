@@ -9,8 +9,8 @@ use crate::{
     entry::has_visible,
     static_desc,
     utils::{
-        GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, texts, type_name_of,
-        visible_fn,
+        GeneratorResult, Names, gen_directive_calls, get_crate_path, get_rustdoc, texts,
+        type_name_of, visible_fn,
     },
 };
 
@@ -62,6 +62,7 @@ fn expand(
         return Ok(None);
     }
 
+    let mut names = Names::of("an item");
     for variant in e {
         if !variant.fields.is_empty() {
             return Err(Error::new_spanned(
@@ -80,6 +81,7 @@ fn expand(
                 .rename_items
                 .rename(variant.ident.unraw().to_string(), RenameTarget::EnumItem)
         });
+        names.add(&gql_item_name, item_ident)?;
         let inaccessible = variant.inaccessible;
         let directives = gen_directive_calls(
             &crate_name,

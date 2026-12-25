@@ -140,6 +140,8 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | ``found struct `IndexMap<_, _, RandomState>` `` | [映射](#映射) |
 | ``expected `Value`, found a different `Value` ``、``expected `Number`, found a different `Number` `` | [JSON 类型](#json-类型) |
 
+同名的两个字段、参数或枚举项现在是错误，对不是对象的内容使用 `flatten` 也是。以前这两者都能编译，但会从模式中漏掉一部分。
+
 ## 构建模式
 
 ### `finish` 返回 `Result`

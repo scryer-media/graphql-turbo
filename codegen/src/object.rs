@@ -11,7 +11,7 @@ use crate::{
     schema_only, static_desc,
     table::{Method, ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, Text, allow_async, allow_signatures, extract_input_args,
+        GeneratorResult, Names, Text, allow_async, allow_signatures, extract_input_args,
         gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
         is_trait_object, parse_graphql_attrs, remove_graphql_attrs, some_text, type_name_of,
     },
@@ -58,7 +58,8 @@ pub fn generate(
         rename_fields: object_args.rename_fields,
         rename_args: object_args.rename_args,
         guard: object_args.guard.as_ref(),
-        complex: None,
+        complex: false,
+        names: Names::of("a field"),
         table: Table::new(&crate_name, mode),
         fields: Vec::new(),
         entries,
@@ -88,7 +89,7 @@ pub fn generate(
                 allow_async(method);
                 let args = extract_input_args(&crate_name, method)?;
 
-                let ty = output_type(&method.sig.output, "Resolver must have a return type")?;
+                let ty = output_type(&method.sig)?;
 
                 let entity_type = ty.value_type();
                 let mut key_names = Vec::new();

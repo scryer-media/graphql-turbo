@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use crate::attrs::{Data, Style};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Error, Type};
+use syn::{Error, Type, spanned::Spanned};
 
 use crate::{
     Mode,
@@ -13,8 +13,9 @@ use crate::{
     output_type::OutputType,
     static_desc,
     utils::{
-        GeneratorResult, default_text, description, gen_directive_calls, generate_default,
-        get_crate_path, schema_type, texts, type_name_of, visible_fn, without_lifetimes,
+        GeneratorResult, Names, at, default_text, description, gen_directive_calls,
+        generate_default, get_crate_path, schema_type, texts, type_name_of, visible_fn,
+        without_lifetimes,
     },
 };
 
@@ -143,7 +144,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
                     }
                 }
             });
-            enum_names.push(enum_name);
+            enum_names.push((enum_name, at(p.span())));
 
             registry_types.push(quote! {
                 <#p as #crate_name::OutputType>::create_type_info(registry);
@@ -166,6 +167,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 
     let mut methods = Vec::new();
     let mut schema_fields = Vec::new();
+    let mut names = Names::of("a field");
 
     if interface_args.fields.is_empty() {
         return Err(Error::new_spanned(
@@ -205,6 +207,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
                 method_name,
             )
         };
+        names.add(&name, ident)?;
         let mut calls = Vec::new();
         let mut use_params = Vec::new();
         let mut decl_params = Vec::new();
@@ -245,7 +248,10 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
             ));
         }
 
-        for enum_name in enum_names.iter().filter(|_| mode == Mode::Full) {
+        for (enum_name, member) in enum_names.iter().filter(|_| mode == Mode::Full) {
+            // Where the compiler says that a member has no method for a field.
+            let mut method_name = method_name.clone();
+            method_name.set_span(*member);
             calls.push(quote! {
                 #ident::#enum_name(obj) => {
                     use #crate_name::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};

@@ -1,7 +1,7 @@
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, collections::HashSet, fmt};
 
 use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
-use quote::{ToTokens, quote};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Attribute, Error, Expr, ExprLit, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit,
     LitStr, Meta, Pat, PatIdent, PathArguments, Type, TypeGroup, TypeParamBound, TypeReference,
@@ -302,8 +302,8 @@ pub fn schema_type(ty: &Type) -> Cow<'_, Type> {
 fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> {
     match lit {
         Lit::Str(value) =>{
-            let value = value.value();
-            Ok(quote!({ ::std::borrow::ToOwned::to_owned(#value) }))
+            let text = value.value();
+            Ok(quote_spanned!(at(value.span())=> { ::std::borrow::ToOwned::to_owned(#text) }))
         }
         Lit::Int(value) => {
             let number = value.base10_parse::<i128>()?;
@@ -319,16 +319,20 @@ fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> 
                     Ok(Literal::f64_unsuffixed(number as f64).into_token_stream())
                 }
                 // What the type is made from tells. It is `i32` if there is a choice.
-                _ => Ok(quote!({ ::std::convert::TryInto::try_into(#literal).unwrap_or_default() })),
+                _ => Ok(quote_spanned!(at(value.span())=> {
+                    ::std::convert::TryInto::try_into(#literal).unwrap_or_default()
+                })),
             }
         }
         Lit::Float(value) => {
-            let value = value.base10_parse::<f64>()?;
-            Ok(quote!({ ::std::convert::TryInto::try_into(#value).unwrap_or_default() }))
+            let number = value.base10_parse::<f64>()?;
+            Ok(quote_spanned!(at(value.span())=> {
+                ::std::convert::TryInto::try_into(#number).unwrap_or_default()
+            }))
         }
         Lit::Bool(value) => {
-            let value = value.value;
-            Ok(quote!({ #value }))
+            let answer = value.value;
+            Ok(quote_spanned!(at(value.span())=> { #answer }))
         }
         _ => Err(Error::new_spanned(
             lit,
@@ -410,6 +414,43 @@ pub fn default_text(default: &Option<args::DefaultValue>, ty: &Type) -> Option<S
             .map(|value| value.to_string()),
         _ => None,
     }
+}
+
+/// The names that the parts of a type have. The last of two with the same name
+/// would take the place of the first, without a word.
+pub struct Names {
+    what: &'static str,
+    seen: HashSet<String>,
+}
+
+impl Names {
+    /// `what` is what a part of the type is called.
+    pub fn of(what: &'static str) -> Self {
+        Self {
+            what,
+            seen: HashSet::new(),
+        }
+    }
+
+    /// Adds the name of what is at `at`.
+    pub fn add(&mut self, name: &str, at: &impl ToTokens) -> GeneratorResult<()> {
+        if self.seen.insert(name.to_string()) {
+            return Ok(());
+        }
+        let what = self.what;
+        Err(Error::new_spanned(
+            at,
+            format!(
+                "There is {what} `{name}` already. Give one of them another name with `#[graphql(name = \"...\")]`"
+            ),
+        )
+        .into())
+    }
+}
+
+/// A place in the code of the user for names that the macro makes up.
+pub fn at(place: Span) -> Span {
+    Span::call_site().located_at(place)
 }
 
 pub fn get_cfg_attrs(attrs: &[Attribute]) -> Vec<Attribute> {

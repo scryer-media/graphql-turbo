@@ -779,6 +779,12 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- Two fields, arguments or enum items with the same name in one type are an
+  error of the macro. The last one took the place of the first. So is `flatten`
+  on something that is not an object, which left the field out.
+- An error about a type that is no input, output, object or guard says what to
+  derive. A wrong literal in `default`, a member of an interface without the
+  method for a field, and a resolver without a return type are pointed at.
 - The type of a `Connection` has a description, "One page of a list."
   `ConnectionNameType::description` and `EdgeNameType::description` set those of
   the connection and the edge, or leave them out.

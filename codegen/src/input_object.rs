@@ -10,8 +10,8 @@ use crate::{
     entry::{InputMap, InputObject, InputValue},
     static_desc,
     utils::{
-        GeneratorResult, default_text, gen_directive_calls, generate_default, get_crate_path,
-        get_rustdoc, refuse, some_text, texts, type_name_of, visible_fn,
+        GeneratorResult, Names, default_text, gen_directive_calls, generate_default,
+        get_crate_path, get_rustdoc, refuse, some_text, texts, type_name_of, visible_fn,
     },
 };
 
@@ -87,6 +87,7 @@ fn expand(
     let fail = quote!(return ::std::option::Option::None);
     let mut reads = false;
 
+    let mut names = Names::of("a field");
     for field in &s.fields {
         let ident = field.ident.as_ref().unwrap();
         let ty = &field.ty;
@@ -98,6 +99,9 @@ fn expand(
         if field.skip || field.skip_input {
             fields.push(quote!(#ident: ::std::default::Default::default()));
             continue;
+        }
+        if !field.flatten {
+            names.add(&name, ident)?;
         }
         reads = true;
 

@@ -29,6 +29,12 @@ pub(crate) fn non_null(type_name: fn() -> Cow<'static, str>) -> registry::Text {
 }
 
 /// Represents a GraphQL input type.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL input type",
+    label = "an argument or a field of an input object cannot be this",
+    note = "derive `InputObject`, `OneofObject`, `Enum` or `NewType` for it, or use `#[Scalar]`",
+    note = "the context is `ctx: &Context<'_>` right after `&self`, and borrowed text is written as `&str` and not as a type alias"
+)]
 pub trait InputType: Send + Sync + Sized {
     /// The raw type used for validator.
     ///
@@ -109,6 +115,12 @@ pub trait InputType: Send + Sync + Sized {
 }
 
 /// Represents a GraphQL output type. What a value of it is, [`Output`] says.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL output type",
+    label = "a field cannot return this",
+    note = "derive `SimpleObject`, `Enum`, `Union`, `Interface` or `NewType` for it, or use `#[Object]` or `#[Scalar]`",
+    note = "a type with `InputObject` is for arguments only: it can derive `SimpleObject` as well"
+)]
 pub trait OutputType: Output {
     /// Type the name.
     #[cfg(feature = "resolvers")]
@@ -252,6 +264,11 @@ impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for 
 }
 
 /// A GraphQL object.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL object",
+    label = "this has to be an object",
+    note = "derive `SimpleObject` for it, or use `#[Object]`"
+)]
 pub trait ObjectType: OutputType {
     /// Whether it stands for no object at all, as [`EmptyMutation`] does.
     ///
@@ -275,6 +292,11 @@ pub trait InterfaceType: OutputType {}
 pub trait UnionType: OutputType {}
 
 /// A GraphQL input object.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL input object",
+    label = "this has to be an input object",
+    note = "derive `InputObject` or `OneofObject` for it"
+)]
 pub trait InputObjectType: InputType {}
 
 /// A GraphQL oneof input object.
@@ -389,6 +411,11 @@ impl<T: OutputType + ?Sized> OutputType for Weak<T> {
 }
 
 #[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has `#[graphql(complex)]` and no resolvers",
+    label = "there is no `#[ComplexObject]` for this",
+    note = "write `#[ComplexObject] impl {Self} {{ .. }}`, or remove `complex`"
+)]
 pub trait ComplexObject: Send + Sync {
     fn fields(
         registry: &mut registry::Registry,

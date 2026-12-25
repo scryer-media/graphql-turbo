@@ -6,8 +6,8 @@ use std::str::FromStr;
 use proc_macro2::{Ident, TokenStream};
 use quote::{ToTokens, quote};
 use syn::{
-    Attribute, Error, Expr, FnArg, GenericArgument, Generics, ImplItem, ImplItemFn, Pat, PatIdent,
-    PathArguments, ReturnType, Type, ext::IdentExt, parse_quote,
+    Attribute, Error, Expr, FnArg, GenericArgument, ImplItem, ImplItemFn, Pat, PatIdent,
+    PathArguments, ReturnType, Signature, Type, ext::IdentExt, parse_quote,
 };
 
 use crate::{
@@ -16,13 +16,12 @@ use crate::{
         Argument, DerivedField, ObjectField, RenameRule, RenameRuleExt, RenameTarget,
         TypeDirectiveLocation,
     },
-    assertion::{TypeKind, assert_kind},
     entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
     static_desc,
     table::{Arg, Method, Table},
     utils::{
-        GeneratorResult, InputArg, Text, allow_async, default_text, extract_input_args,
+        GeneratorResult, InputArg, Names, Text, allow_async, default_text, extract_input_args,
         gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs, get_rustdoc,
         parse_graphql_attrs, schema_type,
     },
@@ -49,8 +48,10 @@ impl<'a> Arguments<'a> {
             entries: tabled.then(Vec::new),
             params: Vec::new(),
         };
+        let mut names = Names::of("an argument");
         for (ident, ty, arg) in args {
             let name = arg_name(ident, arg, rename_args);
+            names.add(&name, ident)?;
             let value = InputValue::argument(&name, ty, arg)?;
             if let Some(entries) = &mut all.entries {
                 let entry = arg
@@ -132,10 +133,15 @@ impl<'a> InputValue<'a> {
 }
 
 /// The type a resolver returns.
-pub fn output_type<'a>(output: &'a ReturnType, otherwise: &str) -> GeneratorResult<OutputType<'a>> {
-    match output {
+pub fn output_type(signature: &Signature) -> GeneratorResult<OutputType<'_>> {
+    match &signature.output {
         ReturnType::Type(_, ty) => Ok(OutputType::parse(ty)?),
-        ReturnType::Default => Err(Error::new_spanned(output, otherwise).into()),
+        ReturnType::Default => Err(Error::new_spanned(
+            &signature.ident,
+            "Resolver must have a return type: every field has a value. A mutation without a \
+             result can return `bool`",
+        )
+        .into()),
     }
 }
 
@@ -149,9 +155,9 @@ pub struct Resolvers<'a> {
     pub rename_args: Option<RenameRule>,
     /// The guard of fields that have none.
     pub guard: Option<&'a Expr>,
-    /// The parameters of the `impl` of a `ComplexObject`, whose fields go to a
-    /// list.
-    pub complex: Option<&'a Generics>,
+    /// Whether it is a `ComplexObject`, whose fields go to a list.
+    pub complex: bool,
+    pub names: Names,
     pub table: Table,
     /// What was read, for an object that needs code to register itself.
     pub fields: Vec<Read>,
@@ -183,18 +189,7 @@ impl Resolvers<'_> {
         self.fields
             .iter()
             .map(|read| match read {
-                Read::Flattened(ty) => {
-                    let assertion = self.complex.map(|generics| {
-                        assert_kind(
-                            self.crate_name,
-                            &generics.params.to_token_stream(),
-                            &quote!(#ty),
-                            TypeKind::Object,
-                        )
-                    });
-                    let register = register_flattened(self.crate_name, &quote!(#ty));
-                    Ok(quote!(#assertion #register))
-                }
+                Read::Flattened(ty) => Ok(register_flattened(self.crate_name, &quote!(#ty))),
                 Read::Field(field) => self.register_field(field),
             })
             .collect()
@@ -222,7 +217,7 @@ impl Resolvers<'_> {
                     &field.directives,
                     TypeDirectiveLocation::FieldDefinition,
                 ),
-                to_list: self.complex.is_some(),
+                to_list: self.complex,
             },
         );
         Ok(quote!(#(#cfg)* #register))
@@ -242,10 +237,7 @@ impl Resolvers<'_> {
         // Only used to inject the context placeholder if required.
         extract_input_args(self.crate_name, method)?;
 
-        let ty = output_type(
-            &method.sig.output,
-            "Flatten resolver must have a return type",
-        )?;
+        let ty = output_type(&method.sig)?;
         self.table.flatten(
             Method {
                 ident: &method.sig.ident,
@@ -272,6 +264,10 @@ impl Resolvers<'_> {
             self.rename_fields
                 .rename(method.sig.ident.unraw().to_string(), RenameTarget::Field)
         });
+        // One of two with the same name may be left out by its `cfg`.
+        if cfg.is_empty() {
+            self.names.add(&name, &method.sig.ident)?;
+        }
 
         // The first parameter of a batch resolver is the objects instead of
         // `self`.
@@ -295,8 +291,8 @@ impl Resolvers<'_> {
             self.entries.is_some(),
         )?;
 
-        let output = method.sig.output.clone();
-        let ty = output_type(&output, "Resolver must have a return type")?;
+        let signature = method.sig.clone();
+        let ty = output_type(&signature)?;
         let schema_ty = match field.batch {
             true => batch_value_type(&ty)?,
             false => ty.value_type(),
@@ -393,6 +389,7 @@ impl ObjectField {
 /// The statements that add the fields of another object, to a map or a list.
 pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream) -> TokenStream {
     quote! {
+        #crate_name::assertions::object::<#ty>();
         <#ty as #crate_name::OutputType>::create_type_info(registry);
         if let #crate_name::registry::MetaType::Object { fields: obj_fields, .. } =
             registry.create_fake_output_type::<#ty>() {

@@ -19,6 +19,30 @@ use crate::{InputObjectType, InputType, InterfaceType, ObjectType, UnionType};
 /// ```compile_fail,E0277
 /// const _: fn() = graphql_turbo::assertions::object::<String>;
 /// ```
+///
+/// Only an object can be flattened:
+///
+/// ```compile_fail,E0277
+/// use graphql_turbo::SimpleObject;
+///
+/// #[derive(SimpleObject)]
+/// struct User {
+///     #[graphql(flatten)]
+///     name: String,
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// struct User;
+///
+/// #[graphql_turbo::Object]
+/// impl User {
+///     #[graphql(flatten)]
+///     async fn name(&self) -> String {
+///         String::new()
+///     }
+/// }
+/// ```
 pub fn object<T: ObjectType + ?Sized>() {}
 
 /// ```compile_fail,E0277

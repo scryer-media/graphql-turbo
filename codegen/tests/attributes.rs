@@ -284,3 +284,116 @@ fn only_text_is_borrowed() {
     let item = "impl A { async fn a(&self, _: &Context<'_>, b: &str) -> i32 { 0 } }";
     assert_eq!(errors(MacroKind::Object, "", item), [""; 0]);
 }
+
+/// The last one would take the place of the first otherwise.
+#[test]
+fn two_of_the_same_name() {
+    let error = |what: &str| {
+        vec![format!(
+            "There is {what} `a` already. Give one of them another name with \
+             `#[graphql(name = \"...\")]`"
+        )]
+    };
+    use MacroKind::*;
+    for (kind, item, expected) in [
+        (
+            SimpleObject,
+            "struct A { a: i32, #[graphql(name = \"a\")] b: i32 }",
+            error("a field"),
+        ),
+        (
+            SimpleObject,
+            "#[graphql(rename_fields = \"lowercase\")] struct A { a: i32, A: i32 }",
+            error("a field"),
+        ),
+        (
+            InputObject,
+            "struct A { a: i32, #[graphql(name = \"a\")] b: i32 }",
+            error("a field"),
+        ),
+        (
+            OneofObject,
+            "enum A { A(i32), #[graphql(name = \"a\")] B(i32) }",
+            error("a field"),
+        ),
+        (
+            Enum,
+            "enum A { #[graphql(name = \"a\")] A, #[graphql(name = \"a\")] B }",
+            error("an item"),
+        ),
+        (
+            Interface,
+            "#[graphql(field(name = \"a\", ty = \"i32\"), field(name = \"a\", ty = \"i32\"))] \
+             enum A { B(B) }",
+            error("a field"),
+        ),
+        (
+            Object,
+            "impl A { async fn a(&self) -> i32 { 1 } \
+             #[graphql(name = \"a\")] async fn b(&self) -> i32 { 1 } }",
+            error("a field"),
+        ),
+        (
+            ComplexObject,
+            "impl A { async fn a(&self) -> i32 { 1 } \
+             #[graphql(name = \"a\")] async fn b(&self) -> i32 { 1 } }",
+            error("a field"),
+        ),
+        (
+            Subscription,
+            "impl A { async fn a(&self) -> S { S } \
+             #[graphql(name = \"a\")] async fn b(&self) -> S { S } }",
+            error("a field"),
+        ),
+        (
+            Object,
+            "impl A { async fn f(&self, a: i32, #[graphql(name = \"a\")] b: i32) -> i32 { 1 } }",
+            error("an argument"),
+        ),
+        // Only one of the two is there.
+        (
+            Object,
+            "impl A { #[cfg(a)] async fn a(&self) -> i32 { 1 } \
+             #[cfg(not(a))] async fn a(&self) -> i32 { 1 } }",
+            vec![],
+        ),
+        // What is left out has no name, and neither has what is flattened.
+        (
+            SimpleObject,
+            "struct A { a: i32, #[graphql(skip, name = \"a\")] b: i32, \
+             #[graphql(flatten, name = \"a\")] c: C }",
+            vec![],
+        ),
+    ] {
+        assert_eq!(errors(kind, "", item), expected, "{item}");
+    }
+}
+
+#[test]
+fn a_field_without_a_type() {
+    let expected = "Resolver must have a return type: every field has a value. \
+                    A mutation without a result can return `bool`";
+    for kind in [
+        MacroKind::Object,
+        MacroKind::ComplexObject,
+        MacroKind::Subscription,
+    ] {
+        assert_eq!(
+            errors(kind, "", "impl A { async fn a(&self) {} }"),
+            [expected]
+        );
+    }
+}
+
+/// Letters that changed places are a likely mistake.
+#[test]
+fn swapped_letters() {
+    assert_eq!(
+        errors(
+            MacroKind::SimpleObject,
+            "",
+            "struct A { #[graphql(nmae = \"b\")] a: i32 }"
+        ),
+        ["Unknown field: `nmae`. Did you mean `name`?"]
+    );
+}

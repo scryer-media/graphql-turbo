@@ -16,7 +16,7 @@ use crate::{
     static_desc,
     table::{ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
+        GeneratorResult, Names, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
         some_text, type_name_of,
     },
 };
@@ -124,6 +124,7 @@ fn expand(
         }
     }
 
+    let mut names = Names::of("a field");
     for SimpleObjectFieldGenerator { field, derived } in &processed_fields {
         if (field.skip || field.skip_output) && derived.is_none() {
             continue;
@@ -145,6 +146,9 @@ fn expand(
                 .rename_fields
                 .rename(ident.unraw().to_string(), RenameTarget::Field)
         });
+        if !field.flatten {
+            names.add(&field_name, ident)?;
+        }
         let ty = if let Some(derived) = derived {
             &derived.into
         } else {

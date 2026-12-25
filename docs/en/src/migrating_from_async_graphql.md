@@ -140,6 +140,8 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``found struct `IndexMap<_, _, RandomState>` `` | [Maps](#maps) |
 | ``expected `Value`, found a different `Value` ``, ``expected `Number`, found a different `Number` `` | [JSON types](#json-types) |
 
+Two fields, arguments or items with the same name are an error now, and so is `flatten` on something that is not an object. Both compiled before, and left something out of the schema.
+
 ## Building the schema
 
 ### `finish` returns a `Result`

@@ -1,7 +1,7 @@
 use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
-use syn::{Error, Type};
+use syn::{Error, Type, ext::IdentExt};
 
 use crate::{
     Mode,
@@ -9,8 +9,8 @@ use crate::{
     entry::{InputMap, InputObject, InputValue},
     static_desc,
     utils::{
-        GeneratorResult, description, gen_directive_calls, get_crate_path, get_rustdoc, refuse,
-        texts, type_name_of, visible_fn,
+        GeneratorResult, Names, description, gen_directive_calls, get_crate_path, get_rustdoc,
+        refuse, texts, type_name_of, visible_fn,
     },
 };
 
@@ -68,13 +68,15 @@ fn expand(
         return Ok(None);
     }
 
+    let mut names = Names::of("a field");
     for variant in s {
         let enum_name = &variant.ident;
         let field_name = variant.name.clone().unwrap_or_else(|| {
             object_args
                 .rename_fields
-                .rename(enum_name.to_string(), RenameTarget::Field)
+                .rename(enum_name.unraw().to_string(), RenameTarget::Field)
         });
+        names.add(&field_name, enum_name)?;
         let ty = match variant.fields.style {
             Style::Tuple if variant.fields.fields.len() == 1 => &variant.fields.fields[0],
             Style::Tuple => {

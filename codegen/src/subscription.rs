@@ -11,7 +11,7 @@ use crate::{
     schema_only,
     table::{check, read_args},
     utils::{
-        GeneratorResult, allow_async, allow_signatures, description, extract_input_args,
+        GeneratorResult, Names, allow_async, allow_signatures, description, extract_input_args,
         gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc,
         get_type_path_and_name, parse_graphql_attrs, remove_graphql_attrs, some_text, type_name_of,
         visible_fn, without_lifetimes,
@@ -55,6 +55,7 @@ pub fn generate(
         schema_only::allow_unused(&mut item_impl.attrs);
     }
     allow_signatures(&mut item_impl.attrs);
+    let mut names = Names::of("a field");
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: SubscriptionField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
@@ -70,6 +71,9 @@ pub fn generate(
                     .rename(method.sig.ident.unraw().to_string(), RenameTarget::Field)
             });
             let cfg_attrs = get_cfg_attrs(&method.attrs);
+            if cfg_attrs.is_empty() {
+                names.add(&field_name, &ident)?;
+            }
 
             if method.sig.asyncness.is_none() {
                 return Err(Error::new_spanned(
@@ -88,7 +92,7 @@ pub fn generate(
                 None,
                 false,
             )?;
-            let ty = output_type(&method.sig.output, "Resolver must have a return type")?;
+            let ty = output_type(&method.sig)?;
             let res_ty = ty.value_type();
             let stream_ty = if let Type::ImplTrait(TypeImplTrait { bounds, .. }) = &res_ty {
                 let mut r = None;

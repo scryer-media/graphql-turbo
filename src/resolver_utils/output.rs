@@ -19,6 +19,12 @@ use crate::{
 };
 
 /// A value that can go into a response. The derive macros implement it.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no GraphQL output type",
+    label = "a field cannot return this",
+    note = "derive `SimpleObject`, `Enum`, `Union`, `Interface` or `NewType` for it, or use `#[Object]` or `#[Scalar]`",
+    note = "a type with `InputObject` is for arguments only: it can derive `SimpleObject` as well"
+)]
 pub trait Output: Send + Sync {
     /// What the value is.
     #[cfg(feature = "resolvers")]
