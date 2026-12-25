@@ -293,35 +293,74 @@ impl Reached {
     }
 }
 
+/// Where the variables of an operation are, by name. Only for many of them, few
+/// are found sooner without.
+#[derive(Default)]
+pub(crate) struct DefinitionIndex(HashMap<Name, usize>);
+
+impl DefinitionIndex {
+    const FEW: usize = 8;
+
+    pub(crate) fn new(definitions: &[Positioned<VariableDefinition>]) -> Self {
+        let mut index = HashMap::default();
+        if definitions.len() > Self::FEW {
+            index.reserve(definitions.len());
+            for (at, definition) in definitions.iter().enumerate() {
+                index.entry(definition.node.name.node.clone()).or_insert(at);
+            }
+        }
+        Self(index)
+    }
+
+    /// The index of the first one with the name.
+    fn position(
+        &self,
+        definitions: &[Positioned<VariableDefinition>],
+        name: &str,
+    ) -> Option<usize> {
+        if definitions.len() > Self::FEW {
+            return self.0.get(name).copied();
+        }
+        definitions
+            .iter()
+            .position(|definition| definition.node.name.node == name)
+    }
+
+    /// The first one with the name, in the definitions that this was made of.
+    pub(crate) fn find<'d>(
+        &self,
+        definitions: &'d [Positioned<VariableDefinition>],
+        name: &str,
+    ) -> Option<&'d Positioned<VariableDefinition>> {
+        definitions.get(self.position(definitions, name)?)
+    }
+
+    /// About how many bytes it takes.
+    pub(crate) fn size(&self) -> usize {
+        self.0.capacity() * (size_of::<(Name, usize)>() + 1)
+    }
+}
+
 /// The variables of an operation by name.
 pub(crate) struct Variables<'a> {
     definitions: &'a [Positioned<VariableDefinition>],
-    /// Only for many of them, few are found sooner without.
-    index: HashMap<&'a str, usize>,
+    index: DefinitionIndex,
 }
 
 impl<'a> Variables<'a> {
-    const FEW: usize = 8;
-
     pub(crate) fn new(definitions: &'a [Positioned<VariableDefinition>]) -> Self {
-        let mut index = HashMap::default();
-        if definitions.len() > Self::FEW {
-            for (at, definition) in definitions.iter().enumerate() {
-                index
-                    .entry(definition.node.name.node.as_str())
-                    .or_insert(at);
-            }
+        Self {
+            definitions,
+            index: DefinitionIndex::new(definitions),
         }
-        Self { definitions, index }
     }
 
     /// The index of the first one with the name.
     pub(crate) fn find(&self, name: &str) -> Option<usize> {
-        if self.definitions.len() > Self::FEW {
-            return self.index.get(name).copied();
-        }
-        self.definitions
-            .iter()
-            .position(|definition| definition.node.name.node == name)
+        self.index.position(self.definitions, name)
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&'a Positioned<VariableDefinition>> {
+        self.index.find(self.definitions, name)
     }
 }

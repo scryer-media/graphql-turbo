@@ -749,20 +749,13 @@ impl QueryEnv {
     }
 
     fn var_value(&self, name: &str, pos: Pos) -> ServerResult<Option<Value>> {
-        let def = self
-            .prepared
-            .operation
-            .node
-            .variable_definitions
-            .iter()
-            .find(|def| def.node.name.node == name)
-            .ok_or_else(|| {
-                ServerError::coded(
-                    ErrorCode::BadUserInput,
-                    format!("Variable {} is not defined.", crate::echo(&name)),
-                    Some(pos),
-                )
-            })?;
+        let def = self.prepared.variable(name).ok_or_else(|| {
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                format!("Variable {} is not defined.", crate::echo(&name)),
+                Some(pos),
+            )
+        })?;
 
         // Preserve omitted variables as `None`; only explicit variable defaults become
         // values.

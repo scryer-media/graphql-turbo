@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fmt::{self, Display, Formatter},
     sync::LazyLock,
 };
@@ -18,7 +18,7 @@ use crate::{
         VariableDefinition,
     },
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
-    validation::usage::{Definition, Reached, Usage, VariablePosition},
+    validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
 };
 
@@ -73,6 +73,30 @@ pub struct VisitorContext<'a> {
     /// Whether the argument or input field that is visited has a default.
     pub(crate) has_default: bool,
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
+    definitions: RefCell<LastDefinitions>,
+}
+
+/// Where the variables are of the operation whose arguments were asked for last,
+/// and where its definitions are, which are in the document all of the time.
+#[derive(Default)]
+struct LastDefinitions {
+    at: usize,
+    index: DefinitionIndex,
+}
+
+impl LastDefinitions {
+    fn find<'d>(
+        &mut self,
+        definitions: &'d [Positioned<VariableDefinition>],
+        name: &str,
+    ) -> Option<&'d Positioned<VariableDefinition>> {
+        let at = definitions.as_ptr().addr();
+        if self.at != at {
+            self.at = at;
+            self.index = DefinitionIndex::new(definitions);
+        }
+        self.index.find(definitions, name)
+    }
 }
 
 /// What was found by its name, for the names that were looked for last. A document
@@ -148,6 +172,7 @@ impl<'a> VisitorContext<'a> {
             known_fields: Memo::new(),
             has_default: false,
             fragments: &doc.fragments,
+            definitions: RefCell::default(),
         }
     }
 
@@ -266,9 +291,10 @@ impl<'a> VisitorContext<'a> {
         name: &str,
     ) -> Argument {
         let variable = |name: &str, pos| {
-            let def = variable_definitions
-                .iter()
-                .find(|def| def.node.name.node == name)
+            let def = self
+                .definitions
+                .borrow_mut()
+                .find(variable_definitions, name)
                 .ok_or_else(|| {
                     ServerError::coded(
                         ErrorCode::BadUserInput,

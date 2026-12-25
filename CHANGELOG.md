@@ -819,6 +819,11 @@ What a crate that uses the library has to change:
 - The errors of a response are in the order of their fields in the query, and
   those in a list in the order of its items. It was the order in which the fields
   were done, which could be another one the second time a cached document ran.
+- A `@skip` or `@include` whose variable the request sets to null is an error of the
+  request. Such a variable has a default, or it would not be allowed there. The
+  null counted as `false`.
+- The time that a request takes grows with the number of its variables, and no
+  longer with the number of variables times that of their uses.
 - `minimum`, `maximum` and `multiple_of` compare a number as it is. It was
   converted to the type of the limit first, so `maximum = 1` let 1.9 and
   `maximum = 10` let 18446744073709551615 pass, and `multiple_of = 2` let 4.5 pass.

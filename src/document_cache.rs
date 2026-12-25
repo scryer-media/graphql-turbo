@@ -14,12 +14,12 @@ use lru::LruCache;
 
 use crate::{
     ErrorCode, InputType, Name, Pos, Positioned, ServerError, Variables,
-    hash::{HashMap, HashState, IndexMap},
+    hash::{HashMap, HashSet, HashState, IndexMap},
     parser::types::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
         Selection, SelectionSet, VariableDefinition,
     },
-    validation::{Misfits, ValidationResult},
+    validation::{DefinitionIndex, Definitions, Misfits, ValidationResult},
 };
 
 #[cfg(feature = "persisted-queries")]
@@ -327,10 +327,10 @@ struct Account {
 }
 
 /// What decides how a document runs: the operation asked for, and which of the
-/// conditions hold.
+/// conditions hold: `None` is one that is null.
 struct PreparedKey {
     operation_name: Option<String>,
-    skipped: Vec<bool>,
+    skipped: Vec<Option<bool>>,
 }
 
 impl KnownDocument {
@@ -419,15 +419,16 @@ impl KnownDocument {
     ) -> Result<Arc<PreparedOperation>, ServerError> {
         let definitions = selected_operation(&self.document, operation_name)
             .map_or(&[][..], |operation| &operation.node.variable_definitions);
-        let skipped = || {
-            self.conditions
-                .iter()
-                .map(|condition| is_skipped(condition, variables, definitions))
+        let skipped: Vec<_> = if self.conditions.is_empty() {
+            Vec::new()
+        } else {
+            let values = Conditions::new(variables, definitions);
+            let conditions = self.conditions.iter();
+            conditions.map(|it| values.is_skipped(it)).collect()
         };
         let mut prepared = lock(&self.prepared);
         if let Some(at) = prepared.iter().position(|(key, _)| {
-            key.operation_name.as_deref() == operation_name
-                && key.skipped.iter().copied().eq(skipped())
+            key.operation_name.as_deref() == operation_name && key.skipped == skipped
         }) {
             let last = prepared.len() - 1;
             prepared[at..].rotate_left(1);
@@ -442,7 +443,7 @@ impl KnownDocument {
         }
         let key = PreparedKey {
             operation_name: operation_name.map(ToString::to_string),
-            skipped: skipped().collect(),
+            skipped,
         };
         prepared.push((key, operation.clone()));
         Ok(operation)
@@ -513,6 +514,8 @@ pub struct PreparedOperation {
     pub name: Option<String>,
     pub operation: Positioned<OperationDefinition>,
     pub fragments: IndexMap<Name, Positioned<FragmentDefinition>>,
+    /// Where its variables are, if there are many.
+    variables: DefinitionIndex,
     /// About how many bytes it takes beside the document it came from.
     size: AtomicUsize,
 }
@@ -567,23 +570,35 @@ impl PreparedOperation {
         let variables = variables.filter(|_| sets.any(|set| has_condition(&set.node)));
         if let Some(variables) = variables {
             let operation = &mut operation.node;
-            let definitions = operation.variable_definitions.as_slice();
-            for fragment in fragments.values_mut() {
-                size += remove_skipped_selection(
-                    &mut fragment.node.selection_set.node,
-                    variables,
-                    definitions,
-                );
+            let conditions = Conditions::new(variables, &operation.variable_definitions);
+            let mut spread = Vec::new();
+            size += conditions.apply(&mut operation.selection_set.node, &mut spread)?;
+            // The others are not used. Their variables may be those of another
+            // operation.
+            let mut found = HashSet::default();
+            while let Some(name) = spread.pop() {
+                if let Some(fragment) = fragments.get_mut(&name)
+                    && found.insert(name)
+                {
+                    size += conditions.apply(&mut fragment.node.selection_set.node, &mut spread)?;
+                }
             }
-            size +=
-                remove_skipped_selection(&mut operation.selection_set.node, variables, definitions);
         }
+        let variables = DefinitionIndex::new(&operation.node.variable_definitions);
+        size += variables.size();
         Ok(Self {
             name,
             operation,
             fragments,
+            variables,
             size: AtomicUsize::new(size),
         })
+    }
+
+    /// The definition of one of its variables.
+    pub(crate) fn variable(&self, name: &str) -> Option<&Positioned<VariableDefinition>> {
+        self.variables
+            .find(&self.operation.node.variable_definitions, name)
     }
 
     /// Counts what the executor keeps with it.
@@ -660,87 +675,123 @@ pub(crate) fn selected_operation<'a>(
     }
 }
 
-/// Whether a directive takes out the selection it is on. A variable the request
-/// leaves out has the default its operation gives it.
-fn is_skipped(
-    directive: &Directive,
-    variables: &Variables,
-    definitions: &[Positioned<VariableDefinition>],
-) -> bool {
-    let include = match &*directive.name.node {
-        "skip" => false,
-        "include" => true,
-        _ => return false,
-    };
-    let Some(condition) = directive.get_argument("if") else {
-        return false;
-    };
-    let value = condition
-        .node
-        .clone()
-        .into_const_with(|name| {
-            variables
-                .get(&name)
-                .cloned()
-                .or_else(|| default_condition(definitions, &name))
-                .ok_or(())
-        })
-        .ok();
-    let value: bool = InputType::parse(value).unwrap_or_default();
-    include != value
+/// The values that the conditions of an operation have.
+struct Conditions<'a> {
+    variables: &'a Variables,
+    definitions: Definitions<'a>,
 }
 
-fn default_condition(
-    definitions: &[Positioned<VariableDefinition>],
-    name: &Name,
-) -> Option<ConstValue> {
-    let definition = definitions
-        .iter()
-        .find(|definition| definition.node.name.node == *name)?;
-    match definition.node.default_value.as_ref()?.node {
-        ConstValue::Boolean(value) => Some(ConstValue::Boolean(value)),
-        _ => None,
-    }
-}
-
-/// Returns the size of the lists of selections, which are copied for this.
-fn remove_skipped_selection(
-    selection_set: &mut SelectionSet,
-    variables: &Variables,
-    definitions: &[Positioned<VariableDefinition>],
-) -> usize {
-    if selection_set.items.is_empty() {
-        return 0;
-    }
-    let items = selection_set.items.to_mut();
-    items.retain(|selection| {
-        !selection
-            .node
-            .directives()
-            .iter()
-            .any(|directive| is_skipped(&directive.node, variables, definitions))
-    });
-
-    let mut size = size_of_val(items.as_slice());
-    for selection in items {
-        if !selection.node.directives().is_empty() {
-            selection
-                .node
-                .directives_mut()
-                .to_mut()
-                .retain(|directive| !is_condition(&directive.node));
+impl<'a> Conditions<'a> {
+    fn new(variables: &'a Variables, definitions: &'a [Positioned<VariableDefinition>]) -> Self {
+        Self {
+            variables,
+            definitions: Definitions::new(definitions),
         }
-        size += match &mut selection.node {
-            Selection::Field(field) => {
-                remove_skipped_selection(&mut field.node.selection_set.node, variables, definitions)
-            }
-            Selection::FragmentSpread(_) => 0,
-            Selection::InlineFragment(inline_fragment) => remove_skipped_selection(
-                &mut inline_fragment.node.selection_set.node,
-                variables,
-                definitions,
-            ),
-        };
     }
-    size
+
+    /// Whether a directive takes out the selection it is on. A variable the request
+    /// leaves out has the default its operation gives it. `None` for null, which a
+    /// variable with a default may be, but no condition.
+    fn is_skipped(&self, directive: &Directive) -> Option<bool> {
+        let include = match &*directive.name.node {
+            "skip" => false,
+            "include" => true,
+            _ => return Some(false),
+        };
+        let Some(condition) = directive.get_argument("if") else {
+            return Some(false);
+        };
+        let value = condition
+            .node
+            .clone()
+            .into_const_with(|name| {
+                self.variables
+                    .get(&name)
+                    .cloned()
+                    .or_else(|| self.default(&name))
+                    .ok_or(())
+            })
+            .ok();
+        if value == Some(ConstValue::Null) {
+            return None;
+        }
+        let value: bool = InputType::parse(value).unwrap_or_default();
+        Some(include != value)
+    }
+
+    fn default(&self, name: &Name) -> Option<ConstValue> {
+        match self
+            .definitions
+            .get(name)?
+            .node
+            .default_value
+            .as_ref()?
+            .node
+        {
+            ConstValue::Boolean(value) => Some(ConstValue::Boolean(value)),
+            _ => None,
+        }
+    }
+
+    /// Takes out what is skipped, and adds the names of the fragments that are
+    /// spread in the rest. Returns the size of the lists of selections, which are
+    /// copied for this.
+    fn apply(
+        &self,
+        selection_set: &mut SelectionSet,
+        spread: &mut Vec<Name>,
+    ) -> Result<usize, ServerError> {
+        if selection_set.items.is_empty() {
+            return Ok(0);
+        }
+        let mut is_null = None;
+        let items = selection_set.items.to_mut();
+        items.retain(|selection| {
+            !selection.node.directives().iter().any(|directive| {
+                self.is_skipped(&directive.node).unwrap_or_else(|| {
+                    is_null.get_or_insert_with(|| null_condition(directive));
+                    false
+                })
+            })
+        });
+        if let Some(err) = is_null {
+            return Err(err);
+        }
+
+        let mut size = size_of_val(items.as_slice());
+        for selection in items {
+            if !selection.node.directives().is_empty() {
+                selection
+                    .node
+                    .directives_mut()
+                    .to_mut()
+                    .retain(|directive| !is_condition(&directive.node));
+            }
+            size += match &mut selection.node {
+                Selection::Field(field) => {
+                    self.apply(&mut field.node.selection_set.node, spread)?
+                }
+                Selection::FragmentSpread(fragment) => {
+                    spread.push(fragment.node.fragment_name.node.clone());
+                    0
+                }
+                Selection::InlineFragment(inline_fragment) => {
+                    self.apply(&mut inline_fragment.node.selection_set.node, spread)?
+                }
+            };
+        }
+        Ok(size)
+    }
+}
+
+#[cold]
+fn null_condition(directive: &Positioned<Directive>) -> ServerError {
+    ServerError::coded(
+        ErrorCode::BadUserInput,
+        format!(
+            "The argument \"if\" of \"@{}\" must not be null.",
+            directive.node.name.node
+        ),
+        Some(directive.pos),
+    )
 }
