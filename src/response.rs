@@ -252,13 +252,21 @@ impl Response {
     /// The response as JSON, the same text as [`Response::to_json`] gives. When
     /// the answer is long, this does not copy it.
     #[must_use]
-    pub fn into_json_text(mut self) -> Vec<u8> {
+    pub fn into_json_text(self) -> Vec<u8> {
+        self.into_json_between(Vec::with_capacity(64), &[])
+    }
+
+    /// The same between `before` and `end`.
+    pub(crate) fn into_json_between(mut self, mut before: Vec<u8>, end: &[u8]) -> Vec<u8> {
         if self.is_request_error() {
-            return self.to_json();
+            self.append_json(&mut before);
+            before.extend_from_slice(end);
+            return before;
         }
-        let (mut before, mut after) = (Vec::with_capacity(64), Vec::new());
+        let mut after = Vec::new();
         self.start_json(&mut before);
         self.end_json(&mut after);
+        after.extend_from_slice(end);
         std::mem::take(&mut self.data).into_json_between(before, &after)
     }
 

@@ -469,7 +469,7 @@ impl Connection {
             let message = match stream.poll_next_unpin(cx) {
                 Poll::Pending => continue,
                 Poll::Ready(Some(response)) if !response.is_request_error() => {
-                    let message = ServerMessage::Next(self.protocol, id, &response).into();
+                    let message = ServerMessage::Next(self.protocol, id, response).into();
                     return Poll::Ready(Some(message));
                 }
                 Poll::Ready(Some(response)) => {
@@ -699,7 +699,7 @@ enum ServerMessage<'a> {
     ConnectionError(&'a str),
     ConnectionAck,
     /// The next response of the subscription with this id.
-    Next(Protocols, &'a str, &'a Response),
+    Next(Protocols, &'a str, Response),
     /// Why the operation with this id was not executed. Nothing comes after it.
     Error(Protocols, &'a str, &'a [ServerError]),
     /// The end of the operation with this id.
@@ -713,7 +713,7 @@ enum ServerMessage<'a> {
 }
 
 impl ServerMessage<'_> {
-    fn to_json(&self) -> Vec<u8> {
+    fn into_json(self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
             Self::ConnectionError(message) => {
@@ -723,14 +723,13 @@ impl ServerMessage<'_> {
             }
             Self::ConnectionAck => out.extend_from_slice(b"{\"type\":\"connection_ack\""),
             Self::Next(protocol, id, response) => {
-                out.reserve(response.json_size_hint() + 128);
                 out.extend_from_slice(match protocol {
                     Protocols::SubscriptionsTransportWS => b"{\"type\":\"data\",\"id\":",
                     Protocols::GraphQLWS => b"{\"type\":\"next\",\"id\":",
                 });
                 json::write_str(&mut out, id);
                 out.extend_from_slice(b",\"payload\":");
-                response.append_json(&mut out);
+                return response.into_json_between(out, b"}");
             }
             Self::Error(protocol, id, errors) => {
                 out.extend_from_slice(b"{\"type\":\"error\",\"id\":");
@@ -740,7 +739,7 @@ impl ServerMessage<'_> {
                     (Protocols::SubscriptionsTransportWS, [error, ..]) => {
                         error.write_json(&mut out);
                     }
-                    _ => json::write_list(&mut out, *errors, |out, error| error.write_json(out)),
+                    _ => json::write_list(&mut out, errors, |out, error| error.write_json(out)),
                 }
             }
             Self::KeepAlive => out.extend_from_slice(b"{\"type\":\"ka\""),
@@ -765,7 +764,7 @@ impl From<ServerMessage<'_>> for WsMessage {
     fn from(message: ServerMessage<'_>) -> Self {
         // It is made of strings, so this never has to replace anything.
         WsMessage::Text(
-            String::from_utf8(message.to_json())
+            String::from_utf8(message.into_json())
                 .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
         )
     }
@@ -778,7 +777,7 @@ mod tests {
 
     #[test]
     fn server_messages() {
-        let response = Response::new(value!({"a": 1}));
+        let response = || Response::new(value!({"a": 1}));
         let errors = [ServerError::new("a", None), ServerError::new("b", None)];
         let (transport, graphql) = (Protocols::SubscriptionsTransportWS, Protocols::GraphQLWS);
         for (message, json) in [
@@ -788,11 +787,11 @@ mod tests {
             ),
             (ServerMessage::ConnectionAck, r#"{"type":"connection_ack"}"#),
             (
-                ServerMessage::Next(transport, "\"", &response),
+                ServerMessage::Next(transport, "\"", response()),
                 r#"{"type":"data","id":"\"","payload":{"data":{"a":1}}}"#,
             ),
             (
-                ServerMessage::Next(graphql, "1", &response),
+                ServerMessage::Next(graphql, "1", response()),
                 r#"{"type":"next","id":"1","payload":{"data":{"a":1}}}"#,
             ),
             (

@@ -304,8 +304,8 @@ And with both protocols:
   field that nothing reads.
 - Dates, times and URLs, 64-bit integers, decimals and IP addresses are written to
   a response without making a `Value` or a string first.
-- The axum and actix-web integrations and `multipart/mixed` answers send a long
-  response from the memory that it was written to, without copying it.
+- The axum and actix-web integrations, `multipart/mixed` answers and WebSockets
+  send a long response from the memory that it was written to, without copying it.
 - The cursors of a connection are written into the response without a resolver, a
   `Value` or a string for each: a page of 100 cursors that took 36 µs and 1189
   allocations takes 11 µs and 291. `CursorType::write_cursor` does this for a
