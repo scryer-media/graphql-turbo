@@ -172,7 +172,7 @@ fn check_len(len: usize) -> Result<()> {
 /// The JSON library: `sonic-rs`.
 #[cfg(feature = "sonic-rs")]
 mod engine {
-    pub use sonic_rs::{Error, from_slice, from_str, to_string, to_vec};
+    pub use sonic_rs::{Error, from_str, to_string, to_vec};
 
     pub fn deserializer(json: &[u8]) -> sonic_rs::Deserializer<sonic_rs::Read<'_>> {
         sonic_rs::Deserializer::from_slice(json)
@@ -182,7 +182,7 @@ mod engine {
 /// The JSON library: `serde_json`.
 #[cfg(not(feature = "sonic-rs"))]
 mod engine {
-    pub use serde_json::{Error, from_slice, from_str, to_string, to_vec};
+    pub use serde_json::{Error, from_str, to_string, to_vec};
 
     pub fn deserializer(json: &[u8]) -> serde_json::Deserializer<serde_json::de::SliceRead<'_>> {
         serde_json::Deserializer::from_slice(json)
@@ -195,8 +195,10 @@ mod engine {
 ///
 /// When the text is not JSON or not a `T`.
 pub fn from_slice<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T> {
-    check_limits(json)?;
-    engine::from_slice(json).map_err(|err| read_error(&err, json))
+    // Once for all of it, and not again for each string. A library may not look
+    // at strings that nothing reads.
+    let text = std::str::from_utf8(json).map_err(|_| Error::refused(json, 0, 0))?;
+    from_str(text)
 }
 
 /// Reads a value from a JSON text.

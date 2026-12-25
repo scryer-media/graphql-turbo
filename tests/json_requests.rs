@@ -421,6 +421,13 @@ pub async fn test_unknown_fields_are_checked() {
             assert_eq!(receive_json(body.as_bytes()).await.is_ok(), ok, "{body}");
         }
     }
+
+    let ParseRequestError::InvalidRequest(err) =
+        rejected(b"{\"query\":\"{ a }\",\"other\":\"\xf0\x9f\"}").await
+    else {
+        panic!("not an invalid request");
+    };
+    assert_eq!(err.to_string(), "invalid JSON at line 1 column 27");
 }
 
 #[tokio::test]

@@ -118,6 +118,8 @@ Changes made to that work since are listed in the sections below.
   no float can hold as an error.
 - JSON in a field that nothing reads is refused with `sonic-rs` as well when a
   `\u` in it has something else than four digits after it.
+- A body that is not UTF-8 is refused with `serde_json` as well when that is in a
+  field that nothing reads.
 - Dates, times and URLs, 64-bit integers, decimals and IP addresses are written to
   a response without making a `Value` or a string first.
 
