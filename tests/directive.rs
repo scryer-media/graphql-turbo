@@ -275,7 +275,12 @@ pub async fn test_includes_deprecated_directive() {
 """
 Marks an element of a GraphQL schema as no longer supported.
 """
-directive @deprecated(reason: String = "No longer supported") on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE"#,
+directive @deprecated(
+	"""
+	A reason for why it is deprecated, formatted using Markdown syntax
+	"""
+	reason: String = "No longer supported"
+) on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE"#,
     ))
 }
 
@@ -304,11 +309,14 @@ pub async fn test_includes_specified_by_directive() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
 
-    assert!(
-        schema
-            .sdl()
-            .contains(r#"directive @specifiedBy(url: String!) on SCALAR"#)
-    )
+    assert!(schema.sdl().contains(
+        r#"directive @specifiedBy(
+	"""
+	URL that specifies the behavior of this scalar.
+	"""
+	url: String!
+) on SCALAR"#
+    ))
 }
 
 #[tokio::test]

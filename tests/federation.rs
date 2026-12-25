@@ -448,6 +448,7 @@ pub async fn test_federation_sdl() {
         r#"Says \"""hello\""" and C:\new."#,
         r#"@tag(name: "a\\b\"c")"#,
         r#"@deprecated(reason: "Not \"good\".")"#,
+        "type Thing implements Node & Entity {",
         r#"scalar Id @specifiedBy(url: "https://example.com/id")"#,
     ] {
         assert!(sdl.contains(part), "{part}\n---\n{sdl}");

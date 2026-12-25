@@ -346,12 +346,12 @@ pub async fn test_introspection_deprecation() {
               {
                 "name": "e2",
                 "isDeprecated": true,
-                "deprecationReason": null
+                "deprecationReason": "No longer supported"
               },
               {
                 "name": "e3",
                 "isDeprecated": true,
-                "deprecationReason": null
+                "deprecationReason": "No longer supported"
               },
               {
                 "name": "e4",

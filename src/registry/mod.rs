@@ -8,7 +8,7 @@ mod stringify_exec_doc;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    fmt::{self, Display, Formatter, Write},
+    fmt::{self, Display, Formatter},
     sync::Arc,
 };
 
@@ -203,17 +203,22 @@ pub enum Deprecation {
     },
 }
 
+const DEFAULT_DEPRECATION_REASON: &str = "No longer supported";
+
 impl Deprecation {
     #[inline]
     pub fn is_deprecated(&self) -> bool {
         matches!(self, Deprecation::Deprecated { .. })
     }
 
+    /// The reason, or the default of the directive if there is none.
     #[inline]
     pub fn reason(&self) -> Option<&str> {
         match self {
             Deprecation::NoDeprecated => None,
-            Deprecation::Deprecated { reason } => reason.as_deref(),
+            Deprecation::Deprecated { reason } => {
+                Some(reason.as_deref().unwrap_or(DEFAULT_DEPRECATION_REASON))
+            }
         }
     }
 }
@@ -1223,50 +1228,6 @@ pub struct MetaDirective {
     pub composable: Option<String>,
 }
 
-impl MetaDirective {
-    pub(crate) fn sdl(&self, options: &SDLExportOptions) -> String {
-        let mut sdl = String::new();
-
-        if let Some(description) = &self.description {
-            self::export_sdl::write_description(&mut sdl, options, 0, description);
-        }
-
-        write!(sdl, "directive @{}", self.name).ok();
-
-        if !self.args.is_empty() {
-            let args = self
-                .args
-                .values()
-                .map(|value| self.argument_sdl(value))
-                .collect::<Vec<_>>()
-                .join(", ");
-            write!(sdl, "({})", args).ok();
-        }
-        let locations = self
-            .locations
-            .iter()
-            .map(|location| location.to_value().to_string())
-            .collect::<Vec<_>>()
-            .join(" | ");
-
-        if self.is_repeatable {
-            write!(sdl, " repeatable").ok();
-        }
-
-        write!(sdl, " on {}", locations).ok();
-        sdl
-    }
-
-    pub(crate) fn argument_sdl(&self, argument: &MetaInputValue) -> String {
-        let argument_default = match &argument.default_value {
-            Some(default) => format!(" = {default}"),
-            None => "".to_string(),
-        };
-
-        format!("{}: {}{}", argument.name, argument.ty, argument_default)
-    }
-}
-
 /// A type registry for build schemas
 #[derive(Default)]
 pub struct Registry {
@@ -1579,6 +1540,42 @@ impl Registry {
                 interfaces.insert(interface.to_string());
                 interfaces
             });
+    }
+
+    /// A type says that it implements an interface, and not which interfaces that
+    /// one implements. A schema has to name them all, and the objects that an
+    /// interface can be do not include other interfaces.
+    pub(crate) fn inherit_interfaces(&mut self) {
+        let mut objects = Vec::new();
+        for (name, ty) in &self.types {
+            let Some(own) = self.implements.get(name) else {
+                continue;
+            };
+            let mut all = own.clone();
+            let mut idx = 0;
+            while let Some(interface) = all.get_index(idx) {
+                if let Some(inherited) = self.implements.get(interface) {
+                    all.extend(inherited.iter().cloned().collect::<Vec<_>>());
+                }
+                idx += 1;
+            }
+            objects.push((name.clone(), matches!(ty, MetaType::Object { .. }), all));
+        }
+
+        for (name, is_object, interfaces) in objects {
+            for interface in &interfaces {
+                if let Some(MetaType::Interface { possible_types, .. }) =
+                    self.types.get_mut(interface)
+                {
+                    if is_object {
+                        possible_types.insert(name.clone());
+                    } else {
+                        possible_types.shift_remove(&name);
+                    }
+                }
+            }
+            self.implements.insert(name, interfaces);
+        }
     }
 
     pub fn add_keys(&mut self, ty: &str, keys: impl Into<String>) {
@@ -1970,34 +1967,34 @@ impl Registry {
         let mut unused_types = BTreeSet::new();
 
         fn traverse_field<'a>(
-            types: &'a BTreeMap<String, MetaType>,
+            registry: &'a Registry,
             used_types: &mut BTreeSet<&'a str>,
             field: &'a MetaField,
         ) {
             traverse_type(
-                types,
+                registry,
                 used_types,
                 MetaTypeName::concrete_typename(&field.ty),
             );
             for arg in field.args.values() {
-                traverse_input_value(types, used_types, arg);
+                traverse_input_value(registry, used_types, arg);
             }
         }
 
         fn traverse_input_value<'a>(
-            types: &'a BTreeMap<String, MetaType>,
+            registry: &'a Registry,
             used_types: &mut BTreeSet<&'a str>,
             input_value: &'a MetaInputValue,
         ) {
             traverse_type(
-                types,
+                registry,
                 used_types,
                 MetaTypeName::concrete_typename(&input_value.ty),
             );
         }
 
         fn traverse_type<'a>(
-            types: &'a BTreeMap<String, MetaType>,
+            registry: &'a Registry,
             used_types: &mut BTreeSet<&'a str>,
             type_name: &'a str,
         ) {
@@ -2005,12 +2002,15 @@ impl Registry {
                 return;
             }
 
-            if let Some(ty) = types.get(type_name) {
+            if let Some(ty) = registry.types.get(type_name) {
                 used_types.insert(type_name);
+                for name in registry.implements.get(type_name).into_iter().flatten() {
+                    traverse_type(registry, used_types, name);
+                }
                 match ty {
                     MetaType::Object { fields, .. } => {
                         for field in fields.values() {
-                            traverse_field(types, used_types, field);
+                            traverse_field(registry, used_types, field);
                         }
                     }
                     MetaType::Interface {
@@ -2019,20 +2019,20 @@ impl Registry {
                         ..
                     } => {
                         for field in fields.values() {
-                            traverse_field(types, used_types, field);
+                            traverse_field(registry, used_types, field);
                         }
                         for type_name in possible_types.iter() {
-                            traverse_type(types, used_types, type_name);
+                            traverse_type(registry, used_types, type_name);
                         }
                     }
                     MetaType::Union { possible_types, .. } => {
                         for type_name in possible_types.iter() {
-                            traverse_type(types, used_types, type_name);
+                            traverse_type(registry, used_types, type_name);
                         }
                     }
                     MetaType::InputObject { input_fields, .. } => {
                         for field in input_fields.values() {
-                            traverse_input_value(types, used_types, field);
+                            traverse_input_value(registry, used_types, field);
                         }
                     }
                     _ => {}
@@ -2042,7 +2042,7 @@ impl Registry {
 
         for directive in self.directives.values() {
             for arg in directive.args.values() {
-                traverse_input_value(&self.types, &mut used_types, arg);
+                traverse_input_value(self, &mut used_types, arg);
             }
         }
 
@@ -2051,7 +2051,7 @@ impl Registry {
             .chain(self.mutation_type.iter())
             .chain(self.subscription_type.iter())
         {
-            traverse_type(&self.types, &mut used_types, type_name);
+            traverse_type(self, &mut used_types, type_name);
         }
 
         for ty in self.types.values().filter(|ty| match ty {
@@ -2063,7 +2063,7 @@ impl Registry {
             } => !keys.is_empty(),
             _ => false,
         }) {
-            traverse_type(&self.types, &mut used_types, ty.name());
+            traverse_type(self, &mut used_types, ty.name());
         }
 
         for ty in self.types.values() {
@@ -2083,7 +2083,7 @@ impl Registry {
 
         fn traverse_field<'a>(
             ctx: &Context<'_>,
-            types: &'a BTreeMap<String, MetaType>,
+            registry: &'a Registry,
             visible_types: &mut HashSet<&'a str>,
             field: &'a MetaField,
         ) {
@@ -2093,18 +2093,18 @@ impl Registry {
 
             traverse_type(
                 ctx,
-                types,
+                registry,
                 visible_types,
                 MetaTypeName::concrete_typename(&field.ty),
             );
             for arg in field.args.values() {
-                traverse_input_value(ctx, types, visible_types, arg);
+                traverse_input_value(ctx, registry, visible_types, arg);
             }
         }
 
         fn traverse_input_value<'a>(
             ctx: &Context<'_>,
-            types: &'a BTreeMap<String, MetaType>,
+            registry: &'a Registry,
             visible_types: &mut HashSet<&'a str>,
             input_value: &'a MetaInputValue,
         ) {
@@ -2114,7 +2114,7 @@ impl Registry {
 
             traverse_type(
                 ctx,
-                types,
+                registry,
                 visible_types,
                 MetaTypeName::concrete_typename(&input_value.ty),
             );
@@ -2122,7 +2122,7 @@ impl Registry {
 
         fn traverse_type<'a>(
             ctx: &Context<'_>,
-            types: &'a BTreeMap<String, MetaType>,
+            registry: &'a Registry,
             visible_types: &mut HashSet<&'a str>,
             type_name: &'a str,
         ) {
@@ -2130,16 +2130,19 @@ impl Registry {
                 return;
             }
 
-            if let Some(ty) = types.get(type_name) {
+            if let Some(ty) = registry.types.get(type_name) {
                 if !ty.is_visible(ctx) {
                     return;
                 }
 
                 visible_types.insert(type_name);
+                for name in registry.implements.get(type_name).into_iter().flatten() {
+                    traverse_type(ctx, registry, visible_types, name);
+                }
                 match ty {
                     MetaType::Object { fields, .. } => {
                         for field in fields.values() {
-                            traverse_field(ctx, types, visible_types, field);
+                            traverse_field(ctx, registry, visible_types, field);
                         }
                     }
                     MetaType::Interface {
@@ -2148,20 +2151,20 @@ impl Registry {
                         ..
                     } => {
                         for field in fields.values() {
-                            traverse_field(ctx, types, visible_types, field);
+                            traverse_field(ctx, registry, visible_types, field);
                         }
                         for type_name in possible_types.iter() {
-                            traverse_type(ctx, types, visible_types, type_name);
+                            traverse_type(ctx, registry, visible_types, type_name);
                         }
                     }
                     MetaType::Union { possible_types, .. } => {
                         for type_name in possible_types.iter() {
-                            traverse_type(ctx, types, visible_types, type_name);
+                            traverse_type(ctx, registry, visible_types, type_name);
                         }
                     }
                     MetaType::InputObject { input_fields, .. } => {
                         for field in input_fields.values() {
-                            traverse_input_value(ctx, types, visible_types, field);
+                            traverse_input_value(ctx, registry, visible_types, field);
                         }
                     }
                     _ => {}
@@ -2172,7 +2175,7 @@ impl Registry {
         for directive in self.directives.values() {
             if is_visible(ctx, &directive.visible) {
                 for arg in directive.args.values() {
-                    traverse_input_value(ctx, &self.types, &mut visible_types, arg);
+                    traverse_input_value(ctx, self, &mut visible_types, arg);
                 }
             }
         }
@@ -2182,7 +2185,7 @@ impl Registry {
             .chain(self.mutation_type.iter())
             .chain(self.subscription_type.iter())
         {
-            traverse_type(ctx, &self.types, &mut visible_types, type_name);
+            traverse_type(ctx, self, &mut visible_types, type_name);
         }
 
         for ty in self.types.values().filter(|ty| match ty {
@@ -2194,7 +2197,7 @@ impl Registry {
             } => !keys.is_empty(),
             _ => false,
         }) {
-            traverse_type(ctx, &self.types, &mut visible_types, ty.name());
+            traverse_type(ctx, self, &mut visible_types, ty.name());
         }
 
         for ty in self.types.values() {
@@ -2204,7 +2207,7 @@ impl Registry {
             {
                 for type_name in possible_types.iter() {
                     if visible_types.contains(type_name.as_str()) {
-                        traverse_type(ctx, &self.types, &mut visible_types, ty.name());
+                        traverse_type(ctx, self, &mut visible_types, ty.name());
                         break;
                     }
                 }
@@ -2242,10 +2245,7 @@ fn is_system_type(name: &str) -> bool {
 
 #[cfg(test)]
 mod test {
-    use crate::{
-        SDLExportOptions,
-        registry::{__DirectiveLocation, MetaDirective, MetaDirectiveInvocation},
-    };
+    use crate::registry::MetaDirectiveInvocation;
 
     #[test]
     fn test_directive_invocation_dsl() {
@@ -2261,46 +2261,6 @@ mod test {
                 .into(),
             }
             .sdl()
-        )
-    }
-
-    #[test]
-    fn test_repeatable_directive_dsl() {
-        let expected = r#"directive @testDirective repeatable on OBJECT | INTERFACE"#;
-        let export_options = SDLExportOptions::default();
-
-        assert_eq!(
-            expected.to_string(),
-            MetaDirective {
-                name: "testDirective".to_string(),
-                description: None,
-                locations: vec![__DirectiveLocation::OBJECT, __DirectiveLocation::INTERFACE,],
-                args: Default::default(),
-                is_repeatable: true,
-                visible: None,
-                composable: None,
-            }
-            .sdl(&export_options)
-        )
-    }
-
-    #[test]
-    fn test_non_repeatable_directive_dsl() {
-        let expected = r#"directive @testDirective on OBJECT | INTERFACE"#;
-        let export_options = SDLExportOptions::default();
-
-        assert_eq!(
-            expected.to_string(),
-            MetaDirective {
-                name: "testDirective".to_string(),
-                description: None,
-                locations: vec![__DirectiveLocation::OBJECT, __DirectiveLocation::INTERFACE,],
-                args: Default::default(),
-                is_repeatable: false,
-                visible: None,
-                composable: None,
-            }
-            .sdl(&export_options)
         )
     }
 }

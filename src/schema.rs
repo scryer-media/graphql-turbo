@@ -345,6 +345,8 @@ impl Parts {
     }
 
     fn finish(mut self: Box<Self>) -> Arc<SchemaInner> {
+        // Types may have been added since the registry was created.
+        self.registry.inherit_interfaces();
         // federation
         if self.registry.enable_federation || self.registry.has_entities() {
             self.registry.create_federation_types();
@@ -648,6 +650,7 @@ fn create_registry(
         (root.create)(&mut registry);
     }
 
+    registry.inherit_interfaces();
     registry.remove_unused_types();
     registry
 }

@@ -288,6 +288,25 @@ follows the specification now:
   by itself: it is for a test.
 - The interfaces that an interface of a dynamic schema implements are in the SDL
   and in introspection.
+- A type of Rust types that is in an interface which is itself in another one
+  implements both, and is one of the possible types of both. It named only the
+  first, and `... on Film` was refused in a field that returns the second.
+  `possibleTypes` has objects only, and no interfaces. An interface that a type
+  implements is in the schema even if nothing returns it.
+- `deprecationReason` of what is deprecated without a reason is
+  `No longer supported`, the default of `@deprecated`, and not null.
+- Directives and arguments of directives that are not visible are not in
+  introspection. The fields of the introspection types have the order of the
+  specification.
+- The SDL has the descriptions, deprecations and directives of the arguments of
+  directives, those of `@skip`, `@include`, `@deprecated` and `@specifiedBy` too,
+  and `@specifiedBy(url: …)` on scalars. `SDLExportOptions::include_specified_by`,
+  which asked for that, is removed.
+- `directive @deprecated` is in the SDL whenever something is deprecated. It was
+  missing if only arguments, input fields or fields of interfaces were.
+- A description that a block string cannot hold, such as one that begins with
+  spaces or has control characters, is a string with escapes in the SDL. Reading
+  the SDL gives the same descriptions.
 
 ### Cache control
 

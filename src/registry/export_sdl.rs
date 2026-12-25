@@ -1,6 +1,9 @@
 use std::{collections::BTreeMap, fmt::Write};
 
-use crate::registry::{Deprecation, MetaField, MetaInputValue, MetaType, Registry};
+use crate::{
+    InputType,
+    registry::{Deprecation, MetaDirective, MetaField, MetaInputValue, MetaType, Registry},
+};
 
 const SYSTEM_SCALARS: &[&str] = &["Int", "Float", "String", "Boolean", "ID"];
 const FEDERATION_SCALARS: &[&str] = &["Any"];
@@ -13,7 +16,6 @@ pub struct SDLExportOptions {
     sorted_enum_values: bool,
     federation: bool,
     prefer_single_line_descriptions: bool,
-    include_specified_by: bool,
     compose_directive: bool,
     use_space_ident: bool,
     indent_width: u8,
@@ -27,7 +29,6 @@ impl Default for SDLExportOptions {
             sorted_enum_values: false,
             federation: false,
             prefer_single_line_descriptions: false,
-            include_specified_by: false,
             compose_directive: false,
             use_space_ident: false,
             indent_width: 2,
@@ -92,14 +93,6 @@ impl SDLExportOptions {
         }
     }
 
-    /// Includes `specifiedBy` directive in SDL
-    pub fn include_specified_by(self) -> Self {
-        Self {
-            include_specified_by: true,
-            ..self
-        }
-    }
-
     /// Enable `composeDirective` if federation is enabled
     pub fn compose_directive(self) -> Self {
         Self {
@@ -147,17 +140,7 @@ impl Registry {
 
         self.directives.values().for_each(|directive| {
             // Filter out deprecated directive from SDL if it is not used
-            if directive.name == "deprecated"
-                && !self.types.values().any(|ty| match ty {
-                    MetaType::Object { fields, .. } => fields
-                        .values()
-                        .any(|field| field.deprecation.is_deprecated()),
-                    MetaType::Enum { enum_values, .. } => enum_values
-                        .values()
-                        .any(|value| value.deprecation.is_deprecated()),
-                    _ => false,
-                })
-            {
+            if directive.name == "deprecated" && !self.has_deprecated() {
                 return;
             }
 
@@ -186,7 +169,7 @@ impl Registry {
                 return;
             }
 
-            writeln!(sdl, "{}", directive.sdl(&options)).ok();
+            write_directive(&mut sdl, &options, directive);
         });
 
         if options.federation {
@@ -228,6 +211,27 @@ impl Registry {
         self.export_schema(&mut sdl, &options);
 
         sdl
+    }
+
+    /// Whether anything in the schema is deprecated.
+    fn has_deprecated(&self) -> bool {
+        fn any<'a>(mut values: impl Iterator<Item = &'a MetaInputValue>) -> bool {
+            values.any(|value| value.deprecation.is_deprecated())
+        }
+
+        self.types.values().any(|ty| match ty {
+            MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => fields
+                .values()
+                .any(|field| field.deprecation.is_deprecated() || any(field.args.values())),
+            MetaType::Enum { enum_values, .. } => enum_values
+                .values()
+                .any(|value| value.deprecation.is_deprecated()),
+            MetaType::InputObject { input_fields, .. } => any(input_fields.values()),
+            MetaType::Scalar { .. } | MetaType::Union { .. } => false,
+        }) || self
+            .directives
+            .values()
+            .any(|directive| any(directive.args.values()))
     }
 
     /// Writes the schema definition. A subgraph has one only if it says something
@@ -304,56 +308,13 @@ impl Registry {
                 write_description(sdl, options, 1, description);
             }
 
-            if !field.args.is_empty() {
-                write!(sdl, "{}{}(", tab(&options), field.name).ok();
-
-                let mut args = field.args.values().collect::<Vec<_>>();
-                if options.sorted_arguments {
-                    args.sort_by_key(|value| &value.name);
-                }
-
-                let need_multiline = args.iter().any(|x| x.description.is_some());
-
-                for (i, arg) in args.into_iter().enumerate() {
-                    if i != 0 {
-                        sdl.push(',');
-                    }
-
-                    if let Some(description) = &arg.description {
-                        writeln!(sdl).ok();
-                        write_description(sdl, options, 2, description);
-                    }
-
-                    if need_multiline {
-                        write!(sdl, "{0}{0}", tab(options)).ok();
-                    } else if i != 0 {
-                        sdl.push(' ');
-                    }
-
-                    write_input_value(sdl, arg);
-
-                    if options.federation {
-                        if arg.inaccessible {
-                            write!(sdl, " @inaccessible").ok();
-                        }
-
-                        for tag in &arg.tags {
-                            write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
-                        }
-                    }
-
-                    for directive in &arg.directive_invocations {
-                        write!(sdl, " {}", directive.sdl()).ok();
-                    }
-                }
-
-                if need_multiline {
-                    write!(sdl, "\n{}", tab(&options)).ok();
-                }
-                write!(sdl, "): {}", field.ty).ok();
-            } else {
-                write!(sdl, "{}{}: {}", tab(&options), field.name, field.ty).ok();
+            write!(sdl, "{}{}", tab(options), field.name).ok();
+            let mut args = field.args.values().collect::<Vec<_>>();
+            if options.sorted_arguments {
+                args.sort_by_key(|value| &value.name);
             }
+            write_arguments(sdl, options, 1, &args);
+            write!(sdl, ": {}", field.ty).ok();
 
             write_deprecated(sdl, &field.deprecation);
 
@@ -415,9 +376,7 @@ impl Registry {
                     }
                     write!(sdl, "scalar {}", name).ok();
 
-                    if (options.include_specified_by || options.federation)
-                        && let Some(specified_by_url) = specified_by_url
-                    {
+                    if let Some(specified_by_url) = specified_by_url {
                         write!(
                             sdl,
                             " @specifiedBy(url: \"{}\")",
@@ -755,7 +714,76 @@ impl Registry {
     }
 }
 
-pub(super) fn write_description(
+fn write_directive(sdl: &mut String, options: &SDLExportOptions, directive: &MetaDirective) {
+    if let Some(description) = &directive.description {
+        write_description(sdl, options, 0, description);
+    }
+    write!(sdl, "directive @{}", directive.name).ok();
+    write_arguments(
+        sdl,
+        options,
+        0,
+        &directive.args.values().collect::<Vec<_>>(),
+    );
+    if directive.is_repeatable {
+        sdl.push_str(" repeatable");
+    }
+    for (idx, location) in directive.locations.iter().enumerate() {
+        let separator = if idx == 0 { "on" } else { "|" };
+        write!(sdl, " {separator} {}", location.to_value()).ok();
+    }
+    sdl.push('\n');
+}
+
+/// Writes the arguments of what is at `level`, each on its own line if one has a
+/// description.
+fn write_arguments(
+    sdl: &mut String,
+    options: &SDLExportOptions,
+    level: usize,
+    args: &[&MetaInputValue],
+) {
+    if args.is_empty() {
+        return;
+    }
+    let need_multiline = args.iter().any(|arg| arg.description.is_some());
+    let tabs = tab(options).repeat(level);
+
+    sdl.push('(');
+    for (idx, arg) in args.iter().enumerate() {
+        if idx != 0 {
+            sdl.push(',');
+        }
+        if need_multiline {
+            sdl.push('\n');
+            if let Some(description) = &arg.description {
+                write_description(sdl, options, level + 1, description);
+            }
+            write!(sdl, "{tabs}{}", tab(options)).ok();
+        } else if idx != 0 {
+            sdl.push(' ');
+        }
+
+        write_input_value(sdl, arg);
+        if options.federation {
+            if arg.inaccessible {
+                write!(sdl, " @inaccessible").ok();
+            }
+            for tag in &arg.tags {
+                write!(sdl, " @tag(name: \"{}\")", escape_string(tag)).ok();
+            }
+        }
+        for directive in &arg.directive_invocations {
+            write!(sdl, " {}", directive.sdl()).ok();
+        }
+    }
+    if need_multiline {
+        write!(sdl, "\n{tabs}").ok();
+    }
+    sdl.push(')');
+}
+
+fn write_description(
     sdl: &mut String,
     options: &SDLExportOptions,
     level: usize,
@@ -763,7 +791,9 @@ pub(super) fn write_description(
 ) {
     let tabs = tab(options).repeat(level);
 
-    if options.prefer_single_line_descriptions && !description.contains('\n') {
+    if (options.prefer_single_line_descriptions && !description.contains('\n'))
+        || !is_block_string(description)
+    {
         let description = escape_string(description);
         writeln!(sdl, "{tabs}\"{description}\"").ok();
     } else {
@@ -772,6 +802,19 @@ pub(super) fn write_description(
             .replace('\n', &format!("\n{tabs}"));
         writeln!(sdl, "{tabs}\"\"\"\n{tabs}{description}\n{tabs}\"\"\"").ok();
     }
+}
+
+/// Whether this is still the same when it is read as a block string, which has no
+/// blank first or last line, no indentation that all lines have, and no escapes.
+fn is_block_string(text: &str) -> bool {
+    let is_blank = |line: &str| line.trim_matches([' ', '\t']).is_empty();
+    let mut lines = text.split('\n');
+    !lines.next().is_none_or(is_blank)
+        && !lines.next_back().is_some_and(is_blank)
+        && !text.contains(|c: char| c.is_control() && !matches!(c, '\t' | '\n'))
+        && text
+            .split('\n')
+            .any(|line| !line.is_empty() && !line.starts_with([' ', '\t']))
 }
 
 fn write_input_value(sdl: &mut String, input_value: &MetaInputValue) {
@@ -858,7 +901,16 @@ fn tab(options: &SDLExportOptions) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{model::__DirectiveLocation, registry::MetaDirective};
+    use indexmap::IndexMap;
+
+    use crate::{
+        Name, Positioned, Value,
+        model::__DirectiveLocation,
+        parser::{parse_schema, types::*},
+        registry::{
+            EnumBuilder, InputObjectBuilder, MetaDirectiveInvocation, MetaEnumValue, ObjectBuilder,
+        },
+    };
 
     #[test]
     fn test_escape_string() {
@@ -977,5 +1029,392 @@ schema {
         registry.query_type = "Query".to_string();
         let sdl = registry.export_sdl(SDLExportOptions::new());
         assert_eq!(sdl, expected)
+    }
+
+    /// Each construct there is, as it is written.
+    const EVERYTHING: &str = r#""""
+One way
+"""
+input By @oneOf {
+	"""
+	The id
+	"""
+	id: ID
+	name: String @length(max: 10)
+}
+
+"""
+A film, with \"""""quotes\"""
+
+    and "an" \ indented line
+"""
+type Film implements Node & Named @tagged(name: "a \"b\"\n") @tagged(name: "c", kinds: [OLD, NEW], by: {id: "1", name: null}) {
+	id: ID!
+	name(upper: Boolean = true, lower: Boolean @deprecated): String! @deprecated(reason: "use \"id\"") @tagged(name: "n")
+	search(
+		"""
+		Which page
+		"""
+		page: Page! = {first: 1, weights: [0.5, -2]} @length(max: 1),
+		limit: Int @deprecated(reason: "use `page`")
+	): [[Found!]]!
+	url: Url @deprecated
+}
+
+union Found @tagged(name: "u") = Film | Person
+
+"  indented"
+enum Kind @tagged(name: "k") {
+	"""
+	Not new
+	"""
+	OLD
+	NEW @deprecated @tagged(name: "v")
+	OTHER @deprecated(reason: "")
+}
+
+type Mutation {
+	rate(stars: [Int] = [1, null]): Float
+}
+
+interface Named implements Node @tagged(name: "i") {
+	id: ID!
+	name(upper: Boolean = true): String!
+}
+
+interface Node {
+	id: ID!
+}
+
+input Page {
+	first: Int! = 10
+	weights: [Float!] = []
+	kind: Kind = OLD
+	after: String = "\u0001 \"é\"" @deprecated(reason: "no") @length(max: 2)
+	next: Page
+}
+
+type Person implements Named & Node {
+	id: ID!
+	name(upper: Boolean = true): String!
+}
+
+type Root {
+	node(by: By!): Node
+}
+
+type Subscription {
+	ticks: Int!
+}
+
+scalar Url @specifiedBy(url: "https://url.spec.whatwg.org/") @tagged(name: "s")
+
+"""
+Marks what is old
+"""
+directive @deprecated(
+	"""
+	Why
+	"""
+	reason: String = "No longer supported"
+) on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE
+directive @length(max: Int!) on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+directive @oneOf on INPUT_OBJECT
+directive @specifiedBy(url: String!) on SCALAR
+"trailing\n"
+directive @tagged(
+	name: String!,
+	"""
+	What kinds
+	"""
+	kinds: [Kind!] @deprecated(reason: "none") @length(max: 3),
+	by: By
+) repeatable on SCALAR | OBJECT | FIELD_DEFINITION | INTERFACE | UNION | ENUM | ENUM_VALUE
+directive @traced on QUERY | MUTATION | SUBSCRIPTION | FIELD | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION | SCHEMA | INPUT_OBJECT
+"""
+Films and people
+"""
+schema {
+	query: Root
+	mutation: Mutation
+	subscription: Subscription
+}
+"#;
+
+    /// The directives that are not a field of what they are on.
+    fn invocations(directives: &[Positioned<ConstDirective>]) -> Vec<MetaDirectiveInvocation> {
+        directives
+            .iter()
+            .map(|directive| &directive.node)
+            .filter(|it| !["deprecated", "specifiedBy", "oneOf"].contains(&&*it.name.node))
+            .map(|directive| MetaDirectiveInvocation {
+                name: directive.name.to_string(),
+                args: directive
+                    .arguments
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.node.clone()))
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn text(directives: &[Positioned<ConstDirective>], name: &str, arg: &str) -> Option<Value> {
+        let directive = directives.iter().find(|it| it.node.name.node == *name)?;
+        let value = directive.node.get_argument(arg);
+        Some(value.map_or(Value::Null, |value| value.node.clone()))
+    }
+
+    fn deprecation(directives: &[Positioned<ConstDirective>]) -> Deprecation {
+        match text(directives, "deprecated", "reason") {
+            None => Deprecation::NoDeprecated,
+            Some(Value::String(reason)) => Deprecation::Deprecated {
+                reason: Some(reason),
+            },
+            Some(_) => Deprecation::Deprecated { reason: None },
+        }
+    }
+
+    fn said(description: &Option<Positioned<String>>) -> Option<String> {
+        description.as_ref().map(|it| it.node.clone())
+    }
+
+    fn inputs(values: &[Positioned<InputValueDefinition>]) -> IndexMap<String, MetaInputValue> {
+        values
+            .iter()
+            .map(|value| {
+                let value = &value.node;
+                let input = MetaInputValue {
+                    name: value.name.to_string(),
+                    description: said(&value.description),
+                    ty: value.ty.to_string(),
+                    deprecation: deprecation(&value.directives),
+                    default_value: value.default_value.as_ref().map(ToString::to_string),
+                    visible: None,
+                    inaccessible: false,
+                    tags: vec![],
+                    is_secret: false,
+                    directive_invocations: invocations(&value.directives),
+                };
+                (value.name.to_string(), input)
+            })
+            .collect()
+    }
+
+    fn fields(fields: &[Positioned<FieldDefinition>]) -> IndexMap<String, MetaField> {
+        fields
+            .iter()
+            .map(|field| {
+                let field = &field.node;
+                let mut meta = MetaField::new(field.name.to_string(), field.ty.to_string());
+                meta.description = said(&field.description);
+                meta.args = inputs(&field.arguments);
+                meta.deprecation = deprecation(&field.directives);
+                meta.directive_invocations = invocations(&field.directives);
+                (field.name.to_string(), meta)
+            })
+            .collect()
+    }
+
+    fn registry_of(sdl: &str) -> Registry {
+        let mut registry = Registry::default();
+        for definition in parse_schema(sdl).unwrap().definitions {
+            match definition {
+                TypeSystemDefinition::Schema(schema) => {
+                    let name = |name: Option<Positioned<Name>>| name.map(|it| it.to_string());
+                    registry.description = said(&schema.node.description);
+                    registry.query_type = name(schema.node.query).unwrap();
+                    registry.mutation_type = name(schema.node.mutation);
+                    registry.subscription_type = name(schema.node.subscription);
+                }
+                TypeSystemDefinition::Directive(directive) => {
+                    let directive = directive.node;
+                    registry.add_directive(MetaDirective {
+                        name: directive.name.to_string(),
+                        description: said(&directive.description),
+                        locations: directive
+                            .locations
+                            .iter()
+                            .map(|it| {
+                                let name = format!("{:?}", it.node)
+                                    .chars()
+                                    .enumerate()
+                                    .flat_map(|(idx, c)| {
+                                        let split = idx != 0 && c.is_uppercase();
+                                        split
+                                            .then_some('_')
+                                            .into_iter()
+                                            .chain([c.to_ascii_uppercase()])
+                                    })
+                                    .collect::<String>();
+                                InputType::parse(Some(Value::Enum(Name::new(name)))).unwrap()
+                            })
+                            .collect(),
+                        args: inputs(&directive.arguments),
+                        is_repeatable: directive.is_repeatable,
+                        visible: None,
+                        composable: None,
+                    });
+                }
+                TypeSystemDefinition::Type(ty) => add_type(&mut registry, ty.node),
+            }
+        }
+        registry
+    }
+
+    fn add_type(registry: &mut Registry, ty: TypeDefinition) {
+        let name = ty.name.to_string();
+        let description = said(&ty.description);
+        let directives = invocations(&ty.directives);
+        let (meta, implements) = match ty.kind {
+            TypeKind::Scalar => {
+                let url = match text(&ty.directives, "specifiedBy", "url") {
+                    Some(Value::String(url)) => Some(url),
+                    _ => None,
+                };
+                let scalar = MetaType::Scalar {
+                    name: name.clone(),
+                    description,
+                    is_valid: None,
+                    visible: None,
+                    inaccessible: false,
+                    tags: vec![],
+                    specified_by_url: url,
+                    directive_invocations: directives,
+                    requires_scopes: vec![],
+                };
+                (scalar, vec![])
+            }
+            TypeKind::Object(object) => {
+                let builder = ObjectBuilder::new(name.clone(), fields(&object.fields))
+                    .description(description)
+                    .directive_invocations(directives);
+                (builder.build(), object.implements)
+            }
+            TypeKind::Interface(interface) => {
+                let meta = MetaType::Interface {
+                    name: name.clone(),
+                    description,
+                    fields: fields(&interface.fields),
+                    possible_types: Default::default(),
+                    extends: false,
+                    keys: None,
+                    visible: None,
+                    inaccessible: false,
+                    tags: vec![],
+                    rust_typename: None,
+                    directive_invocations: directives,
+                    requires_scopes: vec![],
+                };
+                (meta, interface.implements)
+            }
+            TypeKind::Union(union) => {
+                let meta = MetaType::Union {
+                    name: name.clone(),
+                    description,
+                    possible_types: union.members.iter().map(ToString::to_string).collect(),
+                    visible: None,
+                    inaccessible: false,
+                    tags: vec![],
+                    rust_typename: None,
+                    directive_invocations: directives,
+                };
+                (meta, vec![])
+            }
+            TypeKind::Enum(def) => {
+                let values = def.values.iter().map(|value| {
+                    let value = &value.node;
+                    let mut meta = MetaEnumValue::new(value.value.to_string());
+                    meta.description = said(&value.description);
+                    meta.deprecation = deprecation(&value.directives);
+                    meta.directive_invocations = invocations(&value.directives);
+                    (value.value.to_string(), meta)
+                });
+                let builder = EnumBuilder::new(name.clone(), values.collect())
+                    .description(description)
+                    .directive_invocations(directives);
+                (builder.build(), vec![])
+            }
+            TypeKind::InputObject(input) => {
+                let builder = InputObjectBuilder::new(name.clone(), inputs(&input.fields))
+                    .description(description)
+                    .oneof(text(&ty.directives, "oneOf", "").is_some())
+                    .directive_invocations(directives);
+                (builder.build(), vec![])
+            }
+        };
+        for interface in implements {
+            registry.add_implements(&name, &interface.node);
+        }
+        registry.types.insert(name, meta);
+    }
+
+    #[test]
+    fn what_is_read_is_written_again() {
+        let registry = registry_of(EVERYTHING);
+        assert_eq!(registry.export_sdl(SDLExportOptions::new()), EVERYTHING);
+
+        for options in [
+            SDLExportOptions::new().use_space_ident().indent_width(3),
+            SDLExportOptions::new().prefer_single_line_descriptions(),
+            SDLExportOptions::new()
+                .sorted_fields()
+                .sorted_arguments()
+                .sorted_enum_items(),
+        ] {
+            let sdl = registry.export_sdl(options);
+            assert_eq!(registry_of(&sdl).export_sdl(options), sdl);
+        }
+    }
+
+    /// Whatever a description has, it is the same after it was written and read.
+    #[test]
+    fn descriptions_are_kept() {
+        let mut registry = registry_of("schema { query: Query } type Query { a(b: Int): Int }");
+        for description in [
+            "",
+            " ",
+            "a",
+            " a",
+            "a ",
+            "a\"",
+            "a\\",
+            "\"\"\"",
+            "\"\"\"\"\"\"\"",
+            "\\\"\"\"",
+            "a\nb",
+            "\na",
+            "a\n",
+            "a\n \t",
+            "  a\n  b",
+            "  a\nb",
+            "a\n\n  b\n\t\n c",
+            " a\n\n b",
+            "a\r\nb",
+            "a\u{0}b",
+            "a\u{7f}b",
+            "a\u{2028}b \u{1F600}",
+        ] {
+            let said = Some(description.to_string());
+            registry.description = said.clone();
+            registry.types.get_mut("Query").map(|ty| match ty {
+                MetaType::Object { fields, .. } => {
+                    let field = &mut fields["a"];
+                    field.description = said.clone();
+                    field.args["b"].description = said.clone();
+                }
+                _ => unreachable!(),
+            });
+            for options in [
+                SDLExportOptions::new(),
+                SDLExportOptions::new().prefer_single_line_descriptions(),
+            ] {
+                let sdl = registry.export_sdl(options);
+                let read = registry_of(&sdl);
+                let field = read.types["Query"].field_by_name("a").unwrap();
+                assert_eq!(read.description, said, "{sdl}");
+                assert_eq!(field.description, said, "{sdl}");
+                assert_eq!(field.args["b"].description, said, "{sdl}");
+            }
+        }
     }
 }
