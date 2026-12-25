@@ -1017,13 +1017,7 @@ impl Subscription {
     }
 }
 
-type Socket = http::WebSocket<
-    futures_util::stream::Map<mpsc::UnboundedReceiver<String>, FromBytes>,
-    Schema<Query, EmptyMutation, Subscription>,
-    http::DefaultOnConnInitType,
-    http::DefaultOnPingType,
->;
-type FromBytes = fn(String) -> json::Result<http::ClientMessage>;
+type Socket = http::WebSocket<mpsc::UnboundedReceiver<String>>;
 
 fn connect(protocol: WebSocketProtocols) -> (mpsc::UnboundedSender<String>, Socket) {
     let (tx, rx) = mpsc::unbounded();

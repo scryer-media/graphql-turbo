@@ -17,7 +17,7 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use graphql_turbo::{
-    BatchRequest, Executor, Request, Response,
+    AnyExecutor, BatchRequest, Executor, Request, Response,
     http::{
         RequestOptions, RequestRefusal, create_multipart_mixed_stream, is_accept_multipart_mixed,
     },
@@ -32,16 +32,16 @@ use crate::{
 
 /// A GraphQL service.
 #[derive(Clone)]
-pub struct GraphQL<E> {
-    executor: E,
+pub struct GraphQL {
+    executor: AnyExecutor,
     options: Option<RequestOptions>,
 }
 
-impl<E> GraphQL<E> {
+impl GraphQL {
     /// Create a GraphQL handler.
-    pub fn new(executor: E) -> Self {
+    pub fn new(executor: impl Executor) -> Self {
         Self {
-            executor,
+            executor: executor.into_any(),
             options: None,
         }
     }
@@ -57,12 +57,11 @@ impl<E> GraphQL<E> {
     }
 }
 
-impl<B, E> Service<HttpRequest<B>> for GraphQL<E>
+impl<B> Service<HttpRequest<B>> for GraphQL
 where
     B: HttpBody<Data = Bytes> + Send + 'static,
     B::Data: Into<Bytes>,
     B::Error: Into<BoxError>,
-    E: Executor,
 {
     type Response = HttpResponse<Body>;
     type Error = Infallible;
@@ -73,23 +72,33 @@ where
     }
 
     fn call(&mut self, req: HttpRequest<B>) -> Self::Future {
-        let executor = self.executor.clone();
-        let request = read(req.map(Body::new), self.options.clone());
-        Box::pin(async move {
-            Ok(match request.await {
-                Ok(Operation::Batch(request)) => {
-                    GraphQLResponse(executor.execute_batch(request).await).into_response()
-                }
-                Ok(Operation::QueryMultipartMixed(request)) => {
-                    query_multipart_mixed(executor.execute(request).await)
-                }
-                Ok(Operation::MultipartMixed(request)) => {
-                    multipart_mixed(executor.execute_stream(request, None))
-                }
-                Err(refusal) => GraphQLRejection(refusal).into_response(),
-            })
-        })
+        serve(
+            req.map(Body::new),
+            self.executor.clone(),
+            self.options.clone(),
+        )
     }
+}
+
+fn serve(
+    req: HttpRequest<Body>,
+    executor: AnyExecutor,
+    options: Option<RequestOptions>,
+) -> BoxFuture<'static, Result<HttpResponse<Body>, Infallible>> {
+    Box::pin(async move {
+        Ok(match read(req, options).await {
+            Ok(Operation::Batch(request)) => {
+                GraphQLResponse(executor.execute_batch(request).await).into_response()
+            }
+            Ok(Operation::QueryMultipartMixed(request)) => {
+                query_multipart_mixed(executor.execute(request).await)
+            }
+            Ok(Operation::MultipartMixed(request)) => {
+                multipart_mixed(executor.execute_stream(request, None))
+            }
+            Err(refusal) => GraphQLRejection(refusal).into_response(),
+        })
+    })
 }
 
 enum Operation {
@@ -412,7 +421,7 @@ mod tests {
 
     #[test]
     fn options_of_the_service_come_before_those_of_a_layer() {
-        let status = |service: GraphQL<_>| {
+        let status = |service: GraphQL| {
             let request = HttpRequest::get("/?query=%7Bvalue%7D")
                 .extension(RequestOptions::default().preflight_check(false))
                 .body(Body::empty())

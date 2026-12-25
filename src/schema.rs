@@ -14,10 +14,10 @@ use futures_util::{
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
-    BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, EmptyMutation,
-    ErrorCode, ErrorExtensionValues, Executor, InputType, IntWidth, ObjectType, OutputType,
-    QueryEnv, QueryPathSegment, Request, Response, ServerError, ServerResult, SubscriptionType,
-    Value, Variables,
+    AnyExecutor, BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet,
+    EmptyMutation, ErrorCode, ErrorExtensionValues, Executor, InputType, IntWidth, ObjectType,
+    OutputType, QueryEnv, QueryPathSegment, Request, Response, ServerError, ServerResult,
+    SubscriptionType, Value, Variables,
     context::{Data, QueryEnvInner, QueryPathNode, SharedData},
     custom_directive::CustomDirectiveFactory,
     document_cache::{
@@ -25,6 +25,7 @@ use crate::{
         selected_operation,
     },
     error_order::sort_errors,
+    executor::DynExecutor,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet},
     http::ResponseFormat,
@@ -389,7 +390,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// ```
     #[must_use]
     pub fn extension(mut self, extension: impl ExtensionFactory) -> Self {
-        self.parts.extensions.push(Box::new(extension));
+        self.parts.add_extension(Box::new(extension));
         self
     }
 
@@ -527,19 +528,24 @@ impl Parts {
         query: Box<dyn Output>,
         mutation: Box<dyn Output>,
         subscription: Box<dyn RootSubscription>,
-        registry: Registry,
+        roots: &RootTypes,
+        ignore_name_conflicts: HashSet<crate::registry::Text>,
     ) -> Box<Self> {
         Box::new(Parts {
             query,
             mutation,
             subscription,
-            registry,
+            registry: create_registry(roots, ignore_name_conflicts),
             data: Default::default(),
             checks: Checks::default(),
             error_mapper: None,
             extensions: Default::default(),
             custom_directives: Default::default(),
         })
+    }
+
+    fn add_extension(&mut self, extension: Box<dyn ExtensionFactory>) {
+        self.extensions.push(extension);
     }
 
     fn finish(mut self: Box<Self>) -> Result<Arc<SchemaInner>, SchemaError> {
@@ -629,7 +635,16 @@ where
         mutation: Mutation,
         subscription: Subscription,
     ) -> SchemaBuilder<Query, Mutation, Subscription> {
-        Self::build_with_ignore_name_conflicts(query, mutation, subscription, [] as [&str; 0])
+        SchemaBuilder {
+            parts: Parts::new(
+                Box::new(query),
+                Box::new(mutation),
+                Box::new(subscription),
+                &Self::ROOTS,
+                HashSet::default(),
+            ),
+            roots: PhantomData,
+        }
     }
 
     /// Create a schema builder and specifies a list to ignore type conflict
@@ -647,41 +662,43 @@ where
         I: IntoIterator<Item = T>,
         T: Into<String>,
     {
-        let registry = Self::create_registry(
-            ignore_name_conflicts
-                .into_iter()
-                .map(|name| crate::registry::Text::Owned(name.into()))
-                .collect(),
-        );
         SchemaBuilder {
             parts: Parts::new(
                 Box::new(query),
                 Box::new(mutation),
                 Box::new(subscription),
-                registry,
+                &Self::ROOTS,
+                ignore_name_conflicts
+                    .into_iter()
+                    .map(|name| crate::registry::Text::Owned(name.into()))
+                    .collect(),
             ),
             roots: PhantomData,
         }
     }
 
+    const ROOTS: RootTypes = RootTypes {
+        query: RootType {
+            name: Query::type_name,
+            create: Query::create_type_info,
+        },
+        mutation: RootType {
+            name: Mutation::type_name,
+            create: Mutation::create_type_info,
+        },
+        has_mutation: || !Mutation::is_empty(),
+        subscription: RootType {
+            name: Subscription::type_name,
+            create: Subscription::create_type_info,
+        },
+        has_subscription: || !Subscription::is_empty(),
+    };
+
+    #[cfg(test)]
     pub(crate) fn create_registry(
         ignore_name_conflicts: HashSet<crate::registry::Text>,
     ) -> Registry {
-        create_registry(
-            RootType {
-                name: Query::type_name(),
-                create: Query::create_type_info,
-            },
-            (!Mutation::is_empty()).then(|| RootType {
-                name: Mutation::type_name(),
-                create: Mutation::create_type_info,
-            }),
-            (!Subscription::is_empty()).then(|| RootType {
-                name: Subscription::type_name(),
-                create: Subscription::create_type_info,
-            }),
-            ignore_name_conflicts,
-        )
+        create_registry(&Self::ROOTS, ignore_name_conflicts)
     }
 
     /// Create a schema
@@ -775,7 +792,7 @@ where
         request: impl Into<Request>,
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
-        self.0.execute_stream(request.into(), session_data)
+        self.0.clone().start_stream(request.into(), session_data)
     }
 
     /// Execute a GraphQL subscription.
@@ -816,23 +833,54 @@ where
         session_data: Option<Arc<Data>>,
     ) -> BoxStream<'static, Response> {
         self.0
-            .execute_stream(request, session_data.unwrap_or_default())
+            .clone()
+            .start_stream(request, session_data.unwrap_or_default())
+    }
+
+    fn into_any(self) -> AnyExecutor {
+        AnyExecutor(self.0)
+    }
+}
+
+impl DynExecutor for SchemaInner {
+    fn execute(&self, request: Request) -> BoxFuture<'_, Response> {
+        SchemaInner::execute(self, request)
+    }
+
+    fn execute_batch(&self, request: BatchRequest) -> BoxFuture<'_, BatchResponse> {
+        SchemaInner::execute_batch(self, request)
+    }
+
+    fn execute_stream(
+        self: Arc<Self>,
+        request: Request,
+        session_data: Option<Arc<Data>>,
+    ) -> BoxStream<'static, Response> {
+        self.start_stream(request, session_data.unwrap_or_default())
     }
 }
 
 /// The name of a root, and what registers it.
 struct RootType {
-    name: Cow<'static, str>,
+    name: fn() -> Cow<'static, str>,
     create: fn(&mut Registry) -> crate::registry::Text,
 }
 
-fn create_registry(
+/// The types of the roots, as a constant for each schema and not as code.
+struct RootTypes {
     query: RootType,
-    mutation: Option<RootType>,
-    subscription: Option<RootType>,
+    mutation: RootType,
+    has_mutation: fn() -> bool,
+    subscription: RootType,
+    has_subscription: fn() -> bool,
+}
+
+fn create_registry(
+    roots: &RootTypes,
     ignore_name_conflicts: HashSet<crate::registry::Text>,
 ) -> Registry {
-    let name = |root: &RootType| root.name.clone();
+    let mutation = (roots.has_mutation)().then_some(&roots.mutation);
+    let subscription = (roots.has_subscription)().then_some(&roots.subscription);
     let mut registry = Registry {
         description: None,
         default_max_age: None,
@@ -842,9 +890,9 @@ fn create_registry(
         types: Default::default(),
         directives: Default::default(),
         implements: Default::default(),
-        query_type: name(&query),
-        mutation_type: mutation.as_ref().map(name),
-        subscription_type: subscription.as_ref().map(name),
+        query_type: (roots.query.name)(),
+        mutation_type: mutation.map(|root| (root.name)()),
+        subscription_type: subscription.map(|root| (root.name)()),
         introspection_mode: IntrospectionMode::Enabled,
         enable_federation: false,
         federation_subscription: false,
@@ -854,7 +902,7 @@ fn create_registry(
     };
     registry.add_system_types();
 
-    (query.create)(&mut registry);
+    (roots.query.create)(&mut registry);
     registry.create_introspection_types();
     for root in [mutation, subscription].into_iter().flatten() {
         (root.create)(&mut registry);
@@ -1000,8 +1048,8 @@ impl SchemaInner {
         })
     }
 
-    fn execute_stream(
-        self: &Arc<Self>,
+    fn start_stream(
+        self: Arc<Self>,
         request: Request,
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
@@ -1010,10 +1058,9 @@ impl SchemaInner {
         let extensions = self.create_extensions(session_data);
 
         let stream = self.clone().responses(extensions.clone(), request);
-        let schema = self.clone();
         extensions
             .subscribe(stream)
-            .map(move |response| complete(response, format, schema.error_mapper.as_ref()))
+            .map(move |response| complete(response, format, self.error_mapper.as_ref()))
             .boxed()
     }
 

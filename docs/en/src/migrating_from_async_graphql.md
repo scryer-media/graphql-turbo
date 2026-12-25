@@ -136,6 +136,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``missing field `code` in initializer`` | [Errors with a code](#errors-with-a-code) |
 | ``attempted to take value of method `extensions` on type `ServerError` ``, or `locations`, `path`, `source`, and also on `Error` | [Errors with a code](#errors-with-a-code) |
 | ``type annotations needed`` at `.layer(..)` | [What a real port ran into](#what-a-real-port-ran-into) |
+| ``struct takes 0 generic arguments but 1 generic argument was supplied`` at `GraphQL` or `GraphQLSubscription` | [The options of requests](#the-options-of-requests) |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [The document cache](#the-document-cache) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [Maps](#maps) |
 | ``expected `Value`, found a different `Value` ``, ``expected `Number`, found a different `Number` `` | [JSON types](#json-types) |
@@ -2387,6 +2388,35 @@ let app = App::new().app_data(options);
 ```
 
 Its WebSockets use a channel of `tokio` in place of `async-channel`, which changes nothing in your code.
+
+**A handler without the type of the schema.** `GraphQL` and `GraphQLSubscription`, and `GraphQLWebSocket` of the axum integration, have no type parameters. Leave them out where your code names one of these types:
+
+Before:
+
+```rust,ignore
+fn endpoint(schema: AppSchema) -> GraphQL<AppSchema> {
+    GraphQL::new(schema)
+}
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# use graphql_turbo::*;
+use graphql_turbo_axum::GraphQL;
+
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+# type AppSchema = Schema<Query, EmptyMutation, EmptySubscription>;
+fn endpoint(schema: AppSchema) -> GraphQL {
+    GraphQL::new(schema)
+}
+```
+
+`http::WebSocket`, for an integration of your own, only has the type of its stream: `WebSocket<S>` in place of `WebSocket<S, E, OnInit, OnPing>`.
 
 ### What a real port ran into
 

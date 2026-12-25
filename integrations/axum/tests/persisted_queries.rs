@@ -30,7 +30,7 @@ impl Mutation {
     }
 }
 
-type Endpoint = GraphQL<Schema<Query, Mutation, EmptySubscription>>;
+type Endpoint = GraphQL;
 
 fn automatic() -> Endpoint {
     let schema = Schema::build(Query, Mutation, EmptySubscription)

@@ -10,7 +10,7 @@ use graphql_turbo_parser::types::OperationType;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
-    CustomDirectiveFactory, Data, ErrorCode, Executor, ID, InputValueError, IntWidth,
+    AnyExecutor, CustomDirectiveFactory, Data, ErrorCode, Executor, ID, InputValueError, IntWidth,
     IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions, SchemaEnv, ServerError,
     ServerResult, SharedData, TypeDirective, ValidationMode, Value,
     document_cache::{DocumentCache, DocumentCacheOptions},
@@ -809,6 +809,11 @@ impl Executor for Schema {
         session_data: Option<Arc<Data>>,
     ) -> BoxStream<'static, Response> {
         Schema::execute_stream_with_session_data(self, request, session_data.unwrap_or_default())
+    }
+
+    // The default would be compiled in the crate that calls it.
+    fn into_any(self) -> AnyExecutor {
+        AnyExecutor::new(self)
     }
 }
 

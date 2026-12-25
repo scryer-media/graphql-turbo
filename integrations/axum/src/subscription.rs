@@ -1,34 +1,28 @@
 use std::{
     convert::Infallible,
-    future::Future,
-    pin::{Pin, pin},
+    future::{self, Future},
+    pin::Pin,
     str::FromStr,
     time::Duration,
 };
 
 use axum::{
     Error,
-    body::{Body, Bytes, HttpBody},
+    body::{Body, Bytes},
     extract::{
         FromRequestParts, WebSocketUpgrade,
-        ws::{CloseFrame, Message, WebSocket},
+        ws::{CloseFrame, Message},
     },
     http::{self, Request, Response, StatusCode, request::Parts},
     response::IntoResponse,
 };
-use futures_util::{
-    FutureExt, Sink, Stream, StreamExt,
-    future::BoxFuture,
-    ready,
-    stream::{SplitSink, SplitStream},
-};
+use futures_util::{Sink, Stream, future::BoxFuture, ready};
 use graphql_turbo::{
-    Data, Executor, Result, Value,
+    AnyExecutor, Data, Executor, Result, Value,
     futures_util::task::{Context, Poll},
     http::{
-        ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, DefaultOnConnInitType,
-        DefaultOnPingType, WebSocketProtocols, WsMessage, default_on_connection_init,
-        default_on_ping,
+        ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, WebSocket as Connection,
+        WebSocketProtocols, WsMessage,
     },
     runtime::TokioTimer,
 };
@@ -48,52 +42,44 @@ where
 {
     type Rejection = StatusCode;
 
-    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
-        parts
-            .headers
-            .get(http::header::SEC_WEBSOCKET_PROTOCOL)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|protocols| {
-                protocols
-                    .split(',')
-                    .find_map(|p| WebSocketProtocols::from_str(p.trim()).ok())
-            })
-            .map(Self)
-            .ok_or(StatusCode::BAD_REQUEST)
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        future::ready(protocol(parts))
     }
 }
 
-/// A GraphQL subscription service.
-pub struct GraphQLSubscription<E> {
-    executor: E,
+fn protocol(parts: &Parts) -> Result<GraphQLProtocol, StatusCode> {
+    parts
+        .headers
+        .get(http::header::SEC_WEBSOCKET_PROTOCOL)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|protocols| {
+            protocols
+                .split(',')
+                .find_map(|p| WebSocketProtocols::from_str(p.trim()).ok())
+        })
+        .map(GraphQLProtocol)
+        .ok_or(StatusCode::BAD_REQUEST)
 }
 
-impl<E> Clone for GraphQLSubscription<E>
-where
-    E: Executor,
-{
-    fn clone(&self) -> Self {
+/// A GraphQL subscription service.
+#[derive(Clone)]
+pub struct GraphQLSubscription {
+    executor: AnyExecutor,
+}
+
+impl GraphQLSubscription {
+    /// Create a GraphQL subscription service.
+    pub fn new(executor: impl Executor) -> Self {
         Self {
-            executor: self.executor.clone(),
+            executor: executor.into_any(),
         }
     }
 }
 
-impl<E> GraphQLSubscription<E>
-where
-    E: Executor,
-{
-    /// Create a GraphQL subscription service.
-    pub fn new(executor: E) -> Self {
-        Self { executor }
-    }
-}
-
-impl<B, E> Service<Request<B>> for GraphQLSubscription<E>
-where
-    B: HttpBody + Send + 'static,
-    E: Executor,
-{
+impl<B> Service<Request<B>> for GraphQLSubscription {
     type Response = Response<Body>;
     type Error = Infallible;
     type Future = BoxFuture<'static, Result<Self::Response, Self::Error>>;
@@ -103,24 +89,16 @@ where
     }
 
     fn call(&mut self, req: Request<B>) -> Self::Future {
-        let executor = self.executor.clone();
-        let serve = move |stream, protocol| {
-            GraphQLWebSocket::new(stream, executor, protocol)
-                .serve()
-                .boxed()
-        };
-        upgrade(req.into_parts().0, Box::new(serve))
+        upgrade(req.into_parts().0, self.executor.clone())
     }
 }
 
-type Serve = Box<dyn FnOnce(WebSocket, GraphQLProtocol) -> BoxFuture<'static, ()> + Send>;
-
 fn upgrade(
     mut parts: Parts,
-    serve: Serve,
+    executor: AnyExecutor,
 ) -> BoxFuture<'static, Result<Response<Body>, Infallible>> {
     Box::pin(async move {
-        let protocol = match GraphQLProtocol::from_request_parts(&mut parts, &()).await {
+        let protocol = match protocol(&parts) {
             Ok(protocol) => protocol,
             Err(err) => return Ok(err.into_response()),
         };
@@ -135,7 +113,7 @@ fn upgrade(
         let resp = upgrade
             .protocols(ALL_WEBSOCKET_PROTOCOLS)
             .on_upgrade(move |stream| {
-                let task = serve(stream, protocol);
+                let task = GraphQLWebSocket::new(stream, executor, protocol).serve();
                 #[cfg(feature = "tracing")]
                 let task = task.instrument(span);
                 task
@@ -145,80 +123,55 @@ fn upgrade(
 }
 
 /// A Websocket connection for GraphQL subscription.
-pub struct GraphQLWebSocket<Sink, Stream, E, OnConnInit, OnPing> {
-    sink: Sink,
-    stream: Stream,
-    executor: E,
-    data: Data,
-    on_connection_init: OnConnInit,
-    on_ping: OnPing,
-    protocol: GraphQLProtocol,
+pub struct GraphQLWebSocket {
+    connection: Connection<Socket>,
     keepalive_timeout: Option<Duration>,
     connection_init_timeout: Option<Duration>,
 }
 
-impl<S, E>
-    GraphQLWebSocket<
-        SplitSink<S, Message>,
-        SplitStream<S>,
-        E,
-        DefaultOnConnInitType,
-        DefaultOnPingType,
-    >
-where
-    S: Stream<Item = Result<Message, Error>> + Sink<Message>,
-    E: Executor,
-{
+impl GraphQLWebSocket {
     /// Create a [`GraphQLWebSocket`] object.
-    pub fn new(stream: S, executor: E, protocol: GraphQLProtocol) -> Self {
-        let (sink, stream) = stream.split();
-        GraphQLWebSocket::new_with_pair(sink, stream, executor, protocol)
+    pub fn new<S>(stream: S, executor: impl Executor, protocol: GraphQLProtocol) -> Self
+    where
+        S: Stream<Item = Result<Message, Error>> + Sink<Message> + Send + 'static,
+    {
+        Self::with_socket(Box::pin(stream), executor.into_any(), protocol)
     }
-}
 
-impl<Sink, Stream, E> GraphQLWebSocket<Sink, Stream, E, DefaultOnConnInitType, DefaultOnPingType>
-where
-    Sink: futures_util::sink::Sink<Message>,
-    Stream: futures_util::stream::Stream<Item = Result<Message, Error>>,
-    E: Executor,
-{
     /// Create a [`GraphQLWebSocket`] object with sink and stream objects.
     pub fn new_with_pair(
-        sink: Sink,
-        stream: Stream,
-        executor: E,
+        sink: impl Sink<Message> + Send + 'static,
+        stream: impl Stream<Item = Result<Message, Error>> + Send + 'static,
+        executor: impl Executor,
         protocol: GraphQLProtocol,
     ) -> Self {
-        GraphQLWebSocket {
-            sink,
-            stream,
-            executor,
-            data: Data::default(),
-            on_connection_init: default_on_connection_init,
-            on_ping: default_on_ping,
-            protocol,
+        let pair = Pair {
+            sink: Box::pin(sink),
+            stream: Box::pin(stream),
+        };
+        Self::with_socket(Box::pin(pair), executor.into_any(), protocol)
+    }
+
+    fn with_socket(
+        socket: Pin<Box<dyn Transport>>,
+        executor: AnyExecutor,
+        protocol: GraphQLProtocol,
+    ) -> Self {
+        Self {
+            connection: Connection::new(executor, Socket(socket), protocol.0),
             keepalive_timeout: None,
             connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
         }
     }
-}
 
-impl<Sink, Stream, E, OnConnInit, OnConnInitFut, OnPing, OnPingFut>
-    GraphQLWebSocket<Sink, Stream, E, OnConnInit, OnPing>
-where
-    Sink: futures_util::sink::Sink<Message>,
-    Stream: futures_util::stream::Stream<Item = Result<Message, Error>>,
-    E: Executor,
-    OnConnInit: FnOnce(Value) -> OnConnInitFut + Send + 'static,
-    OnConnInitFut: Future<Output = graphql_turbo::Result<Data>> + Send + 'static,
-    OnPing: FnOnce(Option<&Data>, Option<Value>) -> OnPingFut + Clone + Send + 'static,
-    OnPingFut: Future<Output = graphql_turbo::Result<Option<Value>>> + Send + 'static,
-{
     /// Specify the initial subscription context data, usually you can get
     /// something from the incoming request to create it.
     #[must_use]
     pub fn with_data(self, data: Data) -> Self {
-        Self { data, ..self }
+        Self {
+            connection: self.connection.connection_data(data),
+            ..self
+        }
     }
 
     /// Specify a callback function to be called when the connection is
@@ -226,26 +179,16 @@ where
     ///
     /// You can get something from the payload of [`GQL_CONNECTION_INIT` message](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md#gql_connection_init) to create [`Data`].
     /// The data returned by this callback function will be merged with the data
-    /// specified by [`with_data`].
+    /// specified by [`with_data`](Self::with_data).
     #[must_use]
-    pub fn on_connection_init<F, R>(
-        self,
-        callback: F,
-    ) -> GraphQLWebSocket<Sink, Stream, E, F, OnPing>
+    pub fn on_connection_init<F, R>(self, callback: F) -> Self
     where
         F: FnOnce(Value) -> R + Send + 'static,
         R: Future<Output = graphql_turbo::Result<Data>> + Send + 'static,
     {
-        GraphQLWebSocket {
-            sink: self.sink,
-            stream: self.stream,
-            executor: self.executor,
-            data: self.data,
-            on_connection_init: callback,
-            on_ping: self.on_ping,
-            protocol: self.protocol,
-            keepalive_timeout: self.keepalive_timeout,
-            connection_init_timeout: self.connection_init_timeout,
+        Self {
+            connection: self.connection.on_connection_init(callback),
+            ..self
         }
     }
 
@@ -258,21 +201,14 @@ where
     ///
     /// NOTE: Only used for the `graphql-ws` protocol.
     #[must_use]
-    pub fn on_ping<F, R>(self, callback: F) -> GraphQLWebSocket<Sink, Stream, E, OnConnInit, F>
+    pub fn on_ping<F, R>(self, callback: F) -> Self
     where
         F: FnOnce(Option<&Data>, Option<Value>) -> R + Clone + Send + 'static,
         R: Future<Output = Result<Option<Value>>> + Send + 'static,
     {
-        GraphQLWebSocket {
-            sink: self.sink,
-            stream: self.stream,
-            executor: self.executor,
-            data: self.data,
-            on_connection_init: self.on_connection_init,
-            on_ping: callback,
-            protocol: self.protocol,
-            keepalive_timeout: self.keepalive_timeout,
-            connection_init_timeout: self.connection_init_timeout,
+        Self {
+            connection: self.connection.on_ping(callback),
+            ..self
         }
     }
 
@@ -302,56 +238,26 @@ where
     }
 
     /// Processing subscription requests.
-    pub async fn serve(self)
-    where
-        Sink: Send,
-        Stream: Send,
-    {
-        let input = pin!(self.stream);
-        let sink = pin!(self.sink);
-        let output = pin!(
-            graphql_turbo::http::WebSocket::new(self.executor, Input(input), self.protocol.0)
-                .connection_data(self.data)
-                .on_connection_init(self.on_connection_init)
-                .on_ping(self.on_ping)
+    pub fn serve(self) -> BoxFuture<'static, ()> {
+        Box::pin(Forward {
+            connection: self
+                .connection
                 .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout)
-                .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout)
-        );
-        Forward {
-            output,
-            sink,
+                .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout),
             message: None,
             is_sending: false,
-        }
-        .await;
+        })
     }
 }
 
 // An application has its own copy of what is generic over its executor, its
-// callbacks or its socket. So the sides of a connection are used without their
-// types.
+// callbacks or its socket. So a connection is used without their types.
 
-/// The messages of the client.
-struct Input<'a>(Pin<&'a mut (dyn Stream<Item = Result<Message, Error>> + Send + 'a)>);
+/// What messages come from and go to. An error of the sink only says that it is of
+/// no use any more.
+trait Transport: Send {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Bytes>>;
 
-impl Stream for Input<'_> {
-    type Item = Bytes;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        loop {
-            match ready!(self.0.as_mut().poll_next(cx)) {
-                Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
-                    return Poll::Ready(Some(msg.into_data()));
-                }
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => return Poll::Ready(None),
-            }
-        }
-    }
-}
-
-/// A sink whose errors only say that it is of no use any more.
-trait Output {
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Closed>>;
 
     fn start_send(self: Pin<&mut Self>, message: Message) -> Result<(), Closed>;
@@ -361,7 +267,22 @@ trait Output {
 
 struct Closed;
 
-impl<S: Sink<Message>> Output for S {
+impl<S> Transport for S
+where
+    S: Stream<Item = Result<Message, Error>> + Sink<Message> + Send,
+{
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        loop {
+            match ready!(Stream::poll_next(self.as_mut(), cx)) {
+                Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
+                    return Poll::Ready(Some(msg.into_data()));
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => return Poll::Ready(None),
+            }
+        }
+    }
+
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Closed>> {
         Sink::poll_ready(self, cx).map_err(|_| Closed)
     }
@@ -375,35 +296,80 @@ impl<S: Sink<Message>> Output for S {
     }
 }
 
+/// The two halves of a transport.
+struct Pair<Sink, Stream> {
+    sink: Pin<Box<Sink>>,
+    stream: Pin<Box<Stream>>,
+}
+
+impl<K, S: Stream> Stream for Pair<K, S> {
+    type Item = S::Item;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
+        self.stream.as_mut().poll_next(cx)
+    }
+}
+
+impl<K: Sink<Message>, S> Sink<Message> for Pair<K, S> {
+    type Error = K::Error;
+
+    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), K::Error>> {
+        self.sink.as_mut().poll_ready(cx)
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), K::Error> {
+        self.sink.as_mut().start_send(message)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), K::Error>> {
+        self.sink.as_mut().poll_flush(cx)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), K::Error>> {
+        self.sink.as_mut().poll_close(cx)
+    }
+}
+
+/// The messages of the client, and what the ones of the server go to.
+struct Socket(Pin<Box<dyn Transport>>);
+
+impl Stream for Socket {
+    type Item = Bytes;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+        self.0.as_mut().poll_next(cx)
+    }
+}
+
 /// Sends the messages of the server, each once the one before it is out, until
 /// there are no more or the client is gone.
-struct Forward<'a> {
-    output: Pin<&'a mut (dyn Stream<Item = WsMessage> + Send + 'a)>,
-    sink: Pin<&'a mut (dyn Output + Send + 'a)>,
+struct Forward {
+    connection: Connection<Socket>,
     /// The message that waits for the sink.
     message: Option<Message>,
     /// Whether the last message is not out yet.
     is_sending: bool,
 }
 
-impl Forward<'_> {
+impl Forward {
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Closed>> {
         if !self.is_sending {
             return Poll::Ready(Ok(()));
         }
+        let sink = &mut Pin::new(&mut self.connection).stream_mut().get_mut().0;
         if self.message.is_some() {
-            ready!(self.sink.as_mut().poll_ready(cx))?;
+            ready!(sink.as_mut().poll_ready(cx))?;
             if let Some(message) = self.message.take() {
-                self.sink.as_mut().start_send(message)?;
+                sink.as_mut().start_send(message)?;
             }
         }
-        ready!(self.sink.as_mut().poll_flush(cx))?;
+        ready!(sink.as_mut().poll_flush(cx))?;
         self.is_sending = false;
         Poll::Ready(Ok(()))
     }
 }
 
-impl Future for Forward<'_> {
+impl Future for Forward {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
@@ -411,7 +377,7 @@ impl Future for Forward<'_> {
             if ready!(self.poll_send(cx)).is_err() {
                 return Poll::Ready(());
             }
-            match ready!(self.output.as_mut().poll_next(cx)) {
+            match ready!(Pin::new(&mut self.connection).poll_next(cx)) {
                 Some(msg) => {
                     self.message = Some(message(msg));
                     self.is_sending = true;
@@ -436,7 +402,9 @@ fn message(msg: WsMessage) -> Message {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use futures_util::{stream, task::noop_waker};
+    use std::pin::pin;
+
+    use futures_util::{StreamExt, stream, task::noop_waker};
     use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
 
     use super::*;

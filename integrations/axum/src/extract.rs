@@ -1,4 +1,11 @@
-use std::{error::Error, io, marker::PhantomData};
+use std::{
+    error::Error,
+    future::Future,
+    io,
+    marker::PhantomData,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 use axum::{
     extract::{FromRequest, Request},
@@ -77,10 +84,14 @@ where
 {
     type Rejection = R;
 
-    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        let options = options(&req).allow_batch(false);
-        let request = read_batch(req, options).await?;
-        Ok(GraphQLRequest(single(request)?, PhantomData))
+    fn from_request(
+        req: Request,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        Extract {
+            request: read_single(req),
+            finish: |request| Ok(Self(request?, PhantomData)),
+        }
     }
 }
 
@@ -105,9 +116,35 @@ where
 {
     type Rejection = R;
 
-    async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+    fn from_request(
+        req: Request,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let options = options(&req);
-        Ok(Self(read_batch(req, options).await?, PhantomData))
+        Extract {
+            request: read_batch(req, options),
+            finish: |request| Ok(Self(request?, PhantomData)),
+        }
+    }
+}
+
+type Received<T> = Result<T, RequestRefusal>;
+
+/// The future of an extractor. An application has its own copy of it for each
+/// type of state and of rejection, so it does nothing but name the result.
+struct Extract<T, O> {
+    request: BoxFuture<'static, Received<T>>,
+    finish: fn(Received<T>) -> O,
+}
+
+impl<T, O> Future for Extract<T, O> {
+    type Output = O;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<O> {
+        match self.request.as_mut().poll(cx) {
+            Poll::Ready(request) => Poll::Ready((self.finish)(request)),
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 
@@ -128,6 +165,11 @@ pub(crate) fn single(request: BatchRequest) -> Result<graphql_turbo::Request, Re
     request
         .into_single()
         .map_err(|error| RequestRefusal { error, format })
+}
+
+fn read_single(req: Request) -> BoxFuture<'static, Received<graphql_turbo::Request>> {
+    let options = options(&req).allow_batch(false);
+    Box::pin(async move { single(read_batch(req, options).await?) })
 }
 
 pub(crate) fn read_batch(

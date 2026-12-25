@@ -1,7 +1,10 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use futures_util::stream::{BoxStream, FuturesOrdered, StreamExt};
+use futures_util::{
+    future::BoxFuture,
+    stream::{BoxStream, FuturesOrdered, StreamExt},
+};
 
 use crate::{BatchRequest, BatchResponse, Data, Request, Response};
 
@@ -35,4 +38,99 @@ pub trait Executor: Unpin + Clone + Send + Sync + 'static {
         request: Request,
         session_data: Option<Arc<Data>>,
     ) -> BoxStream<'static, Response>;
+
+    /// The same executor without its type. What serves requests holds this, so
+    /// that it is compiled once and not again for each executor.
+    fn into_any(self) -> AnyExecutor {
+        AnyExecutor::new(self)
+    }
+}
+
+/// An [`Executor`] of any type, which [`Executor::into_any`] makes. Cloning it is
+/// cheap.
+///
+/// ```
+/// use graphql_turbo::*;
+///
+/// struct Query;
+///
+/// #[Object]
+/// impl Query {
+///     async fn value(&self) -> i32 {
+///         100
+///     }
+/// }
+///
+/// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+/// let executor: AnyExecutor = schema.into_any();
+/// let response = executor.execute("{ value }".into()).await;
+/// assert_eq!(response.data, value!({ "value": 100 }));
+/// # });
+/// ```
+#[derive(Clone)]
+pub struct AnyExecutor(pub(crate) Arc<dyn DynExecutor>);
+
+impl AnyExecutor {
+    pub(crate) fn new(executor: impl Executor) -> Self {
+        Self(Arc::new(Typed(executor)))
+    }
+}
+
+/// An [`Executor`] whose methods can be called through a pointer.
+pub(crate) trait DynExecutor: Send + Sync {
+    fn execute(&self, request: Request) -> BoxFuture<'_, Response>;
+
+    fn execute_batch(&self, request: BatchRequest) -> BoxFuture<'_, BatchResponse>;
+
+    fn execute_stream(
+        self: Arc<Self>,
+        request: Request,
+        session_data: Option<Arc<Data>>,
+    ) -> BoxStream<'static, Response>;
+}
+
+struct Typed<E>(E);
+
+impl<E: Executor> DynExecutor for Typed<E> {
+    fn execute(&self, request: Request) -> BoxFuture<'_, Response> {
+        Box::pin(self.0.execute(request))
+    }
+
+    fn execute_batch(&self, request: BatchRequest) -> BoxFuture<'_, BatchResponse> {
+        Box::pin(self.0.execute_batch(request))
+    }
+
+    fn execute_stream(
+        self: Arc<Self>,
+        request: Request,
+        session_data: Option<Arc<Data>>,
+    ) -> BoxStream<'static, Response> {
+        self.0.execute_stream(request, session_data)
+    }
+}
+
+impl Executor for AnyExecutor {
+    fn execute(&self, request: Request) -> impl Future<Output = Response> + Send {
+        self.0.execute(request)
+    }
+
+    fn execute_batch(
+        &self,
+        batch_request: BatchRequest,
+    ) -> impl Future<Output = BatchResponse> + Send {
+        self.0.execute_batch(batch_request)
+    }
+
+    fn execute_stream(
+        &self,
+        request: Request,
+        session_data: Option<Arc<Data>>,
+    ) -> BoxStream<'static, Response> {
+        self.0.clone().execute_stream(request, session_data)
+    }
+
+    fn into_any(self) -> AnyExecutor {
+        self
+    }
 }

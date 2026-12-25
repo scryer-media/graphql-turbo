@@ -54,7 +54,7 @@ fn options() -> RequestOptions {
         .multipart(MultipartOptions::default().max_file_size(LIMIT))
 }
 
-fn handler() -> GraphQL<Schema<Query, EmptyMutation, Numbers>> {
+fn handler() -> GraphQL {
     GraphQL::new(Schema::new(Query, EmptyMutation, Numbers).unwrap())
 }
 

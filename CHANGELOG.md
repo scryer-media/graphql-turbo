@@ -83,8 +83,18 @@ Changes made to that work since are listed in the sections below.
 - `Schema::execute` and `Schema::execute_batch` return a `BoxFuture`.
 - `http::receive_body` and `http::receive_batch_body` return a `BoxFuture`, and
   box the body.
-- `GraphQLWebSocket::serve` of the axum integration needs a sink and a stream that
-  are `Send`.
+- `Executor::into_any` gives an `AnyExecutor`, which is an executor without its
+  type. `GraphQL`, `GraphQLSubscription` and `GraphQLWebSocket` of the axum
+  integration, and `GraphQL` and `GraphQLSubscription` of the one for actix-web,
+  hold one and have no type parameters any more. A crate that serves a schema
+  compiles neither them nor the connections of its WebSockets again.
+- `http::WebSocket` has one type parameter, the stream. Its callbacks are boxed, and
+  the types and functions `DefaultOnConnInitType`, `DefaultOnPingType`,
+  `default_on_connection_init` and `default_on_ping` are removed. `stream_mut` gives
+  the stream to a transport that sends with the same object.
+- `GraphQLWebSocket::new` and `new_with_pair` of the axum integration need a sink and
+  a stream that are `Send` and `'static`, and `serve` returns a `BoxFuture`.
+- `Debug` of a `SchemaError` shows its text and not the name of the variant.
 - `DataLoader` keeps its batches, running loads and cache without their types, so
   a further loader costs little more than its own `load`.
 - What the macros generate for an object is a table of its fields and, for each

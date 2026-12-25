@@ -68,7 +68,12 @@ impl Deref for Data {
 impl Data {
     /// Insert data.
     pub fn insert<D: Any + Send + Sync>(&mut self, data: D) {
-        self.0.insert(TypeId::of::<D>(), Box::new(data));
+        self.insert_boxed(TypeId::of::<D>(), Box::new(data));
+    }
+
+    /// Compiled once, whatever is inserted.
+    fn insert_boxed(&mut self, ty: TypeId, data: Box<dyn Any + Sync + Send>) {
+        self.0.insert(ty, data);
     }
 
     pub(crate) fn merge(&mut self, other: Data) {

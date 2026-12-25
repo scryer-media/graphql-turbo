@@ -8,7 +8,7 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use graphql_turbo::{
-    Executor, Response,
+    AnyExecutor, Executor, Response,
     http::{create_multipart_mixed_stream, is_accept_multipart_mixed},
     runtime::TokioTimer,
 };
@@ -17,18 +17,20 @@ use crate::{GraphQLRequest, GraphQLResponse};
 
 /// A GraphQL handler.
 #[derive(Clone)]
-pub struct GraphQL<E> {
-    executor: E,
+pub struct GraphQL {
+    executor: AnyExecutor,
 }
 
-impl<E> GraphQL<E> {
+impl GraphQL {
     /// Create a GraphQL handler.
-    pub fn new(executor: E) -> Self {
-        Self { executor }
+    pub fn new(executor: impl Executor) -> Self {
+        Self {
+            executor: executor.into_any(),
+        }
     }
 }
 
-impl<E: Executor> Handler<(HttpRequest, GraphQLRequest)> for GraphQL<E> {
+impl Handler<(HttpRequest, GraphQLRequest)> for GraphQL {
     type Output = HttpResponse;
     type Future = LocalBoxFuture<'static, Self::Output>;
 

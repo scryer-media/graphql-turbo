@@ -10,7 +10,7 @@ use std::{
 
 use futures_util::{
     FutureExt, StreamExt,
-    future::{BoxFuture, Ready},
+    future::BoxFuture,
     stream::{BoxStream, Stream},
 };
 use graphql_turbo_value::json;
@@ -18,8 +18,8 @@ use pin_project_lite::pin_project;
 use serde::Deserialize;
 
 use crate::{
-    Data, Error, Executor, Request, Response, Result, ServerError, Value, hash::HashMap,
-    runtime::Timer as RtTimer,
+    AnyExecutor, Data, Error, Executor, Request, Response, Result, ServerError, Value,
+    hash::HashMap, runtime::Timer as RtTimer,
 };
 
 /// How long a server should wait for the message that initialises a connection.
@@ -118,18 +118,29 @@ pin_project! {
     ///
     /// - [subscriptions-transport-ws](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md)
     /// - [graphql-ws](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md)
-    pub struct WebSocket<S, E, OnInit, OnPing> {
-        on_connection_init: Option<OnInit>,
-        on_ping: OnPing,
-        executor: E,
+    pub struct WebSocket<S: Stream> {
         #[pin]
         stream: S,
+        parse: fn(S::Item) -> json::Result<ClientMessage>,
         connection: Connection,
     }
 }
 
-/// What a connection has that does not depend on the types of a [`WebSocket`].
+type OnInit = Box<dyn FnOnce(Value) -> BoxFuture<'static, Result<Data>> + Send>;
+type OnPing = Box<
+    dyn FnMut(Option<&Data>, Option<Value>) -> BoxFuture<'static, Result<Option<Value>>> + Send,
+>;
+
+/// What a connection has beside the messages of the client. It is compiled once,
+/// in this crate.
 struct Connection {
+    executor: AnyExecutor,
+    /// Without one the client is let in, and has no data of its own.
+    on_connection_init: Option<OnInit>,
+    /// Without one the answer has no payload.
+    on_ping: Option<OnPing>,
+    /// Whether the message that initialises the connection was there.
+    is_initialised: bool,
     init_fut: Option<BoxFuture<'static, Result<Data>>>,
     ping_fut: Option<BoxFuture<'static, Result<Option<Value>>>>,
     connection_data: Option<Data>,
@@ -145,116 +156,39 @@ struct Connection {
     close: bool,
 }
 
-/// What a connection needs of the types of a [`WebSocket`]. All else is
-/// compiled once, in this crate.
-trait Host {
-    fn poll_message(&mut self, cx: &mut Context<'_>) -> Poll<Option<json::Result<ClientMessage>>>;
+/// What gives a connection the messages of the client.
+type Messages<'a> =
+    &'a mut dyn FnMut(&mut Context<'_>) -> Poll<Option<json::Result<ClientMessage>>>;
 
-    /// `None` if the connection was initialised before.
-    fn init(&mut self, payload: Value) -> Option<BoxFuture<'static, Result<Data>>>;
-
-    fn ping(
-        &mut self,
-        data: Option<&Data>,
-        payload: Option<Value>,
-    ) -> BoxFuture<'static, Result<Option<Value>>>;
-
-    fn start(&mut self, request: Request, data: Arc<Data>) -> BoxStream<'static, Response>;
-}
-
-struct Parts<'a, S, E, OnInit, OnPing> {
-    on_connection_init: &'a mut Option<OnInit>,
-    on_ping: &'a mut OnPing,
-    executor: &'a mut E,
-    stream: Pin<&'a mut S>,
-}
-
-impl<S, E, OnInit, InitFut, OnPing, PingFut> Host for Parts<'_, S, E, OnInit, OnPing>
-where
-    E: Executor,
-    S: Stream<Item = json::Result<ClientMessage>>,
-    OnInit: FnOnce(Value) -> InitFut,
-    InitFut: Future<Output = Result<Data>> + Send + 'static,
-    OnPing: FnOnce(Option<&Data>, Option<Value>) -> PingFut + Clone,
-    PingFut: Future<Output = Result<Option<Value>>> + Send + 'static,
-{
-    fn poll_message(&mut self, cx: &mut Context<'_>) -> Poll<Option<json::Result<ClientMessage>>> {
-        self.stream.as_mut().poll_next(cx)
-    }
-
-    fn init(&mut self, payload: Value) -> Option<BoxFuture<'static, Result<Data>>> {
-        let on_connection_init = self.on_connection_init.take()?;
-        Some(Box::pin(on_connection_init(payload)))
-    }
-
-    fn ping(
-        &mut self,
-        data: Option<&Data>,
-        payload: Option<Value>,
-    ) -> BoxFuture<'static, Result<Option<Value>>> {
-        Box::pin(self.on_ping.clone()(data, payload))
-    }
-
-    fn start(&mut self, request: Request, data: Arc<Data>) -> BoxStream<'static, Response> {
-        self.executor.execute_stream(request, Some(data))
-    }
-}
-
-type MessageMapStream<S> =
-    futures_util::stream::Map<S, fn(<S as Stream>::Item) -> json::Result<ClientMessage>>;
-
-/// Default connection initializer type.
-pub type DefaultOnConnInitType = fn(Value) -> Ready<Result<Data>>;
-
-/// Default ping handler type.
-pub type DefaultOnPingType = fn(Option<&Data>, Option<Value>) -> Ready<Result<Option<Value>>>;
-
-/// Default connection initializer function.
-pub fn default_on_connection_init(_: Value) -> Ready<Result<Data>> {
-    futures_util::future::ready(Ok(Data::default()))
-}
-
-/// Default ping handler function.
-pub fn default_on_ping(_: Option<&Data>, _: Option<Value>) -> Ready<Result<Option<Value>>> {
-    futures_util::future::ready(Ok(None))
-}
-
-impl<S, E> WebSocket<S, E, DefaultOnConnInitType, DefaultOnPingType>
-where
-    E: Executor,
-    S: Stream<Item = json::Result<ClientMessage>>,
-{
+impl<S: Stream<Item = json::Result<ClientMessage>>> WebSocket<S> {
     /// Create a new websocket from [`ClientMessage`] stream.
-    pub fn from_message_stream(executor: E, stream: S, protocol: Protocols) -> Self {
+    pub fn from_message_stream(executor: impl Executor, stream: S, protocol: Protocols) -> Self {
         WebSocket {
-            on_connection_init: Some(default_on_connection_init),
-            on_ping: default_on_ping,
-            executor,
             stream,
-            connection: Connection::new(protocol),
+            parse: |message| message,
+            connection: Connection::new(executor.into_any(), protocol),
         }
     }
 }
 
-impl<S, E> WebSocket<MessageMapStream<S>, E, DefaultOnConnInitType, DefaultOnPingType>
-where
-    E: Executor,
-    S: Stream,
-    S::Item: AsRef<[u8]>,
-{
+impl<S: Stream> WebSocket<S> {
     /// Create a new websocket from bytes stream.
-    pub fn new(executor: E, stream: S, protocol: Protocols) -> Self {
-        let stream =
-            stream.map(ClientMessage::from_bytes as fn(S::Item) -> json::Result<ClientMessage>);
-        WebSocket::from_message_stream(executor, stream, protocol)
+    pub fn new(executor: impl Executor, stream: S, protocol: Protocols) -> Self
+    where
+        S::Item: AsRef<[u8]>,
+    {
+        WebSocket {
+            stream,
+            parse: ClientMessage::from_bytes,
+            connection: Connection::new(executor.into_any(), protocol),
+        }
     }
-}
 
-impl<S, E, OnInit, OnPing> WebSocket<S, E, OnInit, OnPing>
-where
-    E: Executor,
-    S: Stream<Item = json::Result<ClientMessage>>,
-{
+    /// The stream of the messages of the client, for a transport that sends with
+    /// the same object.
+    pub fn stream_mut(self: Pin<&mut Self>) -> Pin<&mut S> {
+        self.project().stream
+    }
     /// Specify a connection data.
     ///
     /// This data usually comes from HTTP requests.
@@ -273,18 +207,14 @@ where
     /// client in the [`GQL_CONNECTION_INIT` message](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md#gql_connection_init).
     /// From that point on the returned data will be accessible to all requests.
     #[must_use]
-    pub fn on_connection_init<F, R>(self, callback: F) -> WebSocket<S, E, F, OnPing>
+    pub fn on_connection_init<F, R>(mut self, callback: F) -> Self
     where
         F: FnOnce(Value) -> R + Send + 'static,
         R: Future<Output = Result<Data>> + Send + 'static,
     {
-        WebSocket {
-            on_connection_init: Some(callback),
-            on_ping: self.on_ping,
-            executor: self.executor,
-            stream: self.stream,
-            connection: self.connection,
-        }
+        self.connection.on_connection_init =
+            Some(Box::new(move |payload| Box::pin(callback(payload))));
+        self
     }
 
     /// Specify a ping callback function.
@@ -296,18 +226,15 @@ where
     ///
     /// NOTE: Only used for the `graphql-ws` protocol.
     #[must_use]
-    pub fn on_ping<F, R>(self, callback: F) -> WebSocket<S, E, OnInit, F>
+    pub fn on_ping<F, R>(mut self, callback: F) -> Self
     where
         F: FnOnce(Option<&Data>, Option<Value>) -> R + Send + Clone + 'static,
         R: Future<Output = Result<Option<Value>>> + Send + 'static,
     {
-        WebSocket {
-            on_connection_init: self.on_connection_init,
-            on_ping: callback,
-            executor: self.executor,
-            stream: self.stream,
-            connection: self.connection,
-        }
+        self.connection.on_ping = Some(Box::new(move |data, payload| {
+            Box::pin(callback.clone()(data, payload))
+        }));
+        self
     }
 
     /// Closes the connection if the client does not send the message that
@@ -344,25 +271,18 @@ where
     }
 }
 
-impl<S, E, OnInit, InitFut, OnPing, PingFut> Stream for WebSocket<S, E, OnInit, OnPing>
-where
-    E: Executor,
-    S: Stream<Item = json::Result<ClientMessage>>,
-    OnInit: FnOnce(Value) -> InitFut + Send + 'static,
-    InitFut: Future<Output = Result<Data>> + Send + 'static,
-    OnPing: FnOnce(Option<&Data>, Option<Value>) -> PingFut + Clone + Send + 'static,
-    PingFut: Future<Output = Result<Option<Value>>> + Send + 'static,
-{
+impl<S: Stream> Stream for WebSocket<S> {
     type Item = WsMessage;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Self::Item>> {
-        let this = self.project();
+        let mut this = self.project();
+        let parse = *this.parse;
         this.connection.poll(
-            &mut Parts {
-                on_connection_init: this.on_connection_init,
-                on_ping: this.on_ping,
-                executor: this.executor,
-                stream: this.stream,
+            &mut |cx| {
+                this.stream
+                    .as_mut()
+                    .poll_next(cx)
+                    .map(|item| item.map(parse))
             },
             cx,
         )
@@ -370,8 +290,12 @@ where
 }
 
 impl Connection {
-    fn new(protocol: Protocols) -> Self {
+    fn new(executor: AnyExecutor, protocol: Protocols) -> Self {
         Self {
+            executor,
+            on_connection_init: None,
+            on_ping: None,
+            is_initialised: false,
             init_fut: None,
             ping_fut: None,
             connection_data: None,
@@ -385,7 +309,7 @@ impl Connection {
         }
     }
 
-    fn poll(&mut self, host: &mut dyn Host, cx: &mut Context<'_>) -> Poll<Option<WsMessage>> {
+    fn poll(&mut self, messages: Messages<'_>, cx: &mut Context<'_>) -> Poll<Option<WsMessage>> {
         if self.close {
             return Poll::Ready(None);
         }
@@ -433,7 +357,7 @@ impl Connection {
                 break;
             }
 
-            match host.poll_message(cx) {
+            match messages(cx) {
                 Poll::Pending => break,
                 Poll::Ready(None) => {
                     self.close = true;
@@ -447,7 +371,7 @@ impl Connection {
                     return Poll::Ready(Some(self.close(code, &err.to_string())));
                 }
                 Poll::Ready(Some(Ok(message))) => {
-                    if let Some(answer) = self.receive(message, host) {
+                    if let Some(answer) = self.receive(message) {
                         return Poll::Ready(Some(answer));
                     }
                     if self.close {
@@ -487,7 +411,7 @@ impl Connection {
 
     /// Takes a message of the client. The answer is `None` if there is none, or
     /// if there is one later.
-    fn receive(&mut self, message: ClientMessage, host: &mut dyn Host) -> Option<WsMessage> {
+    fn receive(&mut self, message: ClientMessage) -> Option<WsMessage> {
         if self.protocol == Protocols::GraphQLWS
             && let Some(keepalive_timer) = &mut self.keepalive_timer
         {
@@ -497,9 +421,14 @@ impl Connection {
         match (self.protocol, message) {
             (_, ClientMessage::ConnectionInit { payload }) => {
                 self.init_timer = None;
-                match host.init(payload.unwrap_or_default()) {
-                    Some(init_fut) => self.init_fut = Some(init_fut),
-                    None => return Some(self.refuse(4429, "Too many initialisation requests")),
+                if std::mem::replace(&mut self.is_initialised, true) {
+                    return Some(self.refuse(4429, "Too many initialisation requests"));
+                }
+                match self.on_connection_init.take() {
+                    Some(callback) => {
+                        self.init_fut = Some(callback(payload.unwrap_or_default()));
+                    }
+                    None => return Some(self.initialised(Ok(Data::default()))),
                 }
             }
             (
@@ -525,7 +454,8 @@ impl Connection {
                 if protocol == Protocols::GraphQLWS && self.streams.contains_key(&id) {
                     return Some(self.close(4409, "Subscriber for this id already exists"));
                 }
-                self.streams.insert(id, host.start(payload, data));
+                let responses = self.executor.execute_stream(payload, Some(data));
+                self.streams.insert(id, responses);
             }
             (protocol, ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
                 let stopped = self.streams.remove(&id).is_some();
@@ -537,9 +467,12 @@ impl Connection {
                 self.close = true;
             }
             // Pong must be sent in response from the receiving party as soon as possible.
-            (_, ClientMessage::Ping { payload }) => {
-                self.ping_fut = Some(host.ping(self.data.as_deref(), payload));
-            }
+            (_, ClientMessage::Ping { payload }) => match &mut self.on_ping {
+                Some(callback) => {
+                    self.ping_fut = Some(callback(self.data.as_deref(), payload));
+                }
+                None => return Some(ServerMessage::Pong(None).into()),
+            },
             (_, ClientMessage::Pong { .. }) => {}
         }
         None

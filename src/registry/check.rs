@@ -17,7 +17,7 @@ use crate::{
 /// Why a schema is not valid.
 ///
 /// `at`, and the like, say where: the text of a [`SchemaCoordinate`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SchemaError {
     /// Two types have this name.
@@ -290,6 +290,16 @@ pub enum SchemaError {
         /// The directive.
         at: String,
     },
+}
+
+// As the text says, since `unwrap` shows this. A derived one is `#[inline]`, so
+// each crate that builds a schema would compile it.
+impl fmt::Debug for SchemaError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SchemaError")
+            .field(&format_args!("{self}"))
+            .finish()
+    }
 }
 
 impl Display for SchemaError {

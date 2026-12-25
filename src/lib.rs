@@ -334,7 +334,7 @@ pub use error::{
     ParseRequestError, PathSegment, Result, ResultExt, ServerError, ServerResult,
 };
 pub use error_code::ErrorCode;
-pub use executor::Executor;
+pub use executor::{AnyExecutor, Executor};
 pub use extensions::{BoxFuture, ResolveFut};
 #[doc(hidden)]
 pub use futures_util;

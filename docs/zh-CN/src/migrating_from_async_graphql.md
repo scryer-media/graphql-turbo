@@ -136,6 +136,7 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | ``missing field `code` in initializer`` | [带错误码的错误](#带错误码的错误) |
 | ``attempted to take value of method `extensions` on type `ServerError` ``，或 `locations`、`path`、`source`，`Error` 也一样 | [带错误码的错误](#带错误码的错误) |
 | `.layer(..)` 处的 ``type annotations needed`` | [一次真实迁移中遇到的问题](#一次真实迁移中遇到的问题) |
+| ``struct takes 0 generic arguments but 1 generic argument was supplied`` | [请求的选项](#请求的选项) |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [文档缓存](#文档缓存) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [映射](#映射) |
 | ``expected `Value`, found a different `Value` ``、``expected `Number`, found a different `Number` `` | [JSON 类型](#json-类型) |
@@ -2387,6 +2388,35 @@ let app = App::new().app_data(options);
 ```
 
 它的 WebSocket 使用 `tokio` 的通道代替 `async-channel`，你的代码不受影响。
+
+**不带 schema 类型的处理器。** `GraphQL` 和 `GraphQLSubscription`，以及 axum 集成的 `GraphQLWebSocket`，不再有类型参数。代码中写出这些类型的地方请去掉参数：
+
+以前：
+
+```rust,ignore
+fn endpoint(schema: AppSchema) -> GraphQL<AppSchema> {
+    GraphQL::new(schema)
+}
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# use graphql_turbo::*;
+use graphql_turbo_axum::GraphQL;
+
+# struct Query;
+# #[Object]
+# impl Query { async fn value(&self) -> i32 { 1 } }
+# type AppSchema = Schema<Query, EmptyMutation, EmptySubscription>;
+fn endpoint(schema: AppSchema) -> GraphQL {
+    GraphQL::new(schema)
+}
+```
+
+用于自己编写的集成的 `http::WebSocket` 只带流的类型：用 `WebSocket<S>` 代替 `WebSocket<S, E, OnInit, OnPing>`。
 
 ### 一次真实迁移中遇到的问题
 

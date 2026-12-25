@@ -46,7 +46,6 @@ pub use multipart_subscribe::{create_multipart_mixed_stream, is_accept_multipart
 pub use request_options::{RequestOptions, RequestSource, check_request};
 #[cfg(feature = "resolvers")]
 pub use websocket::{
-    ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT, DefaultOnConnInitType,
-    DefaultOnPingType, Protocols as WebSocketProtocols, WebSocket, WsMessage,
-    default_on_connection_init, default_on_ping,
+    ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,
+    Protocols as WebSocketProtocols, WebSocket, WsMessage,
 };
