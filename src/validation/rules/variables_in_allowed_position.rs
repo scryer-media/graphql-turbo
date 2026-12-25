@@ -1,159 +1,69 @@
-use std::collections::{HashMap, HashSet};
-
-use graphql_turbo_value::{ConstValue, Value};
+use graphql_turbo_value::ConstValue;
 
 use crate::{
-    Name, Pos, Positioned,
-    parser::types::{
-        ExecutableDocument, FragmentDefinition, FragmentSpread, OperationDefinition,
-        VariableDefinition,
-    },
+    parser::types::{BaseType, ExecutableDocument, Type},
     registry::MetaTypeName,
     validation::{
-        utils::Scope,
-        visitor::{Visitor, VisitorContext},
+        usage::{Reached, Variables},
+        visitor::{RuleError, Visitor, VisitorContext},
     },
 };
 
-struct Usage<'a> {
-    name: &'a str,
-    pos: Pos,
-    ty: MetaTypeName<'a>,
-    /// Whether the position has a default, which stands for an omitted variable.
-    has_default: bool,
-}
+pub struct VariableInAllowedPosition;
 
-#[derive(Default)]
-pub struct VariableInAllowedPosition<'a> {
-    spreads: HashMap<Scope<'a>, HashSet<&'a str>>,
-    variable_usages: HashMap<Scope<'a>, Vec<Usage<'a>>>,
-    variable_defs: HashMap<Scope<'a>, Vec<&'a Positioned<VariableDefinition>>>,
-    current_scope: Option<Scope<'a>>,
-}
-
-impl<'a> VariableInAllowedPosition<'a> {
-    fn collect_incorrect_usages(
-        &self,
-        from: &Scope<'a>,
-        var_defs: &[&'a Positioned<VariableDefinition>],
-        ctx: &mut VisitorContext<'a>,
-        visited: &mut HashSet<Scope<'a>>,
-    ) {
-        if visited.contains(from) {
-            return;
-        }
-
-        visited.insert(*from);
-
-        if let Some(usages) = self.variable_usages.get(from) {
-            for usage in usages {
-                if let Some(def) = var_defs
-                    .iter()
-                    .find(|def| def.node.name.node == *usage.name)
-                {
-                    let var_type = def.node.var_type.node.to_string();
-                    let has_value = usage.has_default
-                        || def
-                            .node
-                            .default_value
-                            .as_ref()
-                            .is_some_and(|value| value.node != ConstValue::Null);
+impl<'a> Visitor<'a> for VariableInAllowedPosition {
+    fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
+        let usage = &ctx.usage;
+        let mut reached = Reached::default();
+        let mut errors = Vec::new();
+        for index in usage.operations() {
+            let definitions = &usage.operation(index).1.node.variable_definitions;
+            if definitions.is_empty() {
+                continue;
+            }
+            let variables = Variables::new(definitions);
+            for index in reached.only_from(usage, index) {
+                for used in usage.positions(*index) {
+                    let Some(at) = variables.find(used.name) else {
+                        continue;
+                    };
+                    let definition = &definitions[at];
+                    let ty = &definition.node.var_type.node;
+                    let default = definition.node.default_value.as_ref();
+                    let has_value = used.has_default
+                        || default.is_some_and(|value| value.node != ConstValue::Null);
                     // A default makes a nullable variable fit where null does not.
-                    let position = match usage.ty {
+                    let position = match used.ty {
                         MetaTypeName::NonNull(ty) if has_value => MetaTypeName::create(ty),
                         ty => ty,
                     };
-
-                    if !position.is_subtype(&MetaTypeName::create(&var_type)) {
-                        ctx.report_error(
-                            vec![def.pos, usage.pos],
+                    if !accepts(position, ty) {
+                        errors.push(RuleError::new(
+                            vec![definition.pos, used.pos],
                             format!(
                                 "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
-                                usage.name, var_type, usage.ty
+                                used.name, ty, used.ty
                             ),
-                        );
+                        ));
                     }
                 }
             }
         }
-
-        if let Some(spreads) = self.spreads.get(from) {
-            for spread in spreads {
-                self.collect_incorrect_usages(&Scope::Fragment(spread), var_defs, ctx, visited);
-            }
-        }
+        ctx.append_errors(errors);
     }
 }
 
-impl<'a> Visitor<'a> for VariableInAllowedPosition<'a> {
-    fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
-        for (op_scope, var_defs) in &self.variable_defs {
-            self.collect_incorrect_usages(op_scope, var_defs, ctx, &mut HashSet::new());
+/// Whether the values of a variable of type `ty` may be used in the position.
+fn accepts(position: MetaTypeName<'_>, ty: &Type) -> bool {
+    if position.is_non_null() && ty.nullable {
+        return false;
+    }
+    match (position.unwrap_non_null(), &ty.base) {
+        (MetaTypeName::Named(position), BaseType::Named(ty)) => position == ty.as_str(),
+        (MetaTypeName::List(position), BaseType::List(ty)) => {
+            accepts(MetaTypeName::create(position), ty)
         }
-    }
-
-    fn enter_operation_definition(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        name: Option<&'a Name>,
-        _operation_definition: &'a Positioned<OperationDefinition>,
-    ) {
-        self.current_scope = Some(Scope::Operation(name.map(Name::as_str)));
-    }
-
-    fn enter_fragment_definition(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        name: &'a Name,
-        _fragment_definition: &'a Positioned<FragmentDefinition>,
-    ) {
-        self.current_scope = Some(Scope::Fragment(name));
-    }
-
-    fn enter_variable_definition(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        variable_definition: &'a Positioned<VariableDefinition>,
-    ) {
-        if let Some(ref scope) = self.current_scope {
-            self.variable_defs
-                .entry(*scope)
-                .or_default()
-                .push(variable_definition);
-        }
-    }
-
-    fn enter_fragment_spread(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        fragment_spread: &'a Positioned<FragmentSpread>,
-    ) {
-        if let Some(ref scope) = self.current_scope {
-            self.spreads
-                .entry(*scope)
-                .or_default()
-                .insert(&fragment_spread.node.fragment_name.node);
-        }
-    }
-
-    fn enter_input_value(
-        &mut self,
-        ctx: &mut VisitorContext<'a>,
-        pos: Pos,
-        expected_type: &Option<MetaTypeName<'a>>,
-        value: &'a Value,
-    ) {
-        if let Value::Variable(name) = value
-            && let Some(expected_type) = expected_type
-            && let Some(scope) = &self.current_scope
-        {
-            self.variable_usages.entry(*scope).or_default().push(Usage {
-                name,
-                pos,
-                ty: *expected_type,
-                has_default: ctx.has_default,
-            });
-        }
+        _ => false,
     }
 }
 
@@ -161,8 +71,8 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition<'a> {
 mod tests {
     use super::*;
 
-    pub fn factory<'a>() -> VariableInAllowedPosition<'a> {
-        VariableInAllowedPosition::default()
+    pub fn factory() -> VariableInAllowedPosition {
+        VariableInAllowedPosition
     }
 
     #[test]

@@ -4,6 +4,7 @@ mod test_harness;
 
 mod rules;
 mod suggestion;
+mod usage;
 mod utils;
 mod visitor;
 mod visitors;
@@ -94,16 +95,16 @@ pub(crate) fn check_rules(
                 .with(rules::FieldsOnCorrectType)
                 .with(rules::FragmentsOnCompositeTypes)
                 .with(rules::KnownArgumentNames::default())
-                .with(rules::NoFragmentCycles::default())
+                .with(rules::NoFragmentCycles)
                 .with(rules::KnownFragmentNames)
                 .with(rules::KnownTypeNames)
-                .with(rules::NoUndefinedVariables::default())
-                .with(rules::NoUnusedFragments::default())
-                .with(rules::NoUnusedVariables::default())
+                .with(rules::NoUndefinedVariables)
+                .with(rules::NoUnusedFragments)
+                .with(rules::NoUnusedVariables)
                 .with(rules::UniqueArgumentNames::default())
                 .with(rules::UniqueVariableNames::default())
                 .with(rules::VariablesAreInputTypes)
-                .with(rules::VariableInAllowedPosition::default())
+                .with(rules::VariableInAllowedPosition)
                 .with(rules::ScalarLeafs)
                 .with(rules::PossibleFragmentSpreads::default())
                 .with(rules::ProvidedNonNullArguments)
@@ -123,7 +124,7 @@ pub(crate) fn check_rules(
         }
         (ValidationMode::Fast, None) => {
             let mut visitor = VisitorNil
-                .with(rules::NoFragmentCycles::default())
+                .with(rules::NoFragmentCycles)
                 .with(rules::SingleRootField)
                 .with(rules::UploadFile)
                 .with(visitors::CacheControlCalculate::new(&mut cache_control))

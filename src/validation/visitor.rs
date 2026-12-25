@@ -14,6 +14,7 @@ use crate::{
         VariableDefinition,
     },
     registry::{self, MetaInputValue, MetaType, MetaTypeName},
+    validation::usage::{Definition, Usage, VariablePosition},
 };
 
 #[doc(hidden)]
@@ -22,6 +23,8 @@ pub struct VisitorContext<'a> {
     pub(crate) variables: Option<&'a Variables>,
     pub(crate) operation_name: Option<&'a str>,
     pub(crate) errors: Vec<RuleError>,
+    /// What the definitions that were visited use.
+    pub(crate) usage: Usage<'a>,
     type_stack: Vec<Option<&'a registry::MetaType>>,
     input_type: Vec<Option<MetaTypeName<'a>>>,
     /// Whether the argument or input field that is visited has a default.
@@ -54,6 +57,7 @@ impl<'a> VisitorContext<'a> {
             variables,
             operation_name,
             errors: Default::default(),
+            usage: Default::default(),
             type_stack: Default::default(),
             input_type: Default::default(),
             has_default: false,
@@ -570,19 +574,22 @@ pub(crate) fn visit<'a, V: Visitor<'a>>(
     ctx: &mut VisitorContext<'a>,
     doc: &'a ExecutableDocument,
 ) {
+    ctx.usage = Usage::new(doc);
     v.enter_document(ctx, doc);
 
-    for (name, fragment) in &doc.fragments {
-        ctx.with_type(
-            ctx.registry
-                .types
-                .get(fragment.node.type_condition.node.on.node.as_str()),
-            |ctx| visit_fragment_definition(v, ctx, name, fragment),
-        )
-    }
-
-    for (name, operation) in doc.operations.iter() {
-        visit_operation_definition(v, ctx, name, operation);
+    for index in ctx.usage.definitions() {
+        ctx.usage.enter(index);
+        match ctx.usage.definition(index) {
+            Definition::Fragment(name, fragment) => {
+                let condition = &fragment.node.type_condition.node.on.node;
+                ctx.with_type(ctx.registry.types.get(condition.as_str()), |ctx| {
+                    visit_fragment_definition(v, ctx, name, fragment)
+                });
+            }
+            Definition::Operation(name, operation) => {
+                visit_operation_definition(v, ctx, name, operation);
+            }
+        }
     }
 
     v.exit_document(ctx, doc);
@@ -688,6 +695,7 @@ fn visit_field<'a, V: Visitor<'a>>(
 
     for (name, value) in &field.node.arguments {
         v.enter_argument(ctx, name, value);
+        ctx.usage.note_argument(name.pos, &value.node);
         let expected = ctx
             .parent_type()
             .and_then(|ty| ty.field_by_name(&field.node.name.node))
@@ -726,6 +734,16 @@ fn visit_input_value<'a, V: Visitor<'a>>(
     v.enter_input_value(ctx, pos, &expected_ty, value);
 
     match value {
+        Value::Variable(name) => {
+            if let Some(ty) = expected_ty {
+                ctx.usage.note_position(VariablePosition {
+                    name,
+                    pos,
+                    ty,
+                    has_default: ctx.has_default,
+                });
+            }
+        }
         Value::List(values) => {
             if let Some(expected_ty) = expected_ty {
                 let elem_ty = expected_ty.unwrap_non_null();
@@ -796,6 +814,7 @@ fn visit_directives<'a, V: Visitor<'a>>(
 
         for (name, value) in &d.node.arguments {
             v.enter_argument(ctx, name, value);
+            ctx.usage.note_argument(name.pos, &value.node);
             let expected = schema_directive
                 .and_then(|schema_directive| schema_directive.args.get(&*name.node));
             visit_input_position(v, ctx, d.pos, expected, &value.node);
@@ -825,6 +844,7 @@ fn visit_fragment_spread<'a, V: Visitor<'a>>(
     ctx: &mut VisitorContext<'a>,
     fragment_spread: &'a Positioned<FragmentSpread>,
 ) {
+    ctx.usage.note_spread(fragment_spread);
     v.enter_fragment_spread(ctx, fragment_spread);
     visit_directives(v, ctx, &fragment_spread.node.directives);
     if v.mode() == VisitMode::Inline

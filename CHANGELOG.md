@@ -97,6 +97,9 @@ Changes made to that work since are listed in the sections below.
 - The complexity of a query stops at the greatest number instead of wrapping
   around. A complexity expression is given a `child_complexity` of at most
   `u32::MAX`.
+- A long chain of fragments that no operation uses no longer overflows the stack.
+- Validation goes through a document in its order, and so do the errors about
+  variables and fragments. Theirs was random.
 
 ### JSON
 
@@ -196,6 +199,10 @@ follows the specification now:
 - A nullable variable may be used for a non-null argument or input field that has
   a default, and a `[T]!` for a `[T]`. A nullable variable whose default is null
   may not be used where null does not fit.
+- A variable has to have the type of the place it is used in: a `$v: Int` is
+  refused for an argument of type `Int!`, and a `$v: String` for one of type `ID`.
+  The rule was there, but did not run. Clients that declare such a variable have
+  to declare it with the type of the argument.
 - Fields with one name in a response are checked as `FieldsInSetCanBeMerged`
   says. Refused now, where one was picked before: different fields or arguments
   if only one of the two is under a type condition, or if they are in the

@@ -40,7 +40,13 @@ struct Root<'a> {
 
 impl<'a> Root<'a> {
     fn check(&mut self, ctx: &mut VisitorContext<'a>, selection_set: &'a SelectionSet) {
-        for selection in &selection_set.items {
+        // The selection sets that are entered, and what is left of them.
+        let mut stack = vec![selection_set.items.iter()];
+        while let Some(items) = stack.last_mut() {
+            let Some(selection) = items.next() else {
+                stack.pop();
+                continue;
+            };
             check_directives(ctx, selection.node.directives());
             match &selection.node {
                 // `__typename` is refused by the visit of the fields.
@@ -63,14 +69,14 @@ impl<'a> Root<'a> {
                     }
                 }
                 Selection::InlineFragment(fragment) => {
-                    self.check(ctx, &fragment.node.selection_set.node);
+                    stack.push(fragment.node.selection_set.node.items.iter());
                 }
                 Selection::FragmentSpread(spread) => {
                     let name = spread.node.fragment_name.node.as_str();
                     if let Some(fragment) = ctx.fragment(name)
                         && self.fragments.insert(name)
                     {
-                        self.check(ctx, &fragment.node.selection_set.node);
+                        stack.push(fragment.node.selection_set.node.items.iter());
                     }
                 }
             }

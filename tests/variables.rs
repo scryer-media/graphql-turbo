@@ -298,7 +298,7 @@ pub async fn test_variables_enum() {
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
     let query = Request::new(
         r#"
-            query QueryWithVariables($value1: MyEnum, $value2: MyEnum, $value3: MyEnum) {
+            query QueryWithVariables($value1: MyEnum!, $value2: MyEnum!, $value3: MyEnum!) {
                 a: value(value: $value1)
                 b: value(value: $value2)
                 c: value(value: $value3)
@@ -335,7 +335,7 @@ pub async fn test_variables_json() {
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
     let query = Request::new(
         r#"
-            query QueryWithVariables($value: JSON) {
+            query QueryWithVariables($value: JSON!) {
                 value(value: $value)
             }
         "#,
@@ -450,4 +450,30 @@ pub async fn test_variables_different_type_in_different_operations() {
             "intVal": 10,
         })
     );
+}
+
+#[tokio::test]
+async fn test_variable_of_another_type_than_its_position() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self, value: i32) -> i32 {
+            value
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    for ty in ["Int", "String!", "[Int!]!"] {
+        let request = Request::new(format!("query($v: {ty}) {{ value(value: $v) }}"))
+            .variables(Variables::from_value(value!({ "v": 1 })));
+        let response = schema.execute(request).await;
+        assert_eq!(
+            response.errors[0].message,
+            format!(r#"Variable "v" of type "{ty}" used in position expecting type "Int!""#),
+        );
+        let positions = [7, 15 + ty.len()];
+        let columns = response.errors[0].locations.iter().map(|pos| pos.column);
+        assert_eq!(columns.collect::<Vec<_>>(), positions);
+    }
 }
