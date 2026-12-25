@@ -262,7 +262,8 @@ What a crate that uses the library has to change:
 - `Decimal` keeps all digits of a whole number in its input.
 - The directives of the arguments of a `TypeDirective` are part of the schema, and
   must be for `ARGUMENT_DEFINITION`. They were left out, and any was accepted. A
-  directive that is applied to its own argument does not compile.
+  directive that is applied to its own argument does not compile, and one that is
+  used in its own definition in a longer way is found when the schema is checked.
 - The concrete types of a generic union implement `UnionType`. They implemented
   `ObjectType`.
 - A reference to a subscription without fields is left out of the schema, as the

@@ -1294,6 +1294,13 @@ pub struct Registry {
     pub enable_suggestions: bool,
 }
 
+/// Something of a schema that a directive can be used in the definition of.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Defined<'a> {
+    Directive(&'a str),
+    Type(&'a str),
+}
+
 impl Registry {
     pub(crate) fn add_system_types(&mut self) {
         self.add_directive(MetaDirective {
@@ -1619,6 +1626,96 @@ impl Registry {
             composable: None,
         });
         true
+    }
+
+    /// The first directive that is used in its own definition: on one of its
+    /// arguments, in the type of one, or in a directive that is there. It is
+    /// where the last use on the way back to it is, such as `@directive(argument:)`
+    /// or `Type.field`.
+    // The check of the whole schema, which has the type for such errors, is to
+    // report it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn directive_cycle(&self) -> Option<String> {
+        self.directives.keys().find_map(|directive| {
+            let mut seen = HashSet::new();
+            let mut left = vec![Defined::Directive(directive)];
+            while let Some(defined) = left.pop() {
+                if !seen.insert(defined) {
+                    continue;
+                }
+                for (at, uses) in self.used_in(defined) {
+                    if uses == Defined::Directive(directive) {
+                        return Some(match (defined, at) {
+                            (Defined::Directive(name), Some(argument)) => {
+                                format!("@{name}({argument}:)")
+                            }
+                            (Defined::Directive(name), None) => format!("@{name}"),
+                            (Defined::Type(name), Some(part)) => format!("{name}.{part}"),
+                            (Defined::Type(name), None) => name.to_owned(),
+                        });
+                    }
+                    left.push(uses);
+                }
+            }
+            None
+        })
+    }
+
+    /// The directives and the types that something is defined with, and in which
+    /// part of it.
+    fn used_in<'a>(&'a self, defined: Defined<'a>) -> Vec<(Option<&'a str>, Defined<'a>)> {
+        fn applied<'a>(
+            at: Option<&'a str>,
+            directives: &'a [MetaDirectiveInvocation],
+        ) -> impl Iterator<Item = (Option<&'a str>, Defined<'a>)> {
+            directives
+                .iter()
+                .map(move |directive| (at, Defined::Directive(&directive.name)))
+        }
+
+        fn inputs<'a>(
+            values: &'a IndexMap<Text, MetaInputValue>,
+        ) -> impl Iterator<Item = (Option<&'a str>, Defined<'a>)> {
+            values.values().flat_map(|value| {
+                let at = Some(&*value.name);
+                let ty = Defined::Type(MetaTypeName::concrete_typename(&value.ty));
+                applied(at, &value.directive_invocations).chain([(at, ty)])
+            })
+        }
+
+        match defined {
+            Defined::Directive(name) => self
+                .directives
+                .get(name)
+                .map(|directive| inputs(&directive.args).collect()),
+            Defined::Type(name) => {
+                self.types.get(name).map(|ty| match ty {
+                    MetaType::Scalar {
+                        directive_invocations,
+                        ..
+                    } => applied(None, directive_invocations).collect(),
+                    MetaType::Enum {
+                        enum_values,
+                        directive_invocations,
+                        ..
+                    } => applied(None, directive_invocations)
+                        .chain(enum_values.values().flat_map(|value| {
+                            applied(Some(&value.name), &value.directive_invocations)
+                        }))
+                        .collect(),
+                    MetaType::InputObject {
+                        input_fields,
+                        directive_invocations,
+                        ..
+                    } => applied(None, directive_invocations)
+                        .chain(inputs(input_fields))
+                        .collect(),
+                    _ => Vec::new(),
+                })
+            }
+        }
+        .unwrap_or_default()
     }
 
     pub fn add_directive(&mut self, directive: MetaDirective) {
@@ -2347,5 +2444,96 @@ mod test {
             }
             .sdl(&export_options)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Defined;
+    use crate::*;
+
+    #[test]
+    fn directives_that_need_each_other() {
+        #[TypeDirective(internal, location = "ArgumentDefinition", location = "Object")]
+        fn left(#[graphql(directive = right::apply(None))] a: Option<i32>) {}
+
+        #[TypeDirective(internal, location = "ArgumentDefinition")]
+        fn right(#[graphql(directive = left::apply(Some(1)))] b: Option<i32>) {}
+
+        struct Query;
+
+        #[Object(internal, directive = left::apply(None))]
+        impl Query {
+            async fn value(&self) -> i32 {
+                1
+            }
+        }
+
+        // Making the schema ends, and the check tells.
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        assert_eq!(
+            schema.registry().directive_cycle().as_deref(),
+            Some("@right(b:)")
+        );
+    }
+
+    #[test]
+    fn a_directive_in_the_type_of_its_argument() {
+        #[derive(InputObject)]
+        #[graphql(internal)]
+        struct Limits {
+            #[graphql(directive = limited::apply(None))]
+            most: i32,
+            within: Option<Box<Limits>>,
+        }
+
+        #[TypeDirective(internal, location = "InputFieldDefinition", location = "Object")]
+        fn limited(limits: Option<Limits>) {}
+
+        struct Query;
+
+        #[Object(internal, directive = limited::apply(None))]
+        impl Query {
+            async fn value(&self) -> i32 {
+                1
+            }
+        }
+
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        assert_eq!(
+            schema.registry().directive_cycle().as_deref(),
+            Some("Limits.most")
+        );
+    }
+
+    #[test]
+    fn a_type_that_needs_itself_is_not_a_cycle_of_directives() {
+        #[derive(InputObject)]
+        #[graphql(internal)]
+        struct Tree {
+            #[graphql(directive = noted::apply("One more.".to_owned()))]
+            next: Option<Box<Tree>>,
+        }
+
+        #[TypeDirective(internal, location = "InputFieldDefinition")]
+        fn noted(text: String) {}
+
+        #[TypeDirective(internal, location = "Object")]
+        fn planted(tree: Option<Tree>) {}
+
+        struct Query;
+
+        #[Object(internal, directive = planted::apply(None))]
+        impl Query {
+            async fn value(&self, tree: Option<Tree>) -> bool {
+                tree.is_some_and(|tree| tree.next.is_some())
+            }
+        }
+
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let registry = schema.registry();
+        assert_eq!(registry.directive_cycle(), None);
+        let used = registry.used_in(Defined::Type("Tree"));
+        assert!(used.contains(&(Some("next"), Defined::Directive("noted"))));
     }
 }
