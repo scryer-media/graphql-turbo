@@ -3,7 +3,7 @@ use std::{
     fmt::{self, Display, Formatter},
 };
 
-use graphql_turbo_value::{ConstValue, Name, Value, Variables, indexmap::IndexMap};
+use graphql_turbo_value::{ConstValue, Name, Number, Value, Variables, indexmap::IndexMap};
 
 use crate::{
     QueryPathSegment,
@@ -91,6 +91,15 @@ impl<'a> Input<'a> {
         match self {
             Input::Literal(value) => matches!(value, Value::Null),
             Input::Const(value) | Input::Variable(value) => matches!(value, ConstValue::Null),
+        }
+    }
+
+    fn number(self) -> Option<&'a Number> {
+        match self {
+            Input::Literal(Value::Number(number))
+            | Input::Const(ConstValue::Number(number))
+            | Input::Variable(ConstValue::Number(number)) => Some(number),
+            _ => None,
         }
     }
 
@@ -217,6 +226,27 @@ pub fn is_valid_input_value(
         }
         MetaTypeName::Named(type_name) => {
             match registry.types.get(type_name)? {
+                // Whichever Rust type is behind it.
+                MetaType::Scalar { .. } if type_name == "Int" => {
+                    let number = value.number();
+                    if number
+                        .and_then(Number::as_i64)
+                        .is_some_and(|number| i32::try_from(number).is_ok())
+                    {
+                        None
+                    } else if number.is_some_and(|number| !number.is_f64()) {
+                        Some(valid_error(
+                            &path_node,
+                            format!(
+                                "expected type \"Int\", which is from {} to {}",
+                                i32::MIN,
+                                i32::MAX
+                            ),
+                        ))
+                    } else {
+                        expected(type_name)
+                    }
+                }
                 MetaType::Scalar {
                     is_valid: Some(is_valid_fn),
                     ..
@@ -267,7 +297,7 @@ pub fn is_valid_input_value(
                         Input::Variable(ConstValue::Object(fields)) => Fields::Variable(fields),
                         _ => return expected(type_name),
                     };
-                    if *oneof && let Some(reason) = one_of_error(variables, fields) {
+                    if *oneof && let Some(reason) = one_of_error(fields) {
                         return Some(valid_error(&path_node, reason.to_string()));
                     }
 
@@ -314,20 +344,16 @@ pub fn is_valid_input_value(
 }
 
 /// What is wrong with the fields of a OneOf input object. All that are written
-/// count, whether or not their variables have a value.
-fn one_of_error(variables: Option<&Variables>, fields: Fields<'_>) -> Option<&'static str> {
-    let Some(value) = fields.only() else {
-        return Some("Oneof input objects requires have exactly one field");
-    };
-    let is_null = match value {
-        Input::Literal(Value::Variable(name)) => {
-            matches!(variables?.get(name)?, ConstValue::Null)
-        }
-        value => value.is_null(),
-    };
-    is_null.then_some(
-        "Oneof Input Objects require that exactly one field must be supplied and that field must not be null",
-    )
+/// count, whether or not their variables have a value. A variable that is null is
+/// an error of the field that has the argument.
+fn one_of_error(fields: Fields<'_>) -> Option<&'static str> {
+    match fields.only() {
+        None => Some("Oneof input objects requires have exactly one field"),
+        Some(value) if value.is_null() => Some(
+            "Oneof Input Objects require that exactly one field must be supplied and that field must not be null",
+        ),
+        Some(_) => None,
+    }
 }
 
 #[cfg(test)]

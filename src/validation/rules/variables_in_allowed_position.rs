@@ -52,9 +52,10 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
                         )
                     } else if let Some(one_of) = used.one_of
                         && ty.nullable
+                        && !has_value
                     {
-                        // Its one field may be neither null nor left out. A default
-                        // does not keep null from being given.
+                        // Its one field may be neither null nor left out. With a
+                        // default, null is an error once it is given.
                         format!(
                             "Variable \"{}\" of type \"{}\" must be non-nullable to be used for OneOf Input Object \"{}\"",
                             crate::echo(&used.name),
@@ -482,10 +483,18 @@ mod tests {
 
     #[test]
     fn nullable_variable_with_default_in_one_of() {
-        expect_fails_rule!(
+        expect_passes_rule!(
             factory,
             r#"
           query Query($b: String = "b") {
+            oneofOpt(arg: { b: $b })
+          }
+        "#,
+        );
+        expect_fails_rule!(
+            factory,
+            r#"
+          query Query($b: String = null) {
             oneofOpt(arg: { b: $b })
           }
         "#,

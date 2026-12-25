@@ -455,6 +455,15 @@ fn descriptions_in_executable_documents() {
     .unwrap();
     let (_, operation) = document.operations.iter().next().unwrap();
     assert_eq!(operation.pos, pos(1, 16));
+    let text = |description: &Option<graphql_turbo_parser::Positioned<String>>| {
+        description.clone().unwrap().node
+    };
+    assert_eq!(text(&operation.node.description), "An operation");
+    let variables = &operation.node.variable_definitions;
+    assert_eq!(text(&variables[0].node.description), "A variable");
+    assert_eq!(text(&variables[1].node.description), "Another");
+    let fragment = &document.fragments["B"].node;
+    assert_eq!(text(&fragment.description), "A fragment");
     let names: Vec<_> = operation
         .node
         .variable_definitions

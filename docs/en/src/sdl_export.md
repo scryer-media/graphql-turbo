@@ -21,3 +21,6 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unw
 // Print the schema in SDL format
 println!("{}", &schema.sdl());
 ```
+
+The definitions of the directives that every schema has, such as `@skip` and `@deprecated`, are left out. A tool that does
+not know them needs them: use `Schema::sdl_with_options` with `SDLExportOptions::new().include_builtin_directives()`.

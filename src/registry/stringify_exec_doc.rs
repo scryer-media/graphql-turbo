@@ -4,10 +4,11 @@ use graphql_turbo_value::ConstValue;
 
 use crate::{
     Variables,
-    parser::types::{
-        ExecutableDocument, FragmentDefinition, OperationType, Selection, SelectionSet,
+    parser::{
+        Positioned,
+        types::{ExecutableDocument, FragmentDefinition, OperationType, Selection, SelectionSet},
     },
-    registry::{MetaInputValue, MetaType, MetaTypeName, Registry},
+    registry::{MetaInputValue, MetaType, MetaTypeName, Registry, export_sdl::escape_string},
 };
 
 impl Registry {
@@ -28,34 +29,32 @@ impl Registry {
             )?;
         }
         for (name, operation_definition) in doc.operations.iter() {
-            write!(&mut output, "{} ", operation_definition.node.ty)?;
+            let operation = &operation_definition.node;
+            write_description(&mut output, &operation.description)?;
+            write!(output, "{} ", operation.ty)?;
             if let Some(name) = name {
-                write!(&mut output, "{}", name)?;
-
-                if !operation_definition.node.variable_definitions.is_empty() {
-                    output.push('(');
-                    for (idx, variable_definition) in operation_definition
-                        .node
-                        .variable_definitions
-                        .iter()
-                        .enumerate()
-                    {
-                        if idx > 0 {
-                            output.push_str(", ");
-                        }
-                        write!(
-                            output,
-                            "${}: {}",
-                            variable_definition.node.name.node,
-                            variable_definition.node.var_type.node
-                        )?;
-                        if let Some(default_value) = &variable_definition.node.default_value {
-                            write!(output, " = {}", default_value.node)?;
-                        }
+                output.push_str(name);
+            }
+            if !operation.variable_definitions.is_empty() {
+                output.push('(');
+                for (idx, definition) in operation.variable_definitions.iter().enumerate() {
+                    let definition = &definition.node;
+                    if idx > 0 {
+                        output.push_str(", ");
                     }
-                    output.push(')');
+                    write_description(&mut output, &definition.description)?;
+                    write!(
+                        output,
+                        "${}: {}",
+                        definition.name.node, definition.var_type.node
+                    )?;
+                    if let Some(default_value) = &definition.default_value {
+                        write!(output, " = {}", default_value.node)?;
+                    }
                 }
-
+                output.push(')');
+            }
+            if name.is_some() || !operation.variable_definitions.is_empty() {
                 output.push(' ');
             }
             let root_type = match operation_definition.node.ty {
@@ -87,9 +86,10 @@ impl Registry {
         parent_type: Option<&MetaType>,
         fragment_definition: &FragmentDefinition,
     ) -> FmtResult {
+        write_description(output, &fragment_definition.description)?;
         write!(
             output,
-            "fragment {} on {}",
+            "fragment {} on {} ",
             name, fragment_definition.type_condition.node.on.node
         )?;
         self.stringify_selection_set(
@@ -98,7 +98,7 @@ impl Registry {
             &fragment_definition.selection_set.node,
             parent_type,
         )?;
-        output.push_str("}\n\n");
+        output.push_str("\n\n");
         Ok(())
     }
 
@@ -218,6 +218,13 @@ impl Registry {
     }
 }
 
+fn write_description(output: &mut String, description: &Option<Positioned<String>>) -> FmtResult {
+    match description {
+        Some(description) => write!(output, "\"{}\" ", escape_string(&description.node)),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::diverging_sub_expression)]
 mod tests {
@@ -263,6 +270,27 @@ mod tests {
                 .unwrap(),
             r#"query Abc($a: Int) { value(input: 10) }"#
         );
+    }
+
+    #[test]
+    fn test_stringify_descriptions() {
+        let text = |query: &str| {
+            Registry::default()
+                .stringify_exec_doc(&Default::default(), &parse_query(query).unwrap())
+                .unwrap()
+        };
+        let query = concat!(
+            "\"A \\\"fragment\\\"\" fragment F on Query { a }\n\n",
+            "\"An operation\" query A(\"A variable\" $a: Int = 1, $b: Int) { ... F }",
+        );
+        assert_eq!(text(query), query);
+        // It is read as it was written.
+        assert_eq!(text(&text(query)), query);
+        assert_eq!(
+            text("\"\"\"\n  One\n  two\n\"\"\" query (\"b\" $a: Int) { a }"),
+            "\"One\\ntwo\" query (\"b\" $a: Int) { a }"
+        );
+        assert_eq!(text("{ a }"), "query { a }");
     }
 
     #[test]

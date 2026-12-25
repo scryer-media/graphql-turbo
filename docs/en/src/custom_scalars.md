@@ -30,6 +30,20 @@ impl ScalarType for StringNumber {
 }
 ```
 
+## Integers that need more than 32 bits
+
+`Int` is a signed integer of 32 bits, also where the Rust type is an `i64` or a `u64`. A `NewType` with a name is a scalar of
+its own that takes all values of the type in it:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+#[derive(NewType)]
+#[graphql(name = "Long")]
+struct Long(i64);
+```
+
 ## Use `scalar!` macro to define scalar
 
 If your type implemented `serde::Serialize` and `serde::Deserialize`, then you can use this macro to define a scalar more simply.

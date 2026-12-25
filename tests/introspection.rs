@@ -40,7 +40,12 @@ impl Square {
 }
 
 #[derive(Clone, Debug, Interface)]
-#[graphql(field(name = "scale", ty = "TestInterface", arg(name = "s", ty = "f32")))]
+#[graphql(field(
+    name = "scale",
+    ty = "TestInterface",
+    deprecation = "Not for all shapes",
+    arg(name = "s", ty = "f32")
+))]
 enum TestInterface {
     Circle(Circle),
     Square(Square),
@@ -782,7 +787,7 @@ pub async fn test_introspection_interface() {
             name
             description
             possibleTypes { name }
-            fields { name }
+            fields(includeDeprecated: true) { name }
         }
    }
    "#;
@@ -1662,9 +1667,12 @@ pub async fn test_introspection_directives() {
             {
               "name": "reason",
               "type": {
-                "kind": "SCALAR",
-                "name": "String",
-                "ofType": null
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String"
+                }
               },
               "defaultValue": "\"No longer supported\""
             }
@@ -1746,4 +1754,37 @@ pub async fn test_introspection_directives() {
     let res = schema.execute(query).await.into_result().unwrap().data;
 
     assert_eq!(res, res_json);
+}
+
+/// The scalars that every schema has are those that the schema uses.
+#[tokio::test]
+async fn test_introspection_builtin_scalars() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn a(&self) -> f64 {
+            1.0
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = r#"{
+        __schema { types { name } }
+        float: __type(name: "Float") { name }
+        int: __type(name: "Int") { name }
+    }"#;
+    let data = schema.execute(query).await.into_result().unwrap().data;
+    let data = data.into_json().unwrap();
+    let names: Vec<_> = data["__schema"]["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|ty| ty["name"].as_str().unwrap())
+        .filter(|name| !name.starts_with("__"))
+        .collect();
+    // The directives and introspection itself use two of them.
+    assert_eq!(names, ["Boolean", "Float", "Query", "String"]);
+    assert_eq!(data["float"]["name"], "Float");
+    assert!(data["int"].is_null());
 }

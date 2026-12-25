@@ -92,6 +92,8 @@ enum OperationsIterInner<'a> {
 /// [Reference](https://spec.graphql.org/October2021/#OperationDefinition).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OperationDefinition {
+    /// What it is for, if the document says so. It changes nothing.
+    pub description: Option<Positioned<String>>,
     /// The type of operation.
     pub ty: OperationType,
     /// The variable definitions.
@@ -108,6 +110,8 @@ pub struct OperationDefinition {
 /// [Reference](https://spec.graphql.org/October2021/#VariableDefinition).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VariableDefinition {
+    /// What it is for, if the document says so. It changes nothing.
+    pub description: Option<Positioned<String>>,
     /// The name of the variable, without the preceding `$`.
     pub name: Positioned<Name>,
     /// The type of the variable.
@@ -260,6 +264,8 @@ pub struct InlineFragment {
 /// [Reference](https://spec.graphql.org/October2021/#FragmentDefinition).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FragmentDefinition {
+    /// What it is for, if the document says so. It changes nothing.
+    pub description: Option<Positioned<String>>,
     /// The type this fragment operates on.
     pub type_condition: Positioned<TypeCondition>,
     /// Directives in the fragment.

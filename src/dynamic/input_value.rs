@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
-    Context, Name, ServerResult, Value,
+    Context, ErrorCode, Name, ServerError, ServerResult, Value,
     dynamic::{ObjectAccessor, Schema, Type, TypeRef},
     registry::{Deprecation, MetaInputValue},
 };
@@ -87,50 +87,56 @@ pub(crate) fn coerce_arguments(
             args.insert(name.node.clone(), value);
         }
     }
-    add_defaults(schema, definitions, &mut args, &mut Vec::new());
-    Ok(ObjectAccessor(Cow::Owned(args)))
+    match add_defaults(schema, definitions, &mut args) {
+        Ok(()) => Ok(ObjectAccessor(Cow::Owned(args))),
+        Err(OneOfError(name)) => Err(ctx.set_error_path(ServerError::coded(
+            ErrorCode::BadUserInput,
+            format!(
+                "Oneof input object \"{name}\" needs exactly one field, and that must not be null"
+            ),
+            Some(ctx.item.pos),
+        ))),
+    }
 }
 
-/// `within` has the fields whose defaults are being completed. One that leads to
-/// itself is not completed again.
+/// An input object with this name does not have the one field it needs. Validation
+/// refuses that, but it does not know the values of variables.
+struct OneOfError<'a>(&'a str);
+
+/// This ends: no default of a schema leads to itself.
 fn add_defaults<'a>(
     schema: &'a Schema,
     definitions: &'a IndexMap<String, InputValue>,
     values: &mut IndexMap<Name, Value>,
-    within: &mut Vec<&'a InputValue>,
-) {
+) -> Result<(), OneOfError<'a>> {
     for (name, definition) in definitions {
         if let Some(value) = values.get_mut(name.as_str()) {
-            complete_value(schema, &definition.ty, value, within);
+            complete_value(schema, &definition.ty, value)?;
         } else if let Some(default) = &definition.default_value {
             let mut value = default.clone();
-            if !within.iter().any(|it| std::ptr::eq(*it, definition)) {
-                within.push(definition);
-                complete_value(schema, &definition.ty, &mut value, within);
-                within.pop();
-            }
+            complete_value(schema, &definition.ty, &mut value)?;
             values.insert(Name::new(name), value);
         }
     }
+    Ok(())
 }
 
 fn complete_value<'a>(
     schema: &'a Schema,
     ty: &'a TypeRef,
     value: &mut Value,
-    within: &mut Vec<&'a InputValue>,
-) {
+) -> Result<(), OneOfError<'a>> {
     match (ty, value) {
-        (TypeRef::NonNull(ty), value) => complete_value(schema, ty, value, within),
+        (TypeRef::NonNull(ty), value) => complete_value(schema, ty, value)?,
         (_, Value::Null) => {}
         (TypeRef::List(ty), Value::List(items)) => {
             for item in items {
-                complete_value(schema, ty, item, within);
+                complete_value(schema, ty, item)?;
             }
         }
         (TypeRef::List(ty), value) => {
             // A single value is a list with that value.
-            complete_value(schema, ty, value, within);
+            complete_value(schema, ty, value)?;
             *value = Value::List(vec![std::mem::take(value)]);
         }
         (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::ID => {
@@ -138,9 +144,13 @@ fn complete_value<'a>(
         }
         (TypeRef::Named(name), Value::Object(values)) => {
             if let Some(Type::InputObject(object)) = schema.0.types.get(name.as_ref()) {
-                add_defaults(schema, &object.fields, values, within);
+                if object.oneof && (values.len() != 1 || values[0] == Value::Null) {
+                    return Err(OneOfError(&object.name));
+                }
+                add_defaults(schema, &object.fields, values)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }

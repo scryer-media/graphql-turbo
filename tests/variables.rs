@@ -811,3 +811,85 @@ async fn test_every_position_of_a_variable_is_checked() {
     assert_eq!(extensions.get("variable"), Some(&value!("c")));
     assert_eq!(extensions.get("path"), Some(&value!([])));
 }
+
+/// The items of a list of lists that are given as single values are lists with that
+/// value, whether they are in the document or in a variable.
+#[tokio::test]
+pub async fn test_single_values_in_lists_of_lists() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn lists(&self, of: Option<Vec<Option<Vec<Option<i32>>>>>) -> String {
+            format!("{of:?}").replace("Some", "")
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    for (given, expected) in [
+        ("[1, 2, 3]", "([([(1)]), ([(2)]), ([(3)])])"),
+        ("1", "([([(1)])])"),
+        ("[1, null, 3]", "([([(1)]), None, ([(3)])])"),
+        ("[[1], [2, 3]]", "([([(1)]), ([(2), (3)])])"),
+        ("null", "None"),
+    ] {
+        let response = schema.execute(format!("{{ lists(of: {given}) }}")).await;
+        assert_eq!(
+            response.into_result().unwrap().data,
+            value!({ "lists": expected })
+        );
+        let variables = Variables::from_value(value!({
+            "v": graphql_turbo::parser::parse_const_value(given).unwrap()
+        }));
+        let response = schema
+            .execute(Request::new("query($v: [[Int]]) { lists(of: $v) }").variables(variables))
+            .await;
+        assert_eq!(
+            response.into_result().unwrap().data,
+            value!({ "lists": expected })
+        );
+    }
+}
+
+/// A nullable variable with a default may be in the field of a oneof input object.
+/// Null is then an error of the field that has the argument.
+#[tokio::test]
+pub async fn test_null_for_a_oneof_field() {
+    #[derive(OneofObject)]
+    enum By {
+        Id(i32),
+        Name(String),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn find(&self, by: By) -> Option<String> {
+            Some(match by {
+                By::Id(id) => id.to_string(),
+                By::Name(name) => name,
+            })
+        }
+
+        async fn other(&self) -> i32 {
+            1
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = "query($id: Int = 7) { find(by: { id: $id }) other }";
+    let response = schema.execute(query).await.into_result().unwrap();
+    assert_eq!(response.data, value!({ "find": "7", "other": 1 }));
+
+    let request = Request::new(query).variables(Variables::from_value(value!({ "id": null })));
+    let response = schema.execute(request).await;
+    assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
+    assert_eq!(response.errors[0].path, [PathSegment::Field("find".into())]);
+    assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+
+    let response = schema
+        .execute("query($id: Int) { find(by: { id: $id }) }")
+        .await;
+    assert!(response.is_request_error());
+}

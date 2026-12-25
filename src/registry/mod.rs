@@ -1320,7 +1320,7 @@ impl Registry {
                             "A reason for why it is deprecated, formatted using Markdown syntax"
                                 .into(),
                         ),
-                        ty: "String".into(),
+                        ty: "String!".into(),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: Some(r#""No longer supported""#.into()),
                         visible: None,
@@ -2200,7 +2200,7 @@ impl Registry {
             .values()
             .filter_map(|ty| {
                 let name = ty.name();
-                if is_system_type(name) || visible_types.contains(name) {
+                if name.starts_with("__") || visible_types.contains(name) {
                     Some(name)
                 } else {
                     None

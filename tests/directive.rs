@@ -273,7 +273,7 @@ pub async fn test_includes_deprecated_directive() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
-    assert!(schema.sdl().contains(
+    assert!(sdl(&schema).contains(
         r#"
 """
 Marks an element of a GraphQL schema as no longer supported.
@@ -282,7 +282,7 @@ directive @deprecated(
 	"""
 	A reason for why it is deprecated, formatted using Markdown syntax
 	"""
-	reason: String = "No longer supported"
+	reason: String! = "No longer supported"
 ) on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE"#,
     ))
 }
@@ -312,7 +312,7 @@ pub async fn test_includes_specified_by_directive() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
-    assert!(schema.sdl().contains(
+    assert!(sdl(&schema).contains(
         r#"directive @specifiedBy(
 	"""
 	URL that specifies the behavior of this scalar.
@@ -341,5 +341,18 @@ pub async fn test_includes_one_of_directive() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
-    assert!(schema.sdl().contains(r#"directive @oneOf on INPUT_OBJECT"#))
+    assert!(sdl(&schema).contains(r#"directive @oneOf on INPUT_OBJECT"#))
+}
+
+/// With the directives that every schema has, which are not in the SDL otherwise.
+fn sdl(schema: &Schema<impl ObjectType + 'static, EmptyMutation, EmptySubscription>) -> String {
+    let without = schema.sdl();
+    for name in ["skip", "include", "deprecated", "specifiedBy", "oneOf"] {
+        assert!(!without.contains(&format!("directive @{name}")), "{name}");
+    }
+    let with = schema.sdl_with_options(SDLExportOptions::new().include_builtin_directives());
+    for name in ["skip", "include", "deprecated", "specifiedBy", "oneOf"] {
+        assert!(with.contains(&format!("directive @{name}")), "{name}");
+    }
+    with
 }

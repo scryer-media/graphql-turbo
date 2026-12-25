@@ -243,7 +243,6 @@ fn collect_field<'a>(
     fields.push(
         async move {
             let ctx_field = ctx.with_field(field);
-            let arguments = coerce_arguments(schema, &ctx_field, &field_def.arguments)?;
 
             let resolve_info = ResolveInfo {
                 path_node: ctx_field.path_node.as_ref().unwrap(),
@@ -255,6 +254,7 @@ fn collect_field<'a>(
                 field: &field.node,
             };
             let resolve_fut = async {
+                let arguments = coerce_arguments(schema, &ctx_field, &field_def.arguments)?;
                 let field_future = (field_def.resolver_fn)(ResolverContext {
                     ctx: &ctx_field,
                     args: arguments,

@@ -17,8 +17,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
     let mut fragments: HashMap<Name, Positioned<FragmentDefinition>> = HashMap::new();
 
     loop {
-        // Descriptions are for whoever reads the document.
-        let is_described = cursor.description()?.is_some();
+        let description = cursor.description()?;
         let pos = cursor.pos();
         let ty = match cursor.peek_word() {
             "query" => OperationType::Query,
@@ -26,7 +25,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
             "subscription" => OperationType::Subscription,
             "fragment" => {
                 cursor.word()?;
-                let (name, fragment) = cursor.fragment_definition()?;
+                let (name, fragment) = cursor.fragment_definition(description)?;
                 match fragments.entry(name) {
                     hash_map::Entry::Occupied(first) => {
                         return Err(Error::FragmentDuplicated {
@@ -44,11 +43,11 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
                 }
                 continue;
             }
-            _ if !is_described && cursor.peek() == Some(b'{') => OperationType::Query,
+            _ if description.is_none() && cursor.peek() == Some(b'{') => OperationType::Query,
             _ => return Err(cursor.unexpected(Expected::ExecutableDefinition)),
         };
 
-        let (name, definition) = cursor.operation_definition(ty)?;
+        let (name, definition) = cursor.operation_definition(ty, description)?;
         let operation = Positioned::new(definition, pos);
         // The first of the operations that cannot be there next to this one.
         let other = match name {
@@ -103,6 +102,7 @@ impl Cursor<'_> {
     fn operation_definition(
         &mut self,
         ty: OperationType,
+        description: Option<Positioned<String>>,
     ) -> Result<(Option<Name>, OperationDefinition)> {
         let mut name = None;
         let mut variable_definitions = Vec::new();
@@ -116,6 +116,7 @@ impl Cursor<'_> {
             directives = self.directives(Variables::Allowed)?;
         }
         let definition = OperationDefinition {
+            description,
             ty,
             variable_definitions,
             directives: directives.into(),
@@ -124,7 +125,10 @@ impl Cursor<'_> {
         Ok((name, definition))
     }
 
-    fn fragment_definition(&mut self) -> Result<(Name, FragmentDefinition)> {
+    fn fragment_definition(
+        &mut self,
+        description: Option<Positioned<String>>,
+    ) -> Result<(Name, FragmentDefinition)> {
         if self.peek_word() == "on" {
             return Err(self.reserved_name());
         }
@@ -133,6 +137,7 @@ impl Cursor<'_> {
         self.expect_keyword("on")?;
         let on = self.name()?;
         let definition = FragmentDefinition {
+            description,
             type_condition: Positioned::new(TypeCondition { on }, pos),
             directives: self.directives(Variables::Allowed)?.into(),
             selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
@@ -145,13 +150,14 @@ impl Cursor<'_> {
     }
 
     fn variable_definition(&mut self) -> Result<Positioned<VariableDefinition>> {
-        self.description()?;
+        let description = self.description()?;
         let pos = self.pos();
         let name = self.variable()?;
         self.expect(b':')?;
         let var_type = self.ty()?;
         let default_value = self.default_value()?;
         let definition = VariableDefinition {
+            description,
             name,
             var_type,
             directives: self.directives(Variables::Refused)?.into(),

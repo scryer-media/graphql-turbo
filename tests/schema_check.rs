@@ -499,6 +499,102 @@ fn input_objects_that_have_themselves_in_them() {
 }
 
 #[test]
+fn a_field_that_only_the_object_deprecates() {
+    let types = |object: Field, interface: InterfaceField| {
+        types![
+            Interface::new("I").field(interface),
+            Object::new("T").implement("I").field(object),
+        ]
+    };
+    let of_interface = || InterfaceField::new("a", ty("Int"));
+    invalid!(
+        types(field("a", "Int").deprecation(Some("no")), of_interface()),
+        DeprecatedImplementation {
+            at: "T.a",
+            of: "I.a"
+        }
+    );
+    for types in [
+        types(
+            field("a", "Int").deprecation(None),
+            of_interface().deprecation(Some("no")),
+        ),
+        types(field("a", "Int"), of_interface().deprecation(None)),
+    ] {
+        assert!(builder(types).finish().is_ok());
+    }
+    // An interface that implements another one has the same rule.
+    invalid!(
+        types![
+            Interface::new("I").field(of_interface()),
+            Interface::new("J")
+                .implement("I")
+                .field(of_interface().deprecation(None)),
+        ],
+        DeprecatedImplementation {
+            at: "J.a",
+            of: "I.a"
+        }
+    );
+}
+
+#[test]
+fn defaults_that_need_themselves() {
+    let of = |name: &str, to: &str, default: Value| {
+        InputObject::new(name)
+            .field(input("x", "Int"))
+            .field(input("to", to).default_value(default))
+    };
+    invalid!(
+        types![of("A", "A", value!({}))],
+        EndlessDefault { at: "A.to" }
+    );
+    invalid!(
+        types![of("A", "[[A!]]", value!([[{ "x": 1 }]]))],
+        EndlessDefault { at: "A.to" }
+    );
+    invalid!(
+        types![
+            of("A", "B", value!({})),
+            of("B", "C", value!({ "x": 2 })),
+            of("C", "B", value!({}))
+        ],
+        EndlessDefault { at: "B.to" }
+    );
+    // The object in it is the one that leaves the field out.
+    invalid!(
+        types![of("A", "A", value!({ "to": {} }))],
+        EndlessDefault { at: "A.to" }
+    );
+    for types in [
+        vec![of("A", "A", value!({ "to": null }))],
+        vec![of("A", "A", value!({ "to": { "to": null } }))],
+        vec![of("A", "[A!]", value!([]))],
+        vec![of("A", "B", value!({})), of("B", "A", value!(null))],
+        vec![
+            of("A", "B", value!({})),
+            InputObject::new("B").field(input("to", "A")),
+        ],
+    ] {
+        let types = types.into_iter().map(Type::from);
+        assert_eq!(builder(types).finish().map(|_| ()), Ok(()));
+    }
+
+    // Each default leaves out two that both lead to the next.
+    let last = 20_000;
+    let types = (0..last)
+        .map(|i| {
+            let next = format!("I{}", i + 1);
+            InputObject::new(format!("I{i}"))
+                .field(input("a", &next).default_value(value!({})))
+                .field(input("b", &next).default_value(value!({})))
+        })
+        .chain([InputObject::new(format!("I{last}")).field(input("a", "Int"))])
+        .map(Type::from);
+    assert!(builder(types).finish().is_ok());
+}
+
+#[test]
 fn long_chains_of_input_objects() {
     // Each has two fields of the next: two to the power of their number of ways.
     let last = 20_000;

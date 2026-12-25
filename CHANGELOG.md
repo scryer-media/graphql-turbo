@@ -394,9 +394,18 @@ follows the specification now:
   refused for an argument of type `Int!`, and a `$v: String` for one of type `ID`.
   The rule was there, but did not run. Clients that declare such a variable have
   to declare it with the type of the argument.
-- A variable in the field of a oneof input object has to be of a non-null type,
-  even if it has a default or a value: `$id: Int!` and not `$id: Int` for
-  `{ id: $id }`.
+- `Int` is a signed integer of 32 bits, whatever the Rust type of the argument is.
+  A value outside -2147483648 to 2147483647 is refused in the document, in the
+  variables and as a default in the schema, where an `i64` or a `u64` took it
+  before. For larger numbers, use a scalar of your own instead:
+  `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`. Clients then
+  declare their variables as `Long`. Scalars with another name are not affected.
+- A variable in the field of a oneof input object has to be of a non-null type or
+  have a default that is not null: `$id: Int!` and not `$id: Int` for
+  `{ id: $id }`. If null is given for one with a default, that is an error of the
+  field that has the argument.
+- An argument that a field of a dynamic schema cannot take when it runs is an error
+  of that field, which is null if it may be. It left no data at all.
 - A string is refused for an enum in a document: `SIT` and not `"SIT"`. In the
   JSON of the variables an enum is a string as before.
 - A value that is not an object is refused for an input object by validation. It
@@ -440,8 +449,10 @@ follows the specification now:
   with nothing in them; roots that are the same type; an interface that does not
   exist; an interface that a type implements through another one, but does not
   name; an argument whose type is not that of the interface; a default that is not
-  of its type, such as a string for an enum; and a required argument or input field
-  that is deprecated. A field may return a member of the union, or a type that
+  of its type, such as a string for an enum; a default that needs itself, as it
+  leaves out a field whose default leads back; a required argument or input field
+  that is deprecated; and a deprecated field if that of the interface is not:
+  deprecate it in the interface too. A field may return a member of the union, or a type that
   implements the interface, that the field of its interface returns, which was
   refused before.
 - An error in the stream of a subscription field of a dynamic schema is that of
@@ -481,12 +492,18 @@ follows the specification now:
 - Directives and arguments of directives that are not visible are not in
   introspection. The fields of the introspection types have the order of the
   specification.
+- `Int`, `Float` and `ID` are in introspection only if the schema uses them.
+- `reason` of `@deprecated` is a `String!`.
+- The definitions of the directives that every schema has, which are `@skip`,
+  `@include`, `@deprecated`, `@specifiedBy` and `@oneOf`, are no longer in the SDL.
+  `SDLExportOptions::include_builtin_directives` writes all of them, for tools that
+  do not know them.
+- The SDL has no `schema` block if the root types are `Query`, `Mutation` and
+  `Subscription`, no other type has one of these names, and the schema has no
+  description.
 - The SDL has the descriptions, deprecations and directives of the arguments of
-  directives, those of `@skip`, `@include`, `@deprecated` and `@specifiedBy` too,
-  and `@specifiedBy(url: …)` on scalars. `SDLExportOptions::include_specified_by`,
+  directives, and `@specifiedBy(url: …)` on scalars. `SDLExportOptions::include_specified_by`,
   which asked for that, is removed.
-- `directive @deprecated` is in the SDL whenever something is deprecated. It was
-  missing if only arguments, input fields or fields of interfaces were.
 - A description that a block string cannot hold, such as one that begins with
   spaces or has control characters, is a string with escapes in the SDL. Reading
   the SDL gives the same descriptions.
@@ -562,7 +579,13 @@ Documents that are read differently:
 - An empty list of variables, as in `query () { a }`, is refused.
 - A field that an input object has twice is refused, with
   `Error::InputFieldDuplicated`. The last one counted before.
-- Operations, fragments and variables may have a description. It is read past.
+- Operations, fragments and variables may have a description, which changes
+  nothing. It is the new field `description` of `OperationDefinition`,
+  `FragmentDefinition` and `VariableDefinition`, and
+  `ExtensionContext::stringify_execute_doc` writes it.
+- `ExtensionContext::stringify_execute_doc` writes a space before the selections of
+  a fragment, and no longer writes its closing brace twice. It writes the
+  variables of an operation without a name, which it left out.
 - `extend interface A implements B` needs nothing else after it.
 - `DirectiveDefinition::is_repeatable` is only true for directives that are
   `repeatable`.

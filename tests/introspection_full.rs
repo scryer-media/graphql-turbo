@@ -602,7 +602,7 @@ fn directives() -> Json {
             vec![input(
                 "reason",
                 Some("A reason for why it is deprecated, formatted using Markdown syntax"),
-                scalar("String"),
+                non_null(scalar("String")),
                 Some("\"No longer supported\""),
             )],
         ),

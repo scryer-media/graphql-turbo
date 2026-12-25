@@ -8,6 +8,7 @@ use std::{
 use indexmap::{IndexMap, IndexSet};
 
 use crate::{
+    Value as ConstValue,
     parser::{parse_const_value, types::OperationType},
     registry::{Deprecation, MetaField, MetaInputValue, MetaType, MetaTypeName, Registry},
     validation::invalid_default,
@@ -175,6 +176,13 @@ pub enum SchemaError {
         /// The argument or input field.
         at: String,
     },
+    /// A field is deprecated, and that of its interface is not.
+    DeprecatedImplementation {
+        /// The field.
+        at: String,
+        /// The field of the interface.
+        of: String,
+    },
     /// The default of an argument or input field is not of its type.
     InvalidDefault {
         /// The argument or input field.
@@ -190,6 +198,12 @@ pub enum SchemaError {
     /// An input object that has to have itself in it.
     EndlessInputObject {
         /// The field that leads back to it.
+        at: String,
+    },
+    /// The default of an input field, with those of the input objects in it, has
+    /// itself in it.
+    EndlessDefault {
+        /// The input field.
         at: String,
     },
     /// A directive that can be nowhere.
@@ -290,6 +304,9 @@ impl Display for SchemaError {
                 )
             }
             Self::DeprecatedRequired { at } => write!(f, "\"{at}\" is required and deprecated"),
+            Self::DeprecatedImplementation { at, of } => {
+                write!(f, "Field \"{at}\" is deprecated, but \"{of}\" is not")
+            }
             Self::InvalidDefault { at, value } => {
                 write!(f, "The default {value} of \"{at}\" is not of its type")
             }
@@ -300,6 +317,10 @@ impl Display for SchemaError {
             Self::EndlessInputObject { at } => write!(
                 f,
                 "\"{at}\" leads back to its input object through fields that are all required"
+            ),
+            Self::EndlessDefault { at } => write!(
+                f,
+                "The default of \"{at}\" needs itself, as it leaves out a field with a default"
             ),
             Self::NoLocations { at } => write!(f, "\"{at}\" has no locations"),
         }
@@ -405,7 +426,8 @@ impl Registry {
                 self.check_type(name, ty)?;
             }
         }
-        self.check_input_cycles()
+        self.check_input_cycles()?;
+        self.check_default_cycles()
     }
 
     fn check_roots(&self) -> Result {
@@ -667,6 +689,12 @@ impl Registry {
                 expected: expected.ty.clone(),
             });
         }
+        if field.deprecation.is_deprecated() && !expected.deprecation.is_deprecated() {
+            return Err(SchemaError::DeprecatedImplementation {
+                at: at.to_string(),
+                of: of.to_string(),
+            });
+        }
         Ok(())
     }
 
@@ -742,7 +770,103 @@ impl Registry {
         }
         Ok(())
     }
+
+    /// `InputObjectDefaultValueHasCycle` for all input objects.
+    ///
+    /// The default of a field leads to those of the fields that it leaves out. Each
+    /// is gone into once.
+    fn check_default_cycles(&self) -> Result {
+        // Whether all that a default leads to is known to end.
+        let mut ends: HashMap<Coordinate<'_>, bool> = HashMap::new();
+        for (name, ty) in &self.types {
+            let MetaType::InputObject { input_fields, .. } = ty else {
+                continue;
+            };
+            for field in input_fields.values() {
+                let coordinate = (name.as_str(), field.name.as_str());
+                if field.default_value.is_none() || ends.contains_key(&coordinate) {
+                    continue;
+                }
+                let next = self.next_defaults(field);
+                if next.is_empty() {
+                    continue;
+                }
+                let mut path = vec![(coordinate, next)];
+                ends.insert(coordinate, false);
+                while let Some((coordinate, rest)) = path.last_mut() {
+                    let Some((ty, field)) = rest.pop() else {
+                        ends.insert(*coordinate, true);
+                        path.pop();
+                        continue;
+                    };
+                    let coordinate = (ty, field.name.as_str());
+                    match ends.get(&coordinate) {
+                        Some(true) => {}
+                        Some(false) => {
+                            return Err(SchemaError::EndlessDefault {
+                                at: At::ty(ty).member(&field.name).to_string(),
+                            });
+                        }
+                        None => {
+                            ends.insert(coordinate, false);
+                            path.push((coordinate, self.next_defaults(field)));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The fields with a default that the default of this one leaves out, and the
+    /// input objects they are in.
+    fn next_defaults<'a>(
+        &'a self,
+        field: &'a MetaInputValue,
+    ) -> Vec<(&'a str, &'a MetaInputValue)> {
+        let mut found = Vec::new();
+        if let Some(default) = &field.default_value
+            // Without an object in it there is nothing that it can leave out.
+            && default.contains('{')
+            && let Ok(default) = parse_const_value(default)
+        {
+            self.find_defaults(&field.ty, &default, &mut found);
+        }
+        found
+    }
+
+    fn find_defaults<'a>(
+        &'a self,
+        ty: &'a str,
+        value: &ConstValue,
+        found: &mut Vec<(&'a str, &'a MetaInputValue)>,
+    ) {
+        match value {
+            ConstValue::List(items) => {
+                for item in items {
+                    self.find_defaults(ty, item, found);
+                }
+            }
+            ConstValue::Object(values) => {
+                let name = MetaTypeName::concrete_typename(ty);
+                let Some(MetaType::InputObject { input_fields, .. }) = self.types.get(name) else {
+                    return;
+                };
+                for field in input_fields.values() {
+                    match values.get(field.name.as_str()) {
+                        Some(value) => self.find_defaults(&field.ty, value, found),
+                        None if field.default_value.is_some() => found.push((name, field)),
+                        None => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
+
+/// An input object and one of its fields.
+type Coordinate<'a> = (&'a str, &'a str);
 
 fn is_required(value: &MetaInputValue) -> bool {
     value.default_value.is_none() && MetaTypeName::create(&value.ty).is_non_null()

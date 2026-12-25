@@ -387,14 +387,13 @@ async fn a_variable_in_a_one_of_is_not_nullable() {
     let query = "query($id: Int!) { find(by: { id: $id }) }";
     assert!(search(query, id()).await.is_empty());
 
-    // It is refused whether or not it has a value, and with a default too.
+    // It is refused whether or not it has a value, but not with a default.
     let query = "query($id: Int) { find(by: { id: $id }) }";
     let expected = [format!("1:7 1:19 {}", message("Int"))];
     assert_eq!(search(query, id()).await, expected);
     assert_eq!(search(query, none()).await, expected);
     let query = "query($id: Int = 1) { find(by: { id: $id }) }";
-    let expected = [format!("1:7 1:23 {}", message("Int"))];
-    assert_eq!(search(query, none()).await, expected);
+    assert!(search(query, none()).await.is_empty());
 
     // In a list, in one object that stands for a list, and through a fragment.
     let query = "query($id: Int) { filter(filters: [{ by: { id: $id } }]) }";

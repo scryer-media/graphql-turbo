@@ -6,6 +6,7 @@ use crate::{
 };
 
 const SYSTEM_SCALARS: &[&str] = &["Int", "Float", "String", "Boolean", "ID"];
+const BUILTIN_DIRECTIVES: &[&str] = &["skip", "include", "deprecated", "specifiedBy", "oneOf"];
 const FEDERATION_SCALARS: &[&str] = &["Any"];
 
 /// Options for SDL export
@@ -19,6 +20,7 @@ pub struct SDLExportOptions {
     compose_directive: bool,
     use_space_ident: bool,
     indent_width: u8,
+    builtin_directives: bool,
 }
 
 impl Default for SDLExportOptions {
@@ -32,6 +34,7 @@ impl Default for SDLExportOptions {
             compose_directive: false,
             use_space_ident: false,
             indent_width: 2,
+            builtin_directives: false,
         }
     }
 }
@@ -109,6 +112,16 @@ impl SDLExportOptions {
         }
     }
 
+    /// Write the definitions of the directives that every schema has, such as
+    /// `@skip` and `@deprecated`, for a reader that does not know them.
+    #[must_use]
+    pub fn include_builtin_directives(self) -> Self {
+        Self {
+            builtin_directives: true,
+            ..self
+        }
+    }
+
     /// Set the number of spaces to use for each indentation level (default: 2).
     /// Only applies when `use_space_indent` is true
     pub fn indent_width(self, width: u8) -> Self {
@@ -139,32 +152,7 @@ impl Registry {
         }
 
         self.directives.values().for_each(|directive| {
-            // Filter out deprecated directive from SDL if it is not used
-            if directive.name == "deprecated" && !self.has_deprecated() {
-                return;
-            }
-
-            // Filter out specifiedBy directive from SDL if it is not used
-            if directive.name == "specifiedBy"
-                && !self.types.values().any(|ty| {
-                    matches!(
-                        ty,
-                        MetaType::Scalar {
-                            specified_by_url: Some(_),
-                            ..
-                        }
-                    )
-                })
-            {
-                return;
-            }
-
-            // Filter out oneOf directive from SDL if it is not used
-            if directive.name == "oneOf"
-                && !self
-                    .types
-                    .values()
-                    .any(|ty| matches!(ty, MetaType::InputObject { oneof: true, .. }))
+            if BUILTIN_DIRECTIVES.contains(&directive.name.as_str()) && !options.builtin_directives
             {
                 return;
             }
@@ -213,34 +201,14 @@ impl Registry {
         sdl
     }
 
-    /// Whether anything in the schema is deprecated.
-    fn has_deprecated(&self) -> bool {
-        fn any<'a>(mut values: impl Iterator<Item = &'a MetaInputValue>) -> bool {
-            values.any(|value| value.deprecation.is_deprecated())
-        }
-
-        self.types.values().any(|ty| match ty {
-            MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => fields
-                .values()
-                .any(|field| field.deprecation.is_deprecated() || any(field.args.values())),
-            MetaType::Enum { enum_values, .. } => enum_values
-                .values()
-                .any(|value| value.deprecation.is_deprecated()),
-            MetaType::InputObject { input_fields, .. } => any(input_fields.values()),
-            MetaType::Scalar { .. } | MetaType::Union { .. } => false,
-        }) || self
-            .directives
-            .values()
-            .any(|directive| any(directive.args.values()))
-    }
-
-    /// Writes the schema definition. A subgraph has one only if it says something
-    /// that its other definitions do not.
+    /// Writes the schema definition, if it says something that the other
+    /// definitions do not.
     fn export_schema(&self, sdl: &mut String, options: &SDLExportOptions) {
         let query = Some(self.query_type.as_str());
         let mutation = self.mutation_type.as_deref();
         let mut subscription = self.subscription_type.as_deref();
-        if options.federation && !self.federation_subscription {
+        let has_subscription = !options.federation || self.federation_subscription;
+        if !has_subscription {
             subscription = None;
         }
         let mut roots = vec![
@@ -250,13 +218,22 @@ impl Registry {
         ];
         if options.federation {
             roots.retain(|(_, _, name)| name.is_none_or(|name| !self.is_empty_query(name)));
-            let is_implied = self.description.is_none()
-                && roots
-                    .iter()
-                    .all(|(_, default, name)| name.is_none_or(|name| name == *default));
-            if is_implied || roots.iter().all(|(_, _, name)| name.is_none()) {
+            if roots.iter().all(|(_, _, name)| name.is_none()) {
                 return;
             }
+        }
+        // Another type with the name of a root would be taken for it.
+        let is_other_type = |name: &str| {
+            self.types.contains_key(name)
+                && (has_subscription || self.subscription_type.as_deref() != Some(name))
+        };
+        let is_implied = self.description.is_none()
+            && roots.iter().all(|(_, default, name)| match name {
+                Some(name) => name == default,
+                None => !is_other_type(default),
+            });
+        if is_implied {
+            return;
         }
 
         if let Some(description) = &self.description {
@@ -860,7 +837,7 @@ fn write_requires_scopes(sdl: &mut String, requires_scopes: &[String]) {
     .ok();
 }
 
-fn escape_string(s: &str) -> String {
+pub(super) fn escape_string(s: &str) -> String {
     let mut res = String::new();
 
     for c in s.chars() {
@@ -977,9 +954,6 @@ extend schema @link(
     #[test]
     fn test_type_directive_sdl_without_federation() {
         let expected = r#"directive @custom_type_directive(optionalWithoutDefault: String, optionalWithDefault: String = "DEFAULT") on FIELD_DEFINITION | OBJECT
-schema {
-	query: Query
-}
 "#;
         let mut registry = Registry::default();
         registry.add_directive(MetaDirective {
@@ -1116,7 +1090,7 @@ directive @deprecated(
 	"""
 	Why
 	"""
-	reason: String = "No longer supported"
+	reason: String! = "No longer supported"
 ) on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE
 directive @length(max: Int!) on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
 directive @oneOf on INPUT_OBJECT
@@ -1351,15 +1325,14 @@ schema {
     #[test]
     fn what_is_read_is_written_again() {
         let registry = registry_of(EVERYTHING);
-        assert_eq!(registry.export_sdl(SDLExportOptions::new()), EVERYTHING);
+        let all = SDLExportOptions::new().include_builtin_directives();
+        assert_eq!(registry.export_sdl(all), EVERYTHING);
 
         for options in [
-            SDLExportOptions::new().use_space_ident().indent_width(3),
-            SDLExportOptions::new().prefer_single_line_descriptions(),
-            SDLExportOptions::new()
-                .sorted_fields()
-                .sorted_arguments()
-                .sorted_enum_items(),
+            SDLExportOptions::new(),
+            all.use_space_ident().indent_width(3),
+            all.prefer_single_line_descriptions(),
+            all.sorted_fields().sorted_arguments().sorted_enum_items(),
         ] {
             let sdl = registry.export_sdl(options);
             assert_eq!(registry_of(&sdl).export_sdl(options), sdl);
