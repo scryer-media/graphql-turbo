@@ -1,3 +1,4 @@
+#[cfg(feature = "json")]
 use crate::escape;
 
 /// Bytes a [`Key`] keeps in itself.
@@ -41,8 +42,18 @@ impl Key {
         }
     }
 
+    /// The JSON, with the comma first.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        match &self.0 {
+            Text::Short { len, text } => text.get(..usize::from(*len)).unwrap_or(text),
+            Text::Long(json) => json,
+        }
+    }
+
     /// Appends the JSON. The first field of an object has the brace that opens
     /// the object in place of the comma.
+    #[cfg(feature = "json")]
     #[inline]
     pub fn write(&self, out: &mut Vec<u8>, first: bool) {
         let start = out.len();
@@ -56,7 +67,7 @@ impl Key {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "json"))]
 mod tests {
     use super::Key;
 
