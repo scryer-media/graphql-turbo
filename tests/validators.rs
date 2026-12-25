@@ -1118,6 +1118,45 @@ pub async fn errors_have_a_code_the_limit_and_the_actual_value() {
     }
 }
 
+/// An `f32` is not the number that it was made of, and neither is its limit.
+#[tokio::test]
+pub async fn a_limit_of_an_f32_is_one_of_its_values() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn single(&self, #[graphql(validator(minimum = 0.1, maximum = 0.7))] x: f32) -> bool {
+            x > 0.0
+        }
+
+        async fn step(&self, #[graphql(validator(multiple_of = 0.1))] x: f32) -> bool {
+            x > 0.0
+        }
+
+        async fn any(&self, x: f32) -> bool {
+            x.is_finite()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    for (query, is_valid) in [
+        ("{ single(x: 0.1) }", true),
+        ("{ single(x: 0.7) }", true),
+        ("{ single(x: 0.09) }", false),
+        ("{ single(x: 0.71) }", false),
+        ("{ step(x: 0.1) }", true),
+        ("{ any(x: 3.4e38) }", true),
+        ("{ any(x: 1e39) }", false),
+        ("{ any(x: -1e300) }", false),
+    ] {
+        let errors = schema.execute(query).await.errors;
+        assert_eq!(errors.is_empty(), is_valid, "{query}: {errors:?}");
+        if let [error] = &*errors {
+            assert_ne!(error.code, Some(ErrorCode::InternalServerError), "{query}");
+        }
+    }
+}
+
 #[cfg(feature = "regex")]
 mod patterns {
     use graphql_turbo::{registry::SchemaError, validators::PatternErrorKind};

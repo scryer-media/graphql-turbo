@@ -823,6 +823,10 @@ What a crate that uses the library has to change:
   converted to the type of the limit first, so `maximum = 1` let 1.9 and
   `maximum = 10` let 18446744073709551615 pass, and `multiple_of = 2` let 4.5 pass.
   A number that is not finite is refused as well.
+- `multiple_of` is exact for an integer beyond 2^53 with a float, and an `f32` is
+  compared with a limit that is rounded to one: `maximum = 0.1` refused 0.1, as the
+  `f32` of it is above the `f64`.
+- A number that is too large for an `f32` argument is refused. It was infinite.
 - `multiple_of = 0` is an error of the macro. A request made it panic. The message
   of `multiple_of` says that 0 is refused too, which has not changed.
 - A `validator` that can refuse nothing or everything is an error of the macro: an
