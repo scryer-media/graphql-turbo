@@ -26,6 +26,10 @@ pub const DEFAULT_MAX_OPERATIONS: usize = 10_000;
 /// How long the id of an operation can be. Each message of it has the id again.
 const MAX_ID: usize = 1_024;
 
+/// How many messages a connection takes before it asks its operations again. A client
+/// that sends without a pause would keep them from running otherwise.
+const MESSAGES_AT_ONCE: usize = 128;
+
 /// How long a server should wait for the message that initialises a connection.
 /// The integrations do so by default.
 pub const DEFAULT_CONNECTION_INIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -337,6 +341,7 @@ impl Connection {
             return Poll::Ready(Some(ServerMessage::KeepAlive.into()));
         }
 
+        let mut left = MESSAGES_AT_ONCE;
         loop {
             if let Some(init_fut) = &mut self.init_fut
                 && let Poll::Ready(res) = init_fut.poll_unpin(cx)
@@ -362,6 +367,12 @@ impl Connection {
             {
                 break;
             }
+
+            if left == 0 {
+                cx.waker().wake_by_ref();
+                break;
+            }
+            left -= 1;
 
             match messages(cx) {
                 Poll::Pending => break,

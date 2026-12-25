@@ -1412,6 +1412,39 @@ async fn operations_take_turns() {
 }
 
 #[tokio::test]
+async fn a_client_that_never_pauses_gets_its_answers() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            10
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let sent = Arc::new(Mutex::new(0));
+    let counted = sent.clone();
+    let first = [
+        r#"{"type":"connection_init"}"#,
+        r#"{"type":"subscribe","id":"1","payload":{"query":"{ value }"}}"#,
+    ];
+    let messages = first
+        .into_iter()
+        .chain(std::iter::repeat_n(r#"{"type":"pong"}"#, 10_000))
+        .inspect(move |_| *counted.lock().unwrap() += 1);
+    let messages = futures_util::stream::iter(messages);
+    let mut stream = http::WebSocket::new(schema, messages, WebSocketProtocols::GraphQLWS);
+
+    for (kind, most) in [("connection_ack", 1), ("next", 200), ("complete", 400)] {
+        let text = stream.next().await.unwrap().unwrap_text();
+        assert!(text.contains(kind), "{text}");
+        let sent = *sent.lock().unwrap();
+        assert!(sent <= most, "{kind} after {sent} messages");
+    }
+}
+
+#[tokio::test]
 async fn an_id_has_a_length_limit() {
     let schema = Schema::new(AnyQuery, EmptyMutation, EmptySubscription).unwrap();
     for (length, code) in [(1024, None), (1025, Some(4400))] {

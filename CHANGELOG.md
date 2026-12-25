@@ -879,6 +879,8 @@ And with both protocols:
   older protocol.
 - The operations of a connection take turns. One that always had a response could
   be the only one that got any.
+- A connection takes at most 128 messages before its operations get a turn. A client
+  that sent without a pause kept them from running.
 - A connection asks only those of its operations that were woken. Each response was
   looked for in all of them, so 1,000 quiet subscriptions slowed down one busy one.
 - A connection has at most 10,000 operations at once, and `max_operations` changes
