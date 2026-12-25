@@ -416,11 +416,15 @@ mod avx2 {
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod avx512 {
     use core::arch::x86_64::{
-        _mm512_mask_cmpeq_epu8_mask, _mm512_mask_cmplt_epu8_mask, _mm512_mask_storeu_epi8,
-        _mm512_maskz_loadu_epi8, _mm512_set1_epi8,
+        __m512i, _mm512_cmpeq_epu8_mask, _mm512_cmplt_epu8_mask, _mm512_loadu_epi8,
+        _mm512_mask_storeu_epi8, _mm512_maskz_loadu_epi8, _mm512_set1_epi8, _mm512_storeu_epi8,
     };
 
     const WIDTH: usize = 64;
+
+    /// From how many bytes on it pays to write at addresses that are a multiple
+    /// of the width. Every other write would be to two cache lines.
+    const LONG: usize = 512;
 
     /// Whether to use this module.
     ///
@@ -448,52 +452,52 @@ mod avx512 {
         out.reserve(len + 1);
         let written = out.len();
         let mut at = 0;
-        // SAFETY: `at` is less than `len` where a vector is copied, and `wanted`
-        // has a bit for each of the next bytes up to `len`, 64 at most. So the
-        // bytes read are in `bytes`, and the ones written in the `len` bytes of
-        // room that were just made after `written`. The two do not overlap, as
-        // `out` is borrowed for writing. When the loop ends, the first `at`
-        // bytes of that room have been written.
+        // SAFETY: a whole vector is copied where `at` is 64 less than `len` or
+        // more, and otherwise only the bytes with a bit in `wanted`, which has
+        // one for each of the bytes from `at` to `len`. So the bytes read are in
+        // `bytes`, and the ones written in the `len` bytes of room that were
+        // just made after `written`. The two do not overlap, as `out` is
+        // borrowed for writing. `at` only grows past bytes that were written,
+        // so in the end the first `at` bytes of that room have been.
         unsafe {
             let from = bytes.as_ptr();
             let to = out.as_mut_ptr().add(written);
-            while at < len {
-                let count = (len - at).min(WIDTH);
-                let wanted = u64::MAX >> (WIDTH - count);
-                let clean = copy(from.add(at), to.add(at), wanted);
-                if clean < count {
+            loop {
+                if len - at < WIDTH {
+                    if at < len {
+                        let wanted = u64::MAX >> (WIDTH - (len - at));
+                        let vector = _mm512_maskz_loadu_epi8(wanted, from.add(at).cast());
+                        _mm512_mask_storeu_epi8(to.add(at).cast(), wanted, vector);
+                        at += clean(vector).min(len - at);
+                    }
+                    break;
+                }
+                let vector = _mm512_loadu_epi8(from.add(at).cast());
+                _mm512_storeu_epi8(to.add(at).cast(), vector);
+                let clean = clean(vector);
+                if clean < WIDTH {
                     at += clean;
                     break;
                 }
-                at += count;
+                // Some bytes are copied twice for the later writes to be to one
+                // cache line each.
+                at = match to.align_offset(WIDTH) {
+                    first @ 1..WIDTH if at == 0 && len >= LONG => first,
+                    _ => at + WIDTH,
+                };
             }
             out.set_len(written + at);
         }
         at
     }
 
-    /// Copies the bytes that have a bit in `wanted`, and returns the place of
-    /// the first of them that needs an escape, or 64.
-    ///
-    /// # Safety
-    ///
-    /// The bytes that have a bit in `wanted` must be readable at `from` and
-    /// writable at `to`.
+    /// The place of the first byte that needs an escape, or 64.
     #[inline]
     #[target_feature(enable = "avx512bw")]
-    unsafe fn copy(from: *const u8, to: *mut u8, wanted: u64) -> usize {
-        // SAFETY: the caller answers for the pointers, neither of which has to
-        // be aligned. No other bytes are touched, and that they cannot be is no
-        // fault: the instructions leave out the bytes without a bit.
-        let bytes = unsafe {
-            let bytes = _mm512_maskz_loadu_epi8(wanted, from.cast());
-            _mm512_mask_storeu_epi8(to.cast(), wanted, bytes);
-            bytes
-        };
-        // The bytes left out are zero, which would need an escape.
-        let found = _mm512_mask_cmplt_epu8_mask(wanted, bytes, _mm512_set1_epi8(0x20))
-            | _mm512_mask_cmpeq_epu8_mask(wanted, bytes, _mm512_set1_epi8(b'"' as i8))
-            | _mm512_mask_cmpeq_epu8_mask(wanted, bytes, _mm512_set1_epi8(b'\\' as i8));
+    fn clean(bytes: __m512i) -> usize {
+        let found = _mm512_cmplt_epu8_mask(bytes, _mm512_set1_epi8(0x20))
+            | _mm512_cmpeq_epu8_mask(bytes, _mm512_set1_epi8(b'"' as i8))
+            | _mm512_cmpeq_epu8_mask(bytes, _mm512_set1_epi8(b'\\' as i8));
         found.trailing_zeros() as usize
     }
 }
