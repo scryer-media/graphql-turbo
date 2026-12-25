@@ -70,7 +70,7 @@ Only `serde_json` is on by default. async-graphql also had `dynamic-schema`, `gr
 | `http::GraphiQLSource` | Turn on `graphiql` |
 | Uploads | Turn on `tempfile` for files on the disk, or only `multipart` for files in memory. **Without either, everything compiles and each upload gets status 415** |
 | Subscriptions over WebSockets | Turn on `ws` of `graphql-turbo-axum` or `graphql-turbo-actix-web` |
-| The validator `regex` | Turn on `regex` |
+| The validator `regex` | Turn on `regex`. As before, the pattern is searched for anywhere in the value: [a rule for all of it is `^…$`](input_value_validators.md#regular-expressions) |
 | `apollo_persisted_queries` | Turn on `persisted-queries` and see [its chapter](persisted_queries.md) |
 | `serve` of axum, `axum::Json` | Turn on `http1`, `tokio` and `json` of `axum`, or keep the default features of `axum`. The integration does not turn them on any more |
 

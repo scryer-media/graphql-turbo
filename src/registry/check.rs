@@ -615,7 +615,7 @@ impl Registry {
         }
         #[cfg(feature = "regex")]
         if let Some(pattern) = &value.pattern
-            && let Err(error) = crate::validators::compile(pattern)
+            && let Err(error) = crate::validators::check_pattern(pattern)
         {
             return Err(SchemaError::InvalidPattern {
                 at: at.to_string(),

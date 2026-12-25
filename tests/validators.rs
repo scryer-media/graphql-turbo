@@ -1811,6 +1811,52 @@ mod secret_types {
     }
 }
 
+/// The cheap ones first, in whatever order they are written.
+#[cfg(feature = "regex")]
+#[tokio::test]
+async fn a_text_that_is_too_long_does_not_get_to_the_pattern() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static CUSTOM: AtomicUsize = AtomicUsize::new(0);
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn check(
+            &self,
+            #[graphql(validator(
+                custom = "|_: &String| { CUSTOM.fetch_add(1, Ordering::Relaxed); Ok::<_, String>(()) }",
+                regex = "^[a-z]+$",
+                max_length = 5
+            ))]
+            text: String,
+        ) -> bool {
+            !text.is_empty()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).expect("the schema is valid");
+    for (query, code, custom) in [
+        (
+            r#"{ check(text: "123456") }"#,
+            Some(ErrorCode::ValueTooLong),
+            0,
+        ),
+        (
+            r#"{ check(text: "12345") }"#,
+            Some(ErrorCode::ValuePatternMismatch),
+            0,
+        ),
+        (r#"{ check(text: "abcde") }"#, None, 1),
+    ] {
+        let response = schema.execute(query).await;
+        let got = response.errors.first().and_then(|err| err.code.clone());
+        assert_eq!(got, code, "{query}");
+        assert_eq!(CUSTOM.load(Ordering::Relaxed), custom, "{query}");
+    }
+}
+
 /// What is for the input is on the fields of a type that is an output as well.
 #[tokio::test]
 async fn of_a_type_that_is_input_and_output() {

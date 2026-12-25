@@ -11,7 +11,7 @@
 - **min_length=N** 字符串的长度（UTF-8 字节数）不能小于`N`
 - **chars_max_length=N** 字符串中 unicode 字符的数量不能大于`N`
 - **chars_min_length=N** 字符串中 unicode 字符的数量不能小于`N`
-- **regex=RE** 字符串中必须有一部分匹配 `RE`。要匹配整个字符串，请让表达式以 `^` 开头并以 `$` 结尾。需要启用 `regex` 特性，默认不启用
+- **regex=RE** 字符串中必须有一部分匹配 `RE`。如果规则针对整个字符串，请写成 `^…$`，[见下文](#正则表达式)。需要启用 `regex` 特性，默认不启用
 - **custom=EXPR** 由 `EXPR` 创建的[自定义校验器](#自定义校验器)
 
 前三个也能校验 `Long`、`BigInt` 和 `BigDecimal`。后两种不做任何舍入：`0.3` 是 `0.1` 的倍数，而作为 `Float` 则不是。
@@ -32,6 +32,8 @@ impl Query {
     }
 }
 ```
+
+校验器按上面列表的顺序运行，与书写顺序无关，第一个拒绝该值的校验器会结束检查。因此被 `max_length` 拒绝的文本不会再交给旁边的 `regex` 或 `custom` 校验器。
 
 ## 校验列表成员
 
@@ -78,6 +80,45 @@ impl Query {
 什么都不拒绝或拒绝一切的校验器是宏的编译错误：`min_length = 5, max_length = 3`、`multiple_of = 0`，或没有成员校验器的 `list`。用在无法校验的类型上，或用在不同时是 `InputObject` 的 `SimpleObject` 的字段上，也是编译错误。要在自己的标量上使用 `minimum`、`maximum` 和 `multiple_of`，请实现 `validators::Number`；长度校验器和 `regex` 则需要实现 `AsRef<str>`。
 
 不是正则表达式的模式会在构建 schema 时成为 `SchemaError::InvalidPattern`，其中指出参数以及模式中出错的位置。
+
+## 正则表达式
+
+表达式会在值的任意位置中查找。`[a-z]+` 接受 `123abc!`，因为它找到了 `abc`。针对整个值的规则请写成 `^[a-z]+$`：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn user(
+        &self,
+        #[graphql(validator(chars_max_length = 64, regex = r"^[\p{L}\p{N}_-]+$"))] name: String,
+    ) -> Result<i32> {
+#        todo!()
+    }
+}
+```
+
+语法是 `regex` crate 的语法，与 JavaScript 的不同。
+
+`regex` 特性默认不启用，因为这个 crate 很大：从零开始的构建大约多 2 秒，程序大约多 1.3 MB，除非程序的其他部分已经在使用它。
+
+每个表达式只在检查 schema 时编译一次，请求不会再编译它。大多数表达式的编译需要 10 到 100 微秒和 10 到 60 KB 内存，处理第一个值时再增加 5 到 45 KB。以下习惯能让表达式保持小巧：
+
+- 用 `chars_max_length` 限制长度，而不是在表达式里限制，尤其是对 `\p{L}` 或 `\w` 这样的 Unicode 类。同一规则的两种写法的开销：
+
+  | | `^[\p{L}\p{N}_-]{1,64}$` | `^[\p{L}\p{N}_-]+$` 加 `chars_max_length = 64` |
+  | --- | --- | --- |
+  | 编译时间 | 7.9 ms | 0.13 ms |
+  | 保留的内存 | 3.5 MB | 61 KB |
+  | 编译时的内存 | 12 MB | 0.4 MB |
+  | 16 字节的值的指令数 | 5,040 | 374 |
+  | 64 字节的值的指令数 | 17,495 | 770 |
+
+- 只要十个数字时请写 `[0-9]`：`\d` 接受所有文字的数字，正如 `\w` 接受所有文字的字母。
 
 ## 自定义校验器
 

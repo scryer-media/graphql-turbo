@@ -99,7 +99,17 @@ chrono-tz = { version = "0.10.0", optional = true }
 jiff = { version = "0.2.18", optional = true }
 log = { version = "0.4.21", optional = true }
 
-regex = { version = "1.10.4", optional = true }
+# The default features without `perf-onepass`, which is for capture groups only:
+# a validator has no use for them, and it can keep 200 KB for one pattern.
+regex = { version = "1.10.4", default-features = false, features = [
+    "std",
+    "unicode",
+    "perf-backtrack",
+    "perf-cache",
+    "perf-dfa",
+    "perf-inline",
+    "perf-literal",
+], optional = true }
 # The parser of `regex`, which says where in a pattern an error is.
 regex-syntax = { version = "0.8.5", optional = true }
 rust_decimal = { version = "1.35.0", optional = true, default-features = false }

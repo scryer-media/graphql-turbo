@@ -18,7 +18,7 @@ pub use length::{
 pub use number::{Num, Number, maximum, minimum, multiple_of};
 
 #[cfg(feature = "regex")]
-pub(crate) use self::regex::compile;
+pub(crate) use self::regex::check_pattern;
 #[cfg(feature = "regex")]
 #[cfg_attr(docsrs, doc(cfg(feature = "regex")))]
 pub use self::regex::{Pattern, PatternError, PatternErrorKind, regex};

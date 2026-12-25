@@ -11,7 +11,7 @@
 - **min_length=N** the length of the string, in bytes of UTF-8, cannot be less than `N`.
 - **chars_max_length=N** the count of the unicode chars cannot be greater than `N`.
 - **chars_min_length=N** the count of the unicode chars cannot be less than `N`.
-- **regex=RE** a part of the string must match `RE`. For all of it, begin the pattern with `^` and end it with `$`. It needs the `regex` feature, which is off by default.
+- **regex=RE** a part of the string must match `RE`. For a rule about all of it, write `^…$`, [as below](#regular-expressions). It needs the `regex` feature, which is off by default.
 - **custom=EXPR** the validator of your own that `EXPR` makes, [as below](#custom-validator).
 
 The first three also check a `Long`, a `BigInt` and a `BigDecimal`. Nothing is rounded for the last two: `0.3` is a multiple of `0.1`, which it is not as a `Float`.
@@ -32,6 +32,8 @@ impl Query {
     }
 }
 ```
+
+The validators run in the order of the list above, whatever order you write them in, and the first that refuses the value ends the check. So a text that `max_length` refuses never gets to the `regex` or the `custom` validator beside it.
 
 ## Check every member of the list
 
@@ -78,6 +80,45 @@ The value of an argument or input field that is marked `secret` is not in the er
 A validator that can refuse nothing, or everything, is an error of the macro: `min_length = 5, max_length = 3`, `multiple_of = 0`, or `list` with no validator for the items. So is one for a type it cannot check, or on a field of a `SimpleObject` that is not an `InputObject` as well. For `minimum`, `maximum` and `multiple_of` on a scalar of your own, implement `validators::Number`; for the lengths and `regex`, implement `AsRef<str>`.
 
 A pattern that is not a regular expression is a `SchemaError::InvalidPattern` when the schema is built. It names the argument and the place in the pattern.
+
+## Regular expressions
+
+The pattern is searched for anywhere in the value. `[a-z]+` accepts `123abc!`, as it finds `abc`. For a rule about the whole value, write `^[a-z]+$`:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn user(
+        &self,
+        #[graphql(validator(chars_max_length = 64, regex = r"^[\p{L}\p{N}_-]+$"))] name: String,
+    ) -> Result<i32> {
+#        todo!()
+    }
+}
+```
+
+The syntax is that of the crate `regex`, which is not that of JavaScript.
+
+The `regex` feature is off by default because the crate is large: it adds about 2 seconds to a build from nothing and 1.3 MB to the program, unless something else in the program uses it already.
+
+A pattern is compiled once, by the check of the schema, and no request compiles it again. Most patterns take 10 to 100 microseconds and 10 to 60 KB for that, and 5 to 45 KB more at the first value. A few habits keep a pattern small:
+
+- Limit the length with `chars_max_length` and not in the pattern, above all beside a class of Unicode such as `\p{L}` or `\w`. This is what the two ways of writing one rule take:
+
+  | | `^[\p{L}\p{N}_-]{1,64}$` | `^[\p{L}\p{N}_-]+$` with `chars_max_length = 64` |
+  | --- | --- | --- |
+  | To compile | 7.9 ms | 0.13 ms |
+  | Memory that is kept | 3.5 MB | 61 KB |
+  | Memory while it compiles | 12 MB | 0.4 MB |
+  | Instructions for a value of 16 bytes | 5,040 | 374 |
+  | Instructions for a value of 64 bytes | 17,495 | 770 |
+
+- Write `[0-9]` for the ten digits: `\d` accepts those of every script, as `\w` does letters.
 
 ## Custom validator
 

@@ -150,7 +150,9 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Features and dependencies
 
-- The `regex` validator needs the `regex` feature, which is off by default.
+- The `regex` validator needs the `regex` feature, which is off by default. It
+  builds the crate `regex` without its feature `perf-onepass`, which is for
+  capture groups only.
 - `num-traits` is only built with the feature `string_number`.
 - `dynamic-schema` and `graphiql` are off by default.
 - Uploads need the new `multipart` feature, which is off by default. `tempfile`
@@ -821,8 +823,8 @@ What a crate that uses the library has to change:
 - The pattern of a `regex` validator that is not valid is an error of `finish`,
   `SchemaError::InvalidPattern`, which says where in the pattern it is wrong. Such
   a pattern refused every value.
-- The `regex` validator compiles a pattern once for each place it is written in,
-  and takes no lock for a value. `validators::regex` takes a `validators::Pattern`
+- The `regex` validator compiles a pattern once, in the check of the schema, and
+  takes no lock for a value. `validators::regex` takes a `validators::Pattern`
   in place of a `&'static str`. `Pattern::compile` makes one for a scalar of a
   dynamic schema.
 - `validators::minimum`, `maximum` and `multiple_of` take types that implement
