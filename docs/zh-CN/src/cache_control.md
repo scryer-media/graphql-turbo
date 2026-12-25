@@ -67,9 +67,9 @@ impl Query {
 启用特性`persisted-queries`并设置`RequestOptions::default().conditional_get(true)`后，`GET`请求的响应带有`ETag`。客户端在`If-None-Match`中发回它，如果响应没有变化，就会得到没有正文的`304 Not Modified`。默认关闭。
 
 - 带有错误或不应保存的响应是`no-store`，没有`ETag`；
-- 如果请求带有`Authorization`或`Cookie`，响应为`private`。可以用`RequestOptions::credential_headers`设置其它请求头；
+- 如果请求带有`Authorization`或`Cookie`，响应为`private`。`RequestOptions::also_credential_headers`在这两个之外再添加请求头，`only_credential_headers`则替换它们；
 - 如果 Schema 中没有任何缓存参数，响应为`no-cache`；
-- `Vary`包含`accept`和上述请求头。如果请求中的其它内容也会改变响应，例如`request_data`或解析器读取的另一个请求头，也要把它写入`credential_headers`，否则服务器前面的缓存会把一个客户端的响应交给另一个客户端。
+- `Vary`包含`accept`和上述请求头。如果请求中的其它内容也会改变响应，例如`request_data`或解析器读取的另一个请求头，也要用`also_credential_headers`写明，否则服务器前面的缓存会把一个客户端的响应交给另一个客户端。
 
 哈希使用随机种子，服务器每次启动时都不同，此后客户端会重新获得一次完整的响应。位于同一个缓存或负载均衡器之后的多个服务器必须使用相同的种子，否则一个服务器的标签对其它服务器没有意义：请用`RequestOptions::etag_seed`设置一个随机选择且不公开的数字。
 

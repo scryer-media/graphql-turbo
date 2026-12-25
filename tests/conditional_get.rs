@@ -158,7 +158,17 @@ async fn who_may_keep_it() {
         assert_eq!(header(&response, "cache-control"), "max-age=60, private");
         assert!(response.headers().contains_key("etag"));
     }
-    let options = on().credential_headers(["x-api-key"]);
+    // More headers take nothing from the ones by default.
+    let options = on().also_credential_headers(["x-api-key", "Cookie"]);
+    for name in ["authorization", "cookie", "X-Api-Key"] {
+        let response = send(Query, "{ kept }", &[(name, "a")], &options).await;
+        assert_eq!(header(&response, "cache-control"), "max-age=60, private");
+        assert_eq!(
+            header(&response, "vary"),
+            "accept, authorization, cookie, x-api-key"
+        );
+    }
+    let options = on().only_credential_headers(["x-api-key"]);
     let response = send(Query, "{ kept }", &[("cookie", "a")], &options).await;
     assert_eq!(header(&response, "cache-control"), "max-age=60");
     assert_eq!(header(&response, "vary"), "accept, x-api-key");

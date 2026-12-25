@@ -1363,10 +1363,11 @@ follows the specification now:
   `If-None-Match`. A response with errors, or one that is not to be stored, has
   none. `Cache-Control` is `private` if the request has `Authorization` or
   `Cookie`, or one of the headers in `RequestOptions::credential_headers`, and
-  `Vary` names them. It is `no-cache` if the schema says nothing. A resolver can set
-  the `ETag` itself, and then the response is not hashed. A `Cache-Control` of a
-  resolver takes the place of the other one, but stays `private` for a request with
-  credentials.
+  `Vary` names them. `RequestOptions::also_credential_headers` adds to these two,
+  and `only_credential_headers` replaces them. It is `no-cache` if the schema says
+  nothing. A resolver can set the `ETag` itself, and then the response is not
+  hashed. A `Cache-Control` of a resolver takes the place of the other one, but
+  stays `private` for a request with credentials.
 - The hash in an `ETag` has a random seed for each process. Several servers behind
   one cache need the same one, which `RequestOptions::etag_seed` sets.
 

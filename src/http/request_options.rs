@@ -103,6 +103,10 @@ pub struct RequestOptions {
     ///
     /// Every other header that a resolver reads has to be here as well, or a cache
     /// gives one client the response of another.
+    /// [`also_credential_headers`](RequestOptions::also_credential_headers) adds to
+    /// these, and
+    /// [`only_credential_headers`](RequestOptions::only_credential_headers) replaces
+    /// them.
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     pub credential_headers: Cow<'static, [Cow<'static, str>]>,
@@ -226,12 +230,36 @@ impl RequestOptions {
         }
     }
 
-    /// Set the headers that say who the client is, for
-    /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    /// Add headers that say who the client is to the
+    /// [`credential_headers`](RequestOptions#structfield.credential_headers), which
+    /// are `authorization` and `cookie` by default.
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
-    pub fn credential_headers<H: Into<Cow<'static, str>>>(
+    pub fn also_credential_headers<H: Into<Cow<'static, str>>>(
+        mut self,
+        headers: impl IntoIterator<Item = H>,
+    ) -> Self {
+        let all = self.credential_headers.to_mut();
+        for header in headers {
+            let header = header.into();
+            if !all.iter().any(|it| it.eq_ignore_ascii_case(&header)) {
+                all.push(header);
+            }
+        }
+        self
+    }
+
+    /// Replace the
+    /// [`credential_headers`](RequestOptions#structfield.credential_headers).
+    ///
+    /// `authorization` and `cookie` no longer make a response `private` unless they
+    /// are named here again. A cache in front of the server can then give one client
+    /// the response of another, if a resolver reads them.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn only_credential_headers<H: Into<Cow<'static, str>>>(
         self,
         headers: impl IntoIterator<Item = H>,
     ) -> Self {
