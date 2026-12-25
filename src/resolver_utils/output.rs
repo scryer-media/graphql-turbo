@@ -9,7 +9,12 @@ use std::{future::Future, pin::Pin, task::Poll};
 use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
-    resolver_utils::{ContainerType, list::Items, not_finite},
+    resolver_utils::{
+        ContainerType,
+        list::Items,
+        not_finite,
+        pinned::{Pinned, pin, pin_wait},
+    },
     types::ShortScalar,
 };
 
@@ -391,7 +396,7 @@ type Outcome<'a> = Result<Returned<'a>, Error>;
 ///
 /// Every resolver's future is one, so that no other future has to be made
 /// around it, with its own code. `Kind` tells the blanket implementations apart.
-trait Wait<'a, Kind>: Send {
+pub(super) trait Wait<'a, Kind>: Send {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>>;
 }
 
@@ -425,9 +430,9 @@ where
 pub(super) struct Waiting<'a>(Waits<'a>);
 
 enum Waits<'a> {
-    Sure(Pin<Box<dyn Wait<'a, Sure> + 'a>>),
-    Fallible(Pin<Box<dyn Wait<'a, Fallible> + 'a>>),
-    Guard(Pin<Box<dyn Future<Output = crate::Result<()>> + Send + 'a>>),
+    Sure(Pinned<dyn Wait<'a, Sure> + 'a>),
+    Fallible(Pinned<dyn Wait<'a, Fallible> + 'a>),
+    Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
 }
 
 impl<'a> Future for Waiting<'a> {
@@ -464,15 +469,15 @@ impl<'a> Call<'a> {
 
     /// Asks a guard that uses arguments, which has to be in the future then.
     pub fn check(guard: impl Future<Output = crate::Result<()>> + Send + 'a) -> Self {
-        Self(Called::Later(Waiting(Waits::Guard(Box::pin(guard)))))
+        Self(Called::Later(Waiting(Waits::Guard(pin(guard)))))
     }
 
     // Apart from `later` and `try_later`, which are there once per resolver.
-    fn waits_sure(future: Pin<Box<dyn Wait<'a, Sure> + 'a>>) -> Self {
+    fn waits_sure(future: Pinned<dyn Wait<'a, Sure> + 'a>) -> Self {
         Self(Called::Later(Waiting(Waits::Sure(future))))
     }
 
-    fn waits_fallible(future: Pin<Box<dyn Wait<'a, Fallible> + 'a>>) -> Self {
+    fn waits_fallible(future: Pinned<dyn Wait<'a, Fallible> + 'a>) -> Self {
         Self(Called::Later(Waiting(Waits::Fallible(future))))
     }
 
@@ -508,6 +513,14 @@ impl<'a> Call<'a> {
     pub(super) const fn view(&self) -> Option<&View<'a>> {
         match &self.0 {
             Called::Now(Ok(Returned(view))) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The future of the resolver, if there is one.
+    pub(super) const fn waiting(&mut self) -> Option<&mut Waiting<'a>> {
+        match &mut self.0 {
+            Called::Later(future) => Some(future),
             _ => None,
         }
     }
@@ -564,7 +577,7 @@ where
     T: OutputType + 'a,
     F: Future<Output = T> + Send + 'a,
 {
-    Call::waits_sure(Box::pin(future))
+    Call::waits_sure(pin_wait(future))
 }
 
 /// The resolver returned a future that may fail.
@@ -575,7 +588,7 @@ where
     E: Into<Error>,
     F: Future<Output = Result<T, E>> + Send + 'a,
 {
-    Call::waits_fallible(Box::pin(future))
+    Call::waits_fallible(pin_wait(future))
 }
 
 /// [`View::object`], for the code the macros generate.

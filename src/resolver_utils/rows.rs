@@ -21,6 +21,7 @@ use crate::{
         fields::{begin_field, end_object, note_size, write_held, write_quick},
         list::Items,
         output::{Kind, View},
+        pinned::pin,
         turns::Turns,
         value::{BoxValue, Wrote, resolve_view, room_for, write_view},
     },
@@ -269,7 +270,7 @@ pub(super) fn resolve_list_rows<'a>(
     field: &'a Positioned<Field>,
     items: Items<'a>,
 ) -> BoxValue<'a> {
-    Box::pin(async move {
+    pin(async move {
         let paths: Vec<_> = (0..items.len())
             .map(|idx| QueryPathNode {
                 parent: ctx.path_node.as_ref(),
@@ -416,7 +417,7 @@ impl<'a> Each<'a> for EachValue<'a> {
     fn start(&self, at: usize) -> BoxValue<'a> {
         let (value, field) = (self.values[at], self.place.base.item);
         let ctx = self.place.context(self.first[at]);
-        Box::pin(async move {
+        pin(async move {
             resolve_view(value, &ctx, field, None)
                 .await
                 .map_err(|err| ctx.complete_error_path(err))
@@ -553,7 +554,7 @@ impl<'r> Each<'r> for EachField<'r> {
             ..self.base.clone()
         };
         let future = resolve_field(self.objects[at], self.planned, self.way, ctx);
-        Box::pin(async move { future.await.map(Option::unwrap_or_default) })
+        pin(async move { future.await.map(Option::unwrap_or_default) })
     }
 }
 

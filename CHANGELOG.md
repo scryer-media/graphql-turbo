@@ -203,13 +203,30 @@ What a crate that implements the traits of the library itself has to change:
   first item that has to wait. It was resolved on its own and then copied, when its
   items are objects with resolvers. The objects of `benches/static_schema.rs` take
   a fifth fewer instructions.
+- An object that a resolver returns is written into the object around it too, when
+  nothing in it can have to wait: its resolvers have no `.await` and no guard, and
+  the same holds for all types of objects in it. Such an object took a future of
+  its own. It takes a quarter of the instructions beside those of its fields. This
+  is for objects, unions and interfaces from the macros without type parameters,
+  lists and options of them, and connections. An object of a hand-written
+  `OutputType` has a future of its own, as nothing says what it returns.
+- `registry::MetaField` has a new hidden field, `sure`, which says whether that is
+  known of a field, and `registry::TypeRefKind` the variants `Library` and `OneOf`.
+- What a resolver returns after it waited is written in place.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
+- `View::value` and `Returned::value` are no longer `const fn`.
+- Strings of less than 16 bytes and numbers of up to three digits are written with
+  fewer instructions: a list of 1,000 numbers takes a tenth fewer.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   and `request_stages` those of each stage.
 
 ### Memory
 
+- The futures of resolvers no longer take an allocation each. A thread keeps the
+  memory of those that are gone for the next ones of about the same size, 4 KiB at
+  most, until it ends. A future that waits long holds nothing but its own memory. A
+  field whose resolver waits takes a third fewer instructions.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
@@ -1081,6 +1098,8 @@ Documents that are read differently:
   `rust-toolchain.toml`. The oldest supported version is Rust 1.97.
 - CI is this repository's own and runs through `cargo xtask ci`. It covers the
   core crates and the axum and actix-web integrations.
+- `cargo xtask ci miri` runs the tests of the modules with `unsafe` code in Miri,
+  and is a check of CI.
 - Releases are made by `.github/workflows/release.yml`, which publishes to
   crates.io through trusted publishing.
 - `cargo xtask compile-bench` measures what a crate with a large schema costs to

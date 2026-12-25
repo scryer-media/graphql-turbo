@@ -254,6 +254,9 @@ mod tests {
         ]
     }
 
+    /// Miri takes long for each, so it is given one of so many.
+    const EACH: usize = if cfg!(miri) { 31 } else { 1 };
+
     #[test]
     fn test_scalar() {
         assert_eq!(scalar_find(b"", b"ab"), None);
@@ -270,9 +273,9 @@ mod tests {
         // The slice starts at another alignment each time.
         let mut buffer = Vec::new();
         for filling in fillings() {
-            for len in (0..=2 * 64 + NEEDLE.len() + 2).chain([300]) {
+            for len in (0..=2 * 64 + NEEDLE.len() + 2).step_by(EACH).chain([300]) {
                 let body: Vec<u8> = filling.iter().copied().cycle().take(len).collect();
-                for at in (0..=len).map(Some).chain([None]) {
+                for at in (0..=len).step_by(EACH).map(Some).chain([None]) {
                     buffer.clear();
                     let shift = len % 7;
                     buffer.resize(shift, 0);
@@ -296,7 +299,7 @@ mod tests {
     #[test]
     fn test_needles_of_every_length() {
         for (name, find) in kernels() {
-            for len in 0..=130 {
+            for len in (0..=130).step_by(EACH) {
                 let needle: Vec<u8> = (0..len).map(|at| b'a' + (at % 23) as u8).collect();
                 assert_eq!(find(&needle, &needle), Some(0), "{name} {len}");
                 for before in [0, 1, 15, 16, 63, 64, 65, 127, 128, 200] {

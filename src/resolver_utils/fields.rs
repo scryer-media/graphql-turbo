@@ -5,11 +5,11 @@ use std::{
     task::{Poll, Waker, ready},
 };
 
-use graphql_turbo_value::Key;
+use graphql_turbo_value::{Key, Mark};
 
 use crate::{
-    Context, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode, ServerError,
-    ServerResult, Value,
+    Context, ContextSelectionSet, Error, ErrorCode, JsonWriter, Positioned, QueryPathNode,
+    ServerError, ServerResult, Value,
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
@@ -17,7 +17,7 @@ use crate::{
     resolver_utils::{
         WriteScope,
         container::{
-            BoxFieldResult, ContainerType, Way, failed, finish, finish_field, finish_list, part_of,
+            ContainerType, FieldFuture, Way, failed, finish, finish_field, finish_list, part_of,
             resolve_field,
         },
         list::{Begun, begin_items},
@@ -122,7 +122,7 @@ enum Resolver<'a> {
     /// It was called, and has not returned.
     Called(Waiting<'a>, Plain<'a>),
     /// All there is to do for the field.
-    Whole(BoxFieldResult<'a>),
+    Whole(FieldFuture<'a>),
 }
 
 impl<'a> Resolver<'a> {
@@ -135,38 +135,7 @@ impl<'a> Resolver<'a> {
         out: &mut JsonWriter,
     ) -> ServerResult<Option<Self>> {
         if let Self::Plain(object, slot, plain) = self {
-            let ctx = plain.ctx;
-            let result = match object.call(slot, ctx).start(ctx) {
-                Ok(Started::Returned(result)) => result.map_err(|err| resolver_error(ctx, err)),
-                Ok(Started::Waits(mut future)) => match Pin::new(&mut future).poll(cx) {
-                    Poll::Pending => return Ok(Some(Self::Called(future, plain))),
-                    Poll::Ready(result) => result.map_err(|err| resolver_error(ctx, err)),
-                },
-                Err(err) => Err(err),
-            };
-            let mark = out.mark();
-            let err = match result {
-                Ok(returned) => match write_returned(&returned, scope, ctx, out) {
-                    Ok(None) => return Ok(None),
-                    Ok(Some(Rest::Whole)) => {
-                        self = Self::Whole(finish_field(returned, ctx, plain.nullable));
-                        None
-                    }
-                    Ok(Some(Rest::Items(items))) => {
-                        let out = out.split_off(mark);
-                        let begun = Begun { out, items };
-                        self = Self::Whole(finish_list(returned, begun, ctx, plain.nullable));
-                        None
-                    }
-                    Err(err) => Some(*err),
-                },
-                Err(err) => Some(err),
-            };
-            out.rollback(mark);
-            if let Some(err) = err {
-                out.put(failed(ctx, plain.nullable, err)?);
-                return Ok(None);
-            }
+            return start_plain(object, slot, plain, cx, scope, out);
         }
         match self.poll(cx, scope)? {
             Poll::Ready(value) => {
@@ -223,6 +192,85 @@ impl<'a> Resolver<'a> {
         *self = Self::Whole(finish_field(returned, ctx, nullable));
         self.poll(cx, scope)
     }
+}
+
+/// The same as [`Resolver::start`] for a field that has nothing but a resolver.
+#[inline]
+fn start_plain<'a>(
+    object: &'a dyn ContainerType,
+    slot: u16,
+    plain: Plain<'a>,
+    cx: &mut std::task::Context<'_>,
+    scope: &WriteScope<'_>,
+    out: &mut JsonWriter,
+) -> ServerResult<Option<Resolver<'a>>> {
+    let mut call = object.call(slot, plain.ctx);
+    // Most return at once, and are written from where they are.
+    if let Some(future) = call.waiting() {
+        match Pin::new(future).poll(cx) {
+            Poll::Pending => {}
+            Poll::Ready(Ok(returned)) if write_leaf(&returned.0, scope, out) => {
+                // There is nothing in it to drop, see `write_now`.
+                std::mem::forget(returned);
+                return Ok(None);
+            }
+            Poll::Ready(result) => return write_result(result, plain, cx, scope, out),
+        }
+    }
+    match call.start(plain.ctx) {
+        Ok(Started::Returned(result)) => write_result(result, plain, cx, scope, out),
+        Ok(Started::Waits(future)) => Ok(Some(Resolver::Called(future, plain))),
+        Err(err) => write_failed(plain, err, out),
+    }
+}
+
+/// Writes what became of a resolver. If something in it has to wait, this gives
+/// what resolves it.
+#[inline(never)]
+fn write_result<'a>(
+    result: Result<Returned<'a>, Error>,
+    plain: Plain<'a>,
+    cx: &mut std::task::Context<'_>,
+    scope: &WriteScope<'_>,
+    out: &mut JsonWriter,
+) -> ServerResult<Option<Resolver<'a>>> {
+    let ctx = plain.ctx;
+    let returned = match result {
+        Ok(returned) => returned,
+        Err(err) => return write_failed(plain, resolver_error(ctx, err), out),
+    };
+    let mark = out.mark();
+    match write_returned(&returned, scope, ctx, out) {
+        Ok(None) => Ok(None),
+        Ok(Some(Rest::Whole)) => {
+            out.rollback(mark);
+            let future = finish_field(returned, ctx, plain.nullable);
+            Resolver::Whole(future).start(cx, scope, out)
+        }
+        Ok(Some(Rest::Items(items))) => {
+            let begun = Begun {
+                out: out.split_off(mark),
+                items,
+            };
+            let future = finish_list(returned, begun, ctx, plain.nullable);
+            Resolver::Whole(future).start(cx, scope, out)
+        }
+        Err(err) => {
+            out.rollback(mark);
+            write_failed(plain, *err, out)
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn write_failed<'a>(
+    plain: Plain<'a>,
+    err: ServerError,
+    out: &mut JsonWriter,
+) -> ServerResult<Option<Resolver<'a>>> {
+    out.put(failed(plain.ctx, plain.nullable, err)?);
+    Ok(None)
 }
 
 /// What is left of a value once all that is there is written.
@@ -395,6 +443,13 @@ impl<'a> Fields<'a> {
                         continue;
                     }
                     out.rollback(mark);
+                    if planned.settled() == Some(true)
+                        && let Some(at) = &set.ctx.path_node
+                    {
+                        write_nested(set.object, planned, slot, scope, at, &mut out)
+                            .map_err(|err| *err)?;
+                        continue;
+                    }
                     Resolver::Whole(set.resolve(planned))
                 }
                 Source::Quick(slot) if !set.is_meta(planned) => {
@@ -671,7 +726,7 @@ impl<'a> Set<'a> {
         planned: &'a PlannedField,
         contexts: &mut std::slice::Iter<'a, Context<'a>>,
     ) -> Resolver<'a> {
-        if let Source::Call(slot) = planned.source
+        if let Source::Call(slot) | Source::Ready(slot) = planned.source
             && planned.is_plain()
             && !self.is_meta(planned)
             && let Some(ctx) = contexts.next()
@@ -684,7 +739,7 @@ impl<'a> Set<'a> {
     }
 
     /// The future that does all there is to do for a field.
-    fn resolve(&self, planned: &'a PlannedField) -> BoxFieldResult<'a> {
+    fn resolve(&self, planned: &'a PlannedField) -> FieldFuture<'a> {
         resolve_field(self.object, planned, self.way, self.context(planned))
     }
 
@@ -858,12 +913,16 @@ pub(super) fn write_object_now(
         return Wrote::Waits;
     };
     if !plan.immediate.load(Ordering::Relaxed) {
-        return Wrote::Waits;
-    }
-    if plan.quick {
         return match at {
-            Some(at) => write_quick_object(object, plan, scope, at, out),
-            None => Wrote::Waits,
+            // Once a resolver was called there is no way back, so this is only
+            // for objects in which nothing has to wait.
+            Some(at) if plan.settled() == Some(true) => {
+                match write_calls(object, plan, scope, at, out) {
+                    Ok(()) => Wrote::Done,
+                    Err(err) => Wrote::Failed(err),
+                }
+            }
+            _ => Wrote::Waits,
         };
     }
     for (number, planned) in plan.fields.iter().enumerate() {
@@ -882,52 +941,162 @@ pub(super) fn write_object_now(
     Wrote::Done
 }
 
-/// The same for an object with resolvers to call.
-fn write_quick_object(
+/// The same for an object with resolvers to call, in it or in an object that it
+/// has. From here on nothing is resolved a second time: what fails is an error.
+fn write_calls(
     object: &dyn ContainerType,
     plan: &Plan,
     scope: &WriteScope<'_>,
     at: &QueryPathNode<'_>,
     out: &mut JsonWriter,
-) -> Wrote {
+) -> Result<(), Box<ServerError>> {
     let Some(first) = plan.fields.first() else {
         end_object(plan, out);
-        return Wrote::Done;
+        return Ok(());
     };
-    // One for all of the fields. Only the field is another one each time.
+    // One for all of the fields without selections. Only the field is another
+    // one each time.
     let mut ctx = scope.context(Some(at), first);
     for (number, planned) in plan.fields.iter().enumerate() {
         begin_field(planned, number, out);
-        let result = match planned.source {
-            Source::Typename => {
-                out.string(&plan.type_name);
-                continue;
-            }
+        match planned.source {
+            Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) | Source::Nested(slot) => {
                 let mark = out.mark();
                 if write_held(object, planned, slot, scope, out) {
                     continue;
                 }
-                // Resolvers were called, so this has to be the end of it.
                 out.rollback(mark);
-                let ctx = scope.context(Some(at), planned);
-                part_of(object, planned)
-                    .ok_or_else(|| Box::new(no_value(&ctx)))
-                    .and_then(|part| settle(Returned::view(part.held(slot)), &ctx))
-                    .or_else(|err| failed(&ctx, planned.nullable, *err).map_err(Box::new))
-                    .map(|value| out.put(value))
+                write_nested(object, planned, slot, scope, at, out)?;
             }
             Source::Quick(slot) => {
                 ctx.item = &planned.field;
                 ctx.path_node = Some(field_path(Some(at), planned));
-                write_quick(object, planned, slot, scope, &ctx, out)
+                write_quick(object, planned, slot, scope, &ctx, out)?;
             }
-            _ => return Wrote::Waits,
-        };
-        if let Err(err) = result {
-            return Wrote::Failed(err);
+            Source::Ready(slot) => write_ready(object, planned, slot, scope, at, out)?,
+            // A plan with one of the others is not settled.
+            _ => {
+                let ctx = scope.context(Some(at), planned);
+                write_error(no_value(&ctx), planned, &ctx, out)?;
+            }
         }
     }
     end_object(plan, out);
-    Wrote::Done
+    Ok(())
+}
+
+/// Writes a field that the object holds, with objects in it that have resolvers.
+fn write_nested(
+    object: &dyn ContainerType,
+    planned: &PlannedField,
+    slot: u16,
+    scope: &WriteScope<'_>,
+    at: &QueryPathNode<'_>,
+    out: &mut JsonWriter,
+) -> Result<(), Box<ServerError>> {
+    let ctx = scope.context(Some(at), planned);
+    match part_of(object, planned) {
+        Some(part) => write_settled(Returned::view(part.held(slot)), planned, scope, &ctx, out),
+        None => write_error(no_value(&ctx), planned, &ctx, out),
+    }
+}
+
+/// Calls the resolver of a [`Source::Ready`] field, and writes what it returns.
+fn write_ready(
+    object: &dyn ContainerType,
+    planned: &PlannedField,
+    slot: u16,
+    scope: &WriteScope<'_>,
+    at: &QueryPathNode<'_>,
+    out: &mut JsonWriter,
+) -> Result<(), Box<ServerError>> {
+    let ctx = scope.context(Some(at), planned);
+    let started = part_of(object, planned).map(|part| part.call(slot, &ctx).start(&ctx));
+    let err = match started {
+        Some(Ok(Started::Returned(Ok(returned)))) => {
+            return write_settled(returned, planned, scope, &ctx, out);
+        }
+        Some(Ok(Started::Returned(Err(err)))) => resolver_error(&ctx, err),
+        Some(Err(err)) => err,
+        // Neither happens to the objects the macros make.
+        Some(Ok(Started::Waits(_))) | None => no_value(&ctx),
+    };
+    write_error(err, planned, &ctx, out)
+}
+
+/// Writes a value in which nothing has to wait.
+fn write_settled(
+    returned: Returned<'_>,
+    planned: &PlannedField,
+    scope: &WriteScope<'_>,
+    ctx: &Context<'_>,
+    out: &mut JsonWriter,
+) -> Result<(), Box<ServerError>> {
+    let mark = out.mark();
+    match write_returned(&returned, scope, ctx, out) {
+        Ok(None) => Ok(()),
+        Ok(Some(rest)) => write_rest(returned, rest, mark, planned, ctx, out),
+        Err(err) => {
+            out.rollback(mark);
+            write_error(*err, planned, ctx, out)
+        }
+    }
+}
+
+/// Resolves the rest of such a value, when there is an error in it that has to
+/// be reported.
+///
+/// Nothing in it waits: that is what the types told when the plan was settled.
+/// Were something to wait all the same, that is an error, as resolvers were
+/// called already and none may be called twice.
+#[cold]
+#[inline(never)]
+fn write_rest(
+    returned: Returned<'_>,
+    rest: Rest,
+    mark: Mark,
+    planned: &PlannedField,
+    ctx: &Context<'_>,
+    out: &mut JsonWriter,
+) -> Result<(), Box<ServerError>> {
+    let mut future = match rest {
+        Rest::Whole => {
+            out.rollback(mark);
+            finish_field(returned, ctx, planned.nullable)
+        }
+        Rest::Items(items) => {
+            let begun = Begun {
+                out: out.split_off(mark),
+                items,
+            };
+            finish_list(returned, begun, ctx, planned.nullable)
+        }
+    };
+    let mut cx = std::task::Context::from_waker(Waker::noop());
+    match future.as_mut().poll(&mut cx) {
+        Poll::Ready(Ok(value)) => {
+            out.put(value.unwrap_or_default());
+            Ok(())
+        }
+        Poll::Ready(Err(err)) => Err(Box::new(err)),
+        Poll::Pending => write_error(no_value(ctx), planned, ctx, out),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn write_error(
+    err: ServerError,
+    planned: &PlannedField,
+    ctx: &Context<'_>,
+    out: &mut JsonWriter,
+) -> Result<(), Box<ServerError>> {
+    match failed(ctx, planned.nullable, err) {
+        Ok(value) => {
+            out.put(value);
+            Ok(())
+        }
+        Err(err) => Err(Box::new(err)),
+    }
 }

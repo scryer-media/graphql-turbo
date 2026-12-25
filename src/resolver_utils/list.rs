@@ -11,9 +11,10 @@ use crate::{
     resolver_utils::{
         WriteScope,
         output::{List, View},
+        pinned::pin,
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
-        value::{BoxValue, Room, Wrote, resolve_view, write_view},
+        value::{BoxValue, FEW, Room, Wrote, resolve_view, write_inner, write_leaf, write_view},
     },
 };
 
@@ -182,17 +183,26 @@ pub(super) fn begin_items(
     out.raw("[");
     let len = items.len();
     let mut room = Room::new(out.len(), len);
+    let is_long = len > FEW;
     for index in 0..len {
-        room.make(out, index);
+        if is_long {
+            room.make(out, index);
+        }
         let mark = out.mark();
         if index > 0 {
             out.raw(",");
+        }
+        let item = items.at(index);
+        if write_leaf(&item, scope, out) {
+            // There is nothing in it to drop, see `write_now`.
+            std::mem::forget(item);
+            continue;
         }
         let at = QueryPathNode {
             parent: at,
             segment: QueryPathSegment::Index(index),
         };
-        match write_view(&items.at(index), scope, Some(&at), field, out) {
+        match write_inner(&item, scope, Some(&at), field, out) {
             Wrote::Done => {}
             Wrote::Failed(err) => return Err(err),
             Wrote::Waits => {
@@ -308,14 +318,14 @@ fn box_item<'a>(
     hooks: bool,
 ) -> BoxValue<'a> {
     if hooks {
-        Box::pin(resolve_item_with_hooks(
+        pin(resolve_item_with_hooks(
             item,
             ctx,
             field,
             ty.unwrap_or_default(),
         ))
     } else {
-        Box::pin(resolve_item(item, ctx, field, None))
+        pin(resolve_item(item, ctx, field, None))
     }
 }
 

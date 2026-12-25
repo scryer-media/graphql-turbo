@@ -1,0 +1,681 @@
+//! Memory for the futures of a request.
+//!
+//! A request makes a future for every resolver that may wait, and most of them
+//! are small and gone at once. Asking the allocator for each takes longer than
+//! all the rest there is to do for such a field. So a thread keeps the memory
+//! of some that are gone, for the next ones of about the same size.
+//!
+//! Each future has memory of its own, which came from the allocator and may go
+//! back there on any thread. So one that waits for long, or moves to another
+//! thread, holds nothing but itself. A thread keeps [`KEPT`] bytes at most.
+
+use std::{
+    alloc::{Layout, alloc, dealloc, handle_alloc_error},
+    cell::Cell,
+    future::Future,
+    marker::PhantomData,
+    mem::ManuallyDrop,
+    pin::Pin,
+    ptr::NonNull,
+    task::{Context, Poll},
+};
+
+use super::output::Wait;
+
+/// The most bytes that a thread keeps for the next futures.
+const KEPT: usize = 4 * 1024;
+
+/// Sizes are rounded up to a multiple of this.
+const STEP: usize = 32;
+
+/// What every block is aligned to: what allocators do without being asked.
+const ALIGN: usize = 16;
+
+/// How many sizes there are of blocks.
+const SIZES: usize = 32;
+
+/// Whatever is larger goes to the allocator, and back there.
+const LARGEST: usize = SIZES * STEP;
+
+/// What is in a block that is kept.
+struct Free {
+    /// Another one of the same size.
+    next: Option<NonNull<Free>>,
+}
+
+const _: () = assert!(size_of::<Free>() <= STEP && align_of::<Free>() <= ALIGN);
+const _: () = assert!(STEP.is_multiple_of(ALIGN) && LARGEST <= KEPT);
+
+/// The blocks that a thread keeps.
+struct Kept {
+    /// One list for each size.
+    lists: [Cell<Option<NonNull<Free>>>; SIZES],
+    /// How many bytes are in all of them.
+    bytes: Cell<usize>,
+}
+
+thread_local! {
+    static BLOCKS: Kept = const {
+        Kept {
+            lists: [const { Cell::new(None) }; SIZES],
+            bytes: Cell::new(0),
+        }
+    };
+}
+
+impl Kept {
+    /// A block of this size, if there is one.
+    #[inline]
+    fn take(&self, size: Size) -> Option<NonNull<u8>> {
+        let list = &self.lists[size.number()];
+        let block = list.get()?;
+        // SAFETY: a block in a list is in no other hands, and `keep` put a
+        // `Free` into it.
+        list.set(unsafe { block.as_ref() }.next);
+        self.bytes.set(self.bytes.get() - size.bytes());
+        Some(block.cast())
+    }
+
+    /// Keeps a block for later. If there are too many, the others go back to the
+    /// allocator: they may be of sizes that nobody asks for any more.
+    ///
+    /// # Safety
+    ///
+    /// The block is from [`Size::allocate`] of the same size, and is not used any
+    /// more.
+    #[inline]
+    unsafe fn keep(&self, block: NonNull<u8>, size: Size) {
+        if self.bytes.get() + size.bytes() > KEPT {
+            self.empty();
+        }
+        let list = &self.lists[size.number()];
+        let next = list.get();
+        let block = block.cast::<Free>();
+        // SAFETY: a block has room for it and is aligned, and nobody else has
+        // it.
+        unsafe { block.write(Free { next }) };
+        list.set(Some(block));
+        self.bytes.set(self.bytes.get() + size.bytes());
+    }
+
+    /// Gives all of them back.
+    #[cold]
+    #[inline(never)]
+    fn empty(&self) {
+        for (number, list) in self.lists.iter().enumerate() {
+            let mut next = list.take();
+            while let Some(block) = next {
+                // SAFETY: as in `take`. The list has blocks of this size, and
+                // this one is not in it any more.
+                unsafe {
+                    next = block.as_ref().next;
+                    Size(number).free(block.cast());
+                }
+            }
+        }
+        self.bytes.set(0);
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.empty();
+    }
+}
+
+/// How large a block is: the number of its list, which is less than [`SIZES`].
+#[derive(Clone, Copy)]
+struct Size(usize);
+
+impl Size {
+    /// The size for a value. `None` if it is too large, or has to be aligned
+    /// more than a block is.
+    #[inline]
+    const fn of(layout: Layout) -> Option<Self> {
+        if layout.size() <= LARGEST && layout.align() <= ALIGN {
+            Some(Self(layout.size().saturating_sub(1) / STEP))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    const fn number(self) -> usize {
+        // It is less already. This way the compiler knows.
+        self.0 % SIZES
+    }
+
+    #[inline]
+    const fn bytes(self) -> usize {
+        (self.number() + 1) * STEP
+    }
+
+    const fn layout(self) -> Layout {
+        match Layout::from_size_align(self.bytes(), ALIGN) {
+            Ok(layout) => layout,
+            Err(_) => Layout::new::<[u128; LARGEST / 16]>(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn allocate(self) -> NonNull<u8> {
+        // SAFETY: no size is zero.
+        let memory = unsafe { alloc(self.layout()) };
+        NonNull::new(memory).unwrap_or_else(|| handle_alloc_error(self.layout()))
+    }
+
+    /// # Safety
+    ///
+    /// The block is from [`Size::allocate`] of the same size, and is not used any
+    /// more.
+    #[cold]
+    #[inline(never)]
+    unsafe fn free(self, block: NonNull<u8>) {
+        // SAFETY: it was allocated with this layout.
+        unsafe { dealloc(block.as_ptr(), self.layout()) };
+    }
+}
+
+/// Memory for a value.
+fn take(layout: Layout) -> NonNull<u8> {
+    let Some(size) = Size::of(layout) else {
+        return take_large(layout);
+    };
+    // A thread that ends has none any more.
+    match BLOCKS.try_with(|blocks| blocks.take(size)) {
+        Ok(Some(block)) => block,
+        _ => size.allocate(),
+    }
+}
+
+/// Gives the memory of a value back.
+///
+/// # Safety
+///
+/// `memory` is from [`take`] for this layout, and is not used any more.
+unsafe fn give(memory: NonNull<u8>, layout: Layout) {
+    let Some(size) = Size::of(layout) else {
+        // SAFETY: `take_large` allocated it with this layout.
+        unsafe { dealloc(memory.as_ptr(), filled(layout)) };
+        return;
+    };
+    // SAFETY: a block is from `allocate` of the size for its value, whether it
+    // was in a list since or not, and this one is not used any more.
+    let kept = BLOCKS.try_with(|blocks| unsafe { blocks.keep(memory, size) });
+    if kept.is_err() {
+        // SAFETY: the same, and nothing kept it.
+        unsafe { size.free(memory) };
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn take_large(layout: Layout) -> NonNull<u8> {
+    let layout = filled(layout);
+    // SAFETY: the size is not zero.
+    let memory = unsafe { alloc(layout) };
+    NonNull::new(memory).unwrap_or_else(|| handle_alloc_error(layout))
+}
+
+/// The allocator is never asked for nothing.
+const fn filled(layout: Layout) -> Layout {
+    if layout.size() == 0 {
+        match Layout::from_size_align(layout.align(), layout.align()) {
+            Ok(layout) => layout,
+            Err(_) => layout,
+        }
+    } else {
+        layout
+    }
+}
+
+/// A future at a place of its own, as in a `Pin<Box<T>>`.
+pub(super) struct Pinned<T: ?Sized> {
+    at: NonNull<T>,
+    owns: PhantomData<T>,
+}
+
+// SAFETY: it owns the value, and its memory can be given back anywhere.
+unsafe impl<T: ?Sized + Send> Send for Pinned<T> {}
+// SAFETY: a shared one gives nothing but shared access to the value.
+unsafe impl<T: ?Sized + Sync> Sync for Pinned<T> {}
+
+// The value stays where it is when this is moved.
+impl<T: ?Sized> Unpin for Pinned<T> {}
+
+impl<T: ?Sized> Pinned<T> {
+    pub(super) fn as_mut(&mut self) -> Pin<&mut T> {
+        // SAFETY: the value is there until this is dropped, is only had through
+        // this, and does not move before it is dropped.
+        unsafe { Pin::new_unchecked(self.at.as_mut()) }
+    }
+}
+
+impl<T: ?Sized> Drop for Pinned<T> {
+    fn drop(&mut self) {
+        /// Gives the memory back, also when dropping the value panics.
+        struct Memory(NonNull<u8>, Layout);
+
+        impl Drop for Memory {
+            fn drop(&mut self) {
+                // SAFETY: it is from `take` for the layout of the value, which
+                // is gone.
+                unsafe { give(self.0, self.1) };
+            }
+        }
+
+        // SAFETY: the value is there, and is not used after this.
+        unsafe {
+            let _memory = Memory(self.at.cast(), Layout::for_value(self.at.as_ref()));
+            self.at.drop_in_place();
+        }
+    }
+}
+
+impl<T: ?Sized + Future> Future for Pinned<T> {
+    type Output = T::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T::Output> {
+        Self::as_mut(self.get_mut()).poll(cx)
+    }
+}
+
+/// Puts a future of the library in its place.
+pub(super) fn pin<'a, T, F>(future: F) -> Pinned<dyn Future<Output = T> + Send + 'a>
+where
+    F: Future<Output = T> + Send + 'a,
+{
+    let at = take(Layout::new::<F>()).cast::<F>();
+    // SAFETY: the memory is for a value of this type.
+    unsafe { at.write(future) };
+    Pinned {
+        at,
+        owns: PhantomData,
+    }
+}
+
+/// Puts the future of a resolver in its place.
+// This is there once per resolver, and so is every generic function it calls. A
+// future that is not dropped in here needs no code for when something panics.
+pub(super) fn pin_wait<'a, Kind, F>(future: F) -> Pinned<dyn Wait<'a, Kind> + 'a>
+where
+    F: Wait<'a, Kind> + 'a,
+{
+    let future = ManuallyDrop::new(future);
+    let from = &raw const future;
+    // SAFETY: `future` is not used after this, and there is a value of its type
+    // where it was moved to.
+    unsafe { own(moved(from as *const u8, const { Layout::new::<F>() }) as *mut F) }
+}
+
+/// Moves a value to memory for it.
+///
+/// # Safety
+///
+/// There is a value with this layout at `from`, which is not used there after
+/// this.
+#[inline]
+unsafe fn moved(from: *const u8, layout: Layout) -> *mut u8 {
+    let at = take(layout).as_ptr();
+    // SAFETY: both are for a value with this layout, and one is new.
+    unsafe { at.copy_from_nonoverlapping(from, layout.size()) };
+    at
+}
+
+/// # Safety
+///
+/// `at` is from [`take`] for the layout of what is there, and nobody else has it.
+#[inline]
+unsafe fn own<'a, Kind>(at: *mut (dyn Wait<'a, Kind> + 'a)) -> Pinned<dyn Wait<'a, Kind> + 'a> {
+    Pinned {
+        // SAFETY: memory that was given is not at null.
+        at: unsafe { NonNull::new_unchecked(at) },
+        owns: PhantomData,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::{pending, ready},
+        sync::{Arc, mpsc},
+        task::Waker,
+        thread,
+    };
+
+    use super::*;
+
+    type Number = Pinned<dyn Future<Output = usize> + Send>;
+
+    fn number<const SIZE: usize>(value: usize) -> Number {
+        let filler = [u8::try_from(value % 256).unwrap(); SIZE];
+        pin(async move {
+            ready(()).await;
+            value
+                + filler
+                    .iter()
+                    .filter(|it| usize::from(**it) != value % 256)
+                    .count()
+        })
+    }
+
+    fn poll(future: &mut Number) -> usize {
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("it does not wait"),
+        }
+    }
+
+    fn address(future: &Number) -> usize {
+        future.at.addr().get()
+    }
+
+    /// How many bytes this thread keeps, which are as many as there are in its
+    /// lists.
+    fn kept() -> usize {
+        BLOCKS.with(|blocks| {
+            let mut bytes = 0;
+            for (number, list) in blocks.lists.iter().enumerate() {
+                let mut next = list.get();
+                while let Some(block) = next {
+                    bytes += Size(number).bytes();
+                    // SAFETY: as in `Kept::take`.
+                    next = unsafe { block.as_ref() }.next;
+                }
+            }
+            assert_eq!(bytes, blocks.bytes.get());
+            bytes
+        })
+    }
+
+    #[test]
+    fn sizes_are_rounded_up() {
+        let of = |size, align| {
+            let layout = Layout::from_size_align(size, align).unwrap();
+            Size::of(layout).map(Size::bytes)
+        };
+        assert_eq!(of(0, 1), Some(STEP));
+        assert_eq!(of(1, 8), Some(STEP));
+        assert_eq!(of(STEP, 16), Some(STEP));
+        assert_eq!(of(STEP + 1, 16), Some(2 * STEP));
+        assert_eq!(of(LARGEST, 8), Some(LARGEST));
+        assert_eq!(of(LARGEST + 1, 8), None);
+        assert_eq!(of(0, 32), None);
+        for number in 0..SIZES {
+            let size = Size(number);
+            assert_eq!(size.bytes(), (number + 1) * STEP);
+            assert_eq!(Size::of(size.layout()).unwrap().number(), number);
+        }
+    }
+
+    #[test]
+    fn the_memory_of_the_last_one_is_used_again() {
+        thread::spawn(|| {
+            assert_eq!(kept(), 0);
+            let first = number::<100>(1);
+            let second = number::<100>(2);
+            let (one, two) = (address(&first), address(&second));
+            assert_ne!(one, two);
+            drop(second);
+            drop(first);
+            let size = kept();
+            assert!(size > 200);
+            let mut third = number::<100>(3);
+            assert_eq!(address(&third), one);
+            // It is of another size.
+            let mut other = number::<900>(4);
+            assert_ne!(address(&other), two);
+            let mut fourth = number::<100>(5);
+            assert_eq!(address(&fourth), two);
+            assert_eq!(kept(), 0);
+            assert_eq!(poll(&mut third) + poll(&mut other) + poll(&mut fourth), 12);
+            drop((third, fourth));
+            assert_eq!(kept(), size);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn a_thread_keeps_no_more_than_its_share() {
+        thread::spawn(|| {
+            for round in 1..4 {
+                let small: Vec<Number> = (0..300).map(number::<20>).collect();
+                let large: Vec<Number> = (0..50).map(number::<900>).collect();
+                assert_eq!(kept(), 0);
+                drop(small);
+                assert!(kept() > 0 && kept() <= KEPT, "{round}");
+                drop(large);
+                assert!(kept() > 0 && kept() <= KEPT, "{round}");
+                // Those of the other size went, so that there is room for these.
+                let before = kept();
+                drop(number::<900>(1));
+                assert_eq!(kept(), before);
+                BLOCKS.with(Kept::empty);
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn many_of_many_sizes() {
+        let mut all: Vec<Number> = (0..500)
+            .map(|at| match at % 6 {
+                0 => number::<0>(at),
+                1 => number::<1>(at),
+                2 => number::<333>(at),
+                3 => number::<LARGEST>(at),
+                4 => number::<3000>(at),
+                _ => number::<20>(at),
+            })
+            .collect();
+        let mut at = 0;
+        all.retain_mut(|future| {
+            at += 1;
+            assert_eq!(poll(future), at - 1);
+            at % 3 != 0
+        });
+        all.extend((0..100).map(number::<50>));
+        for (at, future) in all.iter_mut().rev().take(100).enumerate() {
+            assert_eq!(poll(future), 99 - at);
+        }
+    }
+
+    /// The address of `value` within a future, as far as it is off, and `add`.
+    fn aligned<T: Send + Sync + 'static>(value: T, add: usize) -> Number {
+        pin(async move {
+            let value = &value;
+            ready(()).await;
+            std::ptr::from_ref(value).addr() % align_of::<T>() + add
+        })
+    }
+
+    #[test]
+    fn large_ones_and_those_with_another_alignment() {
+        #[repr(align(16))]
+        struct Sixteen {
+            _bytes: [u8; 40],
+        }
+
+        #[repr(align(64))]
+        struct Aligned {
+            _byte: u8,
+        }
+
+        #[repr(align(64))]
+        struct Nothing;
+
+        for _ in 0..2 {
+            let mut all = [
+                aligned(Sixteen { _bytes: [1; 40] }, 1),
+                aligned(1_u128, 2),
+                aligned(Aligned { _byte: 1 }, 3),
+                aligned([Aligned { _byte: 1 }, Aligned { _byte: 2 }], 4),
+                aligned([1_u128; 200], 5),
+                aligned([1_u8; 100_000], 6),
+            ];
+            for (at, future) in all.iter_mut().enumerate() {
+                assert_eq!(poll(future), at + 1);
+            }
+            assert_eq!(poll(&mut pin(poll_once(Nothing))), 0);
+        }
+    }
+
+    #[test]
+    fn one_without_a_size() {
+        let empty = std::future::poll_fn(|_| Poll::Ready(3));
+        assert_eq!(size_of_val(&empty), 0);
+        let mut empty: Number = pin(empty);
+        assert_eq!(poll(&mut empty), 3);
+    }
+
+    fn poll_once<T: Send>(value: T) -> impl Future<Output = usize> + Send {
+        std::future::poll_fn(move |_| {
+            let _ = &value;
+            Poll::Ready(0)
+        })
+    }
+
+    /// Futures go round in a circle of threads. Each of these makes some, polls
+    /// what the one before it gave, passes on half and drops the rest.
+    fn circle(threads: usize, rounds: usize, each: usize) {
+        let (senders, receivers): (Vec<_>, Vec<_>) =
+            (0..threads).map(|_| mpsc::channel::<Vec<Number>>()).unzip();
+        thread::scope(|scope| {
+            for (at, receiver) in receivers.into_iter().enumerate() {
+                let next = senders[(at + 1) % threads].clone();
+                scope.spawn(move || {
+                    for round in 0..rounds {
+                        let made = (0..each).map(|at| match at % 4 {
+                            0 => number::<10>(at),
+                            1 => number::<100>(at),
+                            2 => number::<700>(at),
+                            _ => number::<2000>(at),
+                        });
+                        next.send(made.collect()).unwrap();
+                        let mut given = receiver.recv().unwrap();
+                        // Its own are among these: some are dropped, and their
+                        // memory is used again, while others are read.
+                        let own: Vec<Number> = (0..each).map(number::<100>).collect();
+                        for (at, future) in given.iter_mut().enumerate() {
+                            assert_eq!(poll(future), at);
+                        }
+                        if round % 2 == 0 {
+                            drop(own);
+                            drop(given);
+                        } else {
+                            drop(given);
+                            drop(own);
+                        }
+                        assert!(kept() <= KEPT);
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn threads_drop_what_others_made() {
+        circle(3, 2, 8);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "the same as the one before, but takes long")]
+    fn many_threads_drop_what_others_made() {
+        circle(8, 500, 100);
+    }
+
+    #[test]
+    fn the_thread_that_made_them_may_be_gone() {
+        let made = thread::spawn(|| {
+            drop(number::<100>(0));
+            (0..20).map(number::<100>).collect::<Vec<_>>()
+        });
+        let mut all = made.join().unwrap();
+        let rest = all.split_off(10);
+        let other = thread::spawn(move || {
+            for (at, mut future) in rest.into_iter().enumerate() {
+                assert_eq!(poll(&mut future), at + 10);
+            }
+            number::<100>(1)
+        });
+        for (at, mut future) in all.into_iter().enumerate() {
+            assert_eq!(poll(&mut future), at);
+        }
+        assert_eq!(poll(&mut other.join().unwrap()), 1);
+    }
+
+    #[test]
+    fn what_is_in_them_is_dropped_once() {
+        struct Panics(Arc<()>);
+
+        impl Drop for Panics {
+            fn drop(&mut self) {
+                panic!("on purpose");
+            }
+        }
+
+        let shared = Arc::new(());
+        let waits: Vec<_> = (0..10)
+            .map(|_| {
+                let shared = shared.clone();
+                pin(async move {
+                    pending::<()>().await;
+                    drop(shared);
+                })
+            })
+            .collect();
+        assert_eq!(Arc::strong_count(&shared), 11);
+        drop(waits);
+        assert_eq!(Arc::strong_count(&shared), 1);
+
+        // The memory of one that panics is kept as well.
+        BLOCKS.with(Kept::empty);
+        let panics = Panics(shared.clone());
+        let future = pin(async move {
+            pending::<()>().await;
+            drop(panics.0.clone());
+        });
+        let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(future)));
+        assert!(dropped.is_err());
+        assert_eq!(Arc::strong_count(&shared), 1);
+        assert!(kept() > 0);
+    }
+
+    #[test]
+    fn a_thread_that_ends_may_still_make_and_drop_them() {
+        struct Last(Cell<Option<Number>>);
+
+        impl Drop for Last {
+            fn drop(&mut self) {
+                assert_eq!(poll(&mut number::<10>(9)), 9);
+                assert_eq!(poll(&mut self.0.take().unwrap()), 8);
+            }
+        }
+
+        thread_local! {
+            static LAST: Last = const { Last(Cell::new(None)) };
+        }
+
+        // Both orders, as either may be gone first.
+        thread::spawn(|| {
+            drop(number::<10>(1));
+            LAST.with(|last| last.0.set(Some(number::<10>(8))));
+        })
+        .join()
+        .unwrap();
+        thread::spawn(|| {
+            LAST.with(|last| last.0.set(None));
+            let future = number::<10>(8);
+            drop(number::<10>(1));
+            LAST.with(|last| last.0.set(Some(future)));
+        })
+        .join()
+        .unwrap();
+    }
+}

@@ -3,7 +3,7 @@ use std::{borrow::Cow, marker::PhantomData};
 use crate::{
     JsonWriter, ObjectType, OutputType, Result, TypeName, Value,
     connection::{DefaultEdgeName, EmptyFields},
-    registry::{MetaTypeId, ObjectBuilder, Registry, add_field},
+    registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field},
     resolver_utils::{ContainerType, Leaf, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EdgeNameType},
 };
@@ -100,6 +100,10 @@ where
     EdgeFields: ObjectType,
     Name: EdgeNameType,
 {
+    const TYPE_REF: TypeRef = TypeRef::new(&TypeRefKind::Library(
+        <Self as OutputType>::create_type_info,
+    ));
+
     fn type_name() -> Cow<'static, str> {
         <Self as TypeName>::type_name()
     }
@@ -109,7 +113,7 @@ where
             registry,
             <Self as TypeName>::type_name(),
             std::any::type_name::<Self>(),
-            Node::create_type_info,
+            Node::TYPE_REF,
             EdgeFields::create_type_info,
         )
     }
@@ -119,14 +123,15 @@ fn create_type_info(
     registry: &mut Registry,
     name: crate::registry::Text,
     rust_typename: &'static str,
-    node: fn(&mut Registry) -> crate::registry::Text,
+    node: TypeRef,
     additional_fields: fn(&mut Registry) -> crate::registry::Text,
 ) -> crate::registry::Text {
     let mut create = |registry: &mut Registry| {
         let mut fields = Default::default();
-        let node = node(registry);
-        add_field(&mut fields, "node", node).description =
-            Some("The item at the end of the edge".into());
+        let ty = registry.create_type_by_ref(node);
+        let field = add_field(&mut fields, "node", ty);
+        field.description = Some("The item at the end of the edge".into());
+        field.sure = node.is_sure();
         fields.extend(registry.merged_fields(&[additional_fields]).0);
         let cursor = <String as OutputType>::create_type_info(registry);
         add_field(&mut fields, "cursor", cursor).description =

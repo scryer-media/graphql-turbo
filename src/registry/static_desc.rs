@@ -54,6 +54,30 @@ impl TypeRef {
         matches!(self.kind(), TypeRefKind::Desc(_))
     }
 
+    /// See [`MetaField::sure`].
+    pub(crate) fn is_sure(self) -> bool {
+        // One of these in another is left out, as that may lead back here.
+        let all_sure = |types: &[Self]| types.iter().all(|ty| !ty.has_members() && ty.is_sure());
+        match self.kind() {
+            TypeRefKind::Code(_) => false,
+            TypeRefKind::Library(_) => true,
+            TypeRefKind::Nullable(inner) | TypeRefKind::List(inner) => inner.is_sure(),
+            TypeRefKind::OneOf(_, types) => all_sure(types),
+            TypeRefKind::Desc(desc) => match &desc.kind {
+                TypeDescKind::Union(union) => all_sure(union.possible_types),
+                _ => true,
+            },
+        }
+    }
+
+    fn has_members(self) -> bool {
+        match self.kind() {
+            TypeRefKind::OneOf(..) => true,
+            TypeRefKind::Desc(desc) => matches!(desc.kind, TypeDescKind::Union(_)),
+            _ => false,
+        }
+    }
+
     #[inline]
     fn kind(self) -> &'static TypeRefKind {
         // SAFETY: `new` is the only place that makes a `TypeRef`, and it puts a
@@ -67,6 +91,12 @@ impl TypeRef {
 pub enum TypeRefKind {
     /// A type that registers itself in code, returning its qualified name.
     Code(fn(&mut Registry) -> Text),
+    /// The same for a type of this library, whose values are sure to be of the
+    /// type that it registers.
+    Library(fn(&mut Registry) -> Text),
+    /// An interface, which registers itself in code. Its values are of one of
+    /// these types.
+    OneOf(fn(&mut Registry) -> Text, &'static [TypeRef]),
     /// The inner type, nullable (`Option<T>`).
     Nullable(TypeRef),
     /// A non-null list of the inner type (`Vec<T>`, slices).
@@ -392,7 +422,9 @@ impl Registry {
     #[doc(hidden)]
     pub fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
         match ty.kind() {
-            TypeRefKind::Code(create_type_info) => create_type_info(self),
+            TypeRefKind::Code(create_type_info)
+            | TypeRefKind::Library(create_type_info)
+            | TypeRefKind::OneOf(create_type_info, _) => create_type_info(self),
             TypeRefKind::Nullable(inner) => nullable(self.create_type_by_ref(*inner)),
             TypeRefKind::List(inner) => {
                 let inner = self.create_type_by_ref(*inner);
@@ -504,6 +536,7 @@ impl Registry {
             self.add_desc_input_value(&mut field.args, arg);
         }
         field.description = desc.description.map(Text::Borrowed);
+        field.sure = desc.ty.is_sure();
         if let Some(extra) = desc.extra {
             field.deprecation = deprecation(extra.deprecation);
             field.cache_control = extra.cache_control;
@@ -538,6 +571,113 @@ impl Registry {
             value.inaccessible = extra.inaccessible;
             value.tags = strings(extra.tags);
             value.is_secret = extra.is_secret;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn text(_: &mut Registry) -> Text {
+        Text::Borrowed("Some!")
+    }
+
+    const fn desc(qualified: &'static str, kind: TypeDescKind) -> TypeRefKind {
+        TypeRefKind::Desc(TypeDesc {
+            qualified,
+            rust_typename: qualified,
+            description: None,
+            kind,
+        })
+    }
+
+    const CODE: TypeRef = TypeRef::new(&TypeRefKind::Code(text));
+    const LIBRARY: TypeRef = TypeRef::new(&TypeRefKind::Library(text));
+
+    /// Two objects that refer to each other.
+    static LEFT: TypeRefKind = desc(
+        "Left!",
+        TypeDescKind::Object(ObjectDesc {
+            fields: &[FieldDesc {
+                name: "right",
+                description: None,
+                ty: TypeRef::new(&TypeRefKind::Nullable(TypeRef::new(&RIGHT))),
+                args: &[],
+                extra: None,
+            }],
+            ..ObjectDesc::DEFAULT
+        }),
+    );
+    static RIGHT: TypeRefKind = desc(
+        "Right!",
+        TypeDescKind::Object(ObjectDesc {
+            fields: &[FieldDesc {
+                name: "lefts",
+                description: None,
+                ty: TypeRef::new(&TypeRefKind::List(TypeRef::new(&LEFT))),
+                args: &[],
+                extra: None,
+            }],
+            ..ObjectDesc::DEFAULT
+        }),
+    );
+
+    const fn union(possible_types: &'static [TypeRef]) -> TypeRefKind {
+        desc(
+            "Either!",
+            TypeDescKind::Union(UnionDesc {
+                possible_types,
+                ..UnionDesc::DEFAULT
+            }),
+        )
+    }
+
+    static EITHER: TypeRefKind = union(&[TypeRef::new(&LEFT), TypeRef::new(&RIGHT)]);
+    static WITH_CODE: TypeRefKind = union(&[TypeRef::new(&LEFT), CODE]);
+    static WITH_ITSELF: TypeRefKind = union(&[TypeRef::new(&LEFT), TypeRef::new(&WITH_ITSELF)]);
+
+    #[test]
+    fn tables_that_refer_to_each_other() {
+        // Built on another thread than the one that looks at the result.
+        let (name, registry) = std::thread::spawn(|| {
+            let mut registry = Registry::default();
+            let name = registry.create_type_by_ref(TypeRef::new(&LEFT));
+            (name, registry)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(&*name, "Left!");
+        let field = |ty: &str, field: &str| {
+            let field = registry.types[ty].field_by_name(field).unwrap();
+            (field.ty.to_string(), field.sure)
+        };
+        assert_eq!(field("Left", "right"), ("Right".to_owned(), true));
+        assert_eq!(field("Right", "lefts"), ("[Left!]!".to_owned(), true));
+    }
+
+    #[test]
+    fn which_references_are_sure() {
+        for sure in [
+            LIBRARY,
+            TypeRef::new(&LEFT),
+            TypeRef::new(&EITHER),
+            TypeRef::new(&TypeRefKind::Nullable(LIBRARY)),
+            TypeRef::new(&TypeRefKind::List(LIBRARY)),
+            TypeRef::new(&TypeRefKind::OneOf(text, &[LIBRARY])),
+        ] {
+            assert!(sure.is_sure());
+        }
+        for unsure in [
+            CODE,
+            TypeRef::UNSET,
+            TypeRef::new(&WITH_CODE),
+            TypeRef::new(&WITH_ITSELF),
+            TypeRef::new(&TypeRefKind::Nullable(CODE)),
+            TypeRef::new(&TypeRefKind::List(CODE)),
+            TypeRef::new(&TypeRefKind::OneOf(text, &[LIBRARY, CODE])),
+        ] {
+            assert!(!unsure.is_sure());
         }
     }
 }

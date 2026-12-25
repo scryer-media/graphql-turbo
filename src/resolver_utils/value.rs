@@ -1,4 +1,4 @@
-use std::{future::Future, pin::Pin};
+use std::future::Future;
 
 use crate::{
     ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,
@@ -10,10 +10,11 @@ use crate::{
         fields::{resolve_object, write_object_now},
         list::{Items, resolve_items},
         output::{Kind, Returned, View, signed_fits, unsigned_fits},
+        pinned::Pinned,
     },
 };
 
-pub(super) type BoxValue<'a> = Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>>;
+pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;
 
 /// Resolves a value with the selection set of its field. `ty` is the type it has
 /// in the schema, when extensions are to be told.
@@ -138,7 +139,7 @@ pub(super) fn write_view(
 
 /// The same for what [`write_leaf`] does not write.
 #[inline(never)]
-fn write_inner(
+pub(super) fn write_inner(
     view: &View<'_>,
     scope: &WriteScope<'_>,
     at: Option<&QueryPathNode<'_>>,
@@ -265,6 +266,10 @@ const SPARE: usize = 32;
 /// there is more than that already: then the text may double.
 const MAX_ROOM: usize = 1 << 20;
 
+/// A list that is no longer than this needs none of it: the text of an object has
+/// room for about what the last one took.
+pub(super) const FEW: usize = 4;
+
 impl Room {
     pub(super) const fn new(start: usize, len: usize) -> Self {
         Self {
@@ -318,8 +323,11 @@ fn write_items(
     out.raw("[");
     let len = items.len();
     let mut room = Room::new(out.len(), len);
+    let is_long = len > FEW;
     for index in 0..len {
-        room.make(out, index);
+        if is_long {
+            room.make(out, index);
+        }
         if index > 0 {
             out.raw(",");
         }
