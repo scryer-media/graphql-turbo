@@ -281,6 +281,16 @@ Two things to check in an extension while you change it:
 
 Remove one `?` or `.unwrap()` from such a call. A resolver that returns a `Result` itself is called as before.
 
+A resolver that has nothing to wait for now runs when it is called, and returns a future that is ready. It ran when that future was awaited.
+
+### Validators
+
+A validator that refuses nothing or everything is an error: `minimum = 5, maximum = 3`, `multiple_of = 0`, or `list` without a validator for the items. So is one on a type that it cannot check.
+
+`minimum`, `maximum` and `multiple_of` take what implements `validators::Number`, and no longer what implements `AsPrimitive` of `num-traits`. Implement it for a scalar of your own that uses them.
+
+If you call the function `validators::regex` yourself, give it a `validators::Pattern` in place of the text. `Pattern::compile` makes one.
+
 ### Errors with a code
 
 `Error` and `ServerError` have the field `code`, an `Option<ErrorCode>`. Use the constructors:
@@ -764,6 +774,10 @@ Each variable of a request is checked against the type that the operation declar
 The code is `GRAPHQL_VALIDATION_FAILED` for a wrong declaration and `BAD_USER_INPUT` for a wrong value. The extensions of an error in a value have the `variable` and the `path` to the wrong part of it.
 
 A value in the document is checked in the same way. In your own scalars, `ScalarType::check` takes the place of `is_valid`. It returns the reason in an `InputValueError`, and calls `parse` unless you write it, so most scalars need no change but to lose their `is_valid`. The function of `dynamic::Scalar::validator` returns a `Result` with the reason as well.
+
+### Validators compare numbers as they are
+
+`minimum`, `maximum` and `multiple_of` turned the value into the type of the limit first, and passed some that are not allowed. Now `maximum = 1` refuses `1.9`, `maximum = 10` refuses `18446744073709551615`, and `multiple_of = 2` refuses `4.5`. A number that is not finite is refused by all three.
 
 ### More documents are refused
 

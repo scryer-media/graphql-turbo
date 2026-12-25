@@ -122,6 +122,21 @@ in the build, allow it in the crate of the schema:
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code, unused_imports))]
 ```
 
+## A build from nothing
+
+What it takes to build the library and all that it depends on, against version 8.0.0-rc.5 of `async-graphql`, for a debug
+build with rustc 1.97.1 on an Apple M5 Max. The crates are what `cargo tree` lists:
+
+| Dependencies                                                         | Crates | Runs of rustc | Billions of instructions |
+|----------------------------------------------------------------------|-------:|--------------:|-------------------------:|
+| `async-graphql`, default features                                    |    103 |           127 |                    411.2 |
+| `graphql-turbo`, default features                                    |     35 |            43 |                    162.9 |
+| `async-graphql` and `async-graphql-axum`, for a server               |    150 |           186 |                    539.9 |
+| `graphql-turbo` and `graphql-turbo-axum`, for a server               |     91 |           110 |                    309.1 |
+
+The default features are not the same: those of `async-graphql` also have dynamic schemas, GraphiQL and uploads. The two
+servers have the same: dates of `chrono`, data loaders, `tokio`, uploads to files and WebSockets.
+
 ## Do not optimise the macros
 
 Cargo can optimise the macros and what they are built with, and leave the program as it is:

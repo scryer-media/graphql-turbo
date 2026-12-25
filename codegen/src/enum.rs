@@ -26,7 +26,7 @@ fn expand(
     tabled: bool,
 ) -> GeneratorResult<Option<TokenStream>> {
     let crate_name = get_crate_path(&enum_args.crate_path, enum_args.internal);
-    let lazily = static_desc::lazily(mode);
+    let lazily = static_desc::lazily();
     let ident = &enum_args.ident;
     let e = match &enum_args.data {
         Data::Enum(e) => e,
@@ -279,10 +279,12 @@ fn expand(
     let output_info = match (mode, &static_desc) {
         (Mode::SchemaOnly, Some(_)) => TokenStream::new(),
         _ => quote! {
+            #lazily
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 <Self as #crate_name::InputType>::type_name()
             }
 
+            #lazily
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 <Self as #crate_name::InputType>::create_type_info(registry)
             }
@@ -355,6 +357,7 @@ fn expand(
                     #crate_name::resolver_utils::parse_enum(value.unwrap_or_default())
                 }
 
+                #lazily
                 fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
                     ::std::option::Option::Some(self)
                 }
@@ -372,6 +375,7 @@ fn expand(
             },
             quote! {
                 impl ::std::convert::From<#ident> for #crate_name::Value {
+                    #lazily
                     fn from(value: #ident) -> #crate_name::Value {
                         #crate_name::resolver_utils::enum_value(value)
                     }

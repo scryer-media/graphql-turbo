@@ -26,7 +26,7 @@ fn expand(
     tabled: bool,
 ) -> GeneratorResult<Option<TokenStream>> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
-    let lazily = static_desc::lazily(mode);
+    let lazily = static_desc::lazily();
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
     let ident = &object_args.ident;
     let desc = description(&object_args.attrs)?;
@@ -111,6 +111,7 @@ fn expand(
             let value = InputValue {
                 name: &field_name,
                 default: None,
+                default_text: None,
                 deprecation: &variant.deprecation,
                 visible: &variant.visible,
                 inaccessible: variant.inaccessible,
@@ -212,6 +213,7 @@ fn expand(
                 #body
             }
 
+            #lazily
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
                 ::std::option::Option::Some(self)
             }

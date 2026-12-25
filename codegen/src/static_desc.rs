@@ -187,6 +187,7 @@ pub fn input_value(
     let InputValue {
         name,
         default,
+        default_text,
         deprecation: dep,
         visible: vis,
         inaccessible,
@@ -200,8 +201,7 @@ pub fn input_value(
             if mentions_self(value) {
                 return None;
             }
-            let text = value.to_string();
-            if text.parse::<i32>().is_ok() {
+            if let Some(text) = default_text {
                 quote!(::std::option::Option::Some(#crate_name::registry::DefaultValue::Text(#text)))
             } else {
                 quote! {
@@ -463,10 +463,11 @@ pub fn table_or_code(
     }
 }
 
-/// Without `resolvers` a value is only written for a default, so that most types
-/// never need to. A function that can be inlined is compiled where it is called.
-pub fn lazily(mode: Mode) -> Option<TokenStream> {
-    (mode == Mode::SchemaOnly).then(|| quote!(#[inline]))
+/// For a method that few crates call, such as the one that turns an input object
+/// back into a value. A function that can be inlined is compiled where it is
+/// called, and not at all if it is not.
+pub fn lazily() -> TokenStream {
+    quote!(#[inline])
 }
 
 /// The `TYPE_REF` of an object that registers itself in code.
@@ -497,7 +498,9 @@ fn code_ref(
 
 /// `create_type_info` for a type with a table.
 fn create_type_info(crate_name: &syn::Path, trait_name: &TokenStream) -> TokenStream {
+    let lazily = lazily();
     quote! {
+        #lazily
         fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
             registry.create_type_by_ref(<Self as #crate_name::#trait_name>::TYPE_REF)
         }
@@ -522,7 +525,9 @@ pub fn type_info(
         Some(_) => create_type_info(crate_name, &trait_name),
         None => code(),
     };
+    let lazily = lazily();
     quote! {
+        #lazily
         fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
             #name
         }

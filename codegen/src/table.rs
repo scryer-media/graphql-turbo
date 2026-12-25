@@ -27,19 +27,20 @@ pub struct Arg<'a> {
 }
 
 impl Arg<'_> {
-    /// Reads the argument into a variable of its name, or returns from a
-    /// function that gives an `outcome`: a `Call`, or a `Subscribed`.
-    fn read(&self, crate_name: &syn::Path, outcome: &Ident) -> TokenStream {
+    /// The value of an argument, or a return from the function around it.
+    /// `turbofish` is its type, where nothing else says it.
+    fn value(
+        &self,
+        crate_name: &syn::Path,
+        outcome: &Ident,
+        turbofish: &TokenStream,
+    ) -> TokenStream {
         let Self {
-            ident,
-            ty,
             name,
             default,
-            process_with,
-            validator,
             secret,
+            ..
         } = self;
-        let ident = &ident.ident;
         let stop = quote!(return #crate_name::resolver_utils::#outcome::stop(err));
         let fail = if *secret {
             quote! {
@@ -51,21 +52,37 @@ impl Arg<'_> {
         } else {
             quote!(::std::result::Result::Err(err) => #stop,)
         };
-        let read = match default {
+        match default {
             Some(default) => quote! {
-                match #crate_name::resolver_utils::arg_or(ctx, #name) {
+                match #crate_name::resolver_utils::arg_or #turbofish (ctx, #name) {
                     ::std::result::Result::Ok(::std::option::Option::Some(value)) => value,
                     ::std::result::Result::Ok(::std::option::Option::None) => #default,
                     #fail
                 }
             },
             None => quote! {
-                match #crate_name::resolver_utils::arg(ctx, #name) {
+                match #crate_name::resolver_utils::arg #turbofish (ctx, #name) {
                     ::std::result::Result::Ok(value) => value,
                     #fail
                 }
             },
-        };
+        }
+    }
+
+    /// Reads the argument into a variable of its name, or returns from a
+    /// function that gives an `outcome`: a `Call`, or a `Subscribed`.
+    fn read(&self, crate_name: &syn::Path, outcome: &Ident) -> TokenStream {
+        let Self {
+            ident,
+            ty,
+            name,
+            process_with,
+            validator,
+            secret,
+            ..
+        } = self;
+        let ident = &ident.ident;
+        let read = self.value(crate_name, outcome, &TokenStream::new());
         let mutable = process_with.is_some().then(|| quote!(mut));
         let process = process_with
             .as_ref()
@@ -243,13 +260,32 @@ impl Table {
         } else {
             let shim = method.shim();
             let cfg = &method.cfg;
-            let read = read_args(crate_name, "Call", method.args.iter());
-            let args = method.args.iter().map(|arg| &arg.ident.ident);
+            let (read, args) = match method.args.as_slice() {
+                // A variable for it would be code to drop it, for a call that
+                // it is moved into at once.
+                [
+                    arg @ Arg {
+                        ty,
+                        process_with: None,
+                        validator: None,
+                        ..
+                    },
+                ] => {
+                    let call = Ident::new("Call", Span::call_site());
+                    let value = arg.value(crate_name, &call, &quote!(::<#ty>));
+                    (TokenStream::new(), value)
+                }
+                args => {
+                    let read = read_args(crate_name, "Call", args.iter());
+                    let args = args.iter().map(|arg| &arg.ident.ident);
+                    (read, quote!(#(#args),*))
+                }
+            };
             self.shims.push(quote! {
                 #(#cfg)*
                 fn #shim<'__gql>(&'__gql self, ctx: &'__gql #crate_name::Context<'__gql>) -> #crate_name::resolver_utils::Call<'__gql> {
                     #read
-                    #crate_name::resolver_utils::#constructor(self.#ident(ctx, #(#args),*))
+                    #crate_name::resolver_utils::#constructor(self.#ident(ctx, #args))
                 }
             });
             quote!(self.#shim(ctx))

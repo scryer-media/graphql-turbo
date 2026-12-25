@@ -96,7 +96,8 @@ Changes made to that work since are listed in the sections below.
   half of the LLVM IR it did.
 - A resolver that is an `async fn` but never waits, as most are, is compiled as a
   plain function: its body goes into a hidden method that the library calls, and
-  the method itself calls that one. A body that uses a macro which may wait for something, or a method
+  the method itself calls that one. The method is no `async fn` any more: it runs
+  when it is called and returns a future that is ready. A body that uses a macro which may wait for something, or a method
   with an attribute that may change it, such as `#[instrument]`, stays as it is.
 - The future of a resolver that waits is boxed as it is, without another around it,
   and an argument that cannot be read gives a boxed error. Each such resolver
@@ -105,17 +106,17 @@ Changes made to that work since are listed in the sections below.
   that writes the SDL to a file: the macros generate no resolvers, guards,
   validators or complexities, and give
   the methods of the program empty bodies. The SDL and introspection are the same.
-  The LLVM IR of the crate of `benches/compile-schema` goes from 278,734 to 11,371
-  lines, and the instructions that rustc 1.97.1 takes for it from 23.4 to 6.0
-  billion on an Apple M5. Everything but introspection is refused with the new
+  The LLVM IR of the crate of `benches/compile-schema` goes from 258,877 to 8,843
+  lines, and the instructions that rustc 1.97.1 takes for it from 22.6 to 5.9
+  billion on an Apple M5 Max. Everything but introspection is refused with the new
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
   The integrations turn the feature on. A crate that uses `graphql-turbo` with
   `default-features = false` and without them has to name it.
   An enum with `remote` has no conversions then, and the type is not named. Nor
   has a union, an interface or an enum its other `From` impls, an interface its
   methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
-  enums, 100 input objects and 200 simple objects of 10 fields takes 8.7 billion
-  instructions of rustc 1.97.1 without `resolvers` and 21.2 billion with it.
+  enums, 100 input objects and 200 simple objects of 10 fields takes 8.4 billion
+  instructions of rustc 1.97.1 without `resolvers` and 20.0 billion with it.
   The module `http` only has `ResponseFormat` then, no documents are kept, and
   `asynk-strim`, `lru` and `mime` are not built.
 - `Object` and `ComplexObject` make the code that registers a type only when a
@@ -124,6 +125,12 @@ Changes made to that work since are listed in the sections below.
   shorter. A crate of 100 enums and 100 input objects of 8 fields compiles to
   369,408 bytes instead of 467,340 in a debug build with rustc 1.97.1. Requests
   take as many instructions as before.
+- An argument takes less code in the crate of the schema. With rustc 1.97.1, a
+  `String` adds 40 lines of LLVM IR to its field instead of 90, and one with a
+  default 65 instead of 198.
+- The macros mark what is rarely called, such as `InputType::to_value` and the
+  code that registers a type, as `#[inline]`, so that a debug build compiles it only
+  where it is called.
 - The book has a chapter on compile time.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,

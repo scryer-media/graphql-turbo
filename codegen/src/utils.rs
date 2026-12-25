@@ -216,6 +216,40 @@ pub fn generate_default(
     }
 }
 
+/// The default as the schema has it, if it is known without the library. It is
+/// for the types whose values the library writes as they are here.
+pub fn default_text(default: &Option<args::DefaultValue>, ty: &Type) -> Option<String> {
+    let lit = match default.as_ref()? {
+        args::DefaultValue::Value(lit) => lit,
+        args::DefaultValue::Default => {
+            return match simple_name(ty)?.as_str() {
+                "String" => Some("\"\"".to_owned()),
+                "bool" => Some("false".to_owned()),
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                    Some("0".to_owned())
+                }
+                _ => None,
+            };
+        }
+    };
+    match (lit, simple_name(ty)?.as_str()) {
+        (Lit::Str(text), "String") => {
+            let text = text.value();
+            let plain = |byte: u8| matches!(byte, b' '..=b'~') && byte != b'"' && byte != b'\\';
+            text.bytes().all(plain).then(|| format!("\"{text}\""))
+        }
+        (Lit::Bool(value), "bool") => Some(value.value.to_string()),
+        (
+            Lit::Int(value),
+            "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize",
+        ) => value
+            .base10_parse::<i32>()
+            .ok()
+            .map(|value| value.to_string()),
+        _ => None,
+    }
+}
+
 pub fn get_cfg_attrs(attrs: &[Attribute]) -> Vec<Attribute> {
     attrs
         .iter()

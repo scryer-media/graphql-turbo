@@ -1526,6 +1526,10 @@ mod secrets {
         async fn open(&self, #[allow(unused_variables)] day: Option<Date>) -> bool {
             true
         }
+
+        async fn alone(&self, #[graphql(secret)] card: Option<Card>) -> bool {
+            card.is_some()
+        }
     }
 
     #[tokio::test]
@@ -1646,6 +1650,13 @@ mod secrets {
             let found = refusal(&schema, format!("{{ check({argument}) }}")).await;
             assert_eq!(found, (message, extensions), "{argument}");
         }
+
+        // The only argument of a field.
+        let (message, _) = refusal(&schema, "{ alone(card: { pin: 43214 }) }".to_string()).await;
+        assert_eq!(
+            message,
+            format!("{most} 9999 (occurred while parsing \"Card\")")
+        );
     }
 
     #[tokio::test]
