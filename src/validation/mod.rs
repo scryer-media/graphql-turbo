@@ -112,6 +112,7 @@ pub(crate) fn check_rules(
                 .with(rules::KnownDirectives::default())
                 .with(rules::DirectivesUnique)
                 .with(rules::OverlappingFieldsCanBeMerged::default())
+                .with(rules::SingleRootField)
                 .with(rules::UploadFile);
             visit(&mut visitor, &mut ctx, doc);
 
@@ -127,6 +128,7 @@ pub(crate) fn check_rules(
         (ValidationMode::Fast, None) => {
             let mut visitor = VisitorNil
                 .with(rules::NoFragmentCycles::default())
+                .with(rules::SingleRootField)
                 .with(rules::UploadFile)
                 .with(visitors::CacheControlCalculate {
                     cache_control: &mut cache_control,

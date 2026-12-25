@@ -187,6 +187,12 @@ follows the specification now:
   selections of two fields that are merged; and fields of different objects that
   return other scalars, enums, lists or nullabilities, such as `Int` and `Int!`.
   A document whose selections are merged in millions of combinations is refused.
+- A subscription has exactly one field at its root, counted after fragments. Two
+  were run side by side before; send two operations instead. `@skip` and
+  `@include` are refused at the root. Both hold in `ValidationMode::Fast` too.
+- Fragments at the root of a subscription are followed, and the selections of
+  one field are merged. A subscription in a fragment ended without an event
+  before.
 
 ### Parser
 

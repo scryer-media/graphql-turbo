@@ -93,15 +93,17 @@ pub async fn test_subscription_with_ctx_data() {
 
     let schema = Schema::new(Query, EmptyMutation, Subscription);
 
-    {
-        let mut stream = schema
-            .execute_stream(Request::new("subscription { values objects { value } }").data(100i32))
-            .map(|resp| resp.data);
-        assert_eq!(value!({ "values": 100 }), stream.next().await.unwrap());
-        assert_eq!(
+    for (query, data) in [
+        ("subscription { values }", value!({ "values": 100 })),
+        (
+            "subscription { objects { value } }",
             value!({ "objects": { "value": 100 } }),
-            stream.next().await.unwrap()
-        );
+        ),
+    ] {
+        let mut stream = schema
+            .execute_stream(Request::new(query).data(100i32))
+            .map(|resp| resp.data);
+        assert_eq!(data, stream.next().await.unwrap());
         assert!(stream.next().await.is_none());
     }
 }
@@ -423,4 +425,111 @@ pub async fn test_subscription_fieldresult() {
     }
 
     assert!(stream.next().await.is_none());
+}
+
+mod root_fields {
+    use graphql_turbo::*;
+
+    use super::*;
+
+    #[derive(SimpleObject)]
+    struct Event {
+        a: i32,
+        b: i32,
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn events(&self) -> impl Stream<Item = Event> {
+            futures_util::stream::iter([Event { a: 1, b: 2 }])
+        }
+
+        async fn value(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::iter([7])
+        }
+    }
+
+    async fn run(query: &str, mode: ValidationMode) -> Vec<Response> {
+        Schema::build(Query, EmptyMutation, Subscription)
+            .validation_mode(mode)
+            .finish()
+            .execute_stream(query)
+            .collect()
+            .await
+    }
+
+    #[tokio::test]
+    async fn fragments_are_followed() {
+        for query in [
+            "subscription { ...F } fragment F on Subscription { value }",
+            "subscription { ... on Subscription { value } }",
+            "subscription { ... { value } }",
+            "subscription { ... { ...F } } fragment F on Subscription { ... { value } }",
+            "subscription { value ...F } fragment F on Subscription { value }",
+        ] {
+            for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+                let responses = run(query, mode).await;
+                assert_eq!(responses.len(), 1, "{query}");
+                assert_eq!(responses[0].errors, [], "{query}");
+                assert_eq!(responses[0].data, value!({ "value": 7 }), "{query}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn selections_of_one_field_are_merged() {
+        let query =
+            "subscription { events { a } ...F } fragment F on Subscription { events { b } }";
+        let responses = run(query, ValidationMode::Strict).await;
+        assert_eq!(responses.len(), 1);
+        assert_eq!(responses[0].errors, []);
+        assert_eq!(responses[0].data, value!({ "events": { "a": 1, "b": 2 } }));
+    }
+
+    #[tokio::test]
+    async fn exactly_one_field() {
+        for (query, message) in [
+            (
+                "subscription { value events { a } }",
+                "An anonymous subscription must select only one root field.",
+            ),
+            (
+                "subscription S { value other: value }",
+                "Subscription \"S\" must select only one root field.",
+            ),
+            (
+                "subscription S { value ...F } fragment F on Subscription { events { a } }",
+                "Subscription \"S\" must select only one root field.",
+            ),
+            (
+                "subscription { ... { value } ... on Subscription { events { a } } }",
+                "An anonymous subscription must select only one root field.",
+            ),
+            (
+                "subscription { __typename }",
+                "Unknown field \"__typename\" on type \"Subscription\".",
+            ),
+            (
+                "subscription { value ...F } fragment F on Subscription { __typename }",
+                "Unknown field \"__typename\" on type \"Subscription\".",
+            ),
+            (
+                "subscription { value @include(if: true) }",
+                "\"@include\" is not allowed on the root field of a subscription.",
+            ),
+            (
+                "subscription { ...F @skip(if: false) } fragment F on Subscription { value }",
+                "\"@skip\" is not allowed on the root field of a subscription.",
+            ),
+        ] {
+            for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+                let responses = run(query, mode).await;
+                assert_eq!(responses.len(), 1, "{query}");
+                assert_eq!(responses[0].data, Value::Null, "{query}");
+                assert_eq!(responses[0].errors[0].message, message, "{query}");
+            }
+        }
+    }
 }
