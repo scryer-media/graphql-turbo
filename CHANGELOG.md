@@ -762,6 +762,8 @@ follows the specification now:
 - An error in the stream of a subscription field of a dynamic schema is that of
   one event, as in a schema of Rust types, and the events after it are sent. It
   ended the subscription. A stream that cannot go on ends after its error.
+- `Extension::execute` is called for a query or a mutation that a dynamic schema
+  runs over a WebSocket, as it is for a schema of types.
 - A field of a dynamic schema for which `FieldValue::NULL` is returned is null
   also if its type is an object or a list. It was an object whose fields were
   resolved, or an error. Return `FieldValue::owned_any(())` for an object without

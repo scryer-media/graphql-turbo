@@ -590,7 +590,7 @@ impl Schema {
             let extensions = extensions.clone();
 
             asynk_strim::stream_fn(|mut yielder| async move {
-                let (env, _) = match prepare_request(
+                let (env, cache_control) = match prepare_request(
                     extensions,
                     &mut request.inner,
                     &schema.0.env.registry,
@@ -606,9 +606,18 @@ impl Schema {
                 };
 
                 if env.prepared.operation.node.ty != OperationType::Subscription {
-                    yielder
-                        .yield_item(schema.execute_once(&env, request.root_value(), None).await)
+                    let (env, schema, root_value) = (&env, &schema, request.root_value());
+                    let execute = move |execute_data: Option<Data>| async move {
+                        schema
+                            .execute_once(env, root_value, execute_data.as_ref())
+                            .await
+                            .cache_control(cache_control)
+                    };
+                    let response = env
+                        .extensions
+                        .execute(env.prepared.name.as_deref(), execute)
                         .await;
+                    yielder.yield_item(response).await;
                     return;
                 }
 
@@ -1217,6 +1226,21 @@ mod tests {
                 })
                 .finish()
                 .unwrap();
+
+            // One that is no subscription is executed like any other.
+            let mut stream = schema.execute_stream("query Abc { value1 }");
+            while stream.next().await.is_some() {}
+            let once = std::mem::take(&mut *calls.lock().await);
+            assert_eq!(
+                once[once.len() - 5..],
+                [
+                    "execute_start",
+                    "resolve_start",
+                    "resolve_end",
+                    "execute_end",
+                    "subscribe_end",
+                ]
+            );
 
             let mut stream = schema.execute_stream("subscription Abc { value }");
             while stream.next().await.is_some() {}
