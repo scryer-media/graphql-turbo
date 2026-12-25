@@ -1,3 +1,4 @@
+#![cfg(feature = "resolvers")]
 #![allow(clippy::diverging_sub_expression)]
 
 use graphql_turbo::*;

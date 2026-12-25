@@ -1,6 +1,8 @@
 //! Validation of selections that overlap.
 //! https://spec.graphql.org/September2025/#sec-Field-Selection-Merging
 
+#![cfg(feature = "resolvers")]
+
 use std::time::{Duration, Instant};
 
 use graphql_turbo::*;

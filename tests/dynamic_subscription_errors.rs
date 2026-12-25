@@ -1,4 +1,4 @@
-#![cfg(feature = "dynamic-schema")]
+#![cfg(all(feature = "resolvers", feature = "dynamic-schema"))]
 
 //! Native subscription event-error regressions, not PHP test ports.
 

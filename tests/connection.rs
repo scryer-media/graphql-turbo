@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::{connection::*, *};
 
 #[tokio::test]

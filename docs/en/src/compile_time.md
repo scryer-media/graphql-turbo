@@ -115,6 +115,13 @@ all of them. A server therefore always has its resolvers, and the export has to 
 only resolvers use can be left out too, when they are optional dependencies of the schema. So can features of this library that
 only a server needs, such as `tempfile`: name them next to `graphql-turbo/resolvers`. The documentation of the crate has an example, under "Writing the schema to a file".
 
+What only resolvers use, such as the private fields of an object, is then dead code to the compiler. If warnings are errors
+in the build, allow it in the crate of the schema:
+
+```rust,ignore
+#![cfg_attr(not(feature = "resolvers"), allow(dead_code, unused_imports))]
+```
+
 ## Do not optimise the macros
 
 Cargo can optimise the macros and what they are built with, and leave the program as it is:

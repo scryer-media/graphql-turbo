@@ -110,6 +110,12 @@ axum 和 actix-web 的集成会启用 `resolvers`；构建中只要有一个 cra
 只有服务器需要的本库特性（例如 `tempfile`）也可以省略：把它们写在 `graphql-turbo/resolvers` 旁边。
 crate 文档的 "Writing the schema to a file" 一节有示例。
 
+此时，只有 resolver 使用的内容（例如对象的私有字段）对编译器来说是死代码。如果构建把警告当作错误，请在 Schema 所在的 crate 中允许它：
+
+```rust,ignore
+#![cfg_attr(not(feature = "resolvers"), allow(dead_code, unused_imports))]
+```
+
 ## 不要优化宏
 
 Cargo 可以只优化宏以及构建宏所需的 crate，而程序本身保持不变：

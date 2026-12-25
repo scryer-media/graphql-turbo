@@ -212,7 +212,7 @@ fn test() -> bool {
             &["nextest", "run", "--locked", "-p", "graphql-turbo"],
             // Without `resolvers`.
             &["--no-default-features", "--features", "serde_json,tokio"],
-            &["--test", "schema_only"],
+            &["--tests", "--no-fail-fast"],
         ])
         & cargo(&[
             &["test", "--doc", "--locked"],

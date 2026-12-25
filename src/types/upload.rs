@@ -302,7 +302,7 @@ impl InputType for Upload {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "resolvers"))]
 mod tests {
     use crate::*;
 

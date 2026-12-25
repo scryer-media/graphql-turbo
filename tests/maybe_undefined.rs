@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 #[cfg(test)]
 mod tests {
     use graphql_turbo::*;

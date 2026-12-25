@@ -1,4 +1,4 @@
-#![cfg(feature = "multipart")]
+#![cfg(all(feature = "resolvers", feature = "multipart"))]
 
 use futures_util::AsyncReadExt;
 use graphql_turbo::{

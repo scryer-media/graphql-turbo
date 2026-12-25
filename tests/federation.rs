@@ -1,4 +1,4 @@
-#![cfg(feature = "dataloader")]
+#![cfg(all(feature = "resolvers", feature = "dataloader"))]
 #![cfg(feature = "tokio")]
 #![allow(unreachable_code)]
 #![allow(dead_code)]

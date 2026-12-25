@@ -2,6 +2,8 @@
 //! nothing in them has to wait. The answer is the same, and each resolver runs
 //! once.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

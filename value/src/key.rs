@@ -10,10 +10,6 @@ const SHORT: usize = 30;
 /// copy has a length the compiler knows.
 pub struct Key(Text);
 
-#[cfg_attr(
-    not(feature = "json"),
-    expect(dead_code, reason = "only `write` reads it")
-)]
 enum Text {
     Short { len: u8, text: [u8; SHORT] },
     Long(Box<[u8]>),

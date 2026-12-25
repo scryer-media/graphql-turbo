@@ -1,5 +1,7 @@
 //! The scalar `Long`: a whole number of 64 bits, whatever the width of `Int` is.
 
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::*;
 
 struct Query;
