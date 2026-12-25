@@ -170,7 +170,7 @@ impl TracingConfig {
         for err in &response.errors {
             tracing::info!(
                 target: "graphql_turbo::graphql",
-                code = err.code.map(|code| code.as_str()),
+                code = err.code.map(crate::ErrorCode::as_str),
                 path = (!err.path().is_empty()).then(|| path_of(err)),
                 error = self.error_messages.then_some(err.message.as_str()),
                 "error",

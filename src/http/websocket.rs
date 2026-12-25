@@ -648,6 +648,7 @@ struct Message {
     ty: Option<&'static str>,
 }
 
+#[expect(clippy::large_enum_variant, reason = "a message is the usual case, and a box would be one more allocation for each")]
 enum Read {
     Message(ClientMessage),
     /// It has this type, which came after the payload. So the payload was left out, and

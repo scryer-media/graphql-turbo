@@ -13,6 +13,7 @@ use crate::{
 
 /// The scalars of the library that a schema has without registering them, if it
 /// refers to them.
+#[expect(clippy::type_complexity, reason = "the type is used in this one place")]
 pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] = &[
     (TypeRef::DATE_TIME, Scalar::native::<DateTime>),
     (TypeRef::DATE, Scalar::native::<Date>),

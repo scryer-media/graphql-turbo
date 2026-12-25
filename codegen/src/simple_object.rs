@@ -384,7 +384,7 @@ fn expand(
         let Some(desc) = desc else {
             return Ok(None);
         };
-        if let Some(object) = desc.from_library(&crate_name, "__object", ident, None) {
+        if let Some(object) = desc.by_library(&crate_name, "__object", ident, None) {
             return Ok(Some(object));
         }
     }

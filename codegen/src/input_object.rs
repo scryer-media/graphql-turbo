@@ -328,7 +328,7 @@ fn expand(
             return Ok(None);
         };
         let members = Some(quote!([ #(#value_fields)* ]));
-        if let Some(object) = desc.from_library(&crate_name, "__input_object", ident, members) {
+        if let Some(object) = desc.by_library(&crate_name, "__input_object", ident, members) {
             return Ok(Some(object));
         }
     }
