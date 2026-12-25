@@ -1311,3 +1311,46 @@ async fn a_connection_has_so_many_operations_at_once() {
         }
     }
 }
+
+/// An operation that always has a response does not keep the others from theirs.
+#[tokio::test]
+async fn operations_take_turns() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            10
+        }
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn always(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::repeat(1)
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
+    let (tx, rx) = mpsc::unbounded();
+    let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS);
+    let send = |message: Value| {
+        tx.unbounded_send(serde_json::to_string(&message).unwrap())
+            .unwrap();
+    };
+    send(value!({ "type": "connection_init" }));
+    stream.next().await.unwrap();
+    for id in 0..20 {
+        let query = "subscription { always }";
+        send(value!({ "type": "subscribe", "id": id.to_string(), "payload": { "query": query } }));
+    }
+    let mut counts = [0; 20];
+    for _ in 0..100 {
+        let message = stream.next().await.unwrap().unwrap_text();
+        let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+        counts[message["id"].as_str().unwrap().parse::<usize>().unwrap()] += 1;
+    }
+    assert_eq!(counts, [5; 20]);
+}

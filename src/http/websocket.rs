@@ -138,6 +138,9 @@ struct Connection {
     connection_data: Option<Data>,
     data: Option<Arc<Data>>,
     streams: HashMap<String, BoxStream<'static, Response>>,
+    /// The place of the operation that is asked first, after the one that had the
+    /// last response. Else one that always has a response would be the only one.
+    turn: usize,
     max_operations: usize,
     protocol: Protocols,
     keepalive_timer: Option<Timer>,
@@ -393,6 +396,7 @@ impl Connection {
             connection_data: None,
             data: None,
             streams: HashMap::default(),
+            turn: 0,
             max_operations: DEFAULT_MAX_OPERATIONS,
             protocol,
             keepalive_timer: None,
@@ -482,21 +486,28 @@ impl Connection {
             return Poll::Ready(Some(self.refuse(4408, "Connection initialisation timeout")));
         }
 
-        for (id, stream) in &mut self.streams {
-            let message = match stream.poll_next_unpin(cx) {
-                Poll::Pending => continue,
-                Poll::Ready(Some(response)) if !response.is_request_error() => {
-                    let message = ServerMessage::Next(self.protocol, id, response).into();
-                    return Poll::Ready(Some(message));
-                }
-                Poll::Ready(Some(response)) => {
-                    ServerMessage::Error(self.protocol, id, &response.errors).into()
-                }
-                Poll::Ready(None) => ServerMessage::Complete(id).into(),
-            };
-            let id = id.clone();
-            self.streams.remove(&id);
-            return Poll::Ready(Some(message));
+        let first = self.turn.min(self.streams.len());
+        let places = [(first, usize::MAX), (0, first)];
+        for (skipped, taken) in places {
+            let streams = self.streams.iter_mut().enumerate();
+            for (place, (id, stream)) in streams.skip(skipped).take(taken) {
+                let message = match stream.poll_next_unpin(cx) {
+                    Poll::Pending => continue,
+                    Poll::Ready(Some(response)) if !response.is_request_error() => {
+                        self.turn = place + 1;
+                        let message = ServerMessage::Next(self.protocol, id, response).into();
+                        return Poll::Ready(Some(message));
+                    }
+                    Poll::Ready(Some(response)) => {
+                        ServerMessage::Error(self.protocol, id, &response.errors).into()
+                    }
+                    Poll::Ready(None) => ServerMessage::Complete(id).into(),
+                };
+                self.turn = place;
+                let id = id.clone();
+                self.streams.remove(&id);
+                return Poll::Ready(Some(message));
+            }
         }
 
         Poll::Pending

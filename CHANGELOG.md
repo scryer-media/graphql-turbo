@@ -583,6 +583,8 @@ And with both protocols:
   message. There used to be a response in a `next` or `data` message, and a
   `complete`. The payload is the list of the errors, and the first error with the
   older protocol.
+- The operations of a connection take turns. One that always had a response could
+  be the only one that got any.
 - A connection has at most 1,000 operations at once, and `max_operations` changes
   this. One more is answered with an `error` message, which has the code
   `ErrorCode::TooManyOperations`, and the connection stays. There was no limit.
