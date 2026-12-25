@@ -9,8 +9,8 @@
 
 use quote::{ToTokens, format_ident};
 use syn::{
-    Attribute, FnArg, Ident, ImplItemFn, Pat, PatIdent, ReturnType, Visibility, ext::IdentExt,
-    parse_quote,
+    Attribute, FnArg, Ident, ImplItemFn, Meta, Pat, PatIdent, ReturnType, Visibility,
+    ext::IdentExt, parse_quote,
 };
 
 use crate::utils::{mentions, quiet};
@@ -98,9 +98,18 @@ pub fn split(method: &mut ImplItemFn) -> Option<ImplItemFn> {
     outer.sig.asyncness = None;
     outer.sig.output = parse_quote!(-> ::std::future::Ready<#returns>);
     outer.block = parse_quote!({ ::std::future::ready(#this.#inner(#(#args),*)) });
+    // The arguments are the same, so what the user allows there goes for both. What is
+    // expected may be in the body alone.
     outer
         .attrs
-        .retain(|attr| known(attr, MOVED) || known(attr, &["cfg"]));
+        .retain(|attr| known(attr, MOVED) || known(attr, &["allow", "cfg", "expect"]));
+    for attr in &mut outer.attrs {
+        if known(attr, &["expect"])
+            && let Meta::List(list) = &mut attr.meta
+        {
+            list.path = parse_quote!(allow);
+        }
+    }
     // Hardly any is called.
     outer.attrs.push(parse_quote!(#[inline]));
 
@@ -148,6 +157,34 @@ mod tests {
     use quote::quote;
 
     use super::*;
+
+    #[test]
+    fn what_is_allowed_goes_for_both() {
+        let mut method: ImplItemFn = parse_quote! {
+            /// Docs.
+            #[allow(clippy::too_many_arguments)]
+            #[expect(unused_variables, reason = "later")]
+            async fn odd(&self, a: i32) -> i32 { 1 }
+        };
+        let outer = split(&mut method).unwrap();
+        let attrs = |method: &ImplItemFn| {
+            let attrs = &method.attrs;
+            quote!(#(#attrs)*).to_string()
+        };
+        let allowed = quote!(#[allow(clippy::too_many_arguments)]);
+        let expected = quote!(#[expect(unused_variables, reason = "later")]);
+        assert_eq!(attrs(&method), quote!(#allowed #expected).to_string());
+        assert_eq!(
+            attrs(&outer),
+            quote! {
+                /// Docs.
+                #allowed
+                #[allow(unused_variables, reason = "later")]
+                #[inline]
+            }
+            .to_string()
+        );
+    }
 
     #[test]
     fn code_that_waits() {
