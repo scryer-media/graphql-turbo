@@ -4,11 +4,15 @@ use quote::quote;
 use syn::Error;
 
 use crate::{
+    Mode,
     args::{self, RenameTarget},
     utils::{GeneratorResult, description, get_crate_path, type_name_of, visible_fn},
 };
 
-pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<TokenStream> {
+pub fn generate(
+    object_args: &args::MergedSubscription,
+    mode: Mode,
+) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let ident = &object_args.ident;
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
@@ -34,7 +38,11 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
 
     let types: Vec<_> = s.fields.iter().map(|field| &field.ty).collect();
 
-    let members = (0..types.len()).map(syn::Index::from);
+    let members = match mode {
+        Mode::Full => 0..types.len(),
+        Mode::SchemaOnly => 0..0,
+    }
+    .map(syn::Index::from);
 
     let visible = visible_fn(&object_args.visible);
     let expanded = quote! {

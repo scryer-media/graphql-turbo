@@ -13,7 +13,7 @@ use crate::{
         plan::{PlannedField, Source},
     },
     resolver_utils::{
-        list::item_of,
+        list::{Begun, item_of, resolve_items},
         output::{Call, Output, Returned, View},
         rows::single_batch_value,
         value::resolve_view,
@@ -496,6 +496,27 @@ pub(super) fn finish_field<'a>(
 ) -> BoxFieldResult<'a> {
     Box::pin(async move {
         finish(returned, ctx, None)
+            .await
+            .or_else(|err| failed(ctx, nullable, err))
+            .map(Some)
+    })
+}
+
+/// Resolves the rest of a list that the resolver of a plain field returned.
+pub(super) fn finish_list<'a>(
+    returned: Returned<'a>,
+    begun: Begun,
+    ctx: &'a Context<'a>,
+    nullable: bool,
+) -> BoxFieldResult<'a> {
+    Box::pin(async move {
+        let view = returned.as_view();
+        let Some(items) = view.as_items() else {
+            return Ok(None);
+        };
+        let nullable = nullable || view.nullable;
+        let ctx_items = ctx.with_selection_set(&ctx.item.node.selection_set);
+        resolve_items(items, Some(begun), &ctx_items, ctx.item, None)
             .await
             .or_else(|err| failed(ctx, nullable, err))
             .map(Some)

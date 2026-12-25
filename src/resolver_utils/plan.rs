@@ -52,10 +52,7 @@ impl<'a> WriteScope<'a> {
     ) -> Context<'a> {
         let field = &planned.field;
         ContextBase {
-            path_node: Some(QueryPathNode {
-                parent,
-                segment: QueryPathSegment::Name(&field.node.response_key().node),
-            }),
+            path_node: Some(field_path(parent, planned)),
             is_for_introspection: self.is_for_introspection,
             item: field,
             schema_env: self.schema_env,
@@ -78,7 +75,14 @@ impl<'a> WriteScope<'a> {
             return Ok(plan);
         }
         selection_set.plans.get_or_build(table.address(), || {
-            self.build(selection_set, &table.type_name(), object)
+            let name = table.type_name();
+            // Only the root that stands in for the query has none.
+            let name = if name.is_empty() {
+                &self.schema_env.registry.query_type
+            } else {
+                &*name
+            };
+            self.build(selection_set, name, object)
         })
     }
 
@@ -227,6 +231,18 @@ impl<'a> WriteScope<'a> {
                 .types
                 .get(condition)
                 .is_some_and(|ty| ty.is_possible_type(type_name))
+    }
+}
+
+/// The path of a field of the object at `parent`.
+#[inline]
+pub(super) fn field_path<'a>(
+    parent: Option<&'a QueryPathNode<'a>>,
+    planned: &'a PlannedField,
+) -> QueryPathNode<'a> {
+    QueryPathNode {
+        parent,
+        segment: QueryPathSegment::Name(&planned.field.node.response_key().node),
     }
 }
 

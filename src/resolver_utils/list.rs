@@ -4,8 +4,8 @@ use std::{
 };
 
 use crate::{
-    ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerResult,
-    Value,
+    ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
+    ServerResult, Value,
     extensions::ResolveInfo,
     parser::types::Field,
     resolver_utils::{
@@ -36,7 +36,10 @@ impl<'a> Items<'a> {
     pub(super) fn at(self, index: usize) -> View<'a> {
         match self {
             Self::List(list) => list.at(index),
-            Self::Views(views) => views.get(index).map_or(View::null(), View::borrowed),
+            Self::Views(views) => match views.get(index) {
+                Some(view) => View::borrowed(view),
+                None => View::null(),
+            },
         }
     }
 }
@@ -160,7 +163,50 @@ impl<'a> ItemTexts<'a> {
 /// How many items there is made room for at once, at most.
 const MAX_RESERVED: usize = 1 << 16;
 
-/// Resolves the items of a list side by side.
+/// The text of the first items of a list, and how many there are. The next one
+/// has to wait.
+pub(super) struct Begun {
+    pub(super) out: JsonWriter,
+    pub(super) items: usize,
+}
+
+/// Writes the items of a list up to the first that has to wait, and says how many
+/// these are if there is one. `at` is the path of the list.
+pub(super) fn begin_items(
+    items: Items<'_>,
+    scope: &WriteScope<'_>,
+    at: Option<&QueryPathNode<'_>>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> Result<Option<usize>, Box<ServerError>> {
+    out.raw("[");
+    let len = items.len();
+    let mut room = Room::new(out.len(), len);
+    for index in 0..len {
+        room.make(out, index);
+        let mark = out.mark();
+        if index > 0 {
+            out.raw(",");
+        }
+        let at = QueryPathNode {
+            parent: at,
+            segment: QueryPathSegment::Index(index),
+        };
+        match write_view(&items.at(index), scope, Some(&at), field, out) {
+            Wrote::Done => {}
+            Wrote::Failed(err) => return Err(err),
+            Wrote::Waits => {
+                out.rollback(mark);
+                return Ok(Some(index));
+            }
+        }
+    }
+    out.raw("]");
+    Ok(None)
+}
+
+/// Resolves the items of a list side by side. `begun` is what
+/// [`begin_items`] wrote already.
 ///
 /// Items that need nothing they do not hold are written directly, without a
 /// future, unless extensions need to see each item resolve. The others are
@@ -171,29 +217,51 @@ const MAX_RESERVED: usize = 1 << 16;
 /// resolved together instead.
 pub(super) async fn resolve_items<'a>(
     items: Items<'a>,
+    begun: Option<Begun>,
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
     ty: Option<&'a str>,
 ) -> ServerResult<Value> {
     let hooks = ctx.query_env.extensions.has_resolve_hooks();
     let scope = WriteScope::new(ctx);
-    if !hooks && may_batch(items, &scope, field) {
+    if begun.is_none() && !hooks && may_batch(items, &scope, field) {
         return resolve_list_rows(ctx, field, items).await;
     }
+    let begun = match begun {
+        Some(begun) => begun,
+        None => {
+            let mut out = JsonWriter::with_capacity(0);
+            let mut first = 0;
+            if hooks {
+                out.raw("[");
+            } else {
+                let at = ctx.path_node.as_ref();
+                match begin_items(items, &scope, at, field, &mut out) {
+                    Ok(Some(index)) => first = index,
+                    Ok(None) => return Ok(out.finish()),
+                    Err(err) => return Err(*err),
+                }
+            }
+            Begun { out, items: first }
+        }
+    };
     let mut started = false;
-    let mut texts = ItemTexts::default();
+    let mut texts = ItemTexts {
+        out: begun.out,
+        in_text: begun.items,
+        room: Room::new(1, items.len()),
+        ..ItemTexts::default()
+    };
     poll_fn(move |cx| {
         if started {
             return texts.poll(cx.waker(), false);
         }
         started = true;
         let len = items.len();
-        texts.out = JsonWriter::with_capacity(0);
-        texts.out.raw("[");
-        texts.room = Room::new(&texts.out, len);
-        for index in 0..len {
+        for index in begun.items..len {
             let item = items.at(index);
-            if !hooks {
+            // The first of these is known to wait.
+            if !hooks && index > begun.items {
                 let at = QueryPathNode {
                     parent: ctx.path_node.as_ref(),
                     segment: QueryPathSegment::Index(index),

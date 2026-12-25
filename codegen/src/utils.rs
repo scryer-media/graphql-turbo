@@ -1,3 +1,5 @@
+use std::fmt;
+
 use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::{
@@ -32,6 +34,17 @@ impl From<attrs::Error> for GeneratorError {
         GeneratorError::Arguments(err)
     }
 }
+
+impl fmt::Display for GeneratorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GeneratorError::Item(err) => err.fmt(f),
+            GeneratorError::Arguments(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for GeneratorError {}
 
 impl GeneratorError {
     pub fn write_errors(self) -> TokenStream {

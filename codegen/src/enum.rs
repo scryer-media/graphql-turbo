@@ -4,6 +4,7 @@ use quote::quote;
 use syn::{Error, ext::IdentExt};
 
 use crate::{
+    Mode,
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     static_desc,
     utils::{
@@ -12,7 +13,7 @@ use crate::{
     },
 };
 
-pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
+pub fn generate(enum_args: &args::Enum, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&enum_args.crate_path, enum_args.internal);
     let ident = &enum_args.ident;
     let e = match &enum_args.data {
@@ -281,6 +282,31 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
         },
     };
 
+    let (parse, output) = match mode {
+        Mode::Full => (
+            quote!(#crate_name::resolver_utils::parse_enum(value.unwrap_or_default())),
+            quote! {
+                fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                    #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(*self))
+                }
+
+                fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql> {
+                    #crate_name::resolver_utils::Returned::view(
+                        #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(self))
+                    )
+                }
+            },
+        ),
+        Mode::SchemaOnly => (
+            quote!(#crate_name::resolver_utils::schema_only_input()),
+            quote! {
+                fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                    #crate_name::resolver_utils::View::null()
+                }
+            },
+        ),
+    };
+
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
         impl #crate_name::resolver_utils::EnumType for #ident {
@@ -308,7 +334,7 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
             #create_type_info
 
             fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                #crate_name::resolver_utils::parse_enum(value.unwrap_or_default())
+                #parse
             }
 
             fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
@@ -333,15 +359,7 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
         }
 
         impl #crate_name::resolver_utils::Output for #ident {
-            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(*self))
-            }
-
-            fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql> {
-                #crate_name::resolver_utils::Returned::view(
-                    #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(self))
-                )
-            }
+            #output
         }
 
         impl ::std::convert::From<#ident> for #crate_name::Value {

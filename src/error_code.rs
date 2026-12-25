@@ -168,6 +168,9 @@ error_codes! {
     /// What the request says about its persisted query is malformed, or of a
     /// version that the server does not know.
     PersistedQueryInvalid = "PERSISTED_QUERY_INVALID",
+    /// The server was built with the feature `schema-only`, so it only answers
+    /// questions about its schema.
+    SchemaOnly = "SCHEMA_ONLY",
 }
 
 /// The status of the HTTP response to a GraphQL request that was read, but is
@@ -223,6 +226,7 @@ impl ErrorCode {
             Self::InternalServerError | Self::DataNotLoaded | Self::UploadStorageFailed => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
+            Self::SchemaOnly => StatusCode::NOT_IMPLEMENTED,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::UnsupportedMediaType | Self::UnsupportedContentEncoding => {
                 StatusCode::UNSUPPORTED_MEDIA_TYPE

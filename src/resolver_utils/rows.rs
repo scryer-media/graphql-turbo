@@ -18,7 +18,7 @@ use crate::{
     resolver_utils::{
         WriteScope,
         container::{ContainerType, Way, part_of, resolve_field},
-        fields::{begin_field, note_size, write_held, write_quick},
+        fields::{begin_field, end_object, note_size, write_held, write_quick},
         list::Items,
         output::{Kind, View},
         turns::Turns,
@@ -77,7 +77,7 @@ fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
         // What is made for a view has to be there at once, so all of it is made
         // first.
         if views.iter().any(|view| matches!(view.kind, Kind::Owned(_))) {
-            let made = views.iter().map(open).collect();
+            let made = views.iter().map(View::opened).collect();
             return resolve_rows(made, place).await;
         }
         let mut rows = Rows {
@@ -129,18 +129,6 @@ fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
         let column = resolve_each(&each, rows.first.len(), 0).await;
         column.with_picks(rows.picks, rows.nullable, &place)
     })
-}
-
-/// The same view, with what was made for it opened.
-fn open<'a>(view: &'a View<'a>) -> View<'a> {
-    let Kind::Owned(output) = &view.kind else {
-        return View::borrowed(view);
-    };
-    let inner = output.view();
-    View {
-        nullable: inner.nullable || view.nullable,
-        ..inner
-    }
 }
 
 /// Whether the query selects a field of an object that has a batch resolver.
@@ -772,7 +760,6 @@ fn write_object<'r>(
     out: &mut JsonWriter,
     wait: &mut dyn FnMut(&'r PlannedField, usize),
 ) -> Result<(), Box<(&'r PlannedField, ServerError)>> {
-    out.raw("{");
     let mut columns = columns.iter();
     for (number, planned) in plan.fields.iter().enumerate() {
         begin_field(planned, number, out);
@@ -794,6 +781,6 @@ fn write_object<'r>(
             },
         }
     }
-    out.raw("}");
+    end_object(plan, out);
     Ok(())
 }

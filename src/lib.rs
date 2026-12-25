@@ -75,6 +75,7 @@
 //! | **`persisted-queries`**        | Accept the hash of a query in place of its text, with [persisted queries](persisted_queries/index.html).                                                                                      |
 //! | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. For other JSON text there is [Rendered::from_json].                                                       |
 //! | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
+//! | **`schema-only`**              | Build only what describes the schema, for a program that writes [`Schema::sdl`] to a file. See [below](#writing-the-schema-to-a-file).                                                        |
 //! | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
 //! | **`serde_json`**               | Read and write JSON with [`serde_json`](https://crates.io/crates/serde_json), and convert from and to its types. Activated by default.                                                        |
 //! | **`sonic-rs`**                 | Read and write JSON with [`sonic-rs`](https://crates.io/crates/sonic-rs), also when `serde_json` is activated.                                                                                |
@@ -84,6 +85,95 @@
 //! | **`tempfile`**                 | Accept uploaded files, and save them in temporary files. Includes `multipart`.                                                                                                                |
 //! | **`uuid`**                     | Integrate with the [`uuid` crate](https://crates.io/crates/uuid).                                                                                                                             |
 //! | **`url`**                      | Integrate with the [`url` crate](https://crates.io/crates/url).                                                                                                                               |
+//!
+//! ### Writing the schema to a file
+//!
+//! A program that writes [`Schema::sdl`] to a file needs no resolvers, and with the
+//! feature `schema-only` they are not compiled:
+//!
+//! ```shell
+//! cargo run --bin export-schema --features graphql-turbo/schema-only > schema.graphql
+//! ```
+//!
+//! The text is the same as without the feature. The macros give each resolver an empty
+//! body, and leave out guards, validators and complexities.
+//!
+//! The crates that only resolvers use need not be built either. Make them optional,
+//! behind a default feature of your crate that the export does without:
+//!
+//! ```toml
+//! [features]
+//! default = ["resolvers"]
+//! resolvers = ["dep:app"]
+//! schema-only = ["graphql-turbo/schema-only"]
+//!
+//! [dependencies]
+//! app = { path = "../app", optional = true }
+//! ```
+//!
+//! ```ignore
+//! // Resolvers without their bodies warn of all that these used.
+//! #![cfg_attr(feature = "schema-only", allow(unused))]
+//!
+//! #[cfg(feature = "resolvers")]
+//! use app::{App, Settings};
+//! // The schema does not depend on what is in a `Json`.
+//! #[cfg(not(feature = "resolvers"))]
+//! type Settings = ();
+//!
+//! #[derive(SimpleObject)]
+//! struct Row {
+//!     raw: Json<Settings>,
+//!     #[graphql(skip)]
+//!     #[cfg(feature = "resolvers")]
+//!     source: Settings,
+//! }
+//!
+//! #[cfg(feature = "resolvers")]
+//! impl From<Settings> for Row { /* … */ }
+//!
+//! #[Object]
+//! impl Query {
+//!     // Needs no `cfg`, since `App` is only in the body.
+//!     async fn rows(&self, ctx: &Context<'_>) -> Result<Vec<Row>> {
+//!         Ok(ctx.data::<App>()?.rows().await?.into_iter().map(Row::from).collect())
+//!     }
+//! }
+//! ```
+//!
+//! ```shell
+//! cargo run --bin export-schema --no-default-features --features schema-only > schema.graphql
+//! ```
+//!
+//! What a signature, a field or the default of an argument names has to be there in
+//! both. A crate that uses another with resolvers passes both features on to it.
+//!
+//! A schema that was built like this answers introspection and refuses everything else
+//! with [`ErrorCode::SchemaOnly`]. Never activate the feature for a server.
+//!
+//! ### Shorter builds
+//!
+//! rustc compiles the body of an `async fn` in an `impl` block again in each crate
+//! that awaits it, with everything the body uses. When resolvers call the async methods
+//! of another crate, this can be most of what their crate compiles. A method that
+//! returns the future of a public function, or a boxed one, is compiled once:
+//!
+//! ```
+//! # fn main() {}
+//! # pub struct App;
+//! impl App {
+//!     pub fn count(&self) -> impl Future<Output = u32> + Send + '_ {
+//!         methods::count(self)
+//!     }
+//! }
+//!
+//! mod methods {
+//!     pub async fn count(app: &super::App) -> u32 {
+//!         // What the method does.
+//! #       1
+//!     }
+//! }
+//! ```
 //!
 //! ## Integrations
 //!
@@ -188,6 +278,7 @@ mod model;
 mod request;
 mod response;
 mod schema;
+mod schema_only;
 mod subscription;
 mod validation;
 

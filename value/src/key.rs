@@ -1,3 +1,6 @@
+#[cfg(feature = "json")]
+use crate::escape;
+
 /// Bytes a [`Key`] keeps in itself.
 const SHORT: usize = 30;
 
@@ -13,6 +16,9 @@ enum Text {
 }
 
 impl Key {
+    /// The most room that [`Key::write`] asks for beyond the length of the JSON.
+    pub const ROOM: usize = SHORT;
+
     /// The JSON for a name, which has nothing in it that JSON escapes.
     #[must_use]
     pub fn new(name: &str) -> Self {
@@ -36,27 +42,32 @@ impl Key {
         }
     }
 
-    /// Appends the JSON, without the comma for the first field of an object.
+    /// The JSON, with the comma first.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        match &self.0 {
+            Text::Short { len, text } => text.get(..usize::from(*len)).unwrap_or(text),
+            Text::Long(json) => json,
+        }
+    }
+
+    /// Appends the JSON. The first field of an object has the brace that opens
+    /// the object in place of the comma.
+    #[cfg(feature = "json")]
     #[inline]
     pub fn write(&self, out: &mut Vec<u8>, first: bool) {
+        let start = out.len();
         match &self.0 {
-            Text::Short { len, text } if !first => {
-                let end = out.len() + usize::from(*len);
-                out.extend_from_slice(text);
-                out.truncate(end);
-            }
-            Text::Short { len, text } => {
-                let json = text.get(1..usize::from(*len)).unwrap_or_default();
-                out.extend_from_slice(json);
-            }
-            Text::Long(json) => {
-                out.extend_from_slice(json.get(usize::from(first)..).unwrap_or_default());
-            }
+            Text::Short { len, text } => escape::append_start(out, text, usize::from(*len)),
+            Text::Long(json) => out.extend_from_slice(json),
+        }
+        if first && let Some(comma) = out.get_mut(start) {
+            *comma = b'{';
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "json"))]
 mod tests {
     use super::Key;
 
@@ -64,7 +75,7 @@ mod tests {
     fn keys_of_any_length() {
         for len in 1..70 {
             let name = "n".repeat(len);
-            let mut out = b"{".to_vec();
+            let mut out = Vec::new();
             Key::new(&name).write(&mut out, true);
             out.push(b'1');
             Key::new(&name).write(&mut out, false);

@@ -1,11 +1,11 @@
 #[cfg(feature = "tempfile")]
 use std::io;
-use std::{borrow::Cow, ops::Deref, sync::Arc};
+use std::{borrow::Cow, fmt, ops::Deref, sync::Arc};
 
 use futures_util::AsyncRead;
 
 use crate::{
-    Context, Error, ErrorCode, InputType, InputValueError, InputValueResult, Value, registry,
+    Context, ErrorCode, InputType, InputValueError, InputValueResult, Value, registry,
     registry::MetaTypeId,
 };
 
@@ -151,6 +151,36 @@ impl io::Seek for UploadFile {
     }
 }
 
+/// Why there is no [`UploadValue`].
+///
+/// `?` makes an [`Error`](crate::Error) of it that has its [`code`](Self::code).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UploadError {
+    /// The request has no such file.
+    MissingFile,
+}
+
+impl UploadError {
+    /// The code that a client gets.
+    #[must_use]
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::MissingFile => ErrorCode::UploadMissingFile,
+        }
+    }
+}
+
+impl fmt::Display for UploadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::MissingFile => "The request has no such file",
+        })
+    }
+}
+
+impl std::error::Error for UploadError {}
+
 /// Uploaded file
 ///
 /// **Reference:** <https://github.com/jaydenseric/graphql-multipart-request-spec>
@@ -202,13 +232,10 @@ impl Upload {
     /// # Errors
     ///
     /// Fails if the request has no such file.
-    pub fn value(&self, ctx: &Context<'_>) -> crate::Result<UploadValue> {
+    pub fn value(&self, ctx: &Context<'_>) -> Result<UploadValue, UploadError> {
         match ctx.query_env.uploads.get(self.0) {
             Some(upload) => Ok(UploadValue::clone(upload)),
-            None => Err(Error::coded(
-                ErrorCode::UploadMissingFile,
-                "The request has no such file",
-            )),
+            None => Err(UploadError::MissingFile),
         }
     }
 }

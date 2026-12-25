@@ -7,6 +7,7 @@ use quote::quote;
 use syn::{Error, Type};
 
 use crate::{
+    Mode,
     args::{self, RenameTarget},
     assertion::{TypeKind, assert_kind},
     static_desc,
@@ -16,7 +17,7 @@ use crate::{
     },
 };
 
-pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
+pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&union_args.crate_path, union_args.internal);
     let ident = &union_args.ident;
     let type_params = union_args.generics.type_params().collect::<Vec<_>>();
@@ -204,6 +205,11 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
     })
     .flatten();
 
+    let view = match mode {
+        Mode::Full => quote!(match self { #(#views),* }),
+        Mode::SchemaOnly => quote!(#crate_name::resolver_utils::View::null()),
+    };
+
     let expanded = if union_args.concretes.is_empty() {
         let registry_types = registry_types(lazy_types.clone());
         let possible_types = possible_types(lazy_types.clone());
@@ -239,9 +245,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
             #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
                 fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                    match self {
-                        #(#views),*
-                    }
+                    #view
                 }
             }
 
@@ -342,9 +346,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::resolver_utils::Output for #concrete_type {
                     fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                        match self {
-                            #(#views),*
-                        }
+                        #view
                     }
                 }
 

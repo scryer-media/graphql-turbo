@@ -118,6 +118,20 @@ impl fmt::Display for Problem {
 #[derive(Debug)]
 pub struct Error(Vec<(Problem, Option<Span>)>);
 
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, (problem, _)) in self.0.iter().enumerate() {
+            if at > 0 {
+                f.write_str("\n")?;
+            }
+            problem.fmt(f)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for Error {}
+
 impl Error {
     fn new(problem: Problem) -> Self {
         Error(vec![(problem, None)])

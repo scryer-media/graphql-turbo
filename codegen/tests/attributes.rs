@@ -1,6 +1,6 @@
 //! What the macros say about arguments that they cannot read.
 
-use graphql_turbo_codegen::{MacroKind, expand};
+use graphql_turbo_codegen::{MacroKind, Mode, expand};
 use proc_macro2::{TokenStream, TokenTree};
 use syn::parse_quote;
 
@@ -22,6 +22,7 @@ fn errors(kind: MacroKind, args: &str, item: &str) -> Vec<String> {
 
     let result = expand(
         kind,
+        Mode::Full,
         args.parse().expect("arguments are tokens"),
         item.parse().expect("an item is tokens"),
         || parse_quote!(::graphql_turbo),

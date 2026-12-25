@@ -42,4 +42,6 @@ pub(crate) use value::INT_TOO_WIDE;
 pub(crate) use value::resolve_returned;
 
 #[doc(hidden)]
+pub use crate::schema_only::{schema_only, schema_only_error, schema_only_input};
+#[doc(hidden)]
 pub use crate::subscription::{Subscribed, subscribe, try_subscribe};

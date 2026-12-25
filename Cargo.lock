@@ -1195,6 +1195,7 @@ dependencies = [
  "graphql-turbo",
  "http-body-util",
  "tokio",
+ "tower-layer",
  "tower-service",
  "tracing",
 ]

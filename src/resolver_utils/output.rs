@@ -7,9 +7,9 @@
 use std::{future::Future, pin::Pin, task::Poll};
 
 use crate::{
-    Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, OutputType, ScalarType,
+    Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
-    resolver_utils::{ContainerType, not_finite},
+    resolver_utils::{ContainerType, list::Items, not_finite},
 };
 
 /// A value that can go into a response. The derive macros implement it.
@@ -23,10 +23,7 @@ pub trait Output: Send + Sync {
     where
         Self: Sized + 'a,
     {
-        Returned(Kept::Boxed {
-            output: Box::new(self),
-            nullable: false,
-        })
+        Returned(View::of(Kind::Owned(Box::new(self))))
     }
 }
 
@@ -37,6 +34,9 @@ pub struct View<'a> {
     pub(super) nullable: bool,
 }
 
+// With a byte for its kind, and nothing in it that is large: views are made and
+// taken apart for each field.
+#[repr(u8)]
 pub(super) enum Kind<'a> {
     Null,
     Bool(bool),
@@ -48,7 +48,10 @@ pub(super) enum Kind<'a> {
     Float(f64),
     Str(&'a str),
     Enum(&'static str),
-    Value(Value),
+    Text(String),
+    /// Of any size, as those of a custom scalar.
+    Number(Number),
+    Value(Box<Value>),
     Leaf(&'a dyn Leaf),
     Object(&'a dyn ContainerType),
     OwnedObject(Box<dyn ContainerType + 'a>),
@@ -174,8 +177,14 @@ impl<'a> View<'a> {
 
     /// Any value there is a [`Value`] for.
     #[must_use]
-    pub const fn value(value: Value) -> Self {
-        Self::of(Kind::Value(value))
+    pub fn value(value: Value) -> Self {
+        Self::of(match value {
+            Value::Null => Kind::Null,
+            Value::Boolean(value) => Kind::Bool(value),
+            Value::Number(value) => Kind::Number(value),
+            Value::String(text) => Kind::Text(text),
+            value => Kind::Value(Box::new(value)),
+        })
     }
 
     /// A scalar.
@@ -212,14 +221,7 @@ impl<'a> View<'a> {
 
     /// What `value` is, which is made for this view and gone with it.
     pub fn made<T: OutputType + 'a>(value: T) -> Self {
-        let Returned(kept) = value.into_returned();
-        match kept {
-            Kept::View(view) => view,
-            Kept::Boxed { output, nullable } => Self {
-                kind: Kind::Owned(output),
-                nullable,
-            },
-        }
+        value.into_returned().0
     }
 
     /// An error in place of a value.
@@ -237,6 +239,18 @@ impl<'a> View<'a> {
         }
     }
 
+    /// The same view, with what was made for it opened.
+    pub(super) fn opened(&'a self) -> Self {
+        let Kind::Owned(output) = &self.kind else {
+            return Self::borrowed(self);
+        };
+        let inner = output.view();
+        Self {
+            nullable: inner.nullable || self.nullable,
+            ..inner
+        }
+    }
+
     pub(super) fn borrowed(view: &'a View<'a>) -> Self {
         Self {
             nullable: view.nullable,
@@ -251,6 +265,16 @@ impl<'a> View<'a> {
             Kind::Object(object) => Ok(Some(object)),
             Kind::Error(err) => Err(*err),
             _ => Ok(None),
+        }
+    }
+
+    /// The items of the list it is, however it is kept.
+    pub(super) fn as_items(&self) -> Option<Items<'_>> {
+        match &self.kind {
+            Kind::List(list) => Some(Items::List(*list)),
+            Kind::Items(items) => Some(Items::Views(items)),
+            Kind::Borrowed(view) => view.as_items(),
+            _ => None,
         }
     }
 
@@ -278,27 +302,18 @@ pub(super) const fn unsigned_fits(value: u64) -> bool {
 }
 
 /// What a resolver returned.
-pub struct Returned<'a>(pub(super) Kept<'a>);
-
-pub(super) enum Kept<'a> {
-    /// It shows something that is kept elsewhere, or has it inside.
-    View(View<'a>),
-    Boxed {
-        output: Box<dyn Output + 'a>,
-        nullable: bool,
-    },
-}
+pub struct Returned<'a>(pub(super) View<'a>);
 
 impl<'a> Returned<'a> {
     /// Something that is kept elsewhere, or is in the view itself.
     #[must_use]
     pub const fn view(view: View<'a>) -> Self {
-        Self(Kept::View(view))
+        Self(view)
     }
 
     /// A value.
     #[must_use]
-    pub const fn value(value: Value) -> Self {
+    pub fn value(value: Value) -> Self {
         Self::view(View::value(value))
     }
 
@@ -306,9 +321,7 @@ impl<'a> Returned<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn renamed(self, name: &str) -> Self {
-        let Self(Kept::View(view)) = self else {
-            return self;
-        };
+        let Self(view) = self;
         let kind = match view.kind {
             Kind::WideInt(value) => Kind::Int(value),
             Kind::WideUInt(value) => Kind::UInt(value),
@@ -323,20 +336,12 @@ impl<'a> Returned<'a> {
     /// See [`View::nullable`].
     #[must_use]
     pub fn nullable(self) -> Self {
-        Self(match self.0 {
-            Kept::View(view) => Kept::View(view.nullable()),
-            Kept::Boxed { output, .. } => Kept::Boxed {
-                output,
-                nullable: true,
-            },
-        })
+        Self(self.0.nullable())
     }
 
     /// The value itself, if nothing has to be asked of it.
     pub(super) fn into_value(self) -> Result<Value, Self> {
-        let Self(Kept::View(View { kind, nullable })) = self else {
-            return Err(self);
-        };
+        let Self(View { kind, nullable }) = self;
         Ok(match kind {
             Kind::Null => Value::Null,
             Kind::Bool(value) => Value::Boolean(value),
@@ -347,24 +352,17 @@ impl<'a> Returned<'a> {
             Kind::Float(value) if let Some(value) = Value::from_f64(value) => value,
             Kind::Str(value) => Value::from(value),
             Kind::Enum(name) => Value::Enum(Name::new(name)),
-            Kind::Value(value) => value,
+            Kind::Text(value) => Value::String(value),
+            Kind::Number(value) => Value::Number(value),
+            Kind::Value(value) => *value,
             Kind::Leaf(leaf) if let Ok(value) = leaf.value() => value,
-            kind => return Err(Self(Kept::View(View { kind, nullable }))),
+            kind => return Err(Self(View { kind, nullable })),
         })
     }
 
     /// What it is.
     pub(super) fn as_view(&self) -> View<'_> {
-        match &self.0 {
-            Kept::View(view) => View::borrowed(view),
-            Kept::Boxed { output, nullable } => {
-                let view = output.view();
-                View {
-                    nullable: *nullable || view.nullable,
-                    ..view
-                }
-            }
-        }
+        self.0.opened()
     }
 }
 
@@ -488,10 +486,10 @@ impl<'a> Call<'a> {
         Self(Called::Now(Ok(Returned::view(View::null()))))
     }
 
-    /// What the resolver returned, if it is there and in no box.
+    /// What the resolver returned, if it is there.
     pub(super) const fn view(&self) -> Option<&View<'a>> {
         match &self.0 {
-            Called::Now(Ok(Returned(Kept::View(view)))) => Some(view),
+            Called::Now(Ok(Returned(view))) => Some(view),
             _ => None,
         }
     }
