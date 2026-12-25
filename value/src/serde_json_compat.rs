@@ -18,11 +18,13 @@ pub(crate) const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
 /// The number that is behind [`NUMBER_TOKEN`].
 pub(crate) fn number(text: &str) -> Result<Number, crate::ParseNumberError> {
     let number: Number = text.parse()?;
-    // Read any other way, a negative zero is a float.
-    if text == "-0" {
-        return Ok(Number::from_f64(0.0).unwrap_or(number));
-    }
-    Ok(number)
+    // As without the feature.
+    let zero = number.is_f64() || text == "-0";
+    Ok(number
+        .as_f64()
+        .filter(|value| zero && *value == 0.0)
+        .and_then(Number::visited_f64)
+        .unwrap_or(number))
 }
 
 macro_rules! convert {
@@ -101,13 +103,17 @@ mod tests {
 
     #[test]
     fn arbitrary_precision_numbers_are_numbers() {
-        for text in ["12.34", "-0.5", "5", "18446744073709551616", "-0.0"] {
+        for text in ["12.34", "-0.5", "5", "18446744073709551616", "0.0"] {
             let number: Number = text.parse().unwrap();
             assert_eq!(read(text), Ok(number));
             assert_eq!(read(text), Ok(ConstValue::Number(number)));
             assert_eq!(read(text), Ok(Value::Number(number)));
         }
-        assert_eq!(read::<ConstValue>("-0").ok(), ConstValue::from_f64(0.0));
+        for text in ["-0", "-0.0", "0.0"] {
+            let number: Number = read(text).unwrap();
+            assert_eq!(Some(number), Number::from_f64(0.0));
+            assert_eq!(number.as_i64(), Some(0));
+        }
         assert!(read::<ConstValue>("1e999").is_err());
         assert!(read::<Value>("1e999").is_err());
 

@@ -18,6 +18,10 @@ use crate::SerializerError;
 ///
 /// A number without a fraction that was written with one is still a float:
 /// `1` and `1.0` are not equal.
+///
+/// A negative zero that is read from JSON is the float `0.0`, and the integer
+/// zero as well: `-0` is an integer, and JSON libraries make a float of it. Not all
+/// of them keep its sign, so the same goes for `-0.0` and `0.0`.
 #[derive(Clone, Copy)]
 pub struct Number(N);
 
@@ -29,6 +33,8 @@ enum N {
     Negative(i64),
     /// Always finite.
     Float(f64),
+    /// The float zero of a JSON library, which may be the integer `-0`.
+    Zero,
 }
 
 impl Number {
@@ -68,6 +74,7 @@ impl Number {
             N::Unsigned(value) => i64::try_from(value).ok(),
             N::Negative(value) => Some(value),
             N::Float(_) => None,
+            N::Zero => Some(0),
         }
     }
 
@@ -78,6 +85,7 @@ impl Number {
         match self.0 {
             N::Unsigned(value) => Some(value),
             N::Negative(_) | N::Float(_) => None,
+            N::Zero => Some(0),
         }
     }
 
@@ -89,14 +97,23 @@ impl Number {
             N::Unsigned(value) => value as f64,
             N::Negative(value) => value as f64,
             N::Float(value) => value,
+            N::Zero => 0.0,
         })
     }
 
-    /// A float that was read. Not every JSON library keeps the sign of a
-    /// negative zero, so it is always left out.
+    /// A float that was read, without the sign of a negative zero.
     #[inline]
     pub(crate) fn read_f64(value: f64) -> Option<Self> {
         Self::from_f64(value + 0.0)
+    }
+
+    /// The number for a float that a JSON library hands over.
+    #[inline]
+    pub(crate) fn visited_f64(value: f64) -> Option<Self> {
+        if value == 0.0 {
+            return Some(Self(N::Zero));
+        }
+        Self::from_f64(value)
     }
 
     pub(crate) fn visit<'de, V: Visitor<'de>, E: serde::de::Error>(
@@ -107,6 +124,7 @@ impl Number {
             N::Unsigned(value) => visitor.visit_u64(value),
             N::Negative(value) => visitor.visit_i64(value),
             N::Float(value) => visitor.visit_f64(value),
+            N::Zero => visitor.visit_f64(0.0),
         }
     }
 
@@ -116,6 +134,7 @@ impl Number {
             N::Unsigned(value) => write(itoa::Buffer::new().format(value)),
             N::Negative(value) => write(itoa::Buffer::new().format(value)),
             N::Float(value) => write(zmij::Buffer::new().format_finite(value)),
+            N::Zero => write("0.0"),
         }
     }
 }
@@ -172,6 +191,8 @@ impl PartialEq for Number {
             (N::Unsigned(a), N::Unsigned(b)) => a == b,
             (N::Negative(a), N::Negative(b)) => a == b,
             (N::Float(a), N::Float(b)) => a == b,
+            (N::Zero, N::Zero) => true,
+            (N::Zero, N::Float(value)) | (N::Float(value), N::Zero) => value == 0.0,
             _ => false,
         }
     }
@@ -185,8 +206,9 @@ impl Hash for Number {
         match self.0 {
             N::Unsigned(value) => value.hash(state),
             N::Negative(value) => value.hash(state),
-            // The two zeros are equal, so they have to have the same hash.
+            // The zeros are equal, so they have to have the same hash.
             N::Float(value) => (value + 0.0).to_bits().hash(state),
+            N::Zero => 0.0_f64.to_bits().hash(state),
         }
     }
 }
@@ -275,6 +297,7 @@ impl Serialize for Number {
             N::Unsigned(value) => serializer.serialize_u64(value),
             N::Negative(value) => serializer.serialize_i64(value),
             N::Float(value) => serializer.serialize_f64(value),
+            N::Zero => serializer.serialize_f64(0.0),
         }
     }
 }
@@ -299,7 +322,7 @@ impl<'de> Deserialize<'de> for Number {
             }
 
             fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Number, E> {
-                Number::read_f64(value).ok_or_else(|| E::custom(ParseNumberError::OutOfRange))
+                Number::visited_f64(value).ok_or_else(|| E::custom(ParseNumberError::OutOfRange))
             }
 
             #[cfg(feature = "serde_json")]

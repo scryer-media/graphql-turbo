@@ -565,6 +565,9 @@ And with both protocols:
   (`json::MAX_DEPTH`), at most 4 GiB of text, integers beyond 64 bits as the
   nearest float, a negative zero in a GraphQL value as `0.0`, and a number that
   no float can hold as an error.
+- `-0` in a variable is accepted by `Int`, `Long`, `BigInt`, `BigDecimal` and `ID`,
+  like `-0` in a query. A JSON library hands it over as the float `0.0`, so `-0.0`
+  and `0.0` in a variable are accepted as 0 too.
 - JSON in a field that nothing reads is refused with `sonic-rs` as well when a
   `\u` in it has something else than four digits after it.
 - A body that is not UTF-8 is refused with `serde_json` as well when that is in a

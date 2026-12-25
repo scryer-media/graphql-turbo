@@ -263,7 +263,7 @@ impl<'de> Visitor<'de> for GraphQl<'_, '_> {
     }
 
     fn visit_f64<E>(self, value: f64) -> Result<fmt::Result, E> {
-        Ok(match Number::read_f64(value) {
+        Ok(match Number::visited_f64(value) {
             Some(number) => self.number(number),
             None => self.f.write_str("null"),
         })

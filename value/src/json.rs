@@ -406,12 +406,23 @@ mod tests {
 
     #[test]
     fn negative_zero_is_read_as_zero() {
-        for json in ["-0", "-0.0", "-0e5", "-0.000E-3"] {
+        // `sonic-rs` has one float for all of these.
+        for json in ["-0", "-0.0", "-0e5", "-0.000E-3", "0.0"] {
             let ConstValue::Number(number) = read(json).unwrap() else {
                 panic!("{json}");
             };
             assert_eq!(number.as_f64().map(f64::to_bits), Some(0), "{json}");
             assert_eq!(number.to_string(), "0.0", "{json}");
+            assert_eq!(number.as_i64(), Some(0), "{json}");
+            assert_eq!(number.as_u64(), Some(0), "{json}");
+            assert!(!number.is_f64(), "{json}");
+            assert_eq!(Some(number), Number::from_f64(-0.0), "{json}");
+            assert_ne!(number, Number::from(0), "{json}");
+        }
+        assert_eq!(read("0").unwrap(), ConstValue::from(0));
+        // As text of GraphQL they are what they look like.
+        for (text, integer) in [("-0", Some(0)), ("0.0", None), ("-0.0", None)] {
+            assert_eq!(text.parse::<Number>().unwrap().as_i64(), integer);
         }
         // It can still be written.
         assert_eq!(to_string(&ConstValue::from_f64(-0.0)).unwrap(), "-0.0");

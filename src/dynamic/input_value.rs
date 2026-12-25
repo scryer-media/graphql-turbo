@@ -157,6 +157,16 @@ fn add_defaults<'a>(
     Ok(())
 }
 
+/// Makes the zero that a JSON library read as a float an integer, so a resolver
+/// gets what it gets from a query.
+fn integer_zero(value: &mut Value) {
+    if let Value::Number(number) = value
+        && number.as_i64() == Some(0)
+    {
+        *number = 0.into();
+    }
+}
+
 fn complete_value<'a>(
     schema: &'a Schema,
     ty: &'a TypeRef,
@@ -177,10 +187,18 @@ fn complete_value<'a>(
             *value = Value::List(vec![std::mem::take(value)]);
         }
         (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::ID => {
+            integer_zero(value);
             *value = Value::String(value.to_string());
         }
-        (TypeRef::Named(name), Value::Number(number)) if name == TypeRef::INT => {
-            if !number.is_f64() && !schema.0.env.registry.int_width.fits(number) {
+        (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::LONG => {
+            integer_zero(value);
+        }
+        (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::INT => {
+            integer_zero(value);
+            if let Value::Number(number) = value
+                && !number.is_f64()
+                && !schema.0.env.registry.int_width.fits(number)
+            {
                 return Err(Refused::IntRange);
             }
         }
