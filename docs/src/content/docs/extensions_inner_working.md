@@ -233,4 +233,4 @@ fn subscribe<'s>(
     next.run(ctx, stream)
 }
 # }
-``` 
+```

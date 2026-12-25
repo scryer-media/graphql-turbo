@@ -116,6 +116,8 @@ mod zh_cn {
     mod index {}
     #[doc = include_str!("../../src/content/docs/zh-cn/quickstart.md")]
     mod quickstart {}
+    #[doc = include_str!("../../src/content/docs/zh-cn/features.md")]
+    mod features {}
     #[doc = include_str!("../../src/content/docs/zh-cn/migrating_from_async_graphql.md")]
     mod migrating_from_async_graphql {}
     #[doc = include_str!("../../src/content/docs/zh-cn/typesystem.md")]
@@ -170,10 +172,18 @@ mod zh_cn {
     mod integrations_to_axum {}
     #[doc = include_str!("../../src/content/docs/zh-cn/integrations_to_actix_web.md")]
     mod integrations_to_actix_web {}
+    #[doc = include_str!("../../src/content/docs/zh-cn/http_requests.md")]
+    mod http_requests {}
+    #[doc = include_str!("../../src/content/docs/zh-cn/websockets.md")]
+    mod websockets {}
+    #[doc = include_str!("../../src/content/docs/zh-cn/graphiql.md")]
+    mod graphiql {}
     #[doc = include_str!("../../src/content/docs/zh-cn/persisted_queries.md")]
     mod persisted_queries {}
     #[doc = include_str!("../../src/content/docs/zh-cn/cache_control.md")]
     mod cache_control {}
+    #[doc = include_str!("../../src/content/docs/zh-cn/limits.md")]
+    mod limits {}
     #[doc = include_str!("../../src/content/docs/zh-cn/depth_and_complexity.md")]
     mod depth_and_complexity {}
     #[doc = include_str!("../../src/content/docs/zh-cn/field_guard.md")]
@@ -194,8 +204,14 @@ mod zh_cn {
     mod apollo_federation {}
     #[doc = include_str!("../../src/content/docs/zh-cn/sdl_export.md")]
     mod sdl_export {}
+    #[doc = include_str!("../../src/content/docs/zh-cn/testing.md")]
+    mod testing {}
+    #[doc = include_str!("../../src/content/docs/zh-cn/dynamic_schema.md")]
+    mod dynamic_schema {}
     #[doc = include_str!("../../src/content/docs/zh-cn/compile_time.md")]
     mod compile_time {}
     #[doc = include_str!("../../src/content/docs/zh-cn/run_time.md")]
     mod run_time {}
+    #[doc = include_str!("../../src/content/docs/zh-cn/error_codes.md")]
+    mod error_codes {}
 }

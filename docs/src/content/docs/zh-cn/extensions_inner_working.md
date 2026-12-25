@@ -1,48 +1,69 @@
 ---
-title: 如何定义扩展
+title: 扩展如何工作
 ---
 
-`graphql-turbo` 扩展是通过实现 `Extension` trait 来定义的。 `Extension` trait 允许你将自定义代码插入到执行 GraphQL 查询的步骤中。
+扩展是实现了 trait `Extension` 的类型。它的每个方法都围绕请求的一个步骤。方法得到 `ExtensionContext` 和 `next`，后者是这个步骤的其余部分：写在 `next.run` 之前的内容在它之前发生，写在它之后的内容在它之后发生。所有方法都有不做任何事的默认实现，因此只需编写你需要的方法。
 
-`Extensions` 很像来自其他框架的中间件，使用它们时要小心：当你使用扩展时**它对每个 GraphQL 请求生效**。
+`ExtensionFactory` 为每个请求创建一个扩展，因此扩展可以保存属于该请求的内容：
 
-每个钩子函数都返回 `BoxFuture`，因此扩展不需要 `async_trait`：把函数体写成 `Box::pin(async move { ... })` 即可。
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{*, extensions::*};
+use std::{sync::Arc, time::Instant};
 
-## 一句话解释什么是中间件
+struct Slow;
 
-让我们了解什么是中间件：
-
-```rust,ignore
-async fn middleware(&self, ctx: &ExtensionContext<'_>, next: NextMiddleware<'_>) -> MiddlewareResult {
-  // 你的中间件代码
-
-  /*
-   * 调用 next.run 函数执行下个中间件的逻辑
-   */
-  next.run(ctx).await
+impl ExtensionFactory for Slow {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(SlowRequest)
+    }
 }
+
+struct SlowRequest;
+
+impl Extension for SlowRequest {
+    fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let start = Instant::now();
+            let response = next.run(ctx).await;
+            if start.elapsed().as_millis() > 500 {
+                eprintln!("a slow request: {:?}", start.elapsed());
+            }
+            response
+        })
+    }
+
+    // This one has no hook for fields.
+    fn has_resolve(&self) -> bool {
+        false
+    }
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Slow)
+    .finish()
+    .unwrap();
 ```
 
-如你所见，`middleware` 只是在末尾调用 next 函数的函数。但我们也可以在开头使用 `next.run` 来实现中间件。这就是它变得棘手的地方：根据你放置逻辑的位置以及`next.run`调用的位置，你的逻辑将不会具有相同的执行顺序。
+这些方法返回 `BoxFuture`，因此扩展不需要 `async_trait`。有多个扩展时，最先添加的在最外层。`ExtensionContext::data` 取得请求和模式的数据。
 
-根据你代码，你需要在 `next.run` 调用之前或之后处理它。如果你需要更多关于中间件的信息，网上有很多。
+如果 `ExtensionFactory::is_enabled` 返回 `false`，请求就完全没有这个扩展。它在请求开始时被询问，用于可以在服务端运行时关闭的扩展。
 
-## 查询的处理
+## 请求的步骤
 
-查询的每个阶段都有回调，你将能够基于这些回调创建扩展。
+### request
 
-### 请求
-
-首先，当我们收到一个请求时，如果它不是订阅，第一个被调用的函数将是 `request`，它在传入请求时调用，并输出结果给客户端。
-
-Default implementation for `request`:
+整个请求，如果它不是订阅。它返回的就是响应。
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
     Box::pin(async move {
         next.run(ctx).await
@@ -51,37 +72,16 @@ fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -
 # }
 ```
 
-根据你放置逻辑代码的位置，它将在正在查询执行的开头或结尾执行。
+### prepare_request
 
+它在对 `Request` 做任何处理之前得到它，可以修改或拒绝它。
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
-fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
-    Box::pin(async move {
-        // 此处的代码将在执行 prepare_request 之前运行。
-        let result = next.run(ctx).await;
-        // 此处的代码将在把结果发送给客户端之前执行
-        result
-    })
-}
-# }
-```
-
-### 准备查询
-
-在 `request` 之后，将调用`prepare_request`，你可以在此处对请求做一些转换。
-
-```rust
-# extern crate graphql_turbo;
-# use graphql_turbo::*;
-# use graphql_turbo::*;
-# use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 fn prepare_request<'a>(
     &'a self,
     ctx: &'a ExtensionContext<'_>,
@@ -89,26 +89,27 @@ fn prepare_request<'a>(
     next: NextPrepareRequest<'a>,
 ) -> BoxFuture<'a, ServerResult<Request>> {
     Box::pin(async move {
-        // 此处的代码在 prepare_request 之前执行
-        let result = next.run(ctx, request).await;
-        // 此处的代码在 prepare_request 之后执行
-        result
+        next.run(ctx, request).await
     })
 }
 # }
 ```
 
-### 解析查询
+### persisted_query
 
-`parse_query` 将解析查询语句并生成 GraphQL `ExecutableDocument`，并且检查查询是否遵循 GraphQL 规范。通常，`graphql-turbo` 遵循最后一个稳定的规范（October2021）。
+它得知[持久化查询](persisted_queries.md#计数)的请求结果如何，不改变任何内容。
+
+### parse_query
+
+它由文本生成 `ExecutableDocument`。对于模式[保留](run_time.md#保留文档)的文档也会调用它：这时 `next` 返回保留的那一个。
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # use graphql_turbo::parser::types::ExecutableDocument;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 /// Called at parse query.
 fn parse_query<'a>(
     &'a self,
@@ -126,16 +127,16 @@ fn parse_query<'a>(
 # }
 ```
 
-### 校验
+### validation
 
-`validation` 步骤将执行查询校验（取决于你指定的 `validation_mode`），并向客户端提供有关查询无效的原因。
+它按照 `validation_mode` 的规则对照模式检查文档，并检查各项限制。`ValidationResult` 中有复杂度和深度。
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 /// Called at validation query.
 fn validation<'a>(
   &'a self,
@@ -149,16 +150,16 @@ fn validation<'a>(
 # }
 ```
 
-### 执行
+### execute
 
-`execution` 步骤是一个很大的步骤，它将并发执行`Query`，或者顺序执行`Mutation`。
+它执行操作：查询的字段同时执行，变更的字段依次执行。对于订阅，每个事件调用一次。
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 /// Called at execute query.
 fn execute<'a>(
     &'a self,
@@ -167,25 +168,22 @@ fn execute<'a>(
     next: NextExecute<'a>,
 ) -> BoxFuture<'a, Response> {
     Box::pin(async move {
-        // 此处的代码在执行完整查询之前执行
-        let result = next.run(ctx, operation_name).await;
-        // 此处的代码在执行完整查询之后执行
-        result
+        next.run(ctx, operation_name).await
     })
 }
 # }
-````
+```
 
 ### resolve
 
-为每个字段执行`resolve`.
+对每个字段和列表的每一项都会调用它。
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware { 
+# struct MyExtension;
+# impl Extension for MyExtension { 
 /// Called at resolve field.
 fn resolve<'a>(
     &'a self,
@@ -194,40 +192,37 @@ fn resolve<'a>(
     next: NextResolve<'a>,
 ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
     Box::pin(async move {
-        // resolve 字段之前
-        let result = next.run(ctx, info).await;
-        // resolve 字段之后
-        result
+        next.run(ctx, info).await
     })
 }
 # }
 ```
 
-通知扩展需要时间，而大多数字段是标量。扩展可以用 `wants` 说明它关心哪些字段。答案与查询的文档一起保存，所以它可以取决于 schema 和扩展的配置，但不能取决于请求：
+告知扩展每个字段需要时间，而大多数字段是标量。扩展用 `has_resolve` 说明它对某个请求不需要任何字段，用 `wants` 说明它需要哪些字段。`wants` 的回答与查询的文档一起保存，因此它可以取决于模式和扩展的设置，但不能取决于请求：
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
-/// 不为标量和枚举调用 `resolve`。
+# struct MyExtension;
+# impl Extension for MyExtension {
+/// `resolve` is not called for scalars and enums.
 fn wants(&self, field: &FieldInfo<'_>) -> bool {
     !field.is_leaf()
 }
 # }
 ```
 
-### 订阅
+### subscribe
 
-`subscribe`的行为和`request`很像，只是专门用于订阅查询。
+对订阅来说，它相当于 `request`，得到的是响应的流。
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # use futures_util::stream::BoxStream;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 /// Called at subscribe request.
 fn subscribe<'s>(
     &self,
@@ -238,4 +233,4 @@ fn subscribe<'s>(
     next.run(ctx, stream)
 }
 # }
-``` 
+```

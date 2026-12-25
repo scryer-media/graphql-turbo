@@ -2,11 +2,9 @@
 title: Apollo Tracing 支持
 ---
 
-`Apollo Tracing`提供了查询每个步骤的性能分析结果，它是一个`Schema`扩展，性能分析结果保存在`QueryResponse`中。
+这个扩展测量每个 Resolver 需要多长时间，并以 [Apollo Tracing 的格式](https://github.com/apollographql/apollo-tracing)把它放进响应的 `extensions` 中的 `tracing`。它需要特性 `apollo_tracing`。
 
-一个响应包含最先运行的 10,000 个解析器，其余的不会被测量。
-
-启用`Apollo Tracing`扩展需要在创建`Schema`的时候添加该扩展。
+一个响应包含最先运行的 10,000 个 Resolver，其余的不会测量。每个客户端都会得到这些数字，因此不要对公众一直启用它。
 
 ```rust
 # extern crate graphql_turbo;
@@ -18,7 +16,6 @@ use graphql_turbo::extensions::ApolloTracing;
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
-    .extension(ApolloTracing) // 启用 ApolloTracing 扩展
+    .extension(ApolloTracing)
     .finish().unwrap();
-
 ```
