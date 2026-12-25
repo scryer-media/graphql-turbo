@@ -596,7 +596,7 @@ pub(crate) struct SchemaInner {
     query: Box<dyn Output>,
     mutation: Box<dyn Output>,
     subscription: Box<dyn RootSubscription>,
-    checks: Checks,
+    pub(crate) checks: Checks,
     error_mapper: Option<ErrorMapper>,
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
     pub(crate) env: SchemaEnv,
