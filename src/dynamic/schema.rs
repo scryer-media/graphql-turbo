@@ -166,6 +166,19 @@ impl SchemaBuilder {
         self
     }
 
+    /// Set how many lists of an introspection query may be in each other.
+    /// (default: 2)
+    ///
+    /// The fields `fields`, `interfaces`, `possibleTypes` and `inputFields` lead
+    /// from a type to others and back, and multiply the types with each level. The
+    /// queries of tools need one. More than this is refused with the code
+    /// [`ErrorCode::IntrospectionTooDeep`](crate::ErrorCode::IntrospectionTooDeep).
+    #[must_use]
+    pub fn limit_introspection_depth(mut self, max_depth: usize) -> Self {
+        self.checks.limits.introspection_depth = max_depth;
+        self
+    }
+
     /// Set the maximum number of validation errors in a response. (default: 100)
     ///
     /// The validation stops at the next one, and an error with the code

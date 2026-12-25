@@ -71,3 +71,34 @@ async fn selections_count_wherever_a_fragment_is_spread() {
         (ErrorCode::TooManySelections, selections - 1)
     );
 }
+
+fn nested_introspection(lists: &[&str]) -> String {
+    let nested = lists.iter().rev().fold("name".to_string(), |inner, list| {
+        // The type of a field is behind one more name.
+        match *list {
+            "fields" | "inputFields" => format!("{list} {{ type {{ ofType {{ {inner} }} }} }}"),
+            _ => format!("{list} {{ {inner} }}"),
+        }
+    });
+    format!("{{ __schema {{ types {{ ...T }} }} }} fragment T on __Type {{ {nested} }}")
+}
+
+#[tokio::test]
+async fn introspection_does_not_go_around_in_the_schema() {
+    let schema = build().finish().unwrap();
+    for lists in [&["fields", "fields"][..], &["possibleTypes", "interfaces"]] {
+        let response = schema.execute(nested_introspection(lists)).await;
+        assert_eq!(response.errors, []);
+    }
+    for lists in [
+        &["fields", "fields", "fields"][..],
+        &["possibleTypes", "interfaces", "possibleTypes"],
+        &["inputFields", "interfaces", "fields", "possibleTypes"],
+    ] {
+        let response = schema.execute(nested_introspection(lists)).await;
+        assert_eq!(refusal(response), (ErrorCode::IntrospectionTooDeep, 2));
+    }
+    let schema = build().limit_introspection_depth(3).finish().unwrap();
+    let query = nested_introspection(&["fields", "fields", "fields"]);
+    assert_eq!(schema.execute(query).await.errors, []);
+}

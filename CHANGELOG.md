@@ -956,6 +956,12 @@ follows the specification now:
   one with more is refused with the code `ErrorCode::TooManySelections`. How a
   field is resolved is worked out for each place it is asked for in, so 16 KB of
   fragments took 118 MiB. `limit_selections` of the schema builders changes it.
+- The lists `fields`, `interfaces`, `possibleTypes` and `inputFields` of an
+  introspection query are at most 2 deep in each other. They lead from a type back
+  to itself: 110 bytes were answered with 8 MB for an interface of 500 types, and
+  500 times that with each level. A deeper query is refused with the code
+  `ErrorCode::IntrospectionTooDeep`, and `limit_introspection_depth` changes the
+  number.
 - The arguments of a document in the cache are only checked again if a variable is
   part of the literal of a scalar.
 - Null for a nullable variable is an error of the field if it does not fit the

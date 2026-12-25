@@ -104,6 +104,7 @@ Some limits have a default, because a short query can ask for a lot without them
 | Method | Default | Error code | Counts |
 |---|---|---|---|
 | `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation. A fragment counts each time it is spread. |
+| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | The lists `fields`, `interfaces`, `possibleTypes` and `inputFields` of an introspection query that are in each other. The queries of tools need one. |
 
 ## Custom Complexity Calculation
 

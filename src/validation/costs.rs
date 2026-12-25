@@ -22,6 +22,10 @@ use crate::{
 /// place it is asked for in, so this bounds the time and the memory of that.
 const MAX_SELECTIONS: usize = 250_000;
 
+/// How many lists of an introspection query are in each other at most, unless the
+/// schema says otherwise. See [`Walk::introspection_lists`].
+const MAX_INTROSPECTION_DEPTH: usize = 2;
+
 /// The limits of a schema.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Limits {
@@ -29,6 +33,7 @@ pub(crate) struct Limits {
     pub(crate) comparisons: usize,
     pub(crate) recursive_depth: usize,
     pub(crate) selections: usize,
+    pub(crate) introspection_depth: usize,
     pub(crate) directives: Option<usize>,
     pub(crate) aliases: Option<usize>,
     pub(crate) complexity: Option<usize>,
@@ -42,6 +47,7 @@ impl Default for Limits {
             comparisons: MAX_COMPARISONS,
             recursive_depth: 32,
             selections: MAX_SELECTIONS,
+            introspection_depth: MAX_INTROSPECTION_DEPTH,
             directives: None,
             aliases: None,
             complexity: None,
@@ -151,6 +157,8 @@ struct Measure {
     levels: usize,
     aliases: usize,
     selections: usize,
+    /// How many lists of the types of a schema are in each other.
+    introspection_lists: usize,
     complexity: usize,
     /// How many fields are in each other.
     depth: usize,
@@ -230,6 +238,7 @@ impl<'a> Walk<'a, '_> {
             };
             sum.levels = sum.levels.max(measure.levels);
             sum.depth = sum.depth.max(measure.depth);
+            sum.introspection_lists = sum.introspection_lists.max(measure.introspection_lists);
             // Fragments that spread others more than once double it with each.
             sum.complexity = sum.complexity.saturating_add(measure.complexity);
 
@@ -299,6 +308,33 @@ impl<'a> Walk<'a, '_> {
         .with_limit(limit, None))
     }
 
+    /// Counts the lists that lead from a type of the schema to others, and so back
+    /// to itself. Each one in another multiplies the types there are.
+    fn introspection_lists(
+        &self,
+        field: &Positioned<Field>,
+        place: Place<'_>,
+        inside: usize,
+    ) -> ServerResult<usize> {
+        let is_list = matches!(
+            field.node.name.node.as_str(),
+            "fields" | "interfaces" | "possibleTypes" | "inputFields"
+        ) && place.ty.is_some_and(|ty| ty.name() == "__Type");
+        let limit = self.limits.introspection_depth;
+        if !is_list {
+            return Ok(inside);
+        }
+        if inside < limit {
+            return Ok(inside + 1);
+        }
+        Err(ServerError::coded(
+            ErrorCode::IntrospectionTooDeep,
+            format!("The lists of an introspection query cannot be nested deeper than `{limit}`"),
+            Some(field.pos),
+        )
+        .with_limit(limit, None))
+    }
+
     fn field(
         &mut self,
         field: &'a Positioned<Field>,
@@ -352,6 +388,8 @@ impl<'a> Walk<'a, '_> {
             };
             measure = self.selection_set(&node.selection_set, inside, level + 1)?;
             measure.levels += 1;
+            measure.introspection_lists =
+                self.introspection_lists(field, place, measure.introspection_lists)?;
         }
         if is_typename {
             measure.complexity = 0;
@@ -559,6 +597,7 @@ mod tests {
         comparisons: usize::MAX,
         recursive_depth: 1000,
         selections: usize::MAX,
+        introspection_depth: usize::MAX,
         directives: None,
         aliases: None,
         complexity: None,

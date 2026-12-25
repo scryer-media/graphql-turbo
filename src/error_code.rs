@@ -132,6 +132,9 @@ error_codes! {
     /// An operation has more selections, with its fragments written out, than
     /// `limit_selections` allows. The extensions have the `limit`.
     TooManySelections = "TOO_MANY_SELECTIONS",
+    /// The lists of an introspection query are nested deeper than
+    /// `limit_introspection_depth` allows. The extensions have the `limit`.
+    IntrospectionTooDeep = "INTROSPECTION_TOO_DEEP",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.
     AliasLimitExceeded = "ALIAS_LIMIT_EXCEEDED",
@@ -255,6 +258,7 @@ impl ErrorCode {
             | Self::QueryTooComplex
             | Self::RecursionLimitExceeded
             | Self::TooManySelections
+            | Self::IntrospectionTooDeep
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded
             | Self::BatchTooLarge
