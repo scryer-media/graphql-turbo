@@ -79,7 +79,7 @@ fn plans_that_grow_push_others_out() {
     insert(&cache, "{ a }");
     let known = insert(&cache, "{ b }");
     let prepared = known.prepare(None, &Variables::default()).unwrap();
-    // One byte more than there is room for with the first one.
+    // One byte too much for both.
     prepared.grew(100_001 - counted(&cache) - prepared.size());
     drop(prepared);
     assert!(cache.get("{ b }").is_some());

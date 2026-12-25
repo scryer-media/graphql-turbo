@@ -29,6 +29,7 @@ impl Numbers {
         first + self.below((last - first) as u64 + 1) as i64
     }
 
+    #[cfg(feature = "big-numbers")]
     fn pick<'a, T: ?Sized>(&mut self, of: &[&'a T]) -> &'a T {
         of[self.below(of.len() as u64) as usize]
     }

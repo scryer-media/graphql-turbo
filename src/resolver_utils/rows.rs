@@ -166,7 +166,7 @@ fn item_batches(
 ) -> Option<bool> {
     match &item.kind {
         Kind::Null | Kind::Error(_) => None,
-        Kind::Owned(output) => item_batches(&output.view(), scope, field),
+        Kind::Owned(output) => item_batches(&output.get().view(), scope, field),
         _ => Some(item.as_object().is_some_and(|object| {
             // Most types have no such resolver, and need no plan yet.
             has_batches(object) && selects_batch(object, scope, field)
@@ -371,7 +371,7 @@ fn batch_values<'a>(
     objects: usize,
 ) -> ServerResult<Items<'a>> {
     let values = match &values.kind {
-        Kind::List(list) => Items::List(*list),
+        Kind::List(list, len) => Items::List(*list, *len),
         Kind::Items(items) => Items::Views(items),
         Kind::Borrowed(view) => return batch_values(ctx, view, objects),
         _ => Items::Views(&[]),

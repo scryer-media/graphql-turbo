@@ -96,17 +96,24 @@ Changes made to that work since are listed in the sections below.
   half of the LLVM IR it did.
 - A resolver that is an `async fn` but never waits, as most are, is compiled as a
   plain function: its body goes into a hidden method that the library calls, and
-  the method itself calls that one. A body that uses a macro which may wait for something, or a method
+  the method itself calls that one. The method is no `async fn` any more: it runs
+  when it is called and returns a future that is ready. A body that uses a macro which may wait for something, or a method
   with an attribute that may change it, such as `#[instrument]`, stays as it is.
 - The future of a resolver that waits is boxed as it is, without another around it,
   and an argument that cannot be read gives a boxed error. Each such resolver
   compiles to less.
+- What the library adds to a crate for each argument, resolver and type that is
+  returned is fewer and shorter functions: 2,160 in place of 2,709 for the crate
+  of `benches/compile-schema`, and 258,289 lines of LLVM IR in place of 278,607.
+  An argument takes 23 to 32 instructions less to read. What a resolver returns
+  is kept in memory that the thread uses again, as its future is. `View::list`
+  takes the length of the list, which `List` has no method for any more.
 - The new feature `resolvers` is on by default. A build without it is for a program
   that writes the SDL to a file: the macros generate no resolvers, guards,
   validators or complexities, and give
   the methods of the program empty bodies. The SDL and introspection are the same.
-  The LLVM IR of the crate of `benches/compile-schema` goes from 278,734 to 11,371
-  lines, and the instructions that rustc 1.97.1 takes for it from 23.4 to 6.0
+  The LLVM IR of the crate of `benches/compile-schema` goes from 258,289 to 11,357
+  lines, and the instructions that rustc 1.97.1 takes for it from 22.8 to 6.0
   billion on an Apple M5. Everything but introspection is refused with the new
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
   The integrations turn the feature on. A crate that uses `graphql-turbo` with
@@ -114,8 +121,8 @@ Changes made to that work since are listed in the sections below.
   An enum with `remote` has no conversions then, and the type is not named. Nor
   has a union, an interface or an enum its other `From` impls, an interface its
   methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
-  enums, 100 input objects and 200 simple objects of 10 fields takes 8.7 billion
-  instructions of rustc 1.97.1 without `resolvers` and 21.2 billion with it.
+  enums, 100 input objects and 200 simple objects of 10 fields takes 8.4 billion
+  instructions of rustc 1.97.1 without `resolvers` and 20.0 billion with it.
   The module `http` only has `ResponseFormat` then, no documents are kept, and
   `asynk-strim`, `lru` and `mime` are not built.
 - `Object` and `ComplexObject` make the code that registers a type only when a
@@ -124,6 +131,12 @@ Changes made to that work since are listed in the sections below.
   shorter. A crate of 100 enums and 100 input objects of 8 fields compiles to
   369,408 bytes instead of 467,340 in a debug build with rustc 1.97.1. Requests
   take as many instructions as before.
+- An argument takes less code in the crate of the schema. With rustc 1.97.1, a
+  `String` adds 40 lines of LLVM IR to its field instead of 90, and one with a
+  default 65 instead of 198.
+- The macros mark what is rarely called, such as `InputType::to_value` and the
+  code that registers a type, as `#[inline]`, so that a debug build compiles it only
+  where it is called.
 - The book has a chapter on compile time.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
@@ -243,6 +256,17 @@ What a crate that implements the traits of the library itself has to change:
 - `registry::MetaField` has a new hidden field, `sure`, which says whether that is
   known of a field, and `registry::TypeRefKind` the variants `Object` and `OneOf`.
 - What a resolver returns after it waited is written in place.
+- The fields of an object that are there at once, or before others in front of
+  them, share one text until the object is written. Each had a text of its own.
+- An `ID` that a resolver returns is no longer copied, and a selection set of up
+  to 16 different fields without fragments is planned without a map. With these,
+  the query of a shop in `benches/versus` takes about 2,200 allocations in place
+  of 3,046 and a sixth fewer instructions, and the smallest query 27 in place of 32.
+- An object with several fields that wait has one piece of memory for the futures
+  of all of them, of at most 4 KiB, and not one for each. What their resolvers
+  return goes straight into the text of the object if the fields before it are
+  there, without a `Value` in between. 100 objects with ten such fields each take
+  509 allocations in place of 1,786, and a fifth fewer instructions.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
 - `View::value` and `Returned::value` are no longer `const fn`.
@@ -261,6 +285,10 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Memory
 
+- A resolver can take a text argument as `&str`, `Cow<'_, str>` or an `Option` of
+  one, and borrows it from the document or the variables: it is not copied. To
+  clients it is a `String`, with the same schema, errors, defaults and validators.
+  An argument of a directive or an entity resolver cannot be borrowed.
 - The futures of resolvers no longer take an allocation each. A thread keeps the
   memory of those that are gone for the next ones of about the same size, 4 KiB at
   most, until it ends. A future that waits long holds nothing but its own memory. A
@@ -467,7 +495,9 @@ What a crate that implements the traits of the library itself has to change:
   the message has `<secret>` in its place, and there is no `actual`.
 - `SecretString` and `SecretBox` are secret without the `secret` attribute, also in
   what the extensions `Logger` and `Tracing` write of a document. The validators of
-  strings check a `SecretString`.
+  strings check a `SecretString`, and a `custom` one gets it as a `SecretString`:
+  its `RawValueType` is not `str` any longer. `validators::Text` is an `InputType`
+  and has no `Input`.
 - `validator`, `default`, `default_with`, `process_with` or `secret` on a field of a
   `SimpleObject` that is no input type is an error. Nothing read them there.
 - The validators `minimum`, `maximum` and `multiple_of` check a `BigInt` and a
@@ -1067,6 +1097,10 @@ follows the specification now:
   was in the response before. A number for an `ID` is written as text.
 - The resolvers of a dynamic schema get a list for a single value that is given
   for one, and text for an `ID` that is given as a number.
+- Schema coordinates such as `Type.field(argument:)` and `@directive` are read,
+  written and looked up in a schema: `registry::SchemaCoordinate`, and
+  `resolve_coordinate` of `Schema`, `dynamic::Schema` and `Registry`. The places
+  that a `SchemaError` names are written by it.
 - `SchemaError` is an enum with a variant for each cause, whose fields say where in
   the schema it is. It was a text.
 - `SchemaBuilder::finish` and `Schema::new` of a schema of Rust types check it in
@@ -1100,6 +1134,21 @@ follows the specification now:
   specification.
 - `Int`, `Float` and `ID` are in introspection only if the schema uses them.
 - `reason` of `@deprecated` is a `String!`.
+- A directive can be deprecated, as the draft of the specification has it:
+  `deprecation` of `#[Directive]` and `#[TypeDirective]`. The SDL has it, except
+  that for federation, and `__Directive` has `isDeprecated` and
+  `deprecationReason`. `__Schema.directives` takes `includeDeprecated`, without
+  which a deprecated one is not listed. `@deprecated` and `__DirectiveLocation`
+  have the location `DIRECTIVE_DEFINITION`, which a client that knows all the
+  locations by name has to add. `registry::MetaDirective` has a `deprecation`.
+- A directive that is on something twice without being `repeatable` is
+  `SchemaError::RepeatedDirective`. So is `@deprecated`, `@specifiedBy` or `@oneOf`
+  on something that is already deprecated and so on by its own attribute.
+- `parse_schema` reads directives on the definition of a directive.
+  `DirectiveDefinition` has `directives`, and `DirectiveLocation` has
+  `DirectiveDefinition`.
+- `dynamic::SchemaBuilder::type_directive` adds the definition of a directive to a
+  dynamic schema, which had only the uses of it.
 - The definitions of the directives that every schema has, which are `@skip`,
   `@include`, `@deprecated`, `@specifiedBy` and `@oneOf`, are no longer in the SDL.
   `SDLExportOptions::include_builtin_directives` writes all of them, for tools that

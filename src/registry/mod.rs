@@ -1,5 +1,6 @@
 mod cache_control;
 mod check;
+mod coordinate;
 mod export_sdl;
 #[allow(unsafe_code)]
 mod static_desc;
@@ -14,6 +15,7 @@ use std::{
 
 pub use cache_control::CacheControl;
 pub use check::SchemaError;
+pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
 #[doc(hidden)]
 pub use static_desc::*;
@@ -142,7 +144,9 @@ impl MetaDirectiveInvocation {
                 Ok(())
             }
             Err(err) => Err(SchemaError::InvalidDirectiveArgument {
-                at: format!("@{}({name}:)", self.name),
+                at: SchemaCoordinate::Directive(&self.name)
+                    .argument(name)
+                    .to_string(),
                 message: err.message,
             }),
         }
@@ -1155,6 +1159,36 @@ impl InputObjectBuilder {
 }
 
 impl MetaType {
+    /// The directives of the type itself.
+    pub(crate) fn directive_invocations(&self) -> &[MetaDirectiveInvocation] {
+        match self {
+            MetaType::Scalar {
+                directive_invocations,
+                ..
+            }
+            | MetaType::Object {
+                directive_invocations,
+                ..
+            }
+            | MetaType::Interface {
+                directive_invocations,
+                ..
+            }
+            | MetaType::Union {
+                directive_invocations,
+                ..
+            }
+            | MetaType::Enum {
+                directive_invocations,
+                ..
+            }
+            | MetaType::InputObject {
+                directive_invocations,
+                ..
+            } => directive_invocations,
+        }
+    }
+
     /// A scalar whose values are never looked at, for a build without `resolvers`.
     #[allow(clippy::too_many_arguments)]
     pub fn scalar(
@@ -1314,6 +1348,8 @@ pub struct MetaDirective {
     pub locations: Vec<__DirectiveLocation>,
     pub args: IndexMap<Text, MetaInputValue>,
     pub is_repeatable: bool,
+    /// Whether it should not be used any longer, and why.
+    pub deprecation: Deprecation,
     pub visible: Option<MetaVisibleFn>,
     pub composable: Option<Text>,
 }
@@ -1381,6 +1417,7 @@ impl Registry {
                 args
             },
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1411,6 +1448,7 @@ impl Registry {
                 args
             },
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1425,6 +1463,7 @@ impl Registry {
                 __DirectiveLocation::ARGUMENT_DEFINITION,
                 __DirectiveLocation::INPUT_FIELD_DEFINITION,
                 __DirectiveLocation::ENUM_VALUE,
+                __DirectiveLocation::DIRECTIVE_DEFINITION,
             ],
             args: {
                 let mut args = IndexMap::default();
@@ -1450,6 +1489,7 @@ impl Registry {
                 args
             },
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1479,6 +1519,7 @@ impl Registry {
                 args
             },
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1493,6 +1534,7 @@ impl Registry {
             locations: vec![__DirectiveLocation::INPUT_OBJECT],
             args: Default::default(),
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1752,6 +1794,7 @@ impl Registry {
             locations: Vec::new(),
             args: IndexMap::default(),
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1773,14 +1816,18 @@ impl Registry {
                 }
                 for (at, uses) in self.used_in(defined) {
                     if uses == Defined::Directive(directive) {
-                        return Some(match (defined, at) {
-                            (Defined::Directive(name), Some(argument)) => {
-                                format!("@{name}({argument}:)")
+                        let coordinate = match defined {
+                            Defined::Directive(name) => SchemaCoordinate::Directive(name),
+                            Defined::Type(name) => SchemaCoordinate::Type(name),
+                        };
+                        let coordinate = match (defined, at) {
+                            (_, None) => coordinate,
+                            (Defined::Directive(_), Some(argument)) => {
+                                coordinate.argument(argument)
                             }
-                            (Defined::Directive(name), None) => format!("@{name}"),
-                            (Defined::Type(name), Some(part)) => format!("{name}.{part}"),
-                            (Defined::Type(name), None) => name.to_owned(),
-                        });
+                            (Defined::Type(_), Some(member)) => coordinate.member(member),
+                        };
+                        return Some(coordinate.to_string());
                     }
                     left.push(uses);
                 }

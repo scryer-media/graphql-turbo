@@ -211,7 +211,10 @@ impl<T: OutputType, E: Into<Error> + Send + Sync + Clone> Output for Result<T, E
         }
     }
 
-    fn is_error(&self) -> bool {
+    fn is_error(&self) -> bool
+    where
+        Self: Sized,
+    {
         self.is_err()
     }
 }

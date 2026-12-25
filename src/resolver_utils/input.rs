@@ -3,7 +3,7 @@
 //! `input_field`, `input_flatten`, `InputFields::refuse` and the methods of
 //! `InputFieldValue` per type of field.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, mem::take};
 
 use crate::hash::IndexMap;
 use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts};
@@ -31,7 +31,7 @@ pub fn input_object<T: InputType>(
     let mut fields = input_fields(value, T::type_name, keep);
     match read(&mut fields) {
         Some(object) => Ok(object),
-        None => Err(InputValueError::from_parts(fields.into_error())),
+        None => Err(InputValueError::from_parts(fields.take_error())),
     }
 }
 
@@ -82,10 +82,13 @@ impl InputFields {
         self.error = Some(error.parts);
     }
 
-    fn into_error(self) -> Box<InputErrorParts> {
-        match self.error {
+    fn take_error(&mut self) -> Box<InputErrorParts> {
+        match self.error.take() {
             Some(error) => error,
-            None => InputErrorParts::expected_type(self.type_name, Value::Object(self.values)),
+            None => InputErrorParts::expected_type(
+                self.type_name,
+                Value::Object(take(&mut self.values)),
+            ),
         }
     }
 

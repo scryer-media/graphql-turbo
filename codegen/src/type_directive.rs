@@ -7,8 +7,8 @@ use crate::{
     entry::{InputMap, InputValue},
     resolver::arg_name,
     utils::{
-        GeneratorResult, description, extract_directive_call_path, gen_directive_calls,
-        get_crate_path, parse_graphql_attrs, remove_graphql_attrs, visible_fn,
+        GeneratorResult, Text, description, extract_directive_call_path, gen_deprecation,
+        gen_directive_calls, get_crate_path, parse_graphql_attrs, remove_graphql_attrs, visible_fn,
     },
 };
 
@@ -31,6 +31,7 @@ pub fn generate(
     let desc = description(&item_fn.attrs)?;
     let visible = visible_fn(&directive_args.visible);
     let repeatable = directive_args.repeatable;
+    let deprecation = gen_deprecation(&directive_args.deprecation, &crate_name);
 
     let composable = match directive_args.composable.as_ref() {
         Some(url) => quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#url))),
@@ -59,6 +60,7 @@ pub fn generate(
             }
         };
 
+        Text::refuse(&arg_ty, "a directive")?;
         let marks: Argument = parse_graphql_attrs(&arg_attrs)?.unwrap_or_default();
         let name = arg_name(&arg_ident, &marks, directive_args.rename_args);
         let value = InputValue::argument(&name, &arg_ty, &marks)?;
@@ -149,6 +151,7 @@ pub fn generate(
                         args
                     },
                     is_repeatable: #repeatable,
+                    deprecation: #deprecation,
                     visible: #visible,
                     composable: #composable,
                 };

@@ -88,10 +88,6 @@ impl_input_slice_for_smart_ptr!(Box<[T]>);
 impl_input_slice_for_smart_ptr!(Arc<[T]>);
 
 impl<T: Output> List for &[T] {
-    fn count(&self) -> usize {
-        <[T]>::len(self)
-    }
-
     fn at(&self, index: usize) -> View<'_> {
         match self.get(index) {
             Some(item) => item.view(),
@@ -102,15 +98,11 @@ impl<T: Output> List for &[T] {
 
 impl<T: Output> Output for &[T] {
     fn view(&self) -> View<'_> {
-        View::list(self)
+        View::list(self, <[T]>::len(self))
     }
 }
 
 impl<T: Output> List for Box<[T]> {
-    fn count(&self) -> usize {
-        <[T]>::len(self)
-    }
-
     fn at(&self, index: usize) -> View<'_> {
         match self.get(index) {
             Some(item) => item.view(),
@@ -121,15 +113,11 @@ impl<T: Output> List for Box<[T]> {
 
 impl<T: Output> Output for Box<[T]> {
     fn view(&self) -> View<'_> {
-        View::list(self)
+        View::list(self, <[T]>::len(self))
     }
 }
 
 impl<T: Output> List for Arc<[T]> {
-    fn count(&self) -> usize {
-        <[T]>::len(self)
-    }
-
     fn at(&self, index: usize) -> View<'_> {
         match self.get(index) {
             Some(item) => item.view(),
@@ -140,6 +128,6 @@ impl<T: Output> List for Arc<[T]> {
 
 impl<T: Output> Output for Arc<[T]> {
     fn view(&self) -> View<'_> {
-        View::list(self)
+        View::list(self, <[T]>::len(self))
     }
 }

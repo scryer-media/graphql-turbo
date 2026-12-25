@@ -143,7 +143,7 @@ where
             }
             1 => self.edges.view(),
             // The list this is of itself.
-            2 => View::list(self),
+            2 => View::list(self, self.edges.len()),
             _ => View::null(),
         }
     }
@@ -180,10 +180,6 @@ where
     EdgeName: EdgeNameType,
     NodesField: NodesFieldSwitcherSealed,
 {
-    fn count(&self) -> usize {
-        self.edges.len()
-    }
-
     fn at(&self, index: usize) -> View<'_> {
         match self.edges.get(index) {
             Some(edge) => edge.node.view(),

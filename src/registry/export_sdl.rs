@@ -701,6 +701,10 @@ fn write_directive(sdl: &mut String, options: &SDLExportOptions, directive: &Met
         0,
         &directive.args.values().collect::<Vec<_>>(),
     );
+    // The readers of a subgraph's schema do not know directives here yet.
+    if !options.federation {
+        write_deprecated(sdl, &directive.deprecation);
+    }
     if directive.is_repeatable {
         sdl.push_str(" repeatable");
     }
@@ -924,6 +928,7 @@ extend schema @link(
             locations: vec![__DirectiveLocation::FIELD_DEFINITION],
             args: Default::default(),
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: Some("https://custom.spec.dev/extension/v1.0".into()),
         });
@@ -942,6 +947,7 @@ extend schema @link(
                 locations: vec![__DirectiveLocation::OBJECT],
                 args: Default::default(),
                 is_repeatable: false,
+                deprecation: Deprecation::NoDeprecated,
                 visible: None,
                 composable: Some(Text::Owned(format!(
                     "https://example.com/{:02}/v1.0",
@@ -1007,6 +1013,7 @@ extend schema @link(
             .into_iter()
             .collect(),
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1101,8 +1108,8 @@ directive @deprecated(
 	Why
 	"""
 	reason: String! = "No longer supported"
-) on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE
-directive @length(max: Int!) on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+) on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE | DIRECTIVE_DEFINITION
+directive @length(max: Int!) @deprecated(reason: "use \"size\"") on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
 directive @oneOf on INPUT_OBJECT
 directive @specifiedBy(url: String!) on SCALAR
 "trailing\n"
@@ -1113,7 +1120,7 @@ directive @tagged(
 	"""
 	kinds: [Kind!] @deprecated(reason: "none") @length(max: 3),
 	by: By
-) repeatable on SCALAR | OBJECT | FIELD_DEFINITION | INTERFACE | UNION | ENUM | ENUM_VALUE
+) @deprecated repeatable on SCALAR | OBJECT | FIELD_DEFINITION | INTERFACE | UNION | ENUM | ENUM_VALUE
 directive @traced on QUERY | MUTATION | SUBSCRIPTION | FIELD | FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION | SCHEMA | INPUT_OBJECT
 """
 Films and people
@@ -1240,6 +1247,7 @@ schema {
                             .collect(),
                         args: inputs(&directive.arguments),
                         is_repeatable: directive.is_repeatable,
+                        deprecation: deprecation(&directive.directives),
                         visible: None,
                         composable: None,
                     });

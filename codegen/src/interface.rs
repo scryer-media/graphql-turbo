@@ -13,8 +13,8 @@ use crate::{
     output_type::OutputType,
     static_desc,
     utils::{
-        GeneratorResult, description, gen_directive_calls, generate_default, get_crate_path, texts,
-        type_name_of, visible_fn, without_lifetimes,
+        GeneratorResult, default_text, description, gen_directive_calls, generate_default,
+        get_crate_path, schema_type, texts, type_name_of, visible_fn, without_lifetimes,
     },
 };
 
@@ -224,6 +224,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
             let value = InputValue {
                 name: &name,
                 default: generate_default(&arg.default, &arg.default_with, ty)?,
+                default_text: default_text(&arg.default, ty),
                 deprecation: &arg.deprecation,
                 visible: &arg.visible,
                 inaccessible: arg.inaccessible,
@@ -234,7 +235,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
             schema_args.push(value.register(
                 &crate_name,
                 InputMap::Field,
-                ty,
+                &schema_type(ty),
                 arg.desc.as_ref().map(|desc| desc as &dyn ToTokens),
                 &gen_directive_calls(
                     &crate_name,

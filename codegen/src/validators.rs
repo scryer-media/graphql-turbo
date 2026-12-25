@@ -154,12 +154,49 @@ impl Validators {
         secret: bool,
         on_check: &dyn Fn(Check) -> TokenStream,
     ) -> TokenStream {
+        let hide = quote!(.hide_if_secret(#value));
+        let raw = |value: &TokenStream| quote!(#crate_name::InputType::as_raw_value(#value));
+        let custom = quote!(__raw_value);
+        let of_text = quote!(#crate_name::validators);
+        let parts = [value, hide, custom, of_text];
+        self.checks(crate_name, parts, secret, &raw, on_check)
+    }
+
+    /// The same for text that is borrowed from the request. The checks are those
+    /// of a `String`, and only a custom one needs one to look at.
+    pub fn create_text_validators(
+        &self,
+        crate_name: &syn::Path,
+        value: TokenStream,
+        secret: bool,
+        on_check: &dyn Fn(Check) -> TokenStream,
+    ) -> TokenStream {
+        let raw =
+            |value: &TokenStream| quote!(#crate_name::resolver_utils::BorrowedText::text(#value));
+        let custom = quote!(&::std::string::String::from(__raw_value));
+        let of_text = quote!(#crate_name::validators::borrowed);
+        let parts = [value, TokenStream::new(), custom, of_text];
+        self.checks(crate_name, parts, secret, &raw, on_check)
+    }
+
+    /// `raw` gives what is in a value, if it is not `null`, and `of_text` is where
+    /// the checks of strings are.
+    fn checks(
+        &self,
+        crate_name: &syn::Path,
+        [value, hide_if_secret, custom_value, of_text]: [TokenStream; 4],
+        secret: bool,
+        raw: &dyn Fn(&TokenStream) -> TokenStream,
+        on_check: &dyn Fn(Check) -> TokenStream,
+    ) -> TokenStream {
         let this = &self.0;
         let hide = if secret {
             quote!(.hide_value())
         } else {
-            quote!(.hide_if_secret(#value))
+            hide_if_secret
         };
+        let raw_value = raw(&value);
+        let raw_item = raw(&quote!(__item));
         let on_check = |result: TokenStream, is_item: bool| {
             let item = is_item.then(|| quote!(.at_item(__list, __index)));
             on_check(Check {
@@ -167,11 +204,17 @@ impl Validators {
                 complete: quote!(#item #hide),
             })
         };
+        let all = quote!(#crate_name::validators);
         let checks = |is_item: bool, checks: &[(&str, Option<TokenStream>)]| -> TokenStream {
             let present = checks.iter().filter_map(|(name, limit)| {
+                let place = match *name {
+                    "regex" => &of_text,
+                    name if name.ends_with("length") => &of_text,
+                    _ => &all,
+                };
                 let name = Ident::new(name, Span::call_site());
                 limit.as_ref().map(|limit| {
-                    let check = quote!(#crate_name::validators::#name(__raw_value, #limit));
+                    let check = quote!(#place::#name(__raw_value, #limit));
                     on_check(check, is_item)
                 })
             });
@@ -213,7 +256,7 @@ impl Validators {
         // Runs the checks of a list or a value that is not `null`.
         let of_value = |checks: &TokenStream| {
             quote! {
-                if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(#value) {
+                if let ::std::option::Option::Some(__raw_value) = #raw_value {
                     #checks
                 }
             }
@@ -223,11 +266,11 @@ impl Validators {
                 return of_value(checks);
             }
             quote! {
-                if let ::std::option::Option::Some(__list) = #crate_name::InputType::as_raw_value(#value) {
+                if let ::std::option::Option::Some(__list) = #raw_value {
                     for (__index, __item) in ::std::iter::Iterator::enumerate(
                         ::std::iter::IntoIterator::into_iter(__list),
                     ) {
-                        if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(__item) {
+                        if let ::std::option::Option::Some(__raw_value) = #raw_item {
                             #checks
                         }
                     }
@@ -242,7 +285,7 @@ impl Validators {
             codes.extend(of_elems(&of_elem));
         }
         for expr in &this.custom {
-            let check = quote!(#crate_name::CustomValidator::check(&(#expr), __raw_value));
+            let check = quote!(#crate_name::CustomValidator::check(&(#expr), #custom_value));
             codes.extend(of_elems(&on_check(check, this.list)));
         }
         codes

@@ -3,6 +3,8 @@ use std::{
     task::{Poll, Waker},
 };
 
+use graphql_turbo_value::Mark;
+
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
@@ -21,14 +23,14 @@ use crate::{
 /// The items of a list, however it keeps them.
 #[derive(Clone, Copy)]
 pub(super) enum Items<'a> {
-    List(&'a dyn List),
+    List(&'a dyn List, usize),
     Views(&'a [View<'a>]),
 }
 
 impl<'a> Items<'a> {
     pub(super) fn len(self) -> usize {
         match self {
-            Self::List(list) => list.count(),
+            Self::List(_, len) => len,
             Self::Views(views) => views.len(),
         }
     }
@@ -36,7 +38,7 @@ impl<'a> Items<'a> {
     /// The item at `index`, which is less than `len`.
     pub(super) fn at(self, index: usize) -> View<'a> {
         match self {
-            Self::List(list) => list.at(index),
+            Self::List(list, _) => list.at(index),
             Self::Views(views) => match views.get(index) {
                 Some(view) => View::borrowed(view),
                 None => View::null(),
@@ -268,6 +270,8 @@ pub(super) async fn resolve_items<'a>(
         }
         started = true;
         let len = items.len();
+        // For the text of one that has to go beside, until there is some.
+        let mut beside = None;
         for index in begun.items..len {
             let item = items.at(index);
             // The first of these is known to wait.
@@ -289,14 +293,17 @@ pub(super) async fn resolve_items<'a>(
                         Wrote::Waits => texts.out.rollback(mark),
                     }
                 } else {
-                    let mut out = JsonWriter::default();
+                    let mut out = beside.take().unwrap_or_default();
                     match write_view(&item, &scope, Some(&at), field, &mut out) {
                         Wrote::Done => {
                             texts.items.push(Item::Done(out.finish()));
                             continue;
                         }
                         Wrote::Failed(err) => return Poll::Ready(Err(*err)),
-                        Wrote::Waits => {}
+                        Wrote::Waits => {
+                            out.rollback(Mark::default());
+                            beside = Some(out);
+                        }
                     }
                 }
             }

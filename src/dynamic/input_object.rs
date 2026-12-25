@@ -3,7 +3,7 @@ use crate::hash::IndexMap;
 use crate::{
     dynamic::InputValue,
     registry::Text,
-    registry::{MetaInputValue, MetaType, Registry},
+    registry::{MetaInputValue, MetaType, Registry, SchemaCoordinate},
 };
 
 /// A GraphQL input object type
@@ -109,7 +109,7 @@ impl InputObject {
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), super::SchemaError> {
         if let Some(name) = &self.duplicate {
             return Err(super::SchemaError::Duplicate {
-                at: format!("{}.{name}", self.name),
+                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
         let mut input_fields = IndexMap::default();

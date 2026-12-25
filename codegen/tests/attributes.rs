@@ -212,3 +212,45 @@ fn validators_that_make_no_sense() {
         );
     }
 }
+
+#[test]
+fn text_that_cannot_be_borrowed() {
+    let forever = "A text argument is borrowed from the request, so it cannot be `'static`.";
+    for ty in [
+        "&'static str",
+        "Cow<'static, str>",
+        "Option<&'static str>",
+        "std::option::Option<std::borrow::Cow<'static, str>>",
+    ] {
+        let item = format!("impl A {{ async fn a(&self, b: {ty}) -> i32 {{ 0 }} }}");
+        for kind in [MacroKind::Object, MacroKind::ComplexObject] {
+            assert_eq!(errors(kind, "", &item), [forever], "{ty}");
+        }
+    }
+
+    for ty in ["&str", "&'a str", "Cow<'_, str>", "Option<&str>"] {
+        let item = format!("impl A {{ async fn a(&self, b: {ty}) -> i32 {{ 0 }} }}");
+        assert_eq!(errors(MacroKind::Object, "", &item), [""; 0], "{ty}");
+
+        let item = format!("fn a(b: {ty}) -> impl CustomDirective {{ A }}");
+        assert_eq!(
+            errors(MacroKind::Directive, "location = \"Field\"", &item),
+            ["An argument of a directive cannot be borrowed, use `String`."],
+            "{ty}"
+        );
+        let item = format!("fn a(b: {ty}) {{}}");
+        assert_eq!(
+            errors(MacroKind::TypeDirective, "location = \"Object\"", &item),
+            ["An argument of a directive cannot be borrowed, use `String`."],
+            "{ty}"
+        );
+
+        let item =
+            format!("impl A {{ #[graphql(entity)] async fn a(&self, b: {ty}) -> i32 {{ 0 }} }}");
+        assert_eq!(
+            errors(MacroKind::Object, "", &item),
+            ["An argument of an entity resolver cannot be borrowed, use `String`."],
+            "{ty}"
+        );
+    }
+}

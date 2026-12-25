@@ -5,7 +5,10 @@
 //! to a limit here. A change that makes an expansion smaller lowers the limit.
 //! `cargo nextest run -p graphql-turbo-codegen --no-capture` prints the sizes.
 
+use std::path::Path;
+
 use graphql_turbo_codegen::{MacroKind, Mode, expand};
+use quote::ToTokens;
 use syn::parse_quote;
 
 /// An object with ten fields, each with a description.
@@ -111,13 +114,13 @@ fn size(kind: MacroKind, item: &str) -> usize {
 fn expansions_stay_small() {
     let mut over = Vec::new();
     for (kind, item, limit) in [
-        (MacroKind::SimpleObject, &*simple_object(), 4_163),
-        (MacroKind::Object, OBJECT, 12_618),
-        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_166),
-        (MacroKind::InputObject, &*input_object(), 4_873),
-        (MacroKind::Enum, &*enumeration(), 3_988),
+        (MacroKind::SimpleObject, &*simple_object(), 4_185),
+        (MacroKind::Object, OBJECT, 13_214),
+        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_277),
+        (MacroKind::InputObject, &*input_object(), 4_917),
+        (MacroKind::Enum, &*enumeration(), 4_065),
         (MacroKind::Interface, INTERFACE, 5_789),
-        (MacroKind::Union, UNION, 2_354),
+        (MacroKind::Union, UNION, 2_376),
         (MacroKind::MergedObject, MERGED_OBJECT, 2_716),
         (MacroKind::Subscription, SUBSCRIPTION, 2_486),
     ] {
@@ -179,6 +182,179 @@ fn an_expansion_depends_on_its_item_only() {
             .join()
             .unwrap();
         assert_eq!(&elsewhere, first, "{kind:?}");
+    }
+}
+
+/// The macros of the crate that measures compile times, and what they expand to:
+/// the kind, the item and the expansion.
+fn expand_crate(files: &[(String, String)], mode: Mode) -> Vec<(MacroKind, String, String)> {
+    let kind_of = |path: &syn::Path| {
+        Some(match &*path.segments.last()?.ident.to_string() {
+            "ComplexObject" => MacroKind::ComplexObject,
+            "Enum" => MacroKind::Enum,
+            "InputObject" => MacroKind::InputObject,
+            "Interface" => MacroKind::Interface,
+            "MergedObject" => MacroKind::MergedObject,
+            "MergedSubscription" => MacroKind::MergedSubscription,
+            "Object" => MacroKind::Object,
+            "SimpleObject" => MacroKind::SimpleObject,
+            "Subscription" => MacroKind::Subscription,
+            "Union" => MacroKind::Union,
+            _ => return None,
+        })
+    };
+    let mut expansions = Vec::new();
+    for (name, source) in files {
+        let file = syn::parse_file(source).unwrap_or_else(|err| panic!("{name}: {err}"));
+        for mut item in file.items {
+            let attributes = match &mut item {
+                syn::Item::Enum(item) => &mut item.attrs,
+                syn::Item::Impl(item) => &mut item.attrs,
+                syn::Item::Struct(item) => &mut item.attrs,
+                _ => continue,
+            };
+            let mut kinds = Vec::new();
+            attributes.retain(|attribute| {
+                if attribute.path().is_ident("derive") {
+                    let derives = attribute
+                        .parse_args_with(
+                            syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+                        )
+                        .unwrap();
+                    kinds.extend(derives.iter().filter_map(kind_of));
+                    return true;
+                }
+                let kind = kind_of(attribute.path());
+                kinds.extend(kind);
+                kind.is_none()
+            });
+            let item = item.to_token_stream().to_string();
+            for kind in kinds {
+                let expansion = text_in(mode, kind, &item);
+                expansions.push((kind, item.clone(), expansion));
+            }
+        }
+    }
+    expansions
+}
+
+/// The functions in an expansion, and what else there is of it.
+fn functions(expansion: &str) -> Vec<String> {
+    fn of(items: &[syn::Item], functions: &mut Vec<String>) {
+        for item in items {
+            match item {
+                syn::Item::Impl(item) => {
+                    functions.extend(
+                        item.items
+                            .iter()
+                            .map(|item| item.to_token_stream().to_string()),
+                    );
+                }
+                syn::Item::Const(item) => match &*item.expr {
+                    syn::Expr::Block(block) => {
+                        for stmt in &block.block.stmts {
+                            if let syn::Stmt::Item(item) = stmt {
+                                of(std::slice::from_ref(item), functions);
+                            }
+                        }
+                    }
+                    _ => functions.push(item.to_token_stream().to_string()),
+                },
+                item => functions.push(item.to_token_stream().to_string()),
+            }
+        }
+    }
+    let mut functions = Vec::new();
+    of(
+        &syn::parse_str::<syn::File>(expansion).unwrap().items,
+        &mut functions,
+    );
+    functions
+}
+
+/// In a whole crate: it expands to the same twice, a change to one item changes
+/// the expansion of that item alone, and there only what the change is about.
+#[test]
+fn a_change_stays_where_it_is() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../benches/compile-schema/src");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let source = std::fs::read_to_string(entry.path()).unwrap();
+            (entry.file_name().into_string().unwrap(), source)
+        })
+        .collect();
+    files.sort();
+
+    for mode in [Mode::Full, Mode::SchemaOnly] {
+        let before = expand_crate(&files, mode);
+        assert!(before.len() > 100);
+        assert!(before == expand_crate(&files, mode), "{mode:?}");
+
+        for (file, from, to, item, parts) in [
+            // The body of a resolver, which the schema alone does not have.
+            (
+                "query.rs",
+                "name: id.to_string(),",
+                "name: format!(\"{id}\"),",
+                "impl Query",
+                usize::from(mode == Mode::Full),
+            ),
+            // What a field is described as.
+            (
+                "part0.rs",
+                "/// Value 3 of the record.",
+                "/// Another value.",
+                "struct Record0x0",
+                1,
+            ),
+        ] {
+            let mut files = files.clone();
+            let source = files.iter_mut().find(|(name, _)| name == file).unwrap();
+            let changed = source.1.replacen(from, to, 1);
+            assert_ne!(changed, source.1);
+            source.1 = changed;
+
+            let after = expand_crate(&files, mode);
+            assert_eq!(after.len(), before.len());
+            let differ: Vec<_> = before
+                .iter()
+                .zip(&after)
+                .filter(|(before, after)| before.2 != after.2)
+                .collect();
+            assert_eq!(differ.len(), parts, "{mode:?} {file}");
+            for (before, after) in differ {
+                assert!(before.1.contains(item), "{}", before.1);
+                let (before, after) = (functions(&before.2), functions(&after.2));
+                assert_eq!(before.len(), after.len());
+                let differ = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+                assert_eq!(differ, parts, "{mode:?} {file}");
+            }
+        }
+
+        // An `async` block or function is a state machine that the compiler
+        // builds, so the only ones are those of the item that wait, or
+        // return a type that only they know.
+        let mut most = 0;
+        for (kind, item, expansion) in &before {
+            let count = |text: &str| {
+                text.split_whitespace()
+                    .filter(|word| *word == "async")
+                    .count()
+            };
+            let waits = syn::parse_str::<syn::ItemImpl>(item).map_or(0, |item| {
+                item.items
+                    .iter()
+                    .map(|item| item.to_token_stream().to_string())
+                    .filter(|item| item.contains(". await") || item.contains("-> impl"))
+                    .map(|item| count(&item))
+                    .sum()
+            });
+            assert!(count(expansion) <= waits, "{mode:?} {kind:?}: {item}");
+            most = most.max(count(item) - waits);
+        }
+        assert!(most > 0);
     }
 }
 

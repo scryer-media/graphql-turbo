@@ -22,15 +22,23 @@ impl Key {
     /// The JSON for a name, which has nothing in it that JSON escapes.
     #[must_use]
     pub fn new(name: &str) -> Self {
-        let json = format!(r#","{name}":"#).into_bytes();
+        const AROUND: usize = r#","":"#.len();
         let mut text = [0; SHORT];
-        match (text.get_mut(..json.len()), u8::try_from(json.len())) {
-            (Some(start), Ok(len)) => {
-                start.copy_from_slice(&json);
-                Self(Text::Short { len, text })
-            }
-            _ => Self(Text::Long(json.into())),
+        if let Some((start, rest)) = text.split_first_chunk_mut::<2>()
+            && let Some((middle, rest)) = rest.split_at_mut_checked(name.len())
+            && let Some((end, _)) = rest.split_first_chunk_mut::<2>()
+            && let Ok(len) = u8::try_from(name.len() + AROUND)
+        {
+            *start = *b",\"";
+            middle.copy_from_slice(name.as_bytes());
+            *end = *b"\":";
+            return Self(Text::Short { len, text });
         }
+        let mut json = Vec::with_capacity(name.len() + AROUND);
+        json.extend_from_slice(b",\"");
+        json.extend_from_slice(name.as_bytes());
+        json.extend_from_slice(b"\":");
+        Self(Text::Long(json.into()))
     }
 
     /// The bytes it has beside itself.

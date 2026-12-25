@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use crate::{
-    InputType, InputValueResult, Output, OutputType, Value, registry,
+    InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
     resolver_utils::{Returned, View},
 };
 
@@ -30,7 +30,7 @@ impl<T: InputType> InputType for Option<T> {
             None => Ok(None),
             value => match T::parse(value) {
                 Ok(value) => Ok(Some(value)),
-                Err(err) => Err(err.retyped()),
+                Err(err) => Err(InputValueError::from_parts(err.parts)),
             },
         }
     }

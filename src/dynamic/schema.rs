@@ -7,8 +7,8 @@ use graphql_turbo_parser::types::OperationType;
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
     Data, ErrorCode, Executor, ID, InputValueError, IntWidth, IntrospectionMode, QueryEnv, Request,
-    Response, SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, ValidationMode,
-    Value,
+    Response, SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, TypeDirective,
+    ValidationMode, Value,
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
@@ -16,9 +16,12 @@ use crate::{
         scalar::NATIVE, r#type::Type,
     },
     extensions::{ExtensionFactory, Extensions},
-    hash::{HashMap, IndexMap},
+    hash::{HashMap, HashSet, IndexMap},
     int_width::InputRules,
-    registry::{MetaType, Registry, ScalarCheckFn, Text, scalar_check},
+    registry::{
+        MetaType, Registry, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
+        Text, scalar_check,
+    },
     schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
 };
 
@@ -31,6 +34,7 @@ pub struct SchemaBuilder {
     types: IndexMap<Text, Type>,
     /// The first name of which two types are registered.
     duplicate: Option<Text>,
+    directives: Vec<Box<dyn TypeDirective + Send + Sync>>,
     data: Data,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     checks: Checks,
@@ -58,6 +62,17 @@ impl SchemaBuilder {
     pub fn enable_uploading(mut self) -> Self {
         self.types
             .insert(Text::Borrowed(TypeRef::UPLOAD), Type::Upload);
+        self
+    }
+
+    /// Register the definition of a directive for the types, made with
+    /// `#[TypeDirective]`. A [`Directive`](super::Directive) is where one is used.
+    ///
+    /// The schema can have only one of a name: [`finish`](Self::finish) returns
+    /// the error.
+    #[must_use]
+    pub fn type_directive(mut self, directive: impl TypeDirective + Send + Sync + 'static) -> Self {
+        self.directives.push(Box::new(directive));
         self
     }
 
@@ -375,6 +390,17 @@ impl SchemaBuilder {
                 self.types.insert(Text::Borrowed(name), scalar);
             }
         }
+        // One may have been registered by another one, which uses it.
+        let mut names: HashSet<_> = registry.directives.keys().cloned().collect();
+        for directive in self.directives {
+            let name = directive.name();
+            directive.register(&mut registry);
+            if !names.insert(name.clone()) {
+                return Err(SchemaError::Duplicate {
+                    at: SchemaCoordinate::Directive(&name).to_string(),
+                });
+            }
+        }
         update_interface_possible_types(&mut self.types, &mut registry);
 
         // create system scalars
@@ -474,6 +500,7 @@ impl Schema {
             subscription_type: subscription.map(|it| Text::Owned(it.to_string())),
             types: Default::default(),
             duplicate: None,
+            directives: Vec::new(),
             data: Default::default(),
             extensions: Default::default(),
             checks: Checks::default(),
@@ -747,6 +774,19 @@ impl Schema {
         request: impl Into<DynamicRequest>,
     ) -> BoxStream<'static, Response> {
         self.execute_stream_with_session_data(request, Default::default())
+    }
+
+    /// What a coordinate such as `Type.field` names, or `None` if the type is there
+    /// and the field is not.
+    ///
+    /// # Errors
+    ///
+    /// If what the element would be in is not there, or cannot have it.
+    pub fn resolve_coordinate(
+        &self,
+        coordinate: SchemaCoordinate<'_>,
+    ) -> Result<Option<SchemaElement<'_>>, SchemaCoordinateError> {
+        self.registry().resolve_coordinate(coordinate)
     }
 
     /// Returns the registry of this schema.

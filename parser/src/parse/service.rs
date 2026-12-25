@@ -256,6 +256,7 @@ impl Cursor<'_> {
             |lists| &mut lists.inputs,
             Self::input_value_definition,
         )?;
+        let directives = self.const_directives()?;
         let is_repeatable = self.eat_keyword("repeatable");
         self.expect_keyword("on")?;
         self.eat(b'|');
@@ -267,6 +268,7 @@ impl Cursor<'_> {
             description,
             name,
             arguments,
+            directives,
             is_repeatable,
             locations,
         })
@@ -294,6 +296,7 @@ impl Cursor<'_> {
             "ENUM_VALUE" => DirectiveLocation::EnumValue,
             "INPUT_OBJECT" => DirectiveLocation::InputObject,
             "INPUT_FIELD_DEFINITION" => DirectiveLocation::InputFieldDefinition,
+            "DIRECTIVE_DEFINITION" => DirectiveLocation::DirectiveDefinition,
             _ => return Err(self.unexpected(Expected::DirectiveLocation)),
         };
         self.word()?;

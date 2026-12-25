@@ -8,7 +8,7 @@ use futures_util::stream::{self, Stream};
 use graphql_turbo::{
     extensions::{BoxFuture, ResolveFut},
     parser::types::Directive,
-    registry::{__DirectiveLocation, MetaDirective, MetaInputValue, Registry},
+    registry::{__DirectiveLocation, Deprecation, MetaDirective, MetaInputValue, Registry},
     *,
 };
 
@@ -193,6 +193,7 @@ impl CustomDirectiveFactory for Marker {
                 false => Default::default(),
             },
             is_repeatable: !everywhere,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });

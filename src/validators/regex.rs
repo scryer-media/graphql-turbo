@@ -8,7 +8,7 @@ use std::{
 use regex::Regex;
 
 use super::{Message, Text, refuse};
-use crate::{ErrorCode, InputType, InputValueError, error::InputErrorParts};
+use crate::{ErrorCode, InputValueError, error::InputErrorParts};
 
 /// A regular expression that is compiled once.
 ///
@@ -87,7 +87,11 @@ impl Pattern {
             .map(Arc::as_ref)
     }
 
-    fn check(&self, text: &str, type_name: super::TypeName) -> Result<(), Box<InputErrorParts>> {
+    pub(super) fn check(
+        &self,
+        text: &str,
+        type_name: super::TypeName,
+    ) -> Result<(), Box<InputErrorParts>> {
         let pattern = self.as_str();
         match self.get() {
             Ok(regex) if regex.is_match(text) => Ok(()),
@@ -221,12 +225,9 @@ impl std::error::Error for PatternError {}
 /// # Errors
 ///
 /// [`ErrorCode::ValuePatternMismatch`] if it does not.
-pub fn regex<T: Text + ?Sized>(
-    value: &T,
-    pattern: &Pattern,
-) -> Result<(), InputValueError<T::Input>> {
+pub fn regex<T: Text<Kind>, Kind>(value: &T, pattern: &Pattern) -> Result<(), InputValueError<T>> {
     pattern
-        .check(value.text(), T::Input::type_name)
+        .check(value.text(), T::type_name)
         .map_err(InputValueError::from_parts)
 }
 

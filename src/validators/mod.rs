@@ -4,6 +4,8 @@ use std::{borrow::Cow, fmt::Display};
 
 use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts};
 
+#[doc(hidden)]
+pub mod borrowed;
 mod digits;
 mod length;
 mod number;
@@ -23,35 +25,39 @@ pub(crate) use self::regex::check_pattern;
 #[cfg_attr(docsrs, doc(cfg(feature = "regex")))]
 pub use self::regex::{Pattern, PatternError, PatternErrorKind, regex};
 
-/// Text that the validators of strings can check: an input type that is text, or
-/// what is in a `SecretString`.
+/// Text that the validators of strings can check: an input type that is text, or a
+/// `SecretString`.
+///
+/// `Kind` tells these two apart, for the compiler: it finds out which it is.
 #[diagnostic::on_unimplemented(
     message = "the validators of lengths and `regex` check strings, and `{Self}` is not one",
     label = "not a string",
     note = "implement `AsRef<str>` for it, or use `validator(custom = ...)`"
 )]
-pub trait Text {
-    /// The input type.
-    type Input: InputType;
-
+pub trait Text<Kind = Plain>: InputType {
     /// The text.
     fn text(&self) -> &str;
 }
 
-impl<T: AsRef<str> + InputType> Text for T {
-    type Input = T;
+/// The kind of [`Text`] that is an `AsRef<str>`.
+#[doc(hidden)]
+pub enum Plain {}
 
+/// The kind of [`Text`] that a `SecretString` is.
+#[doc(hidden)]
+#[cfg(feature = "secrecy")]
+pub enum Secret {}
+
+impl<T: AsRef<str> + InputType> Text for T {
     fn text(&self) -> &str {
         self.as_ref()
     }
 }
 
-/// That of a `SecretString`.
-impl Text for str {
-    type Input = String;
-
+#[cfg(feature = "secrecy")]
+impl Text<Secret> for secrecy::SecretString {
     fn text(&self) -> &str {
-        self
+        secrecy::ExposeSecret::expose_secret(self)
     }
 }
 
@@ -89,6 +95,10 @@ fn refuse(
 }
 
 /// Represents a custom input value validator.
+///
+/// One for a `SecretString` gets it as it is, and not the text: its `Debug` does
+/// not show it, and what is made of `expose_secret()` is for the validator to keep
+/// out of the error. One for a `SecretBox<T>` gets the `T`.
 pub trait CustomValidator<T: InputType> {
     /// Check the value is valid.
     fn check(&self, value: &T) -> Result<(), InputValueError<T>>;

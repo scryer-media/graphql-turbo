@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
+use super::{for_each_item, list_qualified_type_name, list_type_info, list_type_name, list_value};
 use crate::{
-    InputType, InputValueResult, Output, OutputType, Value, registry,
+    InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
     resolver_utils::{List, View},
 };
 
@@ -26,8 +26,17 @@ impl<T: InputType> InputType for Vec<T> {
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
         let mut items = Self::new();
-        parse_list(value, |item| items.push(item))?;
-        Ok(items)
+        let mut each = |value| match T::parse(Some(value)) {
+            Ok(item) => {
+                items.push(item);
+                Ok(())
+            }
+            Err(err) => Err(err.parts.propagated(T::type_name, Self::type_name)),
+        };
+        match for_each_item(value, Self::type_name, &mut each) {
+            Ok(()) => Ok(items),
+            Err(parts) => Err(InputValueError::from_parts(parts)),
+        }
     }
 
     fn to_value(&self) -> crate::Result<Value> {
@@ -57,20 +66,19 @@ impl<T: OutputType> OutputType for Vec<T> {
 }
 
 impl<T: Output> List for Vec<T> {
-    fn count(&self) -> usize {
-        self.as_slice().len()
-    }
-
     fn at(&self, index: usize) -> View<'_> {
-        match self.get(index) {
-            Some(item) => item.view(),
-            None => View::null(),
+        // Not `get`, which is two more functions for each type.
+        let items = self.as_slice();
+        if index < items.len() {
+            items[index].view()
+        } else {
+            View::null()
         }
     }
 }
 
 impl<T: Output> Output for Vec<T> {
     fn view(&self) -> View<'_> {
-        View::list(self)
+        View::list(self, self.as_slice().len())
     }
 }

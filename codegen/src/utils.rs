@@ -1,10 +1,11 @@
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::{
-    Attribute, Error, Expr, ExprLit, FnArg, Ident, ImplItemFn, Lit, LitStr, Meta, Pat, PatIdent,
-    Type, TypeGroup, TypeParamBound, TypeReference, ext::IdentExt, parse_quote,
+    Attribute, Error, Expr, ExprLit, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit,
+    LitStr, Meta, Pat, PatIdent, PathArguments, Type, TypeGroup, TypeParamBound, TypeReference,
+    ext::IdentExt, parse_quote,
 };
 
 use crate::{
@@ -148,10 +149,138 @@ pub fn type_name_of(crate_name: &syn::Path, name_type: bool, name: &str) -> Toke
 
 /// The name of a type that is no more than one, such as `i32`.
 pub fn simple_name(ty: &Type) -> Option<String> {
+    if let Some(text) = Text::of(ty) {
+        return (!text.is_optional).then(|| "String".to_owned());
+    }
     match ty {
         Type::Path(path) if path.qself.is_none() => path.path.get_ident().map(ToString::to_string),
         Type::Group(group) => simple_name(&group.elem),
         _ => None,
+    }
+}
+
+/// A text argument that a resolver borrows from the request: `&str` or
+/// `Cow<'_, str>`, or an `Option` of one. To the schema it is a `String`.
+#[derive(Clone, Copy)]
+pub struct Text {
+    pub is_optional: bool,
+    pub is_cow: bool,
+}
+
+impl Text {
+    /// Finds out from how the type is written, since the macros know no more.
+    pub fn of(ty: &Type) -> Option<Self> {
+        Self::written(ty)
+            .filter(|(_, lifetime)| lifetime.is_none_or(|it| it.ident != "static"))
+            .map(|(text, _)| text)
+    }
+
+    fn written(ty: &Type) -> Option<(Self, Option<&Lifetime>)> {
+        let is_str = |ty: &Type| match ty {
+            Type::Path(path) => path
+                .path
+                .segments
+                .last()
+                .is_some_and(|it| it.ident == "str"),
+            _ => false,
+        };
+        let path = match ty {
+            Type::Group(group) => return Self::written(&group.elem),
+            Type::Paren(paren) => return Self::written(&paren.elem),
+            Type::Reference(reference) => {
+                let text = Self {
+                    is_optional: false,
+                    is_cow: false,
+                };
+                return (reference.mutability.is_none() && is_str(&reference.elem))
+                    .then_some((text, reference.lifetime.as_ref()));
+            }
+            Type::Path(path) => path,
+            _ => return None,
+        };
+        let last = path.path.segments.last()?;
+        let PathArguments::AngleBracketed(args) = &last.arguments else {
+            return None;
+        };
+        let mut args = args.args.iter();
+        match (args.next()?, args.next(), args.next()) {
+            (GenericArgument::Type(ty), None, _) if last.ident == "Option" => Self::written(ty)
+                .filter(|(text, _)| !text.is_optional)
+                .map(|(text, lifetime)| {
+                    let text = Self {
+                        is_optional: true,
+                        ..text
+                    };
+                    (text, lifetime)
+                }),
+            (GenericArgument::Lifetime(lifetime), Some(GenericArgument::Type(ty)), None)
+                if last.ident == "Cow" && is_str(ty) =>
+            {
+                let text = Self {
+                    is_optional: false,
+                    is_cow: true,
+                };
+                Some((text, Some(lifetime)))
+            }
+            _ => None,
+        }
+    }
+
+    /// Refuses one that would have to be there for ever.
+    fn check(ty: &Type) -> GeneratorResult<()> {
+        match (Self::written(ty), Self::of(ty)) {
+            (Some(_), None) => Err(Error::new_spanned(
+                ty,
+                "A text argument is borrowed from the request, so it cannot be `'static`.",
+            )
+            .into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses such an argument where there is nothing to borrow it from.
+    pub fn refuse(ty: &Type, place: &str) -> GeneratorResult<()> {
+        match Self::written(ty) {
+            Some(_) => Err(Error::new_spanned(
+                ty,
+                format!("An argument of {place} cannot be borrowed, use `String`."),
+            )
+            .into()),
+            None => Ok(()),
+        }
+    }
+
+    /// The default for a resolver.
+    pub fn default(self, arg: &Argument) -> GeneratorResult<Option<TokenStream>> {
+        match &arg.default {
+            Some(args::DefaultValue::Value(Lit::Str(text))) if self.is_cow => {
+                Ok(Some(quote!(::std::borrow::Cow::Borrowed(#text))))
+            }
+            Some(args::DefaultValue::Value(Lit::Str(text))) => Ok(Some(quote!(#text))),
+            Some(args::DefaultValue::Value(lit)) => Ok(Some(generate_default_value(
+                lit,
+                &parse_quote!(::std::string::String),
+            )?)),
+            Some(args::DefaultValue::Default) => {
+                Ok(Some(quote!(::std::default::Default::default())))
+            }
+            None => arg
+                .default_with
+                .as_ref()
+                .map(generate_default_with)
+                .transpose(),
+        }
+    }
+}
+
+/// The type that an argument has in the schema.
+pub fn schema_type(ty: &Type) -> Cow<'_, Type> {
+    match Text::of(ty) {
+        Some(Text {
+            is_optional: true, ..
+        }) => Cow::Owned(parse_quote!(::std::option::Option<::std::string::String>)),
+        Some(_) => Cow::Owned(parse_quote!(::std::string::String)),
+        None => Cow::Borrowed(ty),
     }
 }
 
@@ -211,8 +340,51 @@ pub fn generate_default(
             Ok(Some(quote! { ::std::default::Default::default() }))
         }
         (Some(args::DefaultValue::Value(lit)), _) => Ok(Some(generate_default_value(lit, ty)?)),
-        (None, Some(lit)) => Ok(Some(generate_default_with(lit)?)),
+        (None, Some(lit)) => {
+            let value = generate_default_with(lit)?;
+            Ok(Some(match Text::of(ty) {
+                Some(Text {
+                    is_optional: true, ..
+                }) => quote!(::std::option::Option::map(#value, ::std::string::String::from)),
+                Some(_) => quote!(::std::string::String::from(#value)),
+                None => value,
+            }))
+        }
         (None, None) => Ok(None),
+    }
+}
+
+/// The default as the schema has it, if it is known without the library. It is
+/// for the types whose values the library writes as they are here.
+pub fn default_text(default: &Option<args::DefaultValue>, ty: &Type) -> Option<String> {
+    let lit = match default.as_ref()? {
+        args::DefaultValue::Value(lit) => lit,
+        args::DefaultValue::Default => {
+            return match simple_name(ty)?.as_str() {
+                "String" => Some("\"\"".to_owned()),
+                "bool" => Some("false".to_owned()),
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                    Some("0".to_owned())
+                }
+                _ => None,
+            };
+        }
+    };
+    match (lit, simple_name(ty)?.as_str()) {
+        (Lit::Str(text), "String") => {
+            let text = text.value();
+            let plain = |byte: u8| matches!(byte, b' '..=b'~') && byte != b'"' && byte != b'\\';
+            text.bytes().all(plain).then(|| format!("\"{text}\""))
+        }
+        (Lit::Bool(value), "bool") => Some(value.value.to_string()),
+        (
+            Lit::Int(value),
+            "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize",
+        ) => value
+            .base10_parse::<i32>()
+            .ok()
+            .map(|value| value.to_string()),
+        _ => None,
     }
 }
 
@@ -312,7 +484,9 @@ pub fn gen_complexity(
         if !mentions(complexity.to_token_stream(), ident) {
             continue;
         }
-        let default = match generate_default(&arg.default, &arg.default_with, ty)? {
+        let default = generate_default(&arg.default, &arg.default_with, ty)?;
+        let ty = schema_type(ty);
+        let default = match default {
             Some(default) => quote!(::std::option::Option::Some(|| -> #ty { #default })),
             None => quote!(::std::option::Option::None),
         };
@@ -384,6 +558,7 @@ pub fn extract_input_args(
                 Type::Group(group) => &*group.elem,
                 ty => ty,
             };
+            Text::check(ty)?;
             match (&*pat.pat, ty) {
                 (Pat::Ident(arg_ident), Type::Reference(TypeReference { elem, .. })) => {
                     if let Type::Path(path) = elem.as_ref() {
@@ -393,6 +568,7 @@ pub fn extract_input_args(
                                 pat.ty.as_ref().clone(),
                                 parse_graphql_attrs(&pat.attrs)?.unwrap_or_default(),
                             ));
+                            remove_graphql_attrs(&mut pat.attrs);
                         } else {
                             create_ctx = false;
                         }

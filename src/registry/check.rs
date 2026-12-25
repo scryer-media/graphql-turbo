@@ -6,14 +6,16 @@ use crate::hash::{HashMap, HashSet, IndexMap, IndexSet};
 use crate::{
     Value as ConstValue,
     parser::{parse_const_value, types::OperationType},
-    registry::{Deprecation, MetaField, MetaInputValue, MetaType, MetaTypeName, Registry, Text},
+    registry::{
+        Deprecation, MetaDirectiveInvocation, MetaField, MetaInputValue, MetaType, MetaTypeName,
+        Registry, SchemaCoordinate, Text,
+    },
     validation::invalid_default,
 };
 
 /// Why a schema is not valid.
 ///
-/// `at`, and the like, say where: `Type`, `Type.field`, `Type.field(argument:)`,
-/// `Enum.VALUE`, `@directive` or `@directive(argument:)`.
+/// `at`, and the like, say where: the text of a [`SchemaCoordinate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SchemaError {
@@ -227,6 +229,13 @@ pub enum SchemaError {
         /// The last use on the way back to it.
         at: String,
     },
+    /// A directive that is not repeatable is used twice on one thing.
+    RepeatedDirective {
+        /// What it is on.
+        at: String,
+        /// The directive.
+        directive: String,
+    },
     /// A directive that can be nowhere.
     NoLocations {
         /// The directive.
@@ -356,6 +365,10 @@ impl Display for SchemaError {
                     "\"{at}\" uses a directive in the definition of that directive"
                 )
             }
+            Self::RepeatedDirective { at, directive } => write!(
+                f,
+                "\"{at}\" has \"{directive}\" twice, which is not repeatable"
+            ),
             Self::NoLocations { at } => write!(f, "\"{at}\" has no locations"),
         }
     }
@@ -364,62 +377,6 @@ impl Display for SchemaError {
 impl std::error::Error for SchemaError {}
 
 type Result = std::result::Result<(), SchemaError>;
-
-/// Where something is. The text is made for an error only.
-#[derive(Clone, Copy)]
-struct At<'a> {
-    /// `@` for a directive.
-    prefix: &'static str,
-    name: &'a str,
-    /// A field or an enum value.
-    member: Option<&'a str>,
-    argument: Option<&'a str>,
-}
-
-impl<'a> At<'a> {
-    fn ty(name: &'a str) -> Self {
-        Self {
-            prefix: "",
-            name,
-            member: None,
-            argument: None,
-        }
-    }
-
-    fn directive(name: &'a str) -> Self {
-        Self {
-            prefix: "@",
-            ..Self::ty(name)
-        }
-    }
-
-    fn member(self, name: &'a str) -> Self {
-        Self {
-            member: Some(name),
-            ..self
-        }
-    }
-
-    fn argument(self, name: &'a str) -> Self {
-        Self {
-            argument: Some(name),
-            ..self
-        }
-    }
-}
-
-impl Display for At<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{}", self.prefix, self.name)?;
-        if let Some(name) = self.member {
-            write!(f, ".{name}")?;
-        }
-        match self.argument {
-            Some(name) => write!(f, "({name}:)"),
-            None => Ok(()),
-        }
-    }
-}
 
 /// The types of introspection, which are in the registry like any other.
 const INTROSPECTION_TYPES: [&str; 8] = [
@@ -448,7 +405,7 @@ impl Registry {
         }
         self.check_roots()?;
         for directive in self.directives.values() {
-            let at = At::directive(&directive.name);
+            let at = SchemaCoordinate::Directive(&directive.name);
             check_name(&directive.name, at)?;
             if directive.locations.is_empty() {
                 return Err(SchemaError::NoLocations { at: at.to_string() });
@@ -510,8 +467,17 @@ impl Registry {
     }
 
     fn check_type(&self, name: &str, ty: &MetaType) -> Result {
-        let at = At::ty(name);
+        let at = SchemaCoordinate::Type(name);
         check_name(name, at)?;
+        let own = match ty {
+            MetaType::Scalar {
+                specified_by_url: Some(_),
+                ..
+            } => Some("specifiedBy"),
+            MetaType::InputObject { oneof: true, .. } => Some("oneOf"),
+            _ => None,
+        };
+        self.check_directives(at, own, ty.directive_invocations())?;
         let is_empty = match ty {
             MetaType::Scalar { .. } => false,
             MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
@@ -539,8 +505,10 @@ impl Registry {
                 possible_types.is_empty()
             }
             MetaType::Enum { enum_values, .. } => {
-                for value in enum_values.keys() {
+                for (value, meta) in enum_values {
                     let at = at.member(value);
+                    let own = deprecated(&meta.deprecation);
+                    self.check_directives(at, own, &meta.directive_invocations)?;
                     if matches!(value.as_ref(), "true" | "false" | "null") {
                         return Err(SchemaError::ReservedName { at: at.to_string() });
                     }
@@ -577,7 +545,11 @@ impl Registry {
         Ok(())
     }
 
-    fn known(&self, at: At<'_>, name: &str) -> std::result::Result<&MetaType, SchemaError> {
+    fn known(
+        &self,
+        at: SchemaCoordinate<'_>,
+        name: &str,
+    ) -> std::result::Result<&MetaType, SchemaError> {
         let name = MetaTypeName::concrete_typename(name);
         self.types
             .get(name)
@@ -588,7 +560,7 @@ impl Registry {
     }
 
     fn check_field(&self, parent: &str, field: &MetaField) -> Result {
-        let at = At::ty(parent).member(&field.name);
+        let at = SchemaCoordinate::Type(parent).member(&field.name);
         check_name(&field.name, at)?;
         if matches!(self.known(at, &field.ty)?, MetaType::InputObject { .. }) {
             return Err(SchemaError::NotOutputType {
@@ -596,17 +568,49 @@ impl Registry {
                 ty: field.ty.to_string(),
             });
         }
+        let own = deprecated(&field.deprecation);
+        self.check_directives(at, own, &field.directive_invocations)?;
         self.check_arguments(at, &field.args)
     }
 
-    fn check_arguments(&self, at: At<'_>, arguments: &IndexMap<Text, MetaInputValue>) -> Result {
+    /// Checks that what is not repeatable is used once. `own` is a directive that
+    /// the element has without an invocation of it.
+    fn check_directives(
+        &self,
+        at: SchemaCoordinate<'_>,
+        own: Option<&str>,
+        directives: &[MetaDirectiveInvocation],
+    ) -> Result {
+        for (idx, directive) in directives.iter().enumerate() {
+            let name = &*directive.name;
+            let mut before = directives.iter().take(idx);
+            let is_repeated = own == Some(name) || before.any(|it| it.name == name);
+            // One that is not defined says nothing about it.
+            let definition = self.directives.get(name);
+            if is_repeated && definition.is_some_and(|it| !it.is_repeatable) {
+                return Err(SchemaError::RepeatedDirective {
+                    at: at.to_string(),
+                    directive: SchemaCoordinate::Directive(name).to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn check_arguments(
+        &self,
+        at: SchemaCoordinate<'_>,
+        arguments: &IndexMap<Text, MetaInputValue>,
+    ) -> Result {
         arguments
             .values()
             .try_for_each(|argument| self.check_input_value(argument, at.argument(&argument.name)))
     }
 
-    fn check_input_value(&self, value: &MetaInputValue, at: At<'_>) -> Result {
+    fn check_input_value(&self, value: &MetaInputValue, at: SchemaCoordinate<'_>) -> Result {
         check_name(&value.name, at)?;
+        let own = deprecated(&value.deprecation);
+        self.check_directives(at, own, &value.directive_invocations)?;
         if !self.known(at, &value.ty)?.is_input() {
             return Err(SchemaError::NotInputType {
                 at: at.to_string(),
@@ -659,7 +663,7 @@ impl Registry {
             }
             let MetaType::Interface {
                 fields: expected, ..
-            } = self.known(At::ty(name), interface)?
+            } = self.known(SchemaCoordinate::Type(name), interface)?
             else {
                 return Err(SchemaError::NotInterface {
                     at: name.to_string(),
@@ -681,7 +685,7 @@ impl Registry {
                 }
             }
             for expected in expected.values() {
-                let of = At::ty(interface).member(&expected.name);
+                let of = SchemaCoordinate::Type(interface).member(&expected.name);
                 match fields.get(&expected.name) {
                     Some(field) => self.check_implementation(name, field, of, expected)?,
                     None => {
@@ -701,10 +705,10 @@ impl Registry {
         &self,
         name: &str,
         field: &MetaField,
-        of: At<'_>,
+        of: SchemaCoordinate<'_>,
         expected: &MetaField,
     ) -> Result {
-        let at = At::ty(name).member(&field.name);
+        let at = SchemaCoordinate::Type(name).member(&field.name);
         for expected in expected.args.values() {
             let of = of.argument(&expected.name);
             match field.args.get(&expected.name) {
@@ -860,7 +864,7 @@ impl Registry {
                     }
                     Some(needed) if seen.contains(needed) => {
                         return Err(SchemaError::EndlessInputObject {
-                            at: format!("{name}.{}", field.name),
+                            at: SchemaCoordinate::Type(name).member(&field.name).to_string(),
                         });
                     }
                     _ => {}
@@ -903,7 +907,7 @@ impl Registry {
                         Some(true) => {}
                         Some(false) => {
                             return Err(SchemaError::EndlessDefault {
-                                at: At::ty(ty).member(&field.name).to_string(),
+                                at: SchemaCoordinate::Type(ty).member(&field.name).to_string(),
                             });
                         }
                         None => {
@@ -971,7 +975,12 @@ fn is_required(value: &MetaInputValue) -> bool {
     value.default_value.is_none() && MetaTypeName::create(&value.ty).is_non_null()
 }
 
-fn check_name(name: &str, at: At<'_>) -> Result {
+/// The directive of what is deprecated.
+fn deprecated(deprecation: &Deprecation) -> Option<&'static str> {
+    deprecation.is_deprecated().then_some("deprecated")
+}
+
+fn check_name(name: &str, at: SchemaCoordinate<'_>) -> Result {
     if name.starts_with("__") {
         return Err(SchemaError::ReservedName { at: at.to_string() });
     }

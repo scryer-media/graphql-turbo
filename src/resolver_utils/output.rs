@@ -13,7 +13,7 @@ use crate::{
         ContainerType,
         list::Items,
         not_finite,
-        pinned::{Pinned, pin, pin_wait},
+        pinned::{Fresh, Pinned, Together, keep, pin},
     },
     types::ShortScalar,
 };
@@ -36,13 +36,16 @@ pub trait Output: Send + Sync {
     where
         Self: Sized + 'a,
     {
-        Returned(View::of(Kind::Owned(Box::new(self))))
+        keep(self)
     }
 
     /// Whether it is an error, and not a value that may have one in it. A
     /// subscription ends with it.
     #[doc(hidden)]
-    fn is_error(&self) -> bool {
+    fn is_error(&self) -> bool
+    where
+        Self: Sized,
+    {
         false
     }
 }
@@ -77,10 +80,11 @@ pub(super) enum Kind<'a> {
     Short(ShortScalar),
     Object(&'a dyn ContainerType),
     OwnedObject(Box<dyn ContainerType + 'a>),
-    List(&'a dyn List),
+    /// With how many items it has.
+    List(&'a dyn List, usize),
     Items(Vec<View<'a>>),
     /// Something that was made for this view.
-    Owned(Box<dyn Output + 'a>),
+    Owned(Pinned<dyn Output + 'a>),
     /// Another view, kept elsewhere.
     Borrowed(&'a View<'a>),
     Error(Box<Error>),
@@ -110,8 +114,7 @@ impl<T: ScalarType + Sync> Leaf for T {
 /// A list whose items can be asked for in any order.
 #[doc(hidden)]
 pub trait List: Send + Sync {
-    /// How many there are.
-    fn count(&self) -> usize;
+    /// One of them, or `null` if there are not that many.
     fn at(&self, index: usize) -> View<'_>;
 }
 
@@ -236,11 +239,11 @@ impl<'a> View<'a> {
         Self::of(Kind::OwnedObject(Box::new(value)))
     }
 
-    /// A list.
+    /// A list of `len` items.
     #[doc(hidden)]
     #[must_use]
-    pub fn list(value: &'a dyn List) -> Self {
-        Self::of(Kind::List(value))
+    pub fn list(value: &'a dyn List, len: usize) -> Self {
+        Self::of(Kind::List(value, len))
     }
 
     /// A list of what other views show.
@@ -273,7 +276,7 @@ impl<'a> View<'a> {
         let Kind::Owned(output) = &self.kind else {
             return Self::borrowed(self);
         };
-        let inner = output.view();
+        let inner = output.get().view();
         Self {
             nullable: inner.nullable || self.nullable,
             ..inner
@@ -300,7 +303,7 @@ impl<'a> View<'a> {
     /// The items of the list it is, however it is kept.
     pub(super) fn as_items(&self) -> Option<Items<'_>> {
         match &self.kind {
-            Kind::List(list) => Some(Items::List(*list)),
+            Kind::List(list, len) => Some(Items::List(*list, *len)),
             Kind::Items(items) => Some(Items::Views(items)),
             Kind::Borrowed(view) => view.as_items(),
             _ => None,
@@ -334,6 +337,10 @@ pub(super) const fn unsigned_fits(value: u64) -> bool {
 pub struct Returned<'a>(pub(super) View<'a>);
 
 impl<'a> Returned<'a> {
+    pub(super) const fn owned(output: Pinned<dyn Output + 'a>) -> Self {
+        Self(View::of(Kind::Owned(output)))
+    }
+
     /// Something that is kept elsewhere, or is in the view itself.
     #[must_use]
     pub const fn view(view: View<'a>) -> Self {
@@ -408,9 +415,9 @@ pub(super) trait Wait<'a, Kind>: Send {
 }
 
 /// It gives a value.
-enum Sure {}
+pub(super) enum Sure {}
 /// It gives a value or an error.
-enum Fallible {}
+pub(super) enum Fallible {}
 
 impl<'a, T, F> Wait<'a, Sure> for F
 where
@@ -442,6 +449,31 @@ enum Waits<'a> {
     Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
 }
 
+/// The same before it is polled.
+enum Unpolled<'a> {
+    Sure(Fresh<dyn Wait<'a, Sure> + 'a>),
+    Fallible(Fresh<dyn Wait<'a, Fallible> + 'a>),
+    Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
+}
+
+impl<'a> Unpolled<'a> {
+    fn stay(self) -> Waiting<'a> {
+        Waiting(match self {
+            Self::Sure(future) => Waits::Sure(future.stay()),
+            Self::Fallible(future) => Waits::Fallible(future.stay()),
+            Self::Guard(future) => Waits::Guard(future),
+        })
+    }
+
+    fn move_to(self, together: &mut Together) -> Waiting<'a> {
+        Waiting(match self {
+            Self::Sure(future) => Waits::Sure(together.adopt(future)),
+            Self::Fallible(future) => Waits::Fallible(together.adopt(future)),
+            Self::Guard(future) => Waits::Guard(future),
+        })
+    }
+}
+
 impl<'a> Future for Waiting<'a> {
     type Output = Outcome<'a>;
 
@@ -463,7 +495,9 @@ pub struct Call<'a>(Called<'a>);
 
 enum Called<'a> {
     Now(Result<Returned<'a>, Error>),
-    Later(Waiting<'a>),
+    Later(Unpolled<'a>),
+    /// The same after [`Call::waiting`].
+    Polled(Waiting<'a>),
     /// It was not called, as something was wrong with an argument.
     Failed(Box<ServerError>),
 }
@@ -476,16 +510,17 @@ impl<'a> Call<'a> {
 
     /// Asks a guard that uses arguments, which has to be in the future then.
     pub fn check(guard: impl Future<Output = crate::Result<()>> + Send + 'a) -> Self {
-        Self(Called::Later(Waiting(Waits::Guard(pin(guard)))))
+        Self(Called::Later(Unpolled::Guard(pin(guard))))
     }
 
-    // Apart from `later` and `try_later`, which are there once per resolver.
-    fn waits_sure(future: Pinned<dyn Wait<'a, Sure> + 'a>) -> Self {
-        Self(Called::Later(Waiting(Waits::Sure(future))))
+    #[inline]
+    pub(super) fn waits_sure(future: Fresh<dyn Wait<'a, Sure> + 'a>) -> Self {
+        Self(Called::Later(Unpolled::Sure(future)))
     }
 
-    fn waits_fallible(future: Pinned<dyn Wait<'a, Fallible> + 'a>) -> Self {
-        Self(Called::Later(Waiting(Waits::Fallible(future))))
+    #[inline]
+    pub(super) fn waits_fallible(future: Fresh<dyn Wait<'a, Fallible> + 'a>) -> Self {
+        Self(Called::Later(Unpolled::Fallible(future)))
     }
 
     /// An argument could not be read.
@@ -525,18 +560,37 @@ impl<'a> Call<'a> {
     }
 
     /// The future of the resolver, if there is one.
-    pub(super) const fn waiting(&mut self) -> Option<&mut Waiting<'a>> {
+    pub(super) fn waiting(&mut self) -> Option<&mut Waiting<'a>> {
+        if let Called::Later(_) = &self.0
+            && let Called::Later(future) = std::mem::replace(self, Self::none()).0
+        {
+            self.0 = Called::Polled(future.stay());
+        }
         match &mut self.0 {
-            Called::Later(future) => Some(future),
+            Called::Polled(future) => Some(future),
             _ => None,
         }
     }
 
     /// What there is to wait for.
     pub(super) fn start(self, ctx: &Context<'_>) -> ServerResult<Started<'a>> {
+        self.start_with(ctx, None)
+    }
+
+    /// The same, for a future that goes to those of the other fields.
+    #[inline]
+    pub(super) fn start_with(
+        self,
+        ctx: &Context<'_>,
+        together: Option<&mut Together>,
+    ) -> ServerResult<Started<'a>> {
         match self.0 {
             Called::Now(result) => Ok(Started::Returned(result)),
-            Called::Later(future) => Ok(Started::Waits(future)),
+            Called::Polled(future) => Ok(Started::Waits(future)),
+            Called::Later(future) => Ok(Started::Waits(match together {
+                Some(together) => future.move_to(together),
+                None => future.stay(),
+            })),
             Called::Failed(err) => Err(ctx.complete_error_path(*err)),
         }
     }
@@ -568,34 +622,16 @@ pub(super) fn resolver_error(ctx: &Context<'_>, err: Error) -> ServerError {
 /// The resolver returned a value.
 #[doc(hidden)]
 pub fn now<'a, T: OutputType + 'a>(value: T) -> Call<'a> {
-    Call(Called::Now(returned(value)))
+    Call(Called::Now(Ok(value.into_returned())))
 }
 
 /// The resolver returned a value or an error.
 #[doc(hidden)]
 pub fn try_now<'a, T: OutputType + 'a, E: Into<Error>>(result: Result<T, E>) -> Call<'a> {
-    Call(Called::Now(try_returned(result)))
-}
-
-/// The resolver returned a future.
-#[doc(hidden)]
-pub fn later<'a, T, F>(future: F) -> Call<'a>
-where
-    T: OutputType + 'a,
-    F: Future<Output = T> + Send + 'a,
-{
-    Call::waits_sure(pin_wait(future))
-}
-
-/// The resolver returned a future that may fail.
-#[doc(hidden)]
-pub fn try_later<'a, T, E, F>(future: F) -> Call<'a>
-where
-    T: OutputType + 'a,
-    E: Into<Error>,
-    F: Future<Output = Result<T, E>> + Send + 'a,
-{
-    Call::waits_fallible(pin_wait(future))
+    Call(Called::Now(match result {
+        Ok(value) => Ok(value.into_returned()),
+        Err(err) => Err(err.into()),
+    }))
 }
 
 /// [`View::object`], for the code the macros generate.
@@ -607,23 +643,38 @@ pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
 /// An argument of a field.
 #[doc(hidden)]
 pub fn arg<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<T, Box<ServerError>> {
-    ctx.arg(name).map_err(Box::new)
+    let mut argument = ctx.argument(name);
+    if let Some(err) = argument.failed() {
+        return Err(err);
+    }
+    match T::parse(argument.take()) {
+        Ok(value) => Ok(value),
+        Err(err) => Err(argument.refused(err.parts)),
+    }
 }
 
 /// An argument that has a default. `None` if the query leaves it out.
 #[doc(hidden)]
 pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, Box<ServerError>> {
-    ctx.arg_or(name).map_err(Box::new)
+    let mut argument = ctx.argument(name);
+    if argument.is_absent() {
+        return Ok(None);
+    }
+    if let Some(err) = argument.failed() {
+        return Err(err);
+    }
+    match T::parse(argument.take()) {
+        Ok(value) => Ok(Some(value)),
+        Err(err) => Err(argument.refused(err.parts)),
+    }
 }
 
-fn returned<'a, T: OutputType + 'a>(value: T) -> Result<Returned<'a>, Error> {
-    Ok(value.into_returned())
-}
+// One function each, and no more: every function that these call is there once
+// for each type too.
 
 fn polled<'a, T: OutputType + 'a>(value: Poll<T>) -> Poll<Result<Returned<'a>, Error>> {
-    // `map` is one more function for each type.
     match value {
-        Poll::Ready(value) => Poll::Ready(returned(value)),
+        Poll::Ready(value) => Poll::Ready(Ok(value.into_returned())),
         Poll::Pending => Poll::Pending,
     }
 }
@@ -632,16 +683,8 @@ fn try_polled<'a, T: OutputType + 'a, E: Into<Error>>(
     result: Poll<Result<T, E>>,
 ) -> Poll<Result<Returned<'a>, Error>> {
     match result {
-        Poll::Ready(result) => Poll::Ready(try_returned(result)),
+        Poll::Ready(Ok(value)) => Poll::Ready(Ok(value.into_returned())),
+        Poll::Ready(Err(err)) => Poll::Ready(Err(err.into())),
         Poll::Pending => Poll::Pending,
-    }
-}
-
-fn try_returned<'a, T: OutputType + 'a, E: Into<Error>>(
-    result: Result<T, E>,
-) -> Result<Returned<'a>, Error> {
-    match result {
-        Ok(value) => Ok(value.into_returned()),
-        Err(err) => Err(err.into()),
     }
 }

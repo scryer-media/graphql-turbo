@@ -922,6 +922,7 @@ attributes! {
         name_type: bool,
         visible: Option<Visible>,
         repeatable: bool,
+        deprecation: Deprecation,
         rename_args: Option<RenameRule>,
         crate_path("crate"): Option<Path>,
     }
@@ -954,6 +955,7 @@ attributes! {
         name_type: bool,
         visible: Option<Visible>,
         repeatable: bool,
+        deprecation: Deprecation,
         rename_args: Option<RenameRule>,
         composable: Option<String>,
         crate_path("crate"): Option<Path>,

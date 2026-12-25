@@ -281,6 +281,16 @@ fn resolve<'a>(
 
 从这样的调用中去掉一个 `?` 或 `.unwrap()`。本身返回 `Result` 的解析函数调用方式不变。
 
+没有任何等待的解析函数现在在被调用时就会执行，返回一个已经就绪的 future。以前它在 future 被等待时才执行。
+
+### 校验器
+
+什么都不拒绝或拒绝一切的校验器是编译错误：`minimum = 5, maximum = 3`、`multiple_of = 0`，或没有成员校验器的 `list`。用在它无法校验的类型上也是编译错误。
+
+`minimum`、`maximum` 和 `multiple_of` 接受实现了 `validators::Number` 的类型，不再接受实现了 `num-traits` 的 `AsPrimitive` 的类型。如果你自己的标量使用它们，请为其实现该 trait。
+
+如果你自己调用函数 `validators::regex`，请传入 `validators::Pattern` 而不是文本。用 `Pattern::compile` 创建它。
+
 ### 带错误码的错误
 
 `Error` 和 `ServerError` 有了字段 `code`，类型为 `Option<ErrorCode>`。请使用构造函数：
@@ -764,6 +774,10 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 声明错误的错误码是 `GRAPHQL_VALIDATION_FAILED`，值错误的错误码是 `BAD_USER_INPUT`。变量值的错误在扩展中带有 `variable` 和指向错误部分的 `path`。
 
 写在文档中的值也这样检查。在你自己的标量中，`ScalarType::check` 取代了 `is_valid`。它在 `InputValueError` 中返回原因，不实现时调用 `parse`，所以大多数标量只需去掉 `is_valid`。`dynamic::Scalar::validator` 的函数同样返回带有原因的 `Result`。
+
+### 校验器按数值本身比较
+
+`minimum`、`maximum` 和 `multiple_of` 以前先把值转换为限制的类型，因此放过了一些不允许的值。现在 `maximum = 1` 拒绝 `1.9`，`maximum = 10` 拒绝 `18446744073709551615`，`multiple_of = 2` 拒绝 `4.5`。这三者都拒绝非有限的数。
 
 ### 更多文档会被拒绝
 

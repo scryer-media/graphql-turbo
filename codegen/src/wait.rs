@@ -3,7 +3,9 @@
 //! Most resolvers only return a field. As a future such a one has to be boxed
 //! and polled, and a crate has to compile what does that, so its body goes into
 //! a plain function that the library calls instead. The method the user wrote
-//! stays, for other code that calls it, and calls that function too.
+//! stays, for other code that calls it, and calls that function too. It returns a
+//! future that is ready, since an `async fn` would be a state machine that the
+//! compiler builds only to call a function.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident};
@@ -88,10 +90,18 @@ pub fn split(method: &mut ImplItemFn) -> Option<ImplItemFn> {
     }
     let name = &method.sig.ident;
     let inner = Ident::new(&format!("__gql_now_{}", name.unraw()), name.span());
-    outer.block = parse_quote!({ #this.#inner(#(#args),*) });
+    let returns = match &outer.sig.output {
+        ReturnType::Default => parse_quote!(()),
+        ReturnType::Type(_, ty) => ty.clone(),
+    };
+    outer.sig.asyncness = None;
+    outer.sig.output = parse_quote!(-> ::std::future::Ready<#returns>);
+    outer.block = parse_quote!({ ::std::future::ready(#this.#inner(#(#args),*)) });
     outer
         .attrs
         .retain(|attr| known(attr, MOVED) || known(attr, &["cfg"]));
+    // Hardly any is called.
+    outer.attrs.push(parse_quote!(#[inline]));
 
     method.sig.ident = inner;
     method.sig.asyncness = None;

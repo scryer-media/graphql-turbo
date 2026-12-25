@@ -38,7 +38,8 @@ impl<T: InputType + Zeroize> InputType for SecretBox<T> {
 }
 
 impl InputType for SecretString {
-    type RawValueType = str;
+    /// What a validator gets: not the text, which the validator has to ask for.
+    type RawValueType = Self;
 
     const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Secret(
         <String as InputType>::TYPE_REF,
@@ -67,6 +68,6 @@ impl InputType for SecretString {
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
-        Some(self.expose_secret())
+        Some(self)
     }
 }
