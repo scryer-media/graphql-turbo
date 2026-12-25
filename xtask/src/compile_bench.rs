@@ -291,7 +291,8 @@ fn report_options(args: &[&str], top: usize) -> Option<ReportOptions> {
     Some(options)
 }
 
-/// Whether the consumer compiles, for `cargo xtask ci`.
+/// Whether the consumer compiles, and has the same schema without resolvers, for
+/// `cargo xtask ci`.
 pub fn check() -> bool {
     let root = root();
     let result = lock(&root).and_then(|manifest| {
@@ -300,12 +301,36 @@ pub fn check() -> bool {
             .args(["--locked", "--target-dir"])
             .arg(root.join(IR_SCRATCH))
             .args(Consumer::Server.features());
-        run(check)
+        run(check)?;
+        let full = sdl(Consumer::Schema, &root, &manifest)?;
+        if full == sdl(Consumer::SchemaOnly, &root, &manifest)? {
+            Ok(())
+        } else {
+            Err("the feature `schema-only` changes the SDL of the consumer".into())
+        }
     });
     if let Err(problem) = &result {
         eprintln!("compile-bench: {problem}");
     }
     result.is_ok()
+}
+
+/// The schema that a build of the consumer writes.
+fn sdl(consumer: Consumer, root: &Path, manifest: &Path) -> Step<Vec<u8>> {
+    let mut example = cargo("run", manifest);
+    example
+        .args(["--locked", "--example", "sdl", "--target-dir"])
+        .arg(root.join(IR_SCRATCH))
+        .args(consumer.features())
+        .stderr(Stdio::inherit());
+    let output = example
+        .output()
+        .map_err(|error| format!("{example:?}: {error}"))?;
+    if output.status.success() && !output.stdout.is_empty() {
+        Ok(output.stdout)
+    } else {
+        Err("the consumer wrote no schema".into())
+    }
 }
 
 fn root() -> PathBuf {

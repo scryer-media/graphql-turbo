@@ -30,6 +30,10 @@ chrono = { version = "0.4.37", default-features = false, features = [
   "std",
 ] }
 
+# For the example alone, which the benchmark does not build.
+[dev-dependencies]
+tokio = { version = "1", default-features = false, features = ["rt"] }
+
 # The parts all start with the same imports.
 [lints.rust]
 unused_imports = "allow"

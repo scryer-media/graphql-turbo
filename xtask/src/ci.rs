@@ -24,7 +24,8 @@ cargo xtask ci <check>...
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
   bench   checks the crate that `cargo xtask compile-bench` builds, which is a
-          workspace of its own
+          workspace of its own, and that the feature `schema-only` leaves its
+          SDL as it is
 
 The core crates are graphql-turbo and its derive, codegen, parser and value
 crates. The integrations are those for axum and actix-web.";
