@@ -1,6 +1,6 @@
 use std::{any::Any, fmt::Debug, sync::Arc};
 
-use futures_util::{StreamExt, TryFutureExt, future::BoxFuture, stream::BoxStream};
+use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
 use graphql_turbo_parser::types::OperationType;
 
 #[cfg(feature = "persisted-queries")]
@@ -462,31 +462,23 @@ impl Schema {
         &self,
         env: &QueryEnv,
         root_value: &FieldValue<'static>,
-        execute_data: Option<Data>,
+        execute_data: Option<&Data>,
     ) -> Response {
         // execute
         let ctx = env.create_context(
             &self.0.env,
             None,
             &env.prepared.operation.node.selection_set,
-            execute_data.as_ref(),
+            execute_data,
         );
-        let res = match &env.prepared.operation.node.ty {
-            OperationType::Query => {
-                async move { self.query_root() }
-                    .and_then(|query_root| {
-                        resolve_container(self, query_root, &ctx, root_value, false)
-                    })
-                    .await
-            }
-            OperationType::Mutation => {
-                async move { self.mutation_root() }
-                    .and_then(|query_root| {
-                        resolve_container(self, query_root, &ctx, root_value, true)
-                    })
-                    .await
-            }
+        let (root, serial) = match &env.prepared.operation.node.ty {
+            OperationType::Query => (self.query_root(), false),
+            OperationType::Mutation => (self.mutation_root(), true),
             OperationType::Subscription => return no_stream(),
+        };
+        let res = match root {
+            Ok(root) => resolve_container(self, root, &ctx, root_value, serial).await,
+            Err(err) => Err(err),
         };
 
         let mut resp = match res {
@@ -524,8 +516,8 @@ impl Schema {
     }
 
     /// Execute a GraphQL query.
-    pub async fn execute(&self, request: impl Into<DynamicRequest>) -> Response {
-        self.execute_boxed(request.into()).await
+    pub fn execute(&self, request: impl Into<DynamicRequest>) -> BoxFuture<'_, Response> {
+        self.execute_boxed(request.into())
     }
 
     fn execute_boxed(&self, mut request: DynamicRequest) -> BoxFuture<'_, Response> {
@@ -569,9 +561,9 @@ impl Schema {
                 Ok(prepared) => prepared,
                 Err(refusal) => return refusal.into_response(),
             };
-            let (env, root_value) = (&env, &request.root_value);
-            let execute = move |execute_data| async move {
-                self.execute_once(env, root_value, execute_data)
+            let (env, root_value) = (&env, request.root_value());
+            let execute = move |execute_data: Option<Data>| async move {
+                self.execute_once(env, root_value, execute_data.as_ref())
                     .await
                     .cache_control(cache_control)
             };
@@ -615,7 +607,7 @@ impl Schema {
 
                 if env.prepared.operation.node.ty != OperationType::Subscription {
                     yielder
-                        .yield_item(schema.execute_once(&env, &request.root_value, None).await)
+                        .yield_item(schema.execute_once(&env, request.root_value(), None).await)
                         .await;
                     return;
                 }
@@ -637,7 +629,7 @@ impl Schema {
                     None,
                 );
                 let mut streams = Vec::new();
-                subscription.collect_streams(&schema, &ctx, &mut streams, &request.root_value);
+                subscription.collect_streams(&schema, &ctx, &mut streams, request.root_value());
 
                 let mut stream = futures_util::stream::select_all(streams);
                 while let Some(resp) = stream.next().await {
@@ -666,8 +658,8 @@ impl Schema {
 }
 
 impl Executor for Schema {
-    async fn execute(&self, request: Request) -> Response {
-        Schema::execute(self, request).await
+    fn execute(&self, request: Request) -> impl Future<Output = Response> + Send {
+        Schema::execute(self, request)
     }
 
     fn execute_stream(
@@ -720,6 +712,21 @@ mod tests {
         PathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value,
         dynamic::*, extensions::*, value,
     };
+
+    #[tokio::test]
+    async fn the_future_of_a_request_is_small() {
+        let query =
+            Object::new("Query").field(Field::new("value", TypeRef::named(TypeRef::INT), |_| {
+                FieldFuture::new(async { Ok(Some(Value::from(100))) })
+            }));
+        let schema = Schema::build("Query", None, None)
+            .register(query)
+            .finish()
+            .unwrap();
+        // The bound is the one of a schema of types.
+        let size = size_of_val(&*schema.execute("{ value }"));
+        assert!(size <= 512, "{size} bytes");
+    }
 
     #[tokio::test]
     async fn basic_query() {
