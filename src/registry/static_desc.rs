@@ -1002,6 +1002,27 @@ impl Registry {
         Text::Borrowed(table.qualified)
     }
 
+    fn create_members(&mut self, members: &[TypeRef]) -> IndexSet<Text> {
+        let mut names = IndexSet::with_capacity_and_hasher(members.len(), Default::default());
+        for ty in members {
+            names.insert(nullable(self.create_type_by_ref(*ty)));
+        }
+        names
+    }
+
+    /// The types that implement an interface, which `one_of` has all of.
+    #[doc(hidden)]
+    pub fn create_implementors(&mut self, one_of: TypeRef, interface: Text) -> IndexSet<Text> {
+        let TypeKind::OneOf(members) = one_of.table().kind else {
+            return IndexSet::default();
+        };
+        let names = self.create_members(members);
+        for name in &names {
+            self.add_implements(name.clone(), interface.clone());
+        }
+        names
+    }
+
     fn create_any_type(&mut self, ty: AnyType) -> Text {
         match ty.around() {
             Around::Nullable(inner) => nullable(self.create_any_type(inner)),
@@ -1158,25 +1179,16 @@ impl Registry {
                     requires_scopes: strings(e.requires_scopes),
                 }
             }
-            TypeKind::Union(union) => {
-                let mut possible_types = IndexSet::with_capacity_and_hasher(
-                    union.possible_types.len(),
-                    Default::default(),
-                );
-                for ty in union.possible_types {
-                    possible_types.insert(nullable(self.create_type_by_ref(*ty)));
-                }
-                MetaType::Union {
-                    name,
-                    description,
-                    possible_types,
-                    visible: union.visible,
-                    inaccessible: union.inaccessible,
-                    tags: strings(union.tags),
-                    rust_typename,
-                    directive_invocations: Vec::new(),
-                }
-            }
+            TypeKind::Union(union) => MetaType::Union {
+                name,
+                description,
+                possible_types: self.create_members(union.possible_types),
+                visible: union.visible,
+                inaccessible: union.inaccessible,
+                tags: strings(union.tags),
+                rust_typename,
+                directive_invocations: Vec::new(),
+            },
         }
     }
 
