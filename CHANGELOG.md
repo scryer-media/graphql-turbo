@@ -32,6 +32,7 @@ candidates of 8.0.0 had removed. The
   and its feature `apollo_persisted_queries`.
 - `Schema::default`, `SDLExportOptions::include_specified_by`, `async_trait` and
   `static_assertions_next`.
+- `FieldError` and `FieldResult`, which were other names for `Error` and `Result`.
 
 ### Taken from upstream pull requests
 

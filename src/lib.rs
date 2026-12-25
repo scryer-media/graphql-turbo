@@ -436,14 +436,6 @@ pub use validation::ValidationMode;
 pub use validation::{ValidationResult, VisitorContext};
 pub use validators::CustomValidator;
 
-/// An alias of [graphql_turbo::Error](struct.Error.html). Present for backward
-/// compatibility reasons.
-pub type FieldError = Error;
-
-/// An alias of [graphql_turbo::Result](type.Result.html). Present for backward
-/// compatibility reasons.
-pub type FieldResult<T> = Result<T>;
-
 #[doc = include_str!("docs/complex_object.md")]
 pub use graphql_turbo_derive::ComplexObject;
 #[doc = include_str!("docs/description.md")]

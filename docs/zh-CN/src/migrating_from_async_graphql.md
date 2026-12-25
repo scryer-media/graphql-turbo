@@ -124,6 +124,7 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | --- | --- |
 | ``enable the feature `serde_json` or `sonic-rs` `` | [特性](#特性) |
 | ``unresolved import `async_graphql::dynamic` ``，或 `GraphiQLSource`、`GraphQLSubscription` 等需要特性的名称 | [特性](#特性) |
+| ``cannot find type `FieldResult` in crate `async_graphql` ``，或 `FieldError` | [不再导出的内容](#不再导出的内容) |
 | ``cannot find `async_trait` in `async_graphql` ``、``unresolved import `async_graphql::static_assertions_next` `` | [不再导出的内容](#不再导出的内容) |
 | ``method `resolve` is not a member of trait `OutputType` `` | [手写的类型](#手写的类型) |
 | ``lifetime parameters do not match the trait definition``（使用 `#[async_trait]` 时）、``method `request` has an incompatible type for trait``（不使用时） | [扩展和指令](#扩展和指令) |
@@ -2448,6 +2449,7 @@ subscription Tick { tick { __typename } }
 
 - 带有 `#[graphql(entity)]` 的解析函数的守卫，以及带有 `#[graphql(flatten)]` 的字段的守卫，都会执行。以前两者都被忽略，整个对象的守卫对它们也不起作用。
 - 守卫在读取它不使用的参数之前执行，因此无权查看某个字段的客户端得到的是拒绝，而不是这些参数的错误。
+- `GuardExt::and` 和 `GuardExt::or` 返回的类型有了名称：`guard::And` 和 `guard::Or`。它们只在模块 `guard` 中，不在 crate 的根中。
 
 ### 查询的限制
 
@@ -3106,6 +3108,7 @@ trait Store: Send + Sync {
 
 | 已移除 | 改用 |
 | --- | --- |
+| `FieldError`、`FieldResult` | `Error`、`Result` |
 | 类型 `MergedObject` 和 `MergedObjectTail` | 与以前一样的 `#[derive(MergedObject)]` |
 | `resolver_utils::EnumItem`、`enum_name_of` | [`EnumType::NAMES` 和 `VALUES`](#枚举的成员) |
 | `RAW_VALUE_TOKEN` | 特性 `raw_value`，它会启用 `serde_json` |

@@ -15,7 +15,7 @@ pub async fn test_http_headers() {
             10
         }
 
-        async fn err(&self, ctx: &Context<'_>) -> FieldResult<i32> {
+        async fn err(&self, ctx: &Context<'_>) -> Result<i32> {
             ctx.insert_http_header("A", "1");
             Err("error".into())
         }

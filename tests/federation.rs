@@ -235,7 +235,7 @@ pub async fn test_find_entity_with_context() {
     #[Object]
     impl Query {
         #[graphql(entity)]
-        async fn find_user_by_id(&self, ctx: &Context<'_>, id: ID) -> FieldResult<MyObj> {
+        async fn find_user_by_id(&self, ctx: &Context<'_>, id: ID) -> Result<MyObj> {
             let loader = ctx.data_unchecked::<DataLoader<MyLoader>>();
             loader
                 .load_one(id)
