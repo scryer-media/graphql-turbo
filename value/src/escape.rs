@@ -293,6 +293,35 @@ fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
+/// Appends bytes as they are. Most of what a response has between its strings is
+/// a few bytes long, for which a call of `memcpy` takes longer than the copy.
+#[inline]
+pub(crate) fn append(out: &mut Vec<u8>, bytes: &[u8]) {
+    let len = bytes.len();
+    if len < 4 || len > 32 {
+        out.extend_from_slice(bytes);
+        return;
+    }
+    out.reserve(len);
+    // SAFETY: there is room for `len` bytes. Each block is from inside `bytes`
+    // and goes to the same place after the end of `out`, and the first and the
+    // last of them cover all of the bytes, as they are at least half as long.
+    unsafe {
+        let to = out.as_mut_ptr().add(out.len());
+        if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+            to.cast::<[u8; 16]>().write(*first);
+            to.add(len - 16).cast::<[u8; 16]>().write(*last);
+        } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+            to.cast::<[u8; 8]>().write(*first);
+            to.add(len - 8).cast::<[u8; 8]>().write(*last);
+        } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
+            to.cast::<[u8; 4]>().write(*first);
+            to.add(len - 4).cast::<[u8; 4]>().write(*last);
+        }
+        out.set_len(out.len() + len);
+    }
+}
+
 /// Defines `write_two`, for a string of one or two vectors, from the same as
 /// `write_long`, which it is used with.
 #[cfg(any(
@@ -919,6 +948,20 @@ mod tests {
                 let mut out = Vec::with_capacity(capacity);
                 write(&mut out, &value);
                 assert_eq!(out, expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_are_appended_as_they_are() {
+        let bytes: Vec<u8> = (1..=70).collect();
+        for len in 0..=bytes.len() {
+            for capacity in 0..=len + 2 {
+                let mut out = Vec::with_capacity(capacity);
+                out.push(0);
+                append(&mut out, &bytes[..len]);
+                let expected: Vec<u8> = (0..=u8::try_from(len).unwrap()).collect();
+                assert_eq!(out, expected);
             }
         }
     }

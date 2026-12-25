@@ -250,17 +250,28 @@ pub fn write_str(out: &mut Vec<u8>, value: &str) {
     escape::write_string(out, value);
 }
 
+/// Writes JSON as it is.
+#[inline]
+pub(crate) fn write_raw(out: &mut Vec<u8>, json: &[u8]) {
+    // One byte is nearly always one that is written here, such as a bracket.
+    if json.len() < 2 {
+        out.extend_from_slice(json);
+    } else {
+        escape::append(out, json);
+    }
+}
+
 /// Writes an integer.
 #[doc(hidden)]
 pub fn write_int(out: &mut Vec<u8>, value: impl itoa::Integer) {
-    out.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
+    write_raw(out, itoa::Buffer::new().format(value).as_bytes());
 }
 
 /// Writes a float, or `null` if it is not finite.
 #[doc(hidden)]
 pub fn write_float(out: &mut Vec<u8>, value: f64) {
     if value.is_finite() {
-        out.extend_from_slice(zmij::Buffer::new().format_finite(value).as_bytes());
+        write_raw(out, zmij::Buffer::new().format_finite(value).as_bytes());
     } else {
         out.extend_from_slice(b"null");
     }

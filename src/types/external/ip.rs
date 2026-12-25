@@ -1,6 +1,6 @@
 use std::net::IpAddr;
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 /// Implement the IP scalar
 ///
@@ -20,5 +20,9 @@ impl ScalarType for IpAddr {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self);
     }
 }

@@ -127,6 +127,10 @@ impl ScalarType for i64 {
     fn to_value(&self) -> Value {
         Value::Number(Number::from(*self))
     }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.int(*self);
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -255,6 +259,10 @@ impl ScalarType for u64 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(*self))
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.uint(*self);
     }
 }
 

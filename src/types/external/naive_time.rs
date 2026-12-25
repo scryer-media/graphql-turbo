@@ -1,5 +1,6 @@
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
+use super::date_text::DateText;
 use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 #[Scalar(internal)]
@@ -23,7 +24,12 @@ impl ScalarType for NaiveDate {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self.format("%Y-%m-%d"));
+        let mut text = DateText::new();
+        text.date(*self);
+        match text.as_str() {
+            Some(text) => out.raw(text),
+            None => out.display(self.format("%Y-%m-%d")),
+        }
     }
 }
 
@@ -48,7 +54,12 @@ impl ScalarType for NaiveTime {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self.format("%H:%M:%S%.f"));
+        let mut text = DateText::new();
+        text.time(*self);
+        match text.as_str() {
+            Some(text) => out.raw(text),
+            None => out.display(self.format("%H:%M:%S%.f")),
+        }
     }
 }
 
@@ -71,6 +82,47 @@ impl ScalarType for NaiveDateTime {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self.format("%Y-%m-%dT%H:%M:%S%.f"));
+        let mut text = DateText::new();
+        text.date(self.date());
+        text.separator(b'T');
+        text.time(self.time());
+        match text.as_str() {
+            Some(text) => out.raw(text),
+            None => out.display(self.format("%Y-%m-%dT%H:%M:%S%.f")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_and_times_are_written_as_they_are_read() {
+        fn check<T: ScalarType>(text: &str) {
+            let Ok(value) = T::parse(Value::from(text)) else {
+                panic!("cannot read {text}");
+            };
+            assert_eq!(value.to_value(), Value::from(text));
+            let mut out = JsonWriter::default();
+            value.write_json(&mut out);
+            assert_eq!(out.finish(), Value::from(text));
+        }
+
+        for text in ["0000-01-01", "2024-02-29", "9999-12-31", "+10000-01-01", "-0044-03-15"] {
+            check::<NaiveDate>(text);
+            check::<NaiveDateTime>(&format!("{text}T12:34:56.789"));
+        }
+        for text in [
+            "00:00:00",
+            "23:59:59",
+            "01:02:03.004",
+            "01:02:03.000005",
+            "01:02:03.000000006",
+            "23:59:60",
+            "23:59:60.500",
+        ] {
+            check::<NaiveTime>(text);
+        }
     }
 }

@@ -1,6 +1,6 @@
 use url::Url;
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 #[Scalar(internal, specified_by_url = "http://url.spec.whatwg.org/")]
 /// URL is a String implementing the [URL Standard](http://url.spec.whatwg.org/)
@@ -14,5 +14,9 @@ impl ScalarType for Url {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.string(self.as_str());
     }
 }
