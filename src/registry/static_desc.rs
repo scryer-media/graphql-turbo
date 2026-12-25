@@ -165,6 +165,7 @@ impl TypeRef {
         Some((wrapper, inner))
     }
 
+    #[cfg(not(feature = "resolvers"))]
     /// The names of its fields, if these are in its table.
     pub(crate) fn field_names(self) -> impl Iterator<Item = &'static str> {
         let names = self.table().texts.split('\0').step_by(2);
@@ -527,7 +528,43 @@ macro_rules! types {
 }
 
 // The macros know how many there are at most.
-types!(A B C D E F G H I J K L M N O P Q R S T U V W X Y Z A1 B1 C1 D1 E1 F1);
+types!(A B C D E F G H I J K L M N O P);
+
+/// More types, or values, than there are in the longest of these tuples: `A` is such a
+/// tuple.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Both<A, B>(pub A, pub B);
+
+impl<A: OutputTypes, B: OutputTypes> OutputTypes for Both<A, B> {
+    const LIST: &'static [TypeRef] = first_of(
+        const { &joined(A::LIST, B::LIST) },
+        A::LIST.len() + B::LIST.len(),
+    );
+}
+
+impl<A: InputTypes, B: InputTypes> InputTypes for Both<A, B> {
+    const LIST: &'static [TypeRef] = first_of(
+        const { &joined(A::LIST, B::LIST) },
+        A::LIST.len() + B::LIST.len(),
+    );
+}
+
+/// How many types there are at most. The macros know it too.
+const MOST_JOINED: usize = 64;
+
+/// These types, and after them what does not count.
+const fn joined(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef; MOST_JOINED] {
+    let mut all = [first[0]; MOST_JOINED];
+    let (start, rest) = all.split_at_mut(first.len());
+    start.copy_from_slice(first);
+    rest.split_at_mut(then.len()).0.copy_from_slice(then);
+    all
+}
+
+const fn first_of(all: &'static [TypeRef; MOST_JOINED], count: usize) -> &'static [TypeRef] {
+    all.split_at(count).0
+}
 
 /// Fields or arguments, with the parts that all of them have next to each other: the
 /// compiler has one text and one list of types to work on, and not a value for each.
@@ -848,13 +885,15 @@ macro_rules! __object {
     };
 }
 
-/// The same for an input object, with its fields in the same order.
+/// The same for an input object, with its fields in the same order. With `resolvers` one
+/// has more than that.
+#[cfg(not(feature = "resolvers"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __input_object {
     (
         $ty:ident $name:literal $description:literal $texts:literal $types:tt
-        [$($field:ident)*] $($kind:expr)?
+        [$($fields:tt)*] $($kind:expr)?
     ) => {
         impl $crate::InputType for $ty {
             type RawValueType = Self;
@@ -868,10 +907,26 @@ macro_rules! __input_object {
 
             #[inline]
             fn to_value(&self) -> $crate::Result<$crate::Value> {
-                $crate::resolver_utils::table_value(<Self as $crate::InputType>::TYPE_REF, ($(&self.$field,)*))
+                $crate::resolver_utils::table_value(
+                    <Self as $crate::InputType>::TYPE_REF,
+                    $crate::__field_refs!(self $($fields)*),
+                )
             }
         }
         impl $crate::InputObjectType for $ty {}
+    };
+}
+
+/// References to the fields of `$this`, in as many tuples as there are lists of them.
+#[cfg(not(feature = "resolvers"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __field_refs {
+    ($this:ident [$($field:ident)*]) => {
+        ($(&$this.$field,)*)
+    };
+    ($this:ident [$($field:ident)*] $($more:tt)+) => {
+        $crate::registry::Both(($(&$this.$field,)*), $crate::__field_refs!($this $($more)+))
     };
 }
 

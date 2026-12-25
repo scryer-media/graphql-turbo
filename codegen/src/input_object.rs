@@ -11,7 +11,7 @@ use crate::{
     entry::{InputMap, InputObject, InputValue},
     item::Ty,
     static_desc::{self, FieldTable},
-    table::{allow_unsafe, fields_impl, places, slot, where_self},
+    table::{allow_unsafe, fields_impl, made_places, places, slot, where_self},
     utils::{
         GeneratorResult, default_text, gen_directive_calls, generate_default, get_crate_path,
         get_rustdoc, plain_default, some_text, texts, type_name_of, visible_fn,
@@ -327,7 +327,8 @@ fn expand(
         let Some(desc) = static_desc::input_object_desc(&crate_name, names, &input, &fields) else {
             return Ok(None);
         };
-        let members = Some(quote!([ #(#value_fields)* ]));
+        let members = value_fields.chunks(static_desc::MOST_IN_TUPLE);
+        let members = Some(quote!([ #([ #(#members)* ])* ]));
         if let Some(object) = desc.from_library(&crate_name, "__input_object", ident, members) {
             return Ok(Some(object));
         }
@@ -359,7 +360,7 @@ fn expand(
             descriptions.join("\0")
         };
         let fields = places(read_fields.iter().copied());
-        let skipped = places(skipped.iter().copied());
+        let skipped = made_places(skipped.iter().copied());
         quote!(#count [#(#read_names)*] #descriptions [#fields] [#(#options)*] [#skipped])
     };
     let in_one = tabled

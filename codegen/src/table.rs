@@ -30,7 +30,7 @@ pub struct Arg<'a> {
 }
 
 /// How many arguments the functions of the library take that call a method.
-const MOST_BY_NAME: usize = 8;
+const MOST_BY_NAME: usize = 4;
 
 /// How many arguments the library reads at once.
 const MOST_ARGS: usize = 12;
@@ -952,15 +952,26 @@ pub fn allow_unsafe(internal: bool) -> Option<TokenStream> {
 }
 
 /// How many fields the largest of the `Places` in the library is for.
-const MOST_PLACES: usize = 32;
+const MOST_PLACES: usize = 16;
+/// The same for fields that are not in the schema.
+const MOST_MADE: usize = 4;
 
 /// What the macros of the library take for the places of these fields.
 pub fn places<'a>(fields: impl Iterator<Item = &'a Ident>) -> TokenStream {
+    in_groups(fields, MOST_PLACES)
+}
+
+/// The same for fields that are not in the schema.
+pub fn made_places<'a>(fields: impl Iterator<Item = &'a Ident>) -> TokenStream {
+    in_groups(fields, MOST_MADE)
+}
+
+fn in_groups<'a>(fields: impl Iterator<Item = &'a Ident>, most: usize) -> TokenStream {
     let fields: Vec<_> = fields.collect();
     if fields.is_empty() {
         return quote!(Places0);
     }
-    let groups = fields.chunks(MOST_PLACES).map(|fields| {
+    let groups = fields.chunks(most).map(|fields| {
         let places = Ident::new(&format!("Places{}", fields.len()), Span::call_site());
         quote!(#places #(#fields)*)
     });

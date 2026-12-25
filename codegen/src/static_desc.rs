@@ -454,13 +454,28 @@ impl Column {
 const DEFAULT: char = '\u{1}';
 
 /// How many types the tuples may have that the library has a list of types for.
-pub const MOST_IN_TUPLE: usize = 32;
+pub const MOST_IN_TUPLE: usize = 16;
 
-/// `(A, B,)`, if the library has something for a tuple of that many.
-pub fn tuple(items: impl ExactSizeIterator<Item: ToTokens>) -> Option<TokenStream> {
-    (1..=MOST_IN_TUPLE)
-        .contains(&items.len())
-        .then(|| quote!(( #(#items,)* )))
+/// How many types all of the tuples may have that the library joins.
+const MOST_JOINED: usize = 64;
+
+/// `(A, B,)`, if the library has something for that many. For more than there are in a
+/// tuple it is `(Both<(A, B,), (C,)>)`, which is always in parentheses: the macros of the
+/// library take all that is in them.
+fn tuple(crate_name: &syn::Path, items: &[impl ToTokens]) -> Option<TokenStream> {
+    if !(1..=MOST_JOINED).contains(&items.len()) {
+        return None;
+    }
+    let mut groups = items.rchunks(MOST_IN_TUPLE);
+    let last = groups.next().map(|items| quote!(( #(#items,)* )))?;
+    if items.len() <= MOST_IN_TUPLE {
+        return Some(last);
+    }
+    let all = groups.fold(
+        last,
+        |rest, items| quote!(#crate_name::registry::Both<( #(#items,)* ), #rest>),
+    );
+    Some(quote!((#all)))
 }
 
 /// The `Columns` of fields or arguments.
@@ -476,7 +491,7 @@ pub struct Columns {
 impl Columns {
     /// All types in one, which costs the compiler less than a constant of each.
     fn tuple(&self) -> Option<TokenStream> {
-        tuple(self.types.iter())
+        tuple(&self.crate_name, &self.types)
     }
 }
 
@@ -770,7 +785,7 @@ pub fn object_desc(
 
 /// The references of these types, each of which has to be an `of`, as a slice.
 fn type_refs(crate_name: &syn::Path, types: &[TokenStream], of: &str) -> TokenStream {
-    if let Some(types) = tuple(types.iter()).filter(|_| of == "OutputType") {
+    if let Some(types) = tuple(crate_name, types).filter(|_| of == "OutputType") {
         return quote!(<#types as #crate_name::registry::OutputTypes>::LIST);
     }
     let of = Ident::new(of, Span::call_site());

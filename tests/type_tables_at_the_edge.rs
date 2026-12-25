@@ -50,8 +50,12 @@ macro_rules! many {
     };
 }
 
+many!(Objects16, Inputs16: a b c d e f g h i j k l m n o p);
+many!(Objects17, Inputs17: a b c d e f g h i j k l m n o p q);
 many!(Objects32, Inputs32: a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1);
 many!(Objects33, Inputs33: a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 g1);
+many!(Objects64, Inputs64: a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 g1 h1 i1 j1 k1 l1 m1 n1 o1 p1 q1 r1 s1 t1 u1 v1 w1 x1 y1 z1 a2 b2 c2 d2 e2 f2 g2 h2 i2 j2 k2 l2);
+many!(Objects65, Inputs65: a b c d e f g h i j k l m n o p q r s t u v w x y z a1 b1 c1 d1 e1 f1 g1 h1 i1 j1 k1 l1 m1 n1 o1 p1 q1 r1 s1 t1 u1 v1 w1 x1 y1 z1 a2 b2 c2 d2 e2 f2 g2 h2 i2 j2 k2 l2 m2);
 
 #[derive(SimpleObject, Default)]
 struct Deep {
@@ -73,6 +77,30 @@ impl Root {
     async fn many(&self, input: Inputs33) -> Objects33 {
         Objects33 {
             a: input.g1.map(|it| vec![it]),
+            ..Default::default()
+        }
+    }
+    async fn full(&self, input: Inputs16) -> Objects16 {
+        Objects16 {
+            p: input.p.map(|it| vec![it]),
+            ..Default::default()
+        }
+    }
+    async fn over(&self, input: Inputs17) -> Objects17 {
+        Objects17 {
+            q: input.q.map(|it| vec![it]),
+            ..Default::default()
+        }
+    }
+    async fn most(&self, input: Inputs64) -> Objects64 {
+        Objects64 {
+            l2: input.a.map(|it| vec![it]),
+            ..Default::default()
+        }
+    }
+    async fn beyond(&self, input: Inputs65) -> Objects65 {
+        Objects65 {
+            m2: input.m2.map(|it| vec![it]),
             ..Default::default()
         }
     }
@@ -119,6 +147,10 @@ async fn values_are_read_and_written() {
             r#"{
         few(input: { f1: [1] }) { a f1 }
         many(input: { g1: [2] }) { a g1 }
+        full(input: { p: [3] }) { a p }
+        over(input: { q: [4] }) { a p q }
+        most(input: { a: [5] }) { a l2 }
+        beyond(input: { m2: [6] }) { l2 m2 }
         defaults(input: {})
         empty
         deep { it this { it } }
@@ -132,6 +164,10 @@ async fn values_are_read_and_written() {
         value!({
             "few": { "a": [[1]], "f1": null },
             "many": { "a": [[2]], "g1": null },
+            "full": { "a": null, "p": [[3]] },
+            "over": { "a": null, "p": null, "q": [[4]] },
+            "most": { "a": null, "l2": [[5]] },
+            "beyond": { "l2": null, "m2": [[6]] },
             "defaults": ["a\u{0}b", "a\u{1}b", "", "0", "-1", "x", "TWO"],
             "empty": ["TWO", "ONE"],
             "deep": { "it": [null, []], "this": { "it": null } },
@@ -189,6 +225,36 @@ async fn the_schema_says_what_the_types_say() {
     ] {
         assert_eq!(data[name][list].as_array().unwrap().len(), count);
     }
+}
+
+#[test]
+fn no_field_is_lost_in_a_large_type() {
+    let sdl = schema().sdl();
+    for count in [16, 17, 32, 33, 64, 65] {
+        for (kind, ty) in [("type Objects", "[[Int!]!]"), ("input Inputs", "[Int!]")] {
+            let start = sdl.find(&format!("{kind}{count} ")).unwrap();
+            let text = sdl[start..].split('}').next().unwrap();
+            let fields = text
+                .lines()
+                .filter(|line| line.contains(&format!(": {ty}")));
+            assert_eq!(fields.count(), count, "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_large_input_object_is_written_back() {
+    let value = Inputs65 {
+        a: Some(vec![1]),
+        m2: Some(vec![2]),
+        ..Default::default()
+    };
+    let Value::Object(fields) = value.to_value().unwrap() else {
+        panic!("not an object");
+    };
+    assert_eq!(fields.len(), 65);
+    assert_eq!(fields.get_index(0).unwrap().1, &value!([1]));
+    assert_eq!(fields.get_index(64).unwrap().1, &value!([2]));
 }
 
 #[tokio::test]

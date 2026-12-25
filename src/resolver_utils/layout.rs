@@ -152,6 +152,11 @@ macro_rules! places {
             const OF: Placed<Ops> = Placed::NONE;
         }
     };
+    ($($name:ident $($type:ident)*;)*) => {$(
+        impl<$($type: Default),*> MadePlaces for $name<$($type),*> {
+            const OF: Placed<Ops> = Placed::new(&[$(Known::<$type>::MADE),*]);
+        }
+    )*};
     ($name:ident $first:ident $($names:ident $rest:ident)*) => {
         #[doc(hidden)]
         #[repr(C)]
@@ -167,22 +172,17 @@ macro_rules! places {
                 Placed::new(&[Known::<$first>::OPS, $(Known::<$rest>::OPS),*]);
         }
 
-        impl<$first: Default, $($rest: Default),*> MadePlaces for $name<$first, $($rest),*> {
-            const OF: Placed<Ops> =
-                Placed::new(&[Known::<$first>::MADE, $(Known::<$rest>::MADE),*]);
-        }
-
         places!($($names $rest)*);
     };
 }
 
 // The macros know how many there are at most.
 places!(
-    Places32 A Places31 B Places30 C Places29 D Places28 E Places27 F Places26 G Places25 H
-    Places24 I Places23 J Places22 K Places21 L Places20 M Places19 N Places18 O Places17 P
-    Places16 Q Places15 R Places14 S Places13 T Places12 U Places11 V Places10 W Places9 X
-    Places8 Y Places7 Z Places6 A1 Places5 B1 Places4 C1 Places3 D1 Places2 E1 Places1 F1
+    Places16 A Places15 B Places14 C Places13 D Places12 E Places11 F Places10 G Places9 H
+    Places8 I Places7 J Places6 K Places5 L Places4 M Places3 N Places2 O Places1 P
 );
+// Few structs have as many fields that are not in the schema.
+places!(Places1 A; Places2 A B; Places3 A B C; Places4 A B C D;);
 
 /// More places than there are in the largest of these: `A` is a full one.
 #[doc(hidden)]
@@ -3060,7 +3060,7 @@ macro_rules! __places {
 }
 
 /// The [`Fields`] of an object, `Self`: how many there are, the fields of the struct, the
-/// texts and the rest that are in the [`HeldColumns`]. No more than 32 fields are after
+/// texts and the rest that are in the [`HeldColumns`]. No more than 16 fields are after
 /// the name of what has the places of so many, and a `;` is between any two of these.
 ///
 /// ```

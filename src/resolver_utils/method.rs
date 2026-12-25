@@ -115,8 +115,4 @@ methods! {
     (now_2 try_now_2 later_2 try_later_2) A a B b;
     (now_3 try_now_3 later_3 try_later_3) A a B b C c;
     (now_4 try_now_4 later_4 try_later_4) A a B b C c D d;
-    (now_5 try_now_5 later_5 try_later_5) A a B b C c D d G g;
-    (now_6 try_now_6 later_6 try_later_6) A a B b C c D d G g H h;
-    (now_7 try_now_7 later_7 try_later_7) A a B b C c D d G g H h I i;
-    (now_8 try_now_8 later_8 try_later_8) A a B b C c D d G g H h I i J j;
 }

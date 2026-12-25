@@ -35,14 +35,12 @@ pub use field_return::*;
 pub(crate) use fields::{Root, resolve_object};
 #[doc(hidden)]
 pub use input::{InputFieldValue, InputFields, input_field, input_object, input_object_value};
+#[cfg(not(feature = "resolvers"))]
 #[doc(hidden)]
 pub use input::{InputFieldValues, table_value};
 #[rustfmt::skip]
 pub use layout::{
-    Places0, Places1, Places2, Places3, Places4, Places5, Places6, Places7, Places8, Places9,
-    Places10, Places11, Places12, Places13, Places14, Places15, Places16, Places17, Places18,
-    Places19, Places20, Places21, Places22, Places23, Places24, Places25, Places26, Places27,
-    Places28, Places29, Places30, Places31, Places32, PlacesThen,
+    Places0, Places1, Places2, Places3, Places4, Places5, Places6, Places7, Places8, Places9, Places10, Places11, Places12, Places13, Places14, Places15, Places16, PlacesThen,
 };
 pub(crate) use container::resolve_output;
 pub use layout::{
@@ -53,10 +51,9 @@ pub use layout::{
 };
 #[doc(hidden)]
 pub use method::{
-    later_0, later_1, later_2, later_3, later_4, later_5, later_6, later_7, later_8, now_0, now_1,
-    now_2, now_3, now_4, now_5, now_6, now_7, now_8, try_later_0, try_later_1, try_later_2,
-    try_later_3, try_later_4, try_later_5, try_later_6, try_later_7, try_later_8, try_now_0,
-    try_now_1, try_now_2, try_now_3, try_now_4, try_now_5, try_now_6, try_now_7, try_now_8,
+    later_0, later_1, later_2, later_3, later_4, now_0, now_1, now_2, now_3, now_4, try_later_0,
+    try_later_1, try_later_2, try_later_3, try_later_4, try_now_0, try_now_1, try_now_2, try_now_3,
+    try_now_4,
 };
 pub(crate) use object::find_entity_params;
 #[doc(hidden)]
