@@ -4,14 +4,13 @@ use graphql_turbo_value::{ConstValue, Value};
 
 use crate::{
     Name, Positioned, Variables,
+    error::SECRET,
     hash::{HashMap, HashSet, IndexMap},
     parser::types::{
         Directive, ExecutableDocument, OperationType, Selection, SelectionSet, VariableDefinition,
     },
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text, export_sdl::escape_string},
 };
-
-const SECRET: &str = "\"<secret>\"";
 
 impl Registry {
     /// Writes a document with the values of its variables in their places, and
@@ -66,18 +65,13 @@ impl Registry {
                     Some((&definition.node.name.node, &value.node))
                 })
                 .collect();
-            let root_type = match operation.ty {
-                OperationType::Query => Some(&self.query_type),
-                OperationType::Mutation => self.mutation_type.as_ref(),
-                OperationType::Subscription => self.subscription_type.as_ref(),
-            };
             let mut body = String::new();
             printer.directives(&mut body, &operation.directives)?;
             body.push(' ');
             printer.selection_set(
                 &mut body,
                 &operation.selection_set.node,
-                root_type.and_then(|name| self.types.get(name)),
+                self.root_type(operation.ty),
             )?;
             bodies.push(body);
         }
@@ -100,6 +94,51 @@ impl Registry {
             output.push_str(&body);
         }
         Ok(output)
+    }
+
+    /// Whether a document uses a variable in a place that is secret. It is only
+    /// asked about one with a wrong value.
+    pub(crate) fn is_secret_variable(&self, doc: &ExecutableDocument, name: &Name) -> bool {
+        // Without the values of variables, so that a document which uses a long one
+        // many times is not a long text.
+        let mut printer = Printer {
+            registry: self,
+            variables: &Variables::default(),
+            defaults: HashMap::default(),
+            secrets: HashSet::default(),
+        };
+        let fragments = doc.fragments.values().map(|fragment| {
+            let fragment = &fragment.node;
+            let on = Some(&fragment.type_condition.node.on.node);
+            let ty = on.and_then(|on| self.types.get(on.as_str()));
+            (&fragment.directives, &fragment.selection_set, ty)
+        });
+        let operations = doc.operations.iter().map(|(_, operation)| {
+            let operation = &operation.node;
+            let ty = self.root_type(operation.ty);
+            (&operation.directives, &operation.selection_set, ty)
+        });
+        let mut text = String::new();
+        for (directives, selection_set, ty) in fragments.chain(operations) {
+            text.clear();
+            let written = printer
+                .directives(&mut text, directives)
+                .and_then(|()| printer.selection_set(&mut text, &selection_set.node, ty));
+            // What cannot be looked through may have it.
+            if written.is_err() || printer.secrets.contains(name) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn root_type(&self, ty: OperationType) -> Option<&MetaType> {
+        let name = match ty {
+            OperationType::Query => Some(&self.query_type),
+            OperationType::Mutation => self.mutation_type.as_ref(),
+            OperationType::Subscription => self.subscription_type.as_ref(),
+        };
+        name.and_then(|name| self.types.get(name))
     }
 
     /// The fields of an input object, given a type that may be a list of it.
@@ -223,8 +262,7 @@ impl<'a> Printer<'a> {
     fn value(&mut self, output: &mut String, value: &'a Value, place: Place<'a>) -> FmtResult {
         if place.is_secret {
             self.keep_secret(value);
-            output.push_str(SECRET);
-            return Ok(());
+            return write!(output, "\"{SECRET}\"");
         }
         match value {
             Value::Variable(name) => match self.variable(name) {
@@ -269,8 +307,7 @@ impl<'a> Printer<'a> {
 
     fn const_value(&self, output: &mut String, value: &ConstValue, place: Place<'a>) -> FmtResult {
         if place.is_secret {
-            output.push_str(SECRET);
-            return Ok(());
+            return write!(output, "\"{SECRET}\"");
         }
         // Nothing in it can be secret otherwise.
         if place.fields.is_none() {
@@ -605,5 +642,51 @@ mod tests {
                 .unwrap();
             assert_eq!(text, expected);
         }
+    }
+
+    /// A type may say it too.
+    #[cfg(feature = "secrecy")]
+    #[test]
+    fn test_stringify_secret_types() {
+        use secrecy::{SecretBox, SecretString};
+
+        #[derive(InputObject)]
+        #[graphql(internal)]
+        #[allow(dead_code)]
+        struct Login {
+            password: SecretString,
+            pins: Option<std::collections::VecDeque<SecretBox<i32>>>,
+        }
+
+        // Without a static table.
+        #[derive(InputObject)]
+        #[graphql(internal, concrete(name = "Of", params(i32)))]
+        #[allow(dead_code)]
+        struct Of<T: InputType> {
+            key: MaybeUndefined<SecretString>,
+            value: T,
+        }
+
+        struct Query;
+
+        #[Object(internal)]
+        #[allow(unreachable_code, unused_variables)]
+        impl Query {
+            async fn value(&self, a: SecretString, b: Login, c: Of<i32>) -> i32 {
+                todo!()
+            }
+        }
+
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        let query =
+            r#"{ value(a: "x", b: { password: "x", pins: [1] }, c: { key: "x", value: 1 }) }"#;
+        let text = schema
+            .registry()
+            .stringify_exec_doc(&Default::default(), &parse_query(query).unwrap())
+            .unwrap();
+        assert_eq!(
+            text,
+            r#"query { value(a: "<secret>", b: {password: "<secret>", pins: "<secret>"}, c: {key: "<secret>", value: 1}) }"#
+        );
     }
 }

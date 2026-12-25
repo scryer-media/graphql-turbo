@@ -228,6 +228,11 @@ fn strings() {
         (r#""a\nb\nc""#, "a\nb\nc"),
         (r#""\u0041\u00e6\u2A1a!""#, "A\u{e6}\u{2A1A}!"),
         (r#""\uD7FF\uE000\u0000""#, "\u{D7FF}\u{E000}\0"),
+        (
+            r#""\u{41}\u{1F600}\u{0010ffff}\u{0}!""#,
+            "A\u{1f600}\u{10ffff}\0!",
+        ),
+        (r#""\uD83D\uDE00\ud83d\ude00!""#, "\u{1f600}\u{1f600}!"),
         (r#""'""#, "'"),
     ] {
         assert_eq!(value(text), Value::String(expected.into()), "{text}");

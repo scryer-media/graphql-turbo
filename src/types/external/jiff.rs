@@ -8,9 +8,10 @@ use jiff::{
 use crate::{
     DateError, DateTimeError, DurationError, InputValueError, InputValueResult, JsonWriter,
     LocalTime, LocalTimeError, Scalar, ScalarType, Value,
+    resolver_utils::{Returned, View},
     types::{
         duration::signed_duration,
-        native::{checked_short, native_scalar, parse_as, returned_short},
+        native::{InlineText, ShortScalar, checked_short, native_scalar, parse_as, returned_short},
     },
 };
 
@@ -255,6 +256,14 @@ impl ScalarType for Span {
     fn write_json(&self, out: &mut JsonWriter) {
         out.display(self);
     }
+
+    // It takes 64 bytes, and its text seldom more than 22.
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
+        Returned::view(match InlineText::of(&self) {
+            Some(text) => View::short(ShortScalar::Text(text)),
+            None => View::value(ScalarType::to_value(&self)),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -367,6 +376,31 @@ mod tests {
         // `jiff` itself reads the first two.
         for text in ["1 year 2 months", "2h30m", "", "90", "01:00:00"] {
             assert!(<Span as ScalarType>::parse(text.into()).is_err(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_span_of_any_length_is_returned() {
+        use crate::{EmptyMutation, EmptySubscription, Object, Schema, value};
+
+        struct Query;
+
+        #[Object(internal)]
+        impl Query {
+            async fn span(&self, of: Span) -> Span {
+                of
+            }
+        }
+
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        for text in [
+            "PT0S",
+            "P1Y2M10DT12H30M59.123S",
+            "P1Y2M10DT12H30M59.1234S",
+            "-P1999Y11M3W30DT23H59M59.999999999S",
+        ] {
+            let response = schema.execute(format!(r#"{{ span(of: "{text}") }}"#)).await;
+            assert_eq!(response.data, value!({ "span": text }), "{response:?}");
         }
     }
 

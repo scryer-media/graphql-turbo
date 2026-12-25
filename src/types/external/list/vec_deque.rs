@@ -9,6 +9,9 @@ use crate::{
 impl<T: InputType> InputType for VecDeque<T> {
     type RawValueType = Self;
 
+    const TYPE_REF: registry::TypeRef =
+        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)
     }

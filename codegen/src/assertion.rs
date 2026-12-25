@@ -40,6 +40,23 @@ pub fn assert_kind(
     }
 }
 
+/// An item that does not compile if `ty` is no input type. `generics` are with
+/// their angle brackets.
+pub fn assert_also_input(
+    crate_name: &syn::Path,
+    generics: &TokenStream,
+    ty: &TokenStream,
+    where_clause: &TokenStream,
+) -> TokenStream {
+    quote! {
+        const _: () = {
+            fn _assert #generics () #where_clause {
+                #crate_name::assertions::also_input::<#ty>();
+            }
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use syn::parse_quote;

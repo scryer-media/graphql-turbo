@@ -40,6 +40,11 @@ pub trait InputType: Send + Sync + Sized {
     /// `Option<i32>::RawValueType` is `i32`.
     type RawValueType: ?Sized;
 
+    /// Whether the items of a list are in the order of the request. Those of a set
+    /// are not.
+    #[doc(hidden)]
+    const HAS_ORDER: bool = true;
+
     /// Type the name.
     #[cfg(feature = "resolvers")]
     fn type_name() -> Cow<'static, str>;

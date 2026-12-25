@@ -1,15 +1,19 @@
 use std::{
     borrow::Cow,
+    collections::BTreeMap,
     fmt::{self, Display, Formatter},
-    sync::OnceLock,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use regex::Regex;
 
-use super::refuse;
+use super::{Message, Text, refuse};
 use crate::{ErrorCode, InputType, InputValueError, error::InputErrorParts};
 
 /// A regular expression that is compiled once.
+///
+/// It is searched for in the text: `[a-z]+` takes `123abc!`. One for the whole
+/// text is written with `^` and `$`: `^[a-z]+$`.
 ///
 /// The `regex` validator makes one for each place it is written in. For a scalar
 /// of a dynamic schema, [`compile`](Self::compile) one before the schema is built.
@@ -31,7 +35,7 @@ use crate::{ErrorCode, InputType, InputValueError, error::InputErrorParts};
 #[derive(Debug)]
 pub struct Pattern {
     text: Cow<'static, str>,
-    compiled: OnceLock<Result<Regex, PatternError>>,
+    compiled: OnceLock<Result<Arc<Regex>, PatternError>>,
 }
 
 impl Pattern {
@@ -57,7 +61,7 @@ impl Pattern {
         let regex = compile(&text)?;
         Ok(Self {
             text,
-            compiled: OnceLock::from(Ok(regex)),
+            compiled: OnceLock::from(Ok(Arc::new(regex))),
         })
     }
 
@@ -67,15 +71,20 @@ impl Pattern {
         &self.text
     }
 
-    /// Whether it matches a part of `text`. A pattern for all of it begins with
-    /// `^` and ends with `$`.
+    /// Whether a part of `text` matches it.
     #[must_use]
     pub fn is_match(&self, text: &str) -> bool {
         self.get().is_ok_and(|regex| regex.is_match(text))
     }
 
     fn get(&self) -> Result<&Regex, &PatternError> {
-        self.compiled.get_or_init(|| compile(&self.text)).as_ref()
+        self.compiled
+            .get_or_init(|| match checked(&self.text) {
+                Some(regex) => Ok(regex),
+                None => compile(&self.text).map(Arc::new),
+            })
+            .as_ref()
+            .map(Arc::as_ref)
     }
 
     fn check(&self, text: &str, type_name: super::TypeName) -> Result<(), Box<InputErrorParts>> {
@@ -85,20 +94,52 @@ impl Pattern {
             Ok(_) => Err(refuse(
                 type_name,
                 ErrorCode::ValuePatternMismatch,
-                &format_args!("value doesn't match expected format '{pattern}'"),
+                Message::Without(&format_args!(
+                    "value doesn't match expected format '{pattern}'"
+                )),
                 [("pattern", pattern.into())],
             )),
             Err(err) => Err(refuse(
                 type_name,
                 ErrorCode::InternalServerError,
-                &format_args!("the pattern '{pattern}' is not valid{err}"),
+                Message::Without(&format_args!("the pattern '{pattern}' is not valid{err}")),
                 [],
             )),
         }
     }
 }
 
-pub(crate) fn compile(pattern: &str) -> Result<Regex, PatternError> {
+/// The patterns that the check of a schema compiled, by their text: the places
+/// that use them take them from here, so that no request compiles one.
+///
+/// Only patterns of the `regex` validator get here, so it is as large as the
+/// source of the program makes it.
+static CHECKED: Mutex<BTreeMap<Box<str>, Arc<Regex>>> = Mutex::new(BTreeMap::new());
+
+fn checked(pattern: &str) -> Option<Arc<Regex>> {
+    CHECKED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(pattern)
+        .cloned()
+}
+
+/// Compiles the pattern of a validator and keeps it for the first value.
+pub(crate) fn check_pattern(pattern: &str) -> Result<(), PatternError> {
+    if checked(pattern).is_none() {
+        let regex = Arc::new(compile(pattern)?);
+        CHECKED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(pattern.into())
+            .or_insert(regex);
+    }
+    Ok(())
+}
+
+// `RegexBuilder` has nothing that makes a pattern cheaper without a change of
+// what it matches: the memory it can limit is taken as it is used.
+fn compile(pattern: &str) -> Result<Regex, PatternError> {
     Regex::new(pattern).map_err(|err| PatternError::of(pattern, &err))
 }
 
@@ -172,17 +213,20 @@ impl Display for PatternError {
 
 impl std::error::Error for PatternError {}
 
-/// Checks that a string has a part that matches `pattern`.
+/// Checks that a part of a string matches `pattern`.
+///
+/// The pattern is searched for: `[a-z]+` takes `123abc!`, as one letter is
+/// enough. A rule for the whole value is `^[a-z]+$`.
 ///
 /// # Errors
 ///
 /// [`ErrorCode::ValuePatternMismatch`] if it does not.
-pub fn regex<T: AsRef<str> + InputType>(
+pub fn regex<T: Text + ?Sized>(
     value: &T,
     pattern: &Pattern,
-) -> Result<(), InputValueError<T>> {
+) -> Result<(), InputValueError<T::Input>> {
     pattern
-        .check(value.as_ref(), T::type_name)
+        .check(value.text(), T::Input::type_name)
         .map_err(InputValueError::from_parts)
 }
 
@@ -198,6 +242,39 @@ mod tests {
         assert!(regex(&"abc".to_string(), &digits).is_err());
         let whole = Pattern::new("^[0-9]+$");
         assert!(regex(&"abc123xyz".to_string(), &whole).is_err());
+    }
+
+    #[test]
+    fn a_checked_pattern_is_not_compiled_again() {
+        const TEXT: &str = "^checked once$";
+        let before = Pattern::new(TEXT);
+        assert!(before.is_match("checked once"));
+        check_pattern(TEXT).expect("it is valid");
+        check_pattern(TEXT).expect("it is valid");
+        let (one, other) = (Pattern::new(TEXT), Pattern::new(TEXT));
+        let regex = |pattern: &Pattern| std::ptr::from_ref(pattern.get().expect("it is valid"));
+        assert_eq!(regex(&one), regex(&other));
+        assert_ne!(regex(&one), regex(&before));
+
+        check_pattern("(").expect_err("it is not valid");
+        assert!(checked("(").is_none());
+    }
+
+    #[test]
+    fn classes_of_unicode_are_there() {
+        for (pattern, text) in [
+            (r"^[\p{L}\p{N}_-]+$", "žluťoučký-kůň_7"),
+            (r"^\w+$", "žluť"),
+            (r"^\p{Greek}+$", "αβγ"),
+            (r"^\p{Alphabetic}+$", "日本"),
+            ("(?i)^Ž$", "ž"),
+            (r"^\p{Age:6.0}$", "ž"),
+            (r"^\p{gcb=Extend}$", "\u{301}"),
+            (r"\bkůň\b", "žluťoučký kůň"),
+        ] {
+            let pattern = Pattern::compile(pattern).expect(pattern);
+            assert!(pattern.is_match(text), "{}: {text}", pattern.as_str());
+        }
     }
 
     #[test]

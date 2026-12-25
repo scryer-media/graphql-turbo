@@ -127,6 +127,8 @@ pub struct CredentialsInput {
 }
 ```
 
+It is `<secret>` in a log and in an error. With the feature `secrecy`, a field of the type `SecretString` or `SecretBox` is redacted without the directive.
+
 ## Flattening fields
 
 You can add `#[graphql(flatten)]` to a field to inline keys from the field type into it's parent. For example:

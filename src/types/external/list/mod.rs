@@ -8,7 +8,9 @@ mod vec_deque;
 
 use std::borrow::Cow;
 
-use crate::{InputType, InputValueError, Value, error::InputErrorParts, registry::Registry};
+use crate::{
+    InputType, InputValueError, PathSegment, Value, error::InputErrorParts, registry::Registry,
+};
 
 // Every list type has a copy of its methods per type of item, in the crates
 // that use it. What does not depend on the item is here, so it has none.
@@ -71,7 +73,15 @@ fn for_each_item(
     parse: &mut dyn FnMut(Value) -> Result<(), Box<InputErrorParts>>,
 ) -> Result<(), Box<InputErrorParts>> {
     match value.unwrap_or_default() {
-        Value::List(values) => values.into_iter().try_for_each(parse),
+        Value::List(values) => values
+            .into_iter()
+            .enumerate()
+            .try_for_each(|(index, value)| {
+                parse(value).map_err(|mut parts| {
+                    parts.push_step(PathSegment::Index(index));
+                    parts
+                })
+            }),
         Value::Null => Err(InputErrorParts::expected_type(list_name, Value::Null)),
         value => parse(value),
     }
