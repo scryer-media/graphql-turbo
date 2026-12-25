@@ -3,11 +3,14 @@
 //! directives, flattened fields, docs from `include_str!` and the like) keeps
 //! its generated `create_type_info`.
 
-use proc_macro2::{Span, TokenStream, TokenTree};
-use quote::quote;
-use syn::{Attribute, Expr, ExprLit, Ident, Lifetime, Lit, Meta, Type, visit_mut::VisitMut};
+use proc_macro2::{Group, Span, TokenStream, TokenTree};
+use quote::{ToTokens, quote};
+use syn::{Attribute, Expr, ExprLit, Ident, Lit, Meta, Type};
 
-use crate::args::{self, CacheControl};
+use crate::{
+    args::{self, CacheControl},
+    utils::with_lifetimes,
+};
 
 /// The arguments of a field: `InputValueDesc`s, or `None` when one cannot be
 /// static. Each comes with its GraphQL name.
@@ -21,9 +24,9 @@ pub fn args<'a>(
             if !arg.directives.is_empty() {
                 return None;
             }
-            let ty = static_type(ty, self_ty)?;
             let default =
-                crate::utils::generate_default(&arg.default, &arg.default_with, &ty).ok()?;
+                crate::utils::generate_default(&arg.default, &arg.default_with, ty).ok()?;
+            let ty = static_type(ty, self_ty)?;
             input_value(
                 crate_name,
                 &InputValue {
@@ -67,49 +70,42 @@ pub fn doc_literal(attrs: &[Attribute]) -> Result<Option<String>, ()> {
     Ok(any.then(|| combined.trim().to_string()))
 }
 
-/// Rewrites a field's type for use in a static: every named lifetime becomes
-/// `'static` and `Self` becomes the type itself. `None` when the type cannot
-/// be named there (`impl Trait`, `_`, `Self::Assoc` and the like).
-pub fn static_type(ty: &Type, self_ty: Option<&Type>) -> Option<Type> {
-    struct Rewrite<'a> {
-        self_ty: Option<&'a Type>,
-        ok: bool,
-    }
-
-    impl VisitMut for Rewrite<'_> {
-        fn visit_lifetime_mut(&mut self, lifetime: &mut Lifetime) {
-            *lifetime = Lifetime::new("'static", Span::call_site());
-        }
-
-        fn visit_type_mut(&mut self, ty: &mut Type) {
-            match ty {
-                Type::ImplTrait(_) | Type::Infer(_) | Type::Macro(_) | Type::Verbatim(_) => {
-                    self.ok = false;
+/// The tokens of a field's type for use in a static: every named lifetime
+/// becomes `'static` and `Self` becomes the type itself. `None` when the type
+/// cannot be named there (`impl Trait`, `_`, a macro, `Self::Assoc`).
+pub fn static_type(ty: &Type, self_ty: Option<&Type>) -> Option<TokenStream> {
+    fn rewrite(tokens: TokenStream, self_ty: &Option<TokenStream>) -> Option<TokenStream> {
+        let mut new = TokenStream::new();
+        let mut tokens = tokens.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            match &token {
+                TokenTree::Group(group) => {
+                    let mut inner =
+                        Group::new(group.delimiter(), rewrite(group.stream(), self_ty)?);
+                    inner.set_span(group.span());
+                    new.extend([TokenTree::Group(inner)]);
+                    continue;
                 }
-                Type::Path(path)
-                    if path.qself.is_none()
-                        && path
-                            .path
-                            .segments
-                            .first()
-                            .is_some_and(|s| s.ident == "Self") =>
-                {
-                    match self.self_ty {
-                        Some(self_ty) if path.path.segments.len() == 1 => {
-                            *ty = self_ty.clone();
-                        }
-                        _ => self.ok = false,
+                TokenTree::Ident(ident) if ident == "Self" => {
+                    let is_path =
+                        matches!(tokens.peek(), Some(TokenTree::Punct(it)) if it.as_char() == ':');
+                    if is_path {
+                        return None;
                     }
+                    new.extend(self_ty.clone()?);
+                    continue;
                 }
-                _ => syn::visit_mut::visit_type_mut(self, ty),
+                TokenTree::Ident(ident) if ident == "impl" || ident == "_" => return None,
+                TokenTree::Punct(punct) if punct.as_char() == '!' => return None,
+                _ => {}
             }
+            new.extend([token]);
         }
+        Some(new)
     }
 
-    let mut ty = ty.clone();
-    let mut rewrite = Rewrite { self_ty, ok: true };
-    rewrite.visit_type_mut(&mut ty);
-    rewrite.ok.then_some(ty)
+    let ty = with_lifetimes(ty.to_token_stream(), "static");
+    rewrite(ty, &self_ty.map(ToTokens::to_token_stream))
 }
 
 /// Whether tokens mention `Self`, which a static cannot name.
@@ -186,7 +182,7 @@ pub fn visible(visible: &Option<args::Visible>) -> Option<TokenStream> {
 }
 
 /// `TypeRef` of a type as an output or input type.
-pub fn type_ref(crate_name: &syn::Path, ty: &Type, input: bool) -> TokenStream {
+pub fn type_ref(crate_name: &syn::Path, ty: &TokenStream, input: bool) -> TokenStream {
     if input {
         quote!(<#ty as #crate_name::InputType>::TYPE_REF)
     } else {
@@ -215,7 +211,7 @@ pub fn type_ref_const(crate_name: &syn::Path, rust_name: &str, desc: TokenStream
 pub struct InputValue<'a> {
     pub name: &'a str,
     pub description: Option<&'a str>,
-    pub ty: &'a Type,
+    pub ty: &'a TokenStream,
     pub default: Option<TokenStream>,
     pub deprecation: &'a args::Deprecation,
     pub visible: &'a Option<args::Visible>,
@@ -297,7 +293,7 @@ pub fn input_value(crate_name: &syn::Path, value: &InputValue<'_>) -> Option<Tok
 pub struct Field<'a> {
     pub name: &'a str,
     pub description: Option<&'a str>,
-    pub ty: &'a Type,
+    pub ty: &'a TokenStream,
     pub args: Vec<TokenStream>,
     pub deprecation: &'a args::Deprecation,
     pub cache_control: &'a CacheControl,

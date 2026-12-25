@@ -1,7 +1,8 @@
-use darling::FromMeta;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use syn::{Expr, Lit, Result};
+
+use crate::attrs::{self, Error, FromMeta, attributes};
 
 #[derive(Clone)]
 pub enum Number {
@@ -10,11 +11,11 @@ pub enum Number {
 }
 
 impl FromMeta for Number {
-    fn from_value(value: &Lit) -> darling::Result<Self> {
+    fn from_value(value: &Lit) -> attrs::Result<Self> {
         match value {
             Lit::Int(n) => Ok(Number::I64(n.base10_parse::<i64>()?)),
             Lit::Float(n) => Ok(Number::F64(n.base10_parse::<f64>()?)),
-            _ => Err(darling::Error::unexpected_type("number")),
+            _ => Err(Error::unexpected_type("number")),
         }
     }
 }
@@ -28,32 +29,25 @@ impl ToTokens for Number {
     }
 }
 
-#[derive(FromMeta, Default, Clone)]
-pub struct Validators {
-    #[darling(default)]
-    multiple_of: Option<Number>,
-    #[darling(default)]
-    maximum: Option<Number>,
-    #[darling(default)]
-    minimum: Option<Number>,
-    #[darling(default)]
-    max_length: Option<usize>,
-    #[darling(default)]
-    min_length: Option<usize>,
-    #[darling(default)]
-    max_items: Option<usize>,
-    #[darling(default)]
-    min_items: Option<usize>,
-    #[darling(default)]
-    chars_max_length: Option<usize>,
-    #[darling(default)]
-    chars_min_length: Option<usize>,
-    #[darling(default)]
-    regex: Option<String>,
-    #[darling(default, multiple)]
-    custom: Vec<Expr>,
-    #[darling(default)]
-    list: bool,
+attributes! {
+    #[derive(Default, Clone)]
+    pub struct Validators from list
+    one {
+        multiple_of: Option<Number>,
+        maximum: Option<Number>,
+        minimum: Option<Number>,
+        max_length: Option<usize>,
+        min_length: Option<usize>,
+        max_items: Option<usize>,
+        min_items: Option<usize>,
+        chars_max_length: Option<usize>,
+        chars_min_length: Option<usize>,
+        regex: Option<String>,
+        list: bool,
+    }
+    many {
+        custom: Expr,
+    }
 }
 
 impl Validators {

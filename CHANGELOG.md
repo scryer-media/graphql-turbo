@@ -63,6 +63,18 @@ Changes made to that work since are listed in the sections below.
   too, with a few lines for each field, and the messages of a subscription are
   answered there. A crate with a large schema compiles less than
   half of the LLVM IR it did.
+- The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
+  `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
+  are gone.
+- The macros find the name that a crate has for `graphql-turbo` in the arguments
+  of the compiler, no longer in its manifest. A crate that renames the dependency
+  has to change nothing. Where a language server runs the macros without these
+  arguments, they expect `graphql_turbo`: `extern crate async_graphql as
+  graphql_turbo;` in the root of the crate gives a dependency that is called
+  `async-graphql` this name as well. `crate = "path"` works as before.
+- Errors about the arguments of a macro no longer say which of several nested
+  arguments they are in. They point at it.
+- `static_assertions_next` is not exported any more.
 
 What a crate that implements the traits of the library itself has to change:
 

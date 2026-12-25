@@ -1,32 +1,43 @@
-use std::collections::BTreeSet;
-
-use darling::FromMeta;
-use proc_macro2::{Literal, Span, TokenStream};
+use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::{
-    Attribute, Error, Expr, ExprLit, ExprPath, FnArg, Ident, ImplItemFn, Lifetime, Lit, LitStr,
-    Meta, Pat, PatIdent, Type, TypeGroup, TypeParamBound, TypeReference, parse_quote,
-    visit::Visit,
-    visit_mut::{self, VisitMut},
+    Attribute, Error, Expr, ExprLit, FnArg, Ident, ImplItemFn, Lit, LitStr, Meta, Pat, PatIdent,
+    Type, TypeGroup, TypeParamBound, TypeReference, ext::IdentExt, parse_quote,
 };
-use thiserror::Error;
 
-use crate::args::{self, Deprecation, TypeDirectiveLocation, Visible};
+use crate::{
+    args::{
+        self, DefaultValue, Deprecation, RenameRule, RenameRuleExt, RenameTarget,
+        TypeDirectiveLocation, Visible,
+    },
+    attrs::{self, FromMeta},
+};
 
-#[derive(Error, Debug)]
+#[derive(Debug)]
 pub enum GeneratorError {
-    #[error("{0}")]
-    Syn(#[from] syn::Error),
+    /// What a macro is put on is wrong.
+    Item(syn::Error),
+    /// The arguments of a macro are wrong.
+    Arguments(attrs::Error),
+}
 
-    #[error("{0}")]
-    Darling(#[from] darling::Error),
+impl From<syn::Error> for GeneratorError {
+    fn from(err: syn::Error) -> Self {
+        GeneratorError::Item(err)
+    }
+}
+
+impl From<attrs::Error> for GeneratorError {
+    fn from(err: attrs::Error) -> Self {
+        GeneratorError::Arguments(err)
+    }
 }
 
 impl GeneratorError {
     pub fn write_errors(self) -> TokenStream {
         match self {
-            GeneratorError::Syn(err) => err.to_compile_error(),
-            GeneratorError::Darling(err) => err.write_errors(),
+            GeneratorError::Item(err) => err.to_compile_error(),
+            GeneratorError::Arguments(err) => err.write_errors(),
         }
     }
 }
@@ -153,7 +164,7 @@ fn generate_default_with(lit: &LitStr) -> GeneratorResult<TokenStream> {
     let str = lit.value();
     let tokens: TokenStream = str
         .parse()
-        .map_err(|err| GeneratorError::Syn(syn::Error::from(err)))?;
+        .map_err(|err| GeneratorError::Item(syn::Error::from(err)))?;
     Ok(quote! { (#tokens) })
 }
 
@@ -239,25 +250,64 @@ pub fn visible_fn(visible: &Option<Visible>) -> TokenStream {
     }
 }
 
-pub fn parse_complexity_expr(expr: Expr) -> GeneratorResult<(BTreeSet<String>, Expr)> {
-    #[derive(Default)]
-    struct VisitComplexityExpr {
-        variables: BTreeSet<String>,
-    }
+/// Whether tokens mention a name.
+fn mentions(tokens: TokenStream, name: &Ident) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == *name,
+        TokenTree::Group(group) => mentions(group.stream(), name),
+        _ => false,
+    })
+}
 
-    impl<'a> Visit<'a> for VisitComplexityExpr {
-        fn visit_expr_path(&mut self, i: &'a ExprPath) {
-            if let Some(ident) = i.path.get_ident()
-                && ident != "child_complexity"
-            {
-                self.variables.insert(ident.to_string());
-            }
+/// An argument that an expression for the complexity of a field may use.
+pub struct ComplexityArg<'a> {
+    pub ident: &'a Ident,
+    pub ty: &'a Type,
+    pub name: Option<&'a str>,
+    pub default: &'a Option<DefaultValue>,
+    pub default_with: &'a Option<LitStr>,
+}
+
+/// The function that says how complex a field is. It reads the arguments that
+/// its expression mentions.
+pub fn gen_complexity<'a>(
+    complexity: Option<&Expr>,
+    args: impl IntoIterator<Item = ComplexityArg<'a>>,
+    rename_args: Option<RenameRule>,
+) -> GeneratorResult<TokenStream> {
+    let Some(complexity) = complexity else {
+        return Ok(quote!(::std::option::Option::None));
+    };
+    let mut read_args = Vec::new();
+    for ComplexityArg {
+        ident,
+        ty,
+        name,
+        default,
+        default_with,
+    } in args
+    {
+        if !mentions(complexity.to_token_stream(), ident) {
+            continue;
         }
+        let default = match generate_default(default, default_with, ty)? {
+            Some(default) => quote!(::std::option::Option::Some(|| -> #ty { #default })),
+            None => quote!(::std::option::Option::None),
+        };
+        let name = match name {
+            Some(name) => name.to_owned(),
+            None => rename_args.rename(ident.unraw().to_string(), RenameTarget::Argument),
+        };
+        read_args.push(quote! {
+            let #ident: #ty = __ctx.param_value(__variables_definition, __field, #name, #default)?;
+        });
     }
-
-    let mut visit = VisitComplexityExpr::default();
-    visit.visit_expr(&expr);
-    Ok((visit.variables, expr))
+    Ok(quote! {
+        ::std::option::Option::Some(|__ctx, __variables_definition, __field, child_complexity| {
+            #(#read_args)*
+            ::std::result::Result::Ok(#complexity)
+        })
+    })
 }
 
 pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> TokenStream {
@@ -350,13 +400,33 @@ pub fn extract_input_args<T: FromMeta + Default>(
     Ok(args)
 }
 
-pub struct RemoveLifetime;
+/// The tokens of a type with other lifetimes: `'_`, or whatever `lifetime` is.
+pub fn with_lifetimes(ty: TokenStream, lifetime: &str) -> TokenStream {
+    let mut after_quote = false;
+    ty.into_iter()
+        .map(|token| {
+            let is_lifetime = std::mem::take(&mut after_quote);
+            match token {
+                TokenTree::Ident(ident) if is_lifetime => Ident::new(lifetime, ident.span()).into(),
+                TokenTree::Group(group) => {
+                    let inner = with_lifetimes(group.stream(), lifetime);
+                    let mut new = Group::new(group.delimiter(), inner);
+                    new.set_span(group.span());
+                    new.into()
+                }
+                token => {
+                    after_quote =
+                        matches!(&token, TokenTree::Punct(punct) if punct.as_char() == '\'');
+                    token
+                }
+            }
+        })
+        .collect()
+}
 
-impl VisitMut for RemoveLifetime {
-    fn visit_lifetime_mut(&mut self, i: &mut Lifetime) {
-        i.ident = Ident::new("_", Span::call_site());
-        visit_mut::visit_lifetime_mut(self, i);
-    }
+/// A type whose lifetimes are left to the compiler.
+pub fn without_lifetimes(ty: &impl ToTokens) -> TokenStream {
+    with_lifetimes(ty.to_token_stream(), "_")
 }
 
 pub fn gen_directive_calls(
@@ -385,7 +455,7 @@ fn extract_directive_call_path(directive: &Expr) -> Option<syn::Path> {
         && let Expr::Path(ref expr) = *expr.func
     {
         let mut path = expr.path.clone();
-        if path.segments.pop()?.value().ident != "apply" {
+        if path.segments.pop()?.ident != "apply" {
             return None;
         }
 

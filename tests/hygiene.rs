@@ -5,7 +5,6 @@
 use ::graphql_turbo::{self, InputValueResult, ScalarType, Value};
 use ::serde::{Deserialize, Serialize};
 // TODO: remove this: https://github.com/nvzqz/static-assertions-rs/issues/37
-use ::std::marker::Sized;
 
 struct MyObject;
 #[graphql_turbo::Object]

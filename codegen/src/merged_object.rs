@@ -1,4 +1,4 @@
-use darling::ast::Data;
+use crate::attrs::Data;
 use proc_macro2::Span;
 use proc_macro2::TokenStream;
 use quote::quote;

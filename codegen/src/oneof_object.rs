@@ -1,4 +1,4 @@
-use darling::ast::{Data, Style};
+use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, Type};

@@ -1,20 +1,21 @@
 use std::collections::HashSet;
 
-use darling::ast::{Data, Style};
+use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
 use proc_macro2::{Ident, Span};
 use quote::quote;
-use syn::{Error, Type, visit_mut::VisitMut};
+use syn::{Error, Type};
 
 use crate::{
     args::{
         self, InterfaceField, InterfaceFieldArgument, RenameRuleExt, RenameTarget,
         TypeDirectiveLocation,
     },
+    assertion::{TypeKind, assert_kind},
     output_type::OutputType,
     utils::{
-        GeneratorResult, RemoveLifetime, gen_deprecation, gen_directive_calls, generate_default,
-        get_crate_path, get_rustdoc, visible_fn,
+        GeneratorResult, gen_deprecation, gen_directive_calls, generate_default, get_crate_path,
+        get_rustdoc, visible_fn, without_lifetimes,
     },
 };
 
@@ -142,17 +143,21 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
 
         if let Type::Path(p) = ty {
             // This validates that the field type wasn't already used
-            if !enum_items.insert(p) {
+            if !enum_items.insert(quote!(#p).to_string()) {
                 return Err(
                     Error::new_spanned(ty, "This type already used in another variant").into(),
                 );
             }
 
-            let mut assert_ty = p.clone();
-            RemoveLifetime.visit_type_path_mut(&mut assert_ty);
+            let assertion = assert_kind(
+                &crate_name,
+                &quote!(#(#type_params_with_bounds),*),
+                &without_lifetimes(p),
+                TypeKind::InterfaceMember,
+            );
 
             type_into_impls.push(quote! {
-                #crate_name::static_assertions_next::assert_impl!(for(#(#type_params_with_bounds),*) #assert_ty: (#crate_name::ObjectType) | (#crate_name::InterfaceType));
+                #assertion
 
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics ::std::convert::From<#p> for #ident #ty_generics #where_clause {

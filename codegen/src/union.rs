@@ -1,15 +1,16 @@
 use core::panic;
 use std::collections::HashSet;
 
-use darling::ast::{Data, Style};
+use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, LifetimeParam, Type, visit::Visit, visit_mut::VisitMut};
+use syn::{Error, Type};
 
 use crate::{
     args::{self, RenameTarget},
+    assertion::{TypeKind, assert_kind},
     static_desc,
-    utils::{GeneratorResult, RemoveLifetime, get_crate_path, get_rustdoc, visible_fn},
+    utils::{GeneratorResult, get_crate_path, get_rustdoc, visible_fn, without_lifetimes},
 };
 
 pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
@@ -95,7 +96,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
 
         if matches!(ty, Type::Path(_) | Type::Macro(_)) {
             // This validates that the field type wasn't already used
-            if !enum_items.insert(ty) {
+            if !enum_items.insert(quote!(#ty).to_string()) {
                 return Err(
                     Error::new_spanned(ty, "This type is already used in another variant").into(),
                 );
@@ -103,32 +104,27 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
 
             enum_names.push(enum_name);
 
-            let mut assert_ty = ty.clone();
-            RemoveLifetime.visit_type_mut(&mut assert_ty);
-
-            if !variant.flatten {
-                type_into_impls.push(quote! {
-                    #crate_name::static_assertions_next::assert_impl!(for(#(#type_params),*) #assert_ty: #crate_name::ObjectType);
-
-                    #[allow(clippy::all, clippy::pedantic)]
-                    impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
-                        fn from(obj: #ty) -> Self {
-                            #ident::#enum_name(obj)
-                        }
-                    }
-                });
+            let kind = if variant.flatten {
+                TypeKind::Union
             } else {
-                type_into_impls.push(quote! {
-                    #crate_name::static_assertions_next::assert_impl!(for(#(#type_params),*) #assert_ty: #crate_name::UnionType);
+                TypeKind::Object
+            };
+            let assertion = assert_kind(
+                &crate_name,
+                &quote!(#(#type_params),*),
+                &without_lifetimes(ty),
+                kind,
+            );
+            type_into_impls.push(quote! {
+                #assertion
 
-                    #[allow(clippy::all, clippy::pedantic)]
-                    impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
-                        fn from(obj: #ty) -> Self {
-                            #ident::#enum_name(obj)
-                        }
+                #[allow(clippy::all, clippy::pedantic)]
+                impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
+                    fn from(obj: #ty) -> Self {
+                        #ident::#enum_name(obj)
                     }
-                });
-            }
+                }
+            });
 
             lazy_types.push(LazyType {
                 ty: ty.clone(),
@@ -283,20 +279,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
     } else {
         let mut code = Vec::new();
 
-        #[derive(Default)]
-        struct GetLifetimes<'a> {
-            lifetimes: Vec<&'a LifetimeParam>,
-        }
-
-        impl<'a> Visit<'a> for GetLifetimes<'a> {
-            fn visit_lifetime_param(&mut self, i: &'a LifetimeParam) {
-                self.lifetimes.push(i);
-            }
-        }
-
-        let mut visitor = GetLifetimes::default();
-        visitor.visit_generics(&union_args.generics);
-        let lifetimes = visitor.lifetimes;
+        let lifetimes: Vec<_> = union_args.generics.lifetimes().collect();
 
         let type_lifetimes = if !lifetimes.is_empty() {
             Some(quote!(#(#lifetimes,)*))

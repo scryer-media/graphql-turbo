@@ -1,8 +1,9 @@
 #![allow(clippy::diverging_sub_expression)]
 #![allow(dead_code)]
 
+use std::marker::PhantomData;
+
 use graphql_turbo::*;
-use static_assertions_next::_core::marker::PhantomData;
 
 #[derive(SimpleObject)]
 #[graphql(getters)]

@@ -1,10 +1,11 @@
-use darling::ast::Data;
+use crate::attrs::Data;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, ext::IdentExt};
 
 use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
+    assertion::{TypeKind, assert_kind},
     static_desc,
     utils::{
         GeneratorResult, gen_deprecation, gen_directive_calls, generate_default, get_crate_path,
@@ -141,13 +142,16 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
             static_fields = None;
             flatten_fields.push((ident, ty));
 
-            let assert_generics = (!object_args.generics.params.is_empty()).then(|| {
-                let generics_list = &object_args.generics.params;
-                quote! { for(#generics_list) }
-            });
+            let params = &object_args.generics.params;
+            let assertion = assert_kind(
+                &crate_name,
+                &quote!(#params),
+                &quote!(#ty),
+                TypeKind::InputObject,
+            );
 
             schema_fields.push(quote! {
-                #crate_name::static_assertions_next::assert_impl!(#assert_generics #ty: #crate_name::InputObjectType);
+                #assertion
                 <#ty as  #crate_name::InputType>::create_type_info(registry);
                 if let #crate_name::registry::MetaType::InputObject { input_fields, .. } =
                     registry.create_fake_input_type::<#ty>() {
@@ -251,9 +255,8 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                 .is_empty()
                 .then(|| {
                     let description = static_desc::doc_literal(&field.attrs).ok()?;
+                    let default = generate_default(&field.default, &field.default_with, ty).ok()?;
                     let ty = static_desc::static_type(ty, Some(&self_type))?;
-                    let default =
-                        generate_default(&field.default, &field.default_with, &ty).ok()?;
                     static_desc::input_value(
                         &crate_name,
                         &static_desc::InputValue {

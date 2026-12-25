@@ -1,9 +1,9 @@
 use std::str::FromStr;
 
-use darling::ast::Data;
+use crate::attrs::Data;
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, Ident, LifetimeParam, Path, Type, ext::IdentExt, visit::Visit};
+use syn::{Error, Ident, Path, Type, ext::IdentExt};
 
 use crate::{
     args::{
@@ -12,12 +12,11 @@ use crate::{
     static_desc,
     table::{Guard, ObjectImpl, Table},
     utils::{
-        GeneratorResult, gen_deprecation, gen_directive_calls, get_crate_path, get_rustdoc,
-        is_option_type, parse_complexity_expr, visible_fn,
+        GeneratorResult, gen_complexity, gen_deprecation, gen_directive_calls, get_crate_path,
+        get_rustdoc, is_option_type, visible_fn,
     },
 };
 
-#[derive(Debug)]
 struct DerivedFieldMetadata {
     ident: Ident,
     into: Type,
@@ -237,16 +236,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             TypeDirectiveLocation::FieldDefinition,
         );
 
-        let complexity = if let Some(complexity) = &field.complexity {
-            let (_, expr) = parse_complexity_expr(complexity.clone())?;
-            quote! {
-                ::std::option::Option::Some(|__ctx, __variables_definition, __field, child_complexity| {
-                    ::std::result::Result::Ok(#expr)
-                })
-            }
-        } else {
-            quote! { ::std::option::Option::None }
-        };
+        let complexity = gen_complexity(field.complexity.as_ref(), [], None)?;
 
         if let Some(fields) = &mut static_fields {
             let desc =
@@ -635,20 +625,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     } else {
         let mut code = Vec::new();
 
-        #[derive(Default)]
-        struct GetLifetimes<'a> {
-            lifetimes: Vec<&'a LifetimeParam>,
-        }
-
-        impl<'a> Visit<'a> for GetLifetimes<'a> {
-            fn visit_lifetime_param(&mut self, i: &'a LifetimeParam) {
-                self.lifetimes.push(i);
-            }
-        }
-
-        let mut visitor = GetLifetimes::default();
-        visitor.visit_generics(&object_args.generics);
-        let lifetimes = visitor.lifetimes;
+        let lifetimes: Vec<_> = object_args.generics.lifetimes().collect();
 
         let type_lifetimes = if !lifetimes.is_empty() {
             Some(quote!(#(#lifetimes,)*))

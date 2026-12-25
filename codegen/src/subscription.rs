@@ -10,9 +10,9 @@ use crate::{
     output_type::OutputType,
     table::{Arg, check, read_args},
     utils::{
-        GeneratorResult, extract_input_args, gen_deprecation, gen_directive_calls,
-        generate_default, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
-        parse_complexity_expr, parse_graphql_attrs, remove_graphql_attrs, visible_fn,
+        ComplexityArg, GeneratorResult, extract_input_args, gen_complexity, gen_deprecation,
+        gen_directive_calls, generate_default, get_cfg_attrs, get_crate_path, get_rustdoc,
+        get_type_path_and_name, parse_graphql_attrs, remove_graphql_attrs, visible_fn,
     },
 };
 
@@ -197,48 +197,17 @@ pub fn generate(
 
             let has_visible = !matches!(field.visible, None | Some(args::Visible::None));
             let visible = visible_fn(&field.visible);
-            let complexity = if let Some(complexity) = &field.complexity {
-                let (variables, expr) = parse_complexity_expr(complexity.clone())?;
-                let mut parse_args = Vec::new();
-                for variable in variables {
-                    if let Some((
-                        ident,
-                        ty,
-                        args::SubscriptionFieldArgument {
-                            name,
-                            default,
-                            default_with,
-                            ..
-                        },
-                    )) = args
-                        .iter()
-                        .find(|(pat_ident, _, _)| pat_ident.ident == variable)
-                    {
-                        let default = match generate_default(default, default_with, ty)? {
-                            Some(default) => {
-                                quote! { ::std::option::Option::Some(|| -> #ty { #default }) }
-                            }
-                            None => quote! { ::std::option::Option::None },
-                        };
-                        let name = name.clone().unwrap_or_else(|| {
-                            subscription_args
-                                .rename_args
-                                .rename(ident.ident.unraw().to_string(), RenameTarget::Argument)
-                        });
-                        parse_args.push(quote! {
-                            let #ident: #ty = __ctx.param_value(__variables_definition, __field, #name, #default)?;
-                        });
-                    }
-                }
-                quote! {
-                    Some(|__ctx, __variables_definition, __field, child_complexity| {
-                        #(#parse_args)*
-                        ::std::result::Result::Ok(#expr)
-                    })
-                }
-            } else {
-                quote! { ::std::option::Option::None }
-            };
+            let complexity = gen_complexity(
+                field.complexity.as_ref(),
+                args.iter().map(|(ident, ty, arg)| ComplexityArg {
+                    ident: &ident.ident,
+                    ty,
+                    name: arg.name.as_deref(),
+                    default: &arg.default,
+                    default_with: &arg.default_with,
+                }),
+                subscription_args.rename_args,
+            )?;
 
             let has_complexity = field.complexity.is_some();
             let has_directives = !field.directives.is_empty();

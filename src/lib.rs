@@ -171,6 +171,8 @@
 #[cfg(not(any(feature = "serde_json", feature = "sonic-rs")))]
 compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
 
+#[doc(hidden)]
+pub mod assertions;
 mod base;
 mod custom_directive;
 mod document_cache;
@@ -238,7 +240,6 @@ pub use resolver_utils::{ContainerType, EnumType, Output, ScalarType};
 pub use response::{BatchResponse, Response};
 pub use schema::{IntrospectionMode, Schema, SchemaBuilder, SchemaEnv};
 #[doc(hidden)]
-pub use static_assertions_next;
 pub use subscription::SubscriptionType;
 pub use types::*;
 pub use validation::{ValidationMode, ValidationResult, VisitorContext};

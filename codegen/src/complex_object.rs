@@ -10,13 +10,14 @@ use syn::{
 
 use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
+    assertion::{TypeKind, assert_kind},
     output_type::OutputType,
     static_desc,
     table::{Arg, Guard, Method, Table},
     utils::{
-        GeneratorResult, extract_input_args, gen_deprecation, gen_directive_calls,
-        generate_default, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
-        is_option_type, parse_complexity_expr, parse_graphql_attrs, remove_graphql_attrs,
+        ComplexityArg, GeneratorResult, extract_input_args, gen_complexity, gen_deprecation,
+        gen_directive_calls, generate_default, get_cfg_attrs, get_crate_path, get_rustdoc,
+        get_type_path_and_name, is_option_type, parse_graphql_attrs, remove_graphql_attrs,
         visible_fn,
     },
 };
@@ -163,13 +164,16 @@ pub fn generate(
                 );
                 let ty = ty.value_type();
 
-                let assert_generics = (!generics.params.is_empty()).then(|| {
-                    let generics_list = &generics.params;
-                    quote! { for(#generics_list) }
-                });
+                let params = &generics.params;
+                let assertion = assert_kind(
+                    &crate_name,
+                    &quote!(#params),
+                    &quote!(#ty),
+                    TypeKind::Object,
+                );
 
                 schema_fields.push(quote! {
-                    #crate_name::static_assertions_next::assert_impl!(#assert_generics #ty: #crate_name::ObjectType);
+                    #assertion
                     <#ty>::create_type_info(registry);
                     if let #crate_name::registry::MetaType::Object { fields: obj_fields, .. } =
                         registry.create_fake_output_type::<#ty>() {
@@ -372,48 +376,17 @@ pub fn generate(
             };
             let visible = visible_fn(&method_args.visible);
 
-            let complexity = if let Some(complexity) = &method_args.complexity {
-                let (variables, expr) = parse_complexity_expr(complexity.clone())?;
-                let mut parse_args = Vec::new();
-                for variable in variables {
-                    if let Some((
-                        ident,
-                        ty,
-                        args::Argument {
-                            name,
-                            default,
-                            default_with,
-                            ..
-                        },
-                    )) = args
-                        .iter()
-                        .find(|(pat_ident, _, _)| pat_ident.ident == variable)
-                    {
-                        let default = match generate_default(default, default_with, ty)? {
-                            Some(default) => {
-                                quote! { ::std::option::Option::Some(|| -> #ty { #default }) }
-                            }
-                            None => quote! { ::std::option::Option::None },
-                        };
-                        let name = name.clone().unwrap_or_else(|| {
-                            object_args
-                                .rename_args
-                                .rename(ident.ident.unraw().to_string(), RenameTarget::Argument)
-                        });
-                        parse_args.push(quote! {
-                            let #ident: #ty = __ctx.param_value(__variables_definition, __field, #name, #default)?;
-                        });
-                    }
-                }
-                quote! {
-                    Some(|__ctx, __variables_definition, __field, child_complexity| {
-                        #(#parse_args)*
-                        Ok(#expr)
-                    })
-                }
-            } else {
-                quote! { ::std::option::Option::None }
-            };
+            let complexity = gen_complexity(
+                method_args.complexity.as_ref(),
+                args.iter().map(|(ident, ty, arg)| ComplexityArg {
+                    ident: &ident.ident,
+                    ty,
+                    name: arg.name.as_deref(),
+                    default: &arg.default,
+                    default_with: &arg.default_with,
+                }),
+                object_args.rename_args,
+            )?;
 
             let mut field_sets = Vec::new();
             if has_field_desc {
