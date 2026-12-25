@@ -25,7 +25,7 @@ pub async fn test_subscription_ws_transport() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 
@@ -106,7 +106,7 @@ pub async fn test_subscription_ws_transport_with_token() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS)
         .on_connection_init(|value| async {
@@ -206,7 +206,7 @@ pub async fn test_subscription_ws_transport_error() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 
@@ -287,7 +287,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 
@@ -338,7 +338,7 @@ pub async fn test_query_over_websocket() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 
@@ -400,7 +400,7 @@ pub async fn test_start_before_connection_init() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 

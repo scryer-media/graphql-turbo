@@ -24,6 +24,29 @@ pub enum SchemaError {
     DuplicateType {
         /// The name.
         name: String,
+        /// The Rust types that have it, if the types are of Rust. It is one type
+        /// twice if that is, say, both an object and an input object.
+        rust_types: Option<[&'static str; 2]>,
+    },
+    /// A type has two fields, or enum values, of one name, a field has two such
+    /// arguments, or the schema two such directives.
+    Duplicate {
+        /// The second of them.
+        at: String,
+    },
+    /// A type is said twice to implement an interface.
+    DuplicateInterface {
+        /// The type.
+        at: String,
+        /// The interface.
+        interface: String,
+    },
+    /// A union has a member twice.
+    DuplicateMember {
+        /// The union.
+        at: String,
+        /// The member.
+        ty: String,
     },
     /// A type that the schema does not have is used.
     UnknownType {
@@ -179,7 +202,24 @@ pub enum SchemaError {
 impl Display for SchemaError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DuplicateType { name } => write!(f, "Type \"{name}\" already exists"),
+            Self::DuplicateType {
+                name,
+                rust_types: None,
+            } => write!(f, "Type \"{name}\" already exists"),
+            Self::DuplicateType {
+                name,
+                rust_types: Some([first, second]),
+            } => write!(
+                f,
+                "Type \"{name}\" already exists: `{first}` and `{second}` have the same name"
+            ),
+            Self::Duplicate { at } => write!(f, "\"{at}\" already exists"),
+            Self::DuplicateInterface { at, interface } => {
+                write!(f, "\"{at}\" already implements \"{interface}\"")
+            }
+            Self::DuplicateMember { at, ty } => {
+                write!(f, "Union \"{at}\" already has the member \"{ty}\"")
+            }
             Self::UnknownType { at, name } => {
                 write!(f, "Type \"{name}\", which \"{at}\" uses, not found")
             }
@@ -270,6 +310,62 @@ impl std::error::Error for SchemaError {}
 
 type Result = std::result::Result<(), SchemaError>;
 
+/// Where something is. The text is made for an error only.
+#[derive(Clone, Copy)]
+struct At<'a> {
+    /// `@` for a directive.
+    prefix: &'static str,
+    name: &'a str,
+    /// A field or an enum value.
+    member: Option<&'a str>,
+    argument: Option<&'a str>,
+}
+
+impl<'a> At<'a> {
+    fn ty(name: &'a str) -> Self {
+        Self {
+            prefix: "",
+            name,
+            member: None,
+            argument: None,
+        }
+    }
+
+    fn directive(name: &'a str) -> Self {
+        Self {
+            prefix: "@",
+            ..Self::ty(name)
+        }
+    }
+
+    fn member(self, name: &'a str) -> Self {
+        Self {
+            member: Some(name),
+            ..self
+        }
+    }
+
+    fn argument(self, name: &'a str) -> Self {
+        Self {
+            argument: Some(name),
+            ..self
+        }
+    }
+}
+
+impl Display for At<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.prefix, self.name)?;
+        if let Some(name) = self.member {
+            write!(f, ".{name}")?;
+        }
+        match self.argument {
+            Some(name) => write!(f, "({name}:)"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The types of introspection, which are in the registry like any other.
 const INTROSPECTION_TYPES: [&str; 8] = [
     "__Schema",
@@ -289,16 +385,20 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// Returns the first error, in the order of the names of the types.
+    /// Returns the first error: what went wrong while the registry was made, or
+    /// what is not valid in it, in the order of the names of the types.
     pub(crate) fn check(&self) -> Result {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
         self.check_roots()?;
         for directive in self.directives.values() {
-            let at = format!("@{}", directive.name);
-            check_name(&directive.name, || at.clone())?;
+            let at = At::directive(&directive.name);
+            check_name(&directive.name, at)?;
             if directive.locations.is_empty() {
-                return Err(SchemaError::NoLocations { at });
+                return Err(SchemaError::NoLocations { at: at.to_string() });
             }
-            self.check_arguments(&at, &directive.args)?;
+            self.check_arguments(at, &directive.args)?;
         }
         for (name, ty) in &self.types {
             if !INTROSPECTION_TYPES.contains(&name.as_str()) {
@@ -346,7 +446,8 @@ impl Registry {
     }
 
     fn check_type(&self, name: &str, ty: &MetaType) -> Result {
-        check_name(name, || name.to_string())?;
+        let at = At::ty(name);
+        check_name(name, at)?;
         let is_empty = match ty {
             MetaType::Scalar { .. } => false,
             MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
@@ -364,7 +465,7 @@ impl Registry {
             }
             MetaType::Union { possible_types, .. } => {
                 for member in possible_types {
-                    if !matches!(self.known(name, member)?, MetaType::Object { .. }) {
+                    if !matches!(self.known(at, member)?, MetaType::Object { .. }) {
                         return Err(SchemaError::NotObject {
                             at: name.to_string(),
                             ty: member.clone(),
@@ -375,9 +476,9 @@ impl Registry {
             }
             MetaType::Enum { enum_values, .. } => {
                 for value in enum_values.keys() {
-                    let at = || format!("{name}.{value}");
+                    let at = at.member(value);
                     if matches!(value.as_str(), "true" | "false" | "null") {
-                        return Err(SchemaError::ReservedName { at: at() });
+                        return Err(SchemaError::ReservedName { at: at.to_string() });
                     }
                     check_name(value, at)?;
                 }
@@ -389,11 +490,11 @@ impl Registry {
                 ..
             } => {
                 for field in input_fields.values() {
-                    let at = || format!("{name}.{}", field.name);
+                    let at = at.member(&field.name);
                     self.check_input_value(field, at)?;
                     let is_required = MetaTypeName::create(&field.ty).is_non_null();
                     if *oneof && (is_required || field.default_value.is_some()) {
-                        return Err(SchemaError::InvalidOneOfField { at: at() });
+                        return Err(SchemaError::InvalidOneOfField { at: at.to_string() });
                     }
                 }
                 input_fields.is_empty()
@@ -412,7 +513,7 @@ impl Registry {
         Ok(())
     }
 
-    fn known(&self, at: &str, name: &str) -> std::result::Result<&MetaType, SchemaError> {
+    fn known(&self, at: At<'_>, name: &str) -> std::result::Result<&MetaType, SchemaError> {
         let name = MetaTypeName::concrete_typename(name);
         self.types
             .get(name)
@@ -423,28 +524,28 @@ impl Registry {
     }
 
     fn check_field(&self, parent: &str, field: &MetaField) -> Result {
-        let at = format!("{parent}.{}", field.name);
-        check_name(&field.name, || at.clone())?;
-        if matches!(self.known(&at, &field.ty)?, MetaType::InputObject { .. }) {
+        let at = At::ty(parent).member(&field.name);
+        check_name(&field.name, at)?;
+        if matches!(self.known(at, &field.ty)?, MetaType::InputObject { .. }) {
             return Err(SchemaError::NotOutputType {
-                at,
+                at: at.to_string(),
                 ty: field.ty.clone(),
             });
         }
-        self.check_arguments(&at, &field.args)
+        self.check_arguments(at, &field.args)
     }
 
-    fn check_arguments(&self, at: &str, arguments: &IndexMap<String, MetaInputValue>) -> Result {
-        arguments.values().try_for_each(|argument| {
-            self.check_input_value(argument, || argument_of(at, &argument.name))
-        })
+    fn check_arguments(&self, at: At<'_>, arguments: &IndexMap<String, MetaInputValue>) -> Result {
+        arguments
+            .values()
+            .try_for_each(|argument| self.check_input_value(argument, at.argument(&argument.name)))
     }
 
-    fn check_input_value(&self, value: &MetaInputValue, at: impl Fn() -> String) -> Result {
-        check_name(&value.name, &at)?;
-        if !self.known(&at(), &value.ty)?.is_input() {
+    fn check_input_value(&self, value: &MetaInputValue, at: At<'_>) -> Result {
+        check_name(&value.name, at)?;
+        if !self.known(at, &value.ty)?.is_input() {
             return Err(SchemaError::NotInputType {
-                at: at(),
+                at: at.to_string(),
                 ty: value.ty.clone(),
             });
         }
@@ -454,7 +555,7 @@ impl Registry {
                     .is_ok_and(|default| invalid_default(self, value, &default).is_none());
                 if !is_valid {
                     return Err(SchemaError::InvalidDefault {
-                        at: at(),
+                        at: at.to_string(),
                         value: default.clone(),
                     });
                 }
@@ -462,7 +563,7 @@ impl Registry {
             None if is_required(value)
                 && matches!(value.deprecation, Deprecation::Deprecated { .. }) =>
             {
-                return Err(SchemaError::DeprecatedRequired { at: at() });
+                return Err(SchemaError::DeprecatedRequired { at: at.to_string() });
             }
             None => {}
         }
@@ -484,7 +585,7 @@ impl Registry {
             }
             let MetaType::Interface {
                 fields: expected, ..
-            } = self.known(name, interface)?
+            } = self.known(At::ty(name), interface)?
             else {
                 return Err(SchemaError::NotInterface {
                     at: name.to_string(),
@@ -506,13 +607,13 @@ impl Registry {
                 }
             }
             for expected in expected.values() {
-                let of = format!("{interface}.{}", expected.name);
+                let of = At::ty(interface).member(&expected.name);
                 match fields.get(&expected.name) {
                     Some(field) => self.check_implementation(name, field, of, expected)?,
                     None => {
                         return Err(SchemaError::MissingField {
                             at: name.to_string(),
-                            of,
+                            of: of.to_string(),
                         });
                     }
                 }
@@ -526,19 +627,24 @@ impl Registry {
         &self,
         name: &str,
         field: &MetaField,
-        of: String,
+        of: At<'_>,
         expected: &MetaField,
     ) -> Result {
-        let at = format!("{name}.{}", field.name);
+        let at = At::ty(name).member(&field.name);
         for expected in expected.args.values() {
-            let of = argument_of(&of, &expected.name);
+            let of = of.argument(&expected.name);
             match field.args.get(&expected.name) {
-                None => return Err(SchemaError::MissingArgument { at, of }),
+                None => {
+                    return Err(SchemaError::MissingArgument {
+                        at: at.to_string(),
+                        of: of.to_string(),
+                    });
+                }
                 Some(argument) if argument.ty != expected.ty => {
                     return Err(SchemaError::InvalidArgumentType {
-                        at: argument_of(&at, &argument.name),
+                        at: at.argument(&argument.name).to_string(),
                         ty: argument.ty.clone(),
-                        of,
+                        of: of.to_string(),
                         expected: expected.ty.clone(),
                     });
                 }
@@ -548,16 +654,16 @@ impl Registry {
         for argument in field.args.values() {
             if is_required(argument) && !expected.args.contains_key(&argument.name) {
                 return Err(SchemaError::AddedArgument {
-                    at: argument_of(&at, &argument.name),
-                    of,
+                    at: at.argument(&argument.name).to_string(),
+                    of: of.to_string(),
                 });
             }
         }
         if !self.is_covariant(&field.ty, &expected.ty) {
             return Err(SchemaError::InvalidFieldType {
-                at,
+                at: at.to_string(),
                 ty: field.ty.clone(),
-                of,
+                of: of.to_string(),
                 expected: expected.ty.clone(),
             });
         }
@@ -642,13 +748,9 @@ fn is_required(value: &MetaInputValue) -> bool {
     value.default_value.is_none() && MetaTypeName::create(&value.ty).is_non_null()
 }
 
-fn argument_of(at: &str, name: &str) -> String {
-    format!("{at}({name}:)")
-}
-
-fn check_name(name: &str, at: impl Fn() -> String) -> Result {
+fn check_name(name: &str, at: At<'_>) -> Result {
     if name.starts_with("__") {
-        return Err(SchemaError::ReservedName { at: at() });
+        return Err(SchemaError::ReservedName { at: at.to_string() });
     }
     let mut bytes = name.bytes();
     let is_start = |byte: u8| byte == b'_' || byte.is_ascii_alphabetic();
@@ -656,6 +758,6 @@ fn check_name(name: &str, at: impl Fn() -> String) -> Result {
         && bytes.all(|byte| is_start(byte) || byte.is_ascii_digit());
     match is_name {
         true => Ok(()),
-        false => Err(SchemaError::InvalidName { at: at() }),
+        false => Err(SchemaError::InvalidName { at: at.to_string() }),
     }
 }

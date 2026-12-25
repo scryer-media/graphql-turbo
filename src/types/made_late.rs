@@ -58,7 +58,7 @@ pub trait MakeOutput: Send + Sync {
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 /// let answer = schema.execute("{ users { name } }").await;
 /// assert_eq!(
 ///     answer.data,

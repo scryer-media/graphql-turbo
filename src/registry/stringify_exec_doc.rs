@@ -294,7 +294,7 @@ mod tests {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let registry = schema.registry();
         let s = registry
             .stringify_exec_doc(

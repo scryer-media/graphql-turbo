@@ -53,7 +53,7 @@ pub async fn test_nested_key() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             _entities(representations: [{__typename: "MyObj", input: {a: 1, b: 2, c: { v: 3 }}}]) {
                 __typename
@@ -138,7 +138,7 @@ pub async fn test_federation() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             _entities(representations: [{__typename: "Product", upc: "B00005N5PF"}]) {
                 __typename
@@ -209,7 +209,8 @@ pub async fn test_find_entity_with_context() {
             TokioSpawner::current(),
             TokioTimer::default(),
         ))
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
             _entities(representations: [
                 {__typename: "MyObj", id: "1"},
@@ -299,7 +300,7 @@ pub async fn test_entity_that_is_not_there() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             _entities(representations: [{__typename: "MyObj", id: 2}, {__typename: "MyObj", id: 1}]) {
                 ... on MyObj { id }
@@ -320,7 +321,8 @@ pub async fn test_service() {
 
     let schema = Schema::build(Query { value: 1 }, EmptyMutation, EmptySubscription)
         .enable_federation()
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{ __type(name: "_Service") { fields { name type { kind ofType { name } } } } }"#;
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -365,7 +367,7 @@ pub async fn test_entity_union_of_an_interface() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             __type(name: "_Entity") { possibleTypes { name kind } }
             _entities(representations: [{__typename: "Node", id: 7}]) {
@@ -440,7 +442,8 @@ pub async fn test_federation_sdl() {
         EmptySubscription,
     )
     .enable_federation()
-    .finish();
+    .finish()
+    .unwrap();
     let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
     for part in [
         "schema {\n\tquery: Things\n}\n",
@@ -473,7 +476,7 @@ pub async fn test_entity_union() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             __type(name: "_Entity") { possibleTypes { name } }
         }"#;
@@ -518,6 +521,7 @@ pub async fn test_entity_shareable() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
     assert!(schema_sdl.contains("fieldShareableA: Int! @shareable"),);
 
@@ -543,6 +547,7 @@ pub async fn test_field_override_directive() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
     assert!(schema_sdl.contains("fieldOverrideA: Int! @override(from: \"AnotherSubgraph\")"),);
 }
@@ -701,6 +706,7 @@ pub async fn test_entity_inaccessible() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     // FIELD_DEFINITION
@@ -812,6 +818,7 @@ pub async fn test_link_directive() {
 
     let schema_sdl = Schema::build(Query, EmptyMutation, EmptySubscription)
         .finish()
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     let path = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
@@ -987,6 +994,7 @@ pub async fn test_entity_tag() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     // FIELD_DEFINITION
@@ -1175,6 +1183,7 @@ pub async fn test_entity_requires_scopes() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     // FIELD_DEFINITION
@@ -1269,6 +1278,7 @@ pub async fn test_interface_object() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     // Interface with @key directive
@@ -1355,7 +1365,7 @@ pub async fn test_unresolvable_entity() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let schema_sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
 
     assert!(schema_sdl.contains(r#"type ResolvableObject @key(fields: "id")"#));

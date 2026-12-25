@@ -9,7 +9,7 @@
 # use graphql_turbo::*;
 # #[derive(Default, SimpleObject)]
 # struct Query { a: i32 }
-# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
 use graphql_turbo_axum::GraphQL;
 use axum::Router;
 
@@ -26,7 +26,7 @@ let app: Router = Router::new()
 # use graphql_turbo::*;
 # #[derive(Default, SimpleObject)]
 # struct Query { a: i32 }
-# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
 use graphql_turbo_axum::GraphQLSubscription;
 use axum::Router;
 

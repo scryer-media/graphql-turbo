@@ -12,7 +12,7 @@ pub async fn test_directive_skip() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let data = schema
         .execute(
             r#"
@@ -59,7 +59,7 @@ pub async fn test_directive_include() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let resp = schema
         .execute(
             r#"
@@ -89,7 +89,7 @@ pub async fn test_directive_skip_and_include() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let data = schema
         .execute(
             r#"
@@ -146,7 +146,7 @@ pub async fn test_directive_skip_and_include_with_variable_defaults() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let data = schema
         .execute(Request::new(
             r#"
@@ -221,7 +221,8 @@ pub async fn test_custom_directive() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .directive(concat)
-        .finish();
+        .finish()
+        .unwrap();
     assert_eq!(
         schema
             .execute(r#"{ value @concat(prefix: "&", suffix: "*") }"#)
@@ -244,7 +245,9 @@ pub async fn test_no_unused_directives() {
         }
     }
 
-    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription).sdl();
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
+        .sdl();
 
     assert!(!sdl.contains("directive @deprecated"));
     assert!(!sdl.contains("directive @specifiedBy"));
@@ -268,7 +271,7 @@ pub async fn test_includes_deprecated_directive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert!(schema.sdl().contains(
         r#"
@@ -307,7 +310,7 @@ pub async fn test_includes_specified_by_directive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert!(schema.sdl().contains(
         r#"directive @specifiedBy(
@@ -336,7 +339,7 @@ pub async fn test_includes_one_of_directive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert!(schema.sdl().contains(r#"directive @oneOf on INPUT_OBJECT"#))
 }

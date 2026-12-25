@@ -500,19 +500,6 @@ impl MetaTypeId {
     }
 }
 
-impl Display for MetaTypeId {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            MetaTypeId::Scalar => "Scalar",
-            MetaTypeId::Object => "Object",
-            MetaTypeId::Interface => "Interface",
-            MetaTypeId::Union => "Union",
-            MetaTypeId::Enum => "Enum",
-            MetaTypeId::InputObject => "InputObject",
-        })
-    }
-}
-
 /// A validator for scalar
 pub type ScalarValidatorFn = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 
@@ -1248,6 +1235,8 @@ pub struct Registry {
     pub federation_subscription: bool,
     pub ignore_name_conflicts: HashSet<String>,
     pub enable_suggestions: bool,
+    /// The first thing that went wrong while the registry was made.
+    pub(crate) error: Option<SchemaError>,
 }
 
 impl Registry {
@@ -1468,21 +1457,14 @@ impl Registry {
                         return;
                     }
 
-                    if rust_typename != prev_typename && !self.ignore_name_conflicts.contains(name)
-                    {
-                        panic!(
-                            "`{}` and `{}` have the same GraphQL name `{}`",
-                            prev_typename, rust_typename, name,
-                        );
-                    }
-
-                    if ty.type_id() != type_id {
-                        panic!(
-                            "Register `{}` as `{}`, but it is already registered as `{}`",
-                            name,
-                            type_id,
-                            ty.type_id()
-                        );
+                    let is_other = rust_typename != prev_typename
+                        && !self.ignore_name_conflicts.contains(name);
+                    if is_other || ty.type_id() != type_id {
+                        self.error
+                            .get_or_insert_with(|| SchemaError::DuplicateType {
+                                name: name.to_string(),
+                                rust_types: Some([prev_typename, rust_typename]),
+                            });
                     }
                 }
             }

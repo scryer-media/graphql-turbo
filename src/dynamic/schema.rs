@@ -184,9 +184,13 @@ impl SchemaBuilder {
             federation_subscription: false,
             ignore_name_conflicts: Default::default(),
             enable_suggestions: self.enable_suggestions,
+            error: None,
         };
         if let Some(name) = self.duplicate {
-            return Err(SchemaError::DuplicateType { name });
+            return Err(SchemaError::DuplicateType {
+                name,
+                rust_types: None,
+            });
         }
         registry.add_system_types();
 

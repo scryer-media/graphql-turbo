@@ -58,7 +58,7 @@ mod test {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         assert_eq!(
             schema
                 .execute(

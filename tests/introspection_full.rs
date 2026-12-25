@@ -313,6 +313,7 @@ fn schema() -> Schema<Query, Mutation, Subscription> {
         .description("Films and people")
         .directive(traced)
         .finish()
+        .unwrap()
 }
 
 fn named(kind: &str, name: &str) -> Json {
@@ -734,7 +735,6 @@ async fn everything_in_a_schema() {
             }
         })
     );
-    schema().check().unwrap();
 }
 
 /// What is deprecated is left out unless the query asks for it.
@@ -785,7 +785,7 @@ async fn directives_that_are_not_visible() {
         a: i32,
     }
 
-    let schema = Schema::new(Query { a: 1 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { a: 1 }, EmptyMutation, EmptySubscription).unwrap();
     let response = schema
         .execute("{ __schema { directives { name args { name } } } }")
         .await;
@@ -834,8 +834,8 @@ async fn interfaces_that_are_registered() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<Node>()
-        .finish();
-    schema.check().unwrap();
+        .finish()
+        .unwrap();
     let query = r#"{
         film: __type(name: "Film") { interfaces { name } }
         node: __type(name: "Node") { possibleTypes { name } }

@@ -19,7 +19,7 @@ pub async fn test_field_merge() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
         {
             value1
@@ -59,7 +59,7 @@ pub async fn test_field_object_merge() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
         {
             obj { a }
@@ -101,7 +101,7 @@ pub async fn test_field_object_merge2() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
         {
             obj { a }
@@ -140,7 +140,7 @@ pub async fn test_field_nested_list_merge() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
         {
             obj { a }

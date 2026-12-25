@@ -5,6 +5,7 @@ use futures_util::{
 };
 use indexmap::IndexMap;
 
+use super::insert;
 use crate::{
     ContextSelectionSet, Data, QueryPathNode, QueryPathSegment, Response, Result, Value,
     dynamic::{
@@ -54,6 +55,8 @@ pub struct SubscriptionField {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) arguments: IndexMap<String, InputValue>,
+    /// The first name that was added twice.
+    duplicate: Option<String>,
     pub(crate) ty: TypeRef,
     pub(crate) resolver_fn: BoxResolverFn,
     pub(crate) deprecation: Deprecation,
@@ -71,6 +74,7 @@ impl SubscriptionField {
             name: name.into(),
             description: None,
             arguments: Default::default(),
+            duplicate: None,
             ty: ty.into(),
             resolver_fn: Arc::new(resolver_fn),
             deprecation: Deprecation::NoDeprecated,
@@ -83,7 +87,8 @@ impl SubscriptionField {
     /// Add an argument to the subscription field
     #[inline]
     pub fn argument(mut self, input_value: InputValue) -> Self {
-        self.arguments.insert(input_value.name.clone(), input_value);
+        let name = input_value.name.clone();
+        insert(&mut self.arguments, &mut self.duplicate, name, input_value);
         self
     }
 }
@@ -106,6 +111,8 @@ pub struct Subscription {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) fields: IndexMap<String, SubscriptionField>,
+    /// The first name that was added twice.
+    duplicate: Option<String>,
 }
 
 impl Subscription {
@@ -116,6 +123,7 @@ impl Subscription {
             name: name.into(),
             description: None,
             fields: Default::default(),
+            duplicate: None,
         }
     }
 
@@ -124,12 +132,8 @@ impl Subscription {
     /// Add an field to the object
     #[inline]
     pub fn field(mut self, field: SubscriptionField) -> Self {
-        assert!(
-            !self.fields.contains_key(&field.name),
-            "Field `{}` already exists",
-            field.name
-        );
-        self.fields.insert(field.name.clone(), field);
+        let name = field.name.clone();
+        insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
 
@@ -140,9 +144,19 @@ impl Subscription {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+        if let Some(name) = &self.duplicate {
+            return Err(SchemaError::Duplicate {
+                at: format!("{}.{name}", self.name),
+            });
+        }
         let mut fields = IndexMap::new();
 
         for field in self.fields.values() {
+            if let Some(argument) = &field.duplicate {
+                return Err(SchemaError::Duplicate {
+                    at: format!("{}.{}({argument}:)", self.name, field.name),
+                });
+            }
             let mut args = IndexMap::new();
 
             for argument in field.arguments.values() {

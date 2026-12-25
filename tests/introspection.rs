@@ -182,7 +182,7 @@ impl Subscription {
 
 // #[tokio::test]
 // pub async fn test_introspection_schema() {
-//     let schema = Schema::new(Query, Mutation, Subscription);
+//     let schema = Schema::new(Query, Mutation, Subscription).unwrap();
 
 //     let query = r#"
 //     {
@@ -226,7 +226,7 @@ impl Subscription {
 
 // #[tokio::test]
 // pub async fn test_introspection_documentation() {
-//     let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+//     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 //
 //     let query = r#"
 //     {
@@ -293,7 +293,7 @@ impl Subscription {
 
 #[tokio::test]
 pub async fn test_introspection_deprecation() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let get_object_query = |obj, is_deprecated| {
         format!(
@@ -550,7 +550,7 @@ pub async fn test_introspection_deprecation() {
 
 #[tokio::test]
 pub async fn test_introspection_type_kind() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let get_type_kind_query = |obj| {
         format!(
@@ -709,7 +709,7 @@ pub async fn test_introspection_type_kind() {
 
 #[tokio::test]
 pub async fn test_introspection_scalar() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -736,7 +736,7 @@ pub async fn test_introspection_scalar() {
 
 #[tokio::test]
 pub async fn test_introspection_union() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -772,7 +772,7 @@ pub async fn test_introspection_union() {
 
 #[tokio::test]
 pub async fn test_introspection_interface() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     // Test if possibleTypes and other fields are set
     let mut query = r#"
@@ -850,7 +850,7 @@ pub async fn test_introspection_interface() {
 
 #[tokio::test]
 pub async fn test_introspection_enum() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -899,7 +899,7 @@ pub async fn test_introspection_enum() {
 
 #[tokio::test]
 pub async fn test_introspection_input_object() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -932,7 +932,7 @@ pub async fn test_introspection_input_object() {
 
 #[tokio::test]
 pub async fn test_introspection_mutation() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -980,7 +980,7 @@ pub async fn test_introspection_mutation() {
 
 #[tokio::test]
 pub async fn test_introspection_subscription() {
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 
     let query = r#"
     {
@@ -1028,7 +1028,7 @@ pub async fn test_introspection_subscription() {
 
 // #[tokio::test]
 // pub async fn test_introspection_full() {
-//     let schema = Schema::new(Query, EmptyMutation, Subscription);
+//     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 //
 //     let query = r#"
 //     {
@@ -1243,7 +1243,8 @@ pub async fn test_disable_introspection() {
 
     let schema = Schema::build(Query { value: 10 }, EmptyMutation, EmptySubscription)
         .disable_introspection()
-        .finish();
+        .finish()
+        .unwrap();
     let query = "{ value t: __type(name: \"Query\") { name } }";
     let without_type = || value!({ "value": 10, "t": null });
     assert_refused(schema.execute(query).await, "t", without_type());
@@ -1263,7 +1264,9 @@ pub async fn test_disable_introspection() {
         Value::Null,
     );
 
-    let schema = Schema::build(Query { value: 10 }, EmptyMutation, EmptySubscription).finish();
+    let schema = Schema::build(Query { value: 10 }, EmptyMutation, EmptySubscription)
+        .finish()
+        .unwrap();
     assert_eq!(
         schema
             .execute("{ __type(name: \"Query\") { name } }")
@@ -1291,7 +1294,7 @@ pub async fn test_schema_description() {
     }
 
     let query = "{ __schema { description } }";
-    let schema = Schema::new(Query { value: 1 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 1 }, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({ "__schema": { "description": null } })
@@ -1299,7 +1302,8 @@ pub async fn test_schema_description() {
 
     let schema = Schema::build(Query { value: 1 }, EmptyMutation, EmptySubscription)
         .description("The \"best\" schema.")
-        .finish();
+        .finish()
+        .unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({ "__schema": { "description": "The \"best\" schema." } })
@@ -1340,7 +1344,7 @@ pub async fn test_interfaces_of_interface() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let interfaces = |name: &str| {
         let query = format!("{{ __type(name: \"{name}\") {{ interfaces {{ name }} }} }}");
         let schema = schema.clone();
@@ -1364,7 +1368,8 @@ pub async fn test_interfaces_of_interface() {
 pub async fn test_introspection_only() {
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .introspection_only()
-        .finish();
+        .finish()
+        .unwrap();
 
     // Test whether introspection works.
     let query = r#"
@@ -1504,7 +1509,8 @@ pub async fn test_introspection_default() {
 
     let schema = Schema::build(Query, LocalMutation, EmptySubscription)
         .introspection_only()
-        .finish();
+        .finish()
+        .unwrap();
 
     // Test whether introspection works.
     let query = r#"
@@ -1609,7 +1615,7 @@ pub async fn test_introspection_directives() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
       query IntrospectionQuery {
         __schema {

@@ -121,7 +121,7 @@ pub struct DisableNodesField;
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 ///
 /// assert_eq!(schema.execute("{ numbers(first: 2) { edges { node diff } } }").await.into_result().unwrap().data, value!({
 ///     "numbers": {
@@ -190,7 +190,7 @@ pub struct DisableNodesField;
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 ///
 /// let query = r#"{
 ///     numbers(first: 2) {
@@ -310,7 +310,7 @@ where
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 ///
 /// assert_eq!(schema.execute("{ numbers(first: 2) { edges { node diff } } }").await.into_result().unwrap().data, value!({
 ///     "numbers": {

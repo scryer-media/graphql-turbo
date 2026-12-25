@@ -72,7 +72,7 @@ If one of them has none, the header is `no-store`. All other scalars are cached 
 # impl Query { async fn value(&self) -> i32 { 1 } }
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .default_max_age(30)
-    .finish();
+    .finish().unwrap();
 ```
 
 There is no header if nothing in the schema says anything about caches.

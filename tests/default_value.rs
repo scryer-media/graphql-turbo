@@ -24,7 +24,7 @@ pub async fn test_default_value_arg() {
     }
 
     let query = "{ value1 value2 value3 value4 }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -36,7 +36,7 @@ pub async fn test_default_value_arg() {
     );
 
     let query = "{ value1(input: 1) value2(input: 2) value3(input: 3) }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -87,7 +87,7 @@ pub async fn test_default_value_inputobject() {
     }
 
     let query = "{ value(input: {}) { value1 value2 value3 value4 } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -101,7 +101,7 @@ pub async fn test_default_value_inputobject() {
     );
 
     let query = "{ value(input: { value1: 1, value2: 2, value3: 3, value4: 88.0 }) { value1 value2 value3 value4 } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -156,7 +156,8 @@ pub async fn test_default_value_of_omitted_variable() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .limit_complexity(8)
-        .finish();
+        .finish()
+        .unwrap();
     let query = "query($a: Int, $b: Int) {
         arg(a: $a) opt(a: $b) input(input: { a: $a, b: $b })
     }";

@@ -35,7 +35,7 @@ pub async fn test_interface_simple_object() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -81,7 +81,7 @@ pub async fn test_interface_simple_object2() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -134,7 +134,8 @@ pub async fn test_multiple_interfaces() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<InterfaceA>() // `InterfaceA` is not directly referenced, so manual registration is required.
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
             myObj {
                ... on InterfaceA {
@@ -212,7 +213,8 @@ pub async fn test_multiple_objects_in_multiple_interfaces() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<InterfaceB>() // `InterfaceB` is not directly referenced, so manual registration is required.
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
              myObj {
                 ... on InterfaceA {
@@ -273,7 +275,7 @@ pub async fn test_interface_field_result() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -323,7 +325,7 @@ pub async fn test_interface_field_method() {
     }
 
     let query = "{ test { created_at } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -386,7 +388,7 @@ pub async fn test_interface_implement_other_interface() {
             organization { id }
         }
     "#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -460,7 +462,7 @@ pub async fn test_issue_330() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ book { number { number } } }")
@@ -510,7 +512,7 @@ pub async fn test_interface_with_oneof_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query_a = r#"{
             node(input: { myObjA: { id: 10, titleA: "abc" } }) {
                 id
@@ -601,7 +603,7 @@ pub async fn test_interface_generic_with_where_clause() {
             value
         }
     }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({

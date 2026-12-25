@@ -11,7 +11,7 @@ When you define your `actix_web::App` you need to pass in the Schema as data.
 # use graphql_turbo::*;
 # #[derive(Default,SimpleObject)]
 # struct Query { a: i32 }
-# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
 use actix_web::{web, HttpRequest, HttpResponse};
 use graphql_turbo_actix_web::{GraphQLRequest, GraphQLResponse};
 async fn index(
@@ -32,7 +32,7 @@ async fn index(
 # use graphql_turbo::*;
 # #[derive(Default,SimpleObject)]
 # struct Query { a: i32 }
-# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
 use actix_web::{web, HttpRequest, HttpResponse};
 use graphql_turbo_actix_web::GraphQLSubscription;
 async fn index_ws(

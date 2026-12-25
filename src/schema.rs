@@ -195,7 +195,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     ///
     /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     ///     .extension(extensions::Logger)
-    ///     .finish();
+    ///     .finish()
+    ///     .unwrap();
     /// ```
     #[must_use]
     pub fn extension(mut self, extension: impl ExtensionFactory) -> Self {
@@ -252,9 +253,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
 
     /// Register a custom directive.
     ///
-    /// # Panics
-    ///
-    /// Panics if the directive with the same name is already registered.
+    /// The schema can have only one of a name: [`finish`](Self::finish) returns
+    /// the error.
     #[must_use]
     pub fn directive<T: CustomDirectiveFactory>(mut self, directive: T) -> Self {
         let name = directive.name();
@@ -270,7 +270,12 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
                 .insert(name.clone().into(), instance)
                 .is_some()
         {
-            panic!("Directive `{}` already exists", name);
+            self.parts
+                .registry
+                .error
+                .get_or_insert_with(|| SchemaError::Duplicate {
+                    at: format!("@{name}"),
+                });
         }
 
         self
@@ -314,8 +319,17 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     }
 
     /// Consumes this builder and returns a schema.
-    pub fn finish(self) -> Schema<Query, Mutation, Subscription> {
-        Schema(self.parts.finish(), PhantomData)
+    ///
+    /// Rust, and the macros, rule out only some of what is not valid: an
+    /// interface whose object does not have one of its arguments, for example,
+    /// compiles. The schema is checked here.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first rule of the specification for type systems that the
+    /// schema breaks.
+    pub fn finish(self) -> Result<Schema<Query, Mutation, Subscription>, SchemaError> {
+        Ok(Schema(self.parts.finish()?, PhantomData))
     }
 }
 
@@ -344,16 +358,17 @@ impl Parts {
         })
     }
 
-    fn finish(mut self: Box<Self>) -> Arc<SchemaInner> {
+    fn finish(mut self: Box<Self>) -> Result<Arc<SchemaInner>, SchemaError> {
         // Types may have been added since the registry was created.
         self.registry.inherit_interfaces();
         // federation
         if self.registry.enable_federation || self.registry.has_entities() {
             self.registry.create_federation_types();
         }
+        self.registry.check()?;
         self.registry.find_cache_control();
 
-        Arc::new(SchemaInner {
+        Ok(Arc::new(SchemaInner {
             validation_mode: self.validation_mode,
             query: self.query,
             mutation: self.mutation,
@@ -370,7 +385,7 @@ impl Parts {
                 data: self.data,
                 custom_directives: self.custom_directives,
             })),
-        })
+        }))
     }
 }
 
@@ -421,21 +436,6 @@ pub struct Schema<Query, Mutation, Subscription>(
 impl<Query, Mutation, Subscription> Clone for Schema<Query, Mutation, Subscription> {
     fn clone(&self) -> Self {
         Schema(self.0.clone(), PhantomData)
-    }
-}
-
-impl<Query, Mutation, Subscription> Default for Schema<Query, Mutation, Subscription>
-where
-    Query: Default + ObjectType + 'static,
-    Mutation: Default + ObjectType + 'static,
-    Subscription: Default + SubscriptionType + 'static,
-{
-    fn default() -> Self {
-        Schema::new(
-            Query::default(),
-            Mutation::default(),
-            Subscription::default(),
-        )
     }
 }
 
@@ -505,11 +505,15 @@ where
     }
 
     /// Create a schema
+    ///
+    /// # Errors
+    ///
+    /// See [`SchemaBuilder::finish`].
     pub fn new(
         query: Query,
         mutation: Mutation,
         subscription: Subscription,
-    ) -> Schema<Query, Mutation, Subscription> {
+    ) -> Result<Schema<Query, Mutation, Subscription>, SchemaError> {
         Self::build(query, mutation, subscription).finish()
     }
 
@@ -517,19 +521,6 @@ where
     #[allow(unused)]
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.env.registry
-    }
-
-    /// Checks the schema against the rules of the specification for type systems.
-    ///
-    /// Rust, and the macros, rule out only some of what is not valid: an
-    /// interface whose object does not have one of its arguments, for example,
-    /// compiles. Call it in a test.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first rule that the schema breaks.
-    pub fn check(&self) -> Result<(), SchemaError> {
-        self.0.env.registry.check()
     }
 
     /// Returns SDL(Schema Definition Language) of this schema.
@@ -641,6 +632,7 @@ fn create_registry(
         federation_subscription: false,
         ignore_name_conflicts,
         enable_suggestions: true,
+        error: None,
     };
     registry.add_system_types();
 

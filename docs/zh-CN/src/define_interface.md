@@ -120,5 +120,5 @@ type MySchema = Schema<Query, EmptyMutation, EmptySubscription>;
 
 Schema::build(Query, EmptyMutation, EmptySubscription)
     .register_output_type::<MyInterface>()
-    .finish();
+    .finish().unwrap();
 ```

@@ -36,7 +36,8 @@ pub async fn test_root_mutation_execution_order() {
     let list = List::default();
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .data(list.clone())
-        .finish();
+        .finish()
+        .unwrap();
     schema.execute("mutation { append1 append2 }").await;
     assert_eq!(&*list.lock().await, &[1, 2]);
 }
@@ -61,7 +62,7 @@ pub async fn test_mutation_fragment() {
         }
     }
 
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
     let resp = schema
         .execute(
             r#"
@@ -126,7 +127,8 @@ pub async fn test_serial_object() {
     let list = List::default();
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .data(list.clone())
-        .finish();
+        .finish()
+        .unwrap();
     schema.execute("mutation { obj { append1 append2 } }").await;
     assert_eq!(&*list.lock().await, &[1, 2]);
 }
@@ -177,7 +179,8 @@ pub async fn test_serial_simple_object() {
     let list = List::default();
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .data(list.clone())
-        .finish();
+        .finish()
+        .unwrap();
     schema.execute("mutation { obj { append1 append2 } }").await;
     assert_eq!(&*list.lock().await, &[1, 2]);
 }
@@ -245,7 +248,8 @@ pub async fn test_serial_merged_object() {
     let list = List::default();
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .data(list.clone())
-        .finish();
+        .finish()
+        .unwrap();
     schema
         .execute("mutation { obj { append1 append2 append3 append4 } }")
         .await;
@@ -299,7 +303,8 @@ pub async fn test_serial_simple_object_field_reads_after_previous_fields() {
             current: Counter(Arc::new(AtomicI32::new(0))),
         },
         EmptySubscription,
-    );
+    )
+    .unwrap();
     // `current` is selected after `bump`, so in a serial container it must
     // see the bump.
     assert_eq!(

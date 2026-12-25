@@ -92,7 +92,8 @@ impl Parts {
 async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
     let schema = Schema::build(Node, EmptyMutation, EmptySubscription)
         .document_cache(NonZeroUsize::new(64).unwrap())
-        .finish();
+        .finish()
+        .unwrap();
     // What the first request sets up is not about the query.
     schema.execute("{ node { __typename } }").await;
     let before = LIVE.load(Ordering::Relaxed);
@@ -115,7 +116,8 @@ async fn a_huge_object_does_not_make_the_next_ones_huge() {
     // The document is kept, and with it what the last objects took.
     let schema = Schema::build(Parts, EmptyMutation, EmptySubscription)
         .document_cache(NonZeroUsize::new(4).unwrap())
-        .finish();
+        .finish()
+        .unwrap();
     let request = |size: i32, after: usize| {
         Request::new(
             "query($size: Int!, $after: Int!) { parts(size: $size, after: $after) { waits numbers } }",

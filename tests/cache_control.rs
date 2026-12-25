@@ -105,7 +105,7 @@ const ITEM: &str = r#"_entities(representations: [{ __typename: "Item", id: 1 }]
 
 #[tokio::test]
 async fn header_of_a_response() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     for (query, expected) in [
         // The lowest of what is given.
         ("{ numberSixty }", "max-age=60"),
@@ -143,7 +143,7 @@ async fn header_of_a_response() {
 
 #[tokio::test]
 async fn header_of_entities() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     for (fields, expected) in [
         ("... on Item { id }", "max-age=20"),
         ("__typename ... on Item { id }", "max-age=20"),
@@ -165,7 +165,8 @@ async fn header_of_entities() {
 async fn default_max_age() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .default_max_age(45)
-        .finish();
+        .finish()
+        .unwrap();
     for (query, expected) in [
         ("{ number }", "max-age=45"),
         ("{ numberOnlyPrivate }", "max-age=45, private"),
@@ -189,19 +190,19 @@ async fn no_header_unless_asked_for() {
     }
 
     let build = || Schema::build(Query { number: 1 }, EmptyMutation, EmptySubscription);
-    let response = build().finish().execute("{ number }").await;
+    let response = build().finish().unwrap().execute("{ number }").await;
     assert_eq!(response.cache_control, CacheControl::default());
     assert_eq!(response.cache_control.value(), None);
 
     // Zero is a default too.
-    let schema = build().default_max_age(0).finish();
+    let schema = build().default_max_age(0).finish().unwrap();
     let response = schema.execute("{ number }").await;
     assert_eq!(response.cache_control.value().unwrap(), "no-store");
 }
 
 #[tokio::test]
 async fn header_of_a_batch() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     for (queries, expected) in [
         (
             ["{ numberSixty }", "{ numberPrivate }"],
@@ -237,7 +238,7 @@ async fn max_age_of_the_root() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     for (query, expected) in [
         ("{ number }", "max-age=60"),
         ("{ hinted { id } }", "max-age=50"),

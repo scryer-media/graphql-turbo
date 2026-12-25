@@ -67,7 +67,7 @@ pub async fn test_guard_simple_rule() {
         }
     }
 
-    let schema = Schema::new(Query { value: 10 }, EmptyMutation, Subscription);
+    let schema = Schema::new(Query { value: 10 }, EmptyMutation, Subscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -135,7 +135,7 @@ pub async fn test_guard_and_operator() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -219,7 +219,7 @@ pub async fn test_guard_or_operator() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -314,7 +314,7 @@ pub async fn test_guard_use_params() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -350,7 +350,7 @@ pub async fn test_guard_on_simple_object() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 100 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 100 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -387,7 +387,7 @@ pub async fn test_guard_on_simple_object_field() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 100 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 100 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -426,7 +426,7 @@ pub async fn test_guard_on_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -466,7 +466,7 @@ pub async fn test_guard_on_object_field() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -509,7 +509,7 @@ pub async fn test_guard_on_complex_object() {
         }
     }
 
-    let schema = Schema::new(Query { value1: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value1: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value2 }";
     assert_eq!(
@@ -553,7 +553,7 @@ pub async fn test_guard_on_complex_object_field() {
         }
     }
 
-    let schema = Schema::new(Query { value1: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value1: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value2 }";
     assert_eq!(
@@ -597,7 +597,7 @@ pub async fn test_guard_with_fn() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -649,7 +649,8 @@ pub async fn test_guard_on_nullable_field_simple_object() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
 
     // Admin can see age
     let res = schema
@@ -710,7 +711,7 @@ pub async fn test_guard_on_nullable_field_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     // Admin can see age
     let res = schema
@@ -754,7 +755,7 @@ pub async fn test_guard_on_nullable_field_complex_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     // Admin can see age
     let res = schema
@@ -787,7 +788,8 @@ pub async fn test_guard_on_non_nullable_field_still_propagates() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
 
     // Non-nullable field guard failure should still propagate
     let res = schema

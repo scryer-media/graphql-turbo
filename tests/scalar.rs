@@ -30,7 +30,7 @@ pub async fn test_scalar_macro() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name:"MV") { name description specifiedByURL } }"#)
@@ -59,7 +59,7 @@ pub async fn test_float_inf() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value }")

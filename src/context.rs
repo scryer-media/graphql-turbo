@@ -848,7 +848,7 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     /// }
     ///
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     /// assert!(schema.execute("{ obj { a b c }}").await.is_ok());
     /// assert!(schema.execute("{ obj { a ... { b c } }}").await.is_ok());
     /// assert!(

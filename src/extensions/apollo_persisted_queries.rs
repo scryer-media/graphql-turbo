@@ -149,7 +149,8 @@ mod tests {
 
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
             .extension(ApolloPersistedQueries::new(LruCacheStorage::new(256)))
-            .finish();
+            .finish()
+            .unwrap();
 
         let mut request = Request::new("{ value }");
         request.extensions.insert(

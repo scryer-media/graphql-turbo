@@ -1,6 +1,6 @@
 use indexmap::IndexMap;
 
-use super::{Directive, directive::to_meta_directive_invocation};
+use super::{Directive, directive::to_meta_directive_invocation, insert};
 use crate::{
     dynamic::InputValue,
     registry::{MetaInputValue, MetaType, Registry},
@@ -55,6 +55,8 @@ pub struct InputObject {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) fields: IndexMap<String, InputValue>,
+    /// The first name that was added twice.
+    duplicate: Option<String>,
     pub(crate) oneof: bool,
     inaccessible: bool,
     tags: Vec<String>,
@@ -69,6 +71,7 @@ impl InputObject {
             name: name.into(),
             description: None,
             fields: Default::default(),
+            duplicate: None,
             oneof: false,
             inaccessible: false,
             tags: Vec::new(),
@@ -84,12 +87,8 @@ impl InputObject {
     /// Add a field
     #[inline]
     pub fn field(mut self, field: InputValue) -> Self {
-        assert!(
-            !self.fields.contains_key(&field.name),
-            "Field `{}` already exists",
-            field.name
-        );
-        self.fields.insert(field.name.clone(), field);
+        let name = field.name.clone();
+        insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
 
@@ -108,6 +107,11 @@ impl InputObject {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), super::SchemaError> {
+        if let Some(name) = &self.duplicate {
+            return Err(super::SchemaError::Duplicate {
+                at: format!("{}.{name}", self.name),
+            });
+        }
         let mut input_fields = IndexMap::new();
 
         for field in self.fields.values() {

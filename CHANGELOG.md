@@ -284,8 +284,17 @@ follows the specification now:
   for one, and text for an `ID` that is given as a number.
 - `SchemaError` is an enum with a variant for each cause, whose fields say where in
   the schema it is. It was a text.
-- `Schema::check` checks a schema of Rust types in the same way. Nothing calls it
-  by itself: it is for a test.
+- `SchemaBuilder::finish` and `Schema::new` of a schema of Rust types check it in
+  the same way and return a `Result<Schema, SchemaError>`. They returned a
+  `Schema`, whatever was wrong with it: add `?` or `.unwrap()`. Two Rust types of
+  one name are the error `DuplicateType`, which names them both, and two
+  directives of one name the error `Duplicate`: both were panics. `Schema` does not
+  implement `Default` any longer, as that cannot return an error.
+- The types of a dynamic schema do not panic on a field, or an interface to
+  implement, that is added twice. `finish` returns `Duplicate` or
+  `DuplicateInterface`. It does so for an argument and an enum value that is added
+  twice too, of which the last one was used, and returns `DuplicateMember` for a
+  member of a union.
 - The interfaces that an interface of a dynamic schema implements are in the SDL
   and in introspection.
 - A type of Rust types that is in an interface which is itself in another one

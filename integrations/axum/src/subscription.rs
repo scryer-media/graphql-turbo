@@ -502,7 +502,7 @@ mod tests {
             GraphQLWebSocket::new_with_pair(
                 sink,
                 stream::iter(messages.map(Ok)).chain(stream::pending()),
-                Schema::new(Query, EmptyMutation, EmptySubscription),
+                Schema::new(Query, EmptyMutation, EmptySubscription).unwrap(),
                 GraphQLProtocol(WebSocketProtocols::GraphQLWS),
             )
             .serve()

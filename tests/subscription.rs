@@ -31,7 +31,7 @@ pub async fn test_subscription() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 
     {
         let mut stream = schema
@@ -91,7 +91,7 @@ pub async fn test_subscription_with_ctx_data() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 
     for (query, data) in [
         ("subscription { values }", value!({ "values": 100 })),
@@ -133,7 +133,7 @@ pub async fn test_subscription_with_token() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 
     {
         let mut stream = schema
@@ -185,7 +185,7 @@ pub async fn test_subscription_inline_fragment() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let mut stream = schema
         .execute_stream(
             r#"
@@ -235,7 +235,8 @@ pub async fn test_subscription_fragment() {
 
     let schema = Schema::build(Query, EmptyMutation, Subscription)
         .register_output_type::<MyInterface>()
-        .finish();
+        .finish()
+        .unwrap();
     let mut stream = schema
         .execute_stream(
             r#"
@@ -285,7 +286,8 @@ pub async fn test_subscription_fragment2() {
 
     let schema = Schema::build(Query, EmptyMutation, Subscription)
         .register_output_type::<MyInterface>()
-        .finish();
+        .finish()
+        .unwrap();
     let mut stream = schema
         .execute_stream(
             r#"
@@ -336,7 +338,7 @@ pub async fn test_subscription_error() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let mut stream = schema
         .execute_stream("subscription { events { value } }")
         .map(|resp| resp.into_result())
@@ -392,7 +394,7 @@ pub async fn test_subscription_fieldresult() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let mut stream = schema.execute_stream("subscription { values }");
 
     for i in 0i32..5 {
@@ -455,6 +457,7 @@ mod root_fields {
         Schema::build(Query, EmptyMutation, Subscription)
             .validation_mode(mode)
             .finish()
+            .unwrap()
             .execute_stream(query)
             .collect()
             .await

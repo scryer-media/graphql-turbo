@@ -115,6 +115,7 @@ fn schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
     Schema::build(Query, EmptyMutation, EmptySubscription)
         .limit_recursive_depth(1000)
         .finish()
+        .unwrap()
 }
 
 async fn errors(query: &str) -> Vec<String> {

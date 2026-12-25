@@ -43,7 +43,7 @@ pub fn schema() -> AppSchema {
     Schema::build(queries, mutations, subscriptions)
         .data(common::Store)
         .data(names)
-        .finish()
+        .finish().unwrap()
 }
 
 pub async fn execute(schema: &AppSchema, request: Request) -> Response {

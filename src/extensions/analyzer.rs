@@ -102,7 +102,8 @@ mod tests {
     async fn analyzer() {
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
             .extension(extensions::Analyzer)
-            .finish();
+            .finish()
+            .unwrap();
 
         let res = schema
             .execute(

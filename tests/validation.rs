@@ -43,7 +43,7 @@ const LONG: usize = 20_000;
 
 #[tokio::test]
 async fn a_long_chain_of_unused_fragments() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }\n".to_string() + &chain(LONG, "");
     let errors = messages(schema.execute(&query).await);
@@ -57,7 +57,8 @@ async fn a_long_chain_of_unused_fragments() {
 async fn a_long_chain_of_fragments_that_ends_where_it_began() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .limit_recursive_depth(LONG)
-        .finish();
+        .finish()
+        .unwrap();
     let query = "query A { value } query B { ...F0 }\n".to_string() + &chain(LONG, "...F0");
     let response = schema.execute(Request::new(&query).operation_name("A"));
     assert_eq!(
@@ -68,7 +69,7 @@ async fn a_long_chain_of_fragments_that_ends_where_it_began() {
 
 #[tokio::test]
 async fn as_many_errors_as_there_may_be() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     for (fields, errors) in [(100, 100), (101, 101)] {
         let query: String = (0..fields).map(|n| format!("a{n} ")).collect();
         let found = messages(schema.execute(format!("{{ {query} }}")).await);
@@ -86,7 +87,7 @@ async fn as_many_errors_as_there_may_be() {
 #[tokio::test]
 async fn many_operations_that_use_the_same_fragments() {
     const COUNT: usize = 3_000;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let build = |count: usize| {
         let mut query = String::new();
         for n in 0..count {
@@ -114,7 +115,7 @@ async fn many_operations_that_use_the_same_fragments() {
 
 #[tokio::test]
 async fn errors_are_in_the_order_of_the_document() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let response = schema
         .execute(
             r#"query Z($c: Int, $b: Int, $a: Int) { value ...F }
@@ -142,7 +143,7 @@ async fn run<Q: ObjectType + 'static>(
     query: &str,
     operations: &[&str],
 ) -> Vec<Result<CacheControl, String>> {
-    let schema = schema.document_cache(NonZeroUsize::MIN).finish();
+    let schema = schema.document_cache(NonZeroUsize::MIN).finish().unwrap();
     let mut results = Vec::new();
     for turn in 0..2 {
         for (n, operation) in operations.iter().enumerate() {
@@ -217,7 +218,7 @@ async fn limits_are_for_the_selected_operation() {
 
 #[tokio::test]
 async fn an_unselected_operation_is_validated() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let request = Request::new("query A { value } query B { nothing }").operation_name("A");
     assert_eq!(
         messages(schema.execute(request).await),
@@ -229,7 +230,8 @@ async fn an_unselected_operation_is_validated() {
 async fn an_operation_that_is_not_there() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .limit_aliases(0)
-        .finish();
+        .finish()
+        .unwrap();
     let query = "query A { a: value } query B { value }";
     let request = Request::new(query).operation_name("C");
     assert_eq!(
@@ -244,7 +246,7 @@ async fn an_operation_that_is_not_there() {
 
 #[tokio::test]
 async fn a_long_chain_of_an_unselected_operation() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "query A { value }\nquery B { ...F0 }\n".to_string() + &chain(LONG, "");
     let request = Request::new(&query).operation_name("A");
     assert!(messages(schema.execute(request).await).is_empty());
@@ -363,7 +365,7 @@ impl Search {
 }
 
 async fn search(query: &str, variables: Value) -> Vec<String> {
-    let schema = Schema::new(Search, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Search, EmptyMutation, EmptySubscription).unwrap();
     let request = Request::new(query).variables(Variables::from_value(variables));
     messages(schema.execute(request).await)
 }

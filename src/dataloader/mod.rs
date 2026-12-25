@@ -33,7 +33,7 @@
 //! }
 //!
 //! # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-//! let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+//! let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 //! let query = r#"
 //!     {
 //!         v1: value(n: 1)

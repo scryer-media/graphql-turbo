@@ -432,7 +432,8 @@ fn criterion_benchmark(c: &mut Criterion) {
     c.bench_function("Static Schema", |b| {
         let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
             .data(StarWars::new())
-            .finish();
+            .finish()
+            .unwrap();
         b.to_async(tokio::runtime::Runtime::new().unwrap())
             .iter(|| async {
                 schema.execute(Q).await.into_result().unwrap();

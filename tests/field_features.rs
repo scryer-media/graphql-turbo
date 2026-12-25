@@ -51,7 +51,7 @@ pub async fn test_field_features() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let query = "{ value }";
     assert_eq!(
         schema.execute(query).await.data,

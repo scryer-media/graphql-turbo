@@ -30,7 +30,7 @@ pub async fn test_merged_object_macro() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ obj { a b c } }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -58,7 +58,7 @@ pub async fn test_merged_object_derive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ obj { a b c } }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -107,7 +107,7 @@ pub async fn test_merged_object_default() {
     #[derive(MergedObject, Default)]
     struct Query(a::QueryA, b::QueryB);
 
-    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
     let query = "{ a b }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -152,7 +152,7 @@ pub async fn test_merged_subscription() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription::default());
+    let schema = Schema::new(Query, EmptyMutation, Subscription::default()).unwrap();
 
     {
         let mut stream = schema
@@ -238,7 +238,7 @@ pub async fn test_generic_merged_subscription() {
             values: vec!["a", "b", "c"],
         },
     );
-    let schema = Schema::new(Query, EmptyMutation, subscription);
+    let schema = Schema::new(Query, EmptyMutation, subscription).unwrap();
 
     {
         let mut stream = schema
@@ -316,7 +316,7 @@ pub async fn test_merged_entity() {
     #[derive(MergedObject, Default)]
     struct Query(FruitQuery, VegetableQuery);
 
-    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             _entities(representations: [{__typename: "Fruit", id: "1"}]) {
                 __typename
@@ -374,11 +374,11 @@ pub async fn test_issue_316() {
     struct Mutation(Mutation1);
 
     // This works
-    let schema = Schema::new(Query, Mutation1, EmptySubscription);
+    let schema = Schema::new(Query, Mutation1, EmptySubscription).unwrap();
     assert!(schema.execute("{ _service { sdl }}").await.is_ok());
 
     // This fails
-    let schema = Schema::new(Query, Mutation::default(), EmptySubscription);
+    let schema = Schema::new(Query, Mutation::default(), EmptySubscription).unwrap();
     assert!(schema.execute("{ _service { sdl }}").await.is_ok());
 }
 
@@ -416,7 +416,8 @@ pub async fn test_issue_333() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     assert_eq!(
         schema
             .execute("{ obj { fieldA fieldB } }")
@@ -463,7 +464,8 @@ pub async fn test_issue_539() {
         Query,
         Mutation(A { a: None }, B { b: None }),
         EmptySubscription,
-    );
+    )
+    .unwrap();
     assert_eq!(
         schema
             .execute("{ __type(name: \"Mutation\") { fields { name type { name } } } }")
@@ -506,7 +508,8 @@ pub async fn test_issue_694() {
         QueryRoot(Query, EmptyMutation),
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     assert_eq!(
         schema.execute("{ test }").await.into_result().unwrap().data,
         value!({
@@ -696,7 +699,7 @@ mod issue_1647 {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let query = "{ obj { f001 f065 f130 } }";
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,

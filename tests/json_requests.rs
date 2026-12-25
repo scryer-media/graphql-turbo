@@ -42,7 +42,7 @@ impl Subscription {
 }
 
 fn schema() -> Schema<Query, EmptyMutation, Subscription> {
-    Schema::new(Query, EmptyMutation, Subscription)
+    Schema::new(Query, EmptyMutation, Subscription).unwrap()
 }
 
 /// What a client gets for a body it sends.
@@ -210,7 +210,7 @@ pub async fn test_raw_json_is_written_as_it_is() {
 
     check_raw(&Rendered::from_json(r#"{ "b": 1.00 }"#).unwrap().into());
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         String::from_utf8(schema.execute("{ raw }").await.to_json()).unwrap(),
         r#"{"data":{"raw":{"raw":{ "b": 1.00 }}}}"#
@@ -236,7 +236,7 @@ pub async fn test_serde_json_values_are_scalars() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let request = Request::new("query($v: JSON!) { echo(value: $v) }").variables(
         Variables::from_json(serde_json::json!({"v": {"a": [1.5, -1, null, "x"]}})),
     );

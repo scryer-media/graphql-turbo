@@ -31,11 +31,9 @@ async fn test_playground() {
 async fn test_add() {
     let srv = test::init_service(
         App::new()
-            .app_data(Data::new(Schema::new(
-                AddQueryRoot,
-                EmptyMutation,
-                EmptySubscription,
-            )))
+            .app_data(Data::new(
+                Schema::new(AddQueryRoot, EmptyMutation, EmptySubscription).unwrap(),
+            ))
             .service(
                 web::resource("/")
                     .guard(guard::Post())
@@ -64,11 +62,9 @@ async fn test_add() {
 async fn test_hello() {
     let srv = test::init_service(
         App::new()
-            .app_data(Data::new(Schema::new(
-                HelloQueryRoot,
-                EmptyMutation,
-                EmptySubscription,
-            )))
+            .app_data(Data::new(
+                Schema::new(HelloQueryRoot, EmptyMutation, EmptySubscription).unwrap(),
+            ))
             .service(
                 web::resource("/")
                     .guard(guard::Post())
@@ -100,11 +96,9 @@ async fn test_hello() {
 async fn test_hello_header() {
     let srv = test::init_service(
         App::new()
-            .app_data(Data::new(Schema::new(
-                HelloQueryRoot,
-                EmptyMutation,
-                EmptySubscription,
-            )))
+            .app_data(Data::new(
+                Schema::new(HelloQueryRoot, EmptyMutation, EmptySubscription).unwrap(),
+            ))
             .service(
                 web::resource("/")
                     .guard(guard::Post())
@@ -140,7 +134,8 @@ async fn test_count() {
             .app_data(Data::new(
                 Schema::build(CountQueryRoot, CountMutation, EmptySubscription)
                     .data(Count::default())
-                    .finish(),
+                    .finish()
+                    .unwrap(),
             ))
             .service(
                 web::resource("/")

@@ -109,7 +109,7 @@ let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
         UserNameLoader,
         async_std::task::spawn, // 或者 `tokio::spawn`
     ))
-    .finish();
+    .finish().unwrap();
 ```
 
 最终只需要两个查询语句，就查询出了我们想要的结果！

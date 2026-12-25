@@ -83,6 +83,8 @@ pub struct Union {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) possible_types: IndexSet<String>,
+    /// The first type that was added twice.
+    duplicate: Option<String>,
     inaccessible: bool,
     tags: Vec<String>,
     pub(crate) directives: Vec<Directive>,
@@ -96,6 +98,7 @@ impl Union {
             name: name.into(),
             description: None,
             possible_types: Default::default(),
+            duplicate: None,
             inaccessible: false,
             tags: Vec::new(),
             directives: Vec::new(),
@@ -110,7 +113,10 @@ impl Union {
     /// Add a possible type to the union that must be an object
     #[inline]
     pub fn possible_type(mut self, ty: impl Into<String>) -> Self {
-        self.possible_types.insert(ty.into());
+        let ty = ty.into();
+        if !self.possible_types.insert(ty.clone()) {
+            self.duplicate.get_or_insert(ty);
+        }
         self
     }
 
@@ -121,6 +127,12 @@ impl Union {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+        if let Some(ty) = &self.duplicate {
+            return Err(SchemaError::DuplicateMember {
+                at: self.name.clone(),
+                ty: ty.clone(),
+            });
+        }
         registry.types.insert(
             self.name.clone(),
             MetaType::Union {

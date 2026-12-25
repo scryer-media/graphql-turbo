@@ -17,7 +17,7 @@ pub async fn test_variables() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = Request::new(
         r#"
             query QueryWithVariables($intVal: Int!, $intListVal: [Int!]!) {
@@ -51,7 +51,7 @@ pub async fn test_variable_default_value() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(
@@ -80,7 +80,7 @@ pub async fn test_variable_no_value() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let resp = schema
         .execute(Request::new(
             r#"
@@ -111,7 +111,7 @@ pub async fn test_variable_null() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = Request::new(
         r#"
             query QueryWithVariables($intVal: Int) {
@@ -142,7 +142,7 @@ pub async fn test_required_variable_with_default() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     // test variable default
     {
@@ -213,7 +213,7 @@ pub async fn test_variable_in_input_object() {
         }
     }
 
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     // test query
     {
@@ -295,7 +295,7 @@ pub async fn test_variables_enum() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = Request::new(
         r#"
             query QueryWithVariables($value1: MyEnum!, $value2: MyEnum!, $value3: MyEnum!) {
@@ -332,7 +332,7 @@ pub async fn test_variables_json() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = Request::new(
         r#"
             query QueryWithVariables($value: JSON!) {
@@ -363,7 +363,7 @@ pub async fn test_variables_invalid_type() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = Request::new(
         r#"
             query QueryWithVariables($intVal: invalid) {
@@ -392,7 +392,7 @@ pub async fn test_variables_invalid_type_with_value() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = Request::new(
         r#"
             query QueryWithVariables($intVal: invalid = 2) {
@@ -428,7 +428,7 @@ pub async fn test_variables_different_type_in_different_operations() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = Request::new(
         r#"
             query QueryInt($input: Int!) {
@@ -463,7 +463,7 @@ async fn test_variable_of_another_type_than_its_position() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     for ty in ["Int", "String!", "[Int!]!"] {
         let request = Request::new(format!("query($v: {ty}) {{ value(value: $v) }}"))
             .variables(Variables::from_value(value!({ "v": 1 })));

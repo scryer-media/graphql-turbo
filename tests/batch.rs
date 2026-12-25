@@ -330,8 +330,8 @@ impl Guard for Never {
 
 /// The answers of both schemas to a query that has no errors.
 async fn same(query: &str) -> String {
-    let plain = plain::build().finish().execute(query).await;
-    let batch = batch::build().finish().execute(query).await;
+    let plain = plain::build().finish().unwrap().execute(query).await;
+    let batch = batch::build().finish().unwrap().execute(query).await;
     assert!(plain.errors.is_empty(), "{:?}", plain.errors);
     assert!(batch.errors.is_empty(), "{:?}", batch.errors);
     let text = |response: &Response| String::from_utf8(response.to_json()).unwrap();
@@ -370,7 +370,7 @@ async fn answers_are_the_same() {
 #[tokio::test]
 async fn a_field_is_asked_for_once() {
     let calls = Arc::new(Calls::default());
-    let schema = batch::build().data(calls.clone()).finish();
+    let schema = batch::build().data(calls.clone()).finish().unwrap();
     let query = format!("{{ saves(first: {SAVES}) {{ place {{ owner }} }} }}");
     for round in 1..3 {
         let response = schema.execute(&query).await;
@@ -383,8 +383,8 @@ async fn a_field_is_asked_for_once() {
 /// Every error, and the answer.
 async fn errors(schema: &str, query: &str) -> (Vec<(String, String)>, String) {
     let response = match schema {
-        "plain" => plain::build().finish().execute(query).await,
-        _ => batch::build().finish().execute(query).await,
+        "plain" => plain::build().finish().unwrap().execute(query).await,
+        _ => batch::build().finish().unwrap().execute(query).await,
     };
     let mut errors: Vec<_> = response
         .errors
@@ -484,7 +484,7 @@ async fn a_failed_guard_makes_the_field_null() {
             r#"["one","guarded"]"#,
         ),
     ] {
-        let response = batch::build().finish().execute(query).await;
+        let response = batch::build().finish().unwrap().execute(query).await;
         assert_eq!(serde_json::to_string(&response.data).unwrap(), data);
         assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
         assert_eq!(response.errors[0].message, "never");
@@ -505,8 +505,8 @@ async fn the_schema_is_the_same() {
             .collect()
     };
     assert_eq!(
-        fields(plain::build().finish().sdl()),
-        fields(batch::build().finish().sdl())
+        fields(plain::build().finish().unwrap().sdl()),
+        fields(batch::build().finish().unwrap().sdl())
     );
 }
 
@@ -537,8 +537,14 @@ impl Extension for Seen {
 async fn extensions_see_every_field() {
     let query = "{ saves(first: 20) { id place { id owner } } }";
     let (one, two) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let plain = plain::build().extension(Seen(one.clone())).finish();
-    let batch = batch::build().extension(Seen(two.clone())).finish();
+    let plain = plain::build()
+        .extension(Seen(one.clone()))
+        .finish()
+        .unwrap();
+    let batch = batch::build()
+        .extension(Seen(two.clone()))
+        .finish()
+        .unwrap();
     let (plain, batch) = (plain.execute(query).await, batch.execute(query).await);
     assert_eq!(plain.to_json(), batch.to_json());
     assert_eq!(one.load(Ordering::Relaxed), two.load(Ordering::Relaxed));

@@ -203,7 +203,7 @@ mod tests {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         for (file, message) in [
             ("#__graphql_file__:0", "The request has no such file"),
             (

@@ -1,6 +1,6 @@
 use indexmap::{IndexMap, IndexSet};
 
-use super::{Directive, directive::to_meta_directive_invocation};
+use super::{Directive, directive::to_meta_directive_invocation, insert};
 use crate::{
     dynamic::{InputValue, SchemaError, TypeRef},
     registry::{Deprecation, MetaField, MetaType, Registry},
@@ -87,6 +87,8 @@ pub struct InterfaceField {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) arguments: IndexMap<String, InputValue>,
+    /// The first name that was added twice.
+    pub(crate) duplicate: Option<String>,
     pub(crate) ty: TypeRef,
     pub(crate) deprecation: Deprecation,
     pub(crate) external: bool,
@@ -107,6 +109,7 @@ impl InterfaceField {
             name: name.into(),
             description: None,
             arguments: Default::default(),
+            duplicate: None,
             ty: ty.into(),
             deprecation: Deprecation::NoDeprecated,
             external: false,
@@ -135,7 +138,8 @@ impl InterfaceField {
     /// Add an argument to the field
     #[inline]
     pub fn argument(mut self, input_value: InputValue) -> Self {
-        self.arguments.insert(input_value.name.clone(), input_value);
+        let name = input_value.name.clone();
+        insert(&mut self.arguments, &mut self.duplicate, name, input_value);
         self
     }
 }
@@ -147,6 +151,10 @@ pub struct Interface {
     pub(crate) description: Option<String>,
     pub(crate) fields: IndexMap<String, InterfaceField>,
     pub(crate) implements: IndexSet<String>,
+    /// The first name that was added twice.
+    duplicate: Option<String>,
+    /// The first interface that was added twice.
+    duplicate_interface: Option<String>,
     keys: Vec<String>,
     extends: bool,
     inaccessible: bool,
@@ -164,6 +172,8 @@ impl Interface {
             description: None,
             fields: Default::default(),
             implements: Default::default(),
+            duplicate: None,
+            duplicate_interface: None,
             keys: Vec::new(),
             extends: false,
             inaccessible: false,
@@ -182,12 +192,8 @@ impl Interface {
     /// Add a field to the interface type
     #[inline]
     pub fn field(mut self, field: InterfaceField) -> Self {
-        assert!(
-            !self.fields.contains_key(&field.name),
-            "Field `{}` already exists",
-            field.name
-        );
-        self.fields.insert(field.name.clone(), field);
+        let name = field.name.clone();
+        insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
 
@@ -195,12 +201,9 @@ impl Interface {
     #[inline]
     pub fn implement(mut self, interface: impl Into<String>) -> Self {
         let interface = interface.into();
-        assert!(
-            !self.implements.contains(&interface),
-            "Implement `{}` already exists",
-            interface
-        );
-        self.implements.insert(interface);
+        if !self.implements.insert(interface.clone()) {
+            self.duplicate_interface.get_or_insert(interface);
+        }
         self
     }
 
@@ -219,9 +222,25 @@ impl Interface {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+        if let Some(name) = &self.duplicate {
+            return Err(SchemaError::Duplicate {
+                at: format!("{}.{name}", self.name),
+            });
+        }
+        if let Some(interface) = &self.duplicate_interface {
+            return Err(SchemaError::DuplicateInterface {
+                at: self.name.clone(),
+                interface: interface.clone(),
+            });
+        }
         let mut fields = IndexMap::new();
 
         for field in self.fields.values() {
+            if let Some(argument) = &field.duplicate {
+                return Err(SchemaError::Duplicate {
+                    at: format!("{}.{}({argument}:)", self.name, field.name),
+                });
+            }
             let mut args = IndexMap::new();
 
             for argument in field.arguments.values() {

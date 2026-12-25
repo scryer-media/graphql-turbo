@@ -118,7 +118,7 @@ let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
         UserNameLoader,
         async_std::task::spawn, // or `tokio::spawn`
     ))
-    .finish();
+    .finish().unwrap();
 ```
 
 In the end, only two SQLs are needed to query the results we want!

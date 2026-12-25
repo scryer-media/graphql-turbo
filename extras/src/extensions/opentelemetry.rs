@@ -36,7 +36,7 @@ const KEY_DEPTH: Key = Key::from_static_str("graphql.depth");
 ///
 /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 ///     .extension(OpenTelemetry::new(tracer))
-///     .finish();
+///     .finish().unwrap();
 /// ```
 #[cfg_attr(docsrs, doc(cfg(feature = "opentelemetry")))]
 pub struct OpenTelemetry<T> {
@@ -77,7 +77,7 @@ impl<T> OpenTelemetry<T> {
     /// // Trace all fields including scalars
     /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     ///     .extension(ExtrasOpenTelemetry::new(tracer).with_trace_scalars(true))
-    ///     .finish();
+    ///     .finish().unwrap();
     /// ```
     #[must_use]
     pub fn with_trace_scalars(mut self, trace_scalars: bool) -> Self {

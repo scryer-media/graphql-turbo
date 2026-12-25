@@ -60,7 +60,7 @@ type Post {
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .limit_depth(5) // 限制最大深度为 5
-    .finish();
+    .finish().unwrap();
 ```
 
 ## 限制查询的复杂度
@@ -87,7 +87,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 # impl Query { async fn version(&self) -> &str { "1.0" } }
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .limit_complexity(5) // 限制复杂度为 5
-    .finish();
+    .finish().unwrap();
 ```
 
 ## 自定义字段的复杂度

@@ -49,7 +49,7 @@ impl Query {
 #   async fn version(&self) -> &str { "1.0" }    
 # }
 # async fn other() {
-let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 let res = schema.execute("{ add(a: 10, b: 20) }").await;
 # }
 ```

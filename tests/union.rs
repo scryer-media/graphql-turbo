@@ -33,7 +33,7 @@ pub async fn test_union_simple_object() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -77,7 +77,7 @@ pub async fn test_union_simple_object2() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -131,7 +131,8 @@ pub async fn test_multiple_unions() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<UnionA>() // `UnionA` is not directly referenced, so manual registration is required.
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
             unionA {
                ... on MyObj {
@@ -215,7 +216,8 @@ pub async fn test_multiple_objects_in_multiple_unions() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<UnionB>() // `UnionB` is not directly referenced, so manual registration is required.
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
             myObj {
                 ... on MyObjTwo {
@@ -274,7 +276,7 @@ pub async fn test_union_field_result() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -333,7 +335,7 @@ pub async fn test_union_flatten() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
     {
         value1 {
@@ -404,7 +406,7 @@ pub async fn test_trait_object_in_union() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value { ... on ProductTrait { id } } }")
@@ -472,7 +474,7 @@ pub async fn test_union_with_oneof_object() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -542,7 +544,7 @@ pub async fn test_union_with_generic() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -616,7 +618,7 @@ pub async fn test_union_with_sub_generic() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({

@@ -83,6 +83,7 @@ fn build_schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
         .register_output_type::<InvisibleInterface>()
         .register_output_type::<UnreferencedInterface>()
         .finish()
+        .unwrap()
 }
 
 #[tokio::test]

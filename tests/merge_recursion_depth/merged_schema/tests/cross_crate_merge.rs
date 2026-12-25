@@ -10,7 +10,7 @@ use merge_recursion_merged_schema::Query;
 
 #[tokio::test]
 async fn cross_crate_merged_object_resolves() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     // Query the first and last merged members to verify dispatch works across all
     // positions

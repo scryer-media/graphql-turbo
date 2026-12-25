@@ -1,6 +1,6 @@
 use indexmap::{IndexMap, IndexSet};
 
-use super::{Directive, directive::to_meta_directive_invocation};
+use super::{Directive, directive::to_meta_directive_invocation, insert};
 use crate::{
     dynamic::{Field, SchemaError},
     registry::{MetaField, MetaType, Registry},
@@ -42,6 +42,10 @@ pub struct Object {
     pub(crate) description: Option<String>,
     pub(crate) fields: IndexMap<String, Field>,
     pub(crate) implements: IndexSet<String>,
+    /// The first name that was added twice.
+    duplicate: Option<String>,
+    /// The first interface that was added twice.
+    duplicate_interface: Option<String>,
     keys: Vec<String>,
     extends: bool,
     shareable: bool,
@@ -62,6 +66,8 @@ impl Object {
             description: None,
             fields: Default::default(),
             implements: Default::default(),
+            duplicate: None,
+            duplicate_interface: None,
             keys: Vec::new(),
             extends: false,
             shareable: false,
@@ -85,12 +91,8 @@ impl Object {
     /// Add an field to the object
     #[inline]
     pub fn field(mut self, field: Field) -> Self {
-        assert!(
-            !self.fields.contains_key(&field.name),
-            "Field `{}` already exists",
-            field.name
-        );
-        self.fields.insert(field.name.clone(), field);
+        let name = field.name.clone();
+        insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
 
@@ -98,12 +100,9 @@ impl Object {
     #[inline]
     pub fn implement(mut self, interface: impl Into<String>) -> Self {
         let interface = interface.into();
-        assert!(
-            !self.implements.contains(&interface),
-            "Implement `{}` already exists",
-            interface
-        );
-        self.implements.insert(interface);
+        if !self.implements.insert(interface.clone()) {
+            self.duplicate_interface.get_or_insert(interface);
+        }
         self
     }
 
@@ -163,9 +162,25 @@ impl Object {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+        if let Some(name) = &self.duplicate {
+            return Err(SchemaError::Duplicate {
+                at: format!("{}.{name}", self.name),
+            });
+        }
+        if let Some(interface) = &self.duplicate_interface {
+            return Err(SchemaError::DuplicateInterface {
+                at: self.name.clone(),
+                interface: interface.clone(),
+            });
+        }
         let mut fields = IndexMap::new();
 
         for field in self.fields.values() {
+            if let Some(argument) = &field.duplicate {
+                return Err(SchemaError::Duplicate {
+                    at: format!("{}.{}({argument}:)", self.name, field.name),
+                });
+            }
             let mut args = IndexMap::new();
 
             for argument in field.arguments.values() {

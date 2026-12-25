@@ -8,7 +8,7 @@ use std::{
 use futures_util::{Future, FutureExt, future::BoxFuture};
 use indexmap::IndexMap;
 
-use super::Directive;
+use super::{Directive, insert};
 use crate::{
     Context, Error, Result, Value,
     dynamic::{InputValue, ObjectAccessor, TypeRef},
@@ -326,6 +326,8 @@ pub struct Field {
     pub(crate) name: String,
     pub(crate) description: Option<String>,
     pub(crate) arguments: IndexMap<String, InputValue>,
+    /// The first name that was added twice.
+    pub(crate) duplicate: Option<String>,
     pub(crate) ty: TypeRef,
     pub(crate) ty_str: String,
     pub(crate) resolver_fn: BoxResolverFn,
@@ -366,6 +368,7 @@ impl Field {
             name: name.into(),
             description: None,
             arguments: Default::default(),
+            duplicate: None,
             ty_str: ty.to_string(),
             ty,
             resolver_fn: Box::new(resolver_fn),
@@ -396,7 +399,8 @@ impl Field {
     /// Add an argument to the field
     #[inline]
     pub fn argument(mut self, input_value: InputValue) -> Self {
-        self.arguments.insert(input_value.name.clone(), input_value);
+        let name = input_value.name.clone();
+        insert(&mut self.arguments, &mut self.duplicate, name, input_value);
         self
     }
 }

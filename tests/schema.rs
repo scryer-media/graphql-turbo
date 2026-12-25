@@ -2,23 +2,6 @@ use ::http::HeaderValue;
 use graphql_turbo::*;
 
 #[tokio::test]
-pub async fn test_schema_default() {
-    #[derive(Default)]
-    struct Query;
-
-    #[Object]
-    impl Query {
-        async fn value(&self) -> i32 {
-            10
-        }
-    }
-
-    type MySchema = Schema<Query, EmptyMutation, EmptySubscription>;
-
-    let _schema = MySchema::default();
-}
-
-#[tokio::test]
 pub async fn test_http_headers() {
     #[derive(Default)]
     struct Query;
@@ -36,7 +19,7 @@ pub async fn test_http_headers() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let resp = schema.execute("{ value }").await;
     assert_eq!(
         resp.http_headers.get("A"),

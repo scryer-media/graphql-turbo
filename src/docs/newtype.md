@@ -37,7 +37,7 @@ let weight: Weight = 10f64.into();
 let weight_f64: f64 = weight.into();
 
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-let schema = Schema::build(Query, EmptyMutation, EmptySubscription).data("hello".to_string()).finish();
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription).data("hello".to_string()).finish().unwrap();
 
 let res = schema.execute("{ value }").await.into_result().unwrap().data;
 assert_eq!(res, value!({
@@ -91,7 +91,7 @@ impl Query {
 }
 
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-let schema = Schema::build(Query, EmptyMutation, EmptySubscription).data("hello".to_string()).finish();
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription).data("hello".to_string()).finish().unwrap();
 
 let res = schema.execute("{ value }").await.into_result().unwrap().data;
 assert_eq!(res, value!({

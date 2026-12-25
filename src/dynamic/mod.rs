@@ -67,3 +67,21 @@ pub use union::Union;
 pub use value_accessor::{ListAccessor, ObjectAccessor, ValueAccessor};
 
 pub use crate::registry::SchemaError;
+
+/// Adds what a builder is given. Builders do not fail, so a name that is there
+/// already is kept for [`SchemaBuilder::finish`] to report.
+fn insert<T>(
+    all: &mut indexmap::IndexMap<String, T>,
+    duplicate: &mut Option<String>,
+    name: String,
+    value: T,
+) {
+    match all.entry(name) {
+        indexmap::map::Entry::Vacant(entry) => {
+            entry.insert(value);
+        }
+        indexmap::map::Entry::Occupied(entry) => {
+            duplicate.get_or_insert_with(|| entry.key().clone());
+        }
+    }
+}

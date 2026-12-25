@@ -77,7 +77,7 @@ pub async fn test_regex_validator() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let data = schema
         .execute(r#"{ number(n: "12") listNumbers(n: ["1", "2"]) }"#)
         .await
@@ -110,7 +110,7 @@ pub async fn test_validator_on_object_field_args() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 5) }")
@@ -160,7 +160,7 @@ pub async fn test_validator_on_input_object_field() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(input: {a: 5}) }")
@@ -171,7 +171,7 @@ pub async fn test_validator_on_input_object_field() {
         value!({ "value": 5 })
     );
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(input: {a: 5, b: 7}) }")
@@ -236,7 +236,7 @@ pub async fn test_validator_on_complex_object_field_args() {
         }
     }
 
-    let schema = Schema::new(Query { a: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { a: 10 }, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 5) }")
@@ -290,7 +290,7 @@ pub async fn test_validator_on_subscription_field_args() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     assert_eq!(
         schema
             .execute_stream("subscription { value(n: 5) }")
@@ -398,7 +398,7 @@ pub async fn test_custom_validator() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 100) }")
@@ -556,7 +556,7 @@ pub async fn test_custom_validator_with_fn() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 100) }")
@@ -623,7 +623,7 @@ pub async fn test_custom_validator_with_extensions() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: 100) }")
@@ -666,7 +666,7 @@ pub async fn test_list_validator() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: [1, 2, 3]) }")
@@ -743,7 +743,7 @@ pub async fn test_validate_wrapper_types() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let successes = [
         ("{ a(n: 5) }", value!({ "a": 5 })),
@@ -836,7 +836,7 @@ pub async fn test_list_both_max_items_and_max_length() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ value(values: ["a", "b", "cdef"])}"#)
@@ -973,7 +973,7 @@ pub async fn test_issue_1164() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema

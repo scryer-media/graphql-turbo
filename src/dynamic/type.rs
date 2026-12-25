@@ -61,6 +61,7 @@ impl Type {
         if registry.types.contains_key(self.name()) {
             return Err(SchemaError::DuplicateType {
                 name: self.name().to_string(),
+                rust_types: None,
             });
         }
 

@@ -66,7 +66,13 @@ macro_rules! invalid {
 
 #[test]
 fn names() {
-    invalid!(types![query()], DuplicateType { name: "Query" });
+    invalid!(
+        types![query()],
+        DuplicateType {
+            name: "Query",
+            rust_types: None::<[&str; 2]>
+        }
+    );
     invalid!(types![Scalar::new("__Date")], ReservedName { at: "__Date" });
     invalid!(types![Scalar::new("Da-te")], InvalidName { at: "Da-te" });
     invalid!(types![Scalar::new("1st")], InvalidName { at: "1st" });
@@ -570,18 +576,92 @@ impl Invalid {
 
 #[test]
 fn schemas_of_rust_types() {
-    let schema = graphql_turbo::Schema::new(Valid, EmptyMutation, EmptySubscription);
-    assert_eq!(schema.check(), Ok(()));
-    let schema = graphql_turbo::Schema::new(Invalid, EmptyMutation, EmptySubscription);
+    assert!(graphql_turbo::Schema::new(Valid, EmptyMutation, EmptySubscription).is_ok());
+    let error = graphql_turbo::Schema::new(Invalid, EmptyMutation, EmptySubscription)
+        .map(|_| ())
+        .unwrap_err();
     assert_eq!(
-        schema.check(),
-        Err(SchemaError::EndlessInputObject {
+        error,
+        SchemaError::EndlessInputObject {
             at: "Endless.next".into()
-        })
+        }
     );
-    let error = schema.check().unwrap_err().to_string();
+    let error = error.to_string();
     assert!(
         error.starts_with("\"Endless.next\" leads back to"),
         "{error}"
+    );
+}
+
+#[test]
+fn what_dynamic_types_have_twice() {
+    let arg = || input("a", "Int");
+    let twice = || field("f", "Int").argument(arg()).argument(arg());
+    let object = || Object::new("T").field(field("f", "Int"));
+    invalid!(
+        types![object().field(field("f", "ID"))],
+        Duplicate { at: "T.f" }
+    );
+    invalid!(
+        types![Object::new("T").field(twice())],
+        Duplicate { at: "T.f(a:)" }
+    );
+    invalid!(
+        types![object().implement("I").implement("I")],
+        DuplicateInterface {
+            at: "T",
+            interface: "I"
+        }
+    );
+
+    let shape = || InterfaceField::new("f", ty("Int"));
+    let interface = || Interface::new("T").field(shape());
+    invalid!(types![interface().field(shape())], Duplicate { at: "T.f" });
+    invalid!(
+        types![Interface::new("T").field(shape().argument(arg()).argument(arg()))],
+        Duplicate { at: "T.f(a:)" }
+    );
+    invalid!(
+        types![interface().implement("I").implement("I")],
+        DuplicateInterface {
+            at: "T",
+            interface: "I"
+        }
+    );
+
+    let event = || {
+        SubscriptionField::new("b", ty("Int"), |_| {
+            SubscriptionFieldFuture::new(async {
+                Ok(futures_util::stream::empty::<graphql_turbo::Result<Value>>())
+            })
+        })
+    };
+    invalid!(
+        types![subscription("T").field(event()).field(event())],
+        Duplicate { at: "T.b" }
+    );
+    invalid!(
+        types![subscription("T").field(event().argument(arg()).argument(arg()))],
+        Duplicate { at: "T.b(a:)" }
+    );
+
+    invalid!(
+        types![InputObject::new("T").field(arg()).field(arg())],
+        Duplicate { at: "T.a" }
+    );
+    invalid!(
+        types![Enum::new("T").item("A").items(["B", "A"])],
+        Duplicate { at: "T.A" }
+    );
+    invalid!(
+        types![
+            Union::new("T")
+                .possible_type("Query")
+                .possible_type("Query")
+        ],
+        DuplicateMember {
+            at: "T",
+            ty: "Query"
+        }
     );
 }

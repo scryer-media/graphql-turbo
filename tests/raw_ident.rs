@@ -47,7 +47,7 @@ pub async fn test_input_value_custom_error() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let query = r#"
         {
             type(match: 99)

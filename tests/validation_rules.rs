@@ -227,7 +227,7 @@ fn messages(response: Response) -> Vec<String> {
 
 /// Checks the errors of documents, each run as the operation `A` if it has one.
 async fn check(cases: &[(&str, &[&str])]) {
-    let schema = schema().finish();
+    let schema = schema().finish().unwrap();
     let mut wrong = String::new();
     for (query, expected) in cases {
         let mut request = Request::new(*query);
@@ -268,7 +268,7 @@ async fn executable_definitions() {
 // 5.2.1.1
 #[tokio::test]
 async fn operation_type_existence() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let response = schema.execute("mutation { change }").await;
     assert_eq!(
         messages(response),
@@ -750,7 +750,7 @@ async fn variable_usages_are_allowed() {
         ("Int = 1", "find: {count: $a}", None),
         ("Int", "find: {count: 1, limit: $a}", None),
     ];
-    let schema = schema().finish();
+    let schema = schema().finish().unwrap();
     for (ty, argument, expected) in cases {
         let query = format!("query A($a: {ty}) {{ takes({argument}) }}");
         let found = messages(schema.execute(&query).await);
@@ -773,7 +773,7 @@ async fn variable_usages_are_allowed() {
 
 #[tokio::test]
 async fn suggestions_are_not_made_if_they_are_disabled() {
-    let schema = schema().disable_suggestions().finish();
+    let schema = schema().disable_suggestions().finish().unwrap();
     for (query, message) in [
         (
             "{ dog { nam } }",

@@ -63,7 +63,7 @@ async fn graphiql() -> impl IntoResponse {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     // create the schema
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
 
     // start the http server
     let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));

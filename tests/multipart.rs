@@ -75,7 +75,7 @@ impl Mutation {
 }
 
 async fn answer(body: &str) -> serde_json::Value {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
     let request = receive(body, MultipartOptions::default()).await.unwrap();
     serde_json::to_value(schema.execute_batch(request).await).unwrap()
 }

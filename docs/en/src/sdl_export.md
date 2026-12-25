@@ -16,7 +16,7 @@ impl Query {
     }
 }
 
-let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
     
 // Print the schema in SDL format
 println!("{}", &schema.sdl());

@@ -61,7 +61,7 @@ impl Query {
 }
 
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 let res = schema.execute(r#"
 {
     value1: value(input:{a:9, b:3})

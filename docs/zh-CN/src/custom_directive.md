@@ -48,5 +48,5 @@ fn concat(value: String) -> impl CustomDirective {
 # fn concat(value: String) -> impl CustomDirective { ConcatDirective { value } }
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .directive(concat)
-    .finish();
+    .finish().unwrap();
 ```

@@ -30,7 +30,7 @@ async fn test_spaces() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let sdl = schema.sdl_with_options(
         SDLExportOptions::new()
             .use_space_ident()

@@ -22,7 +22,7 @@ pub async fn test_fieldresult() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let resp = schema.execute("{ error1:optError error2:optError }").await;
     assert_eq!(
@@ -183,7 +183,7 @@ pub async fn test_error_propagation() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let resp = schema.execute("{ parent { child { name } } }").await;
 
     assert_eq!(

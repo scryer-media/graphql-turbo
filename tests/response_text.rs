@@ -98,7 +98,7 @@ const QUERIES: &[&str] = &[
 ];
 
 fn schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
-    Schema::new(Query, EmptyMutation, EmptySubscription)
+    Schema::new(Query, EmptyMutation, EmptySubscription).unwrap()
 }
 
 /// The response with extensions.

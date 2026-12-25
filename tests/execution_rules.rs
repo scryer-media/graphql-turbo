@@ -410,7 +410,8 @@ fn schemas() -> Schemas {
         of_types: Schema::build(Query, Mutation, Events)
             .data(log.clone())
             .data(Barrier::new(2))
-            .finish(),
+            .finish()
+            .unwrap(),
         dynamic: dynamic_schema()
             .data(log.clone())
             .data(Barrier::new(2))
@@ -923,7 +924,8 @@ async fn a_field_is_resolved_once() {
         Query(AtomicUsize::new(0)),
         graphql_turbo::EmptyMutation,
         graphql_turbo::EmptySubscription,
-    );
+    )
+    .unwrap();
     let query = "{ count ...F ... { count } count } fragment F on Query { count }";
     assert_eq!(
         as_json(&schema.execute(query).await),
@@ -1025,7 +1027,8 @@ async fn results_that_are_out_of_range() {
         Query,
         graphql_turbo::EmptyMutation,
         graphql_turbo::EmptySubscription,
-    );
+    )
+    .unwrap();
     for field in ["big", "small", "infinite", "notANumber"] {
         let response = as_json(&schema.execute(format!("{{ {field} }}")).await);
         assert_eq!(response["data"], json!({ field: null }));

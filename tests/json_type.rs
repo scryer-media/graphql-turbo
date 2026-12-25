@@ -43,7 +43,8 @@ pub async fn test_json_scalar() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     let query = r#"{ data dataOutput dataOutputClone }"#;
     assert_eq!(
         schema.execute(query).await.data,
