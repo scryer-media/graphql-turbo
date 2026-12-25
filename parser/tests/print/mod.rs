@@ -157,6 +157,7 @@ pub fn service(document: &ServiceDocument) -> String {
                 };
                 join([
                     format!("{}schema@{}", extend(node.extend), schema.pos),
+                    description(&node.description),
                     const_directives(&node.directives),
                     root("query", &node.query),
                     root("mutation", &node.mutation),

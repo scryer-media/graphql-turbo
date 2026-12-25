@@ -124,7 +124,7 @@ fn unexpected_in_documents_of_the_type_system() {
         ("extendtype A @b", 1, TypeSystemDefinition, Some('e')),
         ("\"a\"", 4, DescribedDefinition, None),
         ("\"a\" \"b\" type A", 5, DescribedDefinition, Some('"')),
-        ("\"a\" schema {query: A}", 5, DescribedDefinition, Some('s')),
+        ("\"a\" extend schema @b", 5, DescribedDefinition, Some('e')),
         ("\"a\" extend type A @b", 5, DescribedDefinition, Some('e')),
         ("extend", 7, ExtendedDefinition, None),
         ("extend extend type A", 8, ExtendedDefinition, Some('e')),

@@ -206,6 +206,7 @@ Documents that are read differently:
 - `DirectiveDefinition::is_repeatable` is only true for directives that are
   `repeatable`.
 - Lists nest at most 128 deep in every type, on every target.
+- A `schema` definition may have a description, `SchemaDefinition::description`.
 
 ### Memory
 
