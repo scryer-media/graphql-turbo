@@ -8,5 +8,5 @@ benches/compile-schema/compile_schema-*/
 .vscode
 .DS_Store
 node_modules
-
-benchmark/target
+/.worktrees
+*.profraw

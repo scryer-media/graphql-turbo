@@ -1,9 +1,11 @@
 [package]
 name = "graphql-turbo-extras"
+readme = "README.md"
+exclude = ["/tests/", "/benches/"]
 version = "8.0.0"
 edition = "2024"
 rust-version = "1.97.0"
-authors = ["Aumetra Weisman <aumetra@cryptolab.net>"]
+authors = ["Aumetra Weisman <aumetra@cryptolab.net>", "The graphql-turbo authors"]
 categories = ["network-programming", "asynchronous"]
 description = "Extra extensions for graphql-turbo"
 documentation = "https://docs.rs/graphql-turbo-extras/"

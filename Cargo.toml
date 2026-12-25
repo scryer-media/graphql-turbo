@@ -1,10 +1,23 @@
 [package]
-authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
+authors = ["sunli <scott_s829@163.com>", "Koxiaet", "The graphql-turbo authors"]
 categories = ["network-programming", "asynchronous"]
 description = "A GraphQL server library implemented in Rust"
 documentation = "https://docs.rs/graphql-turbo/"
 edition = "2024"
-exclude = ["docs/", "fuzz/", ".github/"]
+exclude = [
+  "/.cargo/",
+  "/.github/",
+  "/.gitleaks.toml",
+  "/.rustfmt.toml",
+  "/AGENTS.md",
+  "/ARCHITECTURE.md",
+  "/benches/",
+  "/docs/",
+  "/integrations/README.md",
+  "/renovate.json",
+  "/rust-toolchain.toml",
+  "/tests/",
+]
 rust-version = "1.97.0"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"

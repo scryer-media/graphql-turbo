@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Fork
+## [8.0.0] 2026-12-25
 
 `graphql-turbo` is a fork of
 [async-graphql](https://github.com/async-graphql/async-graphql), taken at its
@@ -1830,10 +1830,6 @@ Documents that are read differently:
   is a workspace of its own, which no other command builds.
 - `cargo bench --bench request_stages` measures what each stage of a request
   takes, and how much it allocates.
-
-# [Unreleased]
-
-- Merge repeated sub-selections on nested list (`[[T]]`) fields, which previously kept only the first selection [#1841](https://github.com/async-graphql/async-graphql/pull/1841)
 
 # [8.0.0-rc.5] 2026-04-22
 
