@@ -1,12 +1,14 @@
 use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{FnArg, ItemFn, Pat, ext::IdentExt};
+use quote::{ToTokens, quote};
+use syn::{FnArg, ItemFn, Pat};
 
 use crate::{
-    args::{self, Argument, RenameRuleExt, RenameTarget},
+    args::{self, Argument},
+    entry::{InputMap, InputValue},
+    resolver::arg_name,
     utils::{
-        GeneratorResult, gen_deprecation, generate_default, get_crate_path, get_rustdoc,
-        parse_graphql_attrs, remove_graphql_attrs, visible_fn,
+        GeneratorResult, description, get_crate_path, parse_graphql_attrs, remove_graphql_attrs,
+        visible_fn,
     },
 };
 
@@ -26,9 +28,7 @@ pub fn generate(
     } else {
         quote!(<Self as #crate_name::TypeName>::type_name())
     };
-    let desc = get_rustdoc(&item_fn.attrs)?
-        .map(|s| quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))))
-        .unwrap_or_else(|| quote!(::std::option::Option::None));
+    let desc = description(&item_fn.attrs)?;
     let visible = visible_fn(&directive_args.visible);
     let repeatable = directive_args.repeatable;
 
@@ -58,69 +58,21 @@ pub fn generate(
             }
         };
 
-        let Argument {
-            name,
-            desc,
-            default,
-            default_with,
-            visible,
-            secret,
-            directives,
-            deprecation,
-            ..
-        } = parse_graphql_attrs::<args::Argument>(&arg_attrs)?.unwrap_or_default();
-
-        let name = name.clone().unwrap_or_else(|| {
-            directive_args
-                .rename_args
-                .rename(arg_ident.ident.unraw().to_string(), RenameTarget::Argument)
-        });
-        let default = generate_default(&default, &default_with, &arg_ty)?;
-        let has_desc = desc.is_some();
-        let schema_default = default.as_ref().map(|value| {
-            quote! {
-                ::std::option::Option::Some(#crate_name::registry::default_text::<#arg_ty>(&#value))
-            }
-        });
-        let has_visible = visible.is_some();
-        let visible = visible_fn(&visible);
-        let has_deprecation = !matches!(deprecation, args::Deprecation::NoDeprecated);
-        let deprecation_expr = gen_deprecation(&deprecation, &crate_name);
-        let has_directives = !directives.is_empty();
-
-        let mut arg_sets = Vec::new();
-        if has_desc {
-            let desc = desc.as_ref().expect("checked desc");
-            arg_sets.push(quote! {
-                arg.description = ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc));
-            });
-        }
-        if let Some(schema_default) = schema_default {
-            arg_sets.push(quote!(arg.default_value = #schema_default;));
-        }
-        if has_deprecation {
-            arg_sets.push(quote!(arg.deprecation = #deprecation_expr;));
-        }
-        if has_visible {
-            arg_sets.push(quote!(arg.visible = #visible;));
-        }
-        if secret {
-            arg_sets.push(quote!(arg.is_secret = true;));
-        }
-        if has_directives {
-            arg_sets.push(quote!(arg.directive_invocations = ::std::vec![ #(#directives),* ];));
-        }
-
-        schema_args.push(quote! {
-            {
-                let mut arg = #crate_name::registry::MetaInputValue::new(
-                    ::std::borrow::Cow::Borrowed(#name),
-                    <#arg_ty as #crate_name::InputType>::create_type_info(registry),
-                );
-                #(#arg_sets)*
-                args.insert(::std::borrow::Cow::Borrowed(#name), arg);
-            }
-        });
+        let marks: Argument = parse_graphql_attrs(&arg_attrs)?.unwrap_or_default();
+        let name = arg_name(&arg_ident, &marks, directive_args.rename_args);
+        let value = InputValue::argument(&name, &arg_ty, &marks)?;
+        let directives: Vec<_> = marks
+            .directives
+            .iter()
+            .map(ToTokens::to_token_stream)
+            .collect();
+        schema_args.push(value.register(
+            &crate_name,
+            InputMap::Directive,
+            &arg_ty,
+            marks.desc.as_ref().map(|desc| desc as &dyn ToTokens),
+            &directives,
+        ));
 
         input_args.push(quote! { #arg });
 

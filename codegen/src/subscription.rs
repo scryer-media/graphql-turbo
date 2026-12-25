@@ -1,18 +1,17 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
-use syn::{
-    Error, Ident, ImplItem, ItemImpl, ReturnType, Type, TypeImplTrait, TypeParamBound,
-    ext::IdentExt,
-};
+use syn::{Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound, ext::IdentExt};
 
 use crate::{
     args::{self, RenameRuleExt, RenameTarget, SubscriptionField, TypeDirectiveLocation},
+    entry::{Field, FieldCode},
     output_type::OutputType,
-    table::{Arg, check, read_args},
+    resolver::{Arguments, output_type},
+    table::{check, read_args},
     utils::{
-        ComplexityArg, GeneratorResult, extract_input_args, gen_complexity, gen_deprecation,
-        gen_directive_calls, generate_default, get_cfg_attrs, get_crate_path, get_rustdoc,
-        get_type_path_and_name, parse_graphql_attrs, remove_graphql_attrs, visible_fn,
+        GeneratorResult, description, extract_input_args, gen_complexity, gen_directive_calls,
+        get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name, parse_graphql_attrs,
+        remove_graphql_attrs, some_text, type_name_of, visible_fn,
     },
 };
 
@@ -31,31 +30,18 @@ pub fn generate(
         TypeDirectiveLocation::Object,
     );
 
-    let gql_typename = if !subscription_args.name_type {
-        let name = subscription_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !subscription_args.name_type {
-        let name = subscription_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(#gql_typename)
-    };
+    let type_name = subscription_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
+    let gql_typename = type_name_of(&crate_name, subscription_args.name_type, &type_name);
 
     let desc = if subscription_args.use_type_description {
-        quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(<Self as #crate_name::Description>::description())) }
+        some_text(Some(
+            &quote!(<Self as #crate_name::Description>::description()),
+        ))
     } else {
-        get_rustdoc(&item_impl.attrs)?
-            .map(|s| quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))))
-            .unwrap_or_else(|| quote!(::std::option::Option::None))
+        description(&item_impl.attrs)?
     };
 
     let mut subscribes = Vec::new();
@@ -75,13 +61,6 @@ pub fn generate(
                     .rename_fields
                     .rename(method.sig.ident.unraw().to_string(), RenameTarget::Field)
             });
-            let field_desc_value = get_rustdoc(&method.attrs)?;
-            let has_field_desc = field_desc_value.is_some();
-            let field_desc = field_desc_value
-                .map(|s| quote! {::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))})
-                .unwrap_or_else(|| quote! {::std::option::Option::None});
-            let field_deprecation = gen_deprecation(&field.deprecation, &crate_name);
-            let has_deprecation = !matches!(field.deprecation, args::Deprecation::NoDeprecated);
             let cfg_attrs = get_cfg_attrs(&method.attrs);
 
             if method.sig.asyncness.is_none() {
@@ -92,96 +71,10 @@ pub fn generate(
                 .into());
             }
 
-            let mut schema_args = Vec::new();
-            let mut params = Vec::new();
-            let args = extract_input_args::<args::SubscriptionFieldArgument>(&crate_name, method)?;
-
-            for (
-                ident,
-                ty,
-                args::SubscriptionFieldArgument {
-                    name,
-                    desc,
-                    default,
-                    default_with,
-                    validator,
-                    process_with,
-                    visible: arg_visible,
-                    secret,
-                    deprecation,
-                },
-            ) in &args
-            {
-                let name = name.clone().unwrap_or_else(|| {
-                    subscription_args
-                        .rename_args
-                        .rename(ident.ident.unraw().to_string(), RenameTarget::Argument)
-                });
-                let has_desc = desc.is_some();
-                let default = generate_default(default, default_with, ty)?;
-
-                let schema_default = default.as_ref().map(|value| {
-                    quote! {
-                        ::std::option::Option::Some(#crate_name::registry::default_text::<#ty>(&#value))
-                    }
-                });
-
-                let has_visible = arg_visible.is_some();
-                let visible = visible_fn(arg_visible);
-                let has_deprecation = !matches!(deprecation, args::Deprecation::NoDeprecated);
-                let deprecation_expr = gen_deprecation(deprecation, &crate_name);
-
-                let mut arg_sets = Vec::new();
-                if has_desc {
-                    let desc = desc.as_ref().expect("checked desc");
-                    arg_sets.push(quote! {
-                        arg.description = ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc));
-                    });
-                }
-                if let Some(schema_default) = schema_default {
-                    arg_sets.push(quote!(arg.default_value = #schema_default;));
-                }
-                if has_deprecation {
-                    arg_sets.push(quote!(arg.deprecation = #deprecation_expr;));
-                }
-                if has_visible {
-                    arg_sets.push(quote!(arg.visible = #visible;));
-                }
-                if *secret {
-                    arg_sets.push(quote!(arg.is_secret = true;));
-                }
-
-                schema_args.push(quote! {
-                    {
-                        let mut arg = #crate_name::registry::MetaInputValue::new(
-                            ::std::borrow::Cow::Borrowed(#name),
-                            <#ty as #crate_name::InputType>::create_type_info(registry),
-                        );
-                        #(#arg_sets)*
-                        field.args.insert(::std::borrow::Cow::Borrowed(#name), arg);
-                    }
-                });
-
-                params.push(Arg {
-                    ident,
-                    ty,
-                    name,
-                    default,
-                    process_with,
-                    validator,
-                });
-            }
-
-            let ty = match &method.sig.output {
-                ReturnType::Type(_, ty) => OutputType::parse(ty)?,
-                ReturnType::Default => {
-                    return Err(Error::new_spanned(
-                        &method.sig.output,
-                        "Resolver must have a return type",
-                    )
-                    .into());
-                }
-            };
+            let args = extract_input_args(&crate_name, method)?;
+            let arguments =
+                Arguments::new(&crate_name, &args, subscription_args.rename_args, None)?;
+            let ty = output_type(&method.sig.output, "Resolver must have a return type")?;
             let res_ty = ty.value_type();
             let stream_ty = if let Type::ImplTrait(TypeImplTrait { bounds, .. }) = &res_ty {
                 let mut r = None;
@@ -195,60 +88,43 @@ pub fn generate(
                 quote! { #res_ty }
             };
 
-            let has_visible = !matches!(field.visible, None | Some(args::Visible::None));
-            let visible = visible_fn(&field.visible);
-            let complexity = gen_complexity(
-                field.complexity.as_ref(),
-                args.iter().map(|(ident, ty, arg)| ComplexityArg {
-                    ident: &ident.ident,
-                    ty,
-                    name: arg.name.as_deref(),
-                    default: &arg.default,
-                    default_with: &arg.default_with,
-                }),
-                subscription_args.rename_args,
-            )?;
-
-            let has_complexity = field.complexity.is_some();
-            let has_directives = !field.directives.is_empty();
-            let directives = gen_directive_calls(
+            let register = Field {
+                name: &field_name,
+                deprecation: &field.deprecation,
+                cache_control: &args::CacheControl::default(),
+                external: false,
+                requires: None,
+                provides: None,
+                visible: &field.visible,
+                shareable: false,
+                inaccessible: false,
+                tags: &[],
+                override_from: None,
+                requires_scopes: &[],
+            }
+            .register(
                 &crate_name,
-                &field.directives,
-                TypeDirectiveLocation::FieldDefinition,
+                &quote!(<#stream_ty as #crate_name::futures_util::stream::Stream>::Item),
+                FieldCode {
+                    description: get_rustdoc(&method.attrs)?,
+                    args: &arguments.register,
+                    complexity: gen_complexity(
+                        field.complexity.as_ref(),
+                        &args,
+                        subscription_args.rename_args,
+                    )?,
+                    directives: &gen_directive_calls(
+                        &crate_name,
+                        &field.directives,
+                        TypeDirectiveLocation::FieldDefinition,
+                    ),
+                    to_list: false,
+                },
             );
+            schema_fields.push(quote!(#(#cfg_attrs)* #register));
 
-            let mut field_sets = Vec::new();
-            if has_field_desc {
-                field_sets.push(quote!(field.description = #field_desc;));
-            }
-            if has_deprecation {
-                field_sets.push(quote!(field.deprecation = #field_deprecation;));
-            }
-            if has_visible {
-                field_sets.push(quote!(field.visible = #visible;));
-            }
-            if has_complexity {
-                field_sets.push(quote!(field.compute_complexity = #complexity;));
-            }
-            if has_directives {
-                field_sets
-                    .push(quote!(field.directive_invocations = ::std::vec![ #(#directives),* ];));
-            }
-
-            schema_fields.push(quote! {
-                #(#cfg_attrs)*
-                {
-                    let mut field = #crate_name::registry::MetaField::new(
-                        ::std::borrow::Cow::Borrowed(#field_name),
-                        <<#stream_ty as #crate_name::futures_util::stream::Stream>::Item as #crate_name::OutputType>::create_type_info(registry),
-                    );
-                    #(#schema_args)*
-                    #(#field_sets)*
-                    fields.insert(::std::borrow::Cow::Borrowed(#field_name), field);
-                }
-            });
-
-            let read_args = read_args(&crate_name, "Subscribed", params.iter())?;
+            let params = arguments.params;
+            let read_args = read_args(&crate_name, "Subscribed", params.iter());
             let use_params = params.iter().map(|arg| &arg.ident.ident);
             let call = quote!(self.#ident(ctx, #(#use_params),*));
             let fallible = matches!(ty, OutputType::Result(_));
@@ -315,7 +191,7 @@ pub fn generate(
             #[allow(bare_trait_objects)]
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_subscription_type::<Self, _>(|registry| #crate_name::registry::MetaType::Object {
-                    name: #gql_typename_string,
+                    name: #gql_typename,
                     description: #desc,
                     fields: {
                         let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);

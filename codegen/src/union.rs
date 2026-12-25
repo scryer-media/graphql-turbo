@@ -10,7 +10,10 @@ use crate::{
     args::{self, RenameTarget},
     assertion::{TypeKind, assert_kind},
     static_desc,
-    utils::{GeneratorResult, get_crate_path, get_rustdoc, visible_fn, without_lifetimes},
+    utils::{
+        GeneratorResult, description, get_crate_path, texts, type_name_of, visible_fn,
+        without_lifetimes,
+    },
 };
 
 pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
@@ -25,34 +28,15 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
     let mut enum_names = Vec::new();
     let mut enum_items = HashSet::new();
     let mut type_into_impls = Vec::new();
-    let gql_typename = if !union_args.name_type {
-        let name = union_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !union_args.name_type {
-        let name = union_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(#gql_typename)
-    };
+    let type_name = union_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, union_args.name_type, &type_name);
 
     let inaccessible = union_args.inaccessible;
-    let tags = union_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-        .collect::<Vec<_>>();
-    let desc = get_rustdoc(&union_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let tags = texts(&union_args.tags);
+    let desc = description(&union_args.attrs)?;
 
     let mut lazy_types = Vec::new();
 
@@ -195,10 +179,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
             .collect::<Option<Vec<_>>>()?;
         let description = static_desc::doc_literal(&union_args.attrs).ok()?;
         let description = static_desc::opt_str(description.as_deref());
-        let name = union_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+        let name = &type_name;
         let visible = static_desc::visible(&union_args.visible)?;
         let tags = static_desc::str_slice(&union_args.tags);
         let desc = static_desc::entry(
@@ -234,7 +215,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                         #(#registry_types)*
 
                         #crate_name::registry::MetaType::Union {
-                            name: #gql_typename_string,
+                            name: #gql_typename,
                             description: #desc,
                             possible_types: {
                                 let mut possible_types = #crate_name::indexmap::IndexSet::new();

@@ -6,7 +6,7 @@ use crate::{
     args::{self, RenameTarget, TypeDirectiveLocation},
     utils::{
         GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, get_type_path_and_name,
-        visible_fn,
+        texts, visible_fn,
     },
 };
 
@@ -52,16 +52,8 @@ pub fn generate(
     let where_clause = &item_impl.generics.where_clause;
     let visible = visible_fn(&scalar_args.visible);
     let inaccessible = scalar_args.inaccessible;
-    let tags = scalar_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-        .collect::<Vec<_>>();
-    let requires_scopes = scalar_args
-        .requires_scopes
-        .iter()
-        .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
-        .collect::<Vec<_>>();
+    let tags = texts(&scalar_args.tags);
+    let requires_scopes = texts(&scalar_args.requires_scopes);
     let specified_by_url = match &scalar_args.specified_by_url {
         Some(specified_by_url) => {
             quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#specified_by_url)) }

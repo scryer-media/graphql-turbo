@@ -305,7 +305,10 @@ attributes! {
     pub struct ObjectField from list
     one {
         skip: bool,
+        // for Object
         entity: bool,
+        // for ComplexObject
+        batch: bool,
         name: Option<String>,
         deprecation: Deprecation,
         cache_control: CacheControl,
@@ -671,22 +674,6 @@ attributes! {
 
 attributes! {
     #[derive(Default)]
-    pub struct SubscriptionFieldArgument from list
-    one {
-        name: Option<String>,
-        desc: Option<String>,
-        default: Option<DefaultValue>,
-        default_with: Option<LitStr>,
-        validator: Option<Validators>,
-        process_with: Option<Expr>,
-        visible: Option<Visible>,
-        secret: bool,
-        deprecation: Deprecation,
-    }
-}
-
-attributes! {
-    #[derive(Default)]
     pub struct SubscriptionField from list
     one {
         skip: bool,
@@ -910,34 +897,6 @@ attributes! {
         rename_args: Option<RenameRule>,
         guard: Option<Expr>,
         crate_path("crate"): Option<Path>,
-    }
-}
-
-attributes! {
-    #[derive(Default)]
-    pub struct ComplexObjectField from list
-    one {
-        skip: bool,
-        name: Option<String>,
-        deprecation: Deprecation,
-        cache_control: CacheControl,
-        external: bool,
-        provides: Option<String>,
-        requires: Option<String>,
-        shareable: bool,
-        inaccessible: bool,
-        override_from: Option<String>,
-        guard: Option<Expr>,
-        visible: Option<Visible>,
-        complexity: Option<Expr>,
-        flatten: bool,
-        batch: bool,
-    }
-    many {
-        tags("tag"): String,
-        derived: DerivedField,
-        directives("directive"): Expr,
-        requires_scopes: String,
     }
 }
 

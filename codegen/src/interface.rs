@@ -1,21 +1,18 @@
 use std::collections::HashSet;
 
 use crate::attrs::{Data, Style};
-use proc_macro2::TokenStream;
-use proc_macro2::{Ident, Span};
-use quote::quote;
+use proc_macro2::{Ident, Span, TokenStream};
+use quote::{ToTokens, quote};
 use syn::{Error, Type};
 
 use crate::{
-    args::{
-        self, InterfaceField, InterfaceFieldArgument, RenameRuleExt, RenameTarget,
-        TypeDirectiveLocation,
-    },
+    args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{TypeKind, assert_kind},
+    entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
     utils::{
-        GeneratorResult, gen_deprecation, gen_directive_calls, generate_default, get_crate_path,
-        get_rustdoc, visible_fn, without_lifetimes,
+        GeneratorResult, description, gen_directive_calls, generate_default, get_crate_path, texts,
+        type_name_of, visible_fn, without_lifetimes,
     },
 };
 
@@ -73,44 +70,21 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
     let mut enum_items = HashSet::new();
     let mut type_into_impls = Vec::new();
     let inaccessible = interface_args.inaccessible;
-    let tags = interface_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-        .collect::<Vec<_>>();
-    let requires_scopes = interface_args
-        .requires_scopes
-        .iter()
-        .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
-        .collect::<Vec<_>>();
+    let tags = texts(&interface_args.tags);
+    let requires_scopes = texts(&interface_args.requires_scopes);
 
     let directives = gen_directive_calls(
         &crate_name,
         &interface_args.directives,
         TypeDirectiveLocation::Interface,
     );
-    let gql_typename = if !interface_args.name_type {
-        let name = interface_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !interface_args.name_type {
-        let name = interface_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(#gql_typename)
-    };
+    let type_name = interface_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, interface_args.name_type, &type_name);
 
-    let desc = get_rustdoc(&interface_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let desc = description(&interface_args.attrs)?;
 
     let mut registry_types = Vec::new();
     let mut possible_types = Vec::new();
@@ -230,114 +204,38 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
         let mut use_params = Vec::new();
         let mut decl_params = Vec::new();
         let mut schema_args = Vec::new();
-        let requires = match &requires {
-            Some(requires) => {
-                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#requires)) }
-            }
-            None => quote! { ::std::option::Option::None },
-        };
-        let provides = match &provides {
-            Some(provides) => {
-                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#provides)) }
-            }
-            None => quote! { ::std::option::Option::None },
-        };
-        let override_from = match &override_from {
-            Some(from) => {
-                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#from)) }
-            }
-            None => quote! { ::std::option::Option::None },
-        };
-
         decl_params.push(quote! { ctx: &'ctx #crate_name::Context<'ctx> });
         use_params.push(quote! { ctx });
 
-        for (
-            i,
-            InterfaceFieldArgument {
-                name,
-                desc,
-                ty,
-                default,
-                default_with,
-                visible,
-                inaccessible,
-                tags,
-                secret,
-                directives,
-                deprecation,
-            },
-        ) in args.iter().enumerate()
-        {
+        for (i, arg) in args.iter().enumerate() {
             let ident = Ident::new(&format!("arg{}", i), Span::call_site());
-            let name = interface_args
-                .rename_args
-                .rename(name, RenameTarget::Argument);
+            let ty = &arg.ty;
             decl_params.push(quote! { #ident: #ty });
             use_params.push(quote! { #ident });
 
-            let default = generate_default(default, default_with, ty)?;
-            let has_desc = desc.is_some();
-            let schema_default = default.as_ref().map(|value| {
-                quote! {
-                    ::std::option::Option::Some(#crate_name::registry::default_text::<#ty>(&#value))
-                }
-            });
-            let has_visible = visible.is_some();
-            let visible = visible_fn(visible);
-            let has_tags = !tags.is_empty();
-            let tags = tags
-                .iter()
-                .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-                .collect::<Vec<_>>();
-            let has_directives = !directives.is_empty();
-            let directives = gen_directive_calls(
+            let name = interface_args
+                .rename_args
+                .rename(&arg.name, RenameTarget::Argument);
+            let value = InputValue {
+                name: &name,
+                default: generate_default(&arg.default, &arg.default_with, ty)?,
+                deprecation: &arg.deprecation,
+                visible: &arg.visible,
+                inaccessible: arg.inaccessible,
+                tags: &arg.tags,
+                secret: arg.secret,
+            };
+            schema_args.push(value.register(
                 &crate_name,
-                directives,
-                TypeDirectiveLocation::ArgumentDefinition,
-            );
-            let has_deprecation = !matches!(deprecation, args::Deprecation::NoDeprecated);
-            let deprecation_expr = gen_deprecation(deprecation, &crate_name);
-
-            let mut arg_sets = Vec::new();
-            if has_desc {
-                let desc = desc.as_ref().expect("checked desc");
-                arg_sets.push(quote! {
-                    arg.description = ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc));
-                });
-            }
-            if let Some(schema_default) = schema_default {
-                arg_sets.push(quote!(arg.default_value = #schema_default;));
-            }
-            if has_deprecation {
-                arg_sets.push(quote!(arg.deprecation = #deprecation_expr;));
-            }
-            if has_visible {
-                arg_sets.push(quote!(arg.visible = #visible;));
-            }
-            if *inaccessible {
-                arg_sets.push(quote!(arg.inaccessible = true;));
-            }
-            if has_tags {
-                arg_sets.push(quote!(arg.tags = ::std::vec![ #(#tags),* ];));
-            }
-            if *secret {
-                arg_sets.push(quote!(arg.is_secret = true;));
-            }
-            if has_directives {
-                arg_sets.push(quote!(arg.directive_invocations = ::std::vec![ #(#directives),* ];));
-            }
-
-            schema_args.push(quote! {
-                {
-                    let arg = #crate_name::registry::add_input_value(
-                        &mut field.args,
-                        #name,
-                        <#ty as #crate_name::InputType>::create_type_info(registry),
-                    );
-                    #(#arg_sets)*
-                }
-            });
+                InputMap::Field,
+                ty,
+                arg.desc.as_ref().map(|desc| desc as &dyn ToTokens),
+                &gen_directive_calls(
+                    &crate_name,
+                    &arg.directives,
+                    TypeDirectiveLocation::ArgumentDefinition,
+                ),
+            ));
         }
 
         for enum_name in &enum_names {
@@ -349,14 +247,6 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                 }
             });
         }
-
-        let has_desc = desc.is_some();
-        let has_deprecation = !matches!(deprecation, args::Deprecation::NoDeprecated);
-        let desc = desc
-            .as_ref()
-            .map(|s| quote! {::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))})
-            .unwrap_or_else(|| quote! {::std::option::Option::None});
-        let deprecation = gen_deprecation(deprecation, &crate_name);
 
         let oty = OutputType::parse(ty)?;
         let ty = match oty {
@@ -375,81 +265,34 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
             }
         });
 
-        let has_visible = !matches!(visible, None | Some(args::Visible::None));
-        let visible = visible_fn(visible);
-        let tags = tags
-            .iter()
-            .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-            .collect::<Vec<_>>();
-        let requires_scopes = requires_scopes
-            .iter()
-            .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
-            .collect::<Vec<_>>();
-        let has_external = *external;
-        let has_provides = provides.is_empty();
-        let has_requires = requires.is_empty();
-        let has_shareable = *shareable;
-        let has_inaccessible = *inaccessible;
-        let has_override_from = override_from.is_empty();
-        let has_tags = !tags.is_empty();
-        let has_directives = !directives.is_empty();
-        let has_requires_scopes = !requires_scopes.is_empty();
-
-        let directives = gen_directive_calls(
+        let entry = Field {
+            name: &name,
+            deprecation,
+            cache_control: &args::CacheControl::default(),
+            external: *external,
+            requires: requires.as_deref(),
+            provides: provides.as_deref(),
+            visible,
+            shareable: *shareable,
+            inaccessible: *inaccessible,
+            tags,
+            override_from: override_from.as_deref(),
+            requires_scopes,
+        };
+        schema_fields.push(entry.register(
             &crate_name,
-            directives,
-            TypeDirectiveLocation::FieldDefinition,
-        );
-
-        let mut field_sets = Vec::new();
-        if has_desc {
-            field_sets.push(quote!(field.description = #desc;));
-        }
-        if has_deprecation {
-            field_sets.push(quote!(field.deprecation = #deprecation;));
-        }
-        if has_external {
-            field_sets.push(quote!(field.external = true;));
-        }
-        if has_provides {
-            field_sets.push(quote!(field.provides = #provides;));
-        }
-        if has_requires {
-            field_sets.push(quote!(field.requires = #requires;));
-        }
-        if has_shareable {
-            field_sets.push(quote!(field.shareable = true;));
-        }
-        if has_inaccessible {
-            field_sets.push(quote!(field.inaccessible = true;));
-        }
-        if has_tags {
-            field_sets.push(quote!(field.tags = ::std::vec![ #(#tags),* ];));
-        }
-        if has_override_from {
-            field_sets.push(quote!(field.override_from = #override_from;));
-        }
-        if has_visible {
-            field_sets.push(quote!(field.visible = #visible;));
-        }
-        if has_directives {
-            field_sets.push(quote!(field.directive_invocations = ::std::vec![ #(#directives),* ];));
-        }
-        if has_requires_scopes {
-            field_sets.push(quote!(field.requires_scopes = ::std::vec![ #(#requires_scopes),* ];));
-        }
-
-        schema_fields.push(quote! {
-            {
-                let field = #crate_name::registry::add_field(
-                    &mut fields,
-                    #name,
-                    <#schema_ty as #crate_name::OutputType>::create_type_info(registry),
-                );
-                #(#schema_args)*
-                #(#field_sets)*
-            }
-        });
+            &schema_ty,
+            FieldCode {
+                description: desc.as_ref().map(ToTokens::to_token_stream),
+                args: &schema_args,
+                directives: &gen_directive_calls(
+                    &crate_name,
+                    directives,
+                    TypeDirectiveLocation::FieldDefinition,
+                ),
+                ..FieldCode::default()
+            },
+        ));
     }
 
     let visible = visible_fn(&interface_args.visible);
@@ -482,7 +325,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                     #(#registry_types)*
 
                     #crate_name::registry::MetaType::Interface {
-                        name: #gql_typename_string,
+                        name: #gql_typename,
                         description: #desc,
                         fields: {
                             let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);

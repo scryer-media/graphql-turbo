@@ -5,7 +5,7 @@ use syn::Error;
 
 use crate::{
     args::{self, NewTypeName, RenameTarget},
-    utils::{GeneratorResult, get_crate_path, get_rustdoc, visible_fn},
+    utils::{GeneratorResult, description, get_crate_path, texts, visible_fn},
 };
 
 pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
@@ -13,19 +13,13 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
     let ident = &newtype_args.ident;
     let (impl_generics, ty_generics, where_clause) = newtype_args.generics.split_for_impl();
     let inaccessible = newtype_args.inaccessible;
-    let tags = newtype_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-        .collect::<Vec<_>>();
+    let tags = texts(&newtype_args.tags);
     let gql_typename = match &newtype_args.name {
         NewTypeName::New(name) => Some(name.clone()),
         NewTypeName::Rust => Some(RenameTarget::Type.rename(ident.to_string())),
         NewTypeName::Original => None,
     };
-    let desc = get_rustdoc(&newtype_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let desc = description(&newtype_args.attrs)?;
     let visible = visible_fn(&newtype_args.visible);
 
     let fields = match &newtype_args.data {

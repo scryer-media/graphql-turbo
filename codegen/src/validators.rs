@@ -1,6 +1,6 @@
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Expr, Lit, Result};
+use syn::{Expr, Lit};
 
 use crate::attrs::{self, Error, FromMeta, attributes};
 
@@ -57,125 +57,69 @@ impl Validators {
         &self,
         crate_name: &syn::Path,
         value: TokenStream,
-        on_check: impl Fn(TokenStream) -> TokenStream,
-    ) -> Result<TokenStream> {
-        let mut list_validators = Vec::new();
-        let mut elem_validators = Vec::new();
-        let mut codes = Vec::new();
-
-        if let Some(n) = &self.max_items {
-            list_validators.push(quote! {
-                #crate_name::validators::max_items(__raw_value, #n)
+        on_check: &dyn Fn(TokenStream) -> TokenStream,
+    ) -> TokenStream {
+        let checks = |checks: &[(&str, Option<TokenStream>)]| -> TokenStream {
+            let present = checks.iter().filter_map(|(name, limit)| {
+                let name = Ident::new(name, Span::call_site());
+                limit.as_ref().map(|limit| {
+                    on_check(quote!(#crate_name::validators::#name(__raw_value, #limit)))
+                })
             });
-        }
+            present.collect()
+        };
+        let number = |value: &Option<Number>| value.as_ref().map(ToTokens::to_token_stream);
+        let size = |value: Option<usize>| value.map(ToTokens::into_token_stream);
 
-        if let Some(n) = &self.min_items {
-            list_validators.push(quote! {
-                #crate_name::validators::min_items(__raw_value, #n)
-            });
-        }
+        let of_list = checks(&[
+            ("max_items", size(self.max_items)),
+            ("min_items", size(self.min_items)),
+        ]);
+        let of_elem = checks(&[
+            ("multiple_of", number(&self.multiple_of)),
+            ("maximum", number(&self.maximum)),
+            ("minimum", number(&self.minimum)),
+            ("max_length", size(self.max_length)),
+            ("min_length", size(self.min_length)),
+            ("chars_max_length", size(self.chars_max_length)),
+            ("chars_min_length", size(self.chars_min_length)),
+            ("regex", self.regex.as_ref().map(ToTokens::to_token_stream)),
+        ]);
 
-        if let Some(n) = &self.multiple_of {
-            elem_validators.push(quote! {
-                #crate_name::validators::multiple_of(__raw_value, #n)
-            });
-        }
-
-        if let Some(n) = &self.maximum {
-            elem_validators.push(quote! {
-                #crate_name::validators::maximum(__raw_value, #n)
-            });
-        }
-
-        if let Some(n) = &self.minimum {
-            elem_validators.push(quote! {
-                #crate_name::validators::minimum(__raw_value, #n)
-            });
-        }
-
-        if let Some(n) = &self.max_length {
-            elem_validators.push(quote! {
-                #crate_name::validators::max_length(__raw_value, #n)
-            });
-        }
-
-        if let Some(n) = &self.min_length {
-            elem_validators.push(quote! {
-                #crate_name::validators::min_length(__raw_value, #n)
-            });
-        }
-
-        if let Some(n) = &self.chars_max_length {
-            elem_validators.push(quote! {
-                #crate_name::validators::chars_max_length(__raw_value, #n)
-            });
-        }
-
-        if let Some(n) = &self.chars_min_length {
-            elem_validators.push(quote! {
-                #crate_name::validators::chars_min_length(__raw_value, #n)
-            });
-        }
-
-        if let Some(re) = &self.regex {
-            elem_validators.push(quote! {
-                #crate_name::validators::regex(__raw_value, #re)
-            });
-        }
-
-        let list_validators: Vec<_> = list_validators.into_iter().map(&on_check).collect();
-        let elem_validators: Vec<_> = elem_validators.into_iter().map(&on_check).collect();
-        if !list_validators.is_empty() {
-            codes.push(quote! {
+        // Runs the checks of a list or a value that is not `null`.
+        let of_value = |checks: &TokenStream| {
+            quote! {
                 if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(#value) {
-                    #(#list_validators)*
+                    #checks
                 }
-            });
-        }
-
-        if !elem_validators.is_empty() {
-            if self.list {
-                codes.push(quote! {
-                    if let ::std::option::Option::Some(value) = #crate_name::InputType::as_raw_value(#value) {
-                        for __item in value {
-                            if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(__item) {
-                                #(#elem_validators)*
-                            }
+            }
+        };
+        let of_elems = |checks: &TokenStream| {
+            if !self.list {
+                return of_value(checks);
+            }
+            quote! {
+                if let ::std::option::Option::Some(value) = #crate_name::InputType::as_raw_value(#value) {
+                    for __item in value {
+                        if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(__item) {
+                            #checks
                         }
                     }
-                });
-            } else {
-                codes.push(quote! {
-                    if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(#value) {
-                        #(#elem_validators)*
-                    }
-                });
+                }
             }
+        };
+        let mut codes = TokenStream::new();
+        if !of_list.is_empty() {
+            codes.extend(of_value(&of_list));
         }
-
+        if !of_elem.is_empty() {
+            codes.extend(of_elems(&of_elem));
+        }
         for expr in &self.custom {
-            let check = on_check(quote! {
+            codes.extend(of_elems(&on_check(quote! {
                 #crate_name::CustomValidator::check(&(#expr), __raw_value)
-            });
-            if self.list {
-                codes.push(quote! {
-                    if let ::std::option::Option::Some(value) = #crate_name::InputType::as_raw_value(#value) {
-                        for __item in value {
-                            if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(__item) {
-                                #check
-                            }
-                        }
-                    }
-                });
-            } else {
-                codes.push(quote! {
-                    if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(#value) {
-                        #check
-                    }
-                });
-            }
+            })));
         }
-
-        Ok(quote!(#(#codes)*))
+        codes
     }
 }

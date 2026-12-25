@@ -6,7 +6,10 @@ use syn::{Error, ext::IdentExt};
 use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     static_desc,
-    utils::{GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, visible_fn},
+    utils::{
+        GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, texts, type_name_of,
+        visible_fn,
+    },
 };
 
 pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
@@ -17,36 +20,15 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
         _ => return Err(Error::new_spanned(ident, "Enum can only be applied to an enum.").into()),
     };
 
-    let gql_typename = if !enum_args.name_type {
-        let name = enum_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !enum_args.name_type {
-        let name = enum_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(#gql_typename)
-    };
+    let type_name = enum_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, enum_args.name_type, &type_name);
 
     let inaccessible = enum_args.inaccessible;
-    let tags = enum_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-        .collect::<Vec<_>>();
-    let requires_scopes = enum_args
-        .requires_scopes
-        .iter()
-        .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
-        .collect::<Vec<_>>();
+    let tags = texts(&enum_args.tags);
+    let requires_scopes = texts(&enum_args.requires_scopes);
 
     let directives = gen_directive_calls(
         &crate_name,
@@ -247,10 +229,7 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
     let static_desc = static_values.and_then(|values| {
         let description = static_desc::doc_literal(&enum_args.attrs).ok()?;
         let description = static_desc::opt_str(description.as_deref());
-        let name = enum_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+        let name = &type_name;
         let visible = static_desc::visible(&enum_args.visible)?;
         let tags = static_desc::str_slice(&enum_args.tags);
         let requires_scopes = static_desc::str_slice(&enum_args.requires_scopes);
@@ -287,7 +266,7 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::Enum, |registry| {
                     #crate_name::registry::EnumBuilder::new(
-                        #gql_typename_string,
+                        #gql_typename,
                         {
                             #[allow(unused_mut)]
                             let mut enum_items = #crate_name::registry::enum_values(&[ #(#schema_enum_items),* ]);

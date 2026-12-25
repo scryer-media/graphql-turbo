@@ -9,41 +9,9 @@ use syn::{Attribute, Expr, ExprLit, Ident, Lit, Meta, Type};
 
 use crate::{
     args::{self, CacheControl},
+    entry::{Field, InputObject, InputValue, Object, has_visible},
     utils::with_lifetimes,
 };
-
-/// The arguments of a field: `InputValueDesc`s, or `None` when one cannot be
-/// static. Each comes with its GraphQL name.
-pub fn args<'a>(
-    crate_name: &syn::Path,
-    self_ty: Option<&Type>,
-    args: impl IntoIterator<Item = (String, &'a Type, &'a args::Argument)>,
-) -> Option<Vec<TokenStream>> {
-    args.into_iter()
-        .map(|(name, ty, arg)| {
-            if !arg.directives.is_empty() {
-                return None;
-            }
-            let default =
-                crate::utils::generate_default(&arg.default, &arg.default_with, ty).ok()?;
-            let ty = static_type(ty, self_ty)?;
-            input_value(
-                crate_name,
-                &InputValue {
-                    name: &name,
-                    description: arg.desc.as_deref(),
-                    ty: &ty,
-                    default,
-                    deprecation: &arg.deprecation,
-                    visible: &arg.visible,
-                    inaccessible: arg.inaccessible,
-                    tags: &arg.tags,
-                    secret: arg.secret,
-                },
-            )
-        })
-        .collect()
-}
 
 /// The doc comment as one literal, trimmed exactly as `get_rustdoc` trims it
 /// at run time. `Err` when a doc comes from a macro such as `include_str!`.
@@ -207,26 +175,16 @@ pub fn type_ref_const(crate_name: &syn::Path, rust_name: &str, desc: TokenStream
     }
 }
 
-/// One argument or input field, from what the derive parsed.
-pub struct InputValue<'a> {
-    pub name: &'a str,
-    pub description: Option<&'a str>,
-    pub ty: &'a TokenStream,
-    pub default: Option<TokenStream>,
-    pub deprecation: &'a args::Deprecation,
-    pub visible: &'a Option<args::Visible>,
-    pub inaccessible: bool,
-    pub tags: &'a [String],
-    pub secret: bool,
-}
-
 /// An `InputValueDesc`, or `None` when it cannot be static. `ty` is the type
 /// its `TYPE_REF` is taken from, already rewritten by [`static_type`].
-pub fn input_value(crate_name: &syn::Path, value: &InputValue<'_>) -> Option<TokenStream> {
+pub fn input_value(
+    crate_name: &syn::Path,
+    value: &InputValue<'_>,
+    ty: &TokenStream,
+    description: Option<&str>,
+) -> Option<TokenStream> {
     let InputValue {
         name,
-        description,
-        ty,
         default,
         deprecation: dep,
         visible: vis,
@@ -235,7 +193,7 @@ pub fn input_value(crate_name: &syn::Path, value: &InputValue<'_>) -> Option<Tok
         secret,
     } = value;
     let ty_ref = type_ref(crate_name, ty, true);
-    let description = opt_str(*description);
+    let description = opt_str(description);
     let default_value = match default {
         Some(value) => {
             if mentions_self(value) {
@@ -255,7 +213,7 @@ pub fn input_value(crate_name: &syn::Path, value: &InputValue<'_>) -> Option<Tok
         None => quote!(::std::option::Option::None),
     };
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
-        || !matches!(vis, None | Some(args::Visible::None))
+        || has_visible(vis)
         || *inaccessible
         || !tags.is_empty()
         || *secret;
@@ -289,33 +247,17 @@ pub fn input_value(crate_name: &syn::Path, value: &InputValue<'_>) -> Option<Tok
     ))
 }
 
-/// One output field, from what the derive parsed.
-pub struct Field<'a> {
-    pub name: &'a str,
-    pub description: Option<&'a str>,
-    pub ty: &'a TokenStream,
-    pub args: Vec<TokenStream>,
-    pub deprecation: &'a args::Deprecation,
-    pub cache_control: &'a CacheControl,
-    pub external: bool,
-    pub requires: Option<&'a str>,
-    pub provides: Option<&'a str>,
-    pub visible: &'a Option<args::Visible>,
-    pub shareable: bool,
-    pub inaccessible: bool,
-    pub tags: &'a [String],
-    pub override_from: Option<&'a str>,
-    pub requires_scopes: &'a [String],
-}
-
 /// A `FieldDesc`, or `None` when it cannot be static. `ty` is already
 /// rewritten by [`static_type`].
-pub fn field(crate_name: &syn::Path, field: &Field<'_>) -> Option<TokenStream> {
+pub fn field(
+    crate_name: &syn::Path,
+    field: &Field<'_>,
+    ty: &TokenStream,
+    description: Option<&str>,
+    args: &[TokenStream],
+) -> Option<TokenStream> {
     let Field {
         name,
-        description,
-        ty,
-        args,
         deprecation: dep,
         cache_control: cc,
         external,
@@ -329,14 +271,14 @@ pub fn field(crate_name: &syn::Path, field: &Field<'_>) -> Option<TokenStream> {
         requires_scopes,
     } = field;
     let ty_ref = type_ref(crate_name, ty, false);
-    let description = opt_str(*description);
+    let description = opt_str(description);
     let cc = cache_control(crate_name, cc);
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
         || cc.is_some()
         || *external
         || requires.is_some()
         || provides.is_some()
-        || !matches!(vis, None | Some(args::Visible::None))
+        || has_visible(vis)
         || *shareable
         || *inaccessible
         || !tags.is_empty()
@@ -384,32 +326,16 @@ pub fn field(crate_name: &syn::Path, field: &Field<'_>) -> Option<TokenStream> {
     ))
 }
 
-/// Object-level parts of an `ObjectDesc`.
-pub struct Object<'a> {
-    pub fields: Vec<TokenStream>,
-    pub complex: Option<TokenStream>,
-    pub cache_control: &'a CacheControl,
-    pub extends: bool,
-    pub shareable: bool,
-    pub resolvable: bool,
-    pub keys: Option<String>,
-    pub visible: &'a Option<args::Visible>,
-    pub inaccessible: bool,
-    pub interface_object: bool,
-    pub tags: &'a [String],
-    pub requires_scopes: &'a [String],
-}
-
 /// The fields of a `TypeDesc` for an object (all but `rust_typename`).
 pub fn object(
     crate_name: &syn::Path,
     name: &str,
     description: Option<&str>,
     object: &Object<'_>,
+    fields: &[TokenStream],
+    complex: Option<TokenStream>,
 ) -> Option<TokenStream> {
     let Object {
-        fields,
-        complex,
         cache_control: cc,
         extends,
         shareable,
@@ -455,6 +381,38 @@ pub fn object(
         description: #description,
         kind: #crate_name::registry::TypeDescKind::Object(#desc),
     })
+}
+
+/// The `TYPE_REF` of an input object, or `None` when it cannot be static.
+pub fn input_object(
+    crate_name: &syn::Path,
+    rust_name: &str,
+    name: &str,
+    object: &InputObject<'_>,
+    fields: &[TokenStream],
+) -> Option<TokenStream> {
+    let description = opt_str(doc_literal(object.attrs).ok()?.as_deref());
+    let (oneof, inaccessible) = (object.oneof, object.inaccessible);
+    let desc = entry(
+        quote!(#crate_name::registry::InputObjectDesc),
+        &[
+            ("fields", quote!(&[ #(#fields),* ])),
+            ("oneof", quote!(#oneof)),
+            ("visible", visible(object.visible)?),
+            ("inaccessible", quote!(#inaccessible)),
+            ("tags", str_slice(object.tags)),
+        ],
+    );
+    let qualified = format!("{name}!");
+    Some(type_ref_const(
+        crate_name,
+        rust_name,
+        quote! {
+            qualified: #qualified,
+            description: #description,
+            kind: #crate_name::registry::TypeDescKind::InputObject(#desc),
+        },
+    ))
 }
 
 /// `create_type_info` for a type with a table.

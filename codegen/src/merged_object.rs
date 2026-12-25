@@ -6,8 +6,11 @@ use syn::{Error, LitInt};
 
 use crate::{
     args::{self, RenameTarget, TypeDirectiveLocation},
-    table::{ObjectImpl, Table},
-    utils::{GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, visible_fn},
+    table::{ObjectImpl, Table, object_name},
+    utils::{
+        GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
+        visible_fn,
+    },
 };
 
 pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream> {
@@ -18,29 +21,12 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
     let shareable = object_args.shareable;
     let inaccessible = object_args.inaccessible;
     let interface_object = object_args.interface_object;
-    let tags = object_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-        .collect::<Vec<_>>();
-    let gql_typename = if !object_args.name_type {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !object_args.name_type {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(#gql_typename)
-    };
+    let tags = texts(&object_args.tags);
+    let type_name = object_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
 
     let directives = gen_directive_calls(
         &crate_name,
@@ -48,9 +34,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
         TypeDirectiveLocation::Object,
     );
 
-    let desc = get_rustdoc(&object_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let desc = description(&object_args.attrs)?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
@@ -75,15 +59,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
         let number = LitInt::new(&number.to_string(), Span::call_site());
         table.part(quote!(&self.#number));
     }
-    let name = if object_args.name_type {
-        quote!(Code(<Self as #crate_name::TypeName>::type_name))
-    } else {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(Static(#name))
-    };
+    let name = object_name(&crate_name, object_args.name_type, &type_name);
     let impls = ObjectImpl {
         crate_name: &crate_name,
         generics: quote!(#impl_generics),
@@ -113,7 +89,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
                         #(<#types as #crate_name::OutputType>::create_type_info),*
                     ]);
                     #crate_name::registry::MetaType::Object {
-                        name: #gql_typename_string,
+                        name: #gql_typename,
                         description: #desc,
                         fields,
                         cache_control,

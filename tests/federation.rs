@@ -1290,3 +1290,126 @@ pub async fn test_entity_key_of_another_type() {
         r#"Expected input type "Int", found "one"."#
     );
 }
+
+#[tokio::test]
+pub async fn test_interface_field_federation_directives() {
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct Parcel {
+        weight: i32,
+        cost: i32,
+        owner: i32,
+        plain: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(
+        field(name = "weight", ty = "&i32", external),
+        field(name = "cost", ty = "&i32", requires = "weight"),
+        field(name = "owner", ty = "&i32", provides = "id", override_from = "Users"),
+        field(name = "plain", ty = "&i32")
+    )]
+    enum Shipped {
+        Parcel(Parcel),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn shipped(&self) -> Shipped {
+            todo!()
+        }
+    }
+
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .sdl_with_options(SDLExportOptions::new().federation());
+    let start = sdl.find("interface Shipped {").expect("the interface");
+    let interface = &sdl[start..start + sdl[start..].find('}').expect("its end")];
+    let fields: Vec<_> = interface.lines().skip(1).map(str::trim).collect();
+    assert_eq!(
+        fields,
+        [
+            "weight: Int! @external",
+            "cost: Int! @requires(fields: \"weight\")",
+            "owner: Int! @provides(fields: \"id\") @override(from: \"Users\")",
+            "plain: Int!",
+        ]
+    );
+}
+
+#[tokio::test]
+pub async fn test_concrete_object_requires_scopes() {
+    #[derive(SimpleObject)]
+    #[graphql(concrete(name = "HeldInt", params(i32)), requires_scopes = "held:read")]
+    struct Held<T: OutputType> {
+        value: T,
+    }
+
+    struct Made<T>(T);
+
+    #[Object(concrete(name = "MadeInt", params(i32)), requires_scopes = "made:read")]
+    impl<T: OutputType> Made<T> {
+        async fn value(&self) -> &T {
+            &self.0
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn held(&self) -> Held<i32> {
+            todo!()
+        }
+
+        async fn made(&self) -> Made<i32> {
+            todo!()
+        }
+    }
+
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .sdl_with_options(SDLExportOptions::new().federation());
+    assert!(
+        sdl.contains("type HeldInt @requiresScopes(scopes: [[\"held:read\"]])"),
+        "{sdl}"
+    );
+    assert!(
+        sdl.contains("type MadeInt @requiresScopes(scopes: [[\"made:read\"]])"),
+        "{sdl}"
+    );
+}
+
+#[tokio::test]
+pub async fn test_subscription_argument_marks() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            0
+        }
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn events(
+            &self,
+            #[graphql(inaccessible)] from: i32,
+            #[graphql(tag = "internal")] to: i32,
+        ) -> impl futures_util::Stream<Item = i32> {
+            futures_util::stream::iter(from..to)
+        }
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, Subscription)
+        .enable_subscription_in_federation()
+        .finish();
+    let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
+    assert!(
+        sdl.contains("events(from: Int! @inaccessible, to: Int! @tag(name: \"internal\")): Int!"),
+        "{sdl}"
+    );
+}

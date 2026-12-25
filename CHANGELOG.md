@@ -211,6 +211,11 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- `requires`, `provides` and `override_from` of a field of an `Interface` are in
+  the federation SDL. They were left out.
+- The concrete types of a generic object keep its `requires_scopes`.
+- The arguments of a `Subscription` field take `inaccessible`, `tag` and
+  `directive`, as those of an `Object` do.
 - `#[derive(Description)]` reads `#[graphql(crate = "...")]`, which it ignored.
 - An argument whose variable the request leaves out takes its default.
 - An entity key with a value of the wrong type is an error that says so.

@@ -285,6 +285,18 @@ pub fn add_field<'a>(
     &mut fields[index]
 }
 
+/// Adds a field to the list of a `ComplexObject`. See [`add_field`].
+#[doc(hidden)]
+pub fn push_field<'a>(
+    fields: &'a mut Vec<(Text, MetaField)>,
+    name: &'static str,
+    ty: Text,
+) -> &'a mut MetaField {
+    let index = fields.len();
+    fields.push((Text::Borrowed(name), MetaField::new(name, ty)));
+    &mut fields[index].1
+}
+
 /// Inserts an argument or input field into its map and returns it for further
 /// setup. See [`add_field`].
 #[doc(hidden)]

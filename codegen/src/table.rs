@@ -5,11 +5,11 @@
 //! hands out what the object holds or calls the resolver. All of the rest is in
 //! the library, which reads the table.
 
-use proc_macro2::{Literal, Span, TokenStream, TokenTree};
+use proc_macro2::{Literal, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
 
-use crate::{utils::GeneratorResult, validators::Validators};
+use crate::{utils::mentions, validators::Validators};
 
 /// An argument of a resolver.
 pub struct Arg<'a> {
@@ -24,7 +24,7 @@ pub struct Arg<'a> {
 impl Arg<'_> {
     /// Reads the argument into a variable of its name, or returns from a
     /// function that gives an `outcome`: a `Call`, or a `Subscribed`.
-    fn read(&self, crate_name: &syn::Path, outcome: &Ident) -> GeneratorResult<TokenStream> {
+    fn read(&self, crate_name: &syn::Path, outcome: &Ident) -> TokenStream {
         let Self {
             ident,
             ty,
@@ -58,21 +58,21 @@ impl Arg<'_> {
             .map(|process| quote!(#process(&mut #ident);));
         let validators = match validator {
             Some(validators) => {
-                validators.create_validators(crate_name, quote!(&#ident), |check| {
+                validators.create_validators(crate_name, quote!(&#ident), &|check| {
                     quote! {
                         if let ::std::result::Result::Err(err) = #check {
                             return #crate_name::resolver_utils::#outcome::fail(ctx.arg_error(#name, err));
                         }
                     }
-                })?
+                })
             }
             None => TokenStream::new(),
         };
-        Ok(quote! {
+        quote! {
             let #mutable #ident: #ty = #read;
             #process
             #validators
-        })
+        }
     }
 }
 
@@ -186,34 +186,23 @@ impl Table {
     }
 
     /// Adds a field whose value the object holds: `value` is a reference to it.
-    pub fn hold(
-        &mut self,
-        name: String,
-        value: TokenStream,
-        guard: Option<Guard<'_>>,
-    ) -> GeneratorResult<()> {
+    pub fn hold(&mut self, name: String, value: TokenStream, guard: Option<Guard<'_>>) {
         let crate_name = &self.crate_name;
         let body = quote!(#crate_name::resolver_utils::Output::view(#value));
-        let guard = self.guard(guard, &[])?;
+        let guard = self.guard(guard, &[]);
         self.held.push(Slot {
             cfg: Vec::new(),
             name,
             body,
             guard,
         });
-        Ok(())
     }
 
     /// Adds a field whose value is made each time it is asked for.
-    pub fn make(
-        &mut self,
-        name: String,
-        value: TokenStream,
-        guard: Option<Guard<'_>>,
-    ) -> GeneratorResult<()> {
+    pub fn make(&mut self, name: String, value: TokenStream, guard: Option<Guard<'_>>) {
         let crate_name = &self.crate_name;
         let body = quote!(#crate_name::resolver_utils::now(#value));
-        let guard = self.guard(guard, &[])?;
+        let guard = self.guard(guard, &[]);
         self.add_call(
             false,
             Slot {
@@ -223,7 +212,6 @@ impl Table {
                 guard,
             },
         );
-        Ok(())
     }
 
     fn add_call(&mut self, waits: bool, slot: Slot) {
@@ -236,21 +224,16 @@ impl Table {
     }
 
     /// Adds a field with a resolver.
-    pub fn call(
-        &mut self,
-        name: String,
-        method: Method<'_>,
-        guard: Option<Guard<'_>>,
-    ) -> GeneratorResult<()> {
+    pub fn call(&mut self, name: String, method: Method<'_>, guard: Option<Guard<'_>>) {
         let crate_name = &self.crate_name;
-        let guard = self.guard(guard, &method.args)?;
+        let guard = self.guard(guard, &method.args);
         let (ident, constructor) = (method.ident, method.constructor());
         let body = if method.args.is_empty() {
             quote!(#crate_name::resolver_utils::#constructor(self.#ident(ctx)))
         } else {
             let shim = method.shim();
             let cfg = &method.cfg;
-            let read = read_args(crate_name, "Call", method.args.iter())?;
+            let read = read_args(crate_name, "Call", method.args.iter());
             let args = method.args.iter().map(|arg| &arg.ident.ident);
             self.shims.push(quote! {
                 #(#cfg)*
@@ -271,20 +254,14 @@ impl Table {
                 guard,
             },
         );
-        Ok(())
     }
 
     /// Adds a field with a resolver that takes many objects at once.
-    pub fn batch(
-        &mut self,
-        name: String,
-        method: Method<'_>,
-        guard: Option<Guard<'_>>,
-    ) -> GeneratorResult<()> {
+    pub fn batch(&mut self, name: String, method: Method<'_>, guard: Option<Guard<'_>>) {
         let crate_name = &self.crate_name;
-        let guard = self.guard(guard, &method.args)?;
+        let guard = self.guard(guard, &method.args);
         let (ident, constructor, shim) = (method.ident, method.constructor(), method.shim());
-        let read = read_args(crate_name, "Call", method.args.iter())?;
+        let read = read_args(crate_name, "Call", method.args.iter());
         let args = method.args.iter().map(|arg| &arg.ident.ident);
         self.shims.push(quote! {
             fn #shim<'__gql>(
@@ -305,7 +282,6 @@ impl Table {
             body: quote!(self.#shim(objects, ctx)),
             guard,
         });
-        Ok(())
     }
 
     /// Adds an object whose fields are this one's as well: `value` is a
@@ -339,14 +315,8 @@ impl Table {
     }
 
     /// The code that asks a guard, which reads the arguments it uses.
-    fn guard(
-        &self,
-        guard: Option<Guard<'_>>,
-        args: &[Arg<'_>],
-    ) -> GeneratorResult<Option<(TokenStream, bool)>> {
-        let Some(Guard { expr, nullable }) = guard else {
-            return Ok(None);
-        };
+    fn guard(&self, guard: Option<Guard<'_>>, args: &[Arg<'_>]) -> Option<(TokenStream, bool)> {
+        let Guard { expr, nullable } = guard?;
         let crate_name = &self.crate_name;
         let tokens = expr.to_token_stream();
         let args: Vec<_> = args
@@ -358,19 +328,19 @@ impl Table {
             #expr
         });
         if args.is_empty() {
-            return Ok(Some((
+            return Some((
                 quote!(#crate_name::resolver_utils::Call::guard(#guard, ctx)),
                 nullable,
-            )));
+            ));
         }
-        let read = read_args(crate_name, "Call", args.into_iter())?;
+        let read = read_args(crate_name, "Call", args.into_iter());
         let code = quote!({
             #read
             #crate_name::resolver_utils::Call::check(async move {
                 #crate_name::Guard::check(&#guard, ctx).await
             })
         });
-        Ok(Some((code, nullable)))
+        Some((code, nullable))
     }
 
     fn slots(&self) -> impl Iterator<Item = &Slot> {
@@ -647,12 +617,18 @@ pub fn read_args<'a, 'b: 'a>(
     crate_name: &syn::Path,
     outcome: &str,
     args: impl Iterator<Item = &'a Arg<'b>>,
-) -> GeneratorResult<TokenStream> {
+) -> TokenStream {
     let outcome = Ident::new(outcome, Span::call_site());
-    let args = args
-        .map(|arg| arg.read(crate_name, &outcome))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(quote!(#(#args)*))
+    args.map(|arg| arg.read(crate_name, &outcome)).collect()
+}
+
+/// The `ObjectName` of a type.
+pub fn object_name(crate_name: &syn::Path, name_type: bool, name: &str) -> TokenStream {
+    if name_type {
+        quote!(Code(<Self as #crate_name::TypeName>::type_name))
+    } else {
+        quote!(Static(#name))
+    }
 }
 
 /// Asks a guard, in a future that returns a `Result`.
@@ -663,15 +639,6 @@ pub fn check(crate_name: &syn::Path, guard: &Expr) -> TokenStream {
             #guard
         }, ctx).await?;
     }
-}
-
-/// Whether an identifier is somewhere in the tokens.
-fn mentions(tokens: TokenStream, ident: &Ident) -> bool {
-    tokens.into_iter().any(|token| match token {
-        TokenTree::Ident(it) => it == *ident,
-        TokenTree::Group(group) => mentions(group.stream(), ident),
-        _ => false,
-    })
 }
 
 /// An object type to implement the traits for.

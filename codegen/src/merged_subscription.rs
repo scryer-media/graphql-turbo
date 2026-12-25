@@ -5,7 +5,7 @@ use syn::Error;
 
 use crate::{
     args::{self, RenameTarget},
-    utils::{GeneratorResult, get_crate_path, get_rustdoc, visible_fn},
+    utils::{GeneratorResult, description, get_crate_path, type_name_of, visible_fn},
 };
 
 pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<TokenStream> {
@@ -13,28 +13,13 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
     let ident = &object_args.ident;
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
     let extends = object_args.extends;
-    let gql_typename = if !object_args.name_type {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !object_args.name_type {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(#gql_typename)
-    };
+    let type_name = object_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
 
-    let desc = get_rustdoc(&object_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let desc = description(&object_args.attrs)?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
@@ -65,7 +50,7 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
                         #(<#types as #crate_name::SubscriptionType>::create_type_info),*
                     ]);
                     #crate_name::registry::MetaType::Object {
-                        name: #gql_typename_string,
+                        name: #gql_typename,
                         description: #desc,
                         fields,
                         cache_control: ::std::default::Default::default(),

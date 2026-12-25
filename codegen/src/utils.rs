@@ -7,7 +7,7 @@ use syn::{
 
 use crate::{
     args::{
-        self, DefaultValue, Deprecation, RenameRule, RenameRuleExt, RenameTarget,
+        self, Argument, Deprecation, RenameRule, RenameRuleExt, RenameTarget,
         TypeDirectiveLocation, Visible,
     },
     attrs::{self, FromMeta},
@@ -106,6 +106,39 @@ pub fn get_rustdoc(attrs: &[Attribute]) -> GeneratorResult<Option<TokenStream>> 
             ::std::concat!( #( #full_docs ),* )
         )))
     })
+}
+
+/// `Some` of a static text as the registry has it, or `None`.
+pub fn some_text(value: Option<&dyn ToTokens>) -> TokenStream {
+    match value {
+        Some(value) => {
+            quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#value)))
+        }
+        None => quote!(::std::option::Option::None),
+    }
+}
+
+/// Static texts as the registry has them.
+pub fn texts(values: &[String]) -> Vec<TokenStream> {
+    values
+        .iter()
+        .map(|value| quote!(::std::borrow::Cow::Borrowed(#value)))
+        .collect()
+}
+
+/// The description of an item: its docs.
+pub fn description(attrs: &[Attribute]) -> GeneratorResult<TokenStream> {
+    let docs = get_rustdoc(attrs)?;
+    Ok(some_text(docs.as_ref().map(|docs| docs as &dyn ToTokens)))
+}
+
+/// The expression for the name of a type: `name`, unless the type says it.
+pub fn type_name_of(crate_name: &syn::Path, name_type: bool, name: &str) -> TokenStream {
+    if name_type {
+        quote!(<Self as #crate_name::TypeName>::type_name())
+    } else {
+        quote!(::std::borrow::Cow::Borrowed(#name))
+    }
 }
 
 /// The name of a type that is no more than one, such as `i32`.
@@ -259,55 +292,43 @@ pub fn mentions(tokens: TokenStream, name: &Ident) -> bool {
     })
 }
 
-/// An argument that an expression for the complexity of a field may use.
-pub struct ComplexityArg<'a> {
-    pub ident: &'a Ident,
-    pub ty: &'a Type,
-    pub name: Option<&'a str>,
-    pub default: &'a Option<DefaultValue>,
-    pub default_with: &'a Option<LitStr>,
-}
+/// An argument of a resolver: its variable, its type and what it is marked
+/// with.
+pub type InputArg = (PatIdent, Type, Argument);
 
-/// The function that says how complex a field is. It reads the arguments that
-/// its expression mentions.
-pub fn gen_complexity<'a>(
+/// The function that says how complex a field is, if there is an expression
+/// for it. It reads the arguments that the expression mentions.
+pub fn gen_complexity(
     complexity: Option<&Expr>,
-    args: impl IntoIterator<Item = ComplexityArg<'a>>,
+    args: &[InputArg],
     rename_args: Option<RenameRule>,
-) -> GeneratorResult<TokenStream> {
+) -> GeneratorResult<Option<TokenStream>> {
     let Some(complexity) = complexity else {
-        return Ok(quote!(::std::option::Option::None));
+        return Ok(None);
     };
     let mut read_args = Vec::new();
-    for ComplexityArg {
-        ident,
-        ty,
-        name,
-        default,
-        default_with,
-    } in args
-    {
+    for (ident, ty, arg) in args {
+        let ident = &ident.ident;
         if !mentions(complexity.to_token_stream(), ident) {
             continue;
         }
-        let default = match generate_default(default, default_with, ty)? {
+        let default = match generate_default(&arg.default, &arg.default_with, ty)? {
             Some(default) => quote!(::std::option::Option::Some(|| -> #ty { #default })),
             None => quote!(::std::option::Option::None),
         };
-        let name = match name {
-            Some(name) => name.to_owned(),
-            None => rename_args.rename(ident.unraw().to_string(), RenameTarget::Argument),
-        };
+        let name = arg.name.clone().unwrap_or_else(|| {
+            rename_args.rename(ident.unraw().to_string(), RenameTarget::Argument)
+        });
         read_args.push(quote! {
             let #ident: #ty = __ctx.param_value(__variables_definition, __field, #name, #default)?;
         });
     }
-    Ok(quote! {
+    Ok(Some(quote! {
         ::std::option::Option::Some(|__ctx, __variables_definition, __field, child_complexity| {
             #(#read_args)*
             ::std::result::Result::Ok(#complexity)
         })
-    })
+    }))
 }
 
 pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> TokenStream {
@@ -326,10 +347,10 @@ pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> Tok
     }
 }
 
-pub fn extract_input_args<T: FromMeta + Default>(
+pub fn extract_input_args(
     crate_name: &syn::Path,
     method: &mut ImplItemFn,
-) -> GeneratorResult<Vec<(PatIdent, Type, T)>> {
+) -> GeneratorResult<Vec<InputArg>> {
     let mut args = Vec::new();
     let mut create_ctx = true;
 
@@ -370,7 +391,7 @@ pub fn extract_input_args<T: FromMeta + Default>(
                             args.push((
                                 arg_ident.clone(),
                                 pat.ty.as_ref().clone(),
-                                parse_graphql_attrs::<T>(&pat.attrs)?.unwrap_or_default(),
+                                parse_graphql_attrs(&pat.attrs)?.unwrap_or_default(),
                             ));
                         } else {
                             create_ctx = false;
@@ -381,7 +402,7 @@ pub fn extract_input_args<T: FromMeta + Default>(
                     args.push((
                         arg_ident.clone(),
                         ty.clone(),
-                        parse_graphql_attrs::<T>(&pat.attrs)?.unwrap_or_default(),
+                        parse_graphql_attrs(&pat.attrs)?.unwrap_or_default(),
                     ));
                     remove_graphql_attrs(&mut pat.attrs);
                 }

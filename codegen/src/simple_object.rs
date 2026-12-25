@@ -9,11 +9,13 @@ use crate::{
     args::{
         self, RenameRuleExt, RenameTarget, Resolvability, SimpleObjectField, TypeDirectiveLocation,
     },
+    entry::{Field, FieldCode, Object},
+    resolver::register_flattened,
     static_desc,
-    table::{Guard, ObjectImpl, Table},
+    table::{Guard, ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, gen_complexity, gen_deprecation, gen_directive_calls, get_crate_path,
-        get_rustdoc, is_option_type, visible_fn,
+        GeneratorResult, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
+        is_option_type, some_text, type_name_of,
     },
 };
 
@@ -33,55 +35,16 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let ident = &object_args.ident;
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
-    let extends = object_args.extends;
-    let shareable = object_args.shareable;
-    let inaccessible = object_args.inaccessible;
-    let interface_object = object_args.interface_object;
-    let resolvable = matches!(object_args.resolvability, Resolvability::Resolvable);
-    let tags = object_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-        .collect::<Vec<_>>();
-    let requires_scopes = object_args
-        .requires_scopes
-        .iter()
-        .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
-        .collect::<Vec<_>>();
-
     let object_directives = gen_directive_calls(
         &crate_name,
         &object_args.directives,
         TypeDirectiveLocation::Object,
     );
-    let gql_typename = if !object_args.name_type {
-        object_args
-            .name
-            .as_ref()
-            .map(|name| quote!(::std::borrow::Cow::Borrowed(#name)))
-            .unwrap_or_else(|| {
-                let name = RenameTarget::Type.rename(ident.to_string());
-                quote!(::std::borrow::Cow::Borrowed(#name))
-            })
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !object_args.name_type {
-        let name = object_args
-            .name
-            .as_ref()
-            .cloned()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(#gql_typename)
-    };
-
-    let desc_value = get_rustdoc(&object_args.attrs)?;
-    let has_desc = desc_value.is_some();
-    let desc = desc_value
-        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let type_name = object_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
@@ -166,43 +129,6 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                 .rename_fields
                 .rename(ident.unraw().to_string(), RenameTarget::Field)
         });
-        let field_desc_value = get_rustdoc(&field.attrs)?;
-        let has_field_desc = field_desc_value.is_some();
-        let field_desc = field_desc_value
-            .map(|s| quote! {::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))})
-            .unwrap_or_else(|| quote! {::std::option::Option::None});
-        let field_deprecation = gen_deprecation(&field.deprecation, &crate_name);
-        let external = field.external;
-        let shareable = field.shareable;
-        let inaccessible = field.inaccessible;
-        let tags = field
-            .tags
-            .iter()
-            .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
-            .collect::<Vec<_>>();
-        let requires_scopes = field
-            .requires_scopes
-            .iter()
-            .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
-            .collect::<Vec<_>>();
-        let override_from = match &field.override_from {
-            Some(from) => {
-                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#from)) }
-            }
-            None => quote! { ::std::option::Option::None },
-        };
-        let requires = match &field.requires {
-            Some(requires) => {
-                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#requires)) }
-            }
-            None => quote! { ::std::option::Option::None },
-        };
-        let provides = match &field.provides {
-            Some(provides) => {
-                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#provides)) }
-            }
-            None => quote! { ::std::option::Option::None },
-        };
         let ty = if let Some(derived) = derived {
             &derived.into
         } else {
@@ -215,127 +141,54 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             field.owned
         };
 
-        let cache_control = static_desc::cache_control(&crate_name, &field.cache_control);
-        let has_deprecation = !matches!(field.deprecation, args::Deprecation::NoDeprecated);
-        let has_external = external;
-        let has_shareable = shareable;
-        let has_inaccessible = inaccessible;
-        let has_requires = field.requires.is_some();
-        let has_provides = field.provides.is_some();
-        let has_override_from = field.override_from.is_some();
-        let has_visible = !matches!(field.visible, None | Some(args::Visible::None));
-        let has_tags = !field.tags.is_empty();
-        let has_complexity = field.complexity.is_some();
-        let has_directives = !field.directives.is_empty();
-        let has_requires_scopes = !field.requires_scopes.is_empty();
-
-        let visible = visible_fn(&field.visible);
-        let directives = gen_directive_calls(
-            &crate_name,
-            &field.directives,
-            TypeDirectiveLocation::FieldDefinition,
-        );
-
-        let complexity = gen_complexity(field.complexity.as_ref(), [], None)?;
-
+        let entry = Field {
+            name: &field_name,
+            deprecation: &field.deprecation,
+            cache_control: &field.cache_control,
+            external: field.external,
+            requires: field.requires.as_deref(),
+            provides: field.provides.as_deref(),
+            visible: &field.visible,
+            shareable: field.shareable,
+            inaccessible: field.inaccessible,
+            tags: &field.tags,
+            override_from: field.override_from.as_deref(),
+            requires_scopes: &field.requires_scopes,
+        };
+        if field.flatten || !field.directives.is_empty() || field.complexity.is_some() {
+            static_fields = None;
+        }
         if let Some(fields) = &mut static_fields {
-            let desc =
-                (!field.flatten && field.directives.is_empty() && field.complexity.is_none())
-                    .then(|| {
-                        let description = static_desc::doc_literal(&field.attrs).ok()?;
-                        let ty = static_desc::static_type(ty, Some(&self_type))?;
-                        static_desc::field(
-                            &crate_name,
-                            &static_desc::Field {
-                                name: &field_name,
-                                description: description.as_deref(),
-                                ty: &ty,
-                                args: Vec::new(),
-                                deprecation: &field.deprecation,
-                                cache_control: &field.cache_control,
-                                external: field.external,
-                                requires: field.requires.as_deref(),
-                                provides: field.provides.as_deref(),
-                                visible: &field.visible,
-                                shareable: field.shareable,
-                                inaccessible: field.inaccessible,
-                                tags: &field.tags,
-                                override_from: field.override_from.as_deref(),
-                                requires_scopes: &field.requires_scopes,
-                            },
-                        )
-                    })
-                    .flatten();
+            let desc = static_desc::doc_literal(&field.attrs)
+                .ok()
+                .and_then(|description| {
+                    let ty = static_desc::static_type(ty, Some(&self_type))?;
+                    static_desc::field(&crate_name, &entry, &ty, description.as_deref(), &[])
+                });
             match desc {
                 Some(desc) => fields.push(desc),
                 None => static_fields = None,
             }
         }
 
-        if !field.flatten {
-            let mut field_sets = Vec::new();
-            if has_field_desc {
-                field_sets.push(quote!(field.description = #field_desc;));
-            }
-            if has_deprecation {
-                field_sets.push(quote!(field.deprecation = #field_deprecation;));
-            }
-            if let Some(cache_control) = &cache_control {
-                field_sets.push(quote!(field.cache_control = #cache_control;));
-            }
-            if has_external {
-                field_sets.push(quote!(field.external = true;));
-            }
-            if has_provides {
-                field_sets.push(quote!(field.provides = #provides;));
-            }
-            if has_requires {
-                field_sets.push(quote!(field.requires = #requires;));
-            }
-            if has_shareable {
-                field_sets.push(quote!(field.shareable = true;));
-            }
-            if has_inaccessible {
-                field_sets.push(quote!(field.inaccessible = true;));
-            }
-            if has_tags {
-                field_sets.push(quote!(field.tags = ::std::vec![ #(#tags),* ];));
-            }
-            if has_override_from {
-                field_sets.push(quote!(field.override_from = #override_from;));
-            }
-            if has_visible {
-                field_sets.push(quote!(field.visible = #visible;));
-            }
-            if has_complexity {
-                field_sets.push(quote!(field.compute_complexity = #complexity;));
-            }
-            if has_directives {
-                field_sets
-                    .push(quote!(field.directive_invocations = ::std::vec![ #(#directives),* ];));
-            }
-            if has_requires_scopes {
-                field_sets
-                    .push(quote!(field.requires_scopes = ::std::vec![ #(#requires_scopes),* ];));
-            }
-
-            schema_fields.push(quote! {
-                let field = #crate_name::registry::add_field(
-                    &mut fields,
-                    #field_name,
-                    <#ty as #crate_name::OutputType>::create_type_info(registry),
-                );
-                #(#field_sets)*
-            });
+        schema_fields.push(if field.flatten {
+            register_flattened(&crate_name, &quote!(#ty))
         } else {
-            schema_fields.push(quote! {
-                <#ty as #crate_name::OutputType>::create_type_info(registry);
-                if let #crate_name::registry::MetaType::Object { fields: obj_fields, .. } =
-                    registry.create_fake_output_type::<#ty>() {
-                    fields.extend(obj_fields);
-                }
-            });
-        }
+            entry.register(
+                &crate_name,
+                ty,
+                FieldCode {
+                    description: get_rustdoc(&field.attrs)?,
+                    complexity: gen_complexity(field.complexity.as_ref(), &[], None)?,
+                    directives: &gen_directive_calls(
+                        &crate_name,
+                        &field.directives,
+                        TypeDirectiveLocation::FieldDefinition,
+                    ),
+                    ..FieldCode::default()
+                },
+            )
+        });
 
         let guard = field
             .guard
@@ -394,9 +247,9 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                 } else {
                     block
                 };
-                table.make(field_name, value, guard)?;
+                table.make(field_name, value, guard);
             } else {
-                table.hold(field_name, block, guard)?;
+                table.hold(field_name, block, guard);
             }
         } else {
             let part = quote!(&self.#base_ident);
@@ -415,8 +268,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         .into());
     }
 
-    let cache_control = static_desc::cache_control(&crate_name, &object_args.cache_control);
-    let key_string = match &object_args.resolvability {
+    let keys = match &object_args.resolvability {
         Resolvability::Resolvable => None,
         Resolvability::Unresolvable { key: Some(key) } => Some(key.clone()),
         Resolvability::Unresolvable { key: None } => Some(
@@ -443,63 +295,21 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                 .unwrap(),
         ),
     };
-    let keys = match &key_string {
-        None => quote!(::std::option::Option::None),
-        Some(keys) => quote!(::std::option::Option::Some(
-            ::std::vec![ ::std::borrow::Cow::Borrowed(#keys) ]
-        )),
+    let object = Object {
+        cache_control: &object_args.cache_control,
+        extends: object_args.extends,
+        shareable: object_args.shareable,
+        resolvable: matches!(object_args.resolvability, Resolvability::Resolvable),
+        keys,
+        visible: &object_args.visible,
+        inaccessible: object_args.inaccessible,
+        interface_object: object_args.interface_object,
+        tags: &object_args.tags,
+        requires_scopes: &object_args.requires_scopes,
     };
-
-    let visible = visible_fn(&object_args.visible);
-    let has_keys = !matches!(object_args.resolvability, Resolvability::Resolvable);
-    let has_visible = !matches!(object_args.visible, None | Some(args::Visible::None));
-    let has_tags = !object_args.tags.is_empty();
-    let has_directives = !object_directives.is_empty();
-    let has_requires_scopes = !object_args.requires_scopes.is_empty();
     let field_count = schema_fields.len();
-
-    let mut object_builder_base = Vec::new();
-    object_builder_base.push(quote!(.rust_typename(::std::any::type_name::<Self>())));
-    if has_desc {
-        object_builder_base.push(quote!(.description(#desc)));
-    }
-    if let Some(cache_control) = &cache_control {
-        object_builder_base.push(quote!(.cache_control(#cache_control)));
-    }
-    if extends {
-        object_builder_base.push(quote!(.extends(true)));
-    }
-    if shareable {
-        object_builder_base.push(quote!(.shareable(true)));
-    }
-    if !resolvable {
-        object_builder_base.push(quote!(.resolvable(false)));
-    }
-    if has_visible {
-        object_builder_base.push(quote!(.visible(#visible)));
-    }
-    if inaccessible {
-        object_builder_base.push(quote!(.inaccessible(true)));
-    }
-    if interface_object {
-        object_builder_base.push(quote!(.interface_object(true)));
-    }
-    if has_tags {
-        object_builder_base.push(quote!(.tags(::std::vec![ #(#tags),* ])));
-    }
-    if has_directives {
-        object_builder_base
-            .push(quote!(.directive_invocations(::std::vec![ #(#object_directives),* ])));
-    }
-    if has_requires_scopes {
-        object_builder_base.push(quote!(.requires_scopes(::std::vec![ #(#requires_scopes),* ])));
-    }
-
-    let mut object_builder = object_builder_base.clone();
-    if has_keys {
-        object_builder.push(quote!(.keys(#keys)));
-    }
-    let object_builder_concretes = object_builder_base;
+    let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
+    let object_builder = object.build(&crate_name, desc, &object_directives);
 
     let mut concat_complex_fields = quote!();
     if object_args.complex {
@@ -508,15 +318,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         };
     }
 
-    let name = if object_args.name_type {
-        quote!(Code(<Self as #crate_name::TypeName>::type_name))
-    } else {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(Static(#name))
-    };
+    let name = object_name(&crate_name, object_args.name_type, &type_name);
     // Only an object with a resolver for many objects at once is asked for its
     // type, and those resolvers are all in the `ComplexObject` impl.
     let as_any = |generics: bool| {
@@ -531,31 +333,16 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
 
     let static_desc = static_fields.and_then(|fields| {
         let description = static_desc::doc_literal(&object_args.attrs).ok()?;
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
         let complex = object_args
             .complex
             .then(|| quote!(<#ident as #crate_name::ComplexObject>::FIELD_LIST));
         let desc = static_desc::object(
             &crate_name,
-            &name,
+            &type_name,
             description.as_deref(),
-            &static_desc::Object {
-                fields,
-                complex,
-                cache_control: &object_args.cache_control,
-                extends,
-                shareable,
-                resolvable,
-                keys: key_string.clone(),
-                visible: &object_args.visible,
-                inaccessible,
-                interface_object,
-                tags: &object_args.tags,
-                requires_scopes: &object_args.requires_scopes,
-            },
+            &object,
+            &fields,
+            complex,
         )?;
         Some(static_desc::type_ref_const(
             &crate_name,
@@ -569,7 +356,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                     #crate_name::registry::ObjectBuilder::new(
-                        #gql_typename_string,
+                        #gql_typename,
                         {
                             let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
                             #(#schema_fields)*
@@ -577,7 +364,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                             fields
                         },
                     )
-                    #(#object_builder)*
+                    #object_builder
                     .build()
                 })
             }
@@ -652,7 +439,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                                 fields
                             },
                         )
-                        #(#object_builder_concretes)*
+                        #object_builder
                         .build()
                     })
                 }
