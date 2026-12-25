@@ -418,6 +418,7 @@ impl SchemaBuilder {
             ignore_name_conflicts: Default::default(),
             enable_suggestions: self.enable_suggestions,
             error: None,
+            clash: None,
         };
         if let Some(name) = self.duplicate {
             return Err(SchemaError::DuplicateType {

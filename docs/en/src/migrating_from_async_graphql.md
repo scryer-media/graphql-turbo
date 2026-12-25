@@ -142,6 +142,8 @@ They are in the order in which a build shows them: first what Cargo and the impo
 
 Two fields, arguments or items with the same name are an error now, and so is `flatten` on something that is not an object. Both compiled before, and left something out of the schema.
 
+Where no macro sees both fields, `finish` returns `SchemaError::Duplicate`, which names the type and the field, such as `Film.title`. That is so for a field of a `SimpleObject` and one of its `ComplexObject`, for fields that `flatten` adds, for those of the members of a `MergedObject` or `MergedSubscription`, and for those added to a `Connection` or an `Edge`. If the one in the `ComplexObject` is to be used, put `#[graphql(skip)]` on the field of the struct.
+
 ## Building the schema
 
 ### `finish` returns a `Result`

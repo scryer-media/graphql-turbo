@@ -195,7 +195,7 @@ fn expand(
 
         if !tabled {
             schema_fields.push(if field.flatten {
-                register_flattened(&crate_name, &quote!(#ty))
+                register_flattened(&crate_name, &quote!(#ty), false)
             } else {
                 entry.register(
                     &crate_name,
@@ -336,12 +336,16 @@ fn expand(
     let object_builder = object.build(&crate_name, desc, &object_directives);
 
     let mut concat_complex_fields = quote!();
+    let mut add_complex_fields = quote!();
     if object_args.complex {
         concat_complex_fields = quote! {
-            {
-                use ::std::iter::Extend as _;
-                fields.extend(<Self as #crate_name::ComplexObject>::fields(registry));
-            }
+            let more = <Self as #crate_name::ComplexObject>::fields(registry);
+            registry.join_fields(&mut fields, more);
+        };
+        // There the fields are borrowed already.
+        add_complex_fields = quote! {
+            let more = <Self as #crate_name::ComplexObject>::fields(registry);
+            registry.join_fields(fields, more);
         };
     }
 
@@ -543,7 +547,7 @@ fn expand(
 
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         Self::__internal_create_type_info_simple_object(registry, #gql_typename, |registry, fields| {
-                            #concat_complex_fields
+                            #add_complex_fields
                         })
                     }
                 }

@@ -147,11 +147,7 @@ fn expand(
 
             schema_fields.push(quote! {
                 #assertion
-                <#ty as  #crate_name::InputType>::create_type_info(registry);
-                if let #crate_name::registry::MetaType::InputObject { input_fields, .. } =
-                    registry.create_fake_input_type::<#ty>() {
-                    ::std::iter::Extend::extend(&mut fields, input_fields);
-                }
+                registry.flatten_input::<#ty>(&mut fields);
             });
 
             get_fields.push(quote! {

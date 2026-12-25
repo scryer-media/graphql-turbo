@@ -189,7 +189,11 @@ impl Resolvers<'_> {
         self.fields
             .iter()
             .map(|read| match read {
-                Read::Flattened(ty) => Ok(register_flattened(self.crate_name, &quote!(#ty))),
+                Read::Flattened(ty) => Ok(register_flattened(
+                    self.crate_name,
+                    &quote!(#ty),
+                    self.complex,
+                )),
                 Read::Field(field) => self.register_field(field),
             })
             .collect()
@@ -387,14 +391,16 @@ impl ObjectField {
 }
 
 /// The statements that add the fields of another object, to a map or a list.
-pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream) -> TokenStream {
+pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream, to_list: bool) -> TokenStream {
+    let add = match to_list {
+        true => quote!(::std::iter::Extend::extend(&mut fields, more);),
+        false => quote!(registry.join_fields(&mut fields, more);),
+    };
     quote! {
         #crate_name::assertions::object::<#ty>();
-        <#ty as #crate_name::OutputType>::create_type_info(registry);
-        if let #crate_name::registry::MetaType::Object { fields: obj_fields, .. } =
-            registry.create_fake_output_type::<#ty>() {
-            use ::std::iter::Extend as _;
-            fields.extend(obj_fields);
+        {
+            let more = registry.flattened_fields::<#ty>();
+            #add
         }
     }
 }

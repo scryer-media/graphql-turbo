@@ -785,6 +785,12 @@ What a crate that uses the library has to change:
 - Two fields, arguments or enum items with the same name in one type are an
   error of the macro. The last one took the place of the first. So is `flatten`
   on something that is not an object, which left the field out.
+- Two fields with the same name are the `SchemaError` `Duplicate` where no macro
+  sees both: in a `SimpleObject` and its `ComplexObject`, in what is flattened into
+  an object or an input object, in the members of a `MergedObject` or a
+  `MergedSubscription`, and in the fields added to a `Connection` or an `Edge`. The
+  schema had one of the two, and not always the one that was resolved. Rename or
+  `skip` one.
 - An error about a type that is no input, output, object or guard says what to
   derive. A wrong literal in `default`, a member of an interface without the
   method for a field, and a resolver without a return type are pointed at.

@@ -29,7 +29,8 @@ pub enum SchemaError {
         rust_types: Option<[&'static str; 2]>,
     },
     /// A type has two fields, or enum values, of one name, a field has two such
-    /// arguments, or the schema two such directives.
+    /// arguments, or the schema two such directives. The fields of a type are also
+    /// those of its `ComplexObject` and what is flattened or merged into it.
     Duplicate {
         /// The second of them.
         at: String,

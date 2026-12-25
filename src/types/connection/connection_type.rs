@@ -288,7 +288,8 @@ fn create_type_info(
                 node.is_sure(),
             );
         }
-        fields.extend(registry.merged_fields(&[additional_fields]).0);
+        let more = registry.merged_fields(&[additional_fields]).0;
+        registry.join_fields(&mut fields, more.into_iter().collect());
         ObjectBuilder::new(name.clone(), fields)
             .description(description().map(Into::into))
             .shareable(true)

@@ -367,7 +367,11 @@ pub fn add_input<'a, T: InputType>(
     registry: &mut Registry,
     name: &'static str,
 ) -> &'a mut MetaInputValue {
-    let value = add_input_value(values, name, T::create_type_info(registry));
+    let ty = T::create_type_info(registry);
+    if values.contains_key(name) {
+        registry.clash(Text::Borrowed(name));
+    }
+    let value = add_input_value(values, name, ty);
     value.is_secret = T::TYPE_REF.is_secret();
     value
 }
@@ -1397,6 +1401,8 @@ pub struct Registry {
     pub enable_suggestions: bool,
     /// The first thing that went wrong while the registry was made.
     pub(crate) error: Option<SchemaError>,
+    /// A name that two fields have of the type that is being made.
+    pub(crate) clash: Option<Text>,
 }
 
 /// Something of a schema that a directive can be used in the definition of.
@@ -1655,7 +1661,18 @@ impl Registry {
                 // exist.
                 self.types
                     .insert(name.clone(), type_id.create_fake_type(rust_typename));
+                // The type may be made while another one is.
+                let outer = self.clash.take();
                 let ty = f(self);
+                if let Some(member) = std::mem::replace(&mut self.clash, outer) {
+                    self.error.get_or_insert_with(|| SchemaError::Duplicate {
+                        at: SchemaCoordinate::Member {
+                            ty: &name,
+                            member: &member,
+                        }
+                        .to_string(),
+                    });
+                }
                 *self.types.get_mut(&name).unwrap() = ty;
             }
         }
@@ -1676,8 +1693,51 @@ impl Registry {
             .expect("You definitely encountered a bug!")
     }
 
-    /// The fields of a merged object, whose members register themselves. Of two
-    /// fields with one name the later one counts.
+    /// Notes that the type which is being made has two fields of this name. No
+    /// macro sees the fields of a `ComplexObject`, or of what is flattened or
+    /// merged, next to the others. One of the two would be left out.
+    fn clash(&mut self, name: Text) {
+        self.clash.get_or_insert(name);
+    }
+
+    /// Adds fields that are written elsewhere to those of a type.
+    #[doc(hidden)]
+    pub fn join_fields(
+        &mut self,
+        fields: &mut IndexMap<Text, MetaField>,
+        more: Vec<(Text, MetaField)>,
+    ) {
+        for (name, field) in more {
+            if fields.contains_key(&name) {
+                self.clash(name.clone());
+            }
+            fields.insert(name, field);
+        }
+    }
+
+    /// The fields of the flattened object `T`.
+    #[doc(hidden)]
+    pub fn flattened_fields<T: OutputType>(&mut self) -> Vec<(Text, MetaField)> {
+        match self.create_fake_output_type::<T>() {
+            MetaType::Object { fields, .. } => fields.into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Adds the fields of the flattened input object `T`.
+    #[doc(hidden)]
+    pub fn flatten_input<T: InputType>(&mut self, fields: &mut IndexMap<Text, MetaInputValue>) {
+        if let MetaType::InputObject { input_fields, .. } = self.create_fake_input_type::<T>() {
+            for (name, field) in input_fields {
+                if fields.contains_key(&name) {
+                    self.clash(name.clone());
+                }
+                fields.insert(name, field);
+            }
+        }
+    }
+
+    /// The fields of a merged object, whose members register themselves.
     #[doc(hidden)]
     pub fn merged_fields(
         &mut self,
@@ -1711,14 +1771,20 @@ impl Registry {
             merged_cache_control.max_age = 0;
         }
         let mut merged = IndexMap::default();
+        let mut clash = None;
         for (fields, cache_control) in members {
-            merged.extend(fields.iter().map(|(name, field)| {
+            for (name, field) in fields {
                 let mut field = field.clone();
                 if is_mixed && cache_control.max_age != 0 {
                     self.set_max_age(&mut field, cache_control.max_age);
                 }
-                (name.clone(), field)
-            }));
+                if merged.insert(name.clone(), field).is_some() {
+                    clash.get_or_insert_with(|| name.clone());
+                }
+            }
+        }
+        if let Some(name) = clash {
+            self.clash(name);
         }
         (merged, merged_cache_control)
     }
@@ -1749,7 +1815,11 @@ impl Registry {
         name: &'static str,
         ty: TypeRef,
     ) -> &'a mut MetaField {
-        let field = add_field(fields, name, self.create_type_by_ref(ty));
+        let created = self.create_type_by_ref(ty);
+        if fields.contains_key(name) {
+            self.clash(Text::Borrowed(name));
+        }
+        let field = add_field(fields, name, created);
         field.sure = ty.is_sure();
         field
     }

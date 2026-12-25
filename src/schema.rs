@@ -927,6 +927,7 @@ fn create_registry(
         ignore_name_conflicts,
         enable_suggestions: true,
         error: None,
+        clash: None,
     };
     registry.add_system_types();
 

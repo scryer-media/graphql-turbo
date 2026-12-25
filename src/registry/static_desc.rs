@@ -511,7 +511,8 @@ impl Registry {
                     self.add_desc_field(&mut fields, field);
                 }
                 if let Some(complex) = object.complex {
-                    fields.extend(complex.build(self));
+                    let more = complex.build(self);
+                    self.join_fields(&mut fields, more);
                 }
                 MetaType::Object {
                     name,

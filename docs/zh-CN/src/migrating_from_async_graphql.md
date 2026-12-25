@@ -142,6 +142,8 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 
 同名的两个字段、参数或枚举项现在是错误，对不是对象的内容使用 `flatten` 也是。以前这两者都能编译，但会从模式中漏掉一部分。
 
+如果没有任何宏能同时看到这两个字段，`finish` 会返回 `SchemaError::Duplicate`，指出类型和字段，例如 `Film.title`。这适用于 `SimpleObject` 与其 `ComplexObject` 中的字段、`flatten` 加入的字段、`MergedObject` 或 `MergedSubscription` 各成员的字段，以及加到 `Connection` 或 `Edge` 上的字段。如果要使用 `ComplexObject` 中的那个，请在结构体的字段上加 `#[graphql(skip)]`。
+
 ## 构建模式
 
 ### `finish` 返回 `Result`

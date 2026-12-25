@@ -133,10 +133,11 @@ fn create_type_info(
         let field = add_field(&mut fields, "node", ty);
         field.description = Some("The item at the end of the edge".into());
         field.sure = node.is_sure();
-        fields.extend(registry.merged_fields(&[additional_fields]).0);
-        let cursor = <String as OutputType>::create_type_info(registry);
-        add_field(&mut fields, "cursor", cursor).description =
-            Some("A cursor for use in pagination".into());
+        let more = registry.merged_fields(&[additional_fields]).0;
+        registry.join_fields(&mut fields, more.into_iter().collect());
+        registry
+            .add_field(&mut fields, "cursor", <String as OutputType>::TYPE_REF)
+            .description = Some("A cursor for use in pagination".into());
         ObjectBuilder::new(name.clone(), fields)
             .description(description().map(Into::into))
             .shareable(true)
