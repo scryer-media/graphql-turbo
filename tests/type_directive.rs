@@ -358,7 +358,7 @@ const DIRECTIVES: &str = "{
 
 /// Checks what introspection and the SDL say of `@old`, `@older` and `@current`.
 fn check_deprecated(data: graphql_turbo::Value, sdl: &str) {
-    let data = data.into_json().unwrap();
+    let data = serde_json::to_value(&data).unwrap();
     let own = |list: &serde_json::Value| -> Vec<serde_json::Value> {
         let own = ["old", "older", "current"];
         let directives = list.as_array().unwrap().iter();
