@@ -40,7 +40,7 @@ native_scalar!(Date as crate::Date);
 
 impl ScalarType for Date {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::Date, _>(value)
+        parse_as::<crate::Date, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -84,7 +84,7 @@ native_scalar!(Time as LocalTime);
 
 impl ScalarType for Time {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<LocalTime, _>(value)
+        parse_as::<LocalTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -141,7 +141,7 @@ native_scalar!(Timestamp as crate::DateTime);
 
 impl ScalarType for Timestamp {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::DateTime, _>(value)
+        parse_as::<crate::DateTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {

@@ -32,7 +32,7 @@ where
         registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
             name: <Self as InputType>::type_name(),
             description: Some("A scalar that can represent any JSON Object value.".into()),
-            is_valid: None,
+            check: super::check(),
             visible: None,
             inaccessible: false,
             tags: Default::default(),
@@ -84,7 +84,7 @@ where
         registry.create_output_type::<Self, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
             name: <Self as OutputType>::type_name(),
             description: Some("A scalar that can represent any JSON Object value.".into()),
-            is_valid: None,
+            check: super::check(),
             visible: None,
             inaccessible: false,
             tags: Default::default(),

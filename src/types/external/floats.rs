@@ -1,23 +1,27 @@
 use crate::{
-    InputValueError, InputValueResult, JsonWriter, Number, Result, Scalar, ScalarType, Value,
+    InputType, InputValueError, InputValueResult, JsonWriter, Number, Result, Scalar, ScalarType,
+    Value,
     resolver_utils::{Returned, View, not_finite},
 };
+
+fn read<T: InputType>(value: &Value) -> Result<f64, InputValueError<T>> {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .ok_or_else(|| InputValueError::custom("Invalid number")),
+        _ => Err(InputValueError::expected_type(value.clone())),
+    }
+}
 
 /// The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).
 #[Scalar(internal, name = "Float")]
 impl ScalarType for f32 {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::Number(n) => Ok(n
-                .as_f64()
-                .ok_or_else(|| InputValueError::from("Invalid number"))?
-                as Self),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        read(&value).map(|number| number as Self)
     }
 
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::Number(_))
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        read(value).map(drop)
     }
 
     fn to_value(&self) -> Value {
@@ -57,17 +61,11 @@ impl ScalarType for f32 {
 #[Scalar(internal, name = "Float")]
 impl ScalarType for f64 {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::Number(n) => Ok(n
-                .as_f64()
-                .ok_or_else(|| InputValueError::from("Invalid number"))?
-                as Self),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        read(&value).map(|number| number as Self)
     }
 
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::Number(_))
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        read(value).map(drop)
     }
 
     fn to_value(&self) -> Value {

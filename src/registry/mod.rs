@@ -20,8 +20,8 @@ pub use static_desc::*;
 
 pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::{
-    Any, Context, ID, InputType, IntWidth, OutputType, Positioned, ServerResult, SubscriptionType,
-    Value, VisitorContext,
+    Any, Context, ID, InputType, InputValueError, InputValueResult, IntWidth, OutputType,
+    Positioned, ScalarType, ServerResult, SubscriptionType, Value, VisitorContext,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     int_width::InputRules,
     model::__Schema,
@@ -467,7 +467,7 @@ impl MetaTypeId {
             MetaTypeId::Scalar => MetaType::Scalar {
                 name: Text::Borrowed(""),
                 description: None,
-                is_valid: None,
+                check: None,
                 visible: None,
                 inaccessible: false,
                 tags: vec![],
@@ -543,8 +543,17 @@ impl MetaTypeId {
     }
 }
 
-/// A validator for scalar
-pub type ScalarValidatorFn = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
+/// Says why a value is not one of a scalar.
+pub type ScalarCheckFn = Arc<dyn Fn(&Value) -> InputValueResult<()> + Send + Sync>;
+
+/// The check of a Rust type that is a scalar.
+#[doc(hidden)]
+#[must_use]
+pub fn scalar_check<T: ScalarType>() -> Option<ScalarCheckFn> {
+    Some(Arc::new(|value| {
+        T::check(value).map_err(InputValueError::retyped)
+    }))
+}
 
 /// Type metadata
 #[derive(Clone)]
@@ -557,8 +566,8 @@ pub enum MetaType {
         name: Text,
         /// the description of the scalar
         description: Option<Text>,
-        /// A function that uses to check if the scalar is valid
-        is_valid: Option<ScalarValidatorFn>,
+        /// Says why a value is not one of the scalar. Without it, any is.
+        check: Option<ScalarCheckFn>,
         /// A function that uses to check if the scalar should be exported to
         /// schemas
         visible: Option<MetaVisibleFn>,

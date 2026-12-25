@@ -30,6 +30,10 @@ impl ScalarType for StringNumber {
 }
 ```
 
+A value that `parse` refuses is an error of the request, and nothing of the request is executed. The error has the reason that `parse` gives. For this, `parse` is called when the request is checked, and once more for the resolver.
+
+If that takes long, write `ScalarType::check` too. It gets the value without a copy of it, and says why it is not one of the scalar. What it does not find is found by `parse`, and is an error of the field.
+
 ## Dates and times
 
 `DateTime` is an instant with an offset from UTC, as text in the format of RFC 3339. No feature has to be turned on for it:

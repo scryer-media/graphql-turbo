@@ -1,5 +1,5 @@
 use crate::{
-    Error, ErrorCode, InputValueResult, JsonWriter, Value,
+    Error, ErrorCode, InputValueError, InputValueResult, JsonWriter, Value,
     resolver_utils::{Returned, View},
 };
 
@@ -46,12 +46,15 @@ pub trait ScalarType: Sized + Send {
     /// Parse a scalar value.
     fn parse(value: Value) -> InputValueResult<Self>;
 
-    /// Checks for a valid scalar value.
+    /// Says why a value of a request is not one of the scalar, before anything
+    /// of the request is executed.
     ///
-    /// Implementing this function can find incorrect input values during the
-    /// verification phase, which can improve performance.
-    fn is_valid(_value: &Value) -> bool {
-        true
+    /// This is `parse` unless you write it, so a value is parsed for this and
+    /// again for the resolver. Write it if that takes long, for example because
+    /// the value is large, and there is a quicker way to know. A value that only
+    /// `parse` refuses is an error of the field, and not of the request.
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        Self::parse(value.clone()).map(drop)
     }
 
     /// `parse` for a scalar of another name that is made of this one, as those
@@ -61,10 +64,9 @@ pub trait ScalarType: Sized + Send {
         Self::parse(value)
     }
 
-    /// `is_valid` for what `parse_long` accepts.
-    #[must_use]
-    fn is_valid_long(value: &Value) -> bool {
-        Self::is_valid(value)
+    /// `check` for what `parse_long` accepts.
+    fn check_long(value: &Value) -> Result<(), InputValueError<Self>> {
+        Self::check(value)
     }
 
     /// Convert the scalar to `Value`.
@@ -272,9 +274,7 @@ macro_rules! scalar_internal {
                     $crate::registry::MetaType::Scalar {
                         name: ::std::borrow::Cow::Borrowed($name),
                         description: $desc,
-                        is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| {
-                            <$ty as $crate::ScalarType>::is_valid(value)
-                        })),
+                        check: $crate::registry::scalar_check::<$ty>(),
                         visible: ::std::option::Option::None,
                         inaccessible: false,
                         tags: ::std::default::Default::default(),
@@ -324,9 +324,7 @@ macro_rules! scalar_internal_output {
                     $crate::registry::MetaType::Scalar {
                         name: ::std::borrow::Cow::Borrowed($name),
                         description: $desc,
-                        is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| {
-                            <$ty as $crate::ScalarType>::is_valid(value)
-                        })),
+                        check: $crate::registry::scalar_check::<$ty>(),
                         visible: ::std::option::Option::None,
                         inaccessible: false,
                         tags: ::std::default::Default::default(),

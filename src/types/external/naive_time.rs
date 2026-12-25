@@ -61,7 +61,7 @@ native_scalar!(NaiveDate as Date);
 
 impl ScalarType for NaiveDate {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<Date, _>(value)
+        parse_as::<Date, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -82,7 +82,7 @@ native_scalar!(NaiveTime as LocalTime);
 
 impl ScalarType for NaiveTime {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<LocalTime, _>(value)
+        parse_as::<LocalTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {

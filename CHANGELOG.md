@@ -666,7 +666,7 @@ What a crate that uses the library has to change:
   carry more than 2147483647: ids, sizes in bytes and counters that may be larger
   need a scalar of their own. A `NewType` with a name of its own accepts and
   returns all numbers of the type in it, through the new
-  `ScalarType::parse_long` and `is_valid_long`.
+  `ScalarType::parse_long` and `check_long`.
 - `SchemaBuilder::int_width`, for static and dynamic schemas, sets how many bits
   an `Int` has: `IntWidth::Bits32`, the default, or `IntWidth::Bits64`. The latter
   accepts and returns all numbers of the Rust type behind an `Int`, up to
@@ -773,6 +773,16 @@ follows the specification now:
   the variable it is given. It was read as null before, or refused. This holds
   for complexity expressions, and for the arguments and input objects of dynamic
   schemas, whose subscriptions and input objects ignored their defaults.
+- A value that a scalar refuses, `"2024-02-30"` for a `Date`, is an error of the
+  request, for a variable and in the document: nothing is executed, there is no
+  `data`, and the error has the code `BAD_USER_INPUT` and says why. It was an
+  error of each field that used the value, after others had run. For this,
+  `ScalarType::check`, which returns the reason, takes the place of `is_valid`,
+  which returned a `bool` and was `true` unless it was written. It is `parse`
+  unless you write it. `dynamic::Scalar::validator` takes a function that returns
+  a `Result` with the reason. In `registry::MetaType::Scalar` the field is `check`,
+  a `ScalarCheckFn`. A default in the schema that `parse` refuses is an error of
+  `finish`.
 - A nullable variable may be used for a non-null argument or input field that has
   a default, and a `[T]!` for a `[T]`. A nullable variable whose default is null
   may not be used where null does not fit.

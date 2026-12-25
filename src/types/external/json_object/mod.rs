@@ -1,13 +1,24 @@
 mod btreemap;
 mod hashmap;
 
+use std::sync::Arc;
+
 use serde::Serialize;
 
 use crate::{
-    Name, Result, SerializerError, Value,
+    InputValueError, Name, Result, SerializerError, Value,
+    registry::ScalarCheckFn,
     resolver_utils::{View, no_json},
     to_value,
 };
+
+/// The check of the scalar `JSONObject`, whatever is in the Rust type.
+fn check() -> Option<ScalarCheckFn> {
+    Some(Arc::new(|value| match value {
+        Value::Object(_) => Ok(()),
+        _ => Err(InputValueError::refused(&"not an object")),
+    }))
+}
 
 /// What a map is as a value. An error if one of its values has no JSON.
 fn value<'a, K: ToString + 'a, V: Serialize + 'a>(

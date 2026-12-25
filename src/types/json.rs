@@ -20,7 +20,7 @@ fn json_type() -> MetaType {
     MetaType::Scalar {
         name: Text::Borrowed(NAME),
         description: Some(Text::Borrowed(DESCRIPTION)),
-        is_valid: None,
+        check: None,
         visible: None,
         inaccessible: false,
         tags: Vec::new(),

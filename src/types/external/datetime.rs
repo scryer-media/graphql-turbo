@@ -12,7 +12,7 @@ native_scalar!(chrono::DateTime<FixedOffset> as crate::DateTime);
 
 impl ScalarType for chrono::DateTime<FixedOffset> {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::DateTime, _>(value)
+        parse_as::<crate::DateTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -28,7 +28,7 @@ native_scalar!(chrono::DateTime<Local> as crate::DateTime);
 
 impl ScalarType for chrono::DateTime<Local> {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::DateTime, _>(value)
+        parse_as::<crate::DateTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {
@@ -44,7 +44,7 @@ native_scalar!(chrono::DateTime<Utc> as crate::DateTime);
 
 impl ScalarType for chrono::DateTime<Utc> {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::DateTime, _>(value)
+        parse_as::<crate::DateTime, _>(&value)
     }
 
     fn to_value(&self) -> Value {

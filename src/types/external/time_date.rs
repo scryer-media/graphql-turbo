@@ -34,7 +34,7 @@ native_scalar!(Date as crate::Date);
 
 impl ScalarType for Date {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_as::<crate::Date, _>(value)
+        parse_as::<crate::Date, _>(&value)
     }
 
     fn to_value(&self) -> Value {

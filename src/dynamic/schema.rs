@@ -6,8 +6,8 @@ use graphql_turbo_parser::types::OperationType;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
-    Data, ErrorCode, Executor, ID, IntWidth, IntrospectionMode, QueryEnv, Request, Response,
-    SDLExportOptions, ScalarType, SchemaEnv, ServerError, ServerResult, SharedData, ValidationMode,
+    Data, ErrorCode, Executor, ID, InputValueError, IntWidth, IntrospectionMode, QueryEnv, Request,
+    Response, SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, ValidationMode,
     Value,
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
@@ -18,8 +18,7 @@ use crate::{
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, IndexMap},
     int_width::InputRules,
-    registry::Text,
-    registry::{MetaType, Registry},
+    registry::{MetaType, Registry, ScalarCheckFn, Text, scalar_check},
     schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
 };
 
@@ -324,18 +323,21 @@ impl SchemaBuilder {
         update_interface_possible_types(&mut self.types, &mut registry);
 
         // create system scalars
-        let scalars: [(&str, fn(&Value) -> bool); 5] = [
-            (
-                TypeRef::INT,
-                |value| matches!(value, Value::Number(n) if n.is_i64() || n.is_u64()),
-            ),
-            (TypeRef::FLOAT, <f64 as ScalarType>::is_valid),
-            (TypeRef::BOOLEAN, <bool as ScalarType>::is_valid),
-            (TypeRef::STRING, <String as ScalarType>::is_valid),
-            (TypeRef::ID, <ID as ScalarType>::is_valid),
+        // How wide an `Int` is, is checked where it is read and written.
+        let whole: ScalarCheckFn = Arc::new(|value| match value {
+            Value::Number(number) if !number.is_f64() => Ok(()),
+            _ => Err(InputValueError::refused(&"not a whole number")),
+        });
+        let scalars = [
+            (TypeRef::INT, Some(whole)),
+            (TypeRef::FLOAT, scalar_check::<f64>()),
+            (TypeRef::BOOLEAN, scalar_check::<bool>()),
+            (TypeRef::STRING, scalar_check::<String>()),
+            (TypeRef::ID, scalar_check::<ID>()),
         ];
-        for (name, is_valid) in scalars {
-            let scalar = Scalar::new(name).validator(is_valid);
+        for (name, validator) in scalars {
+            let mut scalar = Scalar::new(name);
+            scalar.validator = validator;
             self.types
                 .insert(Text::Borrowed(name), Type::Scalar(scalar));
         }

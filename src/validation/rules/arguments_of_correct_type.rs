@@ -1,7 +1,7 @@
 use graphql_turbo_value::Value;
 
 use crate::{
-    ErrorCode, Name, Positioned, QueryPathSegment,
+    Name, Positioned, QueryPathSegment,
     context::QueryPathNode,
     validation::{
         utils::{Input, is_valid_input_value},
@@ -47,11 +47,7 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
                     segment: QueryPathSegment::Name(&arg.name),
                 },
             ) {
-                ctx.report_coded_error(
-                    ErrorCode::BadUserInput,
-                    vec![name.pos],
-                    format!("Invalid value for argument {}", reason),
-                );
+                ctx.report_value(name.pos, "Invalid value for argument", reason);
             }
         }
     }

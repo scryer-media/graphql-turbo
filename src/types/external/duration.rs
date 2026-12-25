@@ -32,7 +32,7 @@ native_scalar!(Duration as crate::Duration);
 /// A negative one is an error at its field.
 impl ScalarType for Duration {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_text::<crate::Duration, _, _>(value, |text| crate::Duration::parse(text)?.try_into())
+        parse_text::<crate::Duration, _, _>(&value, |text| crate::Duration::parse(text)?.try_into())
     }
 
     fn to_value(&self) -> Value {

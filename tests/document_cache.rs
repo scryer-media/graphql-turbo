@@ -275,12 +275,11 @@ async fn test_repeated_query_with_a_value_that_does_not_fit() {
 
     #[Scalar]
     impl ScalarType for Even {
-        fn parse(_: Value) -> InputValueResult<Self> {
+        fn parse(value: Value) -> InputValueResult<Self> {
+            if value == value!({ "n": 1 }) {
+                return Err("odd".into());
+            }
             Ok(Even)
-        }
-
-        fn is_valid(value: &Value) -> bool {
-            value != &value!({ "n": 1 })
         }
 
         fn to_value(&self) -> Value {

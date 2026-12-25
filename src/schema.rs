@@ -15,9 +15,9 @@ use futures_util::{
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, EmptyMutation,
-    EmptySubscription, ErrorCode, Executor, InputType, IntWidth, ObjectType, OutputType, QueryEnv,
-    QueryPathSegment, Request, Response, ServerError, ServerResult, SubscriptionType, Value,
-    Variables,
+    EmptySubscription, ErrorCode, ErrorExtensionValues, Executor, InputType, IntWidth, ObjectType,
+    OutputType, QueryEnv, QueryPathSegment, Request, Response, ServerError, ServerResult,
+    SubscriptionType, Value, Variables,
     context::{Data, QueryEnvInner, QueryPathNode, SharedData},
     custom_directive::CustomDirectiveFactory,
     document_cache::{
@@ -1121,7 +1121,7 @@ fn check_variables(
             ..
         } = &definition.node;
         let (name, ty) = (&name.node, &var_type.node);
-        let (message, path) = match variables.get(name) {
+        let (message, path, extensions) = match variables.get(name) {
             None if ty.nullable || default_value.is_some() => continue,
             None => (
                 format!(
@@ -1130,6 +1130,7 @@ fn check_variables(
                     crate::echo(ty)
                 ),
                 Vec::new(),
+                ErrorExtensionValues::default(),
             ),
             Some(Value::Null) if ty.nullable => continue,
             Some(Value::Null) => (
@@ -1139,6 +1140,7 @@ fn check_variables(
                     crate::echo(ty)
                 ),
                 Vec::new(),
+                ErrorExtensionValues::default(),
             ),
             Some(value) => {
                 // The value is not null, so whether it may be makes no difference.
@@ -1168,12 +1170,14 @@ fn check_variables(
                         format!("Invalid value for variable {invalid}"),
                         // Without the variable itself.
                         invalid.path.into_iter().skip(1).collect(),
+                        invalid.extensions,
                     ),
                     None => continue,
                 }
             }
         };
         let err = ServerError::coded(ErrorCode::BadUserInput, message, Some(definition.pos))
+            .with_extensions(extensions)
             .with_extension("variable", name.to_string())
             .with_extension("path", Value::List(path));
         return Err(err);

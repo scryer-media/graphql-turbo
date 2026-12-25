@@ -34,8 +34,11 @@ where
         }
     }
 
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::String(_))
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        match value {
+            Value::String(_) => Ok(()),
+            _ => Err(InputValueError::expected_type(value.clone())),
+        }
     }
 
     fn to_value(&self) -> Value {

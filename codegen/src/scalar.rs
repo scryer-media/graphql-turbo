@@ -81,7 +81,7 @@ pub fn generate(
                 registry.create_input_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::Scalar {
                     name: #gql_typename,
                     description: #desc,
-                    is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| <#self_ty as #crate_name::ScalarType>::is_valid(value))),
+                    check: #crate_name::registry::scalar_check::<#self_ty>(),
                     visible: #visible,
                     inaccessible: #inaccessible,
                     tags: ::std::vec![ #(#tags),* ],
@@ -116,7 +116,7 @@ pub fn generate(
                 registry.create_output_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::Scalar {
                     name: #gql_typename,
                     description: #desc,
-                    is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| <#self_ty as #crate_name::ScalarType>::is_valid(value))),
+                    check: #crate_name::registry::scalar_check::<#self_ty>(),
                     visible: #visible,
                     inaccessible: #inaccessible,
                     tags: ::std::vec![ #(#tags),* ],

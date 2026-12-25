@@ -1,13 +1,13 @@
 use std::{
-    fmt::{self, Debug},
+    fmt::{self, Debug, Display},
     sync::Arc,
 };
 
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
-    Date, DateTime, LocalTime, ScalarType, Value,
+    Date, DateTime, InputValueError, LocalTime, Value,
     dynamic::{SchemaError, TypeRef},
-    registry::{MetaType, Registry, ScalarValidatorFn, Text},
+    registry::{MetaType, Registry, ScalarCheckFn, Text, scalar_check},
     types::{NativeScalar, json},
 };
 
@@ -65,7 +65,7 @@ pub struct Scalar {
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) specified_by_url: Option<Text>,
-    pub(crate) validator: Option<ScalarValidatorFn>,
+    pub(crate) validator: Option<ScalarCheckFn>,
     inaccessible: bool,
     tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
@@ -108,9 +108,7 @@ impl Scalar {
             name: Text::Borrowed(N::NAME),
             description: Some(Text::Borrowed(N::DESCRIPTION)),
             specified_by_url: N::SPECIFIED_BY_URL.map(Text::Borrowed),
-            validator: Some(Arc::new(|value| {
-                <N as ScalarType>::parse(value.clone()).is_ok()
-            })),
+            validator: scalar_check::<N>(),
             ..Self::new(N::NAME)
         }
     }
@@ -125,11 +123,24 @@ impl Scalar {
     impl_set_tags!();
     impl_directive!();
 
-    /// Set the validator
-    #[inline]
-    pub fn validator(self, validator: impl Fn(&Value) -> bool + Send + Sync + 'static) -> Self {
+    /// Set what says why a value is not one of the scalar.
+    ///
+    /// ```
+    /// use graphql_turbo::{Value, dynamic::Scalar};
+    ///
+    /// let even = Scalar::new("Even").validator(|value| match value {
+    ///     Value::Number(number) if number.as_i64().is_some_and(|n| n % 2 == 0) => Ok(()),
+    ///     _ => Err("only even numbers"),
+    /// });
+    /// ```
+    pub fn validator<E: Display>(
+        self,
+        validator: impl Fn(&Value) -> Result<(), E> + Send + Sync + 'static,
+    ) -> Self {
         Self {
-            validator: Some(Arc::new(validator)),
+            validator: Some(Arc::new(move |value| {
+                validator(value).map_err(|reason| InputValueError::refused(&reason))
+            })),
             ..self
         }
     }
@@ -137,7 +148,7 @@ impl Scalar {
     #[inline]
     pub(crate) fn validate(&self, value: &Value) -> bool {
         match &self.validator {
-            Some(validator) => (validator)(value),
+            Some(validator) => validator(value).is_ok(),
             None => true,
         }
     }
@@ -163,7 +174,7 @@ impl Scalar {
             MetaType::Scalar {
                 name: self.name.clone(),
                 description: self.description.clone(),
-                is_valid: self.validator.clone(),
+                check: self.validator.clone(),
                 visible: None,
                 inaccessible: self.inaccessible,
                 tags: self.tags.clone(),

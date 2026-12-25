@@ -210,13 +210,13 @@ fn check<T: ScalarType + Display>(min: i128, max: i128, zero: bool) {
         let own = min <= number && number <= max && (zero || number != 0);
         let int = own && MIN <= number && number <= MAX;
         let shown = |value: InputValueResult<T>| value.ok().map(|value| value.to_string());
-        assert_eq!(T::is_valid(&value), int, "{name}: {number}");
+        assert_eq!(T::check(&value).is_ok(), int, "{name}: {number}");
         assert_eq!(
             shown(T::parse(value.clone())),
             int.then(|| number.to_string()),
             "{name}: {number}"
         );
-        assert_eq!(T::is_valid_long(&value), own, "{name}: {number}");
+        assert_eq!(T::check_long(&value).is_ok(), own, "{name}: {number}");
         assert_eq!(
             shown(T::parse_long(value)),
             own.then(|| number.to_string()),
@@ -230,8 +230,8 @@ fn check<T: ScalarType + Display>(min: i128, max: i128, zero: bool) {
         value!([1]),
         value!(null),
     ] {
-        assert!(!T::is_valid(&value), "{name}: {value}");
-        assert!(!T::is_valid_long(&value), "{name}: {value}");
+        assert!(T::check(&value).is_err(), "{name}: {value}");
+        assert!(T::check_long(&value).is_err(), "{name}: {value}");
         assert!(T::parse(value.clone()).is_err(), "{name}: {value}");
         assert!(T::parse_long(value).is_err(), "{name}");
     }

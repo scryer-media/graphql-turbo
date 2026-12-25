@@ -1260,7 +1260,7 @@ schema {
                 let scalar = MetaType::Scalar {
                     name: name.clone(),
                     description,
-                    is_valid: None,
+                    check: None,
                     visible: None,
                     inaccessible: false,
                     tags: vec![],

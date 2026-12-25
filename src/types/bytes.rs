@@ -4,7 +4,7 @@ use base64_simd::{Base64, STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 
 use super::native::{NativeScalar, native_error, native_scalar, native_text, parse_text};
 use crate::{
-    InputValueResult, JsonWriter, Output, ScalarType, Value,
+    InputValueError, InputValueResult, JsonWriter, Output, ScalarType, Value,
     int_width::InputRules,
     resolver_utils::{Returned, View},
 };
@@ -56,6 +56,43 @@ native_error! {
     }
 }
 
+/// The alphabet that the text is written in, if it is as long as such text can be.
+fn alphabet(text: &str, max_bytes: u32) -> Result<&'static Base64, BytesError> {
+    let text = text.as_bytes();
+    let padding = text.iter().rev().take_while(|byte| **byte == b'=').count();
+    let digits = text.len() - padding;
+    // Three for each four characters, and none for one that is left.
+    let bytes = digits / 4 * 3 + (digits % 4).saturating_sub(1);
+    if u32::try_from(bytes).map_or(true, |bytes| bytes > max_bytes) {
+        return Err(BytesError::TooLong);
+    }
+    if digits % 4 == 1 || padding > 0 && (padding > 2 || text.len() % 4 != 0) {
+        return Err(BytesError::Length);
+    }
+    // Without an early end, many are compared at once.
+    let url_safe = text
+        .iter()
+        .fold(false, |found, byte| found | matches!(byte, b'-' | b'_'));
+    Ok(match (url_safe, padding > 0) {
+        (false, true) => &STANDARD,
+        (false, false) => &STANDARD_NO_PAD,
+        (true, true) => &URL_SAFE,
+        (true, false) => &URL_SAFE_NO_PAD,
+    })
+}
+
+/// Why text that is as long as it can be is none in the alphabet.
+#[cold]
+fn why(text: &str, base64: &Base64) -> BytesError {
+    let alphabet = base64.charset();
+    let text = text.trim_end_matches('=');
+    if text.bytes().all(|byte| alphabet.contains(&byte)) {
+        BytesError::Trailing
+    } else {
+        BytesError::Alphabet
+    }
+}
+
 impl Bytes {
     /// Reads base64 text, as an argument of the scalar is read.
     ///
@@ -72,36 +109,11 @@ impl Bytes {
     ///
     /// What is wrong with the text.
     pub fn parse_with_limit(text: &str, max_bytes: u32) -> Result<Self, BytesError> {
-        let text = text.as_bytes();
-        let padding = text.iter().rev().take_while(|byte| **byte == b'=').count();
-        let digits = text.len() - padding;
-        // Three for each four characters, and none for one that is left.
-        let bytes = digits / 4 * 3 + (digits % 4).saturating_sub(1);
-        if u32::try_from(bytes).map_or(true, |bytes| bytes > max_bytes) {
-            return Err(BytesError::TooLong);
-        }
-        if digits % 4 == 1 || padding > 0 && (padding > 2 || text.len() % 4 != 0) {
-            return Err(BytesError::Length);
-        }
-        // Without an early end, many are compared at once.
-        let url_safe = text
-            .iter()
-            .fold(false, |found, byte| found | matches!(byte, b'-' | b'_'));
-        let base64: &Base64 = match (url_safe, padding > 0) {
-            (false, true) => &STANDARD,
-            (false, false) => &STANDARD_NO_PAD,
-            (true, true) => &URL_SAFE,
-            (true, false) => &URL_SAFE_NO_PAD,
-        };
-        base64.decode_to_vec(text).map(Self).map_err(|_| {
-            let alphabet = base64.charset();
-            let known = |byte: &u8| alphabet.contains(byte);
-            if text.iter().take(digits).all(known) {
-                BytesError::Trailing
-            } else {
-                BytesError::Alphabet
-            }
-        })
+        let base64 = alphabet(text, max_bytes)?;
+        base64
+            .decode_to_vec(text)
+            .map(Self)
+            .map_err(|_| why(text, base64))
     }
 }
 
@@ -166,7 +178,7 @@ native_text!(Bytes, BytesError);
 
 /// Reads an argument of a schema, which may have a limit of its own.
 pub(crate) fn parse_bytes<T: crate::InputType + From<Bytes>>(value: Value) -> InputValueResult<T> {
-    parse_text::<Bytes, _, _>(value, |text| {
+    parse_text::<Bytes, _, _>(&value, |text| {
         Bytes::parse_with_limit(text, InputRules::current().bytes).map(T::from)
     })
 }
@@ -176,8 +188,15 @@ impl ScalarType for Bytes {
         parse_bytes(value)
     }
 
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::String(_))
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        parse_text::<Self, _, _>(value, |text| {
+            let base64 = alphabet(text, InputRules::current().bytes)?;
+            match base64.check(text.as_bytes()) {
+                Ok(()) => Ok(Self::default()),
+                Err(_) => Err(why(text, base64)),
+            }
+        })
+        .map(drop)
     }
 
     fn to_value(&self) -> Value {

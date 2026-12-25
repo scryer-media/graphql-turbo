@@ -8,7 +8,7 @@ use super::native::{
     NativeScalar, native_error, native_scalar, native_text, parse_text, unreadable,
 };
 use crate::{
-    InputValueResult, JsonWriter, Number, ScalarType, Value,
+    InputValueError, InputValueResult, JsonWriter, Number, ScalarType, Value,
     int_width::InputRules,
     resolver_utils::{Returned, View},
 };
@@ -488,7 +488,7 @@ impl NativeScalar for BigDecimal {
 
 /// Reads text, or a number that is exact. `inexact` is said of another one.
 fn parse_number<N, E: Display>(
-    value: Value,
+    value: &Value,
     parse: impl FnOnce(&str, u32) -> Result<N, E>,
     inexact: E,
 ) -> InputValueResult<N>
@@ -499,8 +499,8 @@ where
         let signed = number.as_i64().map(N::from);
         signed.or_else(|| number.as_u64().map(N::from))
     };
-    match &value {
-        Value::Number(number) => exact(number).ok_or_else(|| unreadable::<N, N>(&inexact, &value)),
+    match value {
+        Value::Number(number) => exact(number).ok_or_else(|| unreadable::<N, N>(&inexact, value)),
         _ => parse_text::<N, _, _>(value, |text| parse(text, InputRules::current().digits)),
     }
 }
@@ -522,12 +522,11 @@ macro_rules! big_number {
 
         impl ScalarType for $ty {
             fn parse(value: Value) -> InputValueResult<Self> {
-                parse_number(value, Self::parse_with_limit, $err::Inexact)
+                parse_number(&value, Self::parse_with_limit, $err::Inexact)
             }
 
-            /// Any number, as there is more to say of one that is not exact.
-            fn is_valid(value: &Value) -> bool {
-                matches!(value, Value::String(_) | Value::Number(_))
+            fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+                parse_number(value, Self::parse_with_limit, $err::Inexact).map(drop)
             }
 
             fn to_value(&self) -> Value {

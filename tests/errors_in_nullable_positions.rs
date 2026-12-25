@@ -162,6 +162,10 @@ impl ScalarType for Even {
         }
     }
 
+    fn check(_: &Value) -> Result<(), InputValueError<Self>> {
+        Ok(())
+    }
+
     fn to_value(&self) -> Value {
         Value::from(self.0)
     }
@@ -269,7 +273,7 @@ async fn an_argument_that_is_refused() {
     );
 }
 
-/// The type of the argument refuses the value, which validation does not see.
+/// The type of the argument refuses the value, which its check does not say.
 #[tokio::test]
 async fn an_argument_that_is_not_parsed() {
     for (name, rest) in [("even", ""), ("evenLate", ""), ("evenRows", " { id }")] {

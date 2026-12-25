@@ -565,7 +565,7 @@ async fn resolve_value(
         }
 
         (Type::Scalar(scalar), FieldValueInner::Value(value))
-            if InputRules::UNLIMITED.accepts(|| scalar.validate(value)) =>
+            if InputRules::UNLIMITED.apply(|| scalar.validate(value)) =>
         {
             Ok(Some(match value {
                 // An ID is always text in a response.

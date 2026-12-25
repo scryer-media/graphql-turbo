@@ -38,10 +38,6 @@ impl ScalarType for Even {
             .ok_or_else(|| InputValueError::custom("not even"))
     }
 
-    fn is_valid(value: &Value) -> bool {
-        even(value).is_some()
-    }
-
     fn to_value(&self) -> Value {
         self.0.into()
     }
@@ -288,7 +284,9 @@ fn dynamic_schema() -> dynamic::SchemaBuilder {
         .field(InputValue::new("n", int()))
         .field(InputValue::new("five", TypeRef::named_nn(TypeRef::INT)).default_value(5));
     dynamic::Schema::build("Query", Some("Mutation"), Some("Events"))
-        .register(dynamic::Scalar::new("Even").validator(|value| even(value).is_some()))
+        .register(
+            dynamic::Scalar::new("Even").validator(|value| even(value).map(drop).ok_or("not even")),
+        )
         .register(dynamic::Enum::new("Episode").item("EMPIRE"))
         .register(input)
         .register(hero)

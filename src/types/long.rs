@@ -1,11 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    external::{As, Bounds, is_whole, parse_whole},
+    external::{As, Bounds, check_whole, parse_whole},
     native::{NativeScalar, native_scalar},
 };
 use crate::{
-    InputValueResult, JsonWriter, ScalarType, Value,
+    InputValueError, InputValueResult, JsonWriter, ScalarType, Value,
     resolver_utils::{Returned, View},
 };
 
@@ -84,11 +84,11 @@ native_scalar!(Long as Long);
 impl ScalarType for Long {
     fn parse(value: Value) -> InputValueResult<Self> {
         let make = |number| i64::try_from(number).ok().map(Self);
-        parse_whole(value, As::Long, ALL, true, make)
+        parse_whole(&value, As::Long, ALL, true, make)
     }
 
-    fn is_valid(value: &Value) -> bool {
-        is_whole(value, As::Long, ALL, true)
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        check_whole(value, As::Long, ALL, true)
     }
 
     fn to_value(&self) -> Value {

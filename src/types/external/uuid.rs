@@ -21,11 +21,7 @@ native_scalar!(Uuid as crate::Uuid);
 
 impl ScalarType for Uuid {
     fn parse(value: Value) -> InputValueResult<Self> {
-        parse_text::<crate::Uuid, _, _>(value, |text| crate::Uuid::parse(text).map(Into::into))
-    }
-
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::String(_))
+        parse_text::<crate::Uuid, _, _>(&value, |text| crate::Uuid::parse(text).map(Into::into))
     }
 
     fn to_value(&self) -> Value {

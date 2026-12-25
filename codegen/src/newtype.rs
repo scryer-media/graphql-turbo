@@ -50,9 +50,9 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
             let name = ::std::option::Option::Some(name.unwrap_or(#gql_typename));
         }
     });
-    let (parse, is_valid) = match &gql_typename {
-        Some(_) => (quote!(parse_long), quote!(is_valid_long)),
-        None => (quote!(parse), quote!(is_valid)),
+    let (parse, check) = match &gql_typename {
+        Some(_) => (quote!(parse_long), quote!(check_long)),
+        None => (quote!(parse), quote!(check)),
     };
     let create_type_info = if let Some(name) = &gql_typename {
         let specified_by_url = match &newtype_args.specified_by_url {
@@ -64,7 +64,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
             registry.create_input_type::<#ident, _>(#crate_name::registry::MetaTypeId::Scalar, |_| #crate_name::registry::MetaType::Scalar {
                 name: ::std::borrow::Cow::Borrowed(#name),
                 description: #desc,
-                is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| <#ident as #crate_name::ScalarType>::is_valid(value))),
+                check: #crate_name::registry::scalar_check::<#ident>(),
                 visible: #visible,
                 inaccessible: #inaccessible,
                 tags: ::std::vec![ #(#tags),* ],
@@ -88,12 +88,12 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 <#inner_ty as #crate_name::ScalarType>::parse_long(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
             }
 
-            fn is_valid(value: &#crate_name::Value) -> bool {
-                <#inner_ty as #crate_name::ScalarType>::#is_valid(value)
+            fn check(value: &#crate_name::Value) -> ::std::result::Result<(), #crate_name::InputValueError<Self>> {
+                <#inner_ty as #crate_name::ScalarType>::#check(value).map_err(#crate_name::InputValueError::propagate)
             }
 
-            fn is_valid_long(value: &#crate_name::Value) -> bool {
-                <#inner_ty as #crate_name::ScalarType>::is_valid_long(value)
+            fn check_long(value: &#crate_name::Value) -> ::std::result::Result<(), #crate_name::InputValueError<Self>> {
+                <#inner_ty as #crate_name::ScalarType>::check_long(value).map_err(#crate_name::InputValueError::propagate)
             }
 
             fn to_value(&self) -> #crate_name::Value {

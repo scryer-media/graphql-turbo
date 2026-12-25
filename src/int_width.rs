@@ -80,8 +80,8 @@ impl InputRules {
         RULES.replace(self)
     }
 
-    /// Whether `check` accepts a value where these are the rules.
-    pub(crate) fn accepts(self, check: impl FnOnce() -> bool) -> bool {
+    /// Calls `check` where these are the rules.
+    pub(crate) fn apply<T>(self, check: impl FnOnce() -> T) -> T {
         struct Leave(InputRules);
 
         impl Drop for Leave {

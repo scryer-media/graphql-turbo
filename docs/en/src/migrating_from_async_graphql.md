@@ -751,10 +751,13 @@ Each variable of a request is checked against the type that the operation declar
 | `query ($n: Int) { item(n: $n) { name } }` with `item(n: Int!)` | Refused, unless the argument has a default. Declare `$n: Int!` |
 | `query ($ids: [ID!]) { users(ids: $ids) { name } }` with `users(ids: [ID!]!)` | Refused. Declare `[ID!]!` |
 | `{"n": "5"}` for `$n: Int!` | Refused |
+| `{"on": "2024-02-30"}` for `$on: Date!`, or any value that a scalar refuses | Refused. It was an error of the field that uses it |
 | No value for `$n: Int!` | Refused, also if the argument that uses it may be null |
 | No value for `$n: Int`, and the argument has a default | The argument gets its default. It was null, or refused |
 
 The code is `GRAPHQL_VALIDATION_FAILED` for a wrong declaration and `BAD_USER_INPUT` for a wrong value. The extensions of an error in a value have the `variable` and the `path` to the wrong part of it.
+
+A value in the document is checked in the same way. In your own scalars, `ScalarType::check` takes the place of `is_valid`. It returns the reason in an `InputValueError`, and calls `parse` unless you write it, so most scalars need no change but to lose their `is_valid`. The function of `dynamic::Scalar::validator` returns a `Result` with the reason as well.
 
 ### More documents are refused
 

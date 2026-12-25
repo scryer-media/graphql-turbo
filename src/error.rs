@@ -2,7 +2,7 @@ use std::{
     any::Any,
     borrow::Cow,
     collections::BTreeMap,
-    fmt::{self, Debug, Display, Formatter},
+    fmt::{self, Debug, Display, Formatter, Write},
     marker::PhantomData,
     sync::Arc,
 };
@@ -468,13 +468,17 @@ pub struct InputValueError<T> {
 #[derive(Debug)]
 pub(crate) struct InputErrorParts {
     message: String,
+    /// Where in the message it says why. From there to the end, unless it says
+    /// no more than which type was expected.
+    reason: Option<usize>,
     extensions: ErrorExtensionValues,
 }
 
 impl InputErrorParts {
-    fn new(message: String) -> Box<Self> {
+    fn new(message: String, reason: Option<usize>) -> Box<Self> {
         Box::new(Self {
             message,
+            reason,
             extensions: ErrorExtensionValues::default(),
         })
     }
@@ -485,6 +489,12 @@ impl InputErrorParts {
 
     pub(crate) fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<Self> {
         custom(type_name, msg)
+    }
+
+    /// Why the value was refused, if it says that, and the extensions.
+    pub(crate) fn into_reason(self) -> (Option<String>, ErrorExtensionValues) {
+        let reason = self.reason.and_then(|at| self.message.get(at..));
+        (reason.map(str::to_owned), self.extensions)
     }
 
     pub(crate) fn propagated(
@@ -519,6 +529,11 @@ impl<T> InputValueError<T> {
             parts,
             phantom: PhantomData,
         }
+    }
+
+    /// An error that says why, and not of which type.
+    pub(crate) fn refused(reason: &dyn Display) -> Self {
+        Self::from_parts(InputErrorParts::new(reason.to_string(), Some(0)))
     }
 
     /// The same error for a type with the same name.
@@ -565,16 +580,21 @@ impl<T: InputType> InputValueError<T> {
 
 #[inline(never)]
 fn expected_type(type_name: fn() -> Cow<'static, str>, actual: Value) -> Box<InputErrorParts> {
-    InputErrorParts::new(format!(
+    let message = format!(
         r#"Expected input type "{}", found {}."#,
         type_name(),
         crate::echo(&actual)
-    ))
+    );
+    InputErrorParts::new(message, None)
 }
 
 #[inline(never)]
 fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputErrorParts> {
-    InputErrorParts::new(format!(r#"Failed to parse "{}": {}"#, type_name(), msg))
+    let mut message = format!(r#"Failed to parse "{}": "#, type_name());
+    let reason = message.len();
+    // A `Display` that fails leaves the message short.
+    let _ = write!(message, "{msg}");
+    InputErrorParts::new(message, Some(reason))
 }
 
 #[inline(never)]

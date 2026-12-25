@@ -1,10 +1,10 @@
 //! What the scalars that several Rust types stand for have in common.
 
-use std::{borrow::Cow, fmt::Display, sync::Arc};
+use std::{borrow::Cow, fmt::Display};
 
 use crate::{
     InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
-    registry::{MetaType, MetaTypeId, Registry, Text},
+    registry::{MetaType, MetaTypeId, Registry, Text, scalar_check},
 };
 
 /// A scalar of the library. A type of another crate that is the same scalar is
@@ -22,7 +22,7 @@ pub(crate) fn meta_type<N: NativeScalar>() -> MetaType {
     MetaType::Scalar {
         name: Cow::Borrowed(N::NAME),
         description: Some(Cow::Borrowed(N::DESCRIPTION)),
-        is_valid: Some(Arc::new(<N as ScalarType>::is_valid)),
+        check: scalar_check::<N>(),
         visible: None,
         inaccessible: false,
         tags: Vec::new(),
@@ -42,7 +42,7 @@ pub(crate) fn create_output<N: NativeScalar>(registry: &mut Registry) -> Text {
 
 /// Reads a scalar that is text, as `N` does, and makes a `T` of it.
 pub(crate) fn parse_text<N, T, E>(
-    value: Value,
+    value: &Value,
     parse: impl FnOnce(&str) -> Result<T, E>,
 ) -> InputValueResult<T>
 where
@@ -50,15 +50,15 @@ where
     T: InputType,
     E: Display,
 {
-    match &value {
-        Value::String(text) => parse(text).map_err(|err| unreadable::<N, T>(&err, &value)),
-        _ => Err(InputValueError::expected_type(value)),
+    match value {
+        Value::String(text) => parse(text).map_err(|err| unreadable::<N, T>(&err, value)),
+        _ => Err(InputValueError::expected_type(value.clone())),
     }
 }
 
 /// Reads a scalar as `N` and makes the type of another crate of it.
 #[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]
-pub(crate) fn parse_as<N, T>(value: Value) -> InputValueResult<T>
+pub(crate) fn parse_as<N, T>(value: &Value) -> InputValueResult<T>
 where
     N: NativeScalar + std::str::FromStr,
     T: InputType + TryFrom<N, Error: Into<N::Err>>,
@@ -214,11 +214,11 @@ macro_rules! short_scalar {
 
         impl $crate::ScalarType for $ty {
             fn parse(value: $crate::Value) -> $crate::InputValueResult<Self> {
-                $crate::types::native::parse_text::<Self, _, _>(value, Self::parse)
+                $crate::types::native::parse_text::<Self, _, _>(&value, Self::parse)
             }
 
-            fn is_valid(value: &$crate::Value) -> bool {
-                matches!(value, $crate::Value::String(_))
+            fn check(value: &$crate::Value) -> Result<(), $crate::InputValueError<Self>> {
+                $crate::types::native::parse_text::<Self, _, _>(value, Self::parse).map(drop)
             }
 
             fn to_value(&self) -> $crate::Value {

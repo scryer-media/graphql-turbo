@@ -8,7 +8,8 @@ use graphql_turbo_value::Value;
 
 use crate::hash::IndexMap;
 use crate::{
-    ErrorCode, InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
+    ErrorCode, ErrorExtensionValues, InputType, Name, Pos, Positioned, ServerError, ServerResult,
+    Variables,
     context::Argument,
     model::__DirectiveLocation,
     parser::types::{
@@ -18,6 +19,7 @@ use crate::{
     },
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
     validation::usage::{Definition, Reached, Usage, VariablePosition},
+    validation::utils::InvalidValue,
 };
 
 /// The field that every object, interface and union has without a definition.
@@ -162,6 +164,16 @@ impl<'a> VisitorContext<'a> {
         self.append_errors([RuleError {
             code,
             ..RuleError::new(locations, msg)
+        }]);
+    }
+
+    /// Reports a value that is not of its type.
+    pub(crate) fn report_value(&mut self, pos: Pos, what: &str, invalid: InvalidValue) {
+        self.append_errors([RuleError {
+            code: ErrorCode::BadUserInput,
+            message: format!("{what} {invalid}"),
+            extensions: invalid.extensions,
+            ..RuleError::new(vec![pos], "")
         }]);
     }
 
@@ -823,6 +835,7 @@ pub(crate) struct RuleError {
     pub(crate) code: ErrorCode,
     pub(crate) locations: Vec<Pos>,
     pub(crate) message: String,
+    pub(crate) extensions: ErrorExtensionValues,
 }
 
 impl RuleError {
@@ -831,6 +844,7 @@ impl RuleError {
             code: ErrorCode::ValidationFailed,
             locations,
             message: msg.into(),
+            extensions: ErrorExtensionValues::default(),
         }
     }
 }
@@ -858,7 +872,9 @@ impl Display for RuleError {
 
 impl From<RuleError> for ServerError {
     fn from(e: RuleError) -> Self {
-        Self::coded(e.code, e.message, None).with_locations(e.locations)
+        Self::coded(e.code, e.message, None)
+            .with_locations(e.locations)
+            .with_extensions(e.extensions)
     }
 }
 

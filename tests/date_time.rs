@@ -260,7 +260,7 @@ async fn a_schema_takes_and_gives_dates() {
     assert_eq!(response.errors[0].sent_code(), Some("BAD_USER_INPUT"));
     assert_eq!(
         response.errors[0].message,
-        "Failed to parse \"DateTime\": no offset from UTC in \"2024-02-29T12:00:00\", expected \
+        "Invalid value for argument \"at\", expected type \"DateTime\": no offset from UTC in \"2024-02-29T12:00:00\", expected \
          a date and time with an offset from UTC, such as 2024-02-29T12:30:00Z"
     );
     // What is echoed has a bound.

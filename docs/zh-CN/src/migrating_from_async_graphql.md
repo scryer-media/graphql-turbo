@@ -751,10 +751,13 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 | `query ($n: Int) { item(n: $n) { name } }`，而参数是 `item(n: Int!)` | 拒绝，除非参数有默认值。声明为 `$n: Int!` |
 | `query ($ids: [ID!]) { users(ids: $ids) { name } }`，而参数是 `users(ids: [ID!]!)` | 拒绝。声明为 `[ID!]!` |
 | `$n: Int!` 的值为 `{"n": "5"}` | 拒绝 |
+| `$on: Date!` 的值为 `{"on": "2024-02-30"}`，或任何标量拒绝的值 | 拒绝。以前是使用它的字段的错误 |
 | `$n: Int!` 没有值 | 拒绝，即使使用它的参数可以为空 |
 | `$n: Int` 没有值，而参数有默认值 | 参数取默认值。以前是 null，或被拒绝 |
 
 声明错误的错误码是 `GRAPHQL_VALIDATION_FAILED`，值错误的错误码是 `BAD_USER_INPUT`。变量值的错误在扩展中带有 `variable` 和指向错误部分的 `path`。
+
+写在文档中的值也这样检查。在你自己的标量中，`ScalarType::check` 取代了 `is_valid`。它在 `InputValueError` 中返回原因，不实现时调用 `parse`，所以大多数标量只需去掉 `is_valid`。`dynamic::Scalar::validator` 的函数同样返回带有原因的 `Result`。
 
 ### 更多文档会被拒绝
 

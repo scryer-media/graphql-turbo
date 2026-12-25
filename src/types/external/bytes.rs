@@ -1,7 +1,7 @@
 use bytes::Bytes;
 
 use crate::{
-    InputValueResult, JsonWriter, Output, ScalarType, Value,
+    InputValueError, InputValueResult, JsonWriter, Output, ScalarType, Value,
     resolver_utils::Returned,
     types::{
         bytes::{Kept, parse_bytes, write},
@@ -28,8 +28,8 @@ impl ScalarType for Bytes {
         parse_bytes(value)
     }
 
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::String(_))
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        <crate::Bytes as ScalarType>::check(value).map_err(InputValueError::propagate)
     }
 
     fn to_value(&self) -> Value {
