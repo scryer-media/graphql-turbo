@@ -103,6 +103,15 @@ impl Arguments {
     }
 }
 
+struct Asked;
+
+#[Object]
+impl Asked {
+    async fn arguments(&self) -> [Arguments; 100] {
+        [const { Arguments }; 100]
+    }
+}
+
 struct Lists {
     rows: Vec<Row>,
     held: Vec<Held>,
@@ -253,6 +262,22 @@ fn main() {
     for (name, query) in cases {
         measure(name, 1000, || {
             let response = schema.execute(&*query).now_or_never().unwrap();
+            assert!(response.is_ok());
+        });
+    }
+
+    // An argument has to know the rules of a schema that has other ones.
+    let schema = Schema::build(Asked, EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .int_width(IntWidth::Bits64)
+        .finish()
+        .unwrap();
+    for (name, query) in [
+        ("wide-int", "{ arguments { int(value: 7) } }"),
+        ("wide-text", r#"{ arguments { text(value: "7") } }"#),
+    ] {
+        measure(name, 1000, || {
+            let response = schema.execute(query).now_or_never().unwrap();
             assert!(response.is_ok());
         });
     }
