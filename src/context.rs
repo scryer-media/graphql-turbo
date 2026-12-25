@@ -872,22 +872,22 @@ fn read_input_value(
     variable: &FindVariable<'_>,
 ) -> ServerResult<Option<Value>> {
     values.read_literal(&value.node, value.pos)?;
-    resolve_input_value(value.node.clone(), value.pos, variable)
+    resolve_input_value(&value.node, value.pos, variable)
 }
 
 fn resolve_input_value(
-    value: InputValue,
+    value: &InputValue,
     pos: Pos,
     variable: &FindVariable<'_>,
 ) -> ServerResult<Option<Value>> {
     Ok(match value {
-        InputValue::Variable(name) => variable(&name, pos)?,
+        InputValue::Variable(name) => variable(name, pos)?,
         InputValue::Null => Some(Value::Null),
-        InputValue::Number(num) => Some(Value::Number(num)),
-        InputValue::String(value) => Some(Value::String(value)),
-        InputValue::Boolean(value) => Some(Value::Boolean(value)),
-        InputValue::Binary(value) => Some(Value::Binary(value)),
-        InputValue::Enum(value) => Some(Value::Enum(value)),
+        InputValue::Number(num) => Some(Value::Number(num.clone())),
+        InputValue::String(value) => Some(Value::String(value.clone())),
+        InputValue::Boolean(value) => Some(Value::Boolean(*value)),
+        InputValue::Binary(value) => Some(Value::Binary(value.clone())),
+        InputValue::Enum(value) => Some(Value::Enum(value.clone())),
         InputValue::List(items) => {
             let mut resolved_items = Vec::with_capacity(items.len());
             for item in items {
@@ -903,7 +903,7 @@ fn resolve_input_value(
             for (name, value) in object {
                 // Omit object fields whose variables were not provided.
                 if let Some(value) = resolve_input_value(value, pos, variable)? {
-                    resolved_object.insert(name, value);
+                    resolved_object.insert(name.clone(), value);
                 }
             }
             Some(Value::Object(resolved_object))
