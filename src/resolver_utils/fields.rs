@@ -55,8 +55,7 @@ pub(crate) async fn resolve_object<'a>(
         Some(root) => root == Root::Query,
         None => !object.table().serial,
     };
-    let scope = WriteScope::new(ctx);
-    let plan = scope.plan(&ctx.item.node, object)?;
+    let plan = WriteScope::new(ctx).plan(&ctx.item.node, object)?;
     let hooks = ctx.query_env.extensions.has_resolve_hooks();
     let each = hooks || !parallel || (query_root && crate::types::introspection_only(ctx));
     let set = Set {
@@ -66,7 +65,8 @@ pub(crate) async fn resolve_object<'a>(
             query_root,
         },
         each,
-        scope,
+        // Not kept beside, where the future would have room for it twice.
+        scope: WriteScope::new(ctx),
         plan,
         ctx,
         object,

@@ -7,17 +7,17 @@ use std::{
 };
 
 use futures_util::{
-    future::BoxFuture,
+    future::{BoxFuture, FutureExt},
     stream::{self, BoxStream, FuturesOrdered, StreamExt},
 };
 
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
-    BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, EmptyMutation,
-    ErrorCode, ErrorExtensionValues, Executor, InputType, IntWidth, ObjectType, OutputType,
-    QueryEnv, QueryPathSegment, Request, Response, ServerError, ServerResult, SubscriptionType,
-    Value, Variables,
+    BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, ErrorCode,
+    ErrorExtensionValues, Executor, InputType, IntWidth, ObjectType, OutputType, QueryEnv,
+    QueryPathSegment, Request, Response, ServerError, ServerResult, SubscriptionType, Value,
+    Variables,
     context::{Data, QueryEnvInner, QueryPathNode, SharedData},
     custom_directive::CustomDirectiveFactory,
     document_cache::{
@@ -893,24 +893,23 @@ impl SchemaInner {
             execute_data,
         };
 
-        let res = match &env.prepared.operation.node.ty {
-            OperationType::Query => {
-                let root = if SCHEMA_ONLY {
-                    &schema_only::SchemaRoot
-                } else {
-                    &*self.query
-                };
-                resolve_root(&ctx, root, Root::Query).await
+        let (root, which): (&dyn Output, _) = match &env.prepared.operation.node.ty {
+            OperationType::Query if SCHEMA_ONLY => (&schema_only::SchemaRoot, Root::Query),
+            OperationType::Query => (&*self.query, Root::Query),
+            OperationType::Mutation if self.introspection_only(env) => {
+                (&EmptyMutation, Root::Mutation)
             }
-            OperationType::Mutation => {
-                let root = if self.introspection_only(env) {
-                    &EmptyMutation
-                } else {
-                    &*self.mutation
-                };
-                resolve_root(&ctx, root, Root::Mutation).await
-            }
+            OperationType::Mutation => (&*self.mutation, Root::Mutation),
             OperationType::Subscription => return no_stream(),
+        };
+        let view = root.view();
+        let res = match view.as_object() {
+            Some(object) => resolve_object(&ctx, object, Some(which)).await,
+            None => Err(ServerError::coded(
+                ErrorCode::InternalServerError,
+                "A root is not an object.",
+                None,
+            )),
         };
 
         let mut resp = match res {
@@ -927,58 +926,54 @@ impl SchemaInner {
     // The futures below are boxed here, not where they are awaited: the crate
     // that turns a future into a `dyn Future` is the one that compiles it.
 
-    fn execute(&self, mut request: Request) -> BoxFuture<'_, Response> {
+    fn execute(&self, request: Request) -> BoxFuture<'_, Response> {
         let format = request.response_format;
-        Box::pin(async move {
-            let response = if self.extensions.is_empty() {
-                OwnRules {
-                    future: self.answer(None, &mut request),
-                }
-                .await
-            } else {
-                OwnRules {
-                    future: self.answer_with_hooks(&mut request),
-                }
-                .await
-            };
-            complete(response, format, self.error_mapper.as_ref())
-        })
+        let complete = move |response| complete(response, format, self.error_mapper.as_ref());
+        // Two boxes and not one, or the future of a request with hooks would have
+        // the room of one without.
+        if self.extensions.is_empty() {
+            let future = self.answer(None, request);
+            Box::pin(OwnRules { future }.map(complete))
+        } else {
+            let future = self.answer_with_hooks(request);
+            Box::pin(OwnRules { future }.map(complete))
+        }
     }
 
-    fn answer_with_hooks<'a>(&'a self, request: &'a mut Request) -> BoxFuture<'a, Response> {
-        Box::pin(async move {
+    fn answer_with_hooks(&self, request: Request) -> impl Future<Output = Response> + Send {
+        async move {
             let extensions = self.create_extensions(Default::default());
-            let answer = self.answer(Some(&extensions), request);
+            let answer = self.answer(Some(extensions.clone()), request);
             futures_util::pin_mut!(answer);
             extensions.request(&mut answer).await
-        })
+        }
     }
 
     /// `extensions` are those of the request, if the schema has any.
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "an `async fn` keeps its arguments twice. With this and the other one written so, the future of a request grows from 496 to 592 bytes"
-    )]
-    fn answer<'a>(
-        &'a self,
-        extensions: Option<&'a Extensions>,
-        request: &'a mut Request,
-    ) -> impl Future<Output = Response> + Send + 'a {
-        async move {
-            let prepared = prepare_request(
-                match extensions {
-                    Some(extensions) => extensions.clone(),
-                    None => self.create_extensions(Default::default()),
-                },
-                request,
-                &self.env.registry,
-                &self.checks,
-            );
-            let (env, cache_control) = match prepared.await {
+    ///
+    /// These are two futures, one after the other in the same place: what is
+    /// needed to prepare a request, and the request itself, is gone while it runs.
+    fn answer(
+        &self,
+        extensions: Option<Extensions>,
+        mut request: Request,
+    ) -> impl Future<Output = Response> + Send {
+        let prepare = async move {
+            let extensions =
+                extensions.unwrap_or_else(|| self.create_extensions(Default::default()));
+            prepare_request(extensions, &mut request, &self.env.registry, &self.checks).await
+        };
+        prepare.then(move |prepared| async move {
+            let (env, cache_control) = match prepared {
                 Ok(prepared) => prepared,
                 Err(refusal) => return refusal.into_response(),
             };
             let env = &env;
+            // In place, so that a request has one future in all.
+            if env.extensions.is_empty() {
+                let response = self.execute_once(env, None).await;
+                return response.cache_control(cache_control);
+            }
             let execute = move |execute_data: Option<Data>| async move {
                 self.execute_once(env, execute_data.as_ref())
                     .await
@@ -987,7 +982,7 @@ impl SchemaInner {
             env.extensions
                 .execute(env.prepared.name.as_deref(), execute)
                 .await
-        }
+        })
     }
 
     fn execute_batch(&self, batch_request: BatchRequest) -> BoxFuture<'_, BatchResponse> {
@@ -1083,9 +1078,9 @@ impl SchemaInner {
     fn responses(
         self: Arc<Self>,
         extensions: Extensions,
-        mut request: Request,
+        request: Request,
     ) -> BoxStream<'static, Response> {
-        stream::once(async move { self.answer(Some(&extensions), &mut request).await }).boxed()
+        stream::once(async move { self.answer(Some(extensions), request).await }).boxed()
     }
 }
 
@@ -1234,179 +1229,156 @@ fn call<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// The future of a request has this one in it, so it holds little: the request stays
-/// where it is, and there is only a pointer to what an extension or a store does.
-#[expect(
-    clippy::manual_async_fn,
-    reason = "an `async fn` keeps its arguments twice. With this and the other one written so, the future of a request grows from 496 to 592 bytes"
-)]
-pub(crate) fn prepare_request<'a>(
+/// The future of a request has room for this one in it, so it holds little: there is
+/// only a pointer to what an extension or a store does.
+pub(crate) async fn prepare_request(
     mut extensions: Extensions,
-    request: &'a mut Request,
-    registry: &'a Registry,
-    checks: &'a Checks,
-) -> impl Future<Output = Result<(QueryEnv, CacheControl), Refusal>> + Send + 'a {
-    async move {
-        if !extensions.is_empty() {
-            extensions.prepare_request(request).await?;
+    request: &mut Request,
+    registry: &Registry,
+    checks: &Checks,
+) -> Result<(QueryEnv, CacheControl), Refusal> {
+    if !extensions.is_empty() {
+        extensions.prepare_request(request).await?;
+    }
+    let documents = checks.documents.as_ref();
+    let origin = match checks.persisted.origin(request, documents, &extensions) {
+        Lookup::Done(origin) => origin,
+        #[cfg(feature = "persisted-queries")]
+        Lookup::Store(origin) => origin.await,
+    }
+    .map_err(Refusal::PersistedQuery)?;
+    if request.query.is_empty()
+        && request.parsed_query.is_none()
+        && matches!(origin, Origin::Text)
+        && !request.extensions.is_empty()
+    {
+        let err = ServerError::coded(ErrorCode::BadRequest, "The request has no query.", None);
+        return Err(err.into());
+    }
+    extensions.attach_query_data(SharedData::from(std::mem::take(&mut request.data)));
+
+    // A document that is there already says nothing about the query text.
+    let documents = documents.filter(|_| request.parsed_query.is_none());
+    let known = match &origin {
+        Origin::Text => documents.and_then(|documents| documents.get(&request.query)),
+        #[cfg(feature = "persisted-queries")]
+        Origin::Known(known) => Some(known.clone()),
+        #[cfg(feature = "persisted-queries")]
+        Origin::New { .. } => None,
+    };
+    // What to remember if this one turns out valid.
+    let mut parsed = None;
+
+    let parsed_query = request.parsed_query.take();
+    let parse = || {
+        if let Some(known) = &known {
+            return Ok(known.document.clone());
         }
-        let documents = checks.documents.as_ref();
-        let origin = match checks.persisted.origin(request, documents, &extensions) {
-            Lookup::Done(origin) => origin,
-            #[cfg(feature = "persisted-queries")]
-            Lookup::Store(origin) => origin.await,
+        let document = match parsed_query {
+            Some(document) => document,
+            None => Arc::new(parse_query(&request.query)?),
+        };
+        if documents.is_some() {
+            parsed = Some(document.clone());
         }
-        .map_err(Refusal::PersistedQuery)?;
-        if request.query.is_empty()
-            && request.parsed_query.is_none()
-            && matches!(origin, Origin::Text)
-            && !request.extensions.is_empty()
+        Ok(document)
+    };
+    let document = if extensions.is_empty() {
+        call(parse)?
+    } else {
+        extensions
+            .parse_query(&request.query, &request.variables, parse)
+            .await?
+    };
+
+    // An extension may have put another document in its place. That one says
+    // nothing about the query text, and nothing is known about it.
+    let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
+    let parsed = parsed.filter(|parsed| Arc::ptr_eq(parsed, &document));
+
+    // Boxed, as most requests have no such error.
+    let variables_checked = call(|| {
+        let operation = selected_operation(&document, request.operation_name.as_deref());
+        let definitions =
+            operation.map_or(&[][..], |operation| &operation.node.variable_definitions);
+        check_variables(registry, &document, definitions, &request.variables).map_err(Box::new)
+    });
+
+    // check rules
+    // What to look for in the variables of one that passed.
+    let mut passed = None;
+    let validate = || {
+        let result = check_rules(
+            registry,
+            &document,
+            // Wrong ones say nothing about the document, whose errors go first.
+            variables_checked.is_ok().then_some(&request.variables),
+            request.operation_name.as_deref(),
+            checks,
+            known.as_deref(),
+        );
+        passed = result.as_ref().ok().map(|checked| checked.misfits);
+        if passed.is_some()
+            && let Err(err) = &variables_checked
         {
-            let err = ServerError::coded(ErrorCode::BadRequest, "The request has no query.", None);
-            return Err(err.into());
+            return Err(vec![(**err).clone()]);
         }
-        extensions.attach_query_data(SharedData::from(std::mem::take(&mut request.data)));
-
-        // A document that is there already says nothing about the query text.
-        let documents = documents.filter(|_| request.parsed_query.is_none());
-        let known = match &origin {
-            Origin::Text => documents.and_then(|documents| documents.get(&request.query)),
-            #[cfg(feature = "persisted-queries")]
-            Origin::Known(known) => Some(known.clone()),
-            #[cfg(feature = "persisted-queries")]
-            Origin::New { .. } => None,
-        };
-        // What to remember if this one turns out valid.
-        let mut parsed = None;
-
-        let parsed_query = request.parsed_query.take();
-        let parse = || {
-            if let Some(known) = &known {
-                return Ok(known.document.clone());
-            }
-            let document = match parsed_query {
-                Some(document) => document,
-                None => Arc::new(parse_query(&request.query)?),
-            };
-            if documents.is_some() {
-                parsed = Some(document.clone());
-            }
-            Ok(document)
-        };
-        let document = if extensions.is_empty() {
-            call(parse)?
-        } else {
-            extensions
-                .parse_query(&request.query, &request.variables, parse)
-                .await?
-        };
-
-        // An extension may have put another document in its place. That one says
-        // nothing about the query text, and nothing is known about it.
-        let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
-        let parsed = parsed.filter(|parsed| Arc::ptr_eq(parsed, &document));
-
-        // Boxed, as most requests have no such error.
-        let variables_checked = call(|| {
-            let operation = selected_operation(&document, request.operation_name.as_deref());
-            let definitions =
-                operation.map_or(&[][..], |operation| &operation.node.variable_definitions);
-            check_variables(registry, &document, definitions, &request.variables).map_err(Box::new)
-        });
-
-        // check rules
-        // What to look for in the variables of one that passed.
-        let mut passed = None;
-        let validate = || {
-            let result = check_rules(
-                registry,
-                &document,
-                // Wrong ones say nothing about the document, whose errors go first.
-                variables_checked.is_ok().then_some(&request.variables),
-                request.operation_name.as_deref(),
-                checks,
-                known.as_deref(),
-            );
-            passed = result.as_ref().ok().map(|checked| checked.misfits);
-            if passed.is_some()
-                && let Err(err) = &variables_checked
-            {
-                return Err(vec![(**err).clone()]);
-            }
-            result.map(|checked| checked.costs)
-        };
-        let cache_control = if extensions.is_empty() {
-            call(validate)
-        } else {
-            extensions.validation(validate).await
-        }?
-        .cache_control;
-        let mut keep = None;
-        let known = if known.is_none()
+        result.map(|checked| checked.costs)
+    };
+    let cache_control = if extensions.is_empty() {
+        call(validate)
+    } else {
+        extensions.validation(validate).await
+    }?
+    .cache_control;
+    let mut keep = None;
+    let known = if known.is_none()
             && let Some(documents) = documents
             && let Some(parsed) = parsed
             // An extension may also have answered without running the rules.
             && let Some(misfits) = passed
-        {
-            let query = std::mem::take(&mut request.query);
-            let passed = Passed {
-                document: parsed,
-                misfits,
-            };
-            let (known, store) =
-                checks
-                    .persisted
-                    .remember(origin, query, passed, documents, &extensions);
-            keep = store;
-            Some(known)
-        } else {
-            known
+    {
+        let query = std::mem::take(&mut request.query);
+        let passed = Passed {
+            document: parsed,
+            misfits,
         };
-        if let Some(keep) = keep {
-            keep.await;
-        }
-
-        variables_checked.map_err(|err| *err)?;
-        let operation_name = request.operation_name.as_deref();
-        let prepared = match known {
-            Some(known) => known.prepare(operation_name, &request.variables),
-            None => PreparedOperation::new(
-                Arc::unwrap_or_clone(document),
-                operation_name,
-                Some(&request.variables),
-            )
-            .map(Prepared::once),
-        }?;
-        if request.queries_only && prepared.operation.node.ty != OperationType::Query {
-            return Err(Refusal::NeedsPost);
-        }
-
-        let env = QueryEnvInner {
-            extensions,
-            variables: std::mem::take(&mut request.variables),
-            prepared,
-            uploads: std::mem::take(&mut request.uploads),
-            http_headers: Default::default(),
-            introspection_mode: request.introspection_mode,
-            errors: Default::default(),
-        };
-        Ok((QueryEnv::new(env), cache_control))
+        let (known, store) =
+            checks
+                .persisted
+                .remember(origin, query, passed, documents, &extensions);
+        keep = store;
+        Some(known)
+    } else {
+        known
+    };
+    if let Some(keep) = keep {
+        keep.await;
     }
-}
 
-/// Resolves one of the root objects, whose fields are those of the operation.
-async fn resolve_root(
-    ctx: &ContextSelectionSet<'_>,
-    root: &dyn Output,
-    which: Root,
-) -> ServerResult<Value> {
-    let view = root.view();
-    match view.as_object() {
-        Some(object) => resolve_object(ctx, object, Some(which)).await,
-        None => Err(ServerError::coded(
-            ErrorCode::InternalServerError,
-            "A root is not an object.",
-            None,
-        )),
+    variables_checked.map_err(|err| *err)?;
+    let operation_name = request.operation_name.as_deref();
+    let prepared = match known {
+        Some(known) => known.prepare(operation_name, &request.variables),
+        None => PreparedOperation::new(
+            Arc::unwrap_or_clone(document),
+            operation_name,
+            Some(&request.variables),
+        )
+        .map(Prepared::once),
+    }?;
+    if request.queries_only && prepared.operation.node.ty != OperationType::Query {
+        return Err(Refusal::NeedsPost);
     }
+
+    let env = QueryEnvInner {
+        extensions,
+        variables: std::mem::take(&mut request.variables),
+        prepared,
+        uploads: std::mem::take(&mut request.uploads),
+        http_headers: Default::default(),
+        introspection_mode: request.introspection_mode,
+        errors: Default::default(),
+    };
+    Ok((QueryEnv::new(env), cache_control))
 }

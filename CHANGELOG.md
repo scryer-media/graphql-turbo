@@ -220,12 +220,14 @@ What a crate that implements the traits of the library itself has to change:
   { .. })`.
 - `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
   as it is, without a future of their own around it.
-- The boxed future of `Schema::execute` has 496 bytes in place of 2,960. It kept the
-  request five times over, and room for each hook of an extension. The hooks before
+- The boxed future of `Schema::execute` has 664 bytes in place of 2,960, and without
+  extensions it is the only one of a request whose resolvers do not wait. It kept
+  the request five times over, and room for each hook of an extension. The request
+  with the text of its query is dropped before the operation runs. The hooks before
   the execution have a boxed future each, which a schema without extensions does
   not make. The state that the resolvers share has 232 bytes in place of 272.
 - `dynamic::Schema::execute` returns a boxed future, like `Schema::execute`. It has
-  504 bytes: a root value is in a box of its own, for a request that has one.
+  568 bytes: a root value is in a box of its own, for a request that has one.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
   that implements `Display`, write `ID(value.to_string())`.
 - The hash tables of the library hash with
@@ -301,9 +303,9 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Memory
 
-- A small request takes less. `{ __typename }` with a document cache takes five
+- A small request takes less. `{ __typename }` with a document cache takes four
   allocations in place of 12, with the text of the query and of the response, and
-  17 in place of 27 without one. The text around `data` goes into the memory that the
+  16 in place of 27 without one. The text around `data` goes into the memory that the
   data is in, the errors and headers of a request take a lock once there is one,
   and the rules of validation keep no lists of fragments for a query without any.
   The parser needs no memory of its own for up to six names.

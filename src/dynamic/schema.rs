@@ -4,7 +4,11 @@ use std::{
     sync::Arc,
 };
 
-use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
+use futures_util::{
+    StreamExt,
+    future::{BoxFuture, FutureExt},
+    stream::BoxStream,
+};
 use graphql_turbo_parser::types::OperationType;
 
 #[cfg(feature = "persisted-queries")]
@@ -16,8 +20,8 @@ use crate::{
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
-        Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
-        scalar::NATIVE, r#type::Type,
+        Subscription, TypeRef, Union, field::BoxResolverFn, request::NULL_ROOT,
+        resolve::resolve_container, scalar::NATIVE, r#type::Type,
     },
     error_order::sort_errors,
     extensions::{ExtensionFactory, Extensions},
@@ -638,54 +642,58 @@ impl Schema {
         self.execute_boxed(request.into())
     }
 
-    fn execute_boxed(&self, mut request: DynamicRequest) -> BoxFuture<'_, Response> {
+    fn execute_boxed(&self, request: DynamicRequest) -> BoxFuture<'_, Response> {
         let format = request.inner.response_format;
-        Box::pin(async move {
-            let response = if self.0.extensions.is_empty() {
-                OwnRules {
-                    future: self.answer(None, &mut request),
-                }
-                .await
-            } else {
-                OwnRules {
-                    future: self.answer_with_hooks(&mut request),
-                }
-                .await
-            };
-            complete(response, format, self.0.error_mapper.as_ref())
-        })
+        let complete = move |response| complete(response, format, self.0.error_mapper.as_ref());
+        if self.0.extensions.is_empty() {
+            let future = self.answer(None, request);
+            Box::pin(OwnRules { future }.map(complete))
+        } else {
+            let future = self.answer_with_hooks(request);
+            Box::pin(OwnRules { future }.map(complete))
+        }
     }
 
-    fn answer_with_hooks<'a>(&'a self, request: &'a mut DynamicRequest) -> BoxFuture<'a, Response> {
-        Box::pin(async move {
+    fn answer_with_hooks(&self, request: DynamicRequest) -> impl Future<Output = Response> + Send {
+        async move {
             let extensions = self.create_extensions(Default::default());
-            let answer = self.answer(Some(&extensions), request);
+            let answer = self.answer(Some(extensions.clone()), request);
             futures_util::pin_mut!(answer);
             extensions.request(&mut answer).await
-        })
+        }
     }
 
     /// `extensions` are those of the request, if the schema has any.
-    fn answer<'a>(
-        &'a self,
-        extensions: Option<&'a Extensions>,
-        request: &'a mut DynamicRequest,
-    ) -> impl Future<Output = Response> + Send + 'a {
-        async move {
+    ///
+    /// Two futures as in a schema of types.
+    fn answer(
+        &self,
+        extensions: Option<Extensions>,
+        mut request: DynamicRequest,
+    ) -> impl Future<Output = Response> + Send {
+        let prepare = async move {
+            let extensions =
+                extensions.unwrap_or_else(|| self.create_extensions(Default::default()));
             let prepared = prepare_request(
-                match extensions {
-                    Some(extensions) => extensions.clone(),
-                    None => self.create_extensions(Default::default()),
-                },
+                extensions,
                 &mut request.inner,
                 &self.0.env.registry,
                 &self.0.checks,
-            );
-            let (env, cache_control) = match prepared.await {
+            )
+            .await;
+            (prepared, request.root_value)
+        };
+        prepare.then(move |(prepared, root_value)| async move {
+            let (env, cache_control) = match prepared {
                 Ok(prepared) => prepared,
                 Err(refusal) => return refusal.into_response(),
             };
-            let (env, root_value) = (&env, request.root_value());
+            let root_value = root_value.as_deref().unwrap_or(&NULL_ROOT);
+            let env = &env;
+            if env.extensions.is_empty() {
+                let response = self.execute_once(env, root_value, None).await;
+                return response.cache_control(cache_control);
+            }
             let execute = move |execute_data: Option<Data>| async move {
                 self.execute_once(env, root_value, execute_data.as_ref())
                     .await
@@ -694,7 +702,7 @@ impl Schema {
             env.extensions
                 .execute(env.prepared.name.as_deref(), execute)
                 .await
-        }
+        })
     }
 
     /// Execute a GraphQL subscription with session data.
@@ -730,7 +738,11 @@ impl Schema {
                 };
 
                 if env.prepared.operation.node.ty != OperationType::Subscription {
-                    let (env, schema, root_value) = (&env, &schema, request.root_value());
+                    let (env, schema, root_value) = (
+                        &env,
+                        &schema,
+                        request.root_value.as_deref().unwrap_or(&NULL_ROOT),
+                    );
                     let execute = move |execute_data: Option<Data>| async move {
                         schema
                             .execute_once(env, root_value, execute_data.as_ref())
@@ -762,7 +774,12 @@ impl Schema {
                     None,
                 );
                 let mut streams = Vec::new();
-                subscription.collect_streams(&schema, &ctx, &mut streams, request.root_value());
+                subscription.collect_streams(
+                    &schema,
+                    &ctx,
+                    &mut streams,
+                    request.root_value.as_deref().unwrap_or(&NULL_ROOT),
+                );
 
                 let mut stream = futures_util::stream::select_all(streams);
                 while let Some(resp) = stream.next().await {
@@ -868,9 +885,9 @@ mod tests {
             .register(query)
             .finish()
             .unwrap();
-        // The bound is the one of a schema of types.
+        // See the test of the same name of a schema of types.
         let size = size_of_val(&*schema.execute("{ value }"));
-        assert!(size <= 512, "{size} bytes");
+        assert!(size <= 704, "{size} bytes");
     }
 
     #[tokio::test]

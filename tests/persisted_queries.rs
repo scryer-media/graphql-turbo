@@ -925,12 +925,15 @@ async fn a_hit_takes_no_memory_for_the_query() {
         START.set(Some(counting::Start::now()));
         assert!(schema.execute(request).await.is_ok());
         let cost = COST.take().unwrap();
-        assert!(cost.allocations == 5, "{query}: {cost:?}");
-        assert!(cost.bytes <= 1536, "{query}: {cost:?}");
+        assert!(cost.allocations == 4, "{query}: {cost:?}");
+        assert!(cost.bytes <= 1024, "{query}: {cost:?}");
     }
 }
 
-/// A server has one of these for each request that it is answering.
+/// A server has one of these for each request that it is answering. The future
+/// that runs the operation is part of it, and not in a box of its own: with that
+/// box, the two took 1,144 bytes and one more allocation, and this takes 664. The
+/// limit was 512 for the outer one. It is not there to be raised for anything else.
 #[tokio::test]
 async fn the_future_of_a_request_is_small() {
     let schema = Schema::build(First, EmptyMutation, EmptySubscription)
@@ -938,7 +941,7 @@ async fn the_future_of_a_request_is_small() {
         .finish()
         .unwrap();
     let size = size_of_val(&*schema.execute("{ first }"));
-    assert!(size <= 512, "{size} bytes");
+    assert!(size <= 704, "{size} bytes");
 }
 
 #[tokio::test]

@@ -253,7 +253,7 @@ fn run(schema: &Items, fields: &str, first: usize) -> (usize, usize) {
 /// The text of the query, the future of the request and that of its execution, the
 /// state that all resolvers share, and the text of the response.
 #[test]
-fn the_smallest_query_takes_five_allocations() {
+fn the_smallest_query_takes_four_allocations() {
     let schema = schema();
     let answer = || {
         let response = schema.execute("{ __typename }").now_or_never().unwrap();
@@ -264,7 +264,10 @@ fn the_smallest_query_takes_five_allocations() {
     }
     let (allocations, bytes, text) = count(answer);
     assert_eq!(text, br#"{"data":{"__typename":"Query"}}"#);
-    assert_eq!(allocations, 5, "{bytes} bytes");
+    assert_eq!(allocations, 4, "{bytes} bytes");
+    // What a request that runs takes in all. With a box for the future that runs
+    // the operation it was 1,451.
+    assert!(bytes <= 976, "{bytes} bytes");
 }
 
 /// Buffers double, so more objects take a few more allocations at most.
