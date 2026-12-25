@@ -120,6 +120,14 @@ SELECT id, todo, user_id FROM todo
 SELECT name FROM user WHERE id IN (1, 2, 3, 4)
 ```
 
+## 何时加载
+
+加载器在收到第一个键之后等待一毫秒，并收集这段时间内的键。`DataLoader::delay` 可以设置其它时间。使用 `without_delay` 时，加载器不等待时间，而是等待请求：执行器在等待之前会调用所有已有字段的解析器，然后立即加载它们需要的键。这适用于首先使用加载器的解析器；如果解析器在此之前等待了其它内容，它的键会在另一个批次中。
+
+```rust,ignore
+DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default()).without_delay()
+```
+
 ## 错误
 
 加载失败时返回 `LoadError`：`LoadError::Loader` 包含 `Loader` 返回的错误；如果运行时丢弃了任务或者加载器发生 panic，则为 `LoadError::NotLoaded`。在 Resolver 中可以直接使用 `?`。

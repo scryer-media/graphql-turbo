@@ -11,8 +11,6 @@ use crate::hash::HashState;
 /// Factory for creating cache storage.
 pub trait CacheFactory: Send + Sync + 'static {
     /// Create a cache storage.
-    ///
-    /// TODO: When GAT is stable, this memory allocation can be optimized away.
     fn create<K, V>(&self) -> Box<dyn CacheStorage<Key = K, Value = V>>
     where
         K: Send + Sync + Clone + Eq + Hash + 'static,
@@ -93,21 +91,41 @@ where
     }
 }
 
+/// How many entries a [`HashMapCache`] holds if nothing else is set.
+const ENTRIES: usize = 100_000;
+
 /// [std::collections::HashMap] cache.
+///
+/// It holds at most 100,000 entries of each key type, or as many as
+/// [`max_entries`](Self::max_entries) says. After that it forgets those that nobody
+/// asked for in a while, though not exactly the oldest first, which
+/// [`LruCache`] does. An entry has no memory beside that in the map.
 pub struct HashMapCache<S = HashState> {
+    max_entries: usize,
     _mark: PhantomData<S>,
 }
 
 impl<S: Send + Sync + BuildHasher + Default + 'static> HashMapCache<S> {
     /// Use specified `S: BuildHasher` to create a `HashMap` cache.
     pub fn new() -> Self {
-        Self { _mark: PhantomData }
+        Self {
+            max_entries: ENTRIES,
+            _mark: PhantomData,
+        }
+    }
+
+    /// How many entries it may hold of each key type. With zero it holds none, like
+    /// [`NoCache`].
+    #[must_use]
+    pub fn max_entries(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries;
+        self
     }
 }
 
 impl Default for HashMapCache<HashState> {
     fn default() -> Self {
-        Self { _mark: PhantomData }
+        Self::new()
     }
 }
 
@@ -117,43 +135,77 @@ impl<S: Send + Sync + BuildHasher + Default + 'static> CacheFactory for HashMapC
         K: Send + Sync + Clone + Eq + Hash + 'static,
         V: Send + Sync + Clone + 'static,
     {
-        Box::new(HashMapCacheImpl::<K, V, S>(HashMap::<K, V, S>::default()))
+        // Each of the two maps needs room for one.
+        if self.max_entries < 2 {
+            return LruCache::new(self.max_entries).create();
+        }
+        Box::new(HashMapCacheImpl::<K, V, S> {
+            new: HashMap::default(),
+            old: HashMap::default(),
+            half: self.max_entries / 2,
+        })
     }
 }
 
-struct HashMapCacheImpl<K, V, S>(HashMap<K, V, S>);
+/// Once `new` has half of the entries that there may be, it becomes `old`, and what
+/// was in that is gone. An entry of `old` that someone asks for moves to `new`.
+struct HashMapCacheImpl<K, V, S> {
+    new: HashMap<K, V, S>,
+    old: HashMap<K, V, S>,
+    half: usize,
+}
+
+impl<K: Eq + Hash, V, S: BuildHasher + Default> HashMapCacheImpl<K, V, S> {
+    fn put(&mut self, key: K, value: V) {
+        if self.new.len() >= self.half && !self.new.contains_key(&key) {
+            self.old = std::mem::take(&mut self.new);
+        }
+        self.new.insert(key, value);
+    }
+}
 
 impl<K, V, S> CacheStorage for HashMapCacheImpl<K, V, S>
 where
     K: Send + Sync + Clone + Eq + Hash + 'static,
     V: Send + Sync + Clone + 'static,
-    S: Send + Sync + BuildHasher + 'static,
+    S: Send + Sync + BuildHasher + Default + 'static,
 {
     type Key = K;
     type Value = V;
 
     #[inline]
     fn get(&mut self, key: &Self::Key) -> Option<Self::Value> {
-        self.0.get(key).cloned()
+        if let Some(value) = self.new.get(key) {
+            return Some(value.clone());
+        }
+        if self.old.is_empty() {
+            return None;
+        }
+        let (key, value) = self.old.remove_entry(key)?;
+        self.put(key, value.clone());
+        Some(value)
     }
 
     #[inline]
     fn insert(&mut self, key: Cow<'_, Self::Key>, val: Cow<'_, Self::Value>) {
-        self.0.insert(key.into_owned(), val.into_owned());
+        self.old.remove(&*key);
+        self.put(key.into_owned(), val.into_owned());
     }
 
     #[inline]
     fn remove(&mut self, key: &Self::Key) {
-        self.0.remove(key);
+        self.new.remove(key);
+        self.old.remove(key);
     }
 
     #[inline]
     fn clear(&mut self) {
-        self.0.clear();
+        self.new.clear();
+        self.old.clear();
     }
 
     fn iter(&self) -> Box<dyn Iterator<Item = (&'_ Self::Key, &'_ Self::Value)> + '_> {
-        Box::new(self.0.iter())
+        Box::new(self.new.iter().chain(&self.old))
     }
 }
 

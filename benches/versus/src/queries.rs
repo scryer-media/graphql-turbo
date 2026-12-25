@@ -236,6 +236,21 @@ pub fn cases() -> Vec<Case> {
             r#"{ arguments { sum(a: 1, b: 2) text(text: "abc", id: "7", up: true) } }"#.to_owned(),
             200,
         ),
+        case(
+            "100 loads, 10 keys",
+            "{ loads { name } }".to_owned(),
+            500,
+        ),
+        case(
+            "100 loads, 100 keys",
+            "{ loads { own } }".to_owned(),
+            500,
+        ),
+        case(
+            "100 loads, 10 keys, cache",
+            "{ loads { kept } }".to_owned(),
+            500,
+        ),
         Case {
             variables: real_world.clone(),
             over_http: Some(8_000),

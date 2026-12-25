@@ -83,6 +83,21 @@ impl Future for Once {
     }
 }
 
+/// Runs the tasks of a loader, which wait for the others that are ready and not for
+/// a time.
+#[derive(Default)]
+pub struct Here;
+
+impl futures_util::task::Spawn for Here {
+    fn spawn_obj(
+        &self,
+        task: futures_util::task::FutureObj<'static, ()>,
+    ) -> Result<(), futures_util::task::SpawnError> {
+        tokio::spawn(task);
+        Ok(())
+    }
+}
+
 /// Counts what is allocated.
 struct Counting;
 

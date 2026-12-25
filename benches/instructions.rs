@@ -3,6 +3,7 @@
 //!
 //! ```sh
 //! cargo bench --bench instructions
+//! cargo bench --bench instructions --features dataloader # and a `DataLoader`
 //! ```
 //!
 //! With the name of a case, that one runs over and over, for a profiler.
@@ -207,6 +208,161 @@ impl Asked {
     }
 }
 
+/// 100 objects that each load a value, for 10 different keys.
+#[cfg(feature = "dataloader")]
+mod loads {
+    use std::{
+        collections::HashMap,
+        convert::Infallible,
+        pin::pin,
+        sync::{Arc, Mutex},
+        task::{Context as Task, Poll, Waker},
+        time::Duration,
+    };
+
+    use futures_util::{
+        future::BoxFuture,
+        task::{FutureObj, Spawn, SpawnError},
+    };
+    use graphql_turbo::{
+        dataloader::{CacheFactory, DataLoader, HashMapCache, Loader, NoCache},
+        runtime::Timer,
+        *,
+    };
+
+    /// Runs tasks when the request waits, and lets no time pass.
+    #[derive(Clone, Default)]
+    pub struct Here(Arc<Mutex<Vec<FutureObj<'static, ()>>>>);
+
+    impl Spawn for Here {
+        fn spawn_obj(&self, task: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+            self.0.lock().unwrap().push(task);
+            Ok(())
+        }
+    }
+
+    impl Timer for Here {
+        fn delay(&self, _: Duration) -> BoxFuture<'static, ()> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    impl Here {
+        pub fn run<T>(&self, request: impl Future<Output = T>) -> T {
+            let mut request = pin!(request);
+            let mut cx = Task::from_waker(Waker::noop());
+            loop {
+                if let Poll::Ready(result) = request.as_mut().poll(&mut cx) {
+                    return result;
+                }
+                let task = self.0.lock().unwrap().pop();
+                if let Some(mut task) = task {
+                    assert!(pin!(&mut task).poll(&mut cx).is_ready());
+                }
+            }
+        }
+    }
+
+    pub struct Names;
+
+    impl Loader<i32> for Names {
+        type Value = Arc<str>;
+        type Error = Infallible;
+
+        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, Arc<str>>, Infallible> {
+            assert_eq!(keys.len(), 10);
+            Ok(keys.iter().map(|key| (*key, "a name".into())).collect())
+        }
+    }
+
+    impl Loader<i64> for Names {
+        type Value = i64;
+        type Error = Infallible;
+
+        async fn load(&self, keys: &[i64]) -> Result<HashMap<i64, i64>, Infallible> {
+            assert_eq!(keys.len(), 10);
+            Ok(keys.iter().map(|key| (*key, key * 1000)).collect())
+        }
+    }
+
+    pub struct Loading(i32);
+
+    #[Object]
+    impl Loading {
+        /// Waits as long, and loads nothing.
+        async fn waits(&self) -> Result<Option<Arc<str>>> {
+            let mut waited = false;
+            let wait = std::future::poll_fn(|cx| {
+                cx.waker().wake_by_ref();
+                let done = std::mem::replace(&mut waited, true);
+                if done { Poll::Ready(()) } else { Poll::Pending }
+            });
+            wait.await;
+            Ok(None)
+        }
+
+        async fn name(&self, ctx: &Context<'_>) -> Result<Option<Arc<str>>> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_one(self.0 % 10).await?)
+        }
+
+        async fn size(&self, ctx: &Context<'_>) -> Result<Option<i64>> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_one(i64::from(self.0) % 10).await?)
+        }
+
+        async fn kept(&self, ctx: &Context<'_>) -> Result<Option<Arc<str>>> {
+            let names = ctx.data_unchecked::<DataLoader<Names, HashMapCache>>();
+            Ok(names.load_one(self.0 % 10).await?)
+        }
+    }
+
+    pub struct Objects;
+
+    #[Object]
+    impl Objects {
+        async fn objects(&self) -> Vec<Loading> {
+            (0..100).map(Loading).collect()
+        }
+    }
+
+    pub fn loader<C: CacheFactory>(here: &Here, cache: C) -> DataLoader<Names, C> {
+        DataLoader::with_cache(Names, here.clone(), here.clone(), cache)
+    }
+
+    pub fn cases() {
+        let here = Here::default();
+        let schema = Schema::build(Objects, EmptyMutation, EmptySubscription)
+            .document_cache(super::cache())
+            .data(loader(&here, NoCache))
+            .data(loader(&here, HashMapCache::default()))
+            .finish()
+            .unwrap();
+        let at_once = Schema::build(Objects, EmptyMutation, EmptySubscription)
+            .document_cache(super::cache())
+            .data(loader(&here, NoCache).without_delay())
+            .finish()
+            .unwrap();
+        let run_with = |schema: &Schema<_, _, _>, query: &str| {
+            let response = here.run(schema.execute(query));
+            assert!(response.is_ok(), "{:?}", response.errors);
+        };
+        let run = |query: &str| run_with(&schema, query);
+        super::measure("load-none", 1000, || run("{ objects { waits } }"));
+        super::measure("load", 1000, || run("{ objects { name } }"));
+        super::measure("load-at-once", 1000, || {
+            run_with(&at_once, "{ objects { name } }");
+        });
+        super::measure("load-two", 1000, || run("{ objects { name size } }"));
+        let kept = schema.data::<DataLoader<Names, HashMapCache>>().unwrap();
+        super::measure("load-miss", 1000, || {
+            kept.clear::<i32>();
+            run("{ objects { kept } }");
+        });
+        super::measure("load-hit", 1000, || run("{ objects { kept } }"));
+    }
+}
+
 struct Lists {
     rows: Vec<Row>,
     held: Vec<Held>,
@@ -283,7 +439,7 @@ fn measure(name: &str, times: u32, mut run: impl FnMut()) {
         let count = after.unwrap_or(0) - before.unwrap_or(0);
         best = (best.0.min(count / u64::from(times)), best.1.min(time));
     }
-    println!("{name:>12} | {:>8} instructions | {:>7} ns", best.0, best.1);
+    println!("{name:>13} | {:>8} instructions | {:>7} ns", best.0, best.1);
 }
 
 fn cache() -> DocumentCacheOptions {
@@ -431,4 +587,7 @@ fn main() {
             assert!(response.is_ok());
         });
     }
+
+    #[cfg(feature = "dataloader")]
+    loads::cases();
 }

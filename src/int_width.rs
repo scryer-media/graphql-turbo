@@ -108,6 +108,8 @@ impl InputRules {
 /// for each value. One with the default rules does not, so they are made to be
 /// those here, which is one look at them for all of the values.
 fn with_own_rules<T>(poll: impl FnOnce() -> T) -> T {
+    #[cfg(feature = "dataloader")]
+    let poll = || crate::after_poll::poll(poll);
     if InputRules::current() == InputRules::DEFAULT {
         poll()
     } else {

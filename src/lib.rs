@@ -275,6 +275,8 @@
 #[cfg(not(any(feature = "serde_json", feature = "sonic-rs")))]
 compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
 
+#[cfg(feature = "dataloader")]
+mod after_poll;
 #[doc(hidden)]
 pub mod assertions;
 mod base;

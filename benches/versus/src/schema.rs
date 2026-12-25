@@ -220,6 +220,42 @@ impl Order {
     }
 }
 
+/// Loads the rows of a table.
+pub struct Names;
+
+impl library::dataloader::Loader<i32> for Names {
+    type Value = String;
+    type Error = std::convert::Infallible;
+
+    async fn load(
+        &self,
+        keys: &[i32],
+    ) -> std::result::Result<std::collections::HashMap<i32, String>, Self::Error> {
+        Ok(keys.iter().map(|key| (*key, format!("Name {key}"))).collect())
+    }
+}
+
+type Loading<C = library::dataloader::NoCache> = library::dataloader::DataLoader<Names, C>;
+type Keeping = Loading<library::dataloader::HashMapCache>;
+
+/// Loads one value, and 10 of these load the same one.
+pub struct Loads(i32);
+
+#[Object]
+impl Loads {
+    async fn name(&self, ctx: &Context<'_>) -> Option<String> {
+        ctx.data_unchecked::<Loading>().load_one(self.0 % 10).await.ok()?
+    }
+
+    async fn own(&self, ctx: &Context<'_>) -> Option<String> {
+        ctx.data_unchecked::<Loading>().load_one(self.0).await.ok()?
+    }
+
+    async fn kept(&self, ctx: &Context<'_>) -> Option<String> {
+        ctx.data_unchecked::<Keeping>().load_one(self.0 % 10).await.ok()?
+    }
+}
+
 #[derive(InputObject)]
 pub struct OrderFilter {
     status: Option<Vec<Status>>,
@@ -261,6 +297,10 @@ impl Query {
 
     async fn big(&self) -> &Vec<Held> {
         &self.big
+    }
+
+    async fn loads(&self) -> Vec<Loads> {
+        (0..100).map(Loads).collect()
     }
 
     async fn order(&self, id: ID) -> Result<Order> {
@@ -328,7 +368,22 @@ pub fn builder(rows: bool) -> SchemaBuilder<Query, Mutation, EmptySubscription> 
 }
 
 pub fn request(query: &str, variables: &serde_json::Value) -> Request {
-    Request::new(query).variables(Variables::from_json(variables.clone()))
+    let request = Request::new(query).variables(Variables::from_json(variables.clone()));
+    if query.contains("loads") {
+        // Those of a request, as is usual.
+        let here = crate::Here::default;
+        let cache = library::dataloader::HashMapCache::default();
+        return request
+            .data(Loading::new(Names, here(), here()))
+            .data(Keeping::with_cache(Names, here(), here(), cache));
+    }
+    request
+}
+
+impl library::runtime::Timer for crate::Here {
+    fn delay(&self, _: std::time::Duration) -> futures_util::future::BoxFuture<'static, ()> {
+        Box::pin(crate::Once::default())
+    }
 }
 
 pub fn router(schema: Orders) -> axum::Router {

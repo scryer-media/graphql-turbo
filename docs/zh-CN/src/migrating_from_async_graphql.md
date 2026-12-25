@@ -976,6 +976,24 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 # }
 ```
 
+### DataLoader 的缓存
+
+`HashMapCache` 对每种键最多保存 100,000 个条目，超过之后会丢弃一段时间内没有使用的条目。以前没有限制。需要保存更多条目的加载器可以指定数量：
+
+以前：
+
+```rust,ignore
+let cache = HashMapCache::default();
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::dataloader::*;
+let cache = HashMapCache::default().max_entries(1_000_000);
+```
+
 ### DataLoader 的键
 
 `Loader::load` 得到的每个键只出现一次，按首次请求的顺序排列。以前的顺序是随机的。加载器发生 panic 时，所有等待它的调用都得到 `LoadError::NotLoaded`，panic 不会传到解析函数中。

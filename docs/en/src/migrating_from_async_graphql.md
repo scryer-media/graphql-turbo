@@ -976,6 +976,24 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 # }
 ```
 
+### DataLoader cache
+
+A `HashMapCache` holds at most 100,000 entries for each type of keys, and then forgets those that nobody asked for in a while. It had no limit. A loader that has to keep more says how many:
+
+Before:
+
+```rust,ignore
+let cache = HashMapCache::default();
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::dataloader::*;
+let cache = HashMapCache::default().max_entries(1_000_000);
+```
+
 ### DataLoader keys
 
 `Loader::load` gets each key once, in the order in which they were asked for. The order was random. A loader that panics gives `LoadError::NotLoaded` to all who wait for it, and the panic does not go on into the resolvers.

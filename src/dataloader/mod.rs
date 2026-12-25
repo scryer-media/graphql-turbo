@@ -62,13 +62,13 @@ mod error;
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
-    collections::{HashMap, hash_map::Entry},
+    collections::HashMap,
     future::Future,
     hash::{BuildHasher, Hash},
     marker::PhantomData,
     pin::Pin,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Waker},
@@ -86,6 +86,7 @@ use rustc_hash::FxBuildHasher;
 use tracing::{Instrument, Span, info_span, instrument};
 
 use crate::{
+    after_poll,
     hash::{self, HashState},
     runtime::Timer,
 };
@@ -155,8 +156,8 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static> Key for K {
 
 /// A loader, for one of its key types.
 trait LoadKeys: Send + Sync {
-    /// A list for keys, with none in it.
-    fn no_keys(&self) -> Box<Keys>;
+    /// A list for keys, with none in it and room for some.
+    fn no_keys(&self, room: usize) -> Box<Keys>;
 
     fn load<'a>(&'a self, keys: &'a Keys) -> BoxFuture<'a, AnyResult>;
 
@@ -170,8 +171,8 @@ struct Typed<K, T> {
 }
 
 impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> LoadKeys for Typed<K, T> {
-    fn no_keys(&self) -> Box<Keys> {
-        Box::new(Vec::<K>::new())
+    fn no_keys(&self, room: usize) -> Box<Keys> {
+        Box::new(Vec::<K>::with_capacity(room))
     }
 
     fn load<'a>(&'a self, keys: &'a Keys) -> BoxFuture<'a, AnyResult> {
@@ -196,27 +197,36 @@ struct Index {
     last: hash::HashMap<u64, usize>,
     /// For a key that has the hash of an earlier one: where that one is.
     earlier: hash::HashMap<usize, usize>,
-    len: usize,
 }
 
 impl Index {
-    fn has(&self, hash: u64, key: &dyn Key, keys: &Keys) -> bool {
+    /// Where the key is.
+    fn find(&self, hash: u64, key: &dyn Key, keys: &Keys) -> Option<usize> {
         let mut at = self.last.get(&hash);
         while let Some(found) = at {
             if key.is(keys, *found) {
-                return true;
+                return Some(*found);
             }
             at = self.earlier.get(found);
         }
-        false
+        None
     }
 
-    /// Notes the key at the end of the list.
-    fn add(&mut self, hash: u64) {
-        if let Some(earlier) = self.last.insert(hash, self.len) {
-            self.earlier.insert(self.len, earlier);
+    /// Notes the key that is now at the end of the list.
+    fn add(&mut self, hash: u64, at: usize) {
+        if let Some(earlier) = self.last.insert(hash, at) {
+            self.earlier.insert(at, earlier);
         }
-        self.len += 1;
+    }
+
+    /// Forgets the keys, and keeps the memory for the next ones if it is little.
+    fn clear(&mut self) {
+        if self.last.capacity() > 1024 {
+            *self = Self::default();
+        } else {
+            self.last.clear();
+            self.earlier.clear();
+        }
     }
 }
 
@@ -226,29 +236,40 @@ impl Index {
 /// for thousands of keys, and a value is only copied or moved when the one who
 /// asked goes on with it.
 #[derive(Default)]
-struct Answer(Mutex<AnswerState>);
+struct Answer {
+    /// What is loaded, once that has started.
+    keys: OnceLock<Box<Keys>>,
+    state: Mutex<AnswerState>,
+}
 
 #[derive(Default)]
 struct AnswerState {
     result: Option<AnyResult>,
-    /// Whether a key was asked for more than once, so that whoever takes its
-    /// value has to leave it for the others.
-    repeated: bool,
+    /// How many times each key was asked for, less those who have its value: the
+    /// last one gets the value itself, and each before that a copy.
+    waiting: Vec<u32>,
     wakers: Vec<Waker>,
     /// Set once there is a result, or once there never will be.
     ended: bool,
 }
 
 impl Answer {
+    /// The keys that are loaded.
+    fn keys(&self) -> &Keys {
+        self.keys.get().map_or(&(), |keys| &**keys)
+    }
+
     /// Notes that a key was asked for again.
-    fn repeat(&self) {
-        lock(&self.0).repeated = true;
+    fn repeat(&self, at: usize) {
+        if let Some(waiting) = lock(&self.state).waiting.get_mut(at) {
+            *waiting = waiting.saturating_add(1);
+        }
     }
 
     /// Ends the wait, with a result or without one.
     fn end(&self, result: Option<AnyResult>) {
         let wakers = {
-            let mut state = lock(&self.0);
+            let mut state = lock(&self.state);
             if state.ended {
                 return;
             }
@@ -299,7 +320,7 @@ impl AnswerState {
         match result.and_then(|it| it.downcast_mut::<Result<HashMap<K, V>, E>>()) {
             Some(Ok(values)) => Ok(Values {
                 values,
-                repeated: self.repeated,
+                waiting: &mut self.waiting,
             }),
             Some(Err(err)) => Err(LoadError::Loader(err.clone())),
             None => Err(LoadError::NotLoaded),
@@ -317,7 +338,7 @@ impl<'a> Future for Wait<'a> {
     type Output = MutexGuard<'a, AnswerState>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = lock(&self.answer.0);
+        let mut state = lock(&self.answer.state);
         if state.ended {
             return Poll::Ready(state);
         }
@@ -329,16 +350,19 @@ impl<'a> Future for Wait<'a> {
 /// The values of an answer.
 struct Values<'a, K, V> {
     values: &'a mut HashMap<K, V>,
-    repeated: bool,
+    waiting: &'a mut [u32],
 }
 
 impl<K: Hash + Eq, V: Clone> Values<'_, K, V> {
-    /// Takes the value of a key out, or copies it if others need it too.
-    fn take(&mut self, key: &K) -> Option<V> {
-        if self.repeated {
-            self.values.get(key).cloned()
-        } else {
-            self.values.remove(key)
+    /// Takes the value of a key out, or copies it if others need it too. `at` is
+    /// where the key is in the list of keys.
+    fn take(&mut self, key: &K, at: usize) -> Option<V> {
+        match self.waiting.get_mut(at) {
+            Some(waiting @ 2..) => {
+                *waiting -= 1;
+                self.values.get(key).cloned()
+            }
+            _ => self.values.remove(key),
         }
     }
 }
@@ -347,7 +371,6 @@ impl<K: Hash + Eq, V: Clone> Values<'_, K, V> {
 struct Running {
     id: u64,
     started: Instant,
-    keys: Arc<Keys>,
     index: Index,
     answer: Arc<Answer>,
 }
@@ -364,28 +387,33 @@ struct SlotState {
     /// The keys of the next batch, and its answer once there are any.
     keys: Box<Keys>,
     index: Index,
+    /// See [`AnswerState::waiting`]. As long as `keys`.
+    waiting: Vec<u32>,
     hasher: HashState,
     answer: Option<Arc<Answer>>,
     running: Vec<Running>,
     next_id: u64,
-    cache: AnyCache,
+    /// `None` for [`NoCache`].
+    cache: Option<AnyCache>,
     disable_cache: bool,
 }
 
-/// What is loaded at once.
-struct Batch {
-    keys: Box<Keys>,
-    index: Index,
-    answer: Arc<Answer>,
-}
+/// Where the value of a key will be: the answer, and the place of the key in its
+/// list.
+type Place = (Arc<Answer>, usize);
 
 impl Slot {
-    fn new(loader: Box<dyn LoadKeys>, share: Option<Duration>, cache: AnyCache) -> Arc<Self> {
+    fn new(
+        loader: Box<dyn LoadKeys>,
+        share: Option<Duration>,
+        cache: Option<AnyCache>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             share,
             state: Mutex::new(SlotState {
-                keys: loader.no_keys(),
+                keys: loader.no_keys(0),
                 index: Index::default(),
+                waiting: Vec::new(),
                 hasher: Default::default(),
                 answer: None,
                 running: Vec::new(),
@@ -397,72 +425,76 @@ impl Slot {
         })
     }
 
-    /// Loads a batch and answers everyone waiting for it.
-    fn load(self: Arc<Self>, batch: Batch, disable_cache: bool) -> BoxFuture<'static, ()> {
-        let Batch {
-            keys,
-            index,
-            answer,
-        } = batch;
-        let keys = Arc::<Keys>::from(keys);
-        let id = self
-            .share
-            .map(|_| lock(&self.state).start_running(&keys, index, &answer));
-        let loading = Loading {
-            slot: self,
+    /// Takes the next batch, if there are keys for it, and lets others join it
+    /// if they may.
+    fn start(self: &Arc<Self>, mut state: MutexGuard<'_, SlotState>) -> Option<Loading> {
+        let answer = state.take(&*self.loader)?;
+        let id = if self.share.is_some() {
+            Some(state.start_running(&answer))
+        } else {
+            state.index.clear();
+            None
+        };
+        Some(Loading {
+            slot: self.clone(),
             answer,
             id,
-        };
-        Box::pin(async move {
-            let result = loading.slot.loader.load(&*keys).await;
-            loading.finish(disable_cache, result);
         })
     }
 }
 
 impl SlotState {
     /// Adds a key to the next batch unless a load that is running has it, one
-    /// that is no older than `share`. Returns the answer it will be in, and
-    /// whether that is the one of the next batch.
-    fn ask(&mut self, key: &dyn Key, share: Option<Duration>) -> (Arc<Answer>, bool) {
+    /// that is no older than `share`. Returns where its value will be, and
+    /// whether that is in the next batch.
+    fn ask(&mut self, key: &dyn Key, share: Option<Duration>) -> (Place, bool) {
         let hash = key.hash(&self.hasher);
         if let Some(max_age) = share {
-            let running = self.running.iter().find(|running| {
-                running.started.elapsed() <= max_age && running.index.has(hash, key, &*running.keys)
+            let running = self.running.iter().find_map(|running| {
+                let young = running.started.elapsed() <= max_age;
+                let at = running.index.find(hash, key, running.answer.keys())?;
+                young.then_some((&running.answer, at))
             });
-            if let Some(running) = running {
-                running.answer.repeat();
-                return (running.answer.clone(), false);
+            if let Some((answer, at)) = running {
+                answer.repeat(at);
+                return ((answer.clone(), at), false);
             }
         }
         let answer = self.answer.get_or_insert_default();
-        if self.index.has(hash, key, &*self.keys) {
-            answer.repeat();
+        let at = if let Some(at) = self.index.find(hash, key, &*self.keys) {
+            if let Some(waiting) = self.waiting.get_mut(at) {
+                *waiting = waiting.saturating_add(1);
+            }
+            at
         } else {
-            self.index.add(hash);
+            let at = self.waiting.len();
+            self.index.add(hash, at);
+            self.waiting.push(1);
             key.push_to(&mut *self.keys);
-        }
-        (answer.clone(), true)
+            at
+        };
+        ((answer.clone(), at), true)
     }
 
-    /// The next batch, if there are keys for it.
-    fn take(&mut self, loader: &dyn LoadKeys) -> Option<Batch> {
+    /// The answer of the next batch, with its keys, if there are any.
+    fn take(&mut self, loader: &dyn LoadKeys) -> Option<Arc<Answer>> {
         let answer = self.answer.take()?;
-        Some(Batch {
-            keys: std::mem::replace(&mut self.keys, loader.no_keys()),
-            index: std::mem::take(&mut self.index),
-            answer,
-        })
+        // The next batch often is as large, and a short list grows many times.
+        let room = self.waiting.len().min(64);
+        let keys = std::mem::replace(&mut self.keys, loader.no_keys(room));
+        let waiting = std::mem::replace(&mut self.waiting, Vec::with_capacity(room));
+        let _ = answer.keys.set(keys);
+        lock(&answer.state).waiting = waiting;
+        Some(answer)
     }
 
     /// Notes a load that others may join from now on.
-    fn start_running(&mut self, keys: &Arc<Keys>, index: Index, answer: &Arc<Answer>) -> u64 {
+    fn start_running(&mut self, answer: &Arc<Answer>) -> u64 {
         self.next_id += 1;
         self.running.push(Running {
             id: self.next_id,
             started: Instant::now(),
-            keys: keys.clone(),
-            index,
+            index: std::mem::take(&mut self.index),
             answer: answer.clone(),
         });
         self.next_id
@@ -484,6 +516,12 @@ struct Loading {
 }
 
 impl Loading {
+    /// Loads the batch and answers everyone waiting for it.
+    async fn run(self, disable_cache: bool) {
+        let result = self.slot.loader.load(self.answer.keys()).await;
+        self.finish(disable_cache, result);
+    }
+
     /// Hands the result to the cache and to everyone waiting for it.
     fn finish(mut self, disable_cache: bool, result: AnyResult) {
         {
@@ -492,8 +530,11 @@ impl Loading {
             if let Some(id) = self.id.take() {
                 state.stop_running(id);
             }
-            if !state.disable_cache && !disable_cache {
-                self.slot.loader.remember(&mut state.cache, &result);
+            if !state.disable_cache
+                && !disable_cache
+                && let Some(cache) = &mut state.cache
+            {
+                self.slot.loader.remember(cache, &result);
             }
         }
         self.answer.end(Some(result));
@@ -524,10 +565,31 @@ impl Scheduled {
     /// batch.
     async fn run(mut self, timer: Arc<dyn Timer>, delay: Duration) {
         timer.delay(delay).await;
+        let loading = self.start();
+        if let Some(loading) = loading {
+            loading.run(self.disable_cache).await;
+        }
+    }
+
+    fn start(&mut self) -> Option<Loading> {
         self.answer = None;
-        let batch = lock(&self.slot.state).take(&*self.slot.loader);
-        if let Some(batch) = batch {
-            self.slot.clone().load(batch, self.disable_cache).await;
+        self.slot.start(lock(&self.slot.state))
+    }
+}
+
+/// A batch that is loaded once the request it belongs to has been polled.
+struct AfterPoll {
+    scheduled: Scheduled,
+    spawner: Arc<dyn Spawn + Send + Sync>,
+}
+
+impl after_poll::Act for AfterPoll {
+    fn act(mut self: Box<Self>) {
+        if let Some(loading) = self.scheduled.start() {
+            let task: BoxFuture<'static, ()> = Box::pin(loading.run(self.scheduled.disable_cache));
+            #[cfg(feature = "tracing")]
+            let task = traced(task, info_span!("start_fetch"));
+            let _ = self.spawner.spawn_obj(FutureObj::new(task));
         }
     }
 }
@@ -538,15 +600,13 @@ impl Drop for Scheduled {
             return;
         };
         // The keys are dropped after the lock is released.
-        let _batch = {
-            let mut state = lock(&self.slot.state);
-            match &state.answer {
-                Some(next) if Arc::ptr_eq(next, &answer) => state.take(&*self.slot.loader),
-                // It was full before its time and is loaded already.
-                _ => return,
-            }
-        };
-        answer.end(None);
+        let state = lock(&self.slot.state);
+        match &state.answer {
+            // Dropping what loads the batch ends it.
+            Some(next) if Arc::ptr_eq(next, &answer) => drop(self.slot.start(state)),
+            // It was full before its time and is loaded already.
+            _ => {}
+        }
     }
 }
 
@@ -579,22 +639,59 @@ pub trait Loader<K: Send + Sync + Hash + Eq + Clone + 'static>: Send + Sync + 's
     ) -> impl Future<Output = Result<HashMap<K, Self::Value>, Self::Error>> + Send;
 }
 
+/// The requests of every key type that a loader has been asked for. Each stays
+/// where it is, so finding one takes no lock.
+#[derive(Default)]
+struct Slots([Link; 8]);
+
+#[derive(Default)]
+struct Link(OnceLock<Box<Linked>>);
+
+struct Linked {
+    key_type: TypeId,
+    slot: Arc<Slot>,
+    next: Link,
+}
+
+impl Slots {
+    /// The slot of a key type, made with `create` the first time.
+    fn get(&self, key_type: TypeId, create: &dyn Fn() -> Arc<Slot>) -> &Arc<Slot> {
+        let hash = FxBuildHasher.hash_one(key_type);
+        // Of eight, the highest three bits say which.
+        let [first, ..] = &self.0;
+        let mut link = self.0.get((hash >> 61) as usize).unwrap_or(first);
+        loop {
+            let linked = link.0.get_or_init(|| {
+                Box::new(Linked {
+                    key_type,
+                    slot: create(),
+                    next: Link::default(),
+                })
+            });
+            if linked.key_type == key_type {
+                return &linked.slot;
+            }
+            link = &linked.next;
+        }
+    }
+}
+
 /// When a loader loads, whatever it loads.
 struct Schedule {
-    /// The requests of every key type the loader has been asked for.
-    slots: Mutex<HashMap<TypeId, Arc<Slot>, FxBuildHasher>>,
-    delay: Duration,
+    slots: Slots,
+    /// `None` to load when the request has been polled.
+    delay: Option<Duration>,
     max_batch_size: usize,
     disable_cache: AtomicBool,
-    spawner: Box<dyn Spawn + Send + Sync>,
+    spawner: Arc<dyn Spawn + Send + Sync>,
     timer: Arc<dyn Timer>,
 }
 
 impl Schedule {
-    fn new(spawner: Box<dyn Spawn + Send + Sync>, timer: Arc<dyn Timer>) -> Self {
+    fn new(spawner: Arc<dyn Spawn + Send + Sync>, timer: Arc<dyn Timer>) -> Self {
         Self {
-            slots: Mutex::default(),
-            delay: Duration::from_millis(1),
+            slots: Slots::default(),
+            delay: Some(Duration::from_millis(1)),
             max_batch_size: 1000,
             disable_cache: false.into(),
             spawner,
@@ -602,29 +699,19 @@ impl Schedule {
         }
     }
 
-    /// The slot of a key type, made with `create` the first time.
-    fn slot(&self, key_type: TypeId, create: &dyn Fn() -> Arc<Slot>) -> Arc<Slot> {
-        match lock(&self.slots).entry(key_type) {
-            Entry::Occupied(entry) => entry.get().clone(),
-            Entry::Vacant(entry) => entry.insert(create()).clone(),
-        }
-    }
-
     /// Loads the batch if it is full, or schedules that when it is new.
     fn start(
         &self,
         slot: &Arc<Slot>,
-        mut state: MutexGuard<'_, SlotState>,
+        state: MutexGuard<'_, SlotState>,
         first_of_batch: bool,
         disable_cache: bool,
     ) {
-        if state.index.len >= self.max_batch_size {
-            let batch = state.take(&*slot.loader);
-            drop(state);
-            let Some(batch) = batch else {
+        if state.waiting.len() >= self.max_batch_size {
+            let Some(loading) = slot.start(state) else {
                 return;
             };
-            let task = slot.clone().load(batch, disable_cache);
+            let task: BoxFuture<'static, ()> = Box::pin(loading.run(disable_cache));
             #[cfg(feature = "tracing")]
             let task = traced(task, info_span!("immediate_load"));
             self.spawn(task);
@@ -635,8 +722,15 @@ impl Schedule {
                 disable_cache,
             };
             drop(state);
-            let task: BoxFuture<'static, ()> =
-                Box::pin(scheduled.run(self.timer.clone(), self.delay));
+            if self.delay.is_none() && after_poll::is_polling() {
+                after_poll::add(Box::new(AfterPoll {
+                    scheduled,
+                    spawner: self.spawner.clone(),
+                }));
+                return;
+            }
+            let delay = self.delay.unwrap_or_default();
+            let task: BoxFuture<'static, ()> = Box::pin(scheduled.run(self.timer.clone(), delay));
             #[cfg(feature = "tracing")]
             let task = traced(task, info_span!("start_fetch"));
             self.spawn(task);
@@ -660,13 +754,13 @@ impl Schedule {
         mut state: MutexGuard<'_, SlotState>,
         key: &dyn Key,
         disable_cache: bool,
-    ) -> Arc<Answer> {
-        let first_of_batch = state.index.len == 0;
-        let (answer, added) = state.ask(key, slot.share);
+    ) -> Place {
+        let first_of_batch = state.waiting.is_empty();
+        let (place, added) = state.ask(key, slot.share);
         if added {
             self.start(slot, state, first_of_batch, disable_cache);
         }
-        answer
+        place
     }
 
     /// Asks for several keys, with their slot locked. `cached` looks for one in
@@ -680,15 +774,15 @@ impl Schedule {
         cached: &mut dyn FnMut(&mut SlotState, usize) -> bool,
     ) -> Asked {
         let mut asked = Asked::default();
-        let first_of_batch = state.index.len == 0;
+        let first_of_batch = state.waiting.is_empty();
         let mut any_added = false;
         for (at, key) in keys.enumerate() {
             if cached(&mut state, at) {
                 asked.within.push(None);
                 continue;
             }
-            let (answer, added) = state.ask(key, slot.share);
-            asked.wait_for(answer);
+            let (place, added) = state.ask(key, slot.share);
+            asked.wait_for(place);
             any_added |= added;
         }
         if any_added {
@@ -702,19 +796,19 @@ impl Schedule {
 #[derive(Default)]
 struct Asked {
     answers: Vec<Arc<Answer>>,
-    /// For each key, which of the answers it is. `None` if its value was in the
-    /// cache.
-    within: Vec<Option<usize>>,
+    /// For each key, which of the answers it is, and where the key is in that.
+    /// `None` if its value was in the cache.
+    within: Vec<Option<(usize, usize)>>,
 }
 
 impl Asked {
-    fn wait_for(&mut self, answer: Arc<Answer>) {
+    fn wait_for(&mut self, (answer, at): Place) {
         let known = |it: &Arc<_>| Arc::ptr_eq(it, &answer);
-        let at = self.answers.iter().rposition(known).unwrap_or_else(|| {
+        let which = self.answers.iter().rposition(known).unwrap_or_else(|| {
             self.answers.push(answer);
             self.answers.len() - 1
         });
-        self.within.push(Some(at));
+        self.within.push(Some((which, at)));
     }
 }
 
@@ -737,7 +831,7 @@ impl<T> DataLoader<T, NoCache> {
         Self {
             loader: Arc::new(loader),
             cache_factory: NoCache,
-            schedule: Schedule::new(Box::new(spawner), Arc::new(timer)),
+            schedule: Schedule::new(Arc::new(spawner), Arc::new(timer)),
         }
     }
 }
@@ -752,14 +846,32 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         Self {
             loader: Arc::new(loader),
             cache_factory,
-            schedule: Schedule::new(Box::new(spawner), Arc::new(timer)),
+            schedule: Schedule::new(Arc::new(spawner), Arc::new(timer)),
         }
     }
 
     /// Specify the delay time for loading data, the default is `1ms`.
     #[must_use]
     pub fn delay(mut self, delay: Duration) -> Self {
-        self.schedule.delay = delay;
+        self.schedule.delay = Some(delay);
+        self
+    }
+
+    /// Loads as soon as the request has nothing else to do, in place of after a
+    /// time.
+    ///
+    /// The executor calls the resolvers of all fields that are there before it
+    /// waits, so when it waits, the keys of these fields are together. What a
+    /// resolver asks for after it has waited for something else is in another
+    /// batch, also if that took less than the default delay: this is for
+    /// resolvers that load first. Several requests that share a loader no longer
+    /// share its batches.
+    ///
+    /// For a load outside of the resolvers of a schema, as in a task of its own,
+    /// this is a [`delay`](Self::delay) of zero.
+    #[must_use]
+    pub fn without_delay(mut self) -> Self {
+        self.schedule.delay = None;
         self
     }
 
@@ -795,18 +907,21 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     }
 
     /// The requests of one key type.
-    fn slot<K>(&self) -> Arc<Slot>
+    fn slot<K>(&self) -> &Arc<Slot>
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        self.schedule.slot(TypeId::of::<K>(), &|| {
-            let cache: Cache<K, T> = self.cache_factory.create::<K, T::Value>();
+        self.schedule.slots.get(TypeId::of::<K>(), &|| {
+            let cache = (TypeId::of::<C>() != TypeId::of::<NoCache>()).then(|| {
+                let cache: Cache<K, T> = self.cache_factory.create::<K, T::Value>();
+                Box::new(cache) as AnyCache
+            });
             let loader = Typed::<K, T> {
                 loader: self.loader.clone(),
                 key: PhantomData,
             };
-            Slot::new(Box::new(loader), T::SHARE_RUNNING, Box::new(cache))
+            Slot::new(Box::new(loader), T::SHARE_RUNNING, cache)
         })
     }
 
@@ -816,8 +931,9 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let slot = self.slot::<K>();
-        if let Some(cache) = lock(&slot.state).cache.downcast_mut() {
+        let mut state = lock(&self.slot::<K>().state);
+        let cache = state.cache.as_mut();
+        if let Some(cache) = cache.and_then(|cache| cache.downcast_mut()) {
             act(cache);
         }
     }
@@ -829,12 +945,12 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let answer = match self.submit_one(&key) {
+        let (answer, at) = match self.submit_one(&key) {
             Ok(cached) => return Ok(Some(cached)),
-            Err(answer) => answer,
+            Err(place) => place,
         };
         let mut state = answer.wait().await;
-        Ok(state.values()?.take(&key))
+        Ok(state.values()?.take(&key, at))
     }
 
     /// Use this `DataLoader` to load some data.
@@ -884,7 +1000,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     }
 
     /// The value of a key if the cache has it, or else what waits for it.
-    fn submit_one<K>(&self, key: &K) -> Result<T::Value, Arc<Answer>>
+    fn submit_one<K>(&self, key: &K) -> Result<T::Value, Place>
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
@@ -895,7 +1011,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         if let Some(value) = state.cached::<K, T>(key, disable_cache) {
             return Ok(value);
         }
-        Err(self.schedule.ask(&slot, state, key, disable_cache))
+        Err(self.schedule.ask(slot, state, key, disable_cache))
     }
 
     /// Adds keys to the current batch, and starts or schedules its fetch when
@@ -909,7 +1025,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         let slot = self.slot::<K>();
         let mut found = Vec::with_capacity(keys.len());
         let asked = self.schedule.ask_all(
-            &slot,
+            slot,
             lock(&slot.state),
             &mut keys.iter().map(|key| key as &dyn Key),
             disable_cache,
@@ -1006,7 +1122,8 @@ impl SlotState {
         if self.disable_cache || disable_cache {
             return None;
         }
-        self.cache.downcast_mut::<Cache<K, T>>()?.get(key)
+        let cache = self.cache.as_mut()?;
+        cache.downcast_mut::<Cache<K, T>>()?.get(key)
     }
 }
 
@@ -1026,8 +1143,10 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Submitted<K, T>
             let mut values = state.values()?;
             let keys = self.keys.iter().zip(&self.asked.within);
             for ((key, within), found) in keys.zip(&mut self.found) {
-                if *within == Some(which) {
-                    *found = values.take(key);
+                if let Some((answer, at)) = *within
+                    && answer == which
+                {
+                    *found = values.take(key, at);
                 }
             }
         }
@@ -1037,8 +1156,6 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Submitted<K, T>
 
 #[cfg(test)]
 mod tests {
-    use rustc_hash::FxBuildHasher;
-
     use super::*;
     use crate::runtime::{TokioSpawner, TokioTimer};
 
@@ -1325,6 +1442,43 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_hash_map_cache_forgets_what_nobody_asks_for() {
+        for max in 0..7_usize {
+            let mut cache = HashMapCache::default()
+                .max_entries(max)
+                .create::<i32, i32>();
+            for key in 0..100 {
+                cache.insert(Cow::Owned(key), Cow::Owned(-key));
+                assert_eq!(cache.get(&key), (max > 0).then_some(-key));
+                let kept = cache.iter().count();
+                assert!(kept <= max, "{kept} of {max}");
+                // Half of them are always there.
+                let last = (0..=key).rev().take(max / 2);
+                for key in last.collect::<Vec<_>>() {
+                    assert!(cache.iter().any(|entry| entry == (&key, &-key)));
+                }
+            }
+        }
+
+        let mut cache = HashMapCache::default().max_entries(4).create::<i32, i32>();
+        for key in 0..50 {
+            cache.insert(Cow::Owned(key), Cow::Owned(key));
+            // One that is asked for stays.
+            assert_eq!(cache.get(&0), Some(0));
+        }
+        // The new value of a key is the only one.
+        for value in 0..10 {
+            cache.insert(Cow::Owned(0), Cow::Owned(value));
+            assert_eq!(cache.iter().filter(|(key, _)| **key == 0).count(), 1);
+            assert_eq!(cache.get(&0), Some(value));
+        }
+        cache.remove(&0);
+        assert_eq!(cache.get(&0), None);
+        cache.clear();
+        assert_eq!(cache.iter().count(), 0);
+    }
+
     #[tokio::test]
     async fn test_dataloader_disable_all_cache() {
         let loader = DataLoader::with_cache(
@@ -1582,6 +1736,46 @@ mod tests {
         );
         assert!(one.unwrap().is_some() && again.unwrap().is_some());
         assert_eq!(many.unwrap().len(), 2);
+        // The last of three who ask for the 1 and of two for the 2 gets the value.
+        assert_eq!(copies.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn test_a_loader_of_many_key_types() {
+        struct Echo;
+
+        macro_rules! keys {
+            ($($key:ty)*) => {$(
+                impl Loader<$key> for Echo {
+                    type Value = $key;
+                    type Error = ();
+
+                    async fn load(&self, keys: &[$key]) -> Result<HashMap<$key, $key>, ()> {
+                        Ok(keys.iter().map(|key| (key.clone(), key.clone())).collect())
+                    }
+                }
+            )*};
+        }
+        keys!(u8 u16 u32 u64 u128 i8 i16 i32 i64 i128 char bool String usize isize [u8; 2] [u8; 3]);
+
+        let loader = DataLoader::new(Echo, TokioSpawner::current(), TokioTimer::default());
+        for _ in 0..2 {
+            let (small, number, text) = futures_util::join!(
+                loader.load_one(1_u8),
+                loader.load_one(1_u64),
+                loader.load_one("1".to_owned()),
+            );
+            assert_eq!(small, Ok(Some(1)));
+            assert_eq!(number, Ok(Some(1)));
+            assert_eq!(text, Ok(Some("1".to_owned())));
+            macro_rules! all {
+                ($($key:expr),*) => {$( assert_eq!(loader.load_one($key).await, Ok(Some($key))); )*};
+            }
+            all!(
+                2_u16, 2_u32, 2_u128, 2_i8, 2_i16, 2_i32, 2_i64, 2_i128, 'c', true, 2_usize
+            );
+            all!(2_isize, [2_u8; 2], [2_u8; 3]);
+        }
     }
 
     /// Every third key has no value.

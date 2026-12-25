@@ -329,6 +329,14 @@ What a crate that implements the traits of the library itself has to change:
   and what that adds does not grow with the number of fields.
 - `ExtensionFactory::is_enabled` says that for an extension of your own, and
   `Extension::has_resolve` whether it wants to be told about fields.
+- A `DataLoader` finds the requests of a key type without a lock, notes a key that is
+  asked for again without one, and gives a value itself to the last one who waits
+  for its key: a key that was asked for twice made it copy all values of the batch.
+  What it adds to a resolver takes a seventh fewer instructions. One without a cache
+  no longer goes through the values that it loaded.
+- `DataLoader::without_delay` loads once the resolvers of all fields that are there
+  have asked, and waits for no time. `delay` works as before, and the default is
+  still one millisecond.
 - `Response::into_json_text` puts a short answer into memory of its exact size, and
   the buffer of the answer is used for the next one.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
@@ -337,6 +345,9 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Memory
 
+- `HashMapCache` holds at most 100,000 entries for each type of keys of a
+  `DataLoader`, and `max_entries` sets another number. It grew without a limit.
+  Once it is full, it forgets entries that nobody asked for in a while.
 - A resolver can take a text argument as `&str`, `Cow<'_, str>` or an `Option` of
   one, and borrows it from the document or the variables: it is not copied. To
   clients it is a `String`, with the same schema, errors, defaults and validators.

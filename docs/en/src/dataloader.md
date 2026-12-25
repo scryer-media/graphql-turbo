@@ -129,6 +129,14 @@ SELECT id, todo, user_id FROM todo
 SELECT name FROM user WHERE id IN (1, 2, 3, 4)
 ```
 
+## When it loads
+
+A loader waits for a millisecond after the first key, and collects the keys that come in the meantime. `DataLoader::delay` sets another time. With `without_delay`, a loader waits for no time but for the request: the executor calls the resolvers of all fields that are there before it waits, and then the keys that these have asked for are loaded at once. This is for resolvers that ask the loader first. One that waits for something else before that is in a batch of its own, however short that was.
+
+```rust,ignore
+DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default()).without_delay()
+```
+
 ## Errors
 
 A load fails with a `LoadError`. It is `LoadError::Loader` with the error that the `Loader` returned, or `LoadError::NotLoaded` if the load ended without a result, because the runtime dropped its task or the loader panicked. In a resolver, `?` turns either into a GraphQL error. To look at the error of the loader, match on it:
