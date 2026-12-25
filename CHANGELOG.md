@@ -571,6 +571,10 @@ What a crate that uses the library has to change:
   <https://scalars.graphql.org/chillicream/uuid.html> has it: one in braces, after
   `urn:uuid:` or without hyphens is refused. That page is now its `@specifiedBy`,
   in place of RFC 4122. A dynamic schema has it as `TypeRef::UUID`.
+- `Long` is a scalar of the library: a whole number of 64 bits, a JSON number both
+  ways, as <https://scalars.graphql.org/chillicream/long.html> has it. It has all
+  its bits whatever `int_width` is set to. A dynamic schema has it as
+  `TypeRef::LONG`.
 - `BigInt` and `BigDecimal`, with the feature `big-numbers`: exact numbers of any
   size, as text in a response. An argument is text, or an integer of 64 bits. Any
   other number is refused, as it is not exact any more. They have no arithmetic,
@@ -610,8 +614,7 @@ What a crate that uses the library has to change:
   no longer that of the type in it.
 - `Int` has 32 bits in a response, as the specification has it. An `i64`, `u64`,
   `u32`, `usize`, `isize` or `NonZero` of these that does not fit is an error at
-  its field. Give larger numbers a scalar of their own, and return that:
-  `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`
+  its field. Return the scalar `Long` for larger numbers.
 - `Int` has 32 bits in an argument too. Every integer type of Rust is published as
   `Int`, `u64` and `NonZeroU64` as well, so a field or an argument of these cannot
   carry more than 2147483647: ids, sizes in bytes and counters that may be larger
@@ -734,8 +737,7 @@ follows the specification now:
 - `Int` is a signed integer of 32 bits, whatever the Rust type of the argument is.
   A value outside -2147483648 to 2147483647 is refused in the document, in the
   variables and as a default in the schema, where an `i64` or a `u64` took it
-  before. For larger numbers, use a scalar of your own instead:
-  `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`. Clients then
+  before. For larger numbers, use the scalar `Long` instead. Clients then
   declare their variables as `Long`. Scalars with another name are not affected.
 - A variable in the field of a oneof input object has to be of a non-null type or
   have a default that is not null: `$id: Int!` and not `$id: Int` for

@@ -5,11 +5,11 @@ use crate::{
 };
 
 /// The smallest and the largest number of a type.
-pub(super) type Bounds = (i128, i128);
+pub(crate) type Bounds = (i128, i128);
 
 /// Which numbers of a type are accepted.
 #[derive(Clone, Copy)]
-pub(super) enum As {
+pub(crate) enum As {
     /// Those that an `Int` can be too, which is up to the schema.
     Int,
     /// All of them.
@@ -33,7 +33,7 @@ fn whole(number: &Number) -> Option<i128> {
 }
 
 /// Whether `parse` accepts the value.
-pub(super) fn is_whole(value: &Value, kind: As, bounds: Bounds, zero: bool) -> bool {
+pub(crate) fn is_whole(value: &Value, kind: As, bounds: Bounds, zero: bool) -> bool {
     let (min, max) = kind.bounds(bounds);
     matches!(value, Value::Number(number) if whole(number)
         .is_some_and(|number| min <= number && number <= max && (zero || number != 0)))
@@ -60,7 +60,7 @@ fn read(value: &Value, (min, max): Bounds, zero: bool) -> Result<i128, Refused> 
 }
 
 /// The number, if it is within the bounds and `make` can make the type of it.
-pub(super) fn parse_whole<T: InputType>(
+pub(crate) fn parse_whole<T: InputType>(
     value: Value,
     kind: As,
     bounds: Bounds,

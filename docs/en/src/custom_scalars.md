@@ -153,17 +153,31 @@ Neither type calculates. They convert from and to the integers of Rust, and `as_
 
 ## Integers that need more than 32 bits
 
-`Int` is a signed integer of 32 bits, also where the Rust type is an `i64` or a `u64`. A `NewType` with a name is a scalar of
-its own that takes all values of the type in it:
+`Int` is a signed integer of 32 bits, also where the Rust type is an `i64` or a `u64`. `Long` has 64, and is a JSON number like `Int`. For the others, a `NewType` with a name is a scalar of its own that takes all values of the type in it:
 
 ```rust
 # extern crate graphql_turbo;
 use graphql_turbo::*;
 
 #[derive(NewType)]
-#[graphql(name = "Long")]
-struct Long(i64);
+#[graphql(name = "UnsignedLong")]
+struct UnsignedLong(u64);
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn free_space(&self) -> Long {
+        Long(3_000_000_000)
+    }
+
+    async fn id(&self) -> UnsignedLong {
+        UnsignedLong(u64::MAX)
+    }
+}
 ```
+
+JavaScript holds integers exactly only up to 9,007,199,254,740,991. For larger ones that have to be exact there, use `BigInt`. In a dynamic schema, use `TypeRef::LONG`.
 
 ## Use `scalar!` macro to define scalar
 

@@ -200,10 +200,9 @@ impl SchemaBuilder {
     /// type still has the name `Int`, so typed clients that are generated from
     /// them store it in 32 bits, and may fail or cut off a larger number.
     /// JavaScript loses precision above 9007199254740991 (2^53 - 1). Use it where
-    /// all the clients are your own and expect such numbers. For others, a scalar
-    /// with a name of its own says what it is:
-    /// `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`. Those
-    /// always have all the bits of their type, whatever this is set to.
+    /// all the clients are your own and expect such numbers. For others, the
+    /// scalar [`Long`](crate::Long) says what it is. It always has 64 bits,
+    /// whatever this is set to, and so has a scalar of your own.
     #[must_use]
     pub fn int_width(mut self, int_width: IntWidth) -> Self {
         self.input.int_width = int_width;

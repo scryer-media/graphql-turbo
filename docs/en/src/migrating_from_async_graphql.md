@@ -553,15 +553,11 @@ Every integer type of Rust is an `Int` in the schema, and an `Int` has 32 bits i
 
 This concerns `i64`, `u64`, `isize`, `usize`, `u32` and their `NonZero` types. Look for ids, sizes in bytes, counters and times in milliseconds, which may pass 2,147,483,647 only in production.
 
-There are two ways to go on. The first one is a scalar with a name of its own, which carries all numbers of its Rust type:
+There are two ways to go on. The first one is the scalar `Long`, which has 64 bits:
 
 ```rust
 # extern crate graphql_turbo;
 use graphql_turbo::*;
-
-#[derive(NewType)]
-#[graphql(name = "Long")]
-struct Long(i64);
 
 struct Query;
 
@@ -577,7 +573,9 @@ impl Query {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
 ```
 
-The type of the field changes from `Int` to `Long` in the schema. Clients declare their variables as `$atLeast: Long!`, and clients with generated types map `Long` to a type of 64 bits.
+The type of the field changes from `Int` to `Long` in the schema. Clients declare their variables as `$atLeast: Long!`, and clients with generated types map `Long` to a type of 64 bits. For a `u64`, define [a scalar of your own](custom_scalars.md#integers-that-need-more-than-32-bits).
+
+If you have a `Long` of your own, remove it, or import it by its name.
 
 The second one keeps the schema as it is, and sets the width of `Int` for all of it:
 

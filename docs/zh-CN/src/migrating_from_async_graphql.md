@@ -553,15 +553,11 @@ Rust 的每种整数类型在模式中都是 `Int`，而 GraphQL 的 `Int` 是 3
 
 这涉及 `i64`、`u64`、`isize`、`usize`、`u32` 及其 `NonZero` 类型。请检查 ID、以字节计的大小、计数器和以毫秒计的时间，它们可能只在生产环境中才会超过 2,147,483,647。
 
-有两种办法。第一种是有自己名字的标量，它可以承载其 Rust 类型的所有数字：
+有两种办法。第一种是 64 位的标量 `Long`：
 
 ```rust
 # extern crate graphql_turbo;
 use graphql_turbo::*;
-
-#[derive(NewType)]
-#[graphql(name = "Long")]
-struct Long(i64);
 
 struct Query;
 
@@ -577,7 +573,9 @@ impl Query {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
 ```
 
-该字段在模式中的类型从 `Int` 变为 `Long`。客户端要把变量声明为 `$atLeast: Long!`，使用生成类型的客户端要把 `Long` 映射为 64 位的类型。
+该字段在模式中的类型从 `Int` 变为 `Long`。客户端要把变量声明为 `$atLeast: Long!`，使用生成类型的客户端要把 `Long` 映射为 64 位的类型。`u64` 请[定义自己的标量](custom_scalars.md#超过-32-位的整数)。
+
+如果已有自己的 `Long`，请删除它，或按名称导入它。
 
 第二种办法保持模式不变，为整个模式设置 `Int` 的宽度：
 

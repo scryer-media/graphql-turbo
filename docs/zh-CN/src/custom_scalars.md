@@ -153,6 +153,34 @@ assert_eq!(response.data, value!({ "price": "19.90", "isBig": true }));
 
 这两个类型不做运算。它们可以与 Rust 的整数互相转换，`as_str`返回的文本可以交给能够运算的库。在动态模式中使用`TypeRef::BIG_INT`和`TypeRef::BIG_DECIMAL`。
 
+## 超过 32 位的整数
+
+`Int`是 32 位有符号整数，即使 Rust 类型是`i64`或`u64`也是如此。`Long`是 64 位的，和`Int`一样是 JSON 数字。其它类型可以用带名称的`NewType`，它是独立的标量，可以承载内部类型的所有值：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+#[derive(NewType)]
+#[graphql(name = "UnsignedLong")]
+struct UnsignedLong(u64);
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn free_space(&self) -> Long {
+        Long(3_000_000_000)
+    }
+
+    async fn id(&self) -> UnsignedLong {
+        UnsignedLong(u64::MAX)
+    }
+}
+```
+
+JavaScript 只能精确表示不超过 9,007,199,254,740,991 的整数。更大且必须精确的整数请使用`BigInt`。在动态模式中使用`TypeRef::LONG`。
+
 ## 使用`scalar!`宏定义标量
 
 如果你的类型实现了`serde :: Serialize`和`serde :: Deserialize`，那么可以使用此宏更简单地定义标量。

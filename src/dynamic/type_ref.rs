@@ -59,6 +59,10 @@ impl TypeRef {
     /// either.
     pub const UUID: &'static str = "UUID";
 
+    /// The scalar of [`Long`](crate::Long), which needs none to be registered
+    /// either.
+    pub const LONG: &'static str = "Long";
+
     /// The scalar of [`BigInt`](crate::BigInt), which needs none to be registered
     /// either.
     #[cfg(feature = "big-numbers")]
