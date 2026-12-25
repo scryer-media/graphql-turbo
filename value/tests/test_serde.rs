@@ -120,3 +120,9 @@ fn test_numbers() {
     );
     assert_eq!(to_value(&value).unwrap(), value);
 }
+
+#[test]
+fn strings_are_displayed_as_graphql() {
+    let value = ConstValue::from("a\"\\\n\r\t\u{1f}\u{7f}\u{9f}é");
+    assert_eq!(value.to_string(), r#""a\"\\\n\r\t\u001f\u007f\u009fé""#);
+}

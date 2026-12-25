@@ -174,6 +174,15 @@ What a crate that uses the library has to change:
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
 - The `regex` validator compiles each pattern once instead of for every value.
+- `ExtensionContext::stringify_execute_doc`, which the logger, tracing and
+  OpenTelemetry extensions record, writes a valid document: with directives, with
+  the variables of an operation without a name, and with fragments that have one
+  closing brace. A variable that the request leaves out is written as its
+  default, or not at all. Secret values are hidden in lists, in inline fragments
+  without a type, in the arguments of directives and in the defaults of variables
+  as well.
+- Control characters in a string of a displayed value are escaped with their
+  number in hexadecimal. It was in decimal, which stands for another character.
 - "Variable of type X used in position expecting type Y" names the two types the
   right way round.
 
