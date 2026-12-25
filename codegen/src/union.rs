@@ -165,6 +165,14 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
     })
     };
 
+    let type_ref = |lazy_types: &[LazyType]| {
+        let members: Vec<_> = lazy_types
+            .iter()
+            .map(|LazyType { ty, .. }| static_desc::type_ref(&crate_name, &quote!(#ty), false))
+            .collect();
+        static_desc::one_of_ref(&crate_name, &members)
+    };
+
     let static_desc = (union_args.generics.params.is_empty()
         && union_args.concretes.is_empty()
         && !union_args.name_type
@@ -220,6 +228,7 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
     let expanded = if union_args.concretes.is_empty() {
         let registry_types = registry_types(lazy_types.clone());
         let possible_types = possible_types(lazy_types.clone());
+        let type_ref = type_ref(&lazy_types);
         let type_info = static_desc::type_info(
             &crate_name,
             mode,
@@ -228,6 +237,8 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
             static_desc,
             || {
                 quote! {
+                        #type_ref
+
                         fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                             registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
                                 #(#registry_types)*
@@ -346,6 +357,7 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
 
             let registry_types = registry_types(lazy_types.clone());
             let possible_types = possible_types(lazy_types.clone());
+            let type_ref = type_ref(&lazy_types);
 
             let expanded = quote! {
                 #[allow(clippy::all, clippy::pedantic)]
@@ -355,6 +367,8 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
 
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
+                    #type_ref
+
                     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }

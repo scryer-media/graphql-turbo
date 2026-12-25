@@ -365,6 +365,7 @@ fn expand(
     if tabled && static_desc.is_none() {
         return Ok(None);
     }
+    let type_ref = static_desc::object_ref(&crate_name);
     let type_info = static_desc::type_info(
         &crate_name,
         mode,
@@ -373,6 +374,8 @@ fn expand(
         static_desc,
         || {
             quote! {
+                #type_ref
+
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                     registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                         #crate_name::registry::ObjectBuilder::new(
@@ -497,6 +500,8 @@ fn expand(
 
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
+                    #type_ref
+
                     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }

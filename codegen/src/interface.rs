@@ -11,6 +11,7 @@ use crate::{
     assertion::{TypeKind, assert_kind},
     entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
+    static_desc,
     utils::{
         GeneratorResult, description, gen_directive_calls, generate_default, get_crate_path, texts,
         type_name_of, visible_fn, without_lifetimes,
@@ -323,6 +324,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
             }
         }
     });
+    let type_ref = static_desc::one_of_ref(&crate_name, &type_refs);
     let expanded = quote! {
         #(#type_into_impls)*
 
@@ -335,13 +337,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
-            #[doc(hidden)]
-            const TYPE_REF: #crate_name::registry::TypeRef = #crate_name::registry::TypeRef::new(
-                &#crate_name::registry::TypeRefKind::OneOf(
-                    <Self as #crate_name::OutputType>::create_type_info,
-                    &[ #(#type_refs),* ],
-                ),
-            );
+            #type_ref
 
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #gql_typename

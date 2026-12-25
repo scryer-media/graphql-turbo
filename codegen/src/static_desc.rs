@@ -466,6 +466,32 @@ pub fn lazily(mode: Mode) -> Option<TokenStream> {
     (mode == Mode::SchemaOnly).then(|| quote!(#[inline]))
 }
 
+/// The `TYPE_REF` of an object that registers itself in code.
+pub fn object_ref(crate_name: &syn::Path) -> TokenStream {
+    code_ref(crate_name, &quote!(Object), None)
+}
+
+/// The `TYPE_REF` of an interface or a union that registers itself in code.
+/// `members` are the references of what is in it.
+pub fn one_of_ref(crate_name: &syn::Path, members: &[TokenStream]) -> TokenStream {
+    code_ref(crate_name, &quote!(OneOf), Some(quote!(&[ #(#members),* ])))
+}
+
+fn code_ref(
+    crate_name: &syn::Path,
+    kind: &TokenStream,
+    members: Option<TokenStream>,
+) -> TokenStream {
+    let create = quote!(<Self as #crate_name::OutputType>::create_type_info);
+    let members = members.map(|members| quote!(, #members));
+    quote! {
+        #[doc(hidden)]
+        const TYPE_REF: #crate_name::registry::TypeRef = #crate_name::registry::TypeRef::new(
+            &#crate_name::registry::TypeRefKind::#kind(#create #members),
+        );
+    }
+}
+
 /// `create_type_info` for a type with a table.
 fn create_type_info(crate_name: &syn::Path, trait_name: &TokenStream) -> TokenStream {
     quote! {

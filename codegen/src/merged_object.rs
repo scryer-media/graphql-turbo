@@ -7,6 +7,7 @@ use syn::{Error, LitInt};
 use crate::{
     Mode,
     args::{self, RenameTarget, TypeDirectiveLocation},
+    static_desc,
     table::{ObjectImpl, Table, object_name},
     utils::{
         GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
@@ -75,11 +76,14 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     .generate(&table);
 
     let visible = visible_fn(&object_args.visible);
+    let type_ref = static_desc::object_ref(&crate_name);
     let expanded = quote! {
         #impls
 
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
+            #type_ref
+
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #gql_typename
             }

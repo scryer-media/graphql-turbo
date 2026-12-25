@@ -102,6 +102,76 @@ impl Nesting {
     }
 }
 
+/// Resolvers that return an object whose type registers itself in code, for a
+/// reason each.
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Shapes {
+    id: i32,
+    #[graphql(skip)]
+    held: Held,
+}
+
+#[derive(SimpleObject)]
+#[graphql(concrete(name = "HeldGeneric", params(Held)))]
+struct Generic<T: OutputType> {
+    value: T,
+}
+
+#[derive(MergedObject)]
+struct Merged(Held, Text);
+
+#[derive(SimpleObject)]
+struct Text {
+    text: String,
+}
+
+#[derive(Union)]
+enum Inner {
+    Held(Held),
+    Text(Text),
+}
+
+#[derive(Union)]
+enum Flattened {
+    #[graphql(flatten)]
+    Inner(Inner),
+    Row(Row),
+}
+
+// The complexity is why the fields are not in a table.
+#[ComplexObject]
+impl Shapes {
+    #[graphql(complexity = 1)]
+    async fn plain(&self) -> Held {
+        self.held.clone()
+    }
+
+    async fn generic(&self) -> Generic<Held> {
+        Generic {
+            value: self.held.clone(),
+        }
+    }
+
+    async fn merged(&self) -> Merged {
+        let text = self.held.b.clone();
+        Merged(self.held.clone(), Text { text })
+    }
+
+    async fn flattened(&self) -> Flattened {
+        let text = &self.held.b;
+        match self.id % 3 {
+            0 => Flattened::Inner(Inner::Held(self.held.clone())),
+            1 => Flattened::Inner(Inner::Text(Text { text: text.clone() })),
+            _ => Flattened::Row(Row {
+                text: text.clone(),
+                texts: Vec::new(),
+                numbers: Vec::new(),
+            }),
+        }
+    }
+}
+
 /// Resolvers with an argument.
 struct Arguments;
 
@@ -128,6 +198,7 @@ struct Lists {
     rows: Vec<Row>,
     held: Vec<Held>,
     nested: Vec<Nesting>,
+    shapes: Vec<Shapes>,
     arguments: Vec<Arguments>,
     numbers: Vec<i32>,
     strings: Vec<String>,
@@ -147,6 +218,10 @@ impl Lists {
 
     async fn nested(&self) -> &Vec<Nesting> {
         &self.nested
+    }
+
+    async fn shapes(&self) -> &Vec<Shapes> {
+        &self.shapes
     }
 
     async fn arguments(&self) -> &Vec<Arguments> {
@@ -246,6 +321,12 @@ fn main() {
         ],
         held: vec![row.clone(); 100],
         nested: (0..100).map(|_| Nesting(row.clone())).collect(),
+        shapes: (0..100)
+            .map(|id| Shapes {
+                id,
+                held: row.clone(),
+            })
+            .collect(),
         arguments: (0..100).map(|_| Arguments).collect(),
         numbers: (0..1000).collect(),
         strings: vec![row.b.clone(); 1000],
@@ -262,6 +343,24 @@ fn main() {
         ("called", format!("{{ called {{ {FIELDS} }} }}")),
         ("later", format!("{{ later {{ {FIELDS} }} }}")),
         ("nested", format!("{{ nested {{ child {{ {FIELDS} }} }} }}")),
+        (
+            "in-code",
+            format!("{{ shapes {{ plain {{ {FIELDS} }} }} }}"),
+        ),
+        (
+            "generic",
+            format!("{{ shapes {{ generic {{ value {{ {FIELDS} }} }} }} }}"),
+        ),
+        (
+            "merged",
+            format!("{{ shapes {{ merged {{ {FIELDS} }} }} }}"),
+        ),
+        (
+            "flattened",
+            format!(
+                "{{ shapes {{ flattened {{ ... on Held {{ {FIELDS} }} ... on Text {{ text }} }} }} }}"
+            ),
+        ),
         ("no-argument", "{ arguments { none } }".to_owned()),
         ("int", "{ arguments { int(value: 7) } }".to_owned()),
         ("bool", "{ arguments { boolean(value: true) } }".to_owned()),

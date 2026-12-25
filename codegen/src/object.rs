@@ -256,6 +256,7 @@ pub fn generate(
         )?;
         Some(static_desc::type_ref_const(&crate_name, &self_name, desc))
     });
+    let type_ref = static_desc::object_ref(&crate_name);
     let type_info = static_desc::type_info(
         &crate_name,
         mode,
@@ -264,6 +265,8 @@ pub fn generate(
         static_desc,
         || {
             quote! {
+                #type_ref
+
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                     let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                         #crate_name::registry::ObjectBuilder::new(
@@ -379,6 +382,8 @@ pub fn generate(
                 #impls
 
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
+                    #type_ref
+
                     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }

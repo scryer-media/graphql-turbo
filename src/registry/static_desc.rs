@@ -22,8 +22,8 @@ use crate::InputType;
 
 use super::{
     CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
-    MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
-    add_input_value, enum_values,
+    MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_input_value,
+    enum_values,
 };
 
 use crate::hash::{IndexMap, IndexSet};
@@ -66,25 +66,23 @@ impl TypeRef {
 
     /// See [`MetaField::sure`].
     pub(crate) fn is_sure(self) -> bool {
-        // One of these in another is left out, as that may lead back here.
-        let all_sure = |types: &[Self]| types.iter().all(|ty| !ty.has_members() && ty.is_sure());
+        self.is_sure_within(4)
+    }
+
+    /// `depth` is how many unions may be in each other. One that has itself in it
+    /// is an error elsewhere, and must not go on for ever here.
+    fn is_sure_within(self, depth: usize) -> bool {
+        let all_sure =
+            |types: &[Self]| depth > 0 && types.iter().all(|ty| ty.is_sure_within(depth - 1));
         match self.kind() {
             TypeRefKind::Code(_) => false,
-            TypeRefKind::Library(_) => true,
-            TypeRefKind::Nullable(inner) | TypeRefKind::List(inner) => inner.is_sure(),
+            TypeRefKind::Object(_) => true,
+            TypeRefKind::Nullable(inner) | TypeRefKind::List(inner) => inner.is_sure_within(depth),
             TypeRefKind::OneOf(_, types) => all_sure(types),
             TypeRefKind::Desc(desc) => match &desc.kind {
                 TypeDescKind::Union(union) => all_sure(union.possible_types),
                 _ => true,
             },
-        }
-    }
-
-    fn has_members(self) -> bool {
-        match self.kind() {
-            TypeRefKind::OneOf(..) => true,
-            TypeRefKind::Desc(desc) => matches!(desc.kind, TypeDescKind::Union(_)),
-            _ => false,
         }
     }
 
@@ -101,11 +99,11 @@ impl TypeRef {
 pub enum TypeRefKind {
     /// A type that registers itself in code, returning its qualified name.
     Code(fn(&mut Registry) -> Text),
-    /// The same for a type of this library, whose values are sure to be of the
-    /// type that it registers.
-    Library(fn(&mut Registry) -> Text),
-    /// An interface, which registers itself in code. Its values are of one of
-    /// these types.
+    /// The same for an object of the macros or of this library, whose values are
+    /// sure to be of the type that it registers.
+    Object(fn(&mut Registry) -> Text),
+    /// An interface or a union, which registers itself in code. Its values are of
+    /// one of these types, or of one of those that a union among them stands for.
     OneOf(fn(&mut Registry) -> Text, &'static [TypeRef]),
     /// The inner type, nullable (`Option<T>`).
     Nullable(TypeRef),
@@ -466,7 +464,7 @@ impl Registry {
     pub fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
         match ty.kind() {
             TypeRefKind::Code(create_type_info)
-            | TypeRefKind::Library(create_type_info)
+            | TypeRefKind::Object(create_type_info)
             | TypeRefKind::OneOf(create_type_info, _) => create_type_info(self),
             TypeRefKind::Nullable(inner) => nullable(self.create_type_by_ref(*inner)),
             TypeRefKind::List(inner) => {
@@ -573,13 +571,11 @@ impl Registry {
     }
 
     fn add_desc_field(&mut self, fields: &mut IndexMap<Text, MetaField>, desc: &'static FieldDesc) {
-        let ty = self.create_type_by_ref(desc.ty);
-        let field = add_field(fields, desc.name, ty);
+        let field = self.add_field(fields, desc.name, desc.ty);
         for arg in desc.args {
             self.add_desc_input_value(&mut field.args, arg);
         }
         field.description = desc.description.map(Text::Borrowed);
-        field.sure = desc.ty.is_sure();
         if let Some(extra) = desc.extra {
             field.deprecation = deprecation(extra.deprecation);
             field.cache_control = extra.cache_control;
@@ -636,7 +632,7 @@ mod tests {
     }
 
     const CODE: TypeRef = TypeRef::new(&TypeRefKind::Code(text));
-    const LIBRARY: TypeRef = TypeRef::new(&TypeRefKind::Library(text));
+    const OBJECT: TypeRef = TypeRef::new(&TypeRefKind::Object(text));
 
     /// Two objects that refer to each other.
     static LEFT: TypeRefKind = desc(
@@ -677,6 +673,7 @@ mod tests {
     }
 
     static EITHER: TypeRefKind = union(&[TypeRef::new(&LEFT), TypeRef::new(&RIGHT)]);
+    static IN_CODE: TypeRefKind = TypeRefKind::OneOf(text, &[OBJECT, TypeRef::new(&EITHER)]);
     static WITH_CODE: TypeRefKind = union(&[TypeRef::new(&LEFT), CODE]);
     static WITH_ITSELF: TypeRefKind = union(&[TypeRef::new(&LEFT), TypeRef::new(&WITH_ITSELF)]);
 
@@ -702,12 +699,13 @@ mod tests {
     #[test]
     fn which_references_are_sure() {
         for sure in [
-            LIBRARY,
+            OBJECT,
             TypeRef::new(&LEFT),
             TypeRef::new(&EITHER),
-            TypeRef::new(&TypeRefKind::Nullable(LIBRARY)),
-            TypeRef::new(&TypeRefKind::List(LIBRARY)),
-            TypeRef::new(&TypeRefKind::OneOf(text, &[LIBRARY])),
+            TypeRef::new(&TypeRefKind::Nullable(OBJECT)),
+            TypeRef::new(&TypeRefKind::List(OBJECT)),
+            TypeRef::new(&TypeRefKind::OneOf(text, &[OBJECT])),
+            TypeRef::new(&IN_CODE),
         ] {
             assert!(sure.is_sure());
         }
@@ -718,7 +716,7 @@ mod tests {
             TypeRef::new(&WITH_ITSELF),
             TypeRef::new(&TypeRefKind::Nullable(CODE)),
             TypeRef::new(&TypeRefKind::List(CODE)),
-            TypeRef::new(&TypeRefKind::OneOf(text, &[LIBRARY, CODE])),
+            TypeRef::new(&TypeRefKind::OneOf(text, &[OBJECT, CODE])),
         ] {
             assert!(!unsure.is_sure());
         }

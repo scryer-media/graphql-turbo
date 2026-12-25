@@ -232,9 +232,8 @@ where
     EdgeName: EdgeNameType,
     NodesField: NodesFieldSwitcherSealed,
 {
-    const TYPE_REF: TypeRef = TypeRef::new(&TypeRefKind::Library(
-        <Self as OutputType>::create_type_info,
-    ));
+    const TYPE_REF: TypeRef =
+        TypeRef::new(&TypeRefKind::Object(<Self as OutputType>::create_type_info));
 
     fn type_name() -> Cow<'static, str> {
         <Self as TypeName>::type_name()
