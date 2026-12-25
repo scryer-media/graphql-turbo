@@ -1,3 +1,4 @@
+#[cfg(feature = "json")]
 use crate::escape;
 
 /// Bytes a [`Key`] keeps in itself.
@@ -9,6 +10,10 @@ const SHORT: usize = 30;
 /// copy has a length the compiler knows.
 pub struct Key(Text);
 
+#[cfg_attr(
+    not(feature = "json"),
+    expect(dead_code, reason = "only `write` reads it")
+)]
 enum Text {
     Short { len: u8, text: [u8; SHORT] },
     Long(Box<[u8]>),
@@ -43,6 +48,7 @@ impl Key {
 
     /// Appends the JSON. The first field of an object has the brace that opens
     /// the object in place of the comma.
+    #[cfg(feature = "json")]
     #[inline]
     pub fn write(&self, out: &mut Vec<u8>, first: bool) {
         let start = out.len();
@@ -56,7 +62,7 @@ impl Key {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "json"))]
 mod tests {
     use super::Key;
 
