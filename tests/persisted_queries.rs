@@ -916,7 +916,18 @@ async fn a_hit_takes_no_memory_for_the_query() {
         assert!(schema.execute(request).await.is_ok());
         let cost = COST.take().unwrap();
         assert!(cost.allocations == expected, "{query}: {cost:?}");
+        assert!(cost.bytes <= 1536, "{query}: {cost:?}");
     }
+}
+
+/// A server has one of these for each request that it is answering.
+#[tokio::test]
+async fn the_future_of_a_request_is_small() {
+    let schema = Schema::build(First, EmptyMutation, EmptySubscription)
+        .persisted_queries(automatic())
+        .finish();
+    let size = size_of_val(&*schema.execute("{ first }"));
+    assert!(size <= 512, "{size} bytes");
 }
 
 #[tokio::test]

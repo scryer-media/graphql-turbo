@@ -277,9 +277,8 @@ pub struct QueryEnvInner {
     pub variables: Variables,
     pub prepared: Prepared,
     pub uploads: Vec<Arc<UploadValue>>,
-    pub session_data: SharedData,
-    pub query_data: SharedData,
-    pub http_headers: Mutex<http::HeaderMap>,
+    /// Most requests set none, so there is only a pointer until one does.
+    pub http_headers: Mutex<Option<Box<http::HeaderMap>>>,
     pub introspection_mode: IntrospectionMode,
     pub errors: Mutex<Vec<ServerError>>,
 }
@@ -293,6 +292,14 @@ impl Deref for QueryEnv {
 
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+impl QueryEnvInner {
+    /// The headers that the resolvers set, which are the ones of the response.
+    pub(crate) fn take_http_headers(&self) -> http::HeaderMap {
+        let headers = self.http_headers.lock().unwrap().take();
+        headers.map_or_else(Default::default, |headers| *headers)
     }
 }
 
@@ -453,8 +460,7 @@ impl<'a, T> ContextBase<'a, T> {
         self.execute_data
             .as_ref()
             .and_then(|execute_data| execute_data.get(&TypeId::of::<D>()))
-            .or_else(|| self.query_env.query_data.get(&TypeId::of::<D>()))
-            .or_else(|| self.query_env.session_data.get(&TypeId::of::<D>()))
+            .or_else(|| self.query_env.extensions.data(&TypeId::of::<D>()))
             .or_else(|| self.schema_env.data.0.get(&TypeId::of::<D>()))
             .and_then(|d| d.downcast_ref::<D>())
     }
@@ -489,7 +495,8 @@ impl<'a, T> ContextBase<'a, T> {
             .http_headers
             .lock()
             .unwrap()
-            .contains_key(key)
+            .as_ref()
+            .is_some_and(|headers| headers.contains_key(key))
     }
 
     /// Sets a HTTP header to response.
@@ -543,6 +550,7 @@ impl<'a, T> ContextBase<'a, T> {
                 .http_headers
                 .lock()
                 .unwrap()
+                .get_or_insert_default()
                 .insert(name, value)
         } else {
             None
@@ -594,6 +602,7 @@ impl<'a, T> ContextBase<'a, T> {
                 .http_headers
                 .lock()
                 .unwrap()
+                .get_or_insert_default()
                 .append(name, value)
         } else {
             false

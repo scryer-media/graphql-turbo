@@ -1,6 +1,6 @@
 use std::{any::Any, fmt::Debug, sync::Arc};
 
-use futures_util::{StreamExt, TryFutureExt, stream::BoxStream};
+use futures_util::{StreamExt, TryFutureExt, future::BoxFuture, stream::BoxStream};
 use graphql_turbo_parser::types::OperationType;
 
 #[cfg(feature = "persisted-queries")]
@@ -380,7 +380,7 @@ impl Schema {
 
     async fn execute_once(
         &self,
-        env: QueryEnv,
+        env: &QueryEnv,
         root_value: &FieldValue<'static>,
         execute_data: Option<Data>,
     ) -> Response {
@@ -413,7 +413,7 @@ impl Schema {
             Ok(value) => Response::new(value.unwrap_or_default()),
             Err(err) => Response::from_errors(vec![err]),
         }
-        .http_headers(std::mem::take(&mut *env.http_headers.lock().unwrap()));
+        .http_headers(env.take_http_headers());
 
         resp.errors
             .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
@@ -445,43 +445,60 @@ impl Schema {
 
     /// Execute a GraphQL query.
     pub async fn execute(&self, request: impl Into<DynamicRequest>) -> Response {
-        let request = request.into();
+        self.execute_boxed(request.into()).await
+    }
+
+    fn execute_boxed(&self, mut request: DynamicRequest) -> BoxFuture<'_, Response> {
         let format = request.inner.response_format;
-        let extensions = self.create_extensions(Default::default());
-        let request_fut = {
-            let extensions = extensions.clone();
-            async move {
-                match prepare_request(
-                    extensions,
-                    request.inner,
-                    Default::default(),
-                    &self.0.env.registry,
-                    &self.0.checks,
-                )
+        Box::pin(async move {
+            let response = if self.0.extensions.is_empty() {
+                self.answer(None, &mut request).await
+            } else {
+                self.answer_with_hooks(&mut request).await
+            };
+            complete(response, format, self.0.error_mapper.as_ref())
+        })
+    }
+
+    fn answer_with_hooks<'a>(&'a self, request: &'a mut DynamicRequest) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let extensions = self.create_extensions(Default::default());
+            let answer = self.answer(Some(&extensions), request);
+            futures_util::pin_mut!(answer);
+            extensions.request(&mut answer).await
+        })
+    }
+
+    /// `extensions` are those of the request, if the schema has any.
+    fn answer<'a>(
+        &'a self,
+        extensions: Option<&'a Extensions>,
+        request: &'a mut DynamicRequest,
+    ) -> impl Future<Output = Response> + Send + 'a {
+        async move {
+            let prepared = prepare_request(
+                match extensions {
+                    Some(extensions) => extensions.clone(),
+                    None => self.create_extensions(Default::default()),
+                },
+                &mut request.inner,
+                &self.0.env.registry,
+                &self.0.checks,
+            );
+            let (env, cache_control) = match prepared.await {
+                Ok(prepared) => prepared,
+                Err(refusal) => return refusal.into_response(),
+            };
+            let (env, root_value) = (&env, &request.root_value);
+            let execute = move |execute_data| async move {
+                self.execute_once(env, root_value, execute_data)
+                    .await
+                    .cache_control(cache_control)
+            };
+            env.extensions
+                .execute(env.prepared.name.as_deref(), execute)
                 .await
-                {
-                    Ok((env, cache_control)) => {
-                        let f = {
-                            |execute_data| {
-                                let env = env.clone();
-                                async move {
-                                    self.execute_once(env, &request.root_value, execute_data)
-                                        .await
-                                        .cache_control(cache_control)
-                                }
-                            }
-                        };
-                        env.extensions
-                            .execute(env.prepared.name.as_deref(), f)
-                            .await
-                    }
-                    Err(refusal) => refusal.into_response(),
-                }
-            }
-        };
-        futures_util::pin_mut!(request_fut);
-        let response = extensions.request(&mut request_fut).await;
-        complete(response, format, self.0.error_mapper.as_ref())
+        }
     }
 
     /// Execute a GraphQL subscription with session data.
@@ -491,10 +508,10 @@ impl Schema {
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
         let schema = self.clone();
-        let request = request.into();
+        let mut request = request.into();
         let format = request.inner.response_format;
         let session_data = SharedData::from(session_data);
-        let extensions = self.create_extensions(session_data.clone());
+        let extensions = self.create_extensions(session_data);
 
         let stream = {
             let schema = schema.clone();
@@ -503,8 +520,7 @@ impl Schema {
             asynk_strim::stream_fn(|mut yielder| async move {
                 let (env, _) = match prepare_request(
                     extensions,
-                    request.inner,
-                    session_data,
+                    &mut request.inner,
                     &schema.0.env.registry,
                     &schema.0.checks,
                 )
@@ -519,7 +535,7 @@ impl Schema {
 
                 if env.prepared.operation.node.ty != OperationType::Subscription {
                     yielder
-                        .yield_item(schema.execute_once(env, &request.root_value, None).await)
+                        .yield_item(schema.execute_once(&env, &request.root_value, None).await)
                         .await;
                     return;
                 }
@@ -615,7 +631,7 @@ fn update_interface_possible_types(types: &mut IndexMap<String, Type>, registry:
 mod tests {
     use std::sync::Arc;
 
-    use futures_util::{StreamExt, stream::BoxStream};
+    use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
     use graphql_turbo_parser::{Pos, types::ExecutableDocument};
     use graphql_turbo_value::Variables;
     use tokio::sync::Mutex;

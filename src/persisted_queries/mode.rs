@@ -3,8 +3,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use graphql_turbo_parser::types::ExecutableDocument;
 
 use super::{
-    EXTENSION, LoadError, Origin, PersistedQueryError, PersistedQueryEvent, PersistedQueryManifest,
-    QueryHash, manifest::List, only_hash,
+    EXTENSION, LoadError, Lookup, Origin, PersistedQueryError, PersistedQueryEvent,
+    PersistedQueryManifest, QueryHash, manifest::List, only_hash,
 };
 use crate::{
     Request, Value,
@@ -106,54 +106,65 @@ impl Persisted {
     }
 
     /// Finds out where the document of a request comes from.
-    pub(crate) async fn origin(
-        &self,
-        request: &mut Request,
-        documents: Option<&DocumentCache>,
-        extensions: &Extensions,
-    ) -> Result<Origin, PersistedQueryError> {
-        let origin = self.find(request, documents).await;
-        let event = match &origin {
-            Ok(Origin::Text | Origin::New { fetched: false, .. }) => return origin,
-            Ok(Origin::Known(_) | Origin::New { fetched: true, .. }) => PersistedQueryEvent::Hit,
-            Err(PersistedQueryError::NotFound) => PersistedQueryEvent::Miss,
-            Err(error) => PersistedQueryEvent::Refused(*error),
+    pub(crate) fn origin<'a>(
+        &'a self,
+        request: &'a mut Request,
+        documents: Option<&'a DocumentCache>,
+        extensions: &'a Extensions,
+    ) -> Lookup<'a> {
+        let (hash, store) = match self.find(request, documents) {
+            Ok(Found::Origin(origin)) => return Lookup::Done(told(Ok(origin), extensions)),
+            Ok(Found::OnlyHash(hash, Some(store))) => (hash, &**store),
+            Ok(Found::OnlyHash(_, None)) => {
+                return Lookup::Done(told(Err(PersistedQueryError::NotFound), extensions));
+            }
+            Err(error) => return Lookup::Done(told(Err(error), extensions)),
         };
-        extensions.persisted_query(event);
-        origin
+        Lookup::Store(Box::pin(async move {
+            let origin = match fetch(store, &hash, documents).await {
+                Some(query) => {
+                    request.query = query;
+                    Ok(Origin::New {
+                        hash,
+                        fetched: true,
+                    })
+                }
+                None => Err(PersistedQueryError::NotFound),
+            };
+            told(origin, extensions)
+        }))
     }
 
-    async fn find(
+    fn find(
         &self,
-        request: &mut Request,
+        request: &Request,
         documents: Option<&DocumentCache>,
-    ) -> Result<Origin, PersistedQueryError> {
-        match &self.mode {
-            PersistedQueries::Off if only_hash(request) => Err(PersistedQueryError::NotSupported),
-            PersistedQueries::Off => Ok(Origin::Text),
+    ) -> Result<Found<'_>, PersistedQueryError> {
+        let origin = match &self.mode {
+            PersistedQueries::Off if only_hash(request) => {
+                return Err(PersistedQueryError::NotSupported);
+            }
+            PersistedQueries::Off => Origin::Text,
             PersistedQueries::Automatic { store } => {
                 let Some(hash) = asked_for(request)? else {
-                    return Ok(Origin::Text);
+                    return Ok(Found::Origin(Origin::Text));
                 };
                 let only_hash = only_hash(request);
                 if !only_hash && QueryHash::of(&request.query) != hash {
                     return Err(PersistedQueryError::HashMismatch);
                 }
-                if let Some(known) = documents.and_then(|documents| documents.get_hash(&hash)) {
-                    return Ok(Origin::Known(known));
+                match documents.and_then(|documents| documents.get_hash(&hash)) {
+                    Some(known) => Origin::Known(known),
+                    None if only_hash => return Ok(Found::OnlyHash(hash, store.as_ref())),
+                    None => Origin::New {
+                        hash,
+                        fetched: false,
+                    },
                 }
-                if only_hash {
-                    request.query = fetch(store.as_deref(), &hash, documents)
-                        .await
-                        .ok_or(PersistedQueryError::NotFound)?;
-                }
-                Ok(Origin::New {
-                    hash,
-                    fetched: only_hash,
-                })
             }
-            PersistedQueries::Allowlist { ad_hoc } => self.listed(request, *ad_hoc),
-        }
+            PersistedQueries::Allowlist { ad_hoc } => self.listed(request, *ad_hoc)?,
+        };
+        Ok(Found::Origin(origin))
     }
 
     fn listed(&self, request: &Request, ad_hoc: bool) -> Result<Origin, PersistedQueryError> {
@@ -193,30 +204,54 @@ impl Persisted {
         }
     }
 
-    /// Keeps the document of a request, which passed the validation.
-    pub(crate) async fn remember(
+    /// Keeps the document of a request, which passed the validation. The future, if
+    /// there is one, puts it in the store.
+    pub(crate) fn remember(
         &self,
         origin: Origin,
         query: String,
         document: Arc<ExecutableDocument>,
         documents: &DocumentCache,
         extensions: &Extensions,
-    ) -> Arc<KnownDocument> {
+    ) -> (Arc<KnownDocument>, Option<BoxFuture<'_, ()>>) {
         match origin {
-            Origin::Text => documents.insert(query, document),
-            Origin::Known(known) => known,
+            Origin::Text => (documents.insert(query, document), None),
+            Origin::Known(known) => (known, None),
             Origin::New { hash, fetched } => {
                 let (known, kept) = documents.insert_hash(hash, query.len(), document);
+                let mut keep = None;
                 if kept && !fetched {
                     extensions.persisted_query(PersistedQueryEvent::Registered);
                     if let PersistedQueries::Automatic { store: Some(store) } = &self.mode {
-                        store.set(hash, query.into()).await;
+                        keep = Some(store.set(hash, query.into()));
                     }
                 }
-                known
+                (known, keep)
             }
         }
     }
+}
+
+/// What [`Persisted::find`] finds without the store.
+enum Found<'a> {
+    Origin(Origin),
+    /// No text, and nothing in the document cache.
+    OnlyHash(QueryHash, Option<&'a Arc<dyn QueryStore>>),
+}
+
+/// Tells the extensions what became of the request.
+fn told(
+    origin: Result<Origin, PersistedQueryError>,
+    extensions: &Extensions,
+) -> Result<Origin, PersistedQueryError> {
+    let event = match &origin {
+        Ok(Origin::Text | Origin::New { fetched: false, .. }) => return origin,
+        Ok(Origin::Known(_) | Origin::New { fetched: true, .. }) => PersistedQueryEvent::Hit,
+        Err(PersistedQueryError::NotFound) => PersistedQueryEvent::Miss,
+        Err(error) => PersistedQueryEvent::Refused(*error),
+    };
+    extensions.persisted_query(event);
+    origin
 }
 
 /// The hash in the extensions of a request. A document that is there already
@@ -243,11 +278,11 @@ fn asked_for(request: &Request) -> Result<Option<QueryHash>, PersistedQueryError
 
 /// The text of a query from the store, if it is the right one.
 async fn fetch(
-    store: Option<&dyn QueryStore>,
+    store: &dyn QueryStore,
     hash: &QueryHash,
     documents: Option<&DocumentCache>,
 ) -> Option<String> {
-    let query = store?.get(hash).await?;
+    let query = store.get(hash).await?;
     let fits = documents.is_none_or(|documents| documents.takes(query.len()));
     (fits && QueryHash::of(&query) == *hash).then_some(query)
 }

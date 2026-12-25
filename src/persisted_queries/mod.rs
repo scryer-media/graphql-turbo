@@ -123,6 +123,17 @@ pub(crate) enum Origin {
     },
 }
 
+/// What is known of the origin of a request at once.
+pub(crate) enum Lookup<'a> {
+    Done(Result<Origin, PersistedQueryError>),
+    /// The [`QueryStore`] has to be asked.
+    #[cfg(feature = "persisted-queries")]
+    Store(crate::extensions::BoxFuture<'a, Result<Origin, PersistedQueryError>>),
+    #[cfg(not(feature = "persisted-queries"))]
+    #[allow(dead_code)]
+    Never(std::convert::Infallible, std::marker::PhantomData<&'a ()>),
+}
+
 /// Whether a request leaves the query to its hash.
 fn only_hash(request: &Request) -> bool {
     request.query.is_empty()

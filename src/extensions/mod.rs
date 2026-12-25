@@ -677,7 +677,21 @@ impl Extensions {
         }
     }
 
-    pub async fn request(&self, request_fut: RequestFut<'_>) -> Response {
+    /// What the request has under this type, or else its session.
+    pub(crate) fn data(&self, id: &TypeId) -> Option<&Box<dyn Any + Send + Sync>> {
+        let query_data = self.query_data.as_deref();
+        query_data
+            .and_then(|data| data.get(id))
+            .or_else(|| self.session_data.get(id))
+    }
+
+    /// Whether there is nothing to call. Each of the futures below takes memory for
+    /// its hook, also in the one that awaits it, so they are only for when there is.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.extensions.is_empty()
+    }
+
+    pub(crate) async fn request(&self, request_fut: RequestFut<'_>) -> Response {
         let next = NextRequest {
             chain: &self.extensions,
             request_fut,
@@ -699,39 +713,50 @@ impl Extensions {
         }
     }
 
-    pub async fn prepare_request(&self, request: Request) -> ServerResult<Request> {
-        // Moving the request into a future takes memory for all of it.
-        if self.extensions.is_empty() {
-            return Ok(request);
-        }
-        let next = NextPrepareRequest {
-            chain: &self.extensions,
-        };
-        next.run(&self.create_context(), request).await
+    pub(crate) fn prepare_request<'a>(
+        &'a self,
+        request: &'a mut Request,
+    ) -> BoxFuture<'a, ServerResult<()>> {
+        Box::pin(async move {
+            let next = NextPrepareRequest {
+                chain: &self.extensions,
+            };
+            let taken = std::mem::replace(request, Request::new(String::new()));
+            *request = next.run(&self.create_context(), taken).await?;
+            Ok(())
+        })
     }
 
-    pub async fn parse_query(
-        &self,
-        query: &str,
-        variables: &Variables,
-        parse_query_fut: ParseFut<'_>,
-    ) -> ServerResult<Arc<ExecutableDocument>> {
-        let next = NextParseQuery {
-            chain: &self.extensions,
-            parse_query_fut,
-        };
-        next.run(&self.create_context(), query, variables).await
+    pub(crate) fn parse_query<'a>(
+        &'a self,
+        query: &'a str,
+        variables: &'a Variables,
+        parse: impl FnOnce() -> ServerResult<Arc<ExecutableDocument>> + Send + 'a,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        Box::pin(async move {
+            let parse_query_fut = async move { parse() };
+            futures_util::pin_mut!(parse_query_fut);
+            let next = NextParseQuery {
+                chain: &self.extensions,
+                parse_query_fut: &mut parse_query_fut,
+            };
+            next.run(&self.create_context(), query, variables).await
+        })
     }
 
-    pub async fn validation(
-        &self,
-        validation_fut: ValidationFut<'_>,
-    ) -> Result<ValidationResult, Vec<ServerError>> {
-        let next = NextValidation {
-            chain: &self.extensions,
-            validation_fut,
-        };
-        next.run(&self.create_context()).await
+    pub(crate) fn validation<'a>(
+        &'a self,
+        validate: impl FnOnce() -> Result<ValidationResult, Vec<ServerError>> + Send + 'a,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        Box::pin(async move {
+            let validation_fut = async move { validate() };
+            futures_util::pin_mut!(validation_fut);
+            let next = NextValidation {
+                chain: &self.extensions,
+                validation_fut: &mut validation_fut,
+            };
+            next.run(&self.create_context()).await
+        })
     }
 
     pub fn execute<'a, F, T>(

@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use graphql_turbo_parser::types::ExecutableDocument;
 
-use super::{Origin, PersistedQueryError, PersistedQueryEvent, only_hash};
+use super::{Lookup, Origin, PersistedQueryError, PersistedQueryEvent, only_hash};
 use crate::{
     Request,
     document_cache::{DocumentCache, KnownDocument},
-    extensions::Extensions,
+    extensions::{BoxFuture, Extensions},
 };
 
 /// What a schema without the feature has: it takes no persisted queries.
@@ -14,32 +14,30 @@ use crate::{
 pub(crate) struct Persisted;
 
 impl Persisted {
-    #[allow(clippy::unused_async)]
-    pub(crate) async fn origin(
-        &self,
-        request: &mut Request,
-        _documents: Option<&DocumentCache>,
-        extensions: &Extensions,
-    ) -> Result<Origin, PersistedQueryError> {
+    pub(crate) fn origin<'a>(
+        &'a self,
+        request: &'a mut Request,
+        _documents: Option<&'a DocumentCache>,
+        extensions: &'a Extensions,
+    ) -> Lookup<'a> {
         if only_hash(request) {
             let error = PersistedQueryError::NotSupported;
             extensions.persisted_query(PersistedQueryEvent::Refused(error));
-            return Err(error);
+            return Lookup::Done(Err(error));
         }
-        Ok(Origin::Text)
+        Lookup::Done(Ok(Origin::Text))
     }
 
-    #[allow(clippy::unused_async)]
-    pub(crate) async fn remember(
+    pub(crate) fn remember(
         &self,
         origin: Origin,
         query: String,
         document: Arc<ExecutableDocument>,
         documents: &DocumentCache,
         _extensions: &Extensions,
-    ) -> Arc<KnownDocument> {
+    ) -> (Arc<KnownDocument>, Option<BoxFuture<'_, ()>>) {
         match origin {
-            Origin::Text => documents.insert(query, document),
+            Origin::Text => (documents.insert(query, document), None),
         }
     }
 }

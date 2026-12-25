@@ -92,6 +92,11 @@ Changes made to that work since are listed in the sections below.
   { .. })`.
 - `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
   as it is, without a future of their own around it.
+- The boxed future of `Schema::execute` has 496 bytes in place of 2,960. It kept the
+  request five times over, and room for each hook of an extension. The hooks before
+  the execution have a boxed future each, which a schema without extensions does
+  not make. The state that the resolvers share has 216 bytes in place of 272.
+- `dynamic::Schema::execute` boxes its future, like `Schema::execute`.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
   that implements `Display`, write `ID(value.to_string())`.
 - The hash tables of the library hash with
