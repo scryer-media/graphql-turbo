@@ -100,9 +100,17 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
             .validator
             .clone()
             .unwrap_or_default()
-            .create_validators(&crate_name, quote!(&#ident), &|check| {
-                refuse(&crate_name, check)
+            .create_validators(&crate_name, quote!(&#ident), field.secret, &|check| {
+                refuse(&crate_name, check, (!field.flatten).then_some(&*name))
             });
+        let fail = if field.secret {
+            quote! {
+                __fields.hide_value();
+                #fail
+            }
+        } else {
+            fail.clone()
+        };
 
         if field.flatten {
             static_fields = None;

@@ -1,6 +1,6 @@
 use std::{cmp::Ordering, fmt::Display, num::NonZero};
 
-use super::refuse;
+use super::{Message, refuse};
 use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts};
 
 /// A number as the validators compare it. No integer or float that
@@ -147,7 +147,11 @@ fn check_side(
         _ => Err(refuse(
             type_name,
             code,
-            &format_args!("the value is {value}, must be {words} than or equal to {limit}"),
+            Message::Value(
+                &"the value is ",
+                value,
+                &format_args!(", must be {words} than or equal to {limit}"),
+            ),
             [("limit", bound.value()), ("actual", number.value())],
         )),
     }
@@ -165,7 +169,11 @@ fn check_multiple(
     Err(refuse(
         type_name,
         ErrorCode::ValueNotMultiple,
-        &format_args!("the value is {value}, must be a multiple of {of}"),
+        Message::Value(
+            &"the value is ",
+            value,
+            &format_args!(", must be a multiple of {of}"),
+        ),
         [("limit", limit.value()), ("actual", number.value())],
     ))
 }

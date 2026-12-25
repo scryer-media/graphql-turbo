@@ -1027,6 +1027,7 @@ pub async fn test_custom_validator_with_extensions_input() {
 
     let mut error_extensions = ErrorExtensionValues::default();
     error_extensions.set("code", 99);
+    error_extensions.set("path", value!(["v"]));
     assert_eq!(
         schema
             .execute("{ value(n: {v: 11}) }")

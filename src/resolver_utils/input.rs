@@ -79,6 +79,13 @@ impl InputFields {
         }
     }
 
+    /// Takes the value of a field that is secret out of the error about it.
+    pub fn hide_value(&mut self) {
+        if let Some(error) = &mut self.error {
+            error.hide_value();
+        }
+    }
+
     fn set_error(&mut self, error: Box<InputErrorParts>, from: fn() -> Cow<'static, str>) {
         self.error = Some(error.propagated(from, self.type_name));
     }
@@ -93,7 +100,7 @@ pub fn input_field<T: InputType>(fields: &mut InputFields, name: &str) -> Option
     match T::parse(fields.take(name)) {
         Ok(value) => Some(value),
         Err(error) => {
-            fields.set_error(error.parts, T::type_name);
+            fields.set_error(error.at_field(name).parts, T::type_name);
             None
         }
     }

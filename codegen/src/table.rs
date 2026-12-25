@@ -9,7 +9,11 @@ use proc_macro2::{Literal, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
 
-use crate::{Mode, utils::mentions, validators::Validators};
+use crate::{
+    Mode,
+    utils::mentions,
+    validators::{Check, Validators},
+};
 
 /// An argument of a resolver.
 pub struct Arg<'a> {
@@ -19,6 +23,7 @@ pub struct Arg<'a> {
     pub default: Option<TokenStream>,
     pub process_with: &'a Option<Expr>,
     pub validator: &'a Option<Validators>,
+    pub secret: bool,
 }
 
 impl Arg<'_> {
@@ -32,10 +37,19 @@ impl Arg<'_> {
             default,
             process_with,
             validator,
+            secret,
         } = self;
         let ident = &ident.ident;
-        let fail = quote! {
-            ::std::result::Result::Err(err) => return #crate_name::resolver_utils::#outcome::stop(err),
+        let stop = quote!(return #crate_name::resolver_utils::#outcome::stop(err));
+        let fail = if *secret {
+            quote! {
+                ::std::result::Result::Err(mut err) => {
+                    err.hide_value();
+                    #stop
+                }
+            }
+        } else {
+            quote!(::std::result::Result::Err(err) => #stop,)
         };
         let read = match default {
             Some(default) => quote! {
@@ -58,10 +72,11 @@ impl Arg<'_> {
             .map(|process| quote!(#process(&mut #ident);));
         let validators = match validator {
             Some(validators) => {
-                validators.create_validators(crate_name, quote!(&#ident), &|check| {
+                validators.create_validators(crate_name, quote!(&#ident), *secret, &|check| {
+                    let Check { result, complete } = check;
                     quote! {
-                        if let ::std::result::Result::Err(err) = #check {
-                            return #crate_name::resolver_utils::#outcome::fail(ctx.arg_error(#name, err));
+                        if let ::std::result::Result::Err(err) = #result {
+                            return #crate_name::resolver_utils::#outcome::fail(ctx.arg_error(#name, err #complete));
                         }
                     }
                 })

@@ -67,6 +67,10 @@ The error of a validator has a code, and the facts it is about in its extensions
 
 The `unit` is `BYTES` or `CHARACTERS`.
 
+If the value is inside of the argument, the extensions have the `path` to it, such as `["rows", 2, "name"]`. The error of a `list` validator also has the `index` of the item, unless the type is a set. The `path` beside the `message` is that of the field, as the specification says.
+
+The value of an argument or input field that is marked `secret` is not in the error: `<secret>` stands for it in the message, and there is no `actual`. This holds for all that is inside of it. What a `custom` validator says is up to you.
+
 ## Mistakes in a validator
 
 A validator that can refuse nothing, or everything, is an error of the macro: `min_length = 5, max_length = 3`, `multiple_of = 0`, or `list` with no validator for the items. So is one for a type it cannot check. For `minimum`, `maximum` and `multiple_of` on a scalar of your own, implement `validators::Number`.

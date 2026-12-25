@@ -4,6 +4,7 @@ use std::{any::type_name, borrow::Cow, fmt::Display};
 
 use crate::{
     InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
+    error::InputErrorParts,
     registry::{MetaType, MetaTypeId, Registry, Text, scalar_check},
     resolver_utils::Leaf,
 };
@@ -74,10 +75,11 @@ pub(crate) fn unreadable<N: NativeScalar, T: InputType>(
     why: &dyn Display,
     value: &Value,
 ) -> InputValueError<T> {
-    InputValueError::custom(format_args!(
-        "{why} in {}, expected {}",
-        crate::echo(value),
-        N::EXPECTED,
+    InputValueError::from_parts(InputErrorParts::about(
+        T::type_name,
+        &format_args!("{why} in "),
+        &crate::echo(value),
+        &format_args!(", expected {}", N::EXPECTED),
     ))
 }
 

@@ -423,6 +423,11 @@ What a crate that implements the traits of the library itself has to change:
   `TOO_FEW_ITEMS` or `VALUE_PATTERN_MISMATCH`. Its extensions have the `limit` and
   the `actual` value, the `unit` of a length, or the `pattern`. That of a `custom`
   validator keeps `BAD_USER_INPUT`.
+- An error about a value inside of an argument has the `path` to it in its
+  extensions, and that of a `list` validator the `index` of the item.
+- The value of a `secret` argument or input field is not in the error of a
+  validator, nor in one about reading it or about a variable that is used there:
+  the message has `<secret>` in its place, and there is no `actual`.
 - A response has at most 100 validation errors, which
   `SchemaBuilder::limit_validation_errors` changes, also for dynamic schemas. The
   validation stops at the next one, and the last error is then

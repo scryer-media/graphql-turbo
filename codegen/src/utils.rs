@@ -13,6 +13,7 @@ use crate::{
         TypeDirectiveLocation, Visible,
     },
     attrs::{self, FromMeta},
+    validators::Check,
 };
 
 #[derive(Debug)]
@@ -499,10 +500,14 @@ pub fn is_trait_object(ty: &Type) -> bool {
 }
 
 /// Returns a validator's error from an input object's `parse`.
-pub fn refuse(crate_name: &syn::Path, check: TokenStream) -> TokenStream {
+pub fn refuse(crate_name: &syn::Path, check: Check, field: Option<&str>) -> TokenStream {
+    let Check { result, complete } = check;
+    let field = field.map(|name| quote!(.at_field(#name)));
     quote! {
-        if let ::std::result::Result::Err(error) = #check {
-            return ::std::result::Result::Err(#crate_name::InputValueError::propagate(error));
+        if let ::std::result::Result::Err(error) = #result {
+            return ::std::result::Result::Err(
+                #crate_name::InputValueError::propagate(error #complete #field),
+            );
         }
     }
 }

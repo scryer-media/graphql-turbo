@@ -4,6 +4,7 @@ use std::{
     collections::BTreeMap,
     fmt::{self, Debug, Display, Formatter, Write},
     marker::PhantomData,
+    ops::Range,
     sync::Arc,
 };
 
@@ -74,6 +75,35 @@ struct Detail {
     locations: Vec<Pos>,
     path: Vec<PathSegment>,
     extensions: ErrorExtensionValues,
+    shown: Shown,
+}
+
+/// The bytes of a message that show a value of the request, if it does. For a
+/// value that turns out to be secret.
+pub(crate) type Shown = Option<Range<usize>>;
+
+/// Why a value was refused.
+pub(crate) struct Reason {
+    pub(crate) text: String,
+    pub(crate) shown: Shown,
+}
+
+/// What stands for a value that is secret.
+pub(crate) const SECRET: &str = "<secret>";
+
+/// Takes the value out of an error about it. The message is not changed if it is
+/// another one by now.
+pub(crate) fn hide_value(
+    message: &mut String,
+    shown: &mut Shown,
+    extensions: &mut ErrorExtensionValues,
+) {
+    if let Some(range) = shown.take()
+        && message.get(range.clone()).is_some()
+    {
+        message.replace_range(range, SECRET);
+    }
+    extensions.unset("actual");
 }
 
 /// The [`Detail`] of an error, if it has any.
@@ -87,6 +117,7 @@ impl Details {
             locations: Vec::new(),
             path: Vec::new(),
             extensions: ErrorExtensionValues(BTreeMap::new()),
+            shown: None,
         };
         self.0.as_deref().unwrap_or(&NONE)
     }
@@ -371,6 +402,13 @@ impl ServerError {
         self
     }
 
+    /// Takes the value of an argument that is secret out of the error about it.
+    #[doc(hidden)]
+    pub fn hide_value(&mut self) {
+        let detail = self.details.get_mut();
+        hide_value(&mut self.message, &mut detail.shown, &mut detail.extensions);
+    }
+
     /// Sets the `limit` that something is past, and the `actual` value where it
     /// is known.
     pub(crate) fn with_limit(self, limit: usize, actual: Option<usize>) -> Self {
@@ -473,6 +511,9 @@ pub(crate) struct InputErrorParts {
     reason: Option<usize>,
     code: ErrorCode,
     extensions: ErrorExtensionValues,
+    shown: Shown,
+    /// The way to the wrong part of the value, which begins with the last step.
+    path: Vec<PathSegment>,
 }
 
 impl InputErrorParts {
@@ -482,7 +523,18 @@ impl InputErrorParts {
             reason,
             code: ErrorCode::BadUserInput,
             extensions: ErrorExtensionValues::default(),
+            shown: None,
+            path: Vec::new(),
         })
+    }
+
+    /// Adds the step before those that are in the path.
+    pub(crate) fn push_step(&mut self, step: PathSegment) {
+        self.path.push(step);
+    }
+
+    pub(crate) fn hide_value(&mut self) {
+        hide_value(&mut self.message, &mut self.shown, &mut self.extensions);
     }
 
     pub(crate) fn expected_type(type_name: fn() -> Cow<'static, str>, actual: Value) -> Box<Self> {
@@ -491,6 +543,27 @@ impl InputErrorParts {
 
     pub(crate) fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<Self> {
         custom(type_name, msg)
+    }
+
+    /// Like [`custom`](Self::custom), for a message with `value` in the middle.
+    pub(crate) fn about(
+        type_name: fn() -> Cow<'static, str>,
+        before: &dyn Display,
+        value: &dyn Display,
+        after: &dyn Display,
+    ) -> Box<Self> {
+        let mut parts = custom(type_name, before);
+        parts.show(value, after);
+        parts
+    }
+
+    /// Goes on with the message.
+    fn show(&mut self, value: &dyn Display, after: &dyn Display) {
+        let start = self.message.len();
+        // A `Display` that fails leaves the message short.
+        let _ = write!(self.message, "{value}");
+        self.shown = Some(start..self.message.len());
+        let _ = write!(self.message, "{after}");
     }
 
     pub(crate) fn set_code(&mut self, code: ErrorCode) {
@@ -502,9 +575,15 @@ impl InputErrorParts {
     }
 
     /// Why the value was refused, if it says that, and the extensions.
-    pub(crate) fn into_reason(self) -> (Option<String>, ErrorExtensionValues) {
-        let reason = self.reason.and_then(|at| self.message.get(at..));
-        (reason.map(str::to_owned), self.extensions)
+    pub(crate) fn into_reason(self) -> (Option<Reason>, ErrorExtensionValues) {
+        let reason = self.reason.and_then(|at| {
+            let text = self.message.get(at..)?.to_owned();
+            let shown = self
+                .shown
+                .and_then(|shown| Some(shown.start.checked_sub(at)?..shown.end.checked_sub(at)?));
+            Some(Reason { text, shown })
+        });
+        (reason, self.extensions)
     }
 
     pub(crate) fn propagated(
@@ -583,6 +662,33 @@ impl<T: InputType> InputValueError<T> {
     pub fn into_server_error(self, pos: Pos) -> ServerError {
         input_server_error(*self.parts, pos)
     }
+
+    /// Says which item of `list` it is about.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn at_item<L: InputType>(mut self, _list: &L, index: usize) -> Self {
+        if L::HAS_ORDER {
+            self.parts.set_extension("index", index.into());
+            self.parts.push_step(PathSegment::Index(index));
+        }
+        self
+    }
+
+    /// Says which field of an input object it is about.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn at_field(mut self, name: &str) -> Self {
+        self.parts.push_step(PathSegment::Field(name.to_owned()));
+        self
+    }
+
+    /// Takes the value out of the error, which is about one that is secret.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn hide_value(mut self) -> Self {
+        self.parts.hide_value();
+        self
+    }
 }
 
 // The bodies of `InputValueError`'s constructors, outside the generic impl so
@@ -590,12 +696,10 @@ impl<T: InputType> InputValueError<T> {
 
 #[inline(never)]
 fn expected_type(type_name: fn() -> Cow<'static, str>, actual: Value) -> Box<InputErrorParts> {
-    let message = format!(
-        r#"Expected input type "{}", found {}."#,
-        type_name(),
-        crate::echo(&actual)
-    );
-    InputErrorParts::new(message, None)
+    let message = format!(r#"Expected input type "{}", found "#, type_name());
+    let mut parts = InputErrorParts::new(message, None);
+    parts.show(&crate::echo(&actual), &".");
+    parts
 }
 
 #[inline(never)]
@@ -609,7 +713,26 @@ fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputE
 
 #[inline(never)]
 pub(crate) fn input_server_error(parts: InputErrorParts, pos: Pos) -> ServerError {
-    ServerError::coded(parts.code, parts.message, Some(pos)).with_extensions(parts.extensions)
+    let InputErrorParts {
+        message,
+        code,
+        mut extensions,
+        shown,
+        path,
+        ..
+    } = parts;
+    if !path.is_empty() && extensions.get("path").is_none() {
+        let steps = path.into_iter().rev().map(|step| match step {
+            PathSegment::Field(name) => Value::from(name),
+            PathSegment::Index(index) => Value::from(index),
+        });
+        extensions.set("path", Value::List(steps.collect()));
+    }
+    let mut err = ServerError::coded(code, message, Some(pos)).with_extensions(extensions);
+    if shown.is_some() {
+        err.details.get_mut().shown = shown;
+    }
+    err
 }
 
 impl<T: InputType, E: Display> From<E> for InputValueError<T> {

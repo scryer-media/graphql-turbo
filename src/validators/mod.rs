@@ -23,15 +23,28 @@ pub use self::regex::{Pattern, PatternError, PatternErrorKind, regex};
 
 type TypeName = fn() -> Cow<'static, str>;
 
+/// What the error of a validator says.
+enum Message<'a> {
+    /// Something about the value that is in the middle.
+    Value(&'a dyn Display, &'a dyn Display, &'a dyn Display),
+    /// Nothing that tells the value.
+    Without(&'a dyn Display),
+}
+
 /// The error of a validator. Compiled once, and not for each type.
 #[cold]
 fn refuse(
     type_name: TypeName,
     code: ErrorCode,
-    message: &dyn Display,
+    message: Message<'_>,
     facts: impl IntoIterator<Item = (&'static str, Value)>,
 ) -> Box<InputErrorParts> {
-    let mut parts = InputErrorParts::custom(type_name, message);
+    let mut parts = match message {
+        Message::Value(before, value, after) => {
+            InputErrorParts::about(type_name, before, value, after)
+        }
+        Message::Without(message) => InputErrorParts::custom(type_name, message),
+    };
     parts.set_code(code);
     for (name, value) in facts {
         parts.set_extension(name, value);

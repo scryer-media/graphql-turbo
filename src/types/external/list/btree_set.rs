@@ -8,6 +8,8 @@ use crate::{
 impl<T: InputType + Ord> InputType for BTreeSet<T> {
     type RawValueType = Self;
 
+    const HAS_ORDER: bool = false;
+
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)
     }

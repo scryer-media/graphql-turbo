@@ -136,15 +136,17 @@ pub fn generate(object_args: &args::OneofObject, mode: Mode) -> GeneratorResult<
                 .validator
                 .clone()
                 .unwrap_or_default()
-                .create_validators(&crate_name, quote!(&value), &|check| {
-                    refuse(&crate_name, check)
+                .create_validators(&crate_name, quote!(&value), variant.secret, &|check| {
+                    refuse(&crate_name, check, Some(&field_name))
                 });
+            let hide = variant.secret.then(|| quote!(__fields.hide_value();));
 
             parse_item.push(quote! {
                 if __fields.only(#field_name) {
                     let ::std::option::Option::Some(value): ::std::option::Option<#ty> =
                         #crate_name::resolver_utils::input_field(&mut __fields, #field_name)
                     else {
+                        #hide
                         return __fields.fail();
                     };
                     #validators

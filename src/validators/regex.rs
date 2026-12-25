@@ -6,7 +6,7 @@ use std::{
 
 use regex::Regex;
 
-use super::refuse;
+use super::{Message, refuse};
 use crate::{ErrorCode, InputType, InputValueError, error::InputErrorParts};
 
 /// A regular expression that is compiled once.
@@ -85,13 +85,15 @@ impl Pattern {
             Ok(_) => Err(refuse(
                 type_name,
                 ErrorCode::ValuePatternMismatch,
-                &format_args!("value doesn't match expected format '{pattern}'"),
+                Message::Without(&format_args!(
+                    "value doesn't match expected format '{pattern}'"
+                )),
                 [("pattern", pattern.into())],
             )),
             Err(err) => Err(refuse(
                 type_name,
                 ErrorCode::InternalServerError,
-                &format_args!("the pattern '{pattern}' is not valid{err}"),
+                Message::Without(&format_args!("the pattern '{pattern}' is not valid{err}")),
                 [],
             )),
         }

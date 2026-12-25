@@ -67,6 +67,10 @@ impl Query {
 
 `unit` 是 `BYTES` 或 `CHARACTERS`。
 
+如果出错的值在参数的内部，扩展中会有指向它的 `path`，例如 `["rows", 2, "name"]`。`list` 校验器的错误还有该成员的 `index`，除非类型是集合。与 `message` 并列的 `path` 则按照规范是字段的路径。
+
+标记为 `secret` 的参数或输入字段，其值不会出现在错误中：消息里以 `<secret>` 代替，并且没有 `actual`。这也适用于它内部的所有值。`custom` 校验器说什么由你决定。
+
 ## 校验器中的错误
 
 什么都不拒绝或拒绝一切的校验器是宏的编译错误：`min_length = 5, max_length = 3`、`multiple_of = 0`，或没有成员校验器的 `list`。用在无法校验的类型上也是编译错误。要在自己的标量上使用 `minimum`、`maximum` 和 `multiple_of`，请实现 `validators::Number`。

@@ -1,6 +1,6 @@
 use std::ops::Deref;
 
-use super::refuse;
+use super::{Message, refuse};
 use crate::{ErrorCode, InputType, InputValueError, error::InputErrorParts};
 
 /// What is counted.
@@ -50,7 +50,11 @@ fn wrong_length(
     refuse(
         type_name,
         code,
-        &format_args!("the {what} length is {actual}, must be {words} than or equal to {limit}"),
+        Message::Value(
+            &format_args!("the {what} length is "),
+            &actual,
+            &format_args!(", must be {words} than or equal to {limit}"),
+        ),
         facts.into_iter().flatten(),
     )
 }
