@@ -732,12 +732,15 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 | `chrono::NaiveDate` | `NaiveDate` | `Date` |
 | `chrono::NaiveTime` | `NaiveTime` | `LocalTime` |
 | `jiff::civil::Time` | `Time` | `LocalTime` |
+| `jiff::Span` | `Duration` | `Span` |
 
 `Date`参数由四位数的年份、两位数的月份和两位数的日组成。`LocalTime`参数必须包含秒，小数点后最多九位，不接受闰秒。
 
 `bytes::Bytes`是 base64 文本，不再是数字列表，现在也可以作为参数发送。
 
 `chrono::Duration`的文本包含天、小时和分钟：是`PT1H30M`而不是`PT5400S`。参数中的年和月会被拒绝，响应中的负值是其字段的错误。
+
+`jiff::Span`保留年和月，名称改为`Span`。参数是 ISO 8601 格式，例如`P1Y2M`，不再接受`1 year 2 months`这样的文本。如果没有年、月或负值，请返回`jiff::SignedDuration`，它是`Duration`。
 
 `use graphql_turbo::*`现在包含`DateTime`、`Date`、`LocalTime`、`Duration`、`Uuid`、`Long`和`Bytes`。按名称导入的类型（如`use chrono::DateTime`）优先于它。两个通配符导入无法决定使用哪一个，编译器会报错。
 

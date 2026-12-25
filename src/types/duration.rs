@@ -18,7 +18,8 @@ const WEEK: u64 = 7 * DAY;
 /// starts: `P1DT2H30M`. Weeks, `P2W`, are read too. Years and months, which are
 /// not always as long, and a negative one are refused. No feature has to be
 /// turned on for it. [`std::time::Duration`] is the same scalar, and is converted
-/// with `From`. So is the type of `chrono`, with the feature `chrono-duration`.
+/// with `From`. So are the type of `chrono`, with the feature `chrono-duration`,
+/// and the `SignedDuration` of `jiff`, with `TryFrom`.
 ///
 /// Only seconds have a fraction, of up to nine digits. A part may be more than the
 /// next one holds, as in `PT90M`. It is written as `PT1H30M`: the largest parts
@@ -246,4 +247,56 @@ impl ScalarType for std::time::Duration {
     }
 
     returned_short!(Duration, Duration);
+}
+
+/// Another type that is the scalar, with a `TryFrom` each way. A negative one is
+/// an error at its field.
+#[cfg(any(feature = "chrono-duration", feature = "jiff"))]
+macro_rules! signed_duration {
+    ($ty:ty) => {
+        $crate::types::native::native_scalar!($ty as $crate::Duration);
+
+        impl $crate::ScalarType for $ty {
+            fn parse(value: $crate::Value) -> $crate::InputValueResult<Self> {
+                $crate::types::native::parse_text::<$crate::Duration, _, _>(&value, |text| {
+                    $crate::Duration::parse(text)?.try_into()
+                })
+            }
+
+            fn to_value(&self) -> $crate::Value {
+                self.try_to_value(None).unwrap_or_default()
+            }
+
+            fn try_to_value(&self, _name: Option<&str>) -> $crate::Result<$crate::Value> {
+                Ok($crate::Duration::try_from(*self)?.into())
+            }
+
+            fn scalar_view(&self) -> $crate::resolver_utils::View<'_> {
+                $crate::types::duration::signed_view((*self).try_into())
+            }
+
+            fn into_scalar_returned<'a>(
+                self,
+                _name: Option<&str>,
+            ) -> $crate::resolver_utils::Returned<'a> {
+                $crate::resolver_utils::Returned::view($crate::types::duration::signed_view(
+                    self.try_into(),
+                ))
+            }
+        }
+    };
+}
+#[cfg(any(feature = "chrono-duration", feature = "jiff"))]
+pub(crate) use signed_duration;
+
+#[cfg(any(feature = "chrono-duration", feature = "jiff"))]
+pub(crate) fn signed_view(
+    value: Result<Duration, DurationError>,
+) -> crate::resolver_utils::View<'static> {
+    use crate::{resolver_utils::View, types::ShortScalar};
+
+    match value {
+        Ok(value) => View::short(ShortScalar::Duration(value)),
+        Err(err) => View::error(crate::Error::from(err)),
+    }
 }

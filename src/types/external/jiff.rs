@@ -1,13 +1,17 @@
 use jiff::{
-    Span, Timestamp, Zoned,
+    SignedDuration, Span, Timestamp, Zoned,
     civil::{Date, Time},
+    fmt::temporal::SpanParser,
     tz::{Offset, TimeZone},
 };
 
 use crate::{
-    DateError, DateTimeError, InputValueError, InputValueResult, JsonWriter, LocalTime,
-    LocalTimeError, Scalar, ScalarType, Value,
-    types::native::{native_scalar, parse_as},
+    DateError, DateTimeError, DurationError, InputValueError, InputValueResult, JsonWriter,
+    LocalTime, LocalTimeError, Scalar, ScalarType, Value,
+    types::{
+        duration::signed_duration,
+        native::{native_scalar, parse_as},
+    },
 };
 
 /// The `printf`-style format string for serializing [`Date`].
@@ -171,15 +175,43 @@ impl ScalarType for Zoned {
     }
 }
 
+/// If it is not negative.
+impl TryFrom<SignedDuration> for crate::Duration {
+    type Error = DurationError;
+
+    fn try_from(value: SignedDuration) -> Result<Self, Self::Error> {
+        value
+            .try_into()
+            .map(Self)
+            .map_err(|_| DurationError::Negative)
+    }
+}
+
+impl TryFrom<crate::Duration> for SignedDuration {
+    type Error = DurationError;
+
+    fn try_from(value: crate::Duration) -> Result<Self, Self::Error> {
+        value.0.try_into().map_err(|_| DurationError::OutOfRange)
+    }
+}
+
+signed_duration!(SignedDuration);
+
+/// Reads ISO 8601, and not the other text that `jiff` has for a span.
+static SPAN: SpanParser = SpanParser::new();
+
+/// A span of time in years, months, weeks, days, hours, minutes and seconds, in
+/// the format of ISO 8601, such as `P1Y2M10DT2H30M`. How long it is may depend
+/// on when it starts. It may be negative: `-P1M`.
 #[Scalar(
     internal,
-    name = "Duration",
-    specified_by_url = "https://en.wikipedia.org/wiki/ISO_8601#Durations"
+    name = "Span",
+    specified_by_url = "https://scalars.graphql.org/chillicream/duration.html"
 )]
 impl ScalarType for Span {
     fn parse(value: Value) -> InputValueResult<Self> {
         match &value {
-            Value::String(s) => Ok(s.parse()?),
+            Value::String(s) => Ok(SPAN.parse_span(s)?),
             _ => Err(InputValueError::expected_type(value)),
         }
     }
@@ -267,6 +299,18 @@ mod tests {
             let value = Value::String(value.to_string());
             let parsed = <Span as ScalarType>::parse(value).unwrap();
             assert_eq!(parsed.fieldwise(), expected.fieldwise());
+        }
+    }
+
+    #[test]
+    fn a_span_is_iso_8601() {
+        for text in ["-PT15M", "P2Y3M1W4DT5H6M7.008S"] {
+            let span = <Span as ScalarType>::parse(text.into()).unwrap();
+            assert_eq!(span.to_value(), Value::from(text));
+        }
+        // `jiff` itself reads the first two.
+        for text in ["1 year 2 months", "2h30m", "", "90", "01:00:00"] {
+            assert!(<Span as ScalarType>::parse(text.into()).is_err(), "{text}");
         }
     }
 

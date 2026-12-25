@@ -732,12 +732,15 @@ A date and a time on their own have one name and one format each, too. For clien
 | `chrono::NaiveDate` | `NaiveDate` | `Date` |
 | `chrono::NaiveTime` | `NaiveTime` | `LocalTime` |
 | `jiff::civil::Time` | `Time` | `LocalTime` |
+| `jiff::Span` | `Duration` | `Span` |
 
 An argument of `Date` has a year of four digits, a month and a day of two. One of `LocalTime` has seconds, at most nine digits after the point, and no leap second.
 
 A `bytes::Bytes` is base64 text, and no longer a list of numbers. An argument of it can be sent now.
 
 A `chrono::Duration` is written with days, hours and minutes: `PT1H30M` and not `PT5400S`. Years and months in an argument are refused, and a negative one in a response is an error at its field.
+
+A `jiff::Span` keeps its years and months, under the name `Span`. An argument is ISO 8601, such as `P1Y2M`, and no longer text such as `1 year 2 months`. If your spans have no years, months or negative values, return `jiff::SignedDuration`, which is a `Duration`.
 
 `use graphql_turbo::*` now has a `DateTime`, a `Date`, a `LocalTime`, a `Duration`, a `Uuid`, a `Long` and a `Bytes`. One that is imported by its name, as in `use chrono::DateTime`, takes its place. Two glob imports do not decide which is meant, and the compiler says so.
 

@@ -116,7 +116,7 @@ assert_eq!(response.data, value!({ "twice": "PT1H30M1S" }));
 
 参数由 24 小时的天、小时、分钟和秒组成，如`P1DT2H30M`，或者只有周，如`P2W`。只有秒可以带小数，最多九位。年和月的长度不固定，因此会被拒绝，负的时长也会被拒绝。
 
-启用`chrono-duration`特性后，`chrono`的`Duration`是同一个标量，负值是其字段的错误。`jiff`的`Span`包含年和月，是另一个同名的标量：不要在一个模式中同时使用两者。在动态模式中使用`TypeRef::DURATION`。
+启用`chrono-duration`特性后，`chrono`的`Duration`是同一个标量，`jiff`的`SignedDuration`也是。负值是其字段的错误。`jiff`的`Span`可以包含年和月，也可以为负，是单独的标量`Span`：`P1Y2M10DT2H30M`。在动态模式中使用`TypeRef::DURATION`。
 
 ## UUID
 

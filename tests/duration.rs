@@ -122,6 +122,22 @@ impl Query {
     async fn negative(&self) -> Option<chrono::Duration> {
         Some(chrono::Duration::seconds(-1))
     }
+
+    #[cfg(feature = "jiff")]
+    async fn jiff(&self, value: jiff::SignedDuration) -> jiff::SignedDuration {
+        value
+    }
+
+    #[cfg(feature = "jiff")]
+    async fn before(&self) -> Option<jiff::SignedDuration> {
+        Some(jiff::SignedDuration::from_nanos(-1))
+    }
+
+    /// Not the same scalar, and may be in the same schema.
+    #[cfg(feature = "jiff")]
+    async fn span(&self, value: jiff::Span) -> jiff::Span {
+        value
+    }
 }
 
 #[tokio::test]
@@ -139,6 +155,18 @@ async fn a_schema_has_the_scalar_once() {
 
         // More than the type has.
         let query = r#"{ chrono(value: "P213503982334601D") }"#;
+        let response = schema.execute(query).await;
+        assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+    }
+    if cfg!(feature = "jiff") {
+        fields.push("jiff");
+        let query = r#"{ before span(value: "P1Y2M") }"#;
+        let response = schema.execute(query).await;
+        assert_eq!(response.data, value!({ "before": null, "span": "P1Y2M" }));
+        assert_eq!(response.errors[0].message, "a negative duration");
+        assert_eq!(sdl.matches("scalar Span ").count(), 1, "{sdl}");
+
+        let query = r#"{ jiff(value: "P213503982334601D") }"#;
         let response = schema.execute(query).await;
         assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
     }
