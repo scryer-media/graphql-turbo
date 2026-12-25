@@ -41,7 +41,6 @@ pub fn generate(enum_args: &args::Enum, mode: Mode) -> GeneratorResult<TokenStre
 
     let mut enum_items = Vec::new();
     let mut enum_names = Vec::new();
-    let mut items = Vec::new();
     let mut schema_enum_items = Vec::new();
     let mut schema_enum_directives = Vec::new();
     // The static table's values, `None` once one cannot be static.
@@ -76,12 +75,6 @@ pub fn generate(enum_args: &args::Enum, mode: Mode) -> GeneratorResult<TokenStre
 
         enum_items.push(item_ident);
         enum_names.push(gql_item_name.clone());
-        items.push(quote! {
-            #crate_name::resolver_utils::EnumItem {
-                name: #gql_item_name,
-                value: #ident::#item_ident,
-            }
-        });
 
         let visible = visible_fn(&variant.visible);
         let description = match &item_desc {
@@ -309,17 +302,28 @@ pub fn generate(enum_args: &args::Enum, mode: Mode) -> GeneratorResult<TokenStre
         ),
     };
 
+    // Without numbers of their own, the variants count from 0 like the names.
+    let name = if e.iter().any(|variant| variant.numbered) {
+        quote! {
+            match self {
+                #(#ident::#enum_items => #enum_names,)*
+            }
+        }
+    } else {
+        quote!(#crate_name::resolver_utils::enum_name(
+            <Self as #crate_name::resolver_utils::EnumType>::NAMES,
+            self as ::std::primitive::usize,
+        ))
+    };
+
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
         impl #crate_name::resolver_utils::EnumType for #ident {
-            fn items() -> &'static [#crate_name::resolver_utils::EnumItem<#ident>] {
-                &[#(#items),*]
-            }
+            const NAMES: &'static [&'static ::std::primitive::str] = &[ #(#enum_names),* ];
+            const VALUES: &'static [Self] = &[ #(#ident::#enum_items),* ];
 
             fn name(self) -> &'static ::std::primitive::str {
-                match self {
-                    #(#ident::#enum_items => #enum_names,)*
-                }
+                #name
             }
         }
 

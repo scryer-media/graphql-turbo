@@ -26,8 +26,7 @@ pub use field_return::*;
 pub(crate) use fields::{Root, resolve_object};
 #[doc(hidden)]
 pub use input::{
-    InputFields, InputValues, input_field, input_fields, input_flatten, input_values, put_field,
-    put_flatten,
+    InputFieldValue, InputFields, input_field, input_flatten, input_object, input_object_value,
 };
 pub(crate) use object::find_entity_params;
 #[doc(hidden)]

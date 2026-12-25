@@ -499,10 +499,11 @@ pub fn is_trait_object(ty: &Type) -> bool {
 }
 
 /// Returns a validator's error from an input object's `parse`.
-pub fn refuse(crate_name: &syn::Path, check: TokenStream) -> TokenStream {
+pub fn refuse(check: TokenStream) -> TokenStream {
     quote! {
         if let ::std::result::Result::Err(error) = #check {
-            return ::std::result::Result::Err(#crate_name::InputValueError::propagate(error));
+            __fields.refuse(error);
+            return ::std::option::Option::None;
         }
     }
 }

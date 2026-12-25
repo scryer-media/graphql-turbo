@@ -59,6 +59,31 @@ macro_rules! resolvers {
 resolvers!(Called {});
 resolvers!(Later { ready(()).await; });
 
+#[derive(Enum, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    New,
+    Open,
+    Waiting,
+    Done,
+}
+
+/// A row that a client sends.
+#[derive(InputObject)]
+struct Sent {
+    a: i32,
+    #[graphql(validator(max_length = 100))]
+    b: String,
+    c: bool,
+    d: f64,
+    e: Option<i32>,
+    #[graphql(default)]
+    f: String,
+    g: Vec<i64>,
+    h: Option<String>,
+    kind: Kind,
+    other: Option<Kind>,
+}
+
 struct Lists {
     held: Vec<Held>,
     called: Vec<Called>,
@@ -77,6 +102,10 @@ impl Lists {
 
     async fn later(&self) -> &Vec<Later> {
         &self.later
+    }
+
+    async fn sent(&self, rows: Vec<Sent>) -> usize {
+        black_box(rows).len()
     }
 }
 
@@ -157,4 +186,23 @@ fn main() {
             assert!(response.is_ok());
         });
     }
+
+    let sent: Vec<Value> = (0..100)
+        .map(|_| {
+            value!({
+                "a": 1, "b": "hello world", "c": true, "d": 1.5, "e": 7, "g": [1, 2, 3],
+                "h": "text", "kind": "DONE", "other": "OPEN",
+            })
+        })
+        .collect();
+    let mut variables = Variables::default();
+    variables.insert(Name::new("rows"), Value::List(sent));
+    measure("sent", 1000, || {
+        let request = Request::new("query($rows: [Sent!]!) { sent(rows: $rows) }");
+        let response = schema
+            .execute(request.variables(variables.clone()))
+            .now_or_never()
+            .unwrap();
+        assert!(response.is_ok(), "{:?}", response.errors);
+    });
 }

@@ -50,7 +50,8 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
     let desc = get_rustdoc(&object_args.attrs)?.map(|docs| some_text(Some(&docs)));
 
     let mut get_fields = Vec::new();
-    let mut put_fields = Vec::new();
+    let mut value_names = Vec::new();
+    let mut value_fields = Vec::new();
     let mut fields = Vec::new();
     let mut schema_fields = Vec::new();
     let mut flatten_fields = Vec::new();
@@ -68,9 +69,7 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
         .fields
         .iter()
         .any(|field| field.flatten && !(field.skip || field.skip_input));
-    let fail = quote! {
-        return __fields.fail()
-    };
+    let fail = quote!(return ::std::option::Option::None);
     let mut reads = false;
 
     for field in &s.fields {
@@ -100,9 +99,7 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
             .validator
             .clone()
             .unwrap_or_default()
-            .create_validators(&crate_name, quote!(&#ident), &|check| {
-                refuse(&crate_name, check)
-            });
+            .create_validators(&crate_name, quote!(&#ident), &refuse);
 
         if field.flatten {
             static_fields = None;
@@ -127,16 +124,15 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
 
             get_fields.push(quote! {
                 let ::std::option::Option::Some(#mutable #ident) #annotation =
-                    #crate_name::resolver_utils::input_flatten(&mut __fields) else { #fail };
+                    #crate_name::resolver_utils::input_flatten(__fields) else { #fail };
                 #process_with
                 #validators
             });
 
             fields.push(quote!(#ident));
 
-            put_fields.push(quote! {
-                #crate_name::resolver_utils::put_flatten(&mut __values, &self.#ident);
-            });
+            value_names.push(quote!(::std::option::Option::None));
+            value_fields.push(ident);
             continue;
         }
 
@@ -181,7 +177,7 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
             get_fields.push(quote! {
                 let #ident: #ty = if __fields.given(#name) {
                     let ::std::option::Option::Some(#mutable #ident) =
-                        #crate_name::resolver_utils::input_field(&mut __fields, #name) else { #fail };
+                        #crate_name::resolver_utils::input_field(__fields, #name) else { #fail };
                     #process_with
                     #ident
                 } else {
@@ -192,15 +188,14 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
         } else {
             get_fields.push(quote! {
                 let ::std::option::Option::Some(#mutable #ident) #annotation =
-                    #crate_name::resolver_utils::input_field(&mut __fields, #name) else { #fail };
+                    #crate_name::resolver_utils::input_field(__fields, #name) else { #fail };
                 #process_with
                 #validators
             });
         }
 
-        put_fields.push(quote! {
-            #crate_name::resolver_utils::put_field(&mut __values, #name, &self.#ident);
-        });
+        value_names.push(quote!(::std::option::Option::Some(#name)));
+        value_fields.push(ident);
 
         fields.push(quote!(#ident));
     }
@@ -221,7 +216,8 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
         .map(|expr| {
             quote! {
                 if let ::std::result::Result::Err(error) = #crate_name::CustomValidator::check(&#expr, &obj) {
-                    return ::std::result::Result::Err(error);
+                    __fields.reject(error);
+                    #fail;
                 }
             }
         });
@@ -229,22 +225,20 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
     let parse_body = match mode {
         Mode::SchemaOnly => quote!(#crate_name::resolver_utils::schema_only_input()),
         Mode::Full => quote! {
-            let mut __fields = #crate_name::resolver_utils::input_fields(
-                value,
-                <Self as #crate_name::InputType>::type_name,
-                #keep_values,
-            );
-            #check
-            #(#get_fields)*
-            let obj = Self { #(#fields),* };
-            #obj_validator
-            ::std::result::Result::Ok(obj)
+            #crate_name::resolver_utils::input_object(value, #keep_values, |__fields| {
+                #check
+                #(#get_fields)*
+                let obj = Self { #(#fields),* };
+                #obj_validator
+                ::std::option::Option::Some(obj)
+            })
         },
     };
     let to_value_body = quote! {
-        let mut __values = #crate_name::resolver_utils::input_values();
-        #(#put_fields)*
-        __values.finish()
+        #crate_name::resolver_utils::input_object_value(
+            &[ #(#value_names),* ],
+            &[ #(&self.#value_fields),* ],
+        )
     };
 
     let mut input_object_builder = Vec::new();

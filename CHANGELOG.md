@@ -108,6 +108,12 @@ Changes made to that work since are listed in the sections below.
   lines, and the instructions that rustc 1.97.1 takes for it from 24.9 to 7.7
   billion on an Apple M5. Everything but introspection is refused with the new
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
+  An enum with `remote` has no conversions then, and the type is not named.
+- Enums are read from tables, and the code for the fields of an input object is
+  shorter. A crate of 100 enums and 100 input objects of 8 fields compiles to
+  369,408 bytes instead of 467,340 in a debug build with rustc 1.97.1. Requests
+  take as many instructions as before.
+- The book has a chapter on compile time.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
   are gone.
@@ -146,7 +152,8 @@ What a crate that implements the traits of the library itself has to change:
   `edges()` and `page_info()`. Read the fields of the structs.
 - `SubscriptionType::create_field_stream` is replaced by `subscribe`, which only
   calls the resolver. The library makes the responses.
-- `resolver_utils::EnumType` has a `name`, and `enum_name_of` is removed.
+- `resolver_utils::EnumType` has the tables `NAMES` and `VALUES` in place of
+  `items`, and a `name`. `EnumItem` and `enum_name_of` are removed.
 
 ### Features and dependencies
 

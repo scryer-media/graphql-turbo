@@ -1,6 +1,7 @@
 //! What the input object derives share: reading an object's fields and writing
-//! them back. Only `input_field`, `input_flatten`, `put_field` and
-//! `put_flatten` are compiled per field type, and none per input object.
+//! them back. Of these functions, `input_object` is compiled per input object, and
+//! `input_field`, `input_flatten`, `InputFields::refuse` and the methods of
+//! `InputFieldValue` per type of field.
 
 use std::borrow::Cow;
 
@@ -19,9 +20,22 @@ pub struct InputFields {
     error: Option<Box<InputErrorParts>>,
 }
 
-/// Starts reading `value` as the input object `type_name`.
+/// Reads `value` as the input object `T`. `read` returns nothing only when it has
+/// left an error, or when the object itself is what is wrong.
 #[doc(hidden)]
-pub fn input_fields(
+pub fn input_object<T: InputType>(
+    value: Option<Value>,
+    keep: bool,
+    read: impl FnOnce(&mut InputFields) -> Option<T>,
+) -> InputValueResult<T> {
+    let mut fields = input_fields(value, T::type_name, keep);
+    match read(&mut fields) {
+        Some(object) => Ok(object),
+        None => Err(InputValueError::from_parts(fields.into_error())),
+    }
+}
+
+fn input_fields(
     value: Option<Value>,
     type_name: fn() -> Cow<'static, str>,
     keep: bool,
@@ -58,10 +72,14 @@ impl InputFields {
         self.error.is_some()
     }
 
-    /// The error, for the input object `T`. Without one the object itself is
-    /// what is wrong.
-    pub fn fail<T>(self) -> InputValueResult<T> {
-        Err(InputValueError::from_parts(self.into_error()))
+    /// Leaves what a validator says of a field.
+    pub fn refuse<T: InputType>(&mut self, error: InputValueError<T>) {
+        self.set_error(error.parts, T::type_name);
+    }
+
+    /// Leaves what a validator says of the object.
+    pub fn reject<T>(&mut self, error: InputValueError<T>) {
+        self.error = Some(error.parts);
     }
 
     fn into_error(self) -> Box<InputErrorParts> {
@@ -84,7 +102,7 @@ impl InputFields {
     }
 }
 
-/// Reads a field. `None` after an error, which [`InputFields::fail`] returns.
+/// Reads a field. `None` after an error, which [`input_object`] returns.
 #[doc(hidden)]
 pub fn input_field<T: InputType>(fields: &mut InputFields, name: &str) -> Option<T> {
     if fields.failed() {
@@ -114,49 +132,36 @@ pub fn input_flatten<T: InputType>(fields: &mut InputFields) -> Option<T> {
     }
 }
 
-/// An input object's value that is being made.
+/// The value of an input object with these fields, or the first error. A field
+/// without a name is a flattened one, whose own fields are added.
+///
+/// The fields are in a table, so an input object has no code for each.
 #[doc(hidden)]
-pub struct InputValues(crate::Result<IndexMap<Name, Value>>);
-
-/// Starts an input object's value.
-#[doc(hidden)]
-pub fn input_values() -> InputValues {
-    InputValues(Ok(IndexMap::default()))
-}
-
-impl InputValues {
-    /// The value with every field added so far, or the first error.
-    pub fn finish(self) -> crate::Result<Value> {
-        self.0.map(Value::Object)
-    }
-
-    fn put(&mut self, name: &str, value: crate::Result<Value>) {
-        match (&mut self.0, value) {
-            (Ok(values), Ok(value)) => {
+pub fn input_object_value(
+    names: &[Option<&'static str>],
+    fields: &[&dyn InputFieldValue],
+) -> crate::Result<Value> {
+    let mut values = IndexMap::with_capacity_and_hasher(names.len(), Default::default());
+    for (name, field) in names.iter().zip(fields) {
+        match (name, field.field_value()?) {
+            (Some(name), value) => {
                 values.insert(Name::new(name), value);
             }
-            (Ok(_), Err(err)) => self.0 = Err(err),
-            (Err(_), _) => {}
+            (None, Value::Object(more)) => values.extend(more),
+            (None, _) => {}
         }
     }
+    Ok(Value::Object(values))
+}
 
-    fn extend(&mut self, value: crate::Result<Value>) {
-        match (&mut self.0, value) {
-            (Ok(values), Ok(Value::Object(more))) => values.extend(more),
-            (Ok(_), Err(err)) => self.0 = Err(err),
-            _ => {}
-        }
+/// A field that [`input_object_value`] reads.
+#[doc(hidden)]
+pub trait InputFieldValue {
+    fn field_value(&self) -> crate::Result<Value>;
+}
+
+impl<T: InputType> InputFieldValue for T {
+    fn field_value(&self) -> crate::Result<Value> {
+        self.to_value()
     }
-}
-
-/// Adds a field's value.
-#[doc(hidden)]
-pub fn put_field<T: InputType>(values: &mut InputValues, name: &str, value: &T) {
-    values.put(name, value.to_value());
-}
-
-/// Adds the fields of a flattened field's value.
-#[doc(hidden)]
-pub fn put_flatten<T: InputType>(values: &mut InputValues, value: &T) {
-    values.extend(value.to_value());
 }

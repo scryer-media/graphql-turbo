@@ -1082,3 +1082,92 @@ pub async fn test_inputobject_generic_with_name_type() {
         "IntGenericInput"
     );
 }
+
+/// The first field that is wrong is what the error says, also when it is a validator
+/// that finds it, and an object without fields to read has to be one.
+#[test]
+fn first_error_of_an_input_object() {
+    #[derive(InputObject, Debug)]
+    #[graphql(validator = "Together")]
+    struct Range {
+        #[graphql(validator(minimum = 1))]
+        from: i32,
+        #[graphql(default = 5)]
+        to: i32,
+    }
+
+    struct Together;
+
+    impl CustomValidator<Range> for Together {
+        fn check(&self, range: &Range) -> Result<(), InputValueError<Range>> {
+            if range.from > range.to {
+                Err(InputValueError::custom("backwards").with_extension("code", "BACKWARDS"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[derive(InputObject, Debug)]
+    struct Nothing {
+        #[graphql(skip)]
+        _unread: i32,
+    }
+
+    let message = |value: Value| {
+        let error = Range::parse(Some(value)).unwrap_err();
+        error.into_server_error(Pos::default())
+    };
+    let range = Range::parse(Some(value!({ "from": 5 }))).unwrap();
+    assert_eq!((range.from, range.to), (5, 5));
+    assert_eq!(
+        message(value!({ "from": 0, "to": "x" })).message,
+        r#"Failed to parse "Int": the value is 0, must be greater than or equal to 1 (occurred while parsing "Range")"#
+    );
+    assert_eq!(
+        message(value!({ "to": "x" })).message,
+        r#"Expected input type "Int", found null. (occurred while parsing "Range")"#
+    );
+    let backwards = message(value!({ "from": 9 }));
+    assert_eq!(backwards.message, r#"Failed to parse "Range": backwards"#);
+    assert_eq!(
+        backwards.extensions().get("code"),
+        Some(&Value::from("BACKWARDS"))
+    );
+    assert!(Nothing::parse(Some(value!({}))).is_ok());
+    assert!(Nothing::parse(Some(value!(1))).is_err());
+}
+
+/// The value of an input object has the fields of a flattened one among its own, and
+/// is an error if one of them is.
+#[test]
+fn value_of_an_input_object() {
+    #[derive(InputObject)]
+    struct Inner {
+        b: Option<f64>,
+    }
+
+    #[derive(InputObject)]
+    struct Outer {
+        a: i32,
+        #[graphql(flatten)]
+        inner: Inner,
+        #[graphql(name = "last")]
+        c: Vec<bool>,
+    }
+
+    let value = |b| {
+        let inner = Inner { b };
+        let c = vec![true];
+        Outer { a: 1, inner, c }.to_value()
+    };
+    assert_eq!(
+        value(Some(2.5)).unwrap(),
+        value!({ "a": 1, "b": 2.5, "last": [true] })
+    );
+    assert_eq!(
+        value(None).unwrap(),
+        value!({ "a": 1, "b": null, "last": [true] })
+    );
+    assert!(value(Some(f64::NAN)).is_err());
+}

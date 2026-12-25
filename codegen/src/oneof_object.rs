@@ -135,26 +135,22 @@ pub fn generate(object_args: &args::OneofObject, mode: Mode) -> GeneratorResult<
                 .validator
                 .clone()
                 .unwrap_or_default()
-                .create_validators(&crate_name, quote!(&value), &|check| {
-                    refuse(&crate_name, check)
-                });
+                .create_validators(&crate_name, quote!(&value), &refuse);
 
             parse_item.push(quote! {
                 if __fields.only(#field_name) {
                     let ::std::option::Option::Some(value): ::std::option::Option<#ty> =
-                        #crate_name::resolver_utils::input_field(&mut __fields, #field_name)
+                        #crate_name::resolver_utils::input_field(__fields, #field_name)
                     else {
-                        return __fields.fail();
+                        return ::std::option::Option::None;
                     };
                     #validators
-                    return ::std::result::Result::Ok(Self::#enum_name(value));
+                    return ::std::option::Option::Some(Self::#enum_name(value));
                 }
             });
 
             put_fields.push(quote! {
-                Self::#enum_name(value) => {
-                    #crate_name::resolver_utils::put_field(&mut __values, #field_name, value);
-                }
+                Self::#enum_name(value) => (#field_name, value),
             });
         } else {
             return Err(Error::new_spanned(ty, "Invalid type").into());
@@ -180,13 +176,10 @@ pub fn generate(object_args: &args::OneofObject, mode: Mode) -> GeneratorResult<
     let visible = visible_fn(&object_args.visible);
     let parse_body = match mode {
         Mode::Full => quote! {
-            let mut __fields = #crate_name::resolver_utils::input_fields(
-                value,
-                <Self as #crate_name::InputType>::type_name,
-                false,
-            );
-            #(#parse_item)*
-            __fields.fail()
+            #crate_name::resolver_utils::input_object(value, false, |__fields| {
+                #(#parse_item)*
+                ::std::option::Option::None
+            })
         },
         Mode::SchemaOnly => quote!(#crate_name::resolver_utils::schema_only_input()),
     };
@@ -230,11 +223,10 @@ pub fn generate(object_args: &args::OneofObject, mode: Mode) -> GeneratorResult<
                 }
 
                 fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
-                    let mut __values = #crate_name::resolver_utils::input_values();
-                    match self {
+                    let (name, value): (&'static ::std::primitive::str, &dyn #crate_name::resolver_utils::InputFieldValue) = match self {
                         #(#put_fields)*
-                    }
-                    __values.finish()
+                    };
+                    #crate_name::resolver_utils::input_object_value(&[::std::option::Option::Some(name)], &[value])
                 }
 
                 fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
@@ -274,11 +266,10 @@ pub fn generate(object_args: &args::OneofObject, mode: Mode) -> GeneratorResult<
                 }
 
                 fn __internal_to_value(&self) -> #crate_name::Result<#crate_name::Value> where Self: #crate_name::InputType {
-                    let mut __values = #crate_name::resolver_utils::input_values();
-                    match self {
+                    let (name, value): (&'static ::std::primitive::str, &dyn #crate_name::resolver_utils::InputFieldValue) = match self {
                         #(#put_fields)*
-                    }
-                    __values.finish()
+                    };
+                    #crate_name::resolver_utils::input_object_value(&[::std::option::Option::Some(name)], &[value])
                 }
             }
         });
