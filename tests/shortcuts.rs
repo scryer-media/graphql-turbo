@@ -1,6 +1,8 @@
 //! Work that is left out where it makes no difference: requests whose answers are
 //! those of the long way.
 
+#![cfg(feature = "resolvers")]
+
 use std::{
     pin::pin,
     task::{Context as TaskContext, Poll, Waker},
