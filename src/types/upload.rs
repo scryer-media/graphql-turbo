@@ -32,7 +32,7 @@ impl UploadValue {
     pub fn into_async_read(self) -> impl AsyncRead + Sync + Send + 'static {
         #[cfg(feature = "tempfile")]
         {
-            blocking::Unblock::with_capacity(FILE_BUFFER, self.content)
+            super::upload_io::FileReader::new(self.content)
         }
 
         #[cfg(not(feature = "tempfile"))]
@@ -55,10 +55,6 @@ impl UploadValue {
         }
     }
 }
-
-/// What is read or written ahead of a file, in bytes.
-#[cfg(feature = "tempfile")]
-pub(crate) const FILE_BUFFER: usize = 256 * 1024;
 
 /// The data of an uploaded file, in a temporary file.
 ///
@@ -96,6 +92,11 @@ impl UploadFile {
         }
     }
 
+    /// How much there is from here to the end, in bytes.
+    pub(super) fn left(&self) -> u64 {
+        self.len.saturating_sub(self.position)
+    }
+
     /// The size of the data, in bytes, wherever it is read.
     #[must_use]
     pub fn len(&self) -> u64 {
@@ -117,7 +118,7 @@ impl io::Read for UploadFile {
         #[cfg(windows)]
         use std::os::windows::fs::FileExt;
 
-        let left = self.len.saturating_sub(self.position);
+        let left = self.left();
         let wanted = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
         let Some(buf) = buf.get_mut(..wanted).filter(|buf| !buf.is_empty()) else {
             return Ok(0);

@@ -26,7 +26,7 @@ jiff = ["dep:jiff"]
 multipart = []
 string_number = ["dep:num-traits"]
 # Keep uploaded files in temporary files instead of in memory.
-tempfile = ["multipart", "dep:blocking", "dep:tempfile"]
+tempfile = ["multipart", "dep:tempfile", "dep:tokio"]
 secrecy = ["dep:secrecy"]
 time = ["dep:time"]
 tokio = ["dep:tokio"]
@@ -111,9 +111,6 @@ tracing = { version = "0.1.41", features = ["attributes"], optional = true }
 url = { version = "2.5.0", optional = true }
 uuid = { version = "1.8.0", optional = true, features = ["v4", "serde"] }
 tempfile = { version = "3.10.1", optional = true }
-
-# Non-feature optional dependencies
-blocking = { version = "1.6.1", optional = true }
 sha2 = { version = "0.11.3", optional = true }
 
 [dev-dependencies]
