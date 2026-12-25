@@ -679,8 +679,9 @@ What a crate that implements the traits of the library itself has to change:
 - A multipart request and a `GET` request need the header
   `x-graphql-turbo-preflight` or `apollo-require-preflight`, or are refused with
   status 400, as a web page of anybody could have sent them. For a `GET` request a
-  JSON content type does as well. `RequestOptions` has other names for the
-  headers, and turns the check off.
+  JSON content type does as well. `RequestOptions::also_preflight_headers` adds
+  other headers to these two, `only_preflight_headers` replaces them, and
+  `preflight_check(false)` turns the check off.
 - `http::check_request` decides this for an integration from the method and all
   headers, and `ParseRequestError::http_status` has the status of each refusal.
   `RequestSource` tells a body of JSON from one with parts, as `Json` and `Multipart`

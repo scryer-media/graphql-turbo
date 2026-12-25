@@ -53,11 +53,16 @@ pub struct RequestOptions {
     /// request, unless a request has nothing in it that a form could not send. A
     /// multipart request and a `GET` request do not have to have anything like
     /// that, so one of the
-    /// [`preflight_headers`](RequestOptions::preflight_headers) has to be there.
+    /// [`preflight_headers`](RequestOptions#structfield.preflight_headers) has to be there.
     /// For a `GET` request a JSON content type does as well.
     pub preflight_check: bool,
     /// The headers of which a request needs one that is not empty.
     /// `x-graphql-turbo-preflight` and `apollo-require-preflight` by default.
+    ///
+    /// [`also_preflight_headers`](RequestOptions::also_preflight_headers) adds to
+    /// these, and
+    /// [`only_preflight_headers`](RequestOptions::only_preflight_headers) replaces
+    /// them.
     pub preflight_headers: Cow<'static, [Cow<'static, str>]>,
     /// Whether to refuse a client that accepts none of the content types of a
     /// GraphQL response, before anything is executed. Such a client is refused
@@ -183,11 +188,36 @@ impl RequestOptions {
         }
     }
 
-    /// Set the headers of which a request needs one that is not empty.
+    /// Add headers to the
+    /// [`preflight_headers`](RequestOptions#structfield.preflight_headers), of which a
+    /// request needs one that is not empty.
     ///
     /// A header that browsers send by themselves protects from nothing.
+    ///
+    /// ```
+    /// use graphql_turbo::http::{RequestOptions, check_request};
+    ///
+    /// let options = RequestOptions::default().also_preflight_headers(["x-own"]);
+    /// for header in ["x-own", "x-graphql-turbo-preflight"] {
+    ///     assert!(check_request("GET", [(header, &b"1"[..])], &options).is_ok());
+    /// }
+    /// ```
     #[must_use]
-    pub fn preflight_headers<H: Into<Cow<'static, str>>>(
+    pub fn also_preflight_headers<H: Into<Cow<'static, str>>>(
+        mut self,
+        headers: impl IntoIterator<Item = H>,
+    ) -> Self {
+        add_headers(&mut self.preflight_headers, headers);
+        self
+    }
+
+    /// Replace the
+    /// [`preflight_headers`](RequestOptions#structfield.preflight_headers).
+    ///
+    /// Clients that send `x-graphql-turbo-preflight` or `apollo-require-preflight`
+    /// are refused then, unless these are named here again.
+    #[must_use]
+    pub fn only_preflight_headers<H: Into<Cow<'static, str>>>(
         self,
         headers: impl IntoIterator<Item = H>,
     ) -> Self {
@@ -240,13 +270,7 @@ impl RequestOptions {
         mut self,
         headers: impl IntoIterator<Item = H>,
     ) -> Self {
-        let all = self.credential_headers.to_mut();
-        for header in headers {
-            let header = header.into();
-            if !all.iter().any(|it| it.eq_ignore_ascii_case(&header)) {
-                all.push(header);
-            }
-        }
+        add_headers(&mut self.credential_headers, headers);
         self
     }
 
@@ -287,6 +311,20 @@ impl RequestOptions {
         Self {
             etag_seed: Some(EtagSeed(seed)),
             ..self
+        }
+    }
+}
+
+/// Adds the names that are not among the others yet.
+fn add_headers<H: Into<Cow<'static, str>>>(
+    names: &mut Cow<'static, [Cow<'static, str>]>,
+    more: impl IntoIterator<Item = H>,
+) {
+    let names = names.to_mut();
+    for name in more {
+        let name = name.into();
+        if !names.iter().any(|it| it.eq_ignore_ascii_case(&name)) {
+            names.push(name);
         }
     }
 }
@@ -512,7 +550,13 @@ mod tests {
             );
         }
 
-        let own = RequestOptions::default().preflight_headers(["x-own"]);
+        let also = RequestOptions::default().also_preflight_headers(["x-own", "X-Own"]);
+        assert_eq!(also.preflight_headers.len(), 3);
+        for header in ["x-own", "x-graphql-turbo-preflight"] {
+            assert!(check("GET", None, header, &also).is_ok(), "{header}");
+        }
+
+        let own = RequestOptions::default().only_preflight_headers(["x-own"]);
         assert!(check("GET", None, "x-own", &own).is_ok());
         assert_eq!(
             check("GET", None, "x-graphql-turbo-preflight", &own),

@@ -2933,7 +2933,7 @@ curl https://example.com/graphql \
   -F 0=@picture.png
 ```
 
-`GET` 请求也可以改用内容类型 `application/json`。`GraphiQLSource` 的页面发送 `POST` 请求，不需要任何处理。如果你在其它来源的页面会发送这样的请求，请在服务器的 CORS 设置中允许该请求头。`RequestOptions::preflight_headers` 可以指定其它请求头，`RequestOptions::preflight_check(false)` 会关闭检查。只有在服务器不依赖 cookie、不依赖浏览器自动添加的其它凭据，也不依赖自己处于内部网络时，才应关闭。
+`GET` 请求也可以改用内容类型 `application/json`。`GraphiQLSource` 的页面发送 `POST` 请求，不需要任何处理。如果你在其它来源的页面会发送这样的请求，请在服务器的 CORS 设置中允许该请求头。`RequestOptions::also_preflight_headers` 添加其它请求头，`only_preflight_headers` 替换这两个，`RequestOptions::preflight_check(false)` 会关闭检查。只有在服务器不依赖 cookie、不依赖浏览器自动添加的其它凭据，也不依赖自己处于内部网络时，才应关闭。
 
 ### 限制
 

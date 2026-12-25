@@ -2933,7 +2933,7 @@ curl https://example.com/graphql \
   -F 0=@picture.png
 ```
 
-A `GET` request may have the content type `application/json` instead. The page of `GraphiQLSource` sends `POST` requests and needs nothing. If a page of yours on another origin sends such requests, allow the header in the CORS settings of the server. `RequestOptions::preflight_headers` names other headers, and `RequestOptions::preflight_check(false)` turns the check off. Do that only if the server does not rely on cookies, on other credentials that a browser adds by itself, or on being in a private network.
+A `GET` request may have the content type `application/json` instead. The page of `GraphiQLSource` sends `POST` requests and needs nothing. If a page of yours on another origin sends such requests, allow the header in the CORS settings of the server. `RequestOptions::also_preflight_headers` adds other headers, `only_preflight_headers` replaces the two, and `RequestOptions::preflight_check(false)` turns the check off. Do that only if the server does not rely on cookies, on other credentials that a browser adds by itself, or on being in a private network.
 
 ### Limits
 
