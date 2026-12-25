@@ -2,13 +2,12 @@
 //!
 //! A request makes a future for every resolver that may wait, and most of them
 //! are small and gone at once. Asking the allocator for each takes longer than
-//! all the rest there is to do for such a field. So each thread has a chunk of
-//! memory that futures are put into one after the other, and asks the allocator
-//! only when that is full. A future that is gone gives its place to the next one
-//! if it was the last, and the whole chunk is free again when none is left.
+//! all the rest there is to do for such a field. So a thread keeps the memory
+//! of some that are gone, for the next ones of about the same size.
 //!
-//! A future may be dropped by another thread than the one that made it: a chunk
-//! counts what it holds, and the last one out frees it.
+//! Each future has memory of its own, which came from the allocator and may go
+//! back there on any thread. So one that waits for long, or moves to another
+//! thread, holds nothing but itself. A thread keeps [`KEPT`] bytes at most.
 
 use std::{
     alloc::{Layout, alloc, dealloc, handle_alloc_error},
@@ -18,101 +17,205 @@ use std::{
     mem::ManuallyDrop,
     pin::Pin,
     ptr::NonNull,
-    sync::atomic::{AtomicUsize, Ordering, fence},
     task::{Context, Poll},
 };
 
 use super::output::Wait;
 
-/// The bytes of a chunk. A thread that resolves something keeps one of them.
-const CHUNK: usize = 16 * 1024;
+/// The most bytes that a thread keeps for the next futures.
+const KEPT: usize = 4 * 1024;
 
-/// Whatever is larger gets its own memory from the allocator.
-const LARGEST: usize = 2 * 1024;
+/// Sizes are rounded up to a multiple of this.
+const STEP: usize = 32;
 
-/// What is at the start of a chunk.
-struct Chunk {
-    /// How many of the blocks are not given back, and [`OWNED`] more as long as
-    /// a thread has the chunk. The blocks which that thread took or got back
-    /// are not in here until then, but in `live`.
-    left: AtomicUsize,
-    /// Only for the thread that has the chunk: how many blocks it took, less
-    /// those it got back.
-    live: Cell<usize>,
-    /// Only for that thread: where the next block starts.
-    top: Cell<usize>,
+/// What every block is aligned to: what allocators do without being asked.
+const ALIGN: usize = 16;
+
+/// How many sizes there are of blocks.
+const SIZES: usize = 32;
+
+/// Whatever is larger goes to the allocator, and back there.
+const LARGEST: usize = SIZES * STEP;
+
+/// What is in a block that is kept.
+struct Free {
+    /// Another one of the same size.
+    next: Option<NonNull<Free>>,
 }
 
-/// More than there are blocks in a chunk.
-const OWNED: usize = 1 << 30;
+const _: () = assert!(size_of::<Free>() <= STEP && align_of::<Free>() <= ALIGN);
+const _: () = assert!(STEP.is_multiple_of(ALIGN) && LARGEST <= KEPT);
 
-/// What is before each block: the chunk it is in.
-type Owner = NonNull<Chunk>;
-
-const HEAD: usize = size_of::<Owner>();
-const ALIGN: usize = align_of::<Owner>();
-const START: usize = size_of::<Chunk>();
-const LAYOUT: Layout = match Layout::from_size_align(CHUNK, align_of::<Chunk>()) {
-    Ok(layout) => layout,
-    Err(_) => Layout::new::<Chunk>(),
-};
-const _: () = assert!(LAYOUT.size() == CHUNK && START.is_multiple_of(ALIGN));
-const _: () = assert!(align_of::<Chunk>() == ALIGN && START + HEAD + LARGEST <= CHUNK);
-
-/// The chunk that a thread puts futures into.
-struct Current(Cell<Option<NonNull<Chunk>>>);
+/// The blocks that a thread keeps.
+struct Kept {
+    /// One list for each size.
+    lists: [Cell<Option<NonNull<Free>>>; SIZES],
+    /// How many bytes are in all of them.
+    bytes: Cell<usize>,
+}
 
 thread_local! {
-    static CURRENT: Current = const { Current(Cell::new(None)) };
+    static BLOCKS: Kept = const {
+        Kept {
+            lists: [const { Cell::new(None) }; SIZES],
+            bytes: Cell::new(0),
+        }
+    };
 }
 
-impl Drop for Current {
-    fn drop(&mut self) {
-        if let Some(chunk) = self.0.take() {
-            leave(chunk);
+impl Kept {
+    /// A block of this size, if there is one.
+    #[inline]
+    fn take(&self, size: Size) -> Option<NonNull<u8>> {
+        let list = &self.lists[size.number()];
+        let block = list.get()?;
+        // SAFETY: a block in a list is in no other hands, and `keep` put a
+        // `Free` into it.
+        list.set(unsafe { block.as_ref() }.next);
+        self.bytes.set(self.bytes.get() - size.bytes());
+        Some(block.cast())
+    }
+
+    /// Keeps a block for later. If there are too many, the others go back to the
+    /// allocator: they may be of sizes that nobody asks for any more.
+    ///
+    /// # Safety
+    ///
+    /// The block is from [`Size::allocate`] of the same size, and is not used any
+    /// more.
+    #[inline]
+    unsafe fn keep(&self, block: NonNull<u8>, size: Size) {
+        if self.bytes.get() + size.bytes() > KEPT {
+            self.empty();
         }
+        let list = &self.lists[size.number()];
+        let next = list.get();
+        let block = block.cast::<Free>();
+        // SAFETY: a block has room for it and is aligned, and nobody else has
+        // it.
+        unsafe { block.write(Free { next }) };
+        list.set(Some(block));
+        self.bytes.set(self.bytes.get() + size.bytes());
+    }
+
+    /// Gives all of them back.
+    #[cold]
+    #[inline(never)]
+    fn empty(&self) {
+        for (number, list) in self.lists.iter().enumerate() {
+            let mut next = list.take();
+            while let Some(block) = next {
+                // SAFETY: as in `take`. The list has blocks of this size, and
+                // this one is not in it any more.
+                unsafe {
+                    next = block.as_ref().next;
+                    Size(number).free(block.cast());
+                }
+            }
+        }
+        self.bytes.set(0);
     }
 }
 
-/// Whether something goes into a chunk.
-const fn is_small(layout: Layout) -> bool {
-    layout.size() <= LARGEST && layout.align() <= ALIGN
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.empty();
+    }
 }
 
-/// The bytes that something takes in a chunk.
-const fn block_of(layout: Layout) -> usize {
-    HEAD + layout.size().next_multiple_of(ALIGN)
+/// How large a block is: the number of its list, which is less than [`SIZES`].
+#[derive(Clone, Copy)]
+struct Size(usize);
+
+impl Size {
+    /// The size for a value. `None` if it is too large, or has to be aligned
+    /// more than a block is.
+    #[inline]
+    const fn of(layout: Layout) -> Option<Self> {
+        if layout.size() <= LARGEST && layout.align() <= ALIGN {
+            Some(Self(layout.size().saturating_sub(1) / STEP))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    const fn number(self) -> usize {
+        // It is less already. This way the compiler knows.
+        self.0 % SIZES
+    }
+
+    #[inline]
+    const fn bytes(self) -> usize {
+        (self.number() + 1) * STEP
+    }
+
+    const fn layout(self) -> Layout {
+        match Layout::from_size_align(self.bytes(), ALIGN) {
+            Ok(layout) => layout,
+            Err(_) => Layout::new::<[u128; LARGEST / 16]>(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn allocate(self) -> NonNull<u8> {
+        // SAFETY: no size is zero.
+        let memory = unsafe { alloc(self.layout()) };
+        NonNull::new(memory).unwrap_or_else(|| handle_alloc_error(self.layout()))
+    }
+
+    /// # Safety
+    ///
+    /// The block is from [`Size::allocate`] of the same size, and is not used any
+    /// more.
+    #[cold]
+    #[inline(never)]
+    unsafe fn free(self, block: NonNull<u8>) {
+        // SAFETY: it was allocated with this layout.
+        unsafe { dealloc(block.as_ptr(), self.layout()) };
+    }
 }
 
 /// Memory for a value.
 fn take(layout: Layout) -> NonNull<u8> {
-    if !is_small(layout) {
-        // SAFETY: something that is not small is not empty, as nothing has a
-        // larger alignment than its size but for what is empty, and that is
-        // asked for as if it were not.
-        let memory = unsafe { alloc(filled(layout)) };
-        return NonNull::new(memory).unwrap_or_else(|| handle_alloc_error(layout));
+    let Some(size) = Size::of(layout) else {
+        return take_large(layout);
+    };
+    // A thread that ends has none any more.
+    match BLOCKS.try_with(|blocks| blocks.take(size)) {
+        Ok(Some(block)) => block,
+        _ => size.allocate(),
     }
-    let size = block_of(layout);
-    CURRENT
-        .try_with(|current| {
-            let chunk = match current.0.get() {
-                Some(chunk) if room(chunk, size) => chunk,
-                full => {
-                    let chunk = full.and_then(emptied).unwrap_or_else(make);
-                    current.0.set(Some(chunk));
-                    chunk
-                }
-            };
-            block(chunk, size)
-        })
-        .unwrap_or_else(|_| {
-            // The thread ends, and has no chunk any more.
-            let chunk = make();
-            let block = block(chunk, size);
-            leave(chunk);
-            block
-        })
+}
+
+/// Gives the memory of a value back.
+///
+/// # Safety
+///
+/// `memory` is from [`take`] for this layout, and is not used any more.
+unsafe fn give(memory: NonNull<u8>, layout: Layout) {
+    let Some(size) = Size::of(layout) else {
+        // SAFETY: `take_large` allocated it with this layout.
+        unsafe { dealloc(memory.as_ptr(), filled(layout)) };
+        return;
+    };
+    // SAFETY: a block is from `allocate` of the size for its value, whether it
+    // was in a list since or not, and this one is not used any more.
+    let kept = BLOCKS.try_with(|blocks| unsafe { blocks.keep(memory, size) });
+    if kept.is_err() {
+        // SAFETY: the same, and nothing kept it.
+        unsafe { size.free(memory) };
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn take_large(layout: Layout) -> NonNull<u8> {
+    let layout = filled(layout);
+    // SAFETY: the size is not zero.
+    let memory = unsafe { alloc(layout) };
+    NonNull::new(memory).unwrap_or_else(|| handle_alloc_error(layout))
 }
 
 /// The allocator is never asked for nothing.
@@ -124,120 +227,6 @@ const fn filled(layout: Layout) -> Layout {
         }
     } else {
         layout
-    }
-}
-
-/// Whether a block of `size` fits in the chunk, which is one of this thread.
-fn room(chunk: NonNull<Chunk>, size: usize) -> bool {
-    // SAFETY: a chunk that a thread has is there, and the thread is the only one
-    // to use `top`.
-    let top = unsafe { chunk.as_ref() }.top.get();
-    top + size <= CHUNK
-}
-
-/// Takes a block from the chunk of this thread, which has room for it.
-fn block(chunk: NonNull<Chunk>, size: usize) -> NonNull<u8> {
-    // SAFETY: a chunk that a thread has is there, and the thread is the only one
-    // to use `top` and `live`. There is room, so the block is inside of the
-    // chunk, behind all others, and aligned, as everything before it takes a
-    // multiple of `ALIGN`.
-    unsafe {
-        let head = chunk.as_ref();
-        let top = head.top.get();
-        head.top.set(top + size);
-        head.live.set(head.live.get() + 1);
-        let block = chunk.cast::<u8>().add(top);
-        block.cast::<Owner>().write(chunk);
-        block.add(HEAD)
-    }
-}
-
-/// Gives the memory of a value back.
-///
-/// # Safety
-///
-/// `memory` is from [`take`] for this layout, and is not used any more.
-unsafe fn give(memory: NonNull<u8>, layout: Layout) {
-    if !is_small(layout) {
-        // SAFETY: it was allocated with this layout.
-        unsafe { dealloc(memory.as_ptr(), filled(layout)) };
-        return;
-    }
-    // SAFETY: every block has its chunk before it, which is there as long as a
-    // block in it is.
-    let (block, chunk) = unsafe {
-        let block = memory.sub(HEAD);
-        (block, block.cast::<Owner>().read())
-    };
-    let mine = CURRENT.try_with(|current| current.0.get() == Some(chunk));
-    if mine != Ok(true) {
-        release(chunk, 1);
-        return;
-    }
-    // SAFETY: as in `block`. The memory is not used any more.
-    let head = unsafe { chunk.as_ref() };
-    let live = head.live.get() - 1;
-    head.live.set(live);
-    let start = block.addr().get() - chunk.addr().get();
-    if live == 0 {
-        head.top.set(START);
-    } else if start + block_of(layout) == head.top.get() {
-        head.top.set(start);
-    }
-}
-
-/// A chunk of this thread with nothing in it.
-fn make() -> NonNull<Chunk> {
-    // SAFETY: the size is not zero.
-    let memory = unsafe { alloc(LAYOUT) };
-    let Some(chunk) = NonNull::new(memory.cast::<Chunk>()) else {
-        handle_alloc_error(LAYOUT)
-    };
-    // SAFETY: it is large enough and aligned, and nobody else has it.
-    unsafe {
-        chunk.write(Chunk {
-            left: AtomicUsize::new(OWNED),
-            live: Cell::new(0),
-            top: Cell::new(START),
-        });
-    }
-    chunk
-}
-
-/// The full chunk of this thread, if other threads gave everything back that
-/// was in it. If not, this thread has it no longer.
-fn emptied(chunk: NonNull<Chunk>) -> Option<NonNull<Chunk>> {
-    // SAFETY: the thread still has it.
-    let head = unsafe { chunk.as_ref() };
-    // What others did with the blocks was before they gave them back.
-    let given = OWNED - head.left.load(Ordering::Acquire);
-    if given != head.live.get() {
-        leave(chunk);
-        return None;
-    }
-    head.left.store(OWNED, Ordering::Relaxed);
-    head.live.set(0);
-    head.top.set(START);
-    Some(chunk)
-}
-
-/// This thread has the chunk no longer. It is gone with the last block.
-fn leave(chunk: NonNull<Chunk>) {
-    // SAFETY: the thread still has it.
-    let live = unsafe { chunk.as_ref() }.live.get();
-    release(chunk, OWNED - live);
-}
-
-fn release(chunk: NonNull<Chunk>, count: usize) {
-    // SAFETY: the chunk is there, as what is given back here is still counted.
-    // Only `left` is used, which is for all threads.
-    let left = unsafe { &(*chunk.as_ptr()).left };
-    if left.fetch_sub(count, Ordering::Release) == count {
-        // What other threads did with it comes before this.
-        fence(Ordering::Acquire);
-        // SAFETY: it is from `make`, and there is neither a block in it nor a
-        // thread that has it.
-        unsafe { dealloc(chunk.as_ptr().cast(), LAYOUT) };
     }
 }
 
@@ -350,7 +339,7 @@ unsafe fn own<'a, Kind>(at: *mut (dyn Wait<'a, Kind> + 'a)) -> Pinned<dyn Wait<'
 mod tests {
     use std::{
         future::{pending, ready},
-        sync::Arc,
+        sync::{Arc, mpsc},
         task::Waker,
         thread,
     };
@@ -385,35 +374,103 @@ mod tests {
         future.at.addr().get()
     }
 
+    /// How many bytes this thread keeps, which are as many as there are in its
+    /// lists.
+    fn kept() -> usize {
+        BLOCKS.with(|blocks| {
+            let mut bytes = 0;
+            for (number, list) in blocks.lists.iter().enumerate() {
+                let mut next = list.get();
+                while let Some(block) = next {
+                    bytes += Size(number).bytes();
+                    // SAFETY: as in `Kept::take`.
+                    next = unsafe { block.as_ref() }.next;
+                }
+            }
+            assert_eq!(bytes, blocks.bytes.get());
+            bytes
+        })
+    }
+
     #[test]
-    fn the_place_of_the_last_one_is_used_again() {
+    fn sizes_are_rounded_up() {
+        let of = |size, align| {
+            let layout = Layout::from_size_align(size, align).unwrap();
+            Size::of(layout).map(Size::bytes)
+        };
+        assert_eq!(of(0, 1), Some(STEP));
+        assert_eq!(of(1, 8), Some(STEP));
+        assert_eq!(of(STEP, 16), Some(STEP));
+        assert_eq!(of(STEP + 1, 16), Some(2 * STEP));
+        assert_eq!(of(LARGEST, 8), Some(LARGEST));
+        assert_eq!(of(LARGEST + 1, 8), None);
+        assert_eq!(of(0, 32), None);
+        for number in 0..SIZES {
+            let size = Size(number);
+            assert_eq!(size.bytes(), (number + 1) * STEP);
+            assert_eq!(Size::of(size.layout()).unwrap().number(), number);
+        }
+    }
+
+    #[test]
+    fn the_memory_of_the_last_one_is_used_again() {
         thread::spawn(|| {
-            let first = number::<10>(1);
-            let second = number::<10>(2);
-            let place = address(&second);
+            assert_eq!(kept(), 0);
+            let first = number::<100>(1);
+            let second = number::<100>(2);
+            let (one, two) = (address(&first), address(&second));
+            assert_ne!(one, two);
             drop(second);
-            let mut third = number::<100>(3);
-            assert_eq!(address(&third), place);
-            let fourth = number::<10>(4);
-            let start = address(&first);
             drop(first);
-            assert_eq!(poll(&mut third), 3);
-            drop(third);
-            drop(fourth);
-            assert_eq!(address(&number::<10>(5)), start);
+            let size = kept();
+            assert!(size > 200);
+            let mut third = number::<100>(3);
+            assert_eq!(address(&third), one);
+            // It is of another size.
+            let mut other = number::<900>(4);
+            assert_ne!(address(&other), two);
+            let mut fourth = number::<100>(5);
+            assert_eq!(address(&fourth), two);
+            assert_eq!(kept(), 0);
+            assert_eq!(poll(&mut third) + poll(&mut other) + poll(&mut fourth), 12);
+            drop((third, fourth));
+            assert_eq!(kept(), size);
         })
         .join()
         .unwrap();
     }
 
     #[test]
-    fn more_than_fits_in_a_chunk() {
+    fn a_thread_keeps_no_more_than_its_share() {
+        thread::spawn(|| {
+            for round in 1..4 {
+                let small: Vec<Number> = (0..300).map(number::<20>).collect();
+                let large: Vec<Number> = (0..50).map(number::<900>).collect();
+                assert_eq!(kept(), 0);
+                drop(small);
+                assert!(kept() > 0 && kept() <= KEPT, "{round}");
+                drop(large);
+                assert!(kept() > 0 && kept() <= KEPT, "{round}");
+                // Those of the other size went, so that there is room for these.
+                let before = kept();
+                drop(number::<900>(1));
+                assert_eq!(kept(), before);
+                BLOCKS.with(Kept::empty);
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn many_of_many_sizes() {
         let mut all: Vec<Number> = (0..500)
-            .map(|at| match at % 5 {
+            .map(|at| match at % 6 {
                 0 => number::<0>(at),
                 1 => number::<1>(at),
                 2 => number::<333>(at),
                 3 => number::<LARGEST>(at),
+                4 => number::<3000>(at),
                 _ => number::<20>(at),
             })
             .collect();
@@ -429,25 +486,52 @@ mod tests {
         }
     }
 
+    /// The address of `value` within a future, as far as it is off, and `add`.
+    fn aligned<T: Send + Sync + 'static>(value: T, add: usize) -> Number {
+        pin(async move {
+            let value = &value;
+            ready(()).await;
+            std::ptr::from_ref(value).addr() % align_of::<T>() + add
+        })
+    }
+
     #[test]
     fn large_ones_and_those_with_another_alignment() {
+        #[repr(align(16))]
+        struct Sixteen {
+            _bytes: [u8; 40],
+        }
+
         #[repr(align(64))]
-        struct Aligned(usize);
+        struct Aligned {
+            _byte: u8,
+        }
 
         #[repr(align(64))]
         struct Nothing;
 
-        let value = Aligned(7);
-        let mut aligned: Number = pin(async move {
-            let value = &value;
-            ready(()).await;
-            std::ptr::from_ref(value).addr() % 64 + value.0
-        });
-        assert_eq!(poll(&mut aligned), 7);
-        let nothing = Nothing;
-        let mut empty: Number = pin(poll_once(nothing));
-        assert_eq!(poll(&mut empty), 0);
-        assert_eq!(poll(&mut number::<100_000>(8)), 8);
+        for _ in 0..2 {
+            let mut all = [
+                aligned(Sixteen { _bytes: [1; 40] }, 1),
+                aligned(1_u128, 2),
+                aligned(Aligned { _byte: 1 }, 3),
+                aligned([Aligned { _byte: 1 }, Aligned { _byte: 2 }], 4),
+                aligned([1_u128; 200], 5),
+                aligned([1_u8; 100_000], 6),
+            ];
+            for (at, future) in all.iter_mut().enumerate() {
+                assert_eq!(poll(future), at + 1);
+            }
+            assert_eq!(poll(&mut pin(poll_once(Nothing))), 0);
+        }
+    }
+
+    #[test]
+    fn one_without_a_size() {
+        let empty = std::future::poll_fn(|_| Poll::Ready(3));
+        assert_eq!(size_of_val(&empty), 0);
+        let mut empty: Number = pin(empty);
+        assert_eq!(poll(&mut empty), 3);
     }
 
     fn poll_once<T: Send>(value: T) -> impl Future<Output = usize> + Send {
@@ -457,32 +541,73 @@ mod tests {
         })
     }
 
-    #[test]
-    fn other_threads_give_them_back() {
-        // Enough to go through several chunks, each way round.
-        for _ in 0..3 {
-            let all: Vec<Number> = (0..300).map(number::<100>).collect();
-            let (first, second): (Vec<_>, Vec<_>) =
-                all.into_iter().enumerate().partition(|(at, _)| at % 2 == 0);
-            let threads: Vec<_> = [first, second]
-                .into_iter()
-                .map(|part| {
-                    thread::spawn(move || {
-                        let own = number::<100>(1);
-                        for (at, mut future) in part {
-                            assert_eq!(poll(&mut future), at);
+    /// Futures go round in a circle of threads. Each of these makes some, polls
+    /// what the one before it gave, passes on half and drops the rest.
+    fn circle(threads: usize, rounds: usize, each: usize) {
+        let (senders, receivers): (Vec<_>, Vec<_>) =
+            (0..threads).map(|_| mpsc::channel::<Vec<Number>>()).unzip();
+        thread::scope(|scope| {
+            for (at, receiver) in receivers.into_iter().enumerate() {
+                let next = senders[(at + 1) % threads].clone();
+                scope.spawn(move || {
+                    for round in 0..rounds {
+                        let made = (0..each).map(|at| match at % 4 {
+                            0 => number::<10>(at),
+                            1 => number::<100>(at),
+                            2 => number::<700>(at),
+                            _ => number::<2000>(at),
+                        });
+                        next.send(made.collect()).unwrap();
+                        let mut given = receiver.recv().unwrap();
+                        // Its own are among these: some are dropped, and their
+                        // memory is used again, while others are read.
+                        let own: Vec<Number> = (0..each).map(number::<100>).collect();
+                        for (at, future) in given.iter_mut().enumerate() {
+                            assert_eq!(poll(future), at);
                         }
-                        own
-                    })
-                })
-                .collect();
-            let own: Vec<Number> = (0..300).map(number::<100>).collect();
-            // These are from threads that are gone.
-            for thread in threads {
-                assert_eq!(poll(&mut thread.join().unwrap()), 1);
+                        if round % 2 == 0 {
+                            drop(own);
+                            drop(given);
+                        } else {
+                            drop(given);
+                            drop(own);
+                        }
+                        assert!(kept() <= KEPT);
+                    }
+                });
             }
-            drop(own);
+        });
+    }
+
+    #[test]
+    fn threads_drop_what_others_made() {
+        circle(3, 2, 8);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "the same as the one before, but takes long")]
+    fn many_threads_drop_what_others_made() {
+        circle(8, 500, 100);
+    }
+
+    #[test]
+    fn the_thread_that_made_them_may_be_gone() {
+        let made = thread::spawn(|| {
+            drop(number::<100>(0));
+            (0..20).map(number::<100>).collect::<Vec<_>>()
+        });
+        let mut all = made.join().unwrap();
+        let rest = all.split_off(10);
+        let other = thread::spawn(move || {
+            for (at, mut future) in rest.into_iter().enumerate() {
+                assert_eq!(poll(&mut future), at + 10);
+            }
+            number::<100>(1)
+        });
+        for (at, mut future) in all.into_iter().enumerate() {
+            assert_eq!(poll(&mut future), at);
         }
+        assert_eq!(poll(&mut other.join().unwrap()), 1);
     }
 
     #[test]
@@ -509,7 +634,8 @@ mod tests {
         drop(waits);
         assert_eq!(Arc::strong_count(&shared), 1);
 
-        let before = address(&number::<10>(0));
+        // The memory of one that panics is kept as well.
+        BLOCKS.with(Kept::empty);
         let panics = Panics(shared.clone());
         let future = pin(async move {
             pending::<()>().await;
@@ -518,33 +644,36 @@ mod tests {
         let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(future)));
         assert!(dropped.is_err());
         assert_eq!(Arc::strong_count(&shared), 1);
-        assert_eq!(address(&number::<10>(0)), before);
+        assert!(kept() > 0);
     }
 
     #[test]
-    fn a_thread_that_ends_may_still_make_them() {
-        struct Last;
+    fn a_thread_that_ends_may_still_make_and_drop_them() {
+        struct Last(Cell<Option<Number>>);
 
         impl Drop for Last {
             fn drop(&mut self) {
                 assert_eq!(poll(&mut number::<10>(9)), 9);
+                assert_eq!(poll(&mut self.0.take().unwrap()), 8);
             }
         }
 
         thread_local! {
-            static LAST: Last = const { Last };
+            static LAST: Last = const { Last(Cell::new(None)) };
         }
 
+        // Both orders, as either may be gone first.
         thread::spawn(|| {
-            // Both orders, as either may be gone first.
             drop(number::<10>(1));
-            LAST.with(|_| {});
+            LAST.with(|last| last.0.set(Some(number::<10>(8))));
         })
         .join()
         .unwrap();
         thread::spawn(|| {
-            LAST.with(|_| {});
+            LAST.with(|last| last.0.set(None));
+            let future = number::<10>(8);
             drop(number::<10>(1));
+            LAST.with(|last| last.0.set(Some(future)));
         })
         .join()
         .unwrap();
