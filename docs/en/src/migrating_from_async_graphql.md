@@ -2232,6 +2232,8 @@ subscription Tick { tick { __typename } }
 
 `limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. An error about a limit has the `limit` in its extensions.
 
+Some limits have a default now, see [Query complexity and depth](depth_and_complexity.md#limits-that-are-always-there).
+
 ### Cache-Control
 
 A response is cacheable if every field that needs a max age has one. A field needs one if it returns an object, an interface or a union, or if it is a field of a root object that returns a scalar or an enum. It is that of the field, or that of the type.
@@ -2558,6 +2560,8 @@ With the protocol `graphql-transport-ws`:
 
 - The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLWebSocket` (axum) or `GraphQLSubscription` (actix-web) changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
+- A connection has at most 1,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
+- With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB.
 - With the older protocol `graphql-ws`, `keepalive_timeout` is the time between two `ka` messages. It closed the connection of a client that sent nothing.
 
 A client that takes longer for `connection_init`, before and now:

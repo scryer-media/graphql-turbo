@@ -19,7 +19,6 @@ use crate::{
         Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
         scalar::NATIVE, r#type::Type,
     },
-    error_order::sort_errors,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet, IndexMap},
     int_width::{InputRules, OwnRules, OwnRulesStream},
@@ -195,6 +194,61 @@ impl SchemaBuilder {
     #[must_use]
     pub fn persisted_queries(mut self, mode: PersistedQueries) -> Self {
         self.checks.set_persisted_queries(mode);
+        self
+    }
+
+    /// Set how many errors of fields a response has at most. (default: 10,000)
+    ///
+    /// A field that fails in each item of a list has an error for each. The fields
+    /// of those that are left out are null as well, and the last error of the
+    /// response has the code
+    /// [`ErrorCode::TooManyExecutionErrors`](crate::ErrorCode::TooManyExecutionErrors)
+    /// then. The requests of a batch count together.
+    #[must_use]
+    pub fn limit_execution_errors(mut self, max_errors: usize) -> Self {
+        self.checks.limits.execution_errors = max_errors;
+        self
+    }
+
+    /// Set how many input values a request may read. (default: 2,000,000)
+    ///
+    /// The value of a variable is read wherever the variable is used, and each
+    /// argument for each object whose field has it, so a request can read a lot more
+    /// than it has. What it has itself does not count towards the limit. Text
+    /// counts for each 64 bytes, and an input object for each 4 fields of its type
+    /// as well. A field whose arguments take more has an error with the code
+    /// [`ErrorCode::TooManyInputValues`](crate::ErrorCode::TooManyInputValues), and
+    /// the request is refused if its validation does. The requests of a batch
+    /// count together.
+    #[must_use]
+    pub fn limit_input_values(mut self, max_values: usize) -> Self {
+        self.checks.limits.input_values = max_values;
+        self
+    }
+
+    /// Set how many selections an operation may have with its fragments written
+    /// out. (default: 250,000)
+    ///
+    /// A fragment counts each time it is spread, so a short query can have a lot
+    /// of them. One with more is refused with the code
+    /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections). The
+    /// requests of a batch count together.
+    #[must_use]
+    pub fn limit_selections(mut self, max_selections: usize) -> Self {
+        self.checks.limits.selections = max_selections;
+        self
+    }
+
+    /// Set how many lists of an introspection query may be in each other.
+    /// (default: 2)
+    ///
+    /// The fields `fields`, `interfaces`, `possibleTypes` and `inputFields` lead
+    /// from a type to others and back, and multiply the types with each level. The
+    /// queries of tools need one. More than this is refused with the code
+    /// [`ErrorCode::IntrospectionTooDeep`](crate::ErrorCode::IntrospectionTooDeep).
+    #[must_use]
+    pub fn limit_introspection_depth(mut self, max_depth: usize) -> Self {
+        self.checks.limits.introspection_depth = max_depth;
         self
     }
 
@@ -605,9 +659,7 @@ impl Schema {
         }
         .http_headers(env.take_http_headers());
 
-        resp.errors
-            .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
-        sort_errors(&mut resp.errors, &env.prepared);
+        env.finish(&mut resp);
         resp
     }
 
@@ -869,7 +921,7 @@ mod tests {
             .register(query)
             .finish()
             .unwrap();
-        // The bound is the one of a schema of types.
+        // The bound is the one of a schema of types, and the root value.
         let size = size_of_val(&*schema.execute("{ value }"));
         assert!(size <= 512, "{size} bytes");
     }

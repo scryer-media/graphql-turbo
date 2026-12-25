@@ -20,6 +20,7 @@ impl<'a> Visitor<'a> for DefaultValuesOfCorrectType {
             && let Some(reason) = is_valid_input_value(
                 ctx.registry,
                 None,
+                ctx.values,
                 &variable_definition.node.var_type.to_string(),
                 Input::Const(&value.node),
                 QueryPathNode {

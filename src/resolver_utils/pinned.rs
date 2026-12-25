@@ -5,9 +5,10 @@
 //! all the rest there is to do for such a field. So a thread keeps the memory
 //! of some that are gone, for the next ones of about the same size.
 //!
-//! Each future has memory of its own, which came from the allocator and may go
-//! back there on any thread. So one that waits for long, or moves to another
-//! thread, holds nothing but itself. A thread keeps [`KEPT`] bytes at most.
+//! Such memory came from the allocator and may go back there on any thread. A
+//! future that waits for long, or moves to another thread, holds nothing but
+//! itself, or a share in the [`Together`] of its object, which is there until the
+//! last of them is gone. A thread keeps [`KEPT`] bytes at most.
 
 use std::{
     alloc::{Layout, alloc, dealloc, handle_alloc_error},
@@ -195,7 +196,8 @@ fn take(layout: Layout) -> NonNull<u8> {
 ///
 /// # Safety
 ///
-/// `memory` is from [`take`] for this layout, and is not used any more.
+/// `memory` is from [`take`] for this layout, or from [`Together::place`] for its
+/// size, and is not used any more.
 unsafe fn give(memory: NonNull<u8>, layout: Layout) {
     if !memory.addr().get().is_multiple_of(ALIGN) {
         // SAFETY: only what is in the memory of a `Together` is at such an address.
@@ -465,7 +467,7 @@ impl<T: ?Sized> Drop for Pinned<T> {
         impl Drop for Memory {
             fn drop(&mut self) {
                 // SAFETY: it is from `take` for the layout of the value, which
-                // is gone.
+                // is gone, or from `Together::place` for its size.
                 unsafe { give(self.0, self.1) };
             }
         }
@@ -1025,6 +1027,55 @@ mod tests {
             assert_eq!(Arc::strong_count(&shared), 1);
             drop(together);
         }
+    }
+
+    /// Each of them goes to another thread. Some are polled while others are
+    /// dropped, one of these panics, and any of them may be the last.
+    #[test]
+    fn they_are_dropped_on_many_threads_at_once() {
+        struct Dropped(Arc<AtomicUsize>, bool);
+
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                assert!(!self.1, "on purpose");
+            }
+        }
+
+        let rounds = if cfg!(miri) { 4 } else { 200 };
+        let dropped = Arc::new(AtomicUsize::new(0));
+        for round in 0..rounds {
+            let mut together = Together::new(1024);
+            let futures: Vec<Number> = (0..4)
+                .map(|at| {
+                    let guard = Dropped(dropped.clone(), at == round % 4);
+                    together.adopt(Fresh(pin(async move {
+                        ready(()).await;
+                        drop(guard);
+                        at
+                    })))
+                })
+                .collect();
+            assert!(futures.iter().all(is_adopted));
+            let start = std::sync::Barrier::new(5);
+            thread::scope(|scope| {
+                for (at, mut future) in futures.into_iter().enumerate() {
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        if at == (round + 1) % 4 {
+                            assert_eq!(poll(&mut future), at);
+                        }
+                        let panics = at == round % 4;
+                        let drop = std::panic::AssertUnwindSafe(|| drop(future));
+                        assert_eq!(std::panic::catch_unwind(drop).is_err(), panics);
+                    });
+                }
+                start.wait();
+                drop(together);
+            });
+        }
+        assert_eq!(dropped.load(Ordering::Relaxed), 4 * rounds);
     }
 
     #[test]

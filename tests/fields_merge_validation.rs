@@ -116,6 +116,7 @@ impl Query {
 fn schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
     Schema::build(Query, EmptyMutation, EmptySubscription)
         .limit_recursive_depth(1000)
+        .limit_selections(usize::MAX)
         .finish()
         .unwrap()
 }
@@ -296,8 +297,11 @@ async fn many_sets_of_fields() {
     for k in 0..DEPTH {
         query += &format!(" fragment N{k}x{DEPTH} on Dog {{ name }}");
     }
-    let build =
-        || Schema::build(Query, EmptyMutation, EmptySubscription).limit_recursive_depth(100);
+    let build = || {
+        Schema::build(Query, EmptyMutation, EmptySubscription)
+            .limit_recursive_depth(100)
+            .limit_selections(usize::MAX)
+    };
     let schema = build().finish().unwrap();
     let response = schema.execute(&*query).await;
     assert_eq!(response.errors.len(), 1);

@@ -90,6 +90,17 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
+## 始终存在的限制
+
+有些限制带有默认值，因为没有它们时一个很短的查询就能请求大量数据：
+
+| 方法 | 默认值 | 错误码 | 计算的内容 |
+|---|---|---|---|
+| `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | 操作（或整个批次的操作）中的字段和片段。片段每展开一次就计算一次。 |
+| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | 内省查询中互相嵌套的列表 `fields`、`interfaces`、`possibleTypes` 和 `inputFields`。工具的查询只需要一层。 |
+| `limit_execution_errors` | 10,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应或一个批次的所有响应中字段的错误。如果还有更多错误，最后一个错误带有这个错误码，响应的其余部分保留。 |
+| `limit_input_values` | 2,000,000 | `TOO_MANY_INPUT_VALUES` | 请求或批次读取的、超出其自身所含的输入值：变量在每个使用处读取一次，参数为每个带有该字段的对象读取一次。64 字节文本计为一个，输入对象类型的 4 个字段也计为一个。 |
+
 ## 自定义字段的复杂度
 
 针对非列表类型和列表类型的字段，有两种自定义复杂度的方法。

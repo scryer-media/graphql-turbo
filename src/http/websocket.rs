@@ -18,9 +18,15 @@ use pin_project_lite::pin_project;
 use serde::Deserialize;
 
 use crate::{
-    Data, Error, Executor, Request, Response, Result, ServerError, Value, hash::HashMap,
+    Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value, hash::HashMap,
     runtime::Timer as RtTimer,
 };
+
+/// How many operations a connection has at once if nothing else is set.
+pub const DEFAULT_MAX_OPERATIONS: usize = 1_000;
+
+/// How long the id of an operation can be. Each message of it has the id again.
+const MAX_ID: usize = 1_024;
 
 /// How long a server should wait for the message that initialises a connection.
 /// The integrations do so by default.
@@ -135,6 +141,10 @@ struct Connection {
     connection_data: Option<Data>,
     data: Option<Arc<Data>>,
     streams: HashMap<String, BoxStream<'static, Response>>,
+    /// The place of the operation that is asked first, after the one that had the
+    /// last response. Else one that always has a response would be the only one.
+    turn: usize,
+    max_operations: usize,
     protocol: Protocols,
     keepalive_timer: Option<Timer>,
     /// Until the message that initialises the connection is there.
@@ -328,6 +338,18 @@ where
         self
     }
 
+    /// Sets how many operations the connection has at once,
+    /// [`DEFAULT_MAX_OPERATIONS`] by default.
+    ///
+    /// One more is answered with an `error` message, which has the code
+    /// [`ErrorCode::TooManyOperations`]. The connection and its other operations
+    /// stay.
+    #[must_use]
+    pub fn max_operations(mut self, max: usize) -> Self {
+        self.connection.max_operations = max;
+        self
+    }
+
     /// Sets how a connection that is no longer used is noticed.
     ///
     /// With the `graphql-transport-ws` protocol the connection is closed if no
@@ -377,6 +399,8 @@ impl Connection {
             connection_data: None,
             data: None,
             streams: HashMap::default(),
+            turn: 0,
+            max_operations: DEFAULT_MAX_OPERATIONS,
             protocol,
             keepalive_timer: None,
             init_timer: None,
@@ -465,21 +489,28 @@ impl Connection {
             return Poll::Ready(Some(self.refuse(4408, "Connection initialisation timeout")));
         }
 
-        for (id, stream) in &mut self.streams {
-            let message = match stream.poll_next_unpin(cx) {
-                Poll::Pending => continue,
-                Poll::Ready(Some(response)) if !response.is_request_error() => {
-                    let message = ServerMessage::Next(self.protocol, id, response).into();
-                    return Poll::Ready(Some(message));
-                }
-                Poll::Ready(Some(response)) => {
-                    ServerMessage::Error(self.protocol, id, &response.errors).into()
-                }
-                Poll::Ready(None) => ServerMessage::Complete(id).into(),
-            };
-            let id = id.clone();
-            self.streams.remove(&id);
-            return Poll::Ready(Some(message));
+        let first = self.turn.min(self.streams.len());
+        let places = [(first, usize::MAX), (0, first)];
+        for (skipped, taken) in places {
+            let streams = self.streams.iter_mut().enumerate();
+            for (place, (id, stream)) in streams.skip(skipped).take(taken) {
+                let message = match stream.poll_next_unpin(cx) {
+                    Poll::Pending => continue,
+                    Poll::Ready(Some(response)) if !response.is_request_error() => {
+                        self.turn = place + 1;
+                        let message = ServerMessage::Next(self.protocol, id, response).into();
+                        return Poll::Ready(Some(message));
+                    }
+                    Poll::Ready(Some(response)) => {
+                        ServerMessage::Error(self.protocol, id, &response.errors).into()
+                    }
+                    Poll::Ready(None) => ServerMessage::Complete(id).into(),
+                };
+                self.turn = place;
+                let id = id.clone();
+                self.streams.remove(&id);
+                return Poll::Ready(Some(message));
+            }
         }
 
         Poll::Pending
@@ -522,8 +553,18 @@ impl Connection {
                         Protocols::GraphQLWS => self.close(4401, "Unauthorized"),
                     });
                 };
+                if id.len() > MAX_ID {
+                    let code = match protocol {
+                        Protocols::SubscriptionsTransportWS => 1002,
+                        Protocols::GraphQLWS => 4400,
+                    };
+                    return Some(self.close(code, "The id is longer than 1024 bytes"));
+                }
                 if protocol == Protocols::GraphQLWS && self.streams.contains_key(&id) {
                     return Some(self.close(4409, "Subscriber for this id already exists"));
+                }
+                if self.streams.len() >= self.max_operations && !self.streams.contains_key(&id) {
+                    return Some(self.too_many_operations(&id));
                 }
                 self.streams.insert(id, host.start(payload, data));
             }
@@ -543,6 +584,13 @@ impl Connection {
             (_, ClientMessage::Pong { .. }) => {}
         }
         None
+    }
+
+    fn too_many_operations(&self, id: &str) -> WsMessage {
+        let max = self.max_operations;
+        let message = format!("The connection has more than `{max}` operations at once");
+        let err = ServerError::coded(ErrorCode::TooManyOperations, message, None);
+        ServerMessage::Error(self.protocol, id, &[err.with_limit(max, None)]).into()
     }
 
     /// The answer to the message that initialises the connection.
@@ -688,8 +736,66 @@ impl ClientMessage {
         Self::parse(message.as_ref())
     }
 
+    /// Reads the message twice, first for its type only. The derived implementation
+    /// keeps a copy of all that comes with the type, until it knows the type.
     fn parse(message: &[u8]) -> json::Result<Self> {
-        json::from_slice(message)
+        #[derive(Deserialize)]
+        struct Typed {
+            r#type: Type,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Type {
+            ConnectionInit,
+            Start,
+            Subscribe,
+            Stop,
+            Complete,
+            ConnectionTerminate,
+            Ping,
+            Pong,
+        }
+
+        #[derive(Deserialize)]
+        struct Operation {
+            id: String,
+            payload: Request,
+        }
+
+        #[derive(Deserialize)]
+        struct End {
+            id: String,
+        }
+
+        #[derive(Deserialize)]
+        struct Details {
+            payload: Option<Value>,
+        }
+
+        let details = || json::from_slice(message).map(|Details { payload }| payload);
+        let end = || json::from_slice(message).map(|End { id }| id);
+        Ok(match json::from_slice::<Typed>(message)?.r#type {
+            Type::ConnectionInit => Self::ConnectionInit {
+                payload: details()?,
+            },
+            Type::Start => {
+                let Operation { id, payload } = json::from_slice(message)?;
+                Self::Start { id, payload }
+            }
+            Type::Subscribe => {
+                let Operation { id, payload } = json::from_slice(message)?;
+                Self::Subscribe { id, payload }
+            }
+            Type::Stop => Self::Stop { id: end()? },
+            Type::Complete => Self::Complete { id: end()? },
+            Type::ConnectionTerminate => Self::ConnectionTerminate,
+            Type::Ping => Self::Ping {
+                payload: details()?,
+            },
+            // Nothing reads it.
+            Type::Pong => Self::Pong { payload: None },
+        })
     }
 }
 

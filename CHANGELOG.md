@@ -620,6 +620,19 @@ And with both protocols:
   message. There used to be a response in a `next` or `data` message, and a
   `complete`. The payload is the list of the errors, and the first error with the
   older protocol.
+- The operations of a connection take turns. One that always had a response could
+  be the only one that got any.
+- A connection has at most 1,000 operations at once, and `max_operations` changes
+  this. One more is answered with an `error` message, which has the code
+  `ErrorCode::TooManyOperations`, and the connection stays. There was no limit.
+- The id of an operation has at most 1,024 bytes. The connection is closed for a
+  longer one, which would be in each message of its operation.
+- `ClientMessage::from_bytes` keeps no copy of a payload while it reads it, and
+  leaves out that of a `pong`.
+- A message has at most `max_json_size` bytes, 16 MiB, with `GraphQLSubscription`
+  of both integrations. It was 64 MiB with axum. With actix-web there was no limit
+  for a message in parts, which is now refused with the code 1009, and only 16
+  messages wait while a callback runs.
 - A `complete` of the client is not answered with another one. The older protocol
   still answers `stop`.
 - With the older protocol, `keepalive_timeout` sets how often a `ka` message is
@@ -1034,6 +1047,31 @@ follows the specification now:
   schema builders, 1,000,000 by default, is for documents that merge ever new
   combinations of selections. The error has the code
   `ErrorCode::TooManyFieldComparisons` and the `limit`.
+- An operation has at most 250,000 selections with its fragments written out, as
+  have the operations of a batch together, and one with more is refused with the code `ErrorCode::TooManySelections`. How a
+  field is resolved is worked out for each place it is asked for in, so 16 KB of
+  fragments took 118 MiB. `limit_selections` of the schema builders changes it, and
+  `ValidationResult::selections` is the number.
+- The lists `fields`, `interfaces`, `possibleTypes` and `inputFields` of an
+  introspection query are at most 2 deep in each other. They lead from a type back
+  to itself: 110 bytes were answered with 8 MB for an interface of 500 types, and
+  500 times that with each level. A deeper query is refused with the code
+  `ErrorCode::IntrospectionTooDeep`, and `limit_introspection_depth` changes the
+  number.
+- A response has at most 10,000 errors of fields, and so have the requests of a
+  batch together. There was one for each failed field in each item of a list, so
+  10 KB of aliases for a field that fails were answered with 92 MB for 1,000 items.
+  The last error has the code `ErrorCode::TooManyExecutionErrors` if others are
+  left out, and `limit_execution_errors` changes the number.
+- The fields of a request read at most 2,000,000 input values more than it has
+  itself, and so do the requests of a batch together. A variable is copied wherever
+  it is used: 65 KB with one list in 4,000 places took 4.7 GB. A field that needs
+  more has an error with the code `ErrorCode::TooManyInputValues`, and
+  `limit_input_values` of the schema builders changes the number. Text counts for
+  each 64 bytes, and an input object for each 4 fields of its type.
+- What is wrong with an input object is said for its fields in the order in which
+  they are written, then for a field that is missing, and then for one that its type
+  does not have. A type with a lot of fields takes less time for an object with few.
 - The arguments of a document in the cache are only checked again if a variable is
   part of the literal of a scalar.
 - Null for a nullable variable is an error of the field if it does not fit the

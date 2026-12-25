@@ -23,6 +23,7 @@ use crate::{
     parser::types::ExecutableDocument,
     registry::Registry,
     schema::Checks,
+    spent::Values,
 };
 
 /// Validation results.
@@ -36,6 +37,9 @@ pub struct ValidationResult {
 
     /// Query depth
     pub depth: usize,
+
+    /// How many selections the operation has with its fragments written out
+    pub selections: usize,
 }
 
 /// Validation mode
@@ -79,6 +83,7 @@ pub(crate) fn check_rules(
     operation_name: Option<&str>,
     checks: &Checks,
     known: Option<&KnownDocument>,
+    values: Values<'_>,
 ) -> Result<Checked, Vec<ServerError>> {
     let limits = &checks.limits;
     // Without an operation there is an error once it is to be prepared.
@@ -100,6 +105,7 @@ pub(crate) fn check_rules(
 
     let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
     ctx.max_errors = limits.errors;
+    ctx.values = values;
     ctx.max_comparisons = limits.comparisons;
     let (costs, is_exact, cost_errors) = match (costs_known, operation) {
         (Some(costs), _) => (costs, true, Vec::new()),
@@ -235,6 +241,9 @@ fn outcome(ctx: VisitorContext<'_>, limits: &Limits) -> Result<Misfits, Vec<Serv
             )
             .with_limit(limits.comparisons, None),
         ]);
+    }
+    if ctx.values.is_used_up() {
+        return Err(vec![ctx.values.error(None)]);
     }
     let is_stopped = ctx.is_stopped();
     let misfits = ctx.misfits;

@@ -7,7 +7,6 @@ use super::{BoxFieldStream, Messages, RootSubscription, Start, Subscribed};
 use crate::{
     Context, ContextSelectionSet, Data, ErrorCode, Name, Positioned, QueryPathNode,
     QueryPathSegment, Response, ServerError, ServerResult, Value,
-    error_order::sort_errors,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     parser::types::{Field, Selection, SelectionSet},
@@ -146,7 +145,7 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
     let run = |execute_data: Option<Data>| async move {
         // Other fields go on at the same time, and their errors are not of this
         // message.
-        let env = query_env.with_fresh_errors();
+        let env = query_env.with_fresh_answer();
         let key = &field.node.response_key().node;
         let path_node = QueryPathNode {
             parent: None,
@@ -187,8 +186,7 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
             )]))),
             Err(err) => Response::from_errors(vec![err]),
         };
-        response.errors.append(&mut env.errors().lock().unwrap());
-        sort_errors(&mut response.errors, &env.prepared);
+        env.finish(&mut response);
         response
     };
     query_env
