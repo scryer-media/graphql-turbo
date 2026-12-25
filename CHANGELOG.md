@@ -122,6 +122,8 @@ Changes made to that work since are listed in the sections below.
   field that nothing reads.
 - Dates, times and URLs, 64-bit integers, decimals and IP addresses are written to
   a response without making a `Value` or a string first.
+- The axum and actix-web integrations and `multipart/mixed` answers send a long
+  response from the memory that it was written to, without copying it.
 
 What a crate that uses the library has to change:
 

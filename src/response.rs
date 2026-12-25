@@ -195,7 +195,7 @@ impl BatchResponse {
         match self {
             BatchResponse::Single(response) => response.to_json(),
             BatchResponse::Batch(responses) => {
-                let mut out = Vec::new();
+                let mut out = Vec::with_capacity(self.json_size_hint() + 64 * responses.len());
                 json::write_list(&mut out, responses, |out, response| {
                     response.append_json(out);
                 });
@@ -278,7 +278,7 @@ impl BatchResponse {
     }
 
     /// Returns HTTP headers iterator.
-    pub fn http_headers_iter(&self) -> impl Iterator<Item = (http::HeaderName, http::HeaderValue)> {
+    pub fn http_headers_iter(&self) -> impl Iterator<Item = (http::HeaderName, http::HeaderValue)> + use<> {
         let headers = self.http_headers();
 
         let mut current_name = None;

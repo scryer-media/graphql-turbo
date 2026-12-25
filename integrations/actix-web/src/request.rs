@@ -182,11 +182,12 @@ impl Responder for GraphQLResponse {
             builder.append_header((http::header::CACHE_CONTROL, cache_control));
         }
 
+        let headers = self.0.http_headers_iter();
         let mut resp = builder
             .content_type("application/graphql-response+json")
-            .body(self.0.to_json());
+            .body(self.0.into_json_text());
 
-        for (name, value) in self.0.http_headers_iter() {
+        for (name, value) in headers {
             if let (Ok(name), Ok(value)) = (
                 HeaderName::from_str(name.as_str()),
                 HeaderValue::from_bytes(value.as_bytes()),

@@ -25,21 +25,21 @@ impl From<graphql_turbo::BatchResponse> for GraphQLResponse {
 
 impl IntoResponse for GraphQLResponse {
     fn into_response(self) -> Response {
-        let body: Body = self.0.to_json().into();
-        let mut resp = Response::new(body);
+        let cache_control = self.0.is_ok().then(|| self.0.cache_control().value());
+        let headers = self.0.http_headers();
+        let mut resp = Response::new(Body::from(self.0.into_json_text()));
         resp.headers_mut().insert(
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("application/graphql-response+json"),
         );
-        if self.0.is_ok()
-            && let Some(cache_control) = self.0.cache_control().value()
+        if let Some(Some(cache_control)) = cache_control
             && let Ok(value) = HeaderValue::from_str(&cache_control)
         {
             resp.headers_mut()
                 .insert(http::header::CACHE_CONTROL, value);
         }
 
-        resp.headers_mut().extend(self.0.http_headers());
+        resp.headers_mut().extend(headers);
         resp
     }
 }
