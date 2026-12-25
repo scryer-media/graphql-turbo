@@ -197,6 +197,8 @@ What a crate that implements the traits of the library itself has to change:
   a fifth fewer instructions.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
+- Strings of less than 16 bytes and numbers of up to three digits are written with
+  fewer instructions: a list of 1,000 numbers takes a tenth fewer.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   and `request_stages` those of each stage.
 

@@ -241,21 +241,6 @@ unsafe fn grow(out: &mut Vec<u8>, to: *mut u8, more: usize) -> *mut u8 {
 ))]
 #[inline]
 fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
-    const ONES: u64 = 0x0101_0101_0101_0101;
-
-    /// Whether one of eight bytes needs an escape.
-    #[inline(always)]
-    fn has_escape(word: u64) -> bool {
-        let quote = word ^ (ONES * b'"' as u64);
-        let backslash = word ^ (ONES * b'\\' as u64);
-        // Sets the high bit of each byte below 0x20, or equal to one of the
-        // two. A borrow can set it wrongly too, but only after such a byte.
-        let found = (word.wrapping_sub(ONES * 0x20) & !word)
-            | (quote.wrapping_sub(ONES) & !quote)
-            | (backslash.wrapping_sub(ONES) & !backslash);
-        found & (ONES * 0x80) != 0
-    }
-
     let len = bytes.len();
     assert!(len < 16);
     // For all of them escaped. The quotes come to two, and two bytes are written
@@ -269,16 +254,17 @@ fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
         let start = out.as_mut_ptr().add(out.len());
         start.write(b'"');
         let to = start.add(1);
-        let has_escape =
+        let (first, last) =
             if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
                 to.cast::<[u8; 8]>().write(*first);
                 to.add(len - 8).cast::<[u8; 8]>().write(*last);
-                has_escape(u64::from_le_bytes(*first)) | has_escape(u64::from_le_bytes(*last))
+                (u64::from_le_bytes(*first), u64::from_le_bytes(*last))
             } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
                 to.cast::<[u8; 4]>().write(*first);
                 to.add(len - 4).cast::<[u8; 4]>().write(*last);
                 let (first, last) = (u32::from_le_bytes(*first), u32::from_le_bytes(*last));
-                has_escape(u64::from(first) | u64::from(last) << 32)
+                let both = u64::from(first) | u64::from(last) << 32;
+                (both, both)
             } else if let (Some(&first), Some(&middle), Some(&last)) =
                 (bytes.first(), bytes.get(len / 2), bytes.last())
             {
@@ -286,13 +272,14 @@ fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
                 to.add(len / 2).write(middle);
                 to.add(len - 1).write(last);
                 // The other bytes are clean ones.
-                has_escape(u64::from_le_bytes([
-                    first, middle, last, b'a', b'a', b'a', b'a', b'a',
-                ]))
+                let all = u64::from_le_bytes([first, middle, last, b'a', b'a', b'a', b'a', b'a']);
+                (all, all)
             } else {
-                false
+                start.add(1).write(b'"');
+                out.set_len(out.len() + 2);
+                return;
             };
-        let to = if has_escape {
+        let to = if baseline::has_escape(first, last) {
             write_each(bytes.as_ptr(), len, to)
         } else {
             to.add(len)
@@ -307,14 +294,15 @@ fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
 #[inline]
 pub(crate) fn append(out: &mut Vec<u8>, bytes: &[u8]) {
     let len = bytes.len();
-    if !(4..=32).contains(&len) {
+    if !(1..=32).contains(&len) {
         out.extend_from_slice(bytes);
         return;
     }
     out.reserve(len);
     // SAFETY: there is room for `len` bytes. Each block is from inside `bytes`
     // and goes to the same place after the end of `out`, and the first and the
-    // last of them cover all of the bytes, as they are at least half as long.
+    // last of them cover all of the bytes, as they are at least half as long, or
+    // three single ones do.
     unsafe {
         let to = out.as_mut_ptr().add(out.len());
         if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
@@ -326,6 +314,12 @@ pub(crate) fn append(out: &mut Vec<u8>, bytes: &[u8]) {
         } else if let (Some(first), Some(last)) = (bytes.first_chunk(), bytes.last_chunk()) {
             to.cast::<[u8; 4]>().write(*first);
             to.add(len - 4).cast::<[u8; 4]>().write(*last);
+        } else if let (Some(first), Some(middle), Some(last)) =
+            (bytes.first(), bytes.get(len / 2), bytes.last())
+        {
+            to.write(*first);
+            to.add(len / 2).write(*middle);
+            to.add(len - 1).write(*last);
         }
         out.set_len(out.len() + len);
     }
@@ -517,8 +511,8 @@ macro_rules! write_long {
 ))]
 mod neon {
     use core::arch::aarch64::{
-        uint8x16_t, vceqq_u8, vcltq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vorrq_u8,
-        vreinterpret_u64_u8, vreinterpretq_u16_u8, vshrn_n_u16, vst1q_u8,
+        uint8x16_t, vceqq_u8, vcltq_u8, vcombine_u8, vcreate_u8, vdupq_n_u8, vget_lane_u64,
+        vld1q_u8, vorrq_u8, vreinterpret_u64_u8, vreinterpretq_u16_u8, vshrn_n_u16, vst1q_u8,
     };
 
     pub(super) const WIDTH: usize = 16;
@@ -541,6 +535,14 @@ mod neon {
         }
     }
 
+    /// Whether one of the bytes in two numbers needs an escape.
+    #[inline(always)]
+    pub(super) fn has_escape(first: u64, last: u64) -> bool {
+        // SAFETY: as for `found`.
+        let bytes = unsafe { vcombine_u8(vcreate_u8(first), vcreate_u8(last)) };
+        mask(found(bytes)) != 0
+    }
+
     /// Four bits for each byte, in order.
     #[inline(always)]
     fn mask(found: uint8x16_t) -> u64 {
@@ -556,7 +558,7 @@ mod neon {
 mod sse2 {
     use core::arch::x86_64::{
         __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_min_epu8, _mm_movemask_epi8, _mm_or_si128,
-        _mm_set1_epi8, _mm_storeu_si128,
+        _mm_set_epi64x, _mm_set1_epi8, _mm_storeu_si128,
     };
 
     pub(super) const WIDTH: usize = 16;
@@ -596,6 +598,14 @@ mod sse2 {
                 ),
             )
         }
+    }
+
+    /// Whether one of the bytes in two numbers needs an escape.
+    #[inline(always)]
+    pub(super) fn has_escape(first: u64, last: u64) -> bool {
+        // SAFETY: as for `load`.
+        let bytes = unsafe { _mm_set_epi64x(last.cast_signed(), first.cast_signed()) };
+        mask(found(bytes)) != 0
     }
 
     /// One bit for each byte.
