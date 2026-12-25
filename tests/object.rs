@@ -359,3 +359,32 @@ async fn attributes_in_the_body_of_a_method() {
     let data = schema.execute("{ later atOnce }").await.into_result();
     assert_eq!(data.unwrap().data, value!({ "later": 2, "atOnce": 3 }));
 }
+
+#[tokio::test]
+async fn all_fields_are_those_of_a_flattened_object() {
+    #[derive(SimpleObject)]
+    struct Inner {
+        a: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(flatten)]
+        async fn inner(&self) -> Inner {
+            Inner { a: 100 }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    assert_eq!(
+        schema
+            .execute("{ __typename a }")
+            .await
+            .into_result()
+            .unwrap()
+            .data,
+        value!({ "__typename": "Query", "a": 100 })
+    );
+}

@@ -224,6 +224,7 @@ pub fn generate(
                 ));
             } else if method_args.flatten && !method_args.skip {
                 resolvers.flatten(method, &method_args)?;
+                has_fields = true;
             } else if !method_args.skip {
                 unresolvable_key.push_str(&resolvers.field(method, method_args)?);
                 unresolvable_key.push(' ');
