@@ -245,16 +245,8 @@ pub fn cases() -> Vec<Case> {
             r#"{ arguments { sum(a: 1, b: 2) text(text: "abc", id: "7", up: true) } }"#.to_owned(),
             200,
         ),
-        case(
-            "100 loads, 10 keys",
-            "{ loads { name } }".to_owned(),
-            500,
-        ),
-        case(
-            "100 loads, 100 keys",
-            "{ loads { own } }".to_owned(),
-            500,
-        ),
+        case("100 loads, 10 keys", "{ loads { name } }".to_owned(), 500),
+        case("100 loads, 100 keys", "{ loads { own } }".to_owned(), 500),
         case(
             "100 loads, 10 keys, cache",
             "{ loads { kept } }".to_owned(),
@@ -295,6 +287,12 @@ pub fn cases() -> Vec<Case> {
             same: false,
             ..case("introspection", INTROSPECTION.to_owned(), 100)
         },
+        case(
+            "a connection of 50 edges",
+            "{ page { edges { cursor node { a b c } } pageInfo { hasNextPage endCursor } } }"
+                .to_owned(),
+            500,
+        ),
         case("1 MB response", format!("{{ big {{ {FIELDS} }} }}"), 5),
     ]
 }

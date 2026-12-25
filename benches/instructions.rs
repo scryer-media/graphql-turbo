@@ -21,8 +21,11 @@ mod star_wars;
 
 use std::{future::ready, hint::black_box, time::Instant};
 
-use futures_util::FutureExt;
-use graphql_turbo::*;
+use futures_util::{FutureExt, Stream, StreamExt, stream};
+use graphql_turbo::{
+    connection::{Connection, Edge},
+    *,
+};
 
 /// A row that is there already, with fields of the usual types.
 #[derive(SimpleObject, Clone)]
@@ -88,6 +91,90 @@ struct Sent {
     h: Option<String>,
     kind: Kind,
     other: Option<Kind>,
+}
+
+/// Types with more fields than the library has at once in a tuple, and one with as many.
+macro_rules! wide {
+    ($held:ident, $sent:ident: $($field:ident)*) => {
+        #[derive(SimpleObject, Clone, Default)]
+        struct $held { $($field: i32,)* }
+
+        #[derive(InputObject)]
+        struct $sent { $($field: i32,)* }
+
+        impl $held {
+            const FIELDS: &[&str] = &[$(stringify!($field)),*];
+        }
+    };
+}
+wide!(Wide16, WideSent16:
+    f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16
+);
+wide!(Wide33, WideSent33:
+    f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 f22
+    f23 f24 f25 f26 f27 f28 f29 f30 f31 f32 f33
+);
+wide!(Wide57, WideSent57:
+    f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 f22
+    f23 f24 f25 f26 f27 f28 f29 f30 f31 f32 f33 f34 f35 f36 f37 f38 f39 f40 f41 f42
+    f43 f44 f45 f46 f47 f48 f49 f50 f51 f52 f53 f54 f55 f56 f57
+);
+
+struct Wide {
+    of16: Vec<Wide16>,
+    of33: Vec<Wide33>,
+    of57: Vec<Wide57>,
+}
+
+#[Object]
+impl Wide {
+    async fn of16(&self) -> &Vec<Wide16> {
+        &self.of16
+    }
+
+    async fn of33(&self) -> &Vec<Wide33> {
+        &self.of33
+    }
+
+    async fn of57(&self) -> &Vec<Wide57> {
+        &self.of57
+    }
+
+    async fn sent16(&self, rows: Vec<WideSent16>) -> usize {
+        black_box(rows).len()
+    }
+
+    async fn sent33(&self, rows: Vec<WideSent33>) -> usize {
+        black_box(rows).len()
+    }
+
+    async fn sent57(&self, rows: Vec<WideSent57>) -> usize {
+        black_box(rows).len()
+    }
+}
+
+/// What comes in pages, and what comes one after the other.
+struct Pages(Held);
+
+#[Object]
+impl Pages {
+    /// 50 edges.
+    async fn page(&self) -> Connection<i32, Held> {
+        let mut page = Connection::new(false, true);
+        let edges = (0..50).map(|cursor| Edge::new(cursor, self.0.clone()));
+        page.edges.extend(edges);
+        page
+    }
+}
+
+struct Events(Held);
+
+#[Subscription]
+impl Events {
+    /// 100 events.
+    async fn held(&self) -> impl Stream<Item = Held> + use<> {
+        stream::iter(vec![self.0.clone(); 100])
+    }
 }
 
 /// Rows with one field.
@@ -784,12 +871,65 @@ fn main() {
         });
     }
 
+    wide();
+    pages(&row);
     #[cfg(feature = "tracing")]
     traced();
     #[cfg(feature = "dataloader")]
     loads::cases();
     #[cfg(feature = "dynamic-schema")]
     large::cases();
+}
+
+fn wide() {
+    let wide = Wide {
+        of16: vec![Wide16::default(); 100],
+        of33: vec![Wide33::default(); 100],
+        of57: vec![Wide57::default(); 100],
+    };
+    let schema = Schema::build(wide, EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .finish()
+        .unwrap();
+    for (name, sent, fields) in [
+        ("wide-16", "wide-sent-16", Wide16::FIELDS),
+        ("wide-33", "wide-sent-33", Wide33::FIELDS),
+        ("wide-57", "wide-sent-57", Wide57::FIELDS),
+    ] {
+        let count = fields.len();
+        let query = format!("{{ of{count} {{ {} }} }}", fields.join(" "));
+        measure(name, 500, || {
+            let response = schema.execute(&*query).now_or_never().unwrap();
+            assert!(response.is_ok());
+        });
+        let query = format!("query($rows: [WideSent{count}!]!) {{ sent{count}(rows: $rows) }}");
+        let row = fields.iter().map(|field| (Name::new(*field), value!(7)));
+        let rows = vec![Value::Object(row.collect()); 100];
+        let mut variables = Variables::default();
+        variables.insert(Name::new("rows"), Value::List(rows));
+        measure(sent, 500, || {
+            let request = Request::new(&*query).variables(variables.clone());
+            let response = schema.execute(request).now_or_never().unwrap();
+            assert!(response.is_ok(), "{:?}", response.errors);
+        });
+    }
+}
+
+fn pages(row: &Held) {
+    let schema = Schema::build(Pages(row.clone()), EmptyMutation, Events(row.clone()))
+        .document_cache(cache())
+        .finish()
+        .unwrap();
+    let query = "{ page { edges { cursor node { a b c } } pageInfo { hasNextPage endCursor } } }";
+    measure("page", 1000, || {
+        let response = schema.execute(query).now_or_never().unwrap();
+        assert!(response.is_ok());
+    });
+    measure("events", 1000, || {
+        let events = schema.execute_stream("subscription { held { a b c } }");
+        let events = events.filter(|event| ready(event.is_ok())).count();
+        assert_eq!(events.now_or_never(), Some(100));
+    });
 }
 
 /// The cost of the spans, for a subscriber that takes all of them and keeps none.
