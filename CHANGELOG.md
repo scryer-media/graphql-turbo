@@ -703,6 +703,10 @@ What a crate that uses the library has to change:
 - A `NewType` can be made of another `NewType`.
 - `View::int` takes an `i32`. `View::wide_int` and `View::wide_uint` check that a
   number fits, and `View::long` and `View::ulong` are for scalars of 64 bits.
+- `EmailAddress` of `graphql-turbo-extras` is specified by RFC 5322, section 3.4,
+  in place of an article, and has a description. An error of it has a `reason` in
+  its extensions, such as `MISSING_SEPARATOR` or `LOCAL_PART_TOO_LONG`.
+- The `@specifiedBy` of `Url` is an `https` address.
 - A value of the `time` crate that has no text, such as a year before 0 as
   RFC3339, is an error at its field. It used to panic.
 - `Decimal` keeps all digits of a whole number in its input.
