@@ -54,6 +54,8 @@ struct Kept {
     lists: [Cell<Option<NonNull<Free>>>; SIZES],
     /// How many bytes are in all of them.
     bytes: Cell<usize>,
+    /// Where the next future of a resolver goes. See [`Together::lend`].
+    lent: Cell<Option<NonNull<Together>>>,
 }
 
 thread_local! {
@@ -61,6 +63,7 @@ thread_local! {
         Kept {
             lists: [const { Cell::new(None) }; SIZES],
             bytes: Cell::new(0),
+            lent: Cell::new(None),
         }
     };
 }
@@ -195,7 +198,7 @@ fn take(layout: Layout) -> NonNull<u8> {
 ///
 /// # Safety
 ///
-/// `memory` is from [`take`] for this layout, and is not used any more.
+/// `memory` is from [`take`] or [`take_beside`] for this layout, and is not used any more.
 unsafe fn give(memory: NonNull<u8>, layout: Layout) {
     if !memory.addr().get().is_multiple_of(ALIGN) {
         // SAFETY: only what is in the memory of a `Together` is at such an address.
@@ -316,30 +319,22 @@ impl Together {
         }
     }
 
-    /// Moves a future here, if there is room.
-    pub(super) fn adopt<T: ?Sized>(&mut self, future: Fresh<T>) -> Pinned<T> {
-        let future = future.stay();
-        // SAFETY: the value is there as long as `future` is.
-        let layout = Layout::for_value(unsafe { future.at.as_ref() });
-        if layout.align() > align_of::<Before>() || layout.size() > TOGETHER_EACH {
-            return future;
+    /// Calls a resolver. The future it returns goes here, if there is room.
+    pub(super) fn lend<T>(&mut self, call: impl FnOnce() -> T) -> T {
+        /// Puts back what was there before, also when the resolver panics.
+        struct Lent(Option<NonNull<Together>>);
+
+        impl Drop for Lent {
+            fn drop(&mut self) {
+                // Without the memory of the thread nothing was lent.
+                let _ = BLOCKS.try_with(|blocks| blocks.lent.set(self.0));
+            }
         }
-        let Some(to) = self.place(layout.size()) else {
-            return future;
-        };
-        let future = ManuallyDrop::new(future);
-        let from = future.at.cast::<u8>();
-        // SAFETY: there is room for the value at `to`, which nobody else has. It
-        // may move, as it is a fresh one. After that it is only had through what
-        // this returns, and where it was is not used any more.
-        unsafe {
-            to.copy_from_nonoverlapping(from, layout.size());
-            give(from, layout);
-        }
-        Pinned {
-            at: moved_to(future.at, to),
-            owns: PhantomData,
-        }
+
+        let own = NonNull::from(self);
+        let before = BLOCKS.try_with(|blocks| blocks.lent.replace(Some(own)));
+        let _lent = Lent(before.unwrap_or_default());
+        call()
     }
 
     /// Room for a value of this size, with one more user.
@@ -414,19 +409,23 @@ impl Shared {
     }
 }
 
-/// The pointer to a trait object that is at `to` now.
-fn moved_to<T: ?Sized>(from: NonNull<T>, to: NonNull<u8>) -> NonNull<T> {
-    const { assert!(size_of::<NonNull<T>>() == 2 * size_of::<NonNull<u8>>()) };
-    let mut moved = from;
-    let words = (&raw mut moved).cast::<NonNull<u8>>();
-    // SAFETY: such a pointer is the address of the value and that of its methods,
-    // in an order that the language does not promise. Neither is null, and they are
-    // not the same, as nothing else is where the value is.
-    unsafe {
-        let first = words.read() == from.cast();
-        words.add(usize::from(!first)).write(to);
+/// Memory for the future of a resolver: in the [`Together`] that is lent, if there
+/// is one with room.
+fn take_beside(layout: Layout) -> NonNull<u8> {
+    let fits = layout.align() <= align_of::<Before>() && layout.size() <= TOGETHER_EACH;
+    let lent = BLOCKS.try_with(|blocks| blocks.lent.take());
+    if let Ok(Some(mut together)) = lent
+        && fits
+    {
+        // SAFETY: `lend` has the only reference to it, which it does not use before
+        // the resolver returned, and then it is not lent any more. It is this
+        // thread that called the resolver.
+        let place = unsafe { together.as_mut() }.place(layout.size());
+        if let Some(place) = place {
+            return place;
+        }
     }
-    moved
+    take(layout)
 }
 
 /// A future at a place of its own, as in a `Pin<Box<T>>`.
@@ -464,8 +463,8 @@ impl<T: ?Sized> Drop for Pinned<T> {
 
         impl Drop for Memory {
             fn drop(&mut self) {
-                // SAFETY: it is from `take` for the layout of the value, which
-                // is gone.
+                // SAFETY: it is from one of these two for the layout of the
+                // value, which is gone.
                 unsafe { give(self.0, self.1) };
             }
         }
@@ -483,16 +482,6 @@ impl<T: ?Sized + Future> Future for Pinned<T> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T::Output> {
         Self::as_mut(self.get_mut()).poll(cx)
-    }
-}
-
-/// A future that was not polled yet, so it may still move.
-pub(super) struct Fresh<T: ?Sized>(Pinned<T>);
-
-impl<T: ?Sized> Fresh<T> {
-    /// Leaves it where it is.
-    pub(super) fn stay(self) -> Pinned<T> {
-        self.0
     }
 }
 
@@ -526,7 +515,7 @@ where
     // SAFETY: `future` is not used after this, and there is a value of its type
     // where it was moved to.
     Call::waits_sure(unsafe {
-        own(moved(from as *const u8, const { Layout::new::<F>() }) as *mut F)
+        own(moved_beside(from as *const u8, const { Layout::new::<F>() }) as *mut F)
     })
 }
 
@@ -542,7 +531,7 @@ where
     let from = &raw const future;
     // SAFETY: as in `later`.
     Call::waits_fallible(unsafe {
-        own(moved(from as *const u8, const { Layout::new::<F>() }) as *mut F)
+        own(moved_beside(from as *const u8, const { Layout::new::<F>() }) as *mut F)
     })
 }
 
@@ -580,16 +569,30 @@ unsafe fn moved(from: *const u8, layout: Layout) -> *mut u8 {
     at
 }
 
+/// The same for a future that a resolver returned.
+///
 /// # Safety
 ///
-/// `at` is from [`take`] for the layout of what is there, and nobody else has it.
+/// As for [`moved`].
 #[inline]
-unsafe fn own<'a, Kind>(at: *mut (dyn Wait<'a, Kind> + 'a)) -> Fresh<dyn Wait<'a, Kind> + 'a> {
-    Fresh(Pinned {
+unsafe fn moved_beside(from: *const u8, layout: Layout) -> *mut u8 {
+    let at = take_beside(layout).as_ptr();
+    // SAFETY: as in `moved`.
+    unsafe { at.copy_from_nonoverlapping(from, layout.size()) };
+    at
+}
+
+/// # Safety
+///
+/// `at` is from [`take_beside`] for the layout of what is there, and nobody else
+/// has it.
+#[inline]
+unsafe fn own<'a, Kind>(at: *mut (dyn Wait<'a, Kind> + 'a)) -> Pinned<dyn Wait<'a, Kind> + 'a> {
+    Pinned {
         // SAFETY: memory that was given is not at null.
         at: unsafe { NonNull::new_unchecked(at) },
         owns: PhantomData,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -609,15 +612,19 @@ mod tests {
     type Number = Pinned<dyn Future<Output = usize> + Send>;
 
     fn number<const SIZE: usize>(value: usize) -> Number {
+        pin(count::<SIZE>(value))
+    }
+
+    fn count<const SIZE: usize>(value: usize) -> impl Future<Output = usize> + Send {
         let filler = [u8::try_from(value % 256).unwrap(); SIZE];
-        pin(async move {
+        async move {
             ready(()).await;
             value
                 + filler
                     .iter()
                     .filter(|it| usize::from(**it) != value % 256)
                     .count()
-        })
+        }
     }
 
     fn poll(future: &mut Number) -> usize {
@@ -788,12 +795,14 @@ mod tests {
     }
 
     /// The address of `value` within a future, as far as it is off, and `add`.
+    async fn count_aligned<T: Send + Sync + 'static>(value: T, add: usize) -> usize {
+        let value = &value;
+        ready(()).await;
+        std::ptr::from_ref(value).addr() % align_of::<T>() + add
+    }
+
     fn aligned<T: Send + Sync + 'static>(value: T, add: usize) -> Number {
-        pin(async move {
-            let value = &value;
-            ready(()).await;
-            std::ptr::from_ref(value).addr() % align_of::<T>() + add
-        })
+        pin(count_aligned(value, add))
     }
 
     #[test]
@@ -948,21 +957,33 @@ mod tests {
         assert!(kept() > 0);
     }
 
-    /// A few futures of different sizes, moved to one place if there is room.
-    fn adopted(together: &mut Together) -> Vec<Number> {
+    /// What a resolver does that returns this future.
+    fn call<F: Future<Output = usize> + Send + 'static>(future: F) -> Number {
+        let future = ManuallyDrop::new(future);
+        let from = &raw const future;
+        // SAFETY: as in `later`.
+        let at = unsafe { moved_beside(from as *const u8, Layout::new::<F>()) };
+        Pinned {
+            at: NonNull::new(at.cast::<F>()).unwrap(),
+            owns: PhantomData,
+        }
+    }
+
+    /// A few futures of different sizes, in one place if there is room.
+    fn side_by_side(together: &mut Together) -> Vec<Number> {
         (0..12)
             .map(|at| {
-                together.adopt(Fresh(match at % 4 {
-                    0 => number::<0>(at),
-                    1 => number::<20>(at),
-                    2 => number::<100>(at),
-                    _ => number::<{ 2 * TOGETHER_EACH }>(at),
-                }))
+                together.lend(|| match at % 4 {
+                    0 => call(count::<0>(at)),
+                    1 => call(count::<20>(at)),
+                    2 => call(count::<100>(at)),
+                    _ => call(count::<{ 2 * TOGETHER_EACH }>(at)),
+                })
             })
             .collect()
     }
 
-    fn is_adopted(future: &Number) -> bool {
+    fn is_beside(future: &Number) -> bool {
         !address(future).is_multiple_of(ALIGN)
     }
 
@@ -970,21 +991,21 @@ mod tests {
     fn futures_side_by_side() {
         // The first object tells how much the next one needs.
         let mut first = Together::new(0);
-        let futures = adopted(&mut first);
-        assert!(!futures.iter().any(is_adopted));
+        let futures = side_by_side(&mut first);
+        assert!(!futures.iter().any(is_beside));
         assert!(first.shared.is_none());
 
         let mut together = Together::new(first.wanted());
-        let mut futures = adopted(&mut together);
+        let mut futures = side_by_side(&mut together);
         assert_eq!(together.used, first.wanted());
         for (at, future) in futures.iter_mut().enumerate() {
             // All but the large ones.
-            assert_eq!(is_adopted(future), at % 4 != 3, "{at}");
+            assert_eq!(is_beside(future), at % 4 != 3, "{at}");
             assert_eq!(poll(future), at);
         }
         // There is no more room, and what was made stays where it is.
-        let mut late = together.adopt(Fresh(number::<0>(5)));
-        assert!(!is_adopted(&late));
+        let mut late = together.lend(|| call(count::<0>(5)));
+        assert!(!is_beside(&late));
         assert_eq!(poll(&mut late), 5);
     }
 
@@ -996,14 +1017,16 @@ mod tests {
             let mut futures: Vec<Number> = (0..6)
                 .map(|at| {
                     let shared = shared.clone();
-                    together.adopt(Fresh(pin(async move {
-                        ready(()).await;
-                        drop(shared);
-                        at
-                    })))
+                    together.lend(|| {
+                        call(async move {
+                            ready(()).await;
+                            drop(shared);
+                            at
+                        })
+                    })
                 })
                 .collect();
-            assert!(futures.iter().all(is_adopted));
+            assert!(futures.iter().all(is_beside));
             assert_eq!(Arc::strong_count(&shared), 7);
             let mut together = Some(together);
             if first == 0 {
@@ -1032,12 +1055,14 @@ mod tests {
         let shared = Arc::new(());
         let make = |together: &mut Together, at: usize| {
             let shared = shared.clone();
-            let future = together.adopt(Fresh(pin(async move {
-                ready(()).await;
-                drop(shared);
-                at
-            })));
-            assert!(is_adopted(&future));
+            let future = together.lend(|| {
+                call(async move {
+                    ready(()).await;
+                    drop(shared);
+                    at
+                })
+            });
+            assert!(is_beside(&future));
             future
         };
         let mut together = Together::new(1024);
@@ -1077,13 +1102,15 @@ mod tests {
         let shared = Arc::new(());
         let mut together = Together::new(1024);
         let panics = Panics(shared.clone());
-        let panics = together.adopt(Fresh(pin(async move {
-            pending::<()>().await;
-            drop(panics.0.clone());
-            0
-        })));
-        let mut other = together.adopt(Fresh(number::<20>(1)));
-        assert!(is_adopted(&panics) && is_adopted(&other));
+        let panics = together.lend(|| {
+            call(async move {
+                pending::<()>().await;
+                drop(panics.0.clone());
+                0
+            })
+        });
+        let mut other = together.lend(|| call(count::<20>(1)));
+        assert!(is_beside(&panics) && is_beside(&other));
         drop(together);
         let dropped = thread::spawn(move || drop(panics)).join();
         assert!(dropped.is_err());
@@ -1100,20 +1127,46 @@ mod tests {
 
         let mut together = Together::new(usize::MAX);
         assert_eq!(together.room, TOGETHER_ALL);
-        let mut future = together.adopt(Fresh(aligned(Sixteen { _byte: 1 }, 1)));
-        assert!(!is_adopted(&future));
+        let mut future = together.lend(|| call(count_aligned(Sixteen { _byte: 1 }, 1)));
+        assert!(!is_beside(&future));
         assert_eq!(poll(&mut future), 1);
-        let mut empty: Number = together.adopt(Fresh(pin(poll_once(()))));
+        let mut empty: Number = together.lend(|| call(poll_once(())));
         assert_eq!(poll(&mut empty), 0);
         // One alone is no reason to have room for more.
         assert_eq!(together.wanted(), 0);
         let mut all: Vec<Number> = (0..100)
-            .map(|at| together.adopt(Fresh(number::<100>(at))))
+            .map(|at| together.lend(|| call(count::<100>(at))))
             .collect();
         assert!(together.used <= TOGETHER_ALL && together.wanted() > TOGETHER_ALL);
         for (at, future) in all.iter_mut().enumerate() {
             assert_eq!(poll(future), at);
         }
+    }
+
+    #[test]
+    fn it_is_lent_for_one_future_and_one_call() {
+        let (mut first, mut second) = (Together::new(1024), Together::new(1024));
+        let mut made = first.lend(|| {
+            let inner = second.lend(|| [call(count::<20>(0)), call(count::<20>(1))]);
+            assert!(is_beside(&inner[0]) && !is_beside(&inner[1]));
+            let mut made = Vec::from(inner);
+            made.extend((2..4).map(|at| call(count::<20>(at))));
+            made
+        });
+        assert!(is_beside(&made[2]) && !is_beside(&made[3]));
+        assert!(!is_beside(&call(count::<20>(4))));
+        drop((first, second));
+        for (at, future) in made.iter_mut().enumerate() {
+            assert_eq!(poll(future), at);
+        }
+
+        // Nor is it after a resolver panicked.
+        let mut together = Together::new(1024);
+        let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            together.lend(|| panic!("on purpose"));
+        }));
+        assert!(called.is_err());
+        assert!(!is_beside(&call(count::<20>(5))));
     }
 
     #[test]

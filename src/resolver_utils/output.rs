@@ -14,7 +14,7 @@ use crate::{
         ContainerType,
         list::Items,
         not_finite,
-        pinned::{Fresh, Pinned, Together, keep, pin},
+        pinned::{Pinned, keep, pin},
     },
     types::ShortScalar,
 };
@@ -450,31 +450,6 @@ enum Waits<'a> {
     Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
 }
 
-/// The same before it is polled.
-enum Unpolled<'a> {
-    Sure(Fresh<dyn Wait<'a, Sure> + 'a>),
-    Fallible(Fresh<dyn Wait<'a, Fallible> + 'a>),
-    Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
-}
-
-impl<'a> Unpolled<'a> {
-    fn stay(self) -> Waiting<'a> {
-        Waiting(match self {
-            Self::Sure(future) => Waits::Sure(future.stay()),
-            Self::Fallible(future) => Waits::Fallible(future.stay()),
-            Self::Guard(future) => Waits::Guard(future),
-        })
-    }
-
-    fn move_to(self, together: &mut Together) -> Waiting<'a> {
-        Waiting(match self {
-            Self::Sure(future) => Waits::Sure(together.adopt(future)),
-            Self::Fallible(future) => Waits::Fallible(together.adopt(future)),
-            Self::Guard(future) => Waits::Guard(future),
-        })
-    }
-}
-
 impl<'a> Future for Waiting<'a> {
     type Output = Outcome<'a>;
 
@@ -496,9 +471,7 @@ pub struct Call<'a>(Called<'a>);
 
 enum Called<'a> {
     Now(Result<Returned<'a>, Error>),
-    Later(Unpolled<'a>),
-    /// The same after [`Call::waiting`].
-    Polled(Waiting<'a>),
+    Later(Waiting<'a>),
     /// It was not called, as something was wrong with an argument.
     Failed(Box<ServerError>),
 }
@@ -511,17 +484,17 @@ impl<'a> Call<'a> {
 
     /// Asks a guard that uses arguments, which has to be in the future then.
     pub fn check(guard: impl Future<Output = crate::Result<()>> + Send + 'a) -> Self {
-        Self(Called::Later(Unpolled::Guard(pin(guard))))
+        Self(Called::Later(Waiting(Waits::Guard(pin(guard)))))
     }
 
     #[inline]
-    pub(super) fn waits_sure(future: Fresh<dyn Wait<'a, Sure> + 'a>) -> Self {
-        Self(Called::Later(Unpolled::Sure(future)))
+    pub(super) fn waits_sure(future: Pinned<dyn Wait<'a, Sure> + 'a>) -> Self {
+        Self(Called::Later(Waiting(Waits::Sure(future))))
     }
 
     #[inline]
-    pub(super) fn waits_fallible(future: Fresh<dyn Wait<'a, Fallible> + 'a>) -> Self {
-        Self(Called::Later(Unpolled::Fallible(future)))
+    pub(super) fn waits_fallible(future: Pinned<dyn Wait<'a, Fallible> + 'a>) -> Self {
+        Self(Called::Later(Waiting(Waits::Fallible(future))))
     }
 
     /// An argument could not be read.
@@ -562,36 +535,17 @@ impl<'a> Call<'a> {
 
     /// The future of the resolver, if there is one.
     pub(super) fn waiting(&mut self) -> Option<&mut Waiting<'a>> {
-        if let Called::Later(_) = &self.0
-            && let Called::Later(future) = std::mem::replace(self, Self::none()).0
-        {
-            self.0 = Called::Polled(future.stay());
-        }
         match &mut self.0 {
-            Called::Polled(future) => Some(future),
+            Called::Later(future) => Some(future),
             _ => None,
         }
     }
 
     /// What there is to wait for.
     pub(super) fn start(self, ctx: &Context<'_>) -> ServerResult<Started<'a>> {
-        self.start_with(ctx, None)
-    }
-
-    /// The same, for a future that goes to those of the other fields.
-    #[inline]
-    pub(super) fn start_with(
-        self,
-        ctx: &Context<'_>,
-        together: Option<&mut Together>,
-    ) -> ServerResult<Started<'a>> {
         match self.0 {
             Called::Now(result) => Ok(Started::Returned(result)),
-            Called::Polled(future) => Ok(Started::Waits(future)),
-            Called::Later(future) => Ok(Started::Waits(match together {
-                Some(together) => future.move_to(together),
-                None => future.stay(),
-            })),
+            Called::Later(future) => Ok(Started::Waits(future)),
             Called::Failed(err) => Err(ctx.complete_error_path(*err)),
         }
     }

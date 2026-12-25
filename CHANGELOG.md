@@ -297,6 +297,10 @@ What a crate that implements the traits of the library itself has to change:
   18 in place of 27 without one. The text around `data` goes into the memory that the
   data is in, the errors and headers of a request take a lock once there is one,
   and the rules of validation keep no lists of fragments for a query without any.
+- A field whose resolver waits takes a fifth fewer instructions: 100 objects with ten
+  such fields each take 1,140,000 in place of 1,470,000. The future of a resolver
+  goes straight to the memory that those of its object share, and what it gives goes
+  straight into the text if every field before it is there.
 - A resolver can take a text argument as `&str`, `Cow<'_, str>` or an `Option` of
   one, and borrows it from the document or the variables: it is not copied. To
   clients it is a `String`, with the same schema, errors, defaults and validators.
