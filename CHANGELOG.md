@@ -1528,7 +1528,10 @@ Documents that are read differently:
 - The compiler the repository is developed with is pinned in
   `rust-toolchain.toml`. The oldest supported version is Rust 1.97.
 - CI is this repository's own and runs through `cargo xtask ci`. It covers the
-  core crates and the axum and actix-web integrations.
+  core crates and the axum and actix-web integrations. `cargo xtask ci test` fails
+  if the code or the tests name a feature that `Cargo.toml` does not declare, and
+  `cargo xtask ci bench` if the lock file of the comparison with `async-graphql` is
+  out of date.
 - `cargo xtask ci miri` runs the tests of the modules with `unsafe` code in Miri,
   and is a check of CI.
 - Releases are made by `.github/workflows/release.yml`, which publishes to

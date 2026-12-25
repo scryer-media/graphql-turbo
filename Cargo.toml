@@ -18,6 +18,7 @@ chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono"]
 # The scalar for `chrono::DateTime<Local>`, which is there with `resolvers` anyway.
 chrono-local = ["chrono", "chrono/clock"]
+chrono-tz = ["dep:chrono-tz"]
 dataloader = ["dep:futures-util", "dep:lru"]
 decimal = ["dep:rust_decimal"]
 default = ["resolvers", "serde_json"]
