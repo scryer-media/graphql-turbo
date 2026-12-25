@@ -2335,6 +2335,25 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .unwrap();
 ```
 
+### The extension OpenTelemetry
+
+Its spans have no values of a client or a resolver either: no `graphql.source` and no `graphql.variables` at the span `parse`, and at the event `error` a `graphql.error.code` in place of the text as `graphql.error`. It is in the crate `graphql-turbo-extras`.
+
+Before, with all of them:
+
+```rust,ignore
+OpenTelemetry::new(tracer)
+```
+
+Now, for the same:
+
+```rust,ignore
+OpenTelemetry::new(tracer)
+    .with_document(true)
+    .with_variables(true)
+    .with_error_messages(true)
+```
+
 ### Federation
 
 `_entities` answers each representation on its own. One that is not found is `null`, and one that fails is `null` with an error that has its index in the path. One failure left no data before, so a resolver may now say that there is no such entity:

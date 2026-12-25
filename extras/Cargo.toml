@@ -34,3 +34,7 @@ email_address = { version = "0.2.9", optional = true }
 opentelemetry = { version = "0.31.0", optional = true, default-features = false, features = [
   "trace",
 ] }
+
+[dev-dependencies]
+graphql-turbo = { workspace = true, features = ["resolvers"] }
+tokio = { version = "1.37.0", features = ["macros", "rt"] }

@@ -2335,6 +2335,25 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .unwrap();
 ```
 
+### OpenTelemetry 扩展
+
+它的 span 同样不再包含来自客户端或 Resolver 的值：span `parse` 没有 `graphql.source` 和 `graphql.variables`，事件 `error` 有 `graphql.error.code`，而没有作为 `graphql.error` 的文本。它位于 `graphql-turbo-extras` 包中。
+
+以前，包含全部内容：
+
+```rust,ignore
+OpenTelemetry::new(tracer)
+```
+
+现在，同样的效果：
+
+```rust,ignore
+OpenTelemetry::new(tracer)
+    .with_document(true)
+    .with_variables(true)
+    .with_error_messages(true)
+```
+
 ### 联邦
 
 `_entities` 分别回答每个 representation。找不到的是 `null`，失败的也是 `null`，且错误的路径中带有它的索引。以前一次失败会使全部数据丢失，所以现在解析函数可以表示没有这样的实体：

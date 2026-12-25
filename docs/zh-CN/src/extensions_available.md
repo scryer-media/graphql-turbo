@@ -24,6 +24,8 @@
 
 此扩展位于 [`graphql-turbo-extras`](https://crates.io/crates/graphql-turbo-extras) crate 中。有关安装说明和使用示例，请参阅 [extras crate README](https://github.com/async-graphql/async-graphql/tree/master/extras)。
 
+它的 span 不包含来自客户端或 Resolver 的值，因为那可能是个人数据。`with_document`、`with_variables` 和 `with_error_messages` 可以加入它们。如果请求的 span 不记录（例如请求没有被采样），则没有其它 span。
+
 ## Tracing
 *Available in the repository*
 

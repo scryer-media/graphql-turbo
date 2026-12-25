@@ -1209,6 +1209,7 @@ dependencies = [
  "graphql-turbo-parser",
  "graphql-turbo-value",
  "opentelemetry",
+ "tokio",
 ]
 
 [[package]]

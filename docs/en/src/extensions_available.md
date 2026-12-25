@@ -24,6 +24,8 @@ OpenTelemetry is an extension providing an integration with the [opentelemetry c
 
 This extension is available in the [`graphql-turbo-extras`](https://crates.io/crates/graphql-turbo-extras) crate. See the [extras crate README](https://github.com/async-graphql/async-graphql/tree/master/extras) for installation instructions and usage examples.
 
+Its spans have no values of a client or a resolver, as those can be personal data. `with_document`, `with_variables` and `with_error_messages` add them. If the span of a request does not record, because the request is not sampled, there are no other spans.
+
 ## Tracing
 *Available in the repository*
 

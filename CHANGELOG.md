@@ -327,6 +327,9 @@ What a crate that implements the traits of the library itself has to change:
   took 700,000 instructions and 518 allocations in place of 87,000 and 91, also
   without a subscriber. With one at the level `INFO` it takes 96,000 and 105,
   and what that adds does not grow with the number of fields.
+- The extension `OpenTelemetry` of `graphql-turbo-extras` starts one span for a
+  request that is not sampled, or with a tracer that does nothing. It is not told
+  about the fields of such a request.
 - `ExtensionFactory::is_enabled` says that for an extension of your own, and
   `Extension::has_resolve` whether it wants to be told about fields.
 - A `DataLoader` finds the requests of a key type without a lock, notes a key that is
@@ -857,6 +860,15 @@ What a crate that uses the library has to change:
 - Each error of a response is one event, also one that is not of a field. An error
   that made the objects around it `null` was told once for each of them.
 - `extensions::TracingConfig` can be named.
+- What `OpenTelemetry` of `graphql-turbo-extras` tells a tracer has no values of a
+  client or a resolver either. The span `parse` had the document as `graphql.source`
+  and the variables as `graphql.variables`, also those for a `secret` argument.
+  `with_document(true)` and `with_variables(true)` put them back. The event `error`
+  has the code of the error as `graphql.error.code`, and its text as `graphql.error`
+  only with `with_error_messages(true)`.
+- A request whose span does not record has no other spans of `OpenTelemetry`. A
+  sampler sees the span of a subscription under the name `request`, which becomes
+  `subscribe` when it starts.
 - With the feature `tracing`, the spans of the methods of `DataLoader` are at the
   level `DEBUG`, and a load is not put into a span that nobody takes.
 - The macros say what is wrong with an argument that is a reference to something
