@@ -710,6 +710,10 @@ impl Argument {
     /// The value is not one of the type.
     #[cold]
     #[inline(never)]
+    #[expect(
+        clippy::boxed_local,
+        reason = "the callers hand over the box they hold, which keeps them small"
+    )]
     pub(crate) fn refused(&self, parts: Box<InputErrorParts>) -> Box<ServerError> {
         Box::new(input_server_error(*parts, self.pos))
     }
