@@ -710,12 +710,14 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         T::parse(value).map_err(|err| err.into_server_error(pos))
     }
 
-    /// An argument that has a default. `None` if the query leaves it out.
+    /// An argument that has a default. `None` if the query
+    /// leaves it out, or the variable it is given.
     pub(crate) fn arg_or<T: InputType>(&self, name: &str) -> ServerResult<Option<T>> {
-        let Some((pos, value)) = self.find_param_value(&self.item.node.arguments, name)? else {
+        let found = self.find_param_value(&self.item.node.arguments, name)?;
+        let Some((pos, Some(value))) = found else {
             return Ok(None);
         };
-        T::parse(value)
+        T::parse(Some(value))
             .map(Some)
             .map_err(|err| err.into_server_error(pos))
     }

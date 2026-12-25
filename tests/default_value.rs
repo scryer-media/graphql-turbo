@@ -114,3 +114,21 @@ pub async fn test_default_value_inputobject() {
         })
     );
 }
+
+#[tokio::test]
+pub async fn test_omitted_variable_takes_the_default() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn add(&self, #[graphql(default = 5)] a: i32, b: Option<i32>) -> i32 {
+            a + b.unwrap_or(1)
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let query = "query($a: Int, $b: Int) { add(a: $a, b: $b) }";
+    assert_eq!(schema.execute(query).await.data, value!({ "add": 6 }));
+    let request = Request::new(query).variables(Variables::from_value(value!({ "a": 2 })));
+    assert_eq!(schema.execute(request).await.data, value!({ "add": 3 }));
+}
