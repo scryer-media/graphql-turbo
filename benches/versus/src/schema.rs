@@ -100,6 +100,21 @@ impl Arguments {
     }
 }
 
+/// Arguments that are only read. The type of the text is up to the library.
+pub struct Reads;
+
+macro_rules! reads {
+    ($text:ty) => {
+        #[Object]
+        impl Reads {
+            async fn length(&self, text: $text, other: $text) -> i32 {
+                (text.len() + other.len()) as i32
+            }
+        }
+    };
+}
+read_text!(reads);
+
 #[derive(Enum, Copy, Clone, PartialEq, Eq)]
 pub enum Status {
     Open,
@@ -234,6 +249,7 @@ pub struct Query {
     later: Vec<Later>,
     nested: Vec<Outer>,
     arguments: Vec<Arguments>,
+    reads: Vec<Reads>,
     big: Vec<Held>,
 }
 
@@ -257,6 +273,10 @@ impl Query {
 
     async fn arguments(&self) -> &Vec<Arguments> {
         &self.arguments
+    }
+
+    async fn reads(&self) -> &Vec<Reads> {
+        &self.reads
     }
 
     async fn big(&self) -> &Vec<Held> {
@@ -322,6 +342,7 @@ pub fn builder(rows: bool) -> SchemaBuilder<Query, Mutation, EmptySubscription> 
         later: (0..rows).map(|_| Later(Held::new())).collect(),
         nested: (0..rows).map(|_| Outer(Held::new())).collect(),
         arguments: (0..rows).map(|_| Arguments).collect(),
+        reads: (0..rows).map(|_| Reads).collect(),
         big: vec![Held::new(); many],
     };
     Schema::build(query, Mutation, EmptySubscription)

@@ -30,6 +30,13 @@ mod queries;
 mod turbo {
     use graphql_turbo as library;
     use graphql_turbo_axum as library_axum;
+
+    /// Borrowed from the request.
+    macro_rules! read_text {
+        ($object:ident) => {
+            $object!(&str);
+        };
+    }
     include!("schema.rs");
 
     pub fn schema(rows: bool) -> Orders {
@@ -54,6 +61,13 @@ mod turbo {
 mod upstream {
     use async_graphql as library;
     use async_graphql_axum as library_axum;
+
+    /// It has no text that is not copied.
+    macro_rules! read_text {
+        ($object:ident) => {
+            $object!(String);
+        };
+    }
     include!("schema.rs");
 
     pub fn schema(rows: bool) -> Orders {

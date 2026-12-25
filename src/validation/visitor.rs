@@ -279,9 +279,9 @@ impl<'a> VisitorContext<'a> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<T> {
-        self.argument(variable_definitions, field, name)
-            .parse(default)
-            .map(|(_, value)| value)
+        let mut argument = Argument::default();
+        let value = self.argument(variable_definitions, field, name, &mut argument);
+        argument.parse(value, default).map(|(_, value)| value)
     }
 
     /// The value of an argument, unless the field leaves it out.
@@ -292,11 +292,8 @@ impl<'a> VisitorContext<'a> {
         field: &Field,
         name: &str,
     ) -> ServerResult<Option<crate::Value>> {
-        let mut argument = self.argument(variable_definitions, field, name);
-        match argument.failed() {
-            Some(err) => Err(*err),
-            None => Ok(argument.take()),
-        }
+        self.argument(variable_definitions, field, name, &mut Argument::default())
+            .map_err(|err| *err)
     }
 
     fn argument(
@@ -304,18 +301,19 @@ impl<'a> VisitorContext<'a> {
         variable_definitions: &[Positioned<VariableDefinition>],
         field: &Field,
         name: &str,
-    ) -> Argument {
+        argument: &mut Argument,
+    ) -> Result<Option<crate::Value>, Box<ServerError>> {
         let variable = |name: &str, pos| {
             let def = self
                 .definitions
                 .borrow_mut()
                 .find(variable_definitions, name)
                 .ok_or_else(|| {
-                    ServerError::coded(
+                    Box::new(ServerError::coded(
                         ErrorCode::BadUserInput,
                         format!("Variable {} is not defined.", crate::echo(&name)),
                         Some(pos),
-                    )
+                    ))
                 })?;
             Ok(self
                 .variables
@@ -323,7 +321,7 @@ impl<'a> VisitorContext<'a> {
                 .or_else(|| def.node.default_value.as_ref().map(|value| &value.node))
                 .cloned())
         };
-        Argument::find(field.get_argument(name), &variable, self.registry.input)
+        argument.find(field.get_argument(name), &variable, self.registry.input)
     }
 }
 

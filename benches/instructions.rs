@@ -185,6 +185,10 @@ impl Arguments {
         value
     }
 
+    async fn borrowed(&self, value: &str) -> usize {
+        value.len()
+    }
+
     async fn boolean(&self, value: bool) -> bool {
         value
     }
@@ -379,6 +383,10 @@ fn main() {
         ("bool", "{ arguments { boolean(value: true) } }".to_owned()),
         ("id", r#"{ arguments { id(value: "7") } }"#.to_owned()),
         ("text", r#"{ arguments { text(value: "7") } }"#.to_owned()),
+        (
+            "borrowed",
+            r#"{ arguments { borrowed(value: "7") } }"#.to_owned(),
+        ),
         ("numbers", "{ numbers }".to_owned()),
         ("strings", "{ strings }".to_owned()),
         ("row", "{ rows { __typename } }".to_owned()),
@@ -402,6 +410,14 @@ fn main() {
             })
         })
         .collect();
+    let mut seven = Variables::default();
+    seven.insert(Name::new("value"), Value::from(7));
+    measure("variable", 1000, || {
+        let request = Request::new("query($value: Int!) { arguments { int(value: $value) } }");
+        let request = request.variables(seven.clone());
+        let response = schema.execute(request).now_or_never().unwrap();
+        assert!(response.is_ok());
+    });
     let mut variables = Variables::default();
     variables.insert(Name::new("rows"), Value::List(sent));
     measure("sent", 1000, || {

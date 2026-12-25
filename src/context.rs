@@ -640,9 +640,11 @@ impl<'a, T> ContextBase<'a, T> {
 
     pub(crate) fn resolve_input_value(
         &self,
-        value: Positioned<InputValue>,
+        value: &Positioned<InputValue>,
     ) -> ServerResult<Option<Value>> {
-        self.query_env.resolve_input_value(value.node, value.pos)
+        self.query_env
+            .resolve_input_value(&value.node, value.pos)
+            .map_err(|err| *err)
     }
 
     #[doc(hidden)]
@@ -667,23 +669,27 @@ impl<'a, T> ContextBase<'a, T> {
 
 type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
 
-/// An argument that is not parsed yet. Generated code asks for arguments of a lot
-/// of types, and only [`arg`](crate::resolver_utils::arg) is compiled for each. It is long if it
-/// moves something out of `self`, as the compiler then notes what is left to drop.
+/// Whether two names are the same. Most are short, and the lengths are compared
+/// before this calls anything.
+#[inline]
+fn is_same_name(name: &str, other: &str) -> bool {
+    name.len() == other.len() && name == other
+}
+
+/// What is known of an argument while its value is parsed. The value itself is
+/// passed by itself: generated code asks for arguments of a lot of types, and has
+/// to drop whatever it is given.
+#[derive(Default)]
 pub(crate) struct Argument {
     pos: Pos,
-    /// `None` if the query, or the variable it names, leaves it out.
-    value: Option<Value>,
-    /// Whether the default of the argument stands for it.
+    /// Whether the query, or the variable it names, leaves it out.
     is_absent: bool,
-    /// Why there is no value.
-    err: Option<Box<ServerError>>,
-    rules: InputRules,
-    /// The rules that were those of this thread before the value was parsed.
+    /// The rules that were those of this thread before the value was found.
     before: Option<InputRules>,
 }
 
 impl Drop for Argument {
+    #[inline]
     fn drop(&mut self) {
         if let Some(before) = self.before {
             before.enter();
@@ -692,39 +698,44 @@ impl Drop for Argument {
 }
 
 impl Argument {
-    pub(crate) fn new(pos: Pos, value: ServerResult<Option<Value>>, rules: InputRules) -> Self {
-        let (value, err) = match value {
-            Ok(value) => (value, None),
-            Err(err) => (None, Some(Box::new(err))),
-        };
+    pub(crate) fn new(pos: Pos) -> Self {
         Self {
             pos,
-            value,
-            is_absent: false,
-            err,
-            rules,
-            before: None,
+            ..Self::default()
         }
     }
 
-    /// The value to parse. The rules of the schema are those of this thread until
-    /// this is dropped. The default ones are there already, and asking for them
-    /// takes less than the variable of a thread.
-    pub(crate) fn take(&mut self) -> Option<Value> {
-        if self.rules != InputRules::DEFAULT {
-            self.before = Some(self.rules.enter());
+    /// Makes the rules of the schema those of this thread, until this is dropped.
+    /// The default ones are there already, and asking for them takes less than the
+    /// variable of a thread.
+    pub(crate) fn enter(&mut self, rules: InputRules) {
+        if rules != InputRules::DEFAULT {
+            self.before = Some(rules.enter());
         }
-        self.value.take()
     }
 
+    /// The value that a query gives for an argument, `None` if it leaves it out.
+    #[inline]
+    pub(crate) fn find(
+        &mut self,
+        value: Option<&Positioned<InputValue>>,
+        variable: &FindVariable<'_>,
+        rules: InputRules,
+    ) -> Result<Option<Value>, Box<ServerError>> {
+        self.enter(rules);
+        let Some(value) = value else {
+            self.is_absent = true;
+            return Ok(None);
+        };
+        self.pos = value.pos;
+        let value = resolve_input_value(&value.node, value.pos, variable);
+        self.is_absent = matches!(value, Ok(None));
+        value
+    }
+
+    #[inline]
     pub(crate) const fn is_absent(&self) -> bool {
         self.is_absent
-    }
-
-    /// Why there is no value to parse.
-    #[inline]
-    pub(crate) fn failed(&mut self) -> Option<Box<ServerError>> {
-        self.err.take()
     }
 
     /// The value is not one of the type.
@@ -738,26 +749,10 @@ impl Argument {
         Box::new(input_server_error(*parts, self.pos))
     }
 
-    /// The value that a query gives for an argument, if it names the argument.
-    pub(crate) fn find(
-        value: Option<&Positioned<InputValue>>,
-        variable: &FindVariable<'_>,
-        rules: InputRules,
-    ) -> Self {
-        let mut argument = match value {
-            Some(value) => Self::new(
-                value.pos,
-                resolve_input_value(value.node.clone(), value.pos, variable),
-                rules,
-            ),
-            None => Self::new(Pos::default(), Ok(None), rules),
-        };
-        argument.is_absent = argument.value.is_none() && argument.err.is_none();
-        argument
-    }
-
+    /// Parses a value that was found for this.
     pub(crate) fn parse<T: InputType>(
-        mut self,
+        &self,
+        value: Result<Option<Value>, Box<ServerError>>,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
         if self.is_absent
@@ -765,110 +760,138 @@ impl Argument {
         {
             return Ok((self.pos, default()));
         }
-        if let Some(err) = self.failed() {
-            return Err(*err);
-        }
-        match T::parse(self.take()) {
-            Ok(value) => Ok((self.pos, value)),
-            Err(err) => Err(*self.refused(err.parts)),
+        match value {
+            Ok(value) => match T::parse(value) {
+                Ok(value) => Ok((self.pos, value)),
+                Err(err) => Err(*self.refused(err.parts)),
+            },
+            Err(err) => Err(*err),
         }
     }
 }
 
 impl QueryEnv {
-    fn argument(&self, arguments: &Arguments, name: &str, rules: InputRules) -> Argument {
+    /// The value that a query gives for an argument, `None` if it leaves it out.
+    fn argument(
+        &self,
+        arguments: &Arguments,
+        name: &str,
+        rules: InputRules,
+        argument: &mut Argument,
+    ) -> Result<Option<Value>, Box<ServerError>> {
         let value = arguments
             .iter()
-            .find(|(it, _)| it.node.as_str() == name)
+            .find(|(it, _)| is_same_name(it.node.as_str(), name))
             .map(|(_, value)| value);
-        Argument::find(value, &|name, pos| self.var_value(name, pos), rules)
+        argument.find(value, &|name, pos| self.var_value(name, pos), rules)
     }
 
     /// All arguments as one object.
-    fn arguments_as_object(&self, arguments: &Arguments) -> ServerResult<Option<Value>> {
+    fn arguments_as_object(
+        &self,
+        arguments: &Arguments,
+    ) -> Result<Option<Value>, Box<ServerError>> {
         let mut object = IndexMap::default();
         for (name, value) in arguments {
             // Skip omitted variable-backed arguments so input objects can observe
             // `Undefined`.
-            if let Some(value) = self.resolve_input_value(value.node.clone(), value.pos)? {
+            if let Some(value) = self.resolve_input_value(&value.node, value.pos)? {
                 object.insert(name.node.clone(), value);
             }
         }
         Ok(Some(Value::Object(object)))
     }
 
-    fn var_value(&self, name: &str, pos: Pos) -> ServerResult<Option<Value>> {
-        let def = self.prepared.variable(name).ok_or_else(|| {
-            ServerError::coded(
+    /// The value of a variable, `None` if the request leaves it out.
+    fn var_value(&self, name: &str, pos: Pos) -> Result<Option<Value>, Box<ServerError>> {
+        let Some(def) = self.prepared.variable(name) else {
+            return Err(Box::new(ServerError::coded(
                 ErrorCode::BadUserInput,
                 format!("Variable {} is not defined.", crate::echo(&name)),
                 Some(pos),
-            )
-        })?;
+            )));
+        };
 
         // Preserve omitted variables as `None`; only explicit variable defaults become
         // values.
         Ok(self
             .variables
             .get(&def.node.name.node)
-            .cloned()
-            .or_else(|| {
-                def.node
-                    .default_value
-                    .as_ref()
-                    .map(|value| value.node.clone())
-            }))
+            .or_else(|| def.node.default_value.as_ref().map(|value| &value.node))
+            .cloned())
     }
 
-    fn resolve_input_value(&self, value: InputValue, pos: Pos) -> ServerResult<Option<Value>> {
+    fn resolve_input_value(
+        &self,
+        value: &InputValue,
+        pos: Pos,
+    ) -> Result<Option<Value>, Box<ServerError>> {
         resolve_input_value(value, pos, &|name, pos| self.var_value(name, pos))
     }
 }
 
 /// Gives the value of a variable, `None` if the request leaves it out.
-type FindVariable<'a> = dyn Fn(&str, Pos) -> ServerResult<Option<Value>> + 'a;
+type FindVariable<'a> = dyn Fn(&str, Pos) -> Result<Option<Value>, Box<ServerError>> + 'a;
 
+/// A copy of the value, with those of the variables in it.
 fn resolve_input_value(
-    value: InputValue,
+    value: &InputValue,
     pos: Pos,
     variable: &FindVariable<'_>,
-) -> ServerResult<Option<Value>> {
-    Ok(match value {
-        InputValue::Variable(name) => variable(&name, pos)?,
-        InputValue::Null => Some(Value::Null),
-        InputValue::Number(num) => Some(Value::Number(num)),
-        InputValue::String(value) => Some(Value::String(value)),
-        InputValue::Boolean(value) => Some(Value::Boolean(value)),
-        InputValue::Binary(value) => Some(Value::Binary(value)),
-        InputValue::Enum(value) => Some(Value::Enum(value)),
-        InputValue::List(items) => {
-            let mut resolved_items = Vec::with_capacity(items.len());
-            for item in items {
-                // Lists still need a concrete slot value, so omitted entries become `null`.
-                resolved_items
-                    .push(resolve_input_value(item, pos, variable)?.unwrap_or(Value::Null));
-            }
-            Some(Value::List(resolved_items))
+) -> Result<Option<Value>, Box<ServerError>> {
+    Ok(Some(match value {
+        InputValue::Variable(name) => return variable(name, pos),
+        InputValue::Null => Value::Null,
+        InputValue::Number(value) => Value::Number(value.clone()),
+        InputValue::String(value) => Value::String(value.clone()),
+        InputValue::Boolean(value) => Value::Boolean(*value),
+        InputValue::Binary(value) => Value::Binary(value.clone()),
+        InputValue::Enum(value) => Value::Enum(value.clone()),
+        InputValue::List(items) => resolve_input_list(items, pos, variable)?,
+        InputValue::Object(fields) => resolve_input_object(fields, pos, variable)?,
+    }))
+}
+
+// These are apart from the scalars, which need no room for what they hold.
+#[inline(never)]
+fn resolve_input_list(
+    items: &[InputValue],
+    pos: Pos,
+    variable: &FindVariable<'_>,
+) -> Result<Value, Box<ServerError>> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        // Lists still need a concrete slot value, so omitted entries become `null`.
+        values.push(resolve_input_value(item, pos, variable)?.unwrap_or_default());
+    }
+    Ok(Value::List(values))
+}
+
+#[inline(never)]
+fn resolve_input_object(
+    fields: &IndexMap<Name, InputValue>,
+    pos: Pos,
+    variable: &FindVariable<'_>,
+) -> Result<Value, Box<ServerError>> {
+    let mut values = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
+    for (name, value) in fields {
+        // Omit object fields whose variables were not provided.
+        if let Some(value) = resolve_input_value(value, pos, variable)? {
+            values.insert(name.clone(), value);
         }
-        InputValue::Object(object) => {
-            let mut resolved_object =
-                IndexMap::with_capacity_and_hasher(object.len(), Default::default());
-            for (name, value) in object {
-                // Omit object fields whose variables were not provided.
-                if let Some(value) = resolve_input_value(value, pos, variable)? {
-                    resolved_object.insert(name, value);
-                }
-            }
-            Some(Value::Object(resolved_object))
-        }
-    })
+    }
+    Ok(Value::Object(values))
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
-    pub(crate) fn argument(&self, name: &str) -> Argument {
+    pub(crate) fn argument(
+        &self,
+        name: &str,
+        argument: &mut Argument,
+    ) -> Result<Option<Value>, Box<ServerError>> {
         let rules = self.schema_env.registry.input;
         self.query_env
-            .argument(&self.item.node.arguments, name, rules)
+            .argument(&self.item.node.arguments, name, rules, argument)
     }
 
     /// What is wrong with the value of an argument.
@@ -885,7 +908,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
-        self.argument(name).parse(default)
+        let mut argument = Argument::default();
+        let value = self.argument(name, &mut argument);
+        argument.parse(value, default)
     }
 
     #[doc(hidden)]
@@ -893,7 +918,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
         let object = self
             .query_env
             .arguments_as_object(&self.item.node.arguments);
-        Argument::new(self.item.pos, object, self.schema_env.registry.input).parse(None)
+        let mut argument = Argument::new(self.item.pos);
+        argument.enter(self.schema_env.registry.input);
+        argument.parse(object, None)
     }
 
     /// Creates a uniform interface to inspect the forthcoming selections.
@@ -987,10 +1014,14 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
-    fn argument(&self, name: &str) -> Argument {
+    fn argument(
+        &self,
+        name: &str,
+        argument: &mut Argument,
+    ) -> Result<Option<Value>, Box<ServerError>> {
         let rules = self.schema_env.registry.input;
         self.query_env
-            .argument(&self.item.node.arguments, name, rules)
+            .argument(&self.item.node.arguments, name, rules, argument)
     }
 
     #[doc(hidden)]
@@ -999,7 +1030,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Directive>> {
         name: &str,
         default: Option<fn() -> T>,
     ) -> ServerResult<(Pos, T)> {
-        self.argument(name).parse(default)
+        let mut argument = Argument::default();
+        let value = self.argument(name, &mut argument);
+        argument.parse(value, default)
     }
 }
 
@@ -1034,7 +1067,7 @@ impl<'a> SelectionField<'a> {
             let mut arguments = Vec::with_capacity(directive.arguments.len());
             for (name, value) in &directive.arguments {
                 // Preserve omission when exposing directive arguments through the context API.
-                if let Some(resolved_value) = self.context.resolve_input_value(value.clone())? {
+                if let Some(resolved_value) = self.context.resolve_input_value(value)? {
                     arguments.push((name.clone(), value.position_node(resolved_value)));
                 }
             }
@@ -1053,7 +1086,7 @@ impl<'a> SelectionField<'a> {
         let mut arguments = Vec::with_capacity(self.field.arguments.len());
         for (name, value) in &self.field.arguments {
             // Preserve omission when exposing field arguments through the context API.
-            if let Some(value) = self.context.resolve_input_value(value.clone())? {
+            if let Some(value) = self.context.resolve_input_value(value)? {
                 arguments.push((name.node.clone(), value));
             }
         }

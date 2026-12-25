@@ -300,6 +300,11 @@ impl Reached {
     }
 }
 
+/// Whether the names are the same. A document has the text of each name once.
+fn is_same(name: &str, other: &str) -> bool {
+    std::ptr::eq(name, other) || name == other
+}
+
 /// Where the variables of an operation are, by name. Only for many of them, few
 /// are found sooner without.
 #[derive(Default)]
@@ -330,7 +335,7 @@ impl DefinitionIndex {
         }
         definitions
             .iter()
-            .position(|definition| definition.node.name.node == name)
+            .position(|definition| is_same(&definition.node.name.node, name))
     }
 
     /// The first one with the name, in the definitions that this was made of.

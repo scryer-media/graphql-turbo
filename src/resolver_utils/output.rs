@@ -9,6 +9,7 @@ use std::{future::Future, pin::Pin, task::Poll};
 use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
+    context::Argument,
     resolver_utils::{
         ContainerType,
         list::Items,
@@ -643,11 +644,12 @@ pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
 /// An argument of a field.
 #[doc(hidden)]
 pub fn arg<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<T, Box<ServerError>> {
-    let mut argument = ctx.argument(name);
-    if let Some(err) = argument.failed() {
-        return Err(err);
-    }
-    match T::parse(argument.take()) {
+    let mut argument = Argument::default();
+    let value = match ctx.argument(name, &mut argument) {
+        Ok(value) => value,
+        Err(err) => return Err(err),
+    };
+    match T::parse(value) {
         Ok(value) => Ok(value),
         Err(err) => Err(argument.refused(err.parts)),
     }
@@ -656,14 +658,15 @@ pub fn arg<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<T, Box<ServerE
 /// An argument that has a default. `None` if the query leaves it out.
 #[doc(hidden)]
 pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, Box<ServerError>> {
-    let mut argument = ctx.argument(name);
+    let mut argument = Argument::default();
+    let value = match ctx.argument(name, &mut argument) {
+        Ok(value) => value,
+        Err(err) => return Err(err),
+    };
     if argument.is_absent() {
         return Ok(None);
     }
-    if let Some(err) = argument.failed() {
-        return Err(err);
-    }
-    match T::parse(argument.take()) {
+    match T::parse(value) {
         Ok(value) => Ok(Some(value)),
         Err(err) => Err(argument.refused(err.parts)),
     }

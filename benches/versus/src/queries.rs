@@ -236,6 +236,11 @@ pub fn cases() -> Vec<Case> {
             r#"{ arguments { sum(a: 1, b: 2) text(text: "abc", id: "7", up: true) } }"#.to_owned(),
             200,
         ),
+        case(
+            "100 objects, text arguments that are read",
+            r#"{ reads { length(text: "abc", other: "hello world") } }"#.to_owned(),
+            200,
+        ),
         Case {
             variables: real_world.clone(),
             over_http: Some(8_000),

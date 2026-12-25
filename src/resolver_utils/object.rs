@@ -40,8 +40,9 @@ pub fn entity_param<T: InputType>(
     ctx: &Context<'_>,
 ) -> ServerResult<T> {
     let value = Ok(params.get(name).cloned());
-    let argument = Argument::new(ctx.item.pos, value, ctx.schema_env.registry.input);
-    argument.parse(None).map(|(_, value)| value)
+    let mut argument = Argument::new(ctx.item.pos);
+    argument.enter(ctx.schema_env.registry.input);
+    argument.parse(value, None).map(|(_, value)| value)
 }
 
 /// The objects a resolver for many of them is called with, with their type: all

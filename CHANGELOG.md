@@ -238,6 +238,10 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Speed
 
+- An argument takes a third less: 270 instructions for an `i32` in place of 380. Its
+  value is copied out of the document once, where a list or an object was copied and
+  then taken apart. 100 objects with six arguments each take 376,000 instructions in
+  place of 438,000, and 99,000 with two arguments each that are `&str`.
 - Fields whose resolvers do not wait, and fields without a resolver, are written
   one after another straight into the answer of the object they are in. No future
   is made for them, and a query plan says for each which function to call. An
