@@ -51,6 +51,10 @@ impl Persisted {
 pub(crate) struct Received(RequestExtensions);
 
 impl Received {
+    pub(crate) fn only_hash(_text: &str) -> Option<Self> {
+        None
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

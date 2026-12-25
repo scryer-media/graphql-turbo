@@ -306,6 +306,9 @@ What a crate that implements the traits of the library itself has to change:
   place of 51. A body that came in one piece is read where it is, in one future
   for the whole request, and the headers of a response are moved. actix-web reads
   its bodies in the same way.
+- A `GET` request that names a query by its hash and has no variables takes 22,000
+  instructions and 12 allocations with the axum service, for an answer with one
+  number. The same query in the JSON of a `POST` request takes 32,000 and 24.
 - A subscription that waits for a message no longer holds the request it came from,
   nor room for the answer to a message: what it needs to go on is 304 bytes instead
   of 1,040, and 312 for a dynamic schema, which took 1,088 and 1,472 more for its

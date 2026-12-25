@@ -2,7 +2,6 @@
 //! `ETag`, `If-None-Match`, `Cache-Control` and `Vary` of a response.
 
 use graphql_turbo::{http::RequestOptions, *};
-use sha2::{Digest, Sha256};
 
 struct Query;
 
@@ -86,13 +85,12 @@ async fn a_client_that_has_it_gets_no_body() {
     let first = send(Query, "{ kept }", &[], &on()).await;
     assert_eq!(first.status(), 200);
     assert_eq!(first.body(), br#"{"data":{"kept":1}}"#);
-    let hash = Sha256::digest(first.body());
-    let digits: String = hash[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
     let tag = header(&first, "etag");
-    assert_eq!(tag, format!("W/\"{digits}\""));
+    let digits = tag.strip_prefix("W/\"").and_then(|it| it.strip_suffix('"'));
+    let digits = digits.unwrap();
+    assert!(digits.len() == 32 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    // The length of the body is in it.
+    assert!(digits.ends_with(&format!("{:016x}", first.body().len())));
 
     let strong = tag.trim_start_matches("W/");
     let list = format!("\"a\", W/\"b,\" ,{tag}");

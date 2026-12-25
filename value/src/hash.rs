@@ -55,6 +55,25 @@ pub fn set<T>() -> IndexSet<T> {
     IndexSet::default()
 }
 
+/// The hash of some bytes, which is the same in each process, unlike that of a
+/// table. It takes the same hash function, and is no protection from someone who
+/// looks for bytes with the hash of others.
+#[doc(hidden)]
+#[must_use]
+pub fn fixed(bytes: &[u8]) -> u64 {
+    #[cfg(all(not(feature = "hash-siphash"), feature = "hash-rapidhash"))]
+    return rapidhash::v3::rapidhash_v3(bytes);
+    #[cfg(any(feature = "hash-siphash", not(feature = "hash-rapidhash")))]
+    {
+        #[cfg(feature = "hash-siphash")]
+        let mut hasher = std::hash::DefaultHasher::new();
+        #[cfg(not(feature = "hash-siphash"))]
+        let mut hasher = foldhash::quality::FixedState::default().build_hasher();
+        hasher.write(bytes);
+        hasher.finish()
+    }
+}
+
 /// Makes the hashers of the library's hash tables.
 #[derive(Clone, Default)]
 pub struct HashState(RandomState);
@@ -110,6 +129,20 @@ impl Debug for TableHasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Several servers have to come to the same one.
+    #[test]
+    fn a_fixed_hash_is_the_same_in_each_process() {
+        let expected = if cfg!(feature = "hash-siphash") {
+            905950001922833596
+        } else if cfg!(feature = "hash-rapidhash") {
+            15592130975007074559
+        } else {
+            15477733248049185267
+        };
+        assert_eq!(fixed(b"{\"data\":{\"value\":1}}"), expected);
+        assert_ne!(fixed(b"{\"data\":{\"value\":2}}"), expected);
+    }
 
     #[test]
     fn a_key_is_found_whatever_it_is_borrowed_as() {

@@ -10,9 +10,8 @@ mod on {
     use std::{borrow::Cow, fmt::Write};
 
     use http::{HeaderMap, HeaderValue, StatusCode, header};
-    use sha2::{Digest, Sha256};
 
-    use crate::{CacheControl, http::RequestOptions};
+    use crate::{CacheControl, hash, http::RequestOptions};
 
     /// What decides whether the client has the response already, if the request
     /// asked for that.
@@ -118,12 +117,14 @@ mod on {
             .any(|directive| directive.trim_ascii().eq_ignore_ascii_case(b"no-store"))
     }
 
-    /// The tag is a weak one, as a layer may compress the body after this.
+    /// The hash and the length of the body. The tag is a weak one, as a layer may
+    /// compress the body after this.
     fn tag_of(body: &[u8]) -> HeaderValue {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let mut tag = *b"W/\"________________________________\"";
-        let hash = Sha256::digest(body);
-        for (digits, byte) in tag[3..35].as_chunks_mut::<2>().0.iter_mut().zip(hash) {
+        let parts = [hash::fixed(body), body.len() as u64];
+        let bytes = parts.into_iter().flat_map(u64::to_be_bytes);
+        for (digits, byte) in tag[3..35].as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
             *digits = [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)]);
         }
         HeaderValue::from_bytes(&tag).unwrap_or_else(|_| HeaderValue::from_static("\"\""))

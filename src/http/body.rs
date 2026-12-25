@@ -37,8 +37,14 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
         None => Variables::default(),
     };
     let extensions = match parameters.extensions {
-        Some(text) => json::from_str(&decode(text, &mut buffer))
-            .map_err(|err| invalid(ParameterError::Invalid("extensions", err)))?,
+        Some(text) => {
+            let text = decode(text, &mut buffer);
+            match Received::only_hash(&text) {
+                Some(received) => received,
+                None => json::from_str(&text)
+                    .map_err(|err| invalid(ParameterError::Invalid("extensions", err)))?,
+            }
+        }
         None => Received::default(),
     };
     let query = match parameters.query {

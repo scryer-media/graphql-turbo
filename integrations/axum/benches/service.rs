@@ -76,6 +76,11 @@ struct Cached;
 #[Object]
 impl Cached {
     #[graphql(cache_control(max_age = 60))]
+    async fn value(&self) -> i32 {
+        1
+    }
+
+    #[graphql(cache_control(max_age = 60))]
     async fn rows(&self, first: i32) -> Vec<Row> {
         rows(first)
     }
@@ -118,11 +123,16 @@ fn request(body: &'static str) -> HttpRequest<Body> {
 /// The query of [`ROWS`], and the parameters that name it by its hash.
 const LISTED: &str = "query Rows($first: Int!) { rows(first: $first) { id name } }";
 
-fn by_hash() -> String {
-    let hash = QueryHash::of(LISTED);
+/// Without a variable, a name or anything else beside the hash.
+const LISTED_SMALL: &str = "{ value }";
+
+fn by_hash(query: &str, others: &str) -> Uri {
+    let hash = QueryHash::of(query);
     format!(
-        "/?operationName=Rows&extensions=%7B%22persistedQuery%22%3A%7B%22version%22%3A1%2C%22sha256Hash%22%3A%22{hash}%22%7D%7D&variables=%7B%22first%22%3A50%7D"
+        "/?extensions=%7B%22persistedQuery%22%3A%7B%22version%22%3A1%2C%22sha256Hash%22%3A%22{hash}%22%7D%7D{others}"
     )
+    .parse()
+    .unwrap()
 }
 
 /// As a client sends one that asks for a query by its hash.
@@ -345,15 +355,24 @@ fn main() {
         .persisted_queries(PersistedQueries::Automatic { store: None })
         .finish()
         .unwrap();
-    let mut register = Request::new(LISTED).variables(variables(50));
-    let hash = QueryHash::of(LISTED).to_string();
-    register.extensions.insert(
-        "persistedQuery".to_string(),
-        value!({ "version": 1, "sha256Hash": hash }),
+    for register in [
+        Request::new(LISTED).variables(variables(50)),
+        Request::new(LISTED_SMALL),
+    ] {
+        let hash = QueryHash::of(&register.query).to_string();
+        let mut register = register;
+        register.extensions.insert(
+            "persistedQuery".to_string(),
+            value!({ "version": 1, "sha256Hash": hash }),
+        );
+        let response = cached.execute(register).now_or_never().unwrap();
+        assert!(response.is_ok(), "{:?}", response.errors);
+    }
+    let uri = by_hash(
+        LISTED,
+        "&operationName=Rows&variables=%7B%22first%22%3A50%7D",
     );
-    let response = cached.execute(register).now_or_never().unwrap();
-    assert!(response.is_ok(), "{:?}", response.errors);
-    let uri: Uri = by_hash().parse().unwrap();
+    let small = by_hash(LISTED_SMALL, "");
     measure(
         "text, schema",
         || Request::new(LISTED).variables(variables(50)),
@@ -371,7 +390,23 @@ fn main() {
             black_box(read(response));
         },
     );
+    measure(
+        "small hash",
+        || get(&small),
+        |request| {
+            let response = service.call(request).now_or_never().unwrap().unwrap();
+            black_box(read(response));
+        },
+    );
     let mut service = service.options(RequestOptions::default().conditional_get(true));
+    measure(
+        "small, tagged",
+        || get(&small),
+        |request| {
+            let response = service.call(request).now_or_never().unwrap().unwrap();
+            black_box(read(response));
+        },
+    );
     measure(
         "hash, tagged",
         || get(&uri),

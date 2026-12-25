@@ -518,7 +518,7 @@ impl BatchResponse {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
         let cache_control = cache_control.and_then(|value| match value {
             Cow::Borrowed(value) => Some(HeaderValue::from_static(value)),
-            Cow::Owned(value) => HeaderValue::try_from(value).ok(),
+            Cow::Owned(value) => HeaderValue::from_str(&value).ok(),
         });
         if let Some(value) = cache_control {
             headers.insert(CACHE_CONTROL, value);

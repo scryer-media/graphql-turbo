@@ -23,6 +23,18 @@ pub(crate) struct Received {
 }
 
 impl Received {
+    /// Reads what nearly every client sends to name a query by its hash, and
+    /// nothing else. That takes no reader of JSON.
+    pub(crate) fn only_hash(text: &str) -> Option<Self> {
+        let hash = text
+            .strip_prefix(r#"{"persistedQuery":{"version":1,"sha256Hash":""#)?
+            .strip_suffix(r#""}}"#)?;
+        Some(Self {
+            hash: Some(hash.parse().ok()?),
+            others: Extensions::default(),
+        })
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.hash.is_none() && self.others.is_empty()
     }
@@ -275,6 +287,44 @@ mod tests {
             let again: Request = json::from_str(&json::to_string(&request).unwrap()).unwrap();
             assert_eq!(again.persisted_query, hash);
             assert_eq!(again.extensions, request.extensions);
+        }
+    }
+
+    #[test]
+    fn a_hash_alone_is_read_as_json_would_be() {
+        for (text, is_read) in [
+            (
+                format!(r#"{{"persistedQuery":{{"version":1,"sha256Hash":"{HASH}"}}}}"#),
+                true,
+            ),
+            (
+                format!(r#"{{"persistedQuery":{{"version":2,"sha256Hash":"{HASH}"}}}}"#),
+                false,
+            ),
+            (
+                format!(r#"{{"persistedQuery":{{"version":1,"sha256Hash":"{HASH}0"}}}}"#),
+                false,
+            ),
+            (
+                format!(r#"{{"persistedQuery":{{"version":1,"sha256Hash":"{HASH}"}},"a":1}}"#),
+                false,
+            ),
+            (
+                format!(
+                    r#"{{"persistedQuery":{{"version":1,"sha256Hash":"\\{}"}}}}"#,
+                    &HASH[1..]
+                ),
+                false,
+            ),
+        ] {
+            let Some(received) = Received::only_hash(&text) else {
+                assert!(!is_read, "{text}");
+                continue;
+            };
+            assert!(is_read, "{text}");
+            let from_json: Received = json::from_str(&text).unwrap();
+            assert_eq!(received.hash, from_json.hash);
+            assert!(received.others.is_empty() && from_json.others.is_empty());
         }
     }
 
