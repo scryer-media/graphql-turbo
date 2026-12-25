@@ -1,19 +1,15 @@
-use std::{fmt::Display, ops::Rem};
-
-use num_traits::{AsPrimitive, Zero};
-
+use super::{Limit, Number};
 use crate::{InputType, InputValueError};
 
-pub fn multiple_of<T, N>(value: &T, n: N) -> Result<(), InputValueError<T>>
-where
-    T: AsPrimitive<N> + InputType,
-    N: Rem<Output = N> + Zero + Display + Copy + PartialEq + 'static,
-{
-    let value = value.as_();
-    if !value.is_zero() && value % n == N::zero() {
+pub fn multiple_of<T: Number + InputType>(
+    value: &T,
+    step: impl Into<Limit>,
+) -> Result<(), InputValueError<T>> {
+    let step = step.into();
+    if value.multiple_of(step) {
         Ok(())
     } else {
-        Err(format!("the value must be a multiple of {}.", n).into())
+        Err(format!("the value must be a multiple of {step}.").into())
     }
 }
 

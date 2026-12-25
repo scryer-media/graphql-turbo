@@ -157,6 +157,9 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Features and dependencies
 
+- `num-traits` is only built with `string_number`. A number type of your own needs
+  the trait `validators::Number` in place of `num_traits::AsPrimitive` for the
+  validators `minimum`, `maximum` and `multiple_of`.
 - The `regex` validator needs the `regex` feature, which is off by default.
 - `dynamic-schema` and `graphiql` are off by default.
 - Uploads need the new `multipart` feature, which is off by default. `tempfile`
@@ -684,6 +687,10 @@ What a crate that uses the library has to change:
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
 - The `regex` validator compiles each pattern once instead of for every value.
+- `minimum`, `maximum` and `multiple_of` check a number as it is. Before, it was
+  converted to the type of the limit first: 10.9 passed `maximum = 10`, a `u64`
+  beyond an `i64` was taken for a negative number, and 10.5 was a multiple of 5.
+  `multiple_of = 0` refuses every number; it used to panic for an integer.
 - `ExtensionContext::stringify_execute_doc`, which the logger, tracing and
   OpenTelemetry extensions record, writes a valid document: with directives, with
   the variables of an operation without a name, and with fragments that have one

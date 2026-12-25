@@ -982,3 +982,48 @@ pub async fn test_issue_1164() {
         ]
     );
 }
+
+#[tokio::test]
+pub async fn test_numbers_are_checked_as_they_are() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn most(&self, #[graphql(validator(maximum = 10))] n: f64) -> f64 {
+            n
+        }
+
+        async fn least(&self, #[graphql(validator(minimum = 0.5))] n: i32) -> i32 {
+            n
+        }
+
+        async fn step(&self, #[graphql(validator(multiple_of = 5))] n: f64) -> f64 {
+            n
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    for (query, message) in [
+        ("{ most(n: 10) }", None),
+        (
+            "{ most(n: 10.9) }",
+            Some("the value is 10.9, must be less than or equal to 10"),
+        ),
+        ("{ least(n: 1) }", None),
+        (
+            "{ least(n: 0) }",
+            Some("the value is 0, must be greater than or equal to 0.5"),
+        ),
+        ("{ step(n: 10.0) }", None),
+        (
+            "{ step(n: 10.5) }",
+            Some("the value must be a multiple of 5."),
+        ),
+    ] {
+        let errors = schema.execute(query).await.errors;
+        assert_eq!(errors.is_empty(), message.is_none(), "{query}: {errors:?}");
+        for error in errors {
+            assert!(error.message.ends_with(message.unwrap()), "{error:?}");
+        }
+    }
+}

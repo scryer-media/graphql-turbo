@@ -24,7 +24,7 @@ log = ["dep:log"]
 jiff = ["dep:jiff"]
 # Accept multipart requests, which carry uploaded files.
 multipart = []
-string_number = []
+string_number = ["dep:num-traits"]
 # Keep uploaded files in temporary files instead of in memory.
 tempfile = ["multipart", "dep:blocking", "dep:tempfile"]
 secrecy = ["dep:secrecy"]
@@ -80,7 +80,6 @@ futures-util = { workspace = true, features = [
 indexmap.workspace = true
 lru = "0.19.0"
 mime = "0.3.17"
-num-traits = "0.2.18"
 pin-project-lite = "0.2.14"
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
@@ -97,6 +96,7 @@ chrono-tz = { version = "0.10.0", optional = true }
 iso8601 = { version = "0.6.1", optional = true }
 jiff = { version = "0.2.18", optional = true }
 log = { version = "0.4.21", optional = true }
+num-traits = { version = "0.2.18", optional = true }
 
 regex = { version = "1.10.4", optional = true }
 rust_decimal = { version = "1.35.0", optional = true, default-features = false }

@@ -7,6 +7,7 @@ mod min_items;
 mod min_length;
 mod minimum;
 mod multiple_of;
+mod number;
 #[cfg(feature = "regex")]
 mod regex;
 
@@ -19,6 +20,7 @@ pub use min_items::min_items;
 pub use min_length::min_length;
 pub use minimum::minimum;
 pub use multiple_of::multiple_of;
+pub use number::{Limit, Number};
 
 #[cfg(feature = "regex")]
 pub use self::regex::regex;
