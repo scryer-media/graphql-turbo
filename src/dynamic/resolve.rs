@@ -16,7 +16,7 @@ use crate::{
     parser::types::Selection,
     resolver_utils::INT_TOO_WIDE,
     resolver_utils::{create_value_object, resolve_field_with_hooks},
-    types::check_introspection,
+    types::{check_introspection, resolve_schema},
 };
 
 /// Federation service
@@ -90,17 +90,7 @@ fn collect_schema_field<'a>(
     fields.push(
         async move {
             let ctx_field = ctx.with_field(field);
-            check_introspection(&ctx_field)?;
-            let mut ctx_obj = ctx.with_selection_set(&ctx_field.item.node.selection_set);
-            ctx_obj.is_for_introspection = true;
-            let visible_types = ctx.schema_env.registry.find_visible_types(&ctx_field);
-            let value = crate::resolver_utils::resolve_output(
-                &crate::model::__Schema::new(&ctx.schema_env.registry, &visible_types),
-                &ctx_obj,
-                ctx_field.item,
-                Some("__Schema!"),
-            )
-            .await?;
+            let value = resolve_schema(&ctx_field).await?;
             Ok((field.node.response_key().node.clone(), value))
         }
         .boxed(),

@@ -287,6 +287,7 @@ mod error_order;
 mod executor;
 mod guard;
 mod int_width;
+mod introspection;
 mod look_ahead;
 mod model;
 mod request;

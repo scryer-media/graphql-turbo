@@ -145,7 +145,7 @@ const MUTATION: &str = r"mutation CreateOrder($input: NewOrder!) {
   }
 }";
 
-const INTROSPECTION: &str = r"query IntrospectionQuery {
+pub const INTROSPECTION: &str = r"query IntrospectionQuery {
   __schema {
     queryType { name }
     mutationType { name }

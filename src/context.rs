@@ -23,6 +23,7 @@ use crate::{
     extensions::Extensions,
     hash::IndexMap,
     int_width::InputRules,
+    introspection::KnownSchema,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
 };
@@ -278,7 +279,9 @@ pub struct QueryEnvInner {
     pub extensions: Extensions,
     pub variables: Variables,
     pub prepared: Prepared,
-    pub uploads: Vec<Arc<UploadValue>>,
+    /// Where the `__schema` of the query is, if it is always the same.
+    pub known_schema: Option<Arc<KnownSchema>>,
+    pub uploads: Box<[Arc<UploadValue>]>,
     pub http_headers: Rare<Option<Box<http::HeaderMap>>>,
     pub introspection_mode: IntrospectionMode,
     pub errors: Rare<Vec<ServerError>>,

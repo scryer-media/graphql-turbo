@@ -1,5 +1,6 @@
 use crate::{
     Any, Context, ContextBase, ErrorCode, ServerError, ServerResult, SimpleObject, Value,
+    introspection::KnownSchema,
     model::{__Schema, __Type},
     registry::SDLExportOptions,
     resolver_utils::{ContainerType, find_entity_params, resolve_entity, resolve_output},
@@ -53,24 +54,33 @@ async fn find_entity(root: &dyn ContainerType, ctx: Context<'_>, representation:
     Value::Null
 }
 
+/// Resolves `__schema`.
+pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
+    check_introspection(ctx)?;
+    let known = ctx.query_env.known_schema.as_deref();
+    // An extension may do something else for each field, every time.
+    let known = known.filter(|_| !ctx.query_env.extensions.has_resolve_hooks());
+    if let Some(value) = known.and_then(KnownSchema::value) {
+        return Ok(value);
+    }
+    let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+    ctx_obj.is_for_introspection = true;
+    let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
+    let schema = __Schema::new(&ctx.schema_env.registry, &visible_types);
+    let value = resolve_output(&schema, &ctx_obj, ctx.item, Some("__Schema!")).await?;
+    if let Some(known) = known {
+        known.keep(&value);
+    }
+    Ok(value)
+}
+
 /// Resolves one of the fields that every query object has. `None` for any other.
 pub(crate) async fn resolve_meta_field(
     root: &dyn ContainerType,
     ctx: &Context<'_>,
 ) -> ServerResult<Option<Value>> {
     if ctx.item.node.name.node == "__schema" {
-        check_introspection(ctx)?;
-        let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-        ctx_obj.is_for_introspection = true;
-        let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
-        return resolve_output(
-            &__Schema::new(&ctx.schema_env.registry, &visible_types),
-            &ctx_obj,
-            ctx.item,
-            Some("__Schema!"),
-        )
-        .await
-        .map(Some);
+        return resolve_schema(ctx).await.map(Some);
     } else if ctx.item.node.name.node == "__type" {
         if let Err(error) = check_introspection(ctx) {
             ctx.add_error(error);

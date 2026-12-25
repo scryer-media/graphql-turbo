@@ -307,6 +307,18 @@ What a crate that implements the traits of the library itself has to change:
   place of 20,100 and 11 allocations in place of 16, and a mutation with an input
   object 8% fewer instructions.
 - `parser::types::plan::Plan::type_name` is a `Cow<'static, str>`.
+- A schema keeps the answer to the last query for `__schema`, and gives it again when
+  the same text comes. Every tool sends the same one when it starts. For a schema of
+  500 types, where it is 1 MB, that takes 0.6 million instructions in place of 56
+  million. It is one answer of at most 8 MiB per schema, made when somebody first
+  asks. A schema with a `visible` rule anywhere keeps none. Nor is there one for a
+  query with variables or directives, and none is used where an extension has a hook
+  for each field.
+- The first answer takes a fifth fewer instructions. The types in it need no copies of
+  their names, and an object of which some type never comes is not looked through again
+  for every object after it. That is for any query.
+- `parser::types::plan::Plan` and `PlannedField` have a field `settled` of a type of its
+  own, `Settled`.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   and `request_stages` those of each stage.
 

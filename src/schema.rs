@@ -29,6 +29,7 @@ use crate::{
     hash::{HashMap, HashSet},
     http::ResponseFormat,
     int_width::{InputRules, OwnRules, OwnRulesStream},
+    introspection::LastIntrospection,
     parser::{
         Positioned, parse_query,
         types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
@@ -91,6 +92,7 @@ pub(crate) struct Checks {
     pub(crate) limits: Limits,
     pub(crate) documents: Option<DocumentCache>,
     pub(crate) persisted: Persisted,
+    pub(crate) introspection: LastIntrospection,
 }
 
 impl Default for Checks {
@@ -100,6 +102,7 @@ impl Default for Checks {
             limits: Limits::default(),
             documents: None,
             persisted: Persisted::off(),
+            introspection: LastIntrospection::default(),
         }
     }
 }
@@ -1270,6 +1273,7 @@ pub(crate) async fn prepare_request(
     let mut parsed = None;
 
     let parsed_query = request.parsed_query.take();
+    let was_parsed = parsed_query.is_some();
     let parse = || {
         if let Some(known) = &known {
             return Ok(known.document.clone());
@@ -1331,6 +1335,16 @@ pub(crate) async fn prepare_request(
         extensions.validation(validate).await
     }?
     .cache_control;
+    // Only of a document that is known to be the one of the text.
+    let is_text = matches!(origin, Origin::Text)
+        && !was_parsed
+        && (known.is_some() || parsed.is_some() || extensions.is_empty());
+    let known_schema = if is_text {
+        let (query, last) = (&request.query, &checks.introspection);
+        call(|| last.find(query, &document, registry))
+    } else {
+        None
+    };
     let mut keep = None;
     let known = if known.is_none()
             && let Some(documents) = documents
@@ -1375,7 +1389,8 @@ pub(crate) async fn prepare_request(
         extensions,
         variables: std::mem::take(&mut request.variables),
         prepared,
-        uploads: std::mem::take(&mut request.uploads),
+        known_schema,
+        uploads: std::mem::take(&mut request.uploads).into_boxed_slice(),
         http_headers: Default::default(),
         introspection_mode: request.introspection_mode,
         errors: Default::default(),

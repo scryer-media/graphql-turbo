@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use graphql_turbo_value::Key;
 
@@ -9,7 +9,7 @@ use crate::{
     hash::{HashMap, IndexSet},
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
-        plan::{Plan, PlannedField, Source},
+        plan::{Plan, PlannedField, Settled, Source},
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::container::{ContainerType, Found, Located, locate},
@@ -146,7 +146,7 @@ impl<'a> WriteScope<'a> {
             })),
             batches: any(&|source| matches!(source, Source::Batch(_))),
             calls,
-            settled: AtomicU8::new(0),
+            settled: Settled::default(),
             size: AtomicUsize::new(size),
             futures: AtomicUsize::new(0),
             slots: fields
@@ -347,6 +347,7 @@ fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) ->
         guard: false,
         nullable: false,
         types: 0,
+        settled: Settled::default(),
         field,
     };
     let field = &planned.field.node;

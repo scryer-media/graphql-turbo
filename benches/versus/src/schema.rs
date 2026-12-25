@@ -355,3 +355,56 @@ pub fn request(query: &str, variables: &serde_json::Value) -> Request {
 pub fn router(schema: Orders) -> axum::Router {
     axum::Router::new().fallback_service(library_axum::GraphQL::new(schema))
 }
+
+/// A schema of this many types and some more, made at run time.
+pub fn wide(types: usize) -> dynamic::Schema {
+    use dynamic::{Enum, Field, FieldFuture, InputObject, InputValue, Object, TypeRef};
+
+    let name = |at: usize| match at % 10 {
+        0 => format!("Status{at}"),
+        1 => format!("Filter{at}"),
+        _ => format!("Product{at}"),
+    };
+    let field = |name: String, ty| {
+        Field::new(name, ty, |_| FieldFuture::new(async { Ok(None::<Value>) }))
+            .description("What it is, in a few words that are not too long.")
+    };
+    let mut query = Object::new("Query");
+    let mut schema = dynamic::Schema::build("Query", None, None);
+    for at in 0..types {
+        // An object leads to the object before it, a filter and a status.
+        let (tens, name) = (at / 10 * 10, name(at));
+        schema = match at % 10 {
+            0 => schema.register(Enum::new(name).items(["OPEN", "SHIPPED", "PAID", "LOST"])),
+            1 => schema.register(
+                InputObject::new(name)
+                    .field(InputValue::new("text", TypeRef::named(TypeRef::STRING)))
+                    .field(InputValue::new("ids", TypeRef::named_nn_list(TypeRef::ID)))
+                    .field(InputValue::new("status", TypeRef::named(format!("Status{tens}")))),
+            ),
+            last => {
+                let mut object = Object::new(name.clone()).description("Something to buy.");
+                for part in ["id", "name", "price", "madeIn", "madeAt"] {
+                    object = object.field(field(part.into(), TypeRef::named_nn(TypeRef::STRING)));
+                }
+                object = object.field(field(
+                    "status".into(),
+                    TypeRef::named_nn(format!("Status{tens}")),
+                ));
+                if last > 2 {
+                    let before = TypeRef::named_nn_list_nn(format!("Product{}", at - 1));
+                    let filter = TypeRef::named(format!("Filter{}", tens + 1));
+                    let first = InputValue::new("first", TypeRef::named_nn(TypeRef::INT));
+                    object = object.field(
+                        field("related".into(), before)
+                            .argument(InputValue::new("filter", filter))
+                            .argument(first.default_value(10)),
+                    );
+                }
+                query = query.field(field(format!("product{at}"), TypeRef::named(name)));
+                schema.register(object)
+            }
+        };
+    }
+    schema.register(query).finish().unwrap()
+}

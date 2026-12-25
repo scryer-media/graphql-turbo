@@ -8,11 +8,13 @@ publish = false
 
 [dependencies]
 graphql-turbo = { path = "../..", default-features = false, features = [
+  "dynamic-schema",
   "serde_json",
   "tokio",
 ] }
 graphql-turbo-axum = { path = "../../integrations/axum" }
 async-graphql = { version = "=8.0.0-rc.5", default-features = false, features = [
+  "dynamic-schema",
   "tokio",
 ] }
 async-graphql-axum = "=8.0.0-rc.5"

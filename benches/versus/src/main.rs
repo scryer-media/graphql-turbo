@@ -11,6 +11,7 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
     future::Future,
     hint::black_box,
     pin::Pin,
@@ -238,6 +239,25 @@ fn compare() {
             measure(case.times, || drop(black_box(run_fork(&fork)))),
             measure(case.times, || drop(black_box(run_upstream()))),
             Some(measure(case.times, || drop(black_box(run_fork(&known))))),
+        );
+    }
+
+    // What every tool asks for when it starts. The spaces make a text that is new.
+    let (ours, theirs) = (turbo::wide(500), upstream::wide(500));
+    let count = Cell::new(0);
+    for (name, spaces) in [("the first time", 1), ("again", 0)] {
+        let query = || {
+            count.set((count.get() + spaces) % 1000);
+            format!("{}{:2$}", queries::INTROSPECTION, "", count.get())
+        };
+        let run_ours = || turbo::write(runtime.block_on(ours.execute(query())));
+        let run_theirs = || upstream::write(runtime.block_on(theirs.execute(query())));
+        let name = format!("introspection of 500 types, {name}, {} B", run_ours().len());
+        print(
+            &name,
+            measure(10, || drop(black_box(run_ours()))),
+            measure(10, || drop(black_box(run_theirs()))),
+            None,
         );
     }
 

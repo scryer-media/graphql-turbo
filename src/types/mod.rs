@@ -49,7 +49,7 @@ pub use made_late::{MadeLate, MakeOutput};
 pub use maybe_undefined::MaybeUndefined;
 pub(crate) use native::{NativeScalar, ShortScalar};
 #[cfg(feature = "dynamic-schema")]
-pub(crate) use query_root::check_introspection;
+pub(crate) use query_root::{check_introspection, resolve_schema};
 pub(crate) use query_root::{introspection_only, resolve_meta_field};
 #[cfg(any(feature = "chrono", feature = "time"))]
 pub(crate) use short_text::ShortText;

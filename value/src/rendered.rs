@@ -98,6 +98,12 @@ impl Rendered {
     }
 
     /// How long the text is, or a little less when some values are not text.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.len()
+    }
+
     fn len(&self) -> usize {
         self.0.text.len()
             + self
