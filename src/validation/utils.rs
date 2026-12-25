@@ -4,7 +4,7 @@ use graphql_turbo_value::{ConstValue, Name, Number, Value, Variables};
 
 use crate::{
     ErrorExtensionValues, QueryPathSegment,
-    context::QueryPathNode,
+    context::{QueryPathNode, find_field},
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text},
@@ -64,7 +64,7 @@ fn valid_error(path_node: &QueryPathNode, msg: String) -> InvalidValue {
 pub struct UniqueNames<'a> {
     names: Vec<&'a str>,
     /// All of them, once there are many. Few are compared sooner than hashed.
-    many: HashSet<&'a str>,
+    many: Option<HashSet<&'a str>>,
 }
 
 impl<'a> UniqueNames<'a> {
@@ -72,10 +72,8 @@ impl<'a> UniqueNames<'a> {
 
     pub fn clear(&mut self) {
         self.names.clear();
-        // Not `clear`, which goes over the room there is for each field.
-        if !self.many.is_empty() {
-            self.many = HashSet::default();
-        }
+        // Not `clear` of the set, which goes over the room there is for each field.
+        self.many = None;
     }
 
     /// Returns `false` if the name is there.
@@ -87,10 +85,10 @@ impl<'a> UniqueNames<'a> {
             }
             return is_new;
         }
-        if self.many.is_empty() {
-            self.many.extend(&self.names);
-        }
-        self.many.insert(name)
+        let many = self
+            .many
+            .get_or_insert_with(|| self.names.iter().copied().collect());
+        many.insert(name)
     }
 }
 
@@ -145,9 +143,16 @@ enum Fields<'a> {
 impl<'a> Fields<'a> {
     fn get(self, name: &str) -> Option<Input<'a>> {
         match self {
-            Fields::Literal(fields) => fields.get(name).map(Input::Literal),
-            Fields::Const(fields) => fields.get(name).map(Input::Const),
-            Fields::Variable(fields) => fields.get(name).map(Input::Variable),
+            Fields::Literal(fields) => find_field(fields, name).map(Input::Literal),
+            Fields::Const(fields) => find_field(fields, name).map(Input::Const),
+            Fields::Variable(fields) => find_field(fields, name).map(Input::Variable),
+        }
+    }
+
+    fn len(self) -> usize {
+        match self {
+            Fields::Literal(fields) => fields.len(),
+            Fields::Const(fields) | Fields::Variable(fields) => fields.len(),
         }
     }
 
@@ -330,8 +335,10 @@ pub fn is_valid_input_value(
                         return Some(valid_error(&path_node, reason.to_string()));
                     }
 
+                    let mut known = 0;
                     for field in input_fields.values() {
                         if let Some(value) = fields.get(&field.name) {
+                            known += 1;
                             let path_node = QueryPathNode {
                                 parent: Some(&path_node),
                                 segment: QueryPathSegment::Name(&field.name),
@@ -357,6 +364,9 @@ pub fn is_valid_input_value(
                         }
                     }
 
+                    if known == fields.len() {
+                        return None;
+                    }
                     fields.unknown(input_fields).map(|name| {
                         valid_error(
                             &path_node,

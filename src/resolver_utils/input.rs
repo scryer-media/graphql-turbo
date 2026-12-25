@@ -5,8 +5,8 @@
 
 use std::{borrow::Cow, mem::take};
 
-use crate::hash::IndexMap;
 use crate::{InputType, InputValueError, InputValueResult, Name, Value, error::InputErrorParts};
+use crate::{context::position_of_field, hash::IndexMap};
 
 /// An input object that is being read. It keeps the first error, after which
 /// no more fields are read.
@@ -59,12 +59,14 @@ impl InputFields {
     /// Whether the field is to be read rather than given its default. After an
     /// error it is, so that reading it reports the error.
     pub fn given(&self, name: &str) -> bool {
-        self.error.is_some() || self.values.contains_key(name)
+        self.error.is_some() || position_of_field(&self.values, name).is_some()
     }
 
     /// Whether this is the only field of the object.
     pub fn only(&self, name: &str) -> bool {
-        self.error.is_none() && self.values.len() == 1 && self.values.contains_key(name)
+        self.error.is_none()
+            && self.values.len() == 1
+            && position_of_field(&self.values, name).is_some()
     }
 
     /// Whether there was an error.
@@ -92,12 +94,16 @@ impl InputFields {
         }
     }
 
+    /// The value of a field, each of which is read once. What was taken stays as
+    /// null: to take the name out as well would need the hash of it.
     fn take(&mut self, name: &str) -> Option<Value> {
-        if self.keep {
-            self.values.get(name).cloned()
+        let at = position_of_field(&self.values, name)?;
+        let (_, value) = self.values.get_index_mut(at)?;
+        Some(if self.keep {
+            value.clone()
         } else {
-            self.values.swap_remove(name)
-        }
+            take(value)
+        })
     }
 
     /// Takes the value of a field that is secret out of the error about it.

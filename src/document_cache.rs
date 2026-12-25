@@ -358,7 +358,11 @@ impl PreparedOperation {
             let operation = &mut operation.node;
             let conditions = Conditions::new(variables, &operation.variable_definitions);
             let mut spread = Vec::new();
-            size += conditions.apply(&mut operation.selection_set.node, &mut spread)?;
+            if let Some(left) =
+                conditions.apply(&operation.selection_set.node, &mut spread, &mut size)?
+            {
+                operation.selection_set.node = left;
+            }
             // The others are not used. Their variables may be those of another
             // operation.
             let mut found = HashSet::default();
@@ -366,7 +370,10 @@ impl PreparedOperation {
                 if let Some(fragment) = fragments.get_mut(&name)
                     && found.insert(name)
                 {
-                    size += conditions.apply(&mut fragment.node.selection_set.node, &mut spread)?;
+                    let selection_set = &mut fragment.node.selection_set.node;
+                    if let Some(left) = conditions.apply(selection_set, &mut spread, &mut size)? {
+                        *selection_set = left;
+                    }
                 }
             }
         }
@@ -519,54 +526,84 @@ impl<'a> Conditions<'a> {
         }
     }
 
-    /// Takes out what is skipped, and adds the names of the fragments that are
-    /// spread in the rest. Returns the size of the lists of selections, which are
-    /// copied for this.
+    /// What is left of a selection set without what is skipped, `None` if that is
+    /// all of it. Adds the names of the fragments that are spread in it.
+    ///
+    /// What stays as it is stays shared with the document, and so do the plans that
+    /// were made for it. What spreads a fragment does not: the fragment may have
+    /// something to skip. `size` grows by the size of the lists that are copied.
     fn apply(
         &self,
-        selection_set: &mut SelectionSet,
+        selection_set: &SelectionSet,
         spread: &mut Vec<Name>,
-    ) -> Result<usize, ServerError> {
-        if selection_set.items.is_empty() {
-            return Ok(0);
-        }
+        size: &mut usize,
+    ) -> Result<Option<SelectionSet>, ServerError> {
+        let items = &*selection_set.items;
         let mut is_null = None;
-        let items = selection_set.items.to_mut();
-        items.retain(|selection| {
-            !selection.node.directives().iter().any(|directive| {
+        let mut left: Option<Vec<Positioned<Selection>>> = None;
+        for (at, selection) in items.iter().enumerate() {
+            let directives = selection.node.directives();
+            if !directives.iter().any(|it| is_condition(&it.node)) {
+                if let Some(left) = &mut left {
+                    left.push(selection.clone());
+                }
+                continue;
+            }
+            let left = left.get_or_insert_with(|| items.iter().take(at).cloned().collect());
+            let is_skipped = directives.iter().any(|directive| {
                 self.is_skipped(&directive.node).unwrap_or_else(|| {
                     is_null.get_or_insert_with(|| null_condition(directive));
                     false
                 })
-            })
-        });
+            });
+            if !is_skipped {
+                let mut selection = selection.clone();
+                let directives = selection.node.directives_mut().to_mut();
+                directives.retain(|directive| !is_condition(&directive.node));
+                left.push(selection);
+            }
+        }
         if let Some(err) = is_null {
             return Err(err);
         }
 
-        let mut size = size_of_val(items.as_slice());
-        for selection in items {
-            if !selection.node.directives().is_empty() {
-                selection
-                    .node
-                    .directives_mut()
-                    .to_mut()
-                    .retain(|directive| !is_condition(&directive.node));
-            }
-            size += match &mut selection.node {
-                Selection::Field(field) => {
-                    self.apply(&mut field.node.selection_set.node, spread)?
-                }
+        let mut changes = Vec::new();
+        for (at, selection) in left.as_deref().unwrap_or(items).iter().enumerate() {
+            let inside = match &selection.node {
+                Selection::Field(field) => &field.node.selection_set.node,
+                Selection::InlineFragment(fragment) => &fragment.node.selection_set.node,
                 Selection::FragmentSpread(fragment) => {
                     spread.push(fragment.node.fragment_name.node.clone());
-                    0
-                }
-                Selection::InlineFragment(inline_fragment) => {
-                    self.apply(&mut inline_fragment.node.selection_set.node, spread)?
+                    changes.push((at, None));
+                    continue;
                 }
             };
+            if !inside.items.is_empty()
+                && let Some(inside) = self.apply(inside, spread, size)?
+            {
+                changes.push((at, Some(inside)));
+            }
         }
-        Ok(size)
+        if changes.is_empty() && left.is_none() {
+            return Ok(None);
+        }
+        let mut left = left.unwrap_or_else(|| items.to_vec());
+        for (at, inside) in changes {
+            match (inside, left.get_mut(at).map(|it| &mut it.node)) {
+                (Some(inside), Some(Selection::Field(field))) => {
+                    field.node.selection_set.node = inside;
+                }
+                (Some(inside), Some(Selection::InlineFragment(fragment))) => {
+                    fragment.node.selection_set.node = inside;
+                }
+                _ => {}
+            }
+        }
+        *size += size_of_val(left.as_slice());
+        Ok(Some(SelectionSet {
+            items: left.into(),
+            plans: Default::default(),
+        }))
     }
 }
 

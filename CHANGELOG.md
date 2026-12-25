@@ -298,6 +298,15 @@ What a crate that implements the traits of the library itself has to change:
   `limit_field_comparisons`. A document without `@skip` and `@include` is not
   copied. The smallest query takes a fifth fewer instructions and 32 allocations
   in place of 45.
+- A request whose document is not known yet takes less for the validation and the
+  plan. Names of the document are told apart by where they are, and not hashed
+  again for each rule. The fields of a small input object are compared and not
+  hashed. A list of one selection, a query without fragments and the name of a type
+  in a plan need no memory. With `@skip` and `@include`, what no condition is in
+  stays shared with the document. The smallest query takes 17,100 instructions in
+  place of 20,100 and 11 allocations in place of 16, and a mutation with an input
+  object 8% fewer instructions.
+- `parser::types::plan::Plan::type_name` is a `Cow<'static, str>`.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   and `request_stages` those of each stage.
 

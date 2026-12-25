@@ -672,8 +672,28 @@ type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
 /// Whether two names are the same. Most are short, and the lengths are compared
 /// before this calls anything.
 #[inline]
-fn is_same_name(name: &str, other: &str) -> bool {
+pub(crate) fn is_same_name(name: &str, other: &str) -> bool {
     name.len() == other.len() && name == other
+}
+
+/// Up to how many fields of an input object are found sooner one after the other
+/// than by a hash of the name.
+const FEW_FIELDS: usize = 8;
+
+/// Where the field of an input object is.
+#[inline]
+pub(crate) fn position_of_field<V>(fields: &IndexMap<Name, V>, name: &str) -> Option<usize> {
+    if fields.len() > FEW_FIELDS {
+        return fields.get_index_of(name);
+    }
+    fields.keys().position(|key| is_same_name(key, name))
+}
+
+/// The field of an input object.
+#[inline]
+pub(crate) fn find_field<'f, V>(fields: &'f IndexMap<Name, V>, name: &str) -> Option<&'f V> {
+    let (_, value) = fields.get_index(position_of_field(fields, name)?)?;
+    Some(value)
 }
 
 /// What is known of an argument while its value is parsed. The value itself is

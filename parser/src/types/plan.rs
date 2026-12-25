@@ -2,6 +2,7 @@
 //! query run again does not have to be worked out again.
 
 use std::{
+    borrow::Cow,
     fmt,
     sync::{
         OnceLock,
@@ -31,7 +32,7 @@ struct Node {
 /// fragments taken apart and fields that were selected twice made one.
 pub struct Plan {
     /// The object's type.
-    pub type_name: Box<str>,
+    pub type_name: Cow<'static, str>,
     /// Stands for the table of the object's fields, which every slot counts in.
     pub table: usize,
     /// What to write, in order.
@@ -273,7 +274,7 @@ mod tests {
 
     fn plan(type_name: &str, table: usize) -> Result<Plan, ()> {
         Ok(Plan {
-            type_name: type_name.into(),
+            type_name: type_name.to_owned().into(),
             table,
             fields: Vec::new(),
             immediate: AtomicBool::new(true),

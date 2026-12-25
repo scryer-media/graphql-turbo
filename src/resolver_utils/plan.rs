@@ -2,18 +2,18 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
 
 use graphql_turbo_value::Key;
 
-use crate::hash::HashSet;
 use crate::{
     Context, ContextBase, Data, ErrorCode, Name, Positioned, QueryPathNode, QueryPathSegment,
     SchemaEnv, ServerError, ServerResult,
-    context::QueryEnv,
-    hash::{IndexMap, IndexSet},
+    context::{QueryEnv, is_same_name},
+    hash::{HashMap, IndexSet},
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{Plan, PlannedField, Source},
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::container::{ContainerType, Found, Located, locate},
+    validation::UniqueNames,
 };
 
 /// What writing a value needs to know about the request.
@@ -96,7 +96,8 @@ impl<'a> WriteScope<'a> {
         type_name: &str,
         object: &dyn ContainerType,
     ) -> ServerResult<Plan> {
-        let ty = self.schema_env.registry.types.get(type_name);
+        let ty = self.schema_env.registry.types.get_key_value(type_name);
+        let (known_name, ty) = ty.unzip();
         let mut fields = Vec::with_capacity(selection_set.items.len());
         let mut add = |field: Positioned<Field>| {
             let key = Key::new(&field.node.response_key().node, fields.is_empty());
@@ -109,14 +110,17 @@ impl<'a> WriteScope<'a> {
         if only_fields(selection_set) {
             fields_of(selection_set).cloned().for_each(&mut add);
         } else {
-            let mut selected = IndexMap::default();
+            let mut selected = Selected {
+                fields: Vec::with_capacity(selection_set.items.len()),
+                index: None,
+            };
             self.select(
                 selection_set,
                 type_name,
                 &mut selected,
-                &mut HashSet::default(),
+                &mut UniqueNames::default(),
             )?;
-            selected.into_values().for_each(&mut add);
+            selected.fields.into_iter().for_each(&mut add);
         }
         fields.shrink_to_fit();
         let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
@@ -126,8 +130,13 @@ impl<'a> WriteScope<'a> {
         let any =
             |wanted: &dyn Fn(&Source) -> bool| fields.iter().any(|field| wanted(&field.source));
         let calls = any(&|source| matches!(source, Source::Quick(_) | Source::Ready(_)));
+        // The first object has to do with a guess.
+        let size = |field: &PlannedField| field.key.as_bytes().len() + 8;
+        let size = fields.iter().map(size).sum();
         Ok(Plan {
-            type_name: type_name.into(),
+            type_name: known_name
+                .cloned()
+                .unwrap_or_else(|| type_name.to_owned().into()),
             table: object.table().address(),
             immediate: AtomicBool::new(!any(&|source| {
                 !matches!(
@@ -138,7 +147,7 @@ impl<'a> WriteScope<'a> {
             batches: any(&|source| matches!(source, Source::Batch(_))),
             calls,
             settled: AtomicU8::new(0),
-            size: AtomicUsize::new(0),
+            size: AtomicUsize::new(size),
             futures: AtomicUsize::new(0),
             slots: fields
                 .iter()
@@ -162,25 +171,24 @@ impl<'a> WriteScope<'a> {
         self,
         selection_set: &SelectionSet,
         type_name: &str,
-        selected: &mut IndexMap<Name, Positioned<Field>>,
-        spread: &mut HashSet<&'a Name>,
+        selected: &mut Selected,
+        spread: &mut UniqueNames<'a>,
     ) -> ServerResult<()> {
         for selection in &selection_set.items {
             match &selection.node {
                 Selection::Field(field) => {
-                    selected
-                        .entry(field.node.response_key().node.clone())
-                        .and_modify(|first| {
-                            let more = &field.node.selection_set.node.items;
-                            if more.is_empty() {
-                                return;
-                            }
-                            let first = &mut first.node.selection_set.node.items;
-                            first.to_mut().extend(more.iter().cloned());
-                            // The list is no longer the one in the query.
-                            self.query_env.prepared.grew(2 * size_of_val(&**more));
-                        })
-                        .or_insert_with(|| field.clone());
+                    let Some(first) = selected.first(&field.node.response_key().node) else {
+                        selected.add(field.clone());
+                        continue;
+                    };
+                    let more = &field.node.selection_set.node.items;
+                    if more.is_empty() {
+                        continue;
+                    }
+                    let first = &mut first.node.selection_set.node.items;
+                    first.to_mut().extend(more.iter().cloned());
+                    // The list is no longer the one in the query.
+                    self.query_env.prepared.grew(2 * size_of_val(&**more));
                 }
                 Selection::FragmentSpread(found) => {
                     let name = &found.node.fragment_name.node;
@@ -255,6 +263,42 @@ impl<'a> WriteScope<'a> {
                 .types
                 .get(condition)
                 .is_some_and(|ty| ty.is_possible_type(type_name))
+    }
+}
+
+/// The fields that were selected so far, each once.
+struct Selected {
+    fields: Vec<Positioned<Field>>,
+    /// Where they are, by the name that they have in the response. Only once there
+    /// are many, a few are found sooner without.
+    index: Option<HashMap<Name, usize>>,
+}
+
+impl Selected {
+    const FEW: usize = 16;
+
+    /// The field that has the name in the response already.
+    fn first(&mut self, key: &Name) -> Option<&mut Positioned<Field>> {
+        let at = match &self.index {
+            Some(index) => *index.get(key)?,
+            None => self
+                .fields
+                .iter()
+                .position(|field| is_same_name(&field.node.response_key().node, key))?,
+        };
+        self.fields.get_mut(at)
+    }
+
+    /// Adds a field whose name is not there.
+    fn add(&mut self, field: Positioned<Field>) {
+        let key = |field: &Positioned<Field>| field.node.response_key().node.clone();
+        if let Some(index) = &mut self.index {
+            index.insert(key(&field), self.fields.len());
+        } else if self.fields.len() == Self::FEW {
+            let all = self.fields.iter().chain([&field]).map(key);
+            self.index = Some(all.zip(0..).collect());
+        }
+        self.fields.push(field);
     }
 }
 

@@ -67,7 +67,9 @@ pub struct VisitorContext<'a> {
     pub(crate) argument: Option<&'a MetaInputValue>,
     /// The fragment that is spread where one was entered last.
     pub(crate) spread: Option<&'a Positioned<FragmentDefinition>>,
-    type_stack: Vec<Option<&'a registry::MetaType>>,
+    /// The type of what is visited, and the one that it was found in.
+    current_type: Option<&'a registry::MetaType>,
+    parent_type: Option<&'a registry::MetaType>,
     known_types: Memo<'a, MetaType, 32>,
     known_fields: Memo<'a, MetaField, 64>,
     /// Whether the argument or input field that is visited has a default.
@@ -102,7 +104,9 @@ impl LastDefinitions {
 /// What was found by its name, for the names that were looked for last. A document
 /// has the same few again and again.
 ///
-/// `on` is what the name is looked for in.
+/// `on` is what the name is looked for in. A name is told by where its text is, as
+/// the names of a document that are the same mostly share it: that takes less than
+/// to go over the text. One that is somewhere else is looked for again.
 struct Memo<'a, T, const N: usize>([Cell<Option<Found<'a, T>>>; N]);
 
 struct Found<'a, T> {
@@ -125,14 +129,12 @@ impl<'a, T, const N: usize> Memo<'a, T, N> {
     }
 
     fn get(&self, on: usize, name: &'a str, find: impl FnOnce() -> Option<&'a T>) -> Option<&'a T> {
-        // A type is larger than the bits that are dropped.
-        let hash = name.bytes().fold(on >> 4, |hash, byte| {
-            hash.wrapping_mul(31).wrapping_add(byte.into())
-        });
-        let place = &self.0[hash % N];
+        let at = name.as_ptr().addr().wrapping_add(name.len()) as u64;
+        let hash = (at ^ (on as u64).rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let place = &self.0[(hash >> 32) as usize % N];
         if let Some(found) = place.get()
             && found.on == on
-            && found.name == name
+            && std::ptr::eq(found.name, name)
         {
             return found.value;
         }
@@ -167,7 +169,8 @@ impl<'a> VisitorContext<'a> {
             arguments: None,
             argument: None,
             spread: None,
-            type_stack: Default::default(),
+            current_type: None,
+            parent_type: None,
             known_types: Memo::new(),
             known_fields: Memo::new(),
             has_default: false,
@@ -223,24 +226,19 @@ impl<'a> VisitorContext<'a> {
         ty: Option<&'a registry::MetaType>,
         mut f: F,
     ) {
-        self.type_stack.push(ty);
+        let before = (self.current_type, self.parent_type);
+        self.parent_type = self.current_type;
+        self.current_type = ty;
         f(self);
-        self.type_stack.pop();
+        (self.current_type, self.parent_type) = before;
     }
 
     pub(crate) fn parent_type(&self) -> Option<&'a registry::MetaType> {
-        if self.type_stack.len() >= 2 {
-            self.type_stack
-                .get(self.type_stack.len() - 2)
-                .copied()
-                .flatten()
-        } else {
-            None
-        }
+        self.parent_type
     }
 
     pub(crate) fn current_type(&self) -> Option<&'a registry::MetaType> {
-        self.type_stack.last().copied().flatten()
+        self.current_type
     }
 
     pub(crate) fn root_type(&self, ty: OperationType) -> Option<&'a registry::MetaType> {

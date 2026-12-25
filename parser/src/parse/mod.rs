@@ -6,6 +6,8 @@ mod cursor;
 mod executable;
 mod service;
 
+use std::iter;
+
 use cursor::{Cursor, Word};
 pub use executable::parse_query;
 use graphql_turbo_value::{ConstValue, Name, Number, Value, hash::IndexMap, indexmap::map::Entry};
@@ -152,9 +154,15 @@ impl Cursor<'_> {
         self.expect(open)?;
         loop {
             let item = item(self)?;
-            list(&mut self.lists).push(item);
-            if self.eat(close) {
-                return Ok(list(&mut self.lists).drain(start..).collect());
+            let is_last = self.eat(close);
+            let items = list(&mut self.lists);
+            if is_last && items.len() == start {
+                // The only one is not put into the list of the others.
+                return Ok(iter::once(item).collect());
+            }
+            items.push(item);
+            if is_last {
+                return Ok(items.drain(start..).collect());
             }
         }
     }
