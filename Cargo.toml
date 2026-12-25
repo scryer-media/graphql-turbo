@@ -47,6 +47,11 @@ sonic-rs = ["graphql-turbo-value/sonic-rs"]
 harness = false
 name = "static_schema"
 
+[[bench]]
+harness = false
+name = "request_stages"
+required-features = ["chrono", "dataloader", "tokio"]
+
 [dependencies]
 graphql-turbo-derive.workspace = true
 graphql-turbo-parser.workspace = true

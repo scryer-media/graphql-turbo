@@ -264,6 +264,8 @@ Documents that are read differently:
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
+- `cargo bench --bench request_stages` measures what each stage of a request
+  takes, and how much it allocates.
 
 # [Unreleased]
 
