@@ -5,7 +5,7 @@ use crate::{ErrorCode, InputType, InputValueError, error::InputErrorParts};
 
 /// What is counted.
 #[derive(Clone, Copy)]
-enum Unit {
+pub(super) enum Unit {
     Bytes,
     Chars,
     Items,
@@ -59,7 +59,7 @@ fn wrong_length(
     )
 }
 
-fn at_most<T: InputType>(
+pub(super) fn at_most<T: InputType>(
     unit: Unit,
     actual: usize,
     limit: usize,
@@ -71,7 +71,7 @@ fn at_most<T: InputType>(
     Err(InputValueError::from_parts(parts))
 }
 
-fn at_least<T: InputType>(
+pub(super) fn at_least<T: InputType>(
     unit: Unit,
     actual: usize,
     limit: usize,
@@ -81,6 +81,17 @@ fn at_least<T: InputType>(
     }
     let parts = wrong_length(unit, Wrong::Below, actual, limit, T::type_name);
     Err(InputValueError::from_parts(parts))
+}
+
+pub(super) fn at_most_chars<T: InputType>(
+    value: &str,
+    limit: usize,
+) -> Result<(), InputValueError<T>> {
+    // There are no more characters than bytes.
+    if value.len() <= limit {
+        return Ok(());
+    }
+    at_most(Unit::Chars, value.chars().count(), limit)
 }
 
 /// Checks that a string has no more than `len` bytes of UTF-8.
@@ -110,12 +121,7 @@ pub fn chars_max_length<T: Text<Kind>, Kind>(
     value: &T,
     len: usize,
 ) -> Result<(), InputValueError<T>> {
-    let value = value.text();
-    // There are no more characters than bytes.
-    if value.len() <= len {
-        return Ok(());
-    }
-    at_most(Unit::Chars, value.chars().count(), len)
+    at_most_chars(value.text(), len)
 }
 
 /// Checks that a string has no fewer than `len` characters.

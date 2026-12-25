@@ -4,6 +4,8 @@ use std::{borrow::Cow, fmt::Display};
 
 use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts};
 
+#[doc(hidden)]
+pub mod borrowed;
 mod digits;
 mod length;
 mod number;

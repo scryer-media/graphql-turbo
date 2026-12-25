@@ -87,7 +87,11 @@ impl Pattern {
             .map(Arc::as_ref)
     }
 
-    fn check(&self, text: &str, type_name: super::TypeName) -> Result<(), Box<InputErrorParts>> {
+    pub(super) fn check(
+        &self,
+        text: &str,
+        type_name: super::TypeName,
+    ) -> Result<(), Box<InputErrorParts>> {
         let pattern = self.as_str();
         match self.get() {
             Ok(regex) if regex.is_match(text) => Ok(()),

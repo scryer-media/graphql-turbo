@@ -157,7 +157,9 @@ impl Validators {
         let hide = quote!(.hide_if_secret(#value));
         let raw = |value: &TokenStream| quote!(#crate_name::InputType::as_raw_value(#value));
         let custom = quote!(__raw_value);
-        self.checks(crate_name, [value, hide, custom], secret, &raw, on_check)
+        let of_text = quote!(#crate_name::validators);
+        let parts = [value, hide, custom, of_text];
+        self.checks(crate_name, parts, secret, &raw, on_check)
     }
 
     /// The same for text that is borrowed from the request. The checks are those
@@ -172,15 +174,17 @@ impl Validators {
         let raw =
             |value: &TokenStream| quote!(#crate_name::resolver_utils::BorrowedText::text(#value));
         let custom = quote!(&::std::string::String::from(__raw_value));
-        let parts = [value, TokenStream::new(), custom];
+        let of_text = quote!(#crate_name::validators::borrowed);
+        let parts = [value, TokenStream::new(), custom, of_text];
         self.checks(crate_name, parts, secret, &raw, on_check)
     }
 
-    /// `raw` gives what is in a value, if it is not `null`.
+    /// `raw` gives what is in a value, if it is not `null`, and `of_text` is where
+    /// the checks of strings are.
     fn checks(
         &self,
         crate_name: &syn::Path,
-        [value, hide_if_secret, custom_value]: [TokenStream; 3],
+        [value, hide_if_secret, custom_value, of_text]: [TokenStream; 4],
         secret: bool,
         raw: &dyn Fn(&TokenStream) -> TokenStream,
         on_check: &dyn Fn(Check) -> TokenStream,
@@ -200,11 +204,17 @@ impl Validators {
                 complete: quote!(#item #hide),
             })
         };
+        let all = quote!(#crate_name::validators);
         let checks = |is_item: bool, checks: &[(&str, Option<TokenStream>)]| -> TokenStream {
             let present = checks.iter().filter_map(|(name, limit)| {
+                let place = match *name {
+                    "regex" => &of_text,
+                    name if name.ends_with("length") => &of_text,
+                    _ => &all,
+                };
                 let name = Ident::new(name, Span::call_site());
                 limit.as_ref().map(|limit| {
-                    let check = quote!(#crate_name::validators::#name(__raw_value, #limit));
+                    let check = quote!(#place::#name(__raw_value, #limit));
                     on_check(check, is_item)
                 })
             });

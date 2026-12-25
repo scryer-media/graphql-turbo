@@ -125,10 +125,10 @@ macro_rules! schema {
 
             #[derive(Interface)]
             #[graphql(field(
-                                                        name = "joined",
-                                                        ty = "String",
-                                                        arg(name = "text", ty = $written)
-                                                    ))]
+                                                                name = "joined",
+                                                                ty = "String",
+                                                                arg(name = "text", ty = $written)
+                                                            ))]
             pub enum Node {
                 Part(Part),
             }
@@ -290,7 +290,7 @@ async fn errors_are_those_of_a_string() {
         (
             "{ checked(it: \"ab\", password: \"hunter2\") }",
             value!({}),
-            "3",
+            "the string length is <secret>, must be less than or equal to 3",
         ),
         ("{ trimmed(text: \"  abcd  \") }", value!({}), "3"),
         ("{ guarded(name: \"root\") }", value!({}), "not allowed"),
@@ -300,6 +300,10 @@ async fn errors_are_those_of_a_string() {
         let text = answer["errors"][0]["message"].as_str().unwrap();
         assert!(text.contains(message), "{query}: {text}");
         assert!(!answer.to_string().contains("hunter2"));
+        if text.contains("<secret>") {
+            let extensions = answer["errors"][0]["extensions"].as_object().unwrap();
+            assert!(extensions.contains_key("limit") && !extensions.contains_key("actual"));
+        }
     }
 }
 
