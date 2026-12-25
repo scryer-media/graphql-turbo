@@ -89,18 +89,20 @@ Changes made to that work since are listed in the sections below.
   info: ResolveInfo<'_>, next: NextResolve<'_>) -> T` into `fn resolve<'a>(&'a
   self, ctx: &'a ExtensionContext<'_>, info: ResolveInfo<'a>, next:
   NextResolve<'a>) -> BoxFuture<'a, T>`, and put the body in `Box::pin(async move
-  { .. })`. `CacheStorage` takes an `async fn` without the attribute.
+  { .. })`.
 - `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
   as it is, without a future of their own around it.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
   that implements `Display`, write `ID(value.to_string())`.
-
 - The hash tables of the library hash with
   [`foldhash`](https://crates.io/crates/foldhash), which `indexmap` needs anyway,
   where most of them used SipHash. The feature `hash-rapidhash` takes
   [`rapidhash`](https://crates.io/crates/rapidhash) in its place, and
   `hash-siphash` the hasher of the standard library, which is used if both are
   enabled. Every process has another random seed with all three.
+- The feature `persisted-queries` takes the place of `apollo_persisted_queries`.
+  It has `sha2` 0.11, which uses the SHA-256 instructions of AArch64 and x86-64
+  processors that have them, and no longer needs `scc`.
 - Maps and sets of the library that are part of its interface, such as the one in
   `Value::Object` and in `Extensions`, are the types of the new module `hash`.
   `IndexMap::new()` and `HashMap::new()` make other ones: write
@@ -184,11 +186,29 @@ Changes made to that work since are listed in the sections below.
   `data` stays `null` for an error of a field that takes everything with it.
 - A `Response` cannot be written as a literal any more, as it has a field that is
   not public. `Response::new` and `Response::default` make one.
-- With `ApolloPersistedQueries`, a query is saved only after it passed the
-  validation. Its error for an unknown hash has the code
-  `PERSISTED_QUERY_NOT_FOUND`. A server without the extension answers a request
-  that only has a hash with `PERSISTED_QUERY_NOT_SUPPORTED`; it was a syntax
+- Persisted queries are a part of the schema, set with
+  `SchemaBuilder::persisted_queries`, and no extension any more. A registered
+  query runs from its hash without its text being parsed, checked or hashed
+  again. `ApolloPersistedQueries`, `CacheStorage` and `LruCacheStorage` are gone:
+  use `PersistedQueries::Automatic`, with a `QueryStore` to share the queries
+  between servers.
+- `PersistedQueries::Allowlist` only runs the queries that
+  `Schema::load_persisted_queries` was given, which checks all of them and can
+  replace them while the server runs.
+- A persisted query is saved only after it passed the validation. Each refusal
+  has a code of its own: `PERSISTED_QUERY_NOT_FOUND`,
+  `PERSISTED_QUERY_NOT_SUPPORTED`, `PERSISTED_QUERY_HASH_MISMATCH`,
+  `PERSISTED_QUERY_NOT_IN_LIST` or `PERSISTED_QUERY_INVALID`. A request that only
+  has a hash gets one from a server without the feature as well; it was a syntax
   error.
+- `Extension::persisted_query` is told about each hit, miss, registration and
+  refusal.
+- `document_cache` takes `DocumentCacheOptions` in place of a number: how many
+  documents it keeps, how many bytes they take, how long the text of one is, and
+  for how long it is kept. Queries sent as text and registered ones share it, and
+  neither kind can take the half of the other.
+- A dynamic schema without a subscription type executes queries and mutations
+  that come over a WebSocket. It refused them.
 
 ### WebSockets
 

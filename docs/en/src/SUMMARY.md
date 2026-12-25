@@ -24,6 +24,7 @@
   - [Field guard](field_guard.md)
   - [Input value validators](input_value_validators.md)
   - [Cache control](cache_control.md)
+  - [Persisted queries](persisted_queries.md)
   - [Cursor connections](cursor_connections.md)
   - [Error extensions](error_extensions.md)
   - [Apollo Tracing](apollo_tracing.md)

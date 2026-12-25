@@ -1,10 +1,12 @@
 use std::{
-    num::NonZeroUsize,
+    borrow::Borrow,
+    hash::Hash,
     ops::Deref,
     sync::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use graphql_turbo_value::ConstValue;
@@ -12,7 +14,7 @@ use lru::LruCache;
 
 use crate::{
     InputType, Name, Positioned, ServerError, Variables,
-    hash::IndexMap,
+    hash::{HashState, IndexMap},
     parser::types::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
         Selection, SelectionSet, VariableDefinition,
@@ -20,9 +22,12 @@ use crate::{
     validation::ValidationResult,
 };
 
-/// The longest query text kept, in bytes, so a few huge ones cannot fill the
-/// memory.
-const MAX_QUERY_LEN: usize = 128 * 1024;
+#[cfg(feature = "persisted-queries")]
+use crate::persisted_queries::QueryHash;
+
+mod size;
+#[cfg(test)]
+mod tests;
 
 /// How many ways to run one document are kept. A client picks between a few
 /// with the variables of its `@skip` and `@include`.
@@ -32,37 +37,265 @@ const MAX_PREPARED: usize = 8;
 /// can have a large plan: a fragment is planned again wherever it is used.
 const MAX_PREPARED_SIZE: usize = 1024 * 1024;
 
-/// The documents of the last requests that passed validation, by the query text
-/// they were parsed from.
+/// What a schema keeps of the documents that passed the validation. See
+/// [`SchemaBuilder::document_cache`](crate::SchemaBuilder::document_cache).
+///
+/// ```
+/// use graphql_turbo::DocumentCacheOptions;
+///
+/// let options = DocumentCacheOptions {
+///     entries: 200,
+///     ..Default::default()
+/// };
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct DocumentCacheOptions {
+    /// The most documents that are kept. By default 1,024.
+    pub entries: usize,
+    /// About the most bytes they take, with their texts and with what the
+    /// executor keeps to run them again. By default 32 MiB.
+    ///
+    /// A document that takes more than an eighth of this is not kept.
+    pub bytes: usize,
+    /// The longest text of a query that is kept, in bytes. By default 128 KiB.
+    pub query_bytes: usize,
+    /// How long a document is kept at most, from when it was checked. By default
+    /// until others need its place.
+    pub time_to_live: Option<Duration>,
+}
+
+impl Default for DocumentCacheOptions {
+    fn default() -> Self {
+        Self {
+            entries: 1024,
+            bytes: 32 * 1024 * 1024,
+            query_bytes: 128 * 1024,
+            time_to_live: None,
+        }
+    }
+}
+
+/// The documents of the last requests that passed validation, by the text or by
+/// the hash that they came with.
 ///
 /// Clients send the same few queries over and over, and parsing and checking a
 /// large one takes longer than running it.
-pub(crate) struct DocumentCache(Mutex<LruCache<String, Arc<KnownDocument>>>);
+///
+/// Both kinds share the limits. When all of it is too much, the kind that has
+/// more than half gives up the one it used longest ago. So a flood of one kind
+/// takes at most the half that the other kind does not use, and what is in the
+/// other half stays.
+pub(crate) struct DocumentCache {
+    options: DocumentCacheOptions,
+    tables: Mutex<Tables>,
+}
+
+#[derive(Default)]
+struct Tables {
+    texts: Table<Box<str>>,
+    #[cfg(feature = "persisted-queries")]
+    hashes: Table<QueryHash>,
+}
+
+struct Table<K: Hash + Eq> {
+    entries: LruCache<K, Entry, HashState>,
+    /// What the documents in it take. They count their own growth here.
+    bytes: Arc<AtomicUsize>,
+}
+
+struct Entry {
+    known: Arc<KnownDocument>,
+    /// When it is too old.
+    until: Option<Instant>,
+}
+
+impl<K: Hash + Eq> Default for Table<K> {
+    fn default() -> Self {
+        Self {
+            entries: LruCache::unbounded_with_hasher(HashState::default()),
+            bytes: Arc::default(),
+        }
+    }
+}
+
+impl<K: Hash + Eq> Table<K> {
+    fn bytes(&self) -> usize {
+        self.bytes.load(Ordering::Relaxed)
+    }
+
+    fn get<Q>(&mut self, key: &Q, now: impl FnOnce() -> Instant) -> Option<Arc<KnownDocument>>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let entry = self.entries.get(key)?;
+        if entry.until.is_some_and(|until| until <= now()) {
+            if let Some(entry) = self.entries.pop(key) {
+                entry.known.leave();
+            }
+            return None;
+        }
+        Some(entry.known.clone())
+    }
+
+    fn put(&mut self, key: K, entry: Entry) {
+        entry.known.enter(&self.bytes);
+        if let Some((_, before)) = self.entries.push(key, entry) {
+            before.known.leave();
+        }
+    }
+
+    /// Gives up the document used longest ago.
+    fn shrink(&mut self) -> bool {
+        let last = self.entries.pop_lru();
+        if let Some((_, entry)) = &last {
+            entry.known.leave();
+        }
+        last.is_some()
+    }
+}
+
+impl Tables {
+    /// Makes both kinds fit into the limits.
+    fn fit(&mut self, options: &DocumentCacheOptions) {
+        loop {
+            let texts = (self.texts.entries.len(), self.texts.bytes());
+            #[cfg(feature = "persisted-queries")]
+            let hashes = (self.hashes.entries.len(), self.hashes.bytes());
+            #[cfg(not(feature = "persisted-queries"))]
+            let hashes = (0, 0);
+            let mut shrank = false;
+            for (texts, hashes, limit) in [
+                (texts.0, hashes.0, options.entries),
+                (texts.1, hashes.1, options.bytes),
+            ] {
+                if texts.saturating_add(hashes) <= limit || shrank {
+                    continue;
+                }
+                if texts > limit / 2 {
+                    shrank = self.texts.shrink();
+                }
+                #[cfg(feature = "persisted-queries")]
+                if !shrank {
+                    shrank = self.hashes.shrink();
+                }
+            }
+            if !shrank {
+                return;
+            }
+        }
+    }
+}
 
 impl DocumentCache {
-    /// Keeps up to `capacity` documents. Room for them is made as they come.
-    pub(crate) fn new(capacity: NonZeroUsize) -> Self {
-        Self(Mutex::new(LruCache::sparse(capacity)))
+    /// Room for the documents is made as they come.
+    pub(crate) fn new(options: DocumentCacheOptions) -> Self {
+        Self {
+            options,
+            tables: Mutex::default(),
+        }
     }
 
     /// The document of a query that passed validation before.
     pub(crate) fn get(&self, query: &str) -> Option<Arc<KnownDocument>> {
-        lock(&self.0).get(query).cloned()
+        self.get_at(query, Instant::now)
+    }
+
+    fn get_at(&self, query: &str, now: impl FnOnce() -> Instant) -> Option<Arc<KnownDocument>> {
+        // This text was never kept, and does not have to be hashed.
+        if !self.takes(query.len()) {
+            return None;
+        }
+        let mut tables = lock(&self.tables);
+        tables.fit(&self.options);
+        tables.texts.get(query, now)
     }
 
     /// Remembers a document that passed validation.
     pub(crate) fn insert(
         &self,
-        query: &str,
+        query: String,
         document: Arc<ExecutableDocument>,
     ) -> Arc<KnownDocument> {
-        let known = Arc::new(KnownDocument::new(document));
-        if query.len() <= MAX_QUERY_LEN {
-            lock(&self.0).put(query.to_string(), known.clone());
+        self.insert_at(query, document, Instant::now)
+    }
+
+    fn insert_at(
+        &self,
+        query: String,
+        document: Arc<ExecutableDocument>,
+        now: impl FnOnce() -> Instant,
+    ) -> Arc<KnownDocument> {
+        let length = query.len();
+        let (known, entry) = self.entry(length, length, document, now);
+        if let Some(entry) = entry {
+            let mut tables = lock(&self.tables);
+            tables.texts.put(query.into_boxed_str(), entry);
+            tables.fit(&self.options);
         }
         known
     }
+
+    /// The document of a query that was registered under this hash.
+    #[cfg(feature = "persisted-queries")]
+    pub(crate) fn get_hash(&self, hash: &QueryHash) -> Option<Arc<KnownDocument>> {
+        let mut tables = lock(&self.tables);
+        tables.fit(&self.options);
+        tables.hashes.get(hash, Instant::now)
+    }
+
+    /// Registers a document that passed validation, whose text has this length.
+    /// Says whether it is kept.
+    #[cfg(feature = "persisted-queries")]
+    pub(crate) fn insert_hash(
+        &self,
+        hash: QueryHash,
+        query_len: usize,
+        document: Arc<ExecutableDocument>,
+    ) -> (Arc<KnownDocument>, bool) {
+        let (known, entry) = self.entry(query_len, 0, document, Instant::now);
+        let kept = entry.is_some();
+        if let Some(entry) = entry {
+            let mut tables = lock(&self.tables);
+            tables.hashes.put(hash, entry);
+            tables.fit(&self.options);
+        }
+        (known, kept)
+    }
+
+    /// Whether the text of a query may be this long.
+    pub(crate) fn takes(&self, query_len: usize) -> bool {
+        query_len <= self.options.query_bytes
+    }
+
+    /// No entry for a document that is too large to keep. `key` is the size of
+    /// what the key has beside the entry.
+    fn entry(
+        &self,
+        query_len: usize,
+        key: usize,
+        document: Arc<ExecutableDocument>,
+        now: impl FnOnce() -> Instant,
+    ) -> (Arc<KnownDocument>, Option<Entry>) {
+        if !self.takes(query_len) || self.options.entries == 0 {
+            return (Arc::new(KnownDocument::new(document)), None);
+        }
+        let known = Arc::new(KnownDocument::measured(document, key + ENTRY_SIZE));
+        let fits = known.base_size <= self.options.bytes / 8;
+        let entry = fits.then(|| Entry {
+            known: known.clone(),
+            // A time that the clock does not reach is no limit.
+            until: self
+                .options
+                .time_to_live
+                .and_then(|time| now().checked_add(time)),
+        });
+        (known, entry)
+    }
 }
+
+/// About what one entry takes in its table.
+const ENTRY_SIZE: usize = 128;
 
 /// A document that passed validation, and its operations as they were run, with
 /// the plans the executor made for them.
@@ -74,20 +307,30 @@ pub(crate) struct KnownDocument {
     pub(crate) costs: OnceLock<ValidationResult>,
     /// Every `@skip` and `@include` in the document.
     conditions: Vec<Directive>,
+    /// About how many bytes it takes without what is in `prepared`. Zero if
+    /// nothing counts it.
+    base_size: usize,
+    account: Mutex<Account>,
     /// From the one used longest ago to the last one.
     prepared: Mutex<Vec<(PreparedKey, Arc<PreparedOperation>)>>,
 }
 
+/// Where the size of a document is counted, while it is in a table.
+#[derive(Default)]
+struct Account {
+    table: Option<Arc<AtomicUsize>>,
+    counted: usize,
+}
+
 /// What decides how a document runs: the operation asked for, and which of the
 /// conditions hold.
-#[derive(PartialEq, Eq)]
 struct PreparedKey {
     operation_name: Option<String>,
     skipped: Vec<bool>,
 }
 
 impl KnownDocument {
-    fn new(document: Arc<ExecutableDocument>) -> Self {
+    pub(crate) fn new(document: Arc<ExecutableDocument>) -> Self {
         let mut conditions = Vec::new();
         for (_, operation) in document.operations.iter() {
             collect_conditions(&operation.node.selection_set.node, &mut conditions);
@@ -103,7 +346,35 @@ impl KnownDocument {
             costs: OnceLock::new(),
             document,
             conditions,
+            base_size: 0,
+            account: Mutex::default(),
             prepared: Mutex::default(),
+        }
+    }
+
+    /// One that knows its size, with `beside` more bytes.
+    fn measured(document: Arc<ExecutableDocument>, beside: usize) -> Self {
+        let size = beside + size_of::<Self>() + size::document(&document);
+        let known = Self::new(document);
+        Self {
+            base_size: size + known.conditions.len() * (size_of::<Directive>() + MAX_PREPARED),
+            ..known
+        }
+    }
+
+    /// Counts it in a table that it is in from now on.
+    fn enter(&self, table: &Arc<AtomicUsize>) {
+        let mut account = lock(&self.account);
+        account.counted = self.base_size;
+        table.fetch_add(account.counted, Ordering::Relaxed);
+        account.table = Some(table.clone());
+    }
+
+    /// The table does not have it any more. A request may still use it.
+    fn leave(&self) {
+        let mut account = lock(&self.account);
+        if let Some(table) = account.table.take() {
+            table.fetch_sub(account.counted, Ordering::Relaxed);
         }
     }
 
@@ -126,16 +397,16 @@ impl KnownDocument {
         variables: &Variables,
     ) -> Result<Arc<PreparedOperation>, ServerError> {
         let definitions = variable_definitions(&self.document, operation_name);
-        let key = PreparedKey {
-            operation_name: operation_name.map(ToString::to_string),
-            skipped: self
-                .conditions
+        let skipped = || {
+            self.conditions
                 .iter()
                 .map(|condition| is_skipped(condition, variables, definitions))
-                .collect(),
         };
         let mut prepared = lock(&self.prepared);
-        if let Some(at) = prepared.iter().position(|(known, _)| *known == key) {
+        if let Some(at) = prepared.iter().position(|(key, _)| {
+            key.operation_name.as_deref() == operation_name
+                && key.skipped.iter().copied().eq(skipped())
+        }) {
             let last = prepared.len() - 1;
             prepared[at..].rotate_left(1);
             return Ok(prepared[last].1.clone());
@@ -147,11 +418,16 @@ impl KnownDocument {
         if prepared.len() == MAX_PREPARED {
             prepared.remove(0);
         }
+        let key = PreparedKey {
+            operation_name: operation_name.map(ToString::to_string),
+            skipped: skipped().collect(),
+        };
         prepared.push((key, operation.clone()));
         Ok(operation)
     }
 
-    /// Lets go of what was used longest ago while all of it is too large.
+    /// Lets go of what was used longest ago while all of it is too large, and
+    /// counts the rest.
     fn trim(&self) {
         let mut prepared = lock(&self.prepared);
         let sizes = prepared.iter().map(|(_, operation)| operation.size());
@@ -162,6 +438,15 @@ impl KnownDocument {
             gone += 1;
         }
         prepared.drain(..gone);
+
+        let mut account = lock(&self.account);
+        let account = &mut *account;
+        if let Some(table) = &account.table {
+            let size = self.base_size + size;
+            table.fetch_add(size, Ordering::Relaxed);
+            table.fetch_sub(account.counted, Ordering::Relaxed);
+            account.counted = size;
+        }
     }
 }
 
@@ -244,7 +529,8 @@ impl PreparedOperation {
         };
 
         let mut fragments = document.fragments;
-        let mut size = 0;
+        // The maps are not shared with the document.
+        let mut size = size_of::<Self>() + size::map(&fragments);
         if let Some(variables) = variables {
             let operation = &mut operation.node;
             let definitions = operation.variable_definitions.as_slice();

@@ -1,0 +1,155 @@
+# Persisted queries
+
+A client can send the SHA-256 hash of a query in place of its text. The request is small, fits into the URL of a `GET` request, and the server parses and checks each query once.
+
+This needs the feature `persisted-queries`. It works the same for `POST` and `GET` requests, WebSockets, and static and dynamic schemas.
+
+A request names a query in its extensions, with the hash in hexadecimal digits:
+
+```json
+{
+  "variables": { "id": 5 },
+  "extensions": {
+    "persistedQuery": { "version": 1, "sha256Hash": "ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38" }
+  }
+}
+```
+
+## Modes
+
+`SchemaBuilder::persisted_queries` picks one of three:
+
+- `PersistedQueries::Off`, the default, runs every query from its text.
+- `PersistedQueries::Automatic` lets clients register their queries. A client sends the hash alone first. If the server does not know it, the client sends the hash with the text, and the server registers the query if it is valid.
+- `PersistedQueries::Allowlist` runs only the queries of a list that you load. It is the mode for an API that only your own clients use.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+use graphql_turbo::persisted_queries::PersistedQueries;
+
+# struct Query;
+# #[Object]
+# impl Query {
+#     async fn version(&self) -> &str { "1.0" }
+# }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .persisted_queries(PersistedQueries::Automatic { store: None })
+    .document_cache(DocumentCacheOptions {
+        entries: 2_000,
+        ..Default::default()
+    })
+    .finish();
+```
+
+## What is kept
+
+Registered queries are in the document cache of the schema, checked and planned, next to the queries that clients send as text. `DocumentCacheOptions` limits their number, the bytes they take with everything that belongs to them, the length of one text, and the time they are kept. Without `document_cache`, the default options apply.
+
+Both kinds share these limits. When all of it is too much, the kind that has more than half gives up the query that was used longest ago. So queries that clients send as text cannot push out the registered ones from their half, however many there are.
+
+Several servers can share the texts of registered queries through a `QueryStore`. A server asks it for a hash it does not have itself, and checks what it gets like a query from a client.
+
+```rust
+# extern crate graphql_turbo;
+# use std::{collections::HashMap, sync::{Arc, Mutex}};
+# use graphql_turbo::*;
+use graphql_turbo::{
+    extensions::BoxFuture,
+    persisted_queries::{QueryHash, QueryStore},
+};
+
+struct Shared(Mutex<HashMap<[u8; 32], Arc<str>>>);
+
+impl QueryStore for Shared {
+    fn get<'a>(&'a self, hash: &'a QueryHash) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let texts = self.0.lock().ok()?;
+            texts.get(hash.as_bytes()).map(|text| text.to_string())
+        })
+    }
+
+    fn set(&self, hash: QueryHash, query: Arc<str>) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if let Ok(mut texts) = self.0.lock() {
+                texts.insert(*hash.as_bytes(), query);
+            }
+        })
+    }
+}
+```
+
+## A list of queries
+
+`Schema::load_persisted_queries` takes the list. It can be a manifest of this shape, which `PersistedQueryManifest` reads from JSON:
+
+```json
+{
+  "version": 1,
+  "hash": "sha256",
+  "operations": [
+    { "id": "ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38", "name": "Typename", "body": "{__typename}" }
+  ]
+}
+```
+
+The `id` is the hash of the `body`, and `name` is only there for the errors. Other fields are ignored.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query {
+#     async fn version(&self) -> &str { "1.0" }
+# }
+use graphql_turbo::persisted_queries::{PersistedQueries, PersistedQueryManifest};
+
+# fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .persisted_queries(PersistedQueries::Allowlist { ad_hoc: false })
+    .finish();
+
+# let file = br#"{
+#   "version": 1,
+#   "operations": [{
+#     "id": "ecf4edb46db40b5132295c0291d62fb65d6759a9eedfa4d5d612dd5ec54a6b38",
+#     "name": "Typename",
+#     "body": "{__typename}"
+#   }]
+# }"#;
+let manifest: PersistedQueryManifest = json::from_slice(file)?;
+schema.load_persisted_queries(manifest)?;
+# Ok(())
+# }
+```
+
+Every operation is checked against the schema and its limits. If one is wrong, the errors name it, and the list that was loaded before stays. A running server can load a new list at any time, which takes the place of the old one as a whole. Until the first list is loaded, every query is refused.
+
+A client can send a listed query by its hash or as text. With `ad_hoc: true` any other text runs as well, which is handy during development.
+
+## Errors
+
+A refused request has one error with a `code` in its extensions, and the header `Cache-Control: no-store`:
+
+| Code | Cause |
+|---|---|
+| `PERSISTED_QUERY_NOT_FOUND` | The hash is unknown. The client sends the text with it. |
+| `PERSISTED_QUERY_NOT_SUPPORTED` | The mode is `Off` and there is no text, or the `version` is not 1. |
+| `PERSISTED_QUERY_HASH_MISMATCH` | The hash is not the one of the text. |
+| `PERSISTED_QUERY_NOT_IN_LIST` | The query is not in the list. |
+| `PERSISTED_QUERY_INVALID` | `persistedQuery` does not have the form above. |
+
+## GET requests and CDNs
+
+A `GET` request with a hash has a short URL that is the same for every client: `?extensions={"persistedQuery":{"version":1,"sha256Hash":"…"}}&variables={"id":5}`, with both values percent-encoded. A CDN can keep the answer if it has a `Cache-Control` header, which the integrations set from the [cache control](cache_control.md) of the fields.
+
+A `GET` request only executes queries, also from a hash. It needs the header `x-graphql-turbo-preflight` or `apollo-require-preflight`, or a JSON content type. The CDN has to pass that header on, and does not need it in its cache key.
+
+## Counting
+
+`Extension::persisted_query` is called with a `PersistedQueryEvent` for each hit, miss, registration and refusal. The texts of queries are not part of it.
+
+## Hashing
+
+SHA-256 uses the instructions that AArch64 and x86-64 processors have for it. An x86-64 processor without them runs portable code.

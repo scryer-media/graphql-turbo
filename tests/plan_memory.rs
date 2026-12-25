@@ -3,13 +3,12 @@
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    num::NonZeroUsize,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Name, Object, Request, Schema, SimpleObject, Variables, hash,
-    value,
+    DocumentCacheOptions, EmptyMutation, EmptySubscription, Name, Object, Request, Schema,
+    SimpleObject, Variables, hash, value,
 };
 
 struct Counting;
@@ -91,7 +90,10 @@ impl Parts {
 /// took at once, and what the schema still holds after them.
 async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
     let schema = Schema::build(Node, EmptyMutation, EmptySubscription)
-        .document_cache(NonZeroUsize::new(64).unwrap())
+        .document_cache(DocumentCacheOptions {
+            entries: 64,
+            ..Default::default()
+        })
         .finish();
     // What the first request sets up is not about the query.
     schema.execute("{ node { __typename } }").await;
@@ -109,12 +111,46 @@ async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
 async fn memory_stays_small() {
     plans_take_little_memory().await;
     a_huge_object_does_not_make_the_next_ones_huge().await;
+    the_cache_counts_what_it_takes().await;
+}
+
+async fn the_cache_counts_what_it_takes() {
+    let limit = 4000 * KB;
+    let schema = Schema::build(Node, EmptyMutation, EmptySubscription)
+        .document_cache(DocumentCacheOptions {
+            entries: usize::MAX,
+            bytes: limit,
+            ..Default::default()
+        })
+        .finish();
+    schema.execute("{ node { __typename } }").await;
+    let before = LIVE.load(Ordering::Relaxed);
+    let mut most = 0;
+    for n in 0..4000 {
+        // Long texts, large documents and small ones.
+        let query = match n % 3 {
+            0 => format!("# {n} {}\n{{ __typename }}", "x".repeat(20 * KB)),
+            1 => format!(
+                "{{ a{n}: __typename {} }}",
+                "node { __typename } ".repeat(50)
+            ),
+            _ => format!("{{ a{n}: __typename }}"),
+        };
+        assert_eq!(schema.execute(query).await.errors, []);
+        most = most.max(LIVE.load(Ordering::Relaxed).saturating_sub(before));
+    }
+    println!("{} KB of {} KB", most / KB, limit / KB);
+    assert!(most > limit / 2, "{} KB is far below the limit", most / KB);
+    assert!(most < limit * 5 / 4, "{} KB is above the limit", most / KB);
 }
 
 async fn a_huge_object_does_not_make_the_next_ones_huge() {
     // The document is kept, and with it what the last objects took.
     let schema = Schema::build(Parts, EmptyMutation, EmptySubscription)
-        .document_cache(NonZeroUsize::new(4).unwrap())
+        .document_cache(DocumentCacheOptions {
+            entries: 4,
+            ..Default::default()
+        })
         .finish();
     let request = |size: i32, after: usize| {
         Request::new(

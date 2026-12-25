@@ -1,12 +1,9 @@
 //! Answers are written straight to JSON, with holes for the fields that wait.
 //! These check that nobody can tell.
 
-use std::{
-    num::NonZeroUsize,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use graphql_turbo::{
@@ -178,7 +175,10 @@ fn schema() -> SchemaBuilder<Query, Mutation, EmptySubscription> {
 }
 
 fn cached() -> SchemaBuilder<Query, Mutation, EmptySubscription> {
-    schema().document_cache(NonZeroUsize::new(10).unwrap())
+    schema().document_cache(DocumentCacheOptions {
+        entries: 10,
+        ..Default::default()
+    })
 }
 
 fn text(response: &Response) -> String {

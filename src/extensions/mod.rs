@@ -1,8 +1,6 @@
 //! Extensions for schema
 
 mod analyzer;
-#[cfg(feature = "apollo_persisted_queries")]
-pub mod apollo_persisted_queries;
 #[cfg(feature = "apollo_tracing")]
 mod apollo_tracing;
 #[cfg(feature = "log")]
@@ -37,6 +35,7 @@ use crate::{
     Data, DataContext, Error, QueryPathNode, Request, Response, Result, SDLExportOptions,
     SchemaEnv, ServerError, ServerResult, ValidationResult, Value, Variables,
     parser::types::{ExecutableDocument, Field},
+    persisted_queries::PersistedQueryEvent,
 };
 
 /// Context for extension
@@ -547,6 +546,12 @@ pub trait Extension: Sync + Send + 'static {
         next.run(ctx, request).into_boxed()
     }
 
+    /// Called when a request asked for a persisted query, or was refused as only
+    /// persisted ones run. This is for counting: it changes nothing.
+    fn persisted_query(&self, ctx: &ExtensionContext<'_>, event: PersistedQueryEvent) {
+        let _ = (ctx, event);
+    }
+
     /// Called at parse query.
     fn parse_query<'a>(
         &'a self,
@@ -684,6 +689,13 @@ impl Extensions {
             chain: &self.extensions,
         };
         next.run(&self.create_context(), stream)
+    }
+
+    pub(crate) fn persisted_query(&self, event: PersistedQueryEvent) {
+        let ctx = self.create_context();
+        for extension in &self.extensions {
+            extension.persisted_query(&ctx, event);
+        }
     }
 
     pub async fn prepare_request(&self, request: Request) -> ServerResult<Request> {

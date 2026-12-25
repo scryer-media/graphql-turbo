@@ -1,0 +1,254 @@
+use std::sync::{Arc, PoisonError, RwLock};
+
+use graphql_turbo_parser::types::ExecutableDocument;
+
+use super::{
+    EXTENSION, LoadError, Origin, PersistedQueryError, PersistedQueryEvent, PersistedQueryManifest,
+    QueryHash, manifest::List, only_hash,
+};
+use crate::{
+    Request, Value,
+    document_cache::{DocumentCache, KnownDocument},
+    extensions::{BoxFuture, Extensions},
+    registry::Registry,
+    schema::Checks,
+};
+
+/// Which queries a schema runs, and whether a request may name one by its hash.
+///
+/// Set it with
+/// [`SchemaBuilder::persisted_queries`](crate::SchemaBuilder::persisted_queries).
+#[derive(Clone, Default)]
+pub enum PersistedQueries {
+    /// Every query, from its text. A request that only has a hash is refused
+    /// with [`PersistedQueryError::NotSupported`].
+    #[default]
+    Off,
+    /// Every query. One that comes with its hash is registered once it passed
+    /// the validation, and runs from the hash alone after that.
+    ///
+    /// The registered queries are kept in the document cache, whose
+    /// [`DocumentCacheOptions`](crate::DocumentCacheOptions) bound them.
+    /// Without any options, it has the default ones.
+    Automatic {
+        /// Where to look for a query that the document cache does not have, and
+        /// where to put a new one. Several servers can share it.
+        store: Option<Arc<dyn QueryStore>>,
+    },
+    /// Only the queries that
+    /// [`Schema::load_persisted_queries`](crate::Schema::load_persisted_queries)
+    /// was given last, by hash or by text. Before that, none.
+    ///
+    /// They are all kept, whatever the options of the document cache say.
+    Allowlist {
+        /// Run the text of any other query as well, as is handy to develop with.
+        /// An unknown hash is then answered with
+        /// [`PersistedQueryError::NotFound`], so that the client sends the text.
+        ad_hoc: bool,
+    },
+}
+
+/// Keeps the text of registered queries outside of the process.
+///
+/// The schema waits for it, so it has to give up on its own when it takes too
+/// long. A failure is `None` to `get`, and nothing to `set`.
+pub trait QueryStore: Send + Sync + 'static {
+    /// The text that has this hash.
+    ///
+    /// The text is checked like one from a client, also against its hash. Wrong
+    /// text counts as none.
+    fn get<'a>(&'a self, hash: &'a QueryHash) -> BoxFuture<'a, Option<String>>;
+
+    /// Keeps a text, which passed the validation, under its hash.
+    ///
+    /// Any client can register queries, so what is kept here needs a limit too.
+    fn set(&self, hash: QueryHash, query: Arc<str>) -> BoxFuture<'_, ()>;
+}
+
+/// The persisted queries of a schema.
+#[derive(Default)]
+pub(crate) struct Persisted {
+    mode: PersistedQueries,
+    /// What [`PersistedQueries::Allowlist`] allows.
+    list: RwLock<Option<Arc<List>>>,
+}
+
+impl Persisted {
+    pub(crate) fn new(mode: PersistedQueries) -> Self {
+        Self {
+            mode,
+            list: RwLock::default(),
+        }
+    }
+
+    pub(crate) fn needs_cache(&self) -> bool {
+        matches!(self.mode, PersistedQueries::Automatic { .. })
+    }
+
+    pub(crate) fn load(
+        &self,
+        manifest: PersistedQueryManifest,
+        registry: &Registry,
+        checks: &Checks,
+    ) -> Result<(), LoadError> {
+        if !matches!(self.mode, PersistedQueries::Allowlist { .. }) {
+            return Err(LoadError::NotAnAllowlist);
+        }
+        let list = Arc::new(List::new(manifest, registry, checks)?);
+        let before = self
+            .list
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(list);
+        // Freeing the one before may take a while, which nobody waits for.
+        drop(before);
+        Ok(())
+    }
+
+    /// Finds out where the document of a request comes from.
+    pub(crate) async fn origin(
+        &self,
+        request: &mut Request,
+        documents: Option<&DocumentCache>,
+        extensions: &Extensions,
+    ) -> Result<Origin, PersistedQueryError> {
+        let origin = self.find(request, documents).await;
+        let event = match &origin {
+            Ok(Origin::Text | Origin::New { fetched: false, .. }) => return origin,
+            Ok(Origin::Known(_) | Origin::New { fetched: true, .. }) => PersistedQueryEvent::Hit,
+            Err(PersistedQueryError::NotFound) => PersistedQueryEvent::Miss,
+            Err(error) => PersistedQueryEvent::Refused(*error),
+        };
+        extensions.persisted_query(event);
+        origin
+    }
+
+    async fn find(
+        &self,
+        request: &mut Request,
+        documents: Option<&DocumentCache>,
+    ) -> Result<Origin, PersistedQueryError> {
+        match &self.mode {
+            PersistedQueries::Off if only_hash(request) => Err(PersistedQueryError::NotSupported),
+            PersistedQueries::Off => Ok(Origin::Text),
+            PersistedQueries::Automatic { store } => {
+                let Some(hash) = asked_for(request)? else {
+                    return Ok(Origin::Text);
+                };
+                let only_hash = only_hash(request);
+                if !only_hash && QueryHash::of(&request.query) != hash {
+                    return Err(PersistedQueryError::HashMismatch);
+                }
+                if let Some(known) = documents.and_then(|documents| documents.get_hash(&hash)) {
+                    return Ok(Origin::Known(known));
+                }
+                if only_hash {
+                    request.query = fetch(store.as_deref(), &hash, documents)
+                        .await
+                        .ok_or(PersistedQueryError::NotFound)?;
+                }
+                Ok(Origin::New {
+                    hash,
+                    fetched: only_hash,
+                })
+            }
+            PersistedQueries::Allowlist { ad_hoc } => self.listed(request, *ad_hoc),
+        }
+    }
+
+    fn listed(&self, request: &Request, ad_hoc: bool) -> Result<Origin, PersistedQueryError> {
+        let hash = asked_for(request)?;
+        let list = self
+            .list
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let known = |hash| list.as_ref().and_then(|list| list.get(&hash));
+        let found = if let Some(hash) = hash
+            && only_hash(request)
+        {
+            match known(hash) {
+                None if ad_hoc => return Err(PersistedQueryError::NotFound),
+                found => found,
+            }
+        } else if request.parsed_query.is_some() {
+            None
+        } else {
+            // A text that is too long to be listed does not have to be hashed.
+            let longest = list.as_ref().map_or(0, |list| list.longest);
+            if request.query.len() <= longest || (ad_hoc && hash.is_some()) {
+                let actual = QueryHash::of(&request.query);
+                if hash.is_some_and(|hash| hash != actual) {
+                    return Err(PersistedQueryError::HashMismatch);
+                }
+                known(actual)
+            } else {
+                None
+            }
+        };
+        match found {
+            Some(known) => Ok(Origin::Known(known)),
+            None if ad_hoc => Ok(Origin::Text),
+            None => Err(PersistedQueryError::NotInList),
+        }
+    }
+
+    /// Keeps the document of a request, which passed the validation.
+    pub(crate) async fn remember(
+        &self,
+        origin: Origin,
+        query: String,
+        document: Arc<ExecutableDocument>,
+        documents: &DocumentCache,
+        extensions: &Extensions,
+    ) -> Arc<KnownDocument> {
+        match origin {
+            Origin::Text => documents.insert(query, document),
+            Origin::Known(known) => known,
+            Origin::New { hash, fetched } => {
+                let (known, kept) = documents.insert_hash(hash, query.len(), document);
+                if kept && !fetched {
+                    extensions.persisted_query(PersistedQueryEvent::Registered);
+                    if let PersistedQueries::Automatic { store: Some(store) } = &self.mode {
+                        store.set(hash, query.into()).await;
+                    }
+                }
+                known
+            }
+        }
+    }
+}
+
+/// The hash in the extensions of a request. A document that is there already
+/// needs none.
+fn asked_for(request: &Request) -> Result<Option<QueryHash>, PersistedQueryError> {
+    let Some(extension) = request.extensions.get(EXTENSION) else {
+        return Ok(None);
+    };
+    if request.parsed_query.is_some() {
+        return Ok(None);
+    }
+    let Value::Object(fields) = extension else {
+        return Err(PersistedQueryError::Invalid);
+    };
+    match fields.get("version") {
+        Some(Value::Number(version)) if version.as_i64() == Some(1) => {}
+        Some(Value::Number(_)) => return Err(PersistedQueryError::NotSupported),
+        _ => return Err(PersistedQueryError::Invalid),
+    }
+    match fields.get("sha256Hash") {
+        Some(Value::String(hash)) => hash.parse().map(Some),
+        _ => Err(PersistedQueryError::Invalid),
+    }
+}
+
+/// The text of a query from the store, if it is the right one.
+async fn fetch(
+    store: Option<&dyn QueryStore>,
+    hash: &QueryHash,
+    documents: Option<&DocumentCache>,
+) -> Option<String> {
+    let query = store?.get(hash).await?;
+    let fits = documents.is_none_or(|documents| documents.takes(query.len()));
+    (fits && QueryHash::of(&query) == *hash).then_some(query)
+}

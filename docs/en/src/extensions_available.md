@@ -7,28 +7,6 @@ There are a lot of available extensions in the `graphql-turbo` to empower your G
 
 The `analyzer` extension will output a field containing `complexity` and `depth` in the response extension field of each query.
 
-
-## Apollo Persisted Queries
-*Available in the repository*
-
-To improve network performance for large queries, you can enable this Persisted Queries extension. With this extension enabled, each unique query is associated to a unique identifier, so clients can send this identifier instead of the corresponding query string to reduce requests sizes.
-
-This extension doesn't force you to use some cache strategy, you can choose the caching strategy you want, you'll just have to implement the `CacheStorage` trait:
-```rust
-# extern crate graphql_turbo;
-# use graphql_turbo::*;
-pub trait CacheStorage: Send + Sync + Clone + 'static {
-    /// Load the query by `key`.
-    fn get(&self, key: String) -> impl Future<Output = Option<String>> + Send;
-    /// Save the query by `key`.
-    fn set(&self, key: String, query: String) -> impl Future<Output = ()> + Send;
-}
-```
-
-A query is saved once it passed the validation. A hash without a saved query is answered with an error that has the code `PERSISTED_QUERY_NOT_FOUND` in its extensions, and the client sends the query again. A server without this extension answers with `PERSISTED_QUERY_NOT_SUPPORTED`.
-
-References: [Apollo doc - Persisted Queries](https://www.apollographql.com/docs/react/api/link/persisted-queries/)
-
 ## Apollo Tracing
 *Available in the repository*
 

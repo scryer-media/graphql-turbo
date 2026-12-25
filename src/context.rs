@@ -248,7 +248,6 @@ pub struct ContextBase<'a, T> {
 pub struct QueryEnvInner {
     pub extensions: Extensions,
     pub variables: Variables,
-    pub operation_name: Option<String>,
     pub prepared: Prepared,
     pub uploads: Vec<Arc<UploadValue>>,
     pub session_data: Arc<Data>,

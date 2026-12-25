@@ -3,9 +3,12 @@ use std::{any::Any, fmt::Debug, sync::Arc};
 use futures_util::{StreamExt, TryFutureExt, stream::BoxStream};
 use graphql_turbo_parser::types::OperationType;
 
+#[cfg(feature = "persisted-queries")]
+use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
     Data, Executor, IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions, SchemaEnv,
     ServerError, ServerResult, ValidationMode,
+    document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
         Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
@@ -14,7 +17,7 @@ use crate::{
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, IndexMap},
     registry::{MetaType, Registry},
-    schema::{SchemaEnvInner, prepare_request},
+    schema::{Checks, SchemaEnvInner, prepare_request},
 };
 
 /// Dynamic schema builder
@@ -25,12 +28,7 @@ pub struct SchemaBuilder {
     types: IndexMap<String, Type>,
     data: Data,
     extensions: Vec<Box<dyn ExtensionFactory>>,
-    validation_mode: ValidationMode,
-    recursive_depth: usize,
-    max_directives: Option<usize>,
-    max_aliases: Option<usize>,
-    complexity: Option<usize>,
-    depth: Option<usize>,
+    checks: Checks,
     enable_suggestions: bool,
     introspection_mode: IntrospectionMode,
     enable_federation: bool,
@@ -71,14 +69,14 @@ impl SchemaBuilder {
     /// limit.
     #[must_use]
     pub fn limit_complexity(mut self, complexity: usize) -> Self {
-        self.complexity = Some(complexity);
+        self.checks.complexity = Some(complexity);
         self
     }
 
     /// Set the maximum depth a query can have. By default, there is no limit.
     #[must_use]
     pub fn limit_depth(mut self, depth: usize) -> Self {
-        self.depth = Some(depth);
+        self.checks.depth = Some(depth);
         self
     }
 
@@ -88,28 +86,54 @@ impl SchemaBuilder {
     /// enough.
     #[must_use]
     pub fn limit_recursive_depth(mut self, depth: usize) -> Self {
-        self.recursive_depth = depth;
+        self.checks.recursive_depth = depth;
         self
     }
 
     /// Set the maximum number of directives on a single field. (default: no
     /// limit)
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
-        self.max_directives = Some(max_directives);
+        self.checks.max_directives = Some(max_directives);
         self
     }
 
     /// Set the maximum number of aliases on a single query. (default: no
     /// limit)
     pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
-        self.max_aliases = Some(max_aliases);
+        self.checks.max_aliases = Some(max_aliases);
+        self
+    }
+
+    /// Remember the documents of the last different queries that passed
+    /// validation, so that the same query text is not parsed and checked against
+    /// the schema again.
+    ///
+    /// The limits, and the rule that checks the values of variables, still run
+    /// for every request. An [`Extension`](crate::extensions::Extension) still
+    /// sees the document of every request in `parse_query`. If it returns another
+    /// one, that one is checked in full and not remembered. Neither is a document
+    /// for which an extension's `validation` did not call the next one. By
+    /// default nothing is remembered.
+    #[must_use]
+    pub fn document_cache(mut self, options: DocumentCacheOptions) -> Self {
+        self.checks.documents = Some(DocumentCache::new(options));
+        self
+    }
+
+    /// Set which queries run, and whether a request may name one by its hash. By
+    /// default every query runs from its text.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn persisted_queries(mut self, mode: PersistedQueries) -> Self {
+        self.checks.set_persisted_queries(mode);
         self
     }
 
     /// Set the validation mode, default is `ValidationMode::Strict`.
     #[must_use]
     pub fn validation_mode(mut self, validation_mode: ValidationMode) -> Self {
-        self.validation_mode = validation_mode;
+        self.checks.validation_mode = validation_mode;
         self
     }
 
@@ -219,12 +243,7 @@ impl SchemaBuilder {
             })),
             extensions: self.extensions,
             types: self.types,
-            recursive_depth: self.recursive_depth,
-            max_directives: self.max_directives,
-            max_aliases: self.max_aliases,
-            complexity: self.complexity,
-            depth: self.depth,
-            validation_mode: self.validation_mode,
+            checks: self.checks,
             entity_resolver: self.entity_resolver,
         };
         inner.check()?;
@@ -248,12 +267,7 @@ pub struct SchemaInner {
     pub(crate) env: SchemaEnv,
     pub(crate) types: IndexMap<String, Type>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
-    recursive_depth: usize,
-    max_directives: Option<usize>,
-    max_aliases: Option<usize>,
-    complexity: Option<usize>,
-    depth: Option<usize>,
-    validation_mode: ValidationMode,
+    checks: Checks,
     pub(crate) entity_resolver: Option<BoxResolverFn>,
 }
 
@@ -267,12 +281,7 @@ impl Schema {
             types: Default::default(),
             data: Default::default(),
             extensions: Default::default(),
-            validation_mode: ValidationMode::Strict,
-            recursive_depth: 32,
-            max_directives: None,
-            max_aliases: None,
-            complexity: None,
-            depth: None,
+            checks: Checks::default(),
             enable_suggestions: true,
             introspection_mode: IntrospectionMode::Enabled,
             entity_resolver: None,
@@ -373,6 +382,29 @@ impl Schema {
         resp
     }
 
+    /// Replace the queries that a schema with
+    /// [`PersistedQueries::Allowlist`] runs. Requests that run already go on.
+    ///
+    /// Each query is parsed and checked against the schema here, and not again
+    /// when it runs.
+    ///
+    /// # Errors
+    ///
+    /// Fails if one of the operations is not valid, and names all of these. Then
+    /// the queries of the call before are still the ones that run.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    pub fn load_persisted_queries(
+        &self,
+        manifest: PersistedQueryManifest,
+    ) -> Result<(), LoadError> {
+        let schema = &self.0;
+        schema
+            .checks
+            .persisted
+            .load(manifest, &schema.env.registry, &schema.checks)
+    }
+
     /// Execute a GraphQL query.
     pub async fn execute(&self, request: impl Into<DynamicRequest>) -> Response {
         let request = request.into();
@@ -385,13 +417,7 @@ impl Schema {
                     request.inner,
                     Default::default(),
                     &self.0.env.registry,
-                    self.0.validation_mode,
-                    self.0.recursive_depth,
-                    self.0.max_directives,
-                    self.0.max_aliases,
-                    self.0.complexity,
-                    self.0.depth,
-                    None,
+                    &self.0.checks,
                 )
                 .await
                 {
@@ -407,7 +433,7 @@ impl Schema {
                             }
                         };
                         env.extensions
-                            .execute(env.operation_name.as_deref(), f)
+                            .execute(env.prepared.name.as_deref(), f)
                             .await
                     }
                     Err(refusal) => refusal.into_response(),
@@ -432,28 +458,12 @@ impl Schema {
             let extensions = extensions.clone();
 
             asynk_strim::stream_fn(|mut yielder| async move {
-                let subscription = match schema.subscription_root() {
-                    Ok(subscription) => subscription,
-                    Err(err) => {
-                        yielder
-                            .yield_item(Response::from_request_errors(vec![err]))
-                            .await;
-                        return;
-                    }
-                };
-
                 let (env, _) = match prepare_request(
                     extensions,
                     request.inner,
                     session_data,
                     &schema.0.env.registry,
-                    schema.0.validation_mode,
-                    schema.0.recursive_depth,
-                    schema.0.max_directives,
-                    schema.0.max_aliases,
-                    schema.0.complexity,
-                    schema.0.depth,
-                    None,
+                    &schema.0.checks,
                 )
                 .await
                 {
@@ -470,6 +480,16 @@ impl Schema {
                         .await;
                     return;
                 }
+
+                let subscription = match schema.subscription_root() {
+                    Ok(subscription) => subscription,
+                    Err(err) => {
+                        yielder
+                            .yield_item(Response::from_request_errors(vec![err]))
+                            .await;
+                        return;
+                    }
+                };
 
                 let ctx = env.create_context(
                     &schema.0.env,

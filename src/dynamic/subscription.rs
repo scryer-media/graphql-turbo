@@ -335,7 +335,7 @@ impl Subscription {
                             let resp = ctx_field
                                 .query_env
                                 .extensions
-                                .execute(ctx_field.query_env.operation_name.as_deref(), f)
+                                .execute(ctx_field.query_env.prepared.name.as_deref(), f)
                                 .await;
                             yielder.yield_ok(resp).await;
                         }

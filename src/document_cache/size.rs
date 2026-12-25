@@ -1,0 +1,181 @@
+//! About how many bytes a document takes.
+//!
+//! What the system adds to an allocation is not counted, and a name that is
+//! shared is counted at every place.
+
+use graphql_turbo_value::{ConstValue, Name, Value};
+
+use crate::{
+    Positioned,
+    hash::IndexMap,
+    parser::types::{
+        BaseType, Directive, DocumentOperations, ExecutableDocument, FragmentDefinition,
+        OperationDefinition, Selection, SelectionSet, Shared, Type,
+    },
+};
+
+/// The two counts of an `Arc`.
+const COUNTS: usize = 2 * size_of::<usize>();
+
+pub(super) fn document(document: &ExecutableDocument) -> usize {
+    let operations = match &document.operations {
+        DocumentOperations::Single(found) => operation(&found.node),
+        DocumentOperations::Multiple(operations) => {
+            map(operations)
+                + operations
+                    .iter()
+                    .map(|(key, found)| name(key) + operation(&found.node))
+                    .sum::<usize>()
+        }
+    };
+    let fragments: usize = document
+        .fragments
+        .iter()
+        .map(|(key, fragment)| {
+            let FragmentDefinition {
+                type_condition,
+                directives: on_it,
+                selection_set,
+            } = &fragment.node;
+            name(key)
+                + name(&type_condition.node.on.node)
+                + directives(on_it)
+                + selections(&selection_set.node)
+        })
+        .sum();
+    COUNTS + size_of::<ExecutableDocument>() + operations + map(&document.fragments) + fragments
+}
+
+/// What a map takes beside what its keys and values point to.
+pub(super) fn map<K, V>(map: &IndexMap<K, V>) -> usize {
+    // An entry has its hash next to it, and its number in a table that is at
+    // most half full right after it grew.
+    map.capacity() * (size_of::<(usize, K, V)>() + 2 * size_of::<usize>())
+}
+
+fn operation(operation: &OperationDefinition) -> usize {
+    let variables: usize = operation
+        .variable_definitions
+        .iter()
+        .map(|definition| {
+            let definition = &definition.node;
+            name(&definition.name.node)
+                + of_type(&definition.var_type.node)
+                + directives(&definition.directives)
+                + definition
+                    .default_value
+                    .as_ref()
+                    .map_or(0, |default| const_value(&default.node))
+        })
+        .sum();
+    size_of_val(operation.variable_definitions.as_slice())
+        + variables
+        + directives(&operation.directives)
+        + selections(&operation.selection_set.node)
+}
+
+fn selections(selection_set: &SelectionSet) -> usize {
+    let items = &selection_set.items;
+    let inside: usize = items
+        .iter()
+        .map(|selection| match &selection.node {
+            Selection::Field(field) => {
+                let field = &field.node;
+                field.alias.as_ref().map_or(0, |alias| name(&alias.node))
+                    + name(&field.name.node)
+                    + arguments(&field.arguments)
+                    + directives(&field.directives)
+                    + selections(&field.selection_set.node)
+            }
+            Selection::FragmentSpread(spread) => {
+                name(&spread.node.fragment_name.node) + directives(&spread.node.directives)
+            }
+            Selection::InlineFragment(fragment) => {
+                let fragment = &fragment.node;
+                fragment
+                    .type_condition
+                    .as_ref()
+                    .map_or(0, |condition| name(&condition.node.on.node))
+                    + directives(&fragment.directives)
+                    + selections(&fragment.selection_set.node)
+            }
+        })
+        .sum();
+    list(items) + inside
+}
+
+fn directives(directives: &Shared<Positioned<Directive>>) -> usize {
+    let inside: usize = directives
+        .iter()
+        .map(|directive| name(&directive.node.name.node) + arguments(&directive.node.arguments))
+        .sum();
+    list(directives) + inside
+}
+
+fn arguments(arguments: &Shared<(Positioned<Name>, Positioned<Value>)>) -> usize {
+    let inside: usize = arguments
+        .iter()
+        .map(|(key, argument)| name(&key.node) + value(&argument.node))
+        .sum();
+    list(arguments) + inside
+}
+
+fn list<T>(items: &[T]) -> usize {
+    if items.is_empty() {
+        0
+    } else {
+        COUNTS + size_of_val(items)
+    }
+}
+
+fn name(name: &Name) -> usize {
+    COUNTS + name.len().next_multiple_of(size_of::<usize>())
+}
+
+fn of_type(of: &Type) -> usize {
+    match &of.base {
+        BaseType::Named(base) => name(base),
+        BaseType::List(inner) => size_of::<Type>() + of_type(inner),
+    }
+}
+
+fn value(of: &Value) -> usize {
+    match of {
+        Value::Null | Value::Number(_) | Value::Boolean(_) => 0,
+        Value::Variable(of) | Value::Enum(of) => name(of),
+        Value::String(text) => text.capacity(),
+        Value::Binary(bytes) => bytes.len(),
+        Value::List(items) => {
+            items.capacity() * size_of::<Value>() + items.iter().map(value).sum::<usize>()
+        }
+        Value::Object(fields) => {
+            map(fields)
+                + fields
+                    .iter()
+                    .map(|(key, field)| name(key) + value(field))
+                    .sum::<usize>()
+        }
+    }
+}
+
+fn const_value(of: &ConstValue) -> usize {
+    match of {
+        ConstValue::Null | ConstValue::Number(_) | ConstValue::Boolean(_) => 0,
+        ConstValue::Enum(of) => name(of),
+        ConstValue::String(text) => text.capacity(),
+        ConstValue::Binary(bytes) => bytes.len(),
+        ConstValue::List(items) => {
+            items.capacity() * size_of::<ConstValue>()
+                + items.iter().map(const_value).sum::<usize>()
+        }
+        ConstValue::Object(fields) => {
+            map(fields)
+                + fields
+                    .iter()
+                    .map(|(key, field)| name(key) + const_value(field))
+                    .sum::<usize>()
+        }
+        // A query has none of it.
+        ConstValue::Rendered(_) => 0,
+    }
+}

@@ -52,6 +52,8 @@ mod en {
     mod input_value_validators {}
     #[doc = include_str!("../../en/src/cache_control.md")]
     mod cache_control {}
+    #[doc = include_str!("../../en/src/persisted_queries.md")]
+    mod persisted_queries {}
     #[doc = include_str!("../../en/src/visibility.md")]
     mod visibility {}
     #[doc = include_str!("../../en/src/depth_and_complexity.md")]

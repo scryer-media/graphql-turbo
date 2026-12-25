@@ -1,3 +1,58 @@
+/// Checks a document against the schema, for any request: what depends on the
+/// variables is left out.
+#[cfg(feature = "persisted-queries")]
+pub(crate) fn check_document(
+    registry: &Registry,
+    doc: &ExecutableDocument,
+    limit_depth: Option<usize>,
+) -> Result<(), Vec<ServerError>> {
+    let mut depth = 0;
+    let mut ctx = VisitorContext::new(registry, doc, None, None);
+    visit_all_rules(&mut ctx, doc);
+    if !ctx.errors.is_empty() {
+        return Err(ctx.errors.into_iter().map(Into::into).collect());
+    }
+    let mut visitor = VisitorNil.with(visitors::DepthCalculate::new(&mut depth));
+    visit(&mut visitor, &mut ctx, doc);
+    check_depth(depth, limit_depth)
+}
+
+fn check_depth(depth: usize, limit: Option<usize>) -> Result<(), Vec<ServerError>> {
+    match limit {
+        Some(limit) if depth > limit => {
+            Err(vec![ServerError::new("Query is nested too deep.", None)])
+        }
+        _ => Ok(()),
+    }
+}
+
+fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
+    let mut visitor = VisitorNil
+        .with(rules::ArgumentsOfCorrectType::default())
+        .with(rules::DefaultValuesOfCorrectType)
+        .with(rules::FieldsOnCorrectType)
+        .with(rules::FragmentsOnCompositeTypes)
+        .with(rules::KnownArgumentNames::default())
+        .with(rules::NoFragmentCycles::default())
+        .with(rules::KnownFragmentNames)
+        .with(rules::KnownTypeNames)
+        .with(rules::NoUndefinedVariables::default())
+        .with(rules::NoUnusedFragments::default())
+        .with(rules::NoUnusedVariables::default())
+        .with(rules::UniqueArgumentNames::default())
+        .with(rules::UniqueVariableNames::default())
+        .with(rules::VariablesAreInputTypes)
+        .with(rules::VariableInAllowedPosition::default())
+        .with(rules::ScalarLeafs)
+        .with(rules::PossibleFragmentSpreads::default())
+        .with(rules::ProvidedNonNullArguments)
+        .with(rules::KnownDirectives::default())
+        .with(rules::DirectivesUnique)
+        .with(rules::OverlappingFieldsCanBeMerged)
+        .with(rules::UploadFile);
+    visit(&mut visitor, ctx, doc);
+}
+
 #[cfg(test)]
 #[macro_use]
 mod test_harness;
@@ -13,7 +68,7 @@ use visitor::{VisitorNil, visit};
 
 use crate::{
     CacheControl, ServerError, Variables, document_cache::KnownDocument,
-    parser::types::ExecutableDocument, registry::Registry,
+    parser::types::ExecutableDocument, registry::Registry, schema::Checks,
 };
 
 /// Validation results.
@@ -45,15 +100,12 @@ pub enum ValidationMode {
 /// `known` is for when `doc` is a document that passed before (see
 /// [`SchemaBuilder::document_cache`](crate::SchemaBuilder::document_cache)):
 /// only what depends on the values of variables, and the limits, run.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn check_rules(
     registry: &Registry,
     doc: &ExecutableDocument,
     variables: Option<&Variables>,
     operation_name: Option<&str>,
-    mode: ValidationMode,
-    limit_complexity: Option<usize>,
-    limit_depth: Option<usize>,
+    checks: &Checks,
     known: Option<&KnownDocument>,
 ) -> Result<ValidationResult, Vec<ServerError>> {
     let mut cache_control = CacheControl::default();
@@ -62,9 +114,9 @@ pub(crate) fn check_rules(
     let mut computed = false;
 
     let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
-    let errors = match (mode, known) {
+    let errors = match (checks.validation_mode, known) {
         (_, Some(known)) => {
-            if matches!(mode, ValidationMode::Strict) && known.has_variables {
+            if matches!(checks.validation_mode, ValidationMode::Strict) && known.has_variables {
                 // The one rule that reads the values of variables.
                 let mut visitor = VisitorNil.with(rules::ArgumentsOfCorrectType::default());
                 visit(&mut visitor, &mut ctx, doc);
@@ -90,30 +142,7 @@ pub(crate) fn check_rules(
             ctx.errors
         }
         (ValidationMode::Strict, None) => {
-            let mut visitor = VisitorNil
-                .with(rules::ArgumentsOfCorrectType::default())
-                .with(rules::DefaultValuesOfCorrectType)
-                .with(rules::FieldsOnCorrectType)
-                .with(rules::FragmentsOnCompositeTypes)
-                .with(rules::KnownArgumentNames::default())
-                .with(rules::NoFragmentCycles::default())
-                .with(rules::KnownFragmentNames)
-                .with(rules::KnownTypeNames)
-                .with(rules::NoUndefinedVariables::default())
-                .with(rules::NoUnusedFragments::default())
-                .with(rules::NoUnusedVariables::default())
-                .with(rules::UniqueArgumentNames::default())
-                .with(rules::UniqueVariableNames::default())
-                .with(rules::VariablesAreInputTypes)
-                .with(rules::VariableInAllowedPosition::default())
-                .with(rules::ScalarLeafs)
-                .with(rules::PossibleFragmentSpreads::default())
-                .with(rules::ProvidedNonNullArguments)
-                .with(rules::KnownDirectives::default())
-                .with(rules::DirectivesUnique)
-                .with(rules::OverlappingFieldsCanBeMerged)
-                .with(rules::UploadFile);
-            visit(&mut visitor, &mut ctx, doc);
+            visit_all_rules(&mut ctx, doc);
 
             let mut visitor = VisitorNil
                 .with(visitors::CacheControlCalculate {
@@ -151,17 +180,13 @@ pub(crate) fn check_rules(
     }
 
     // check limit
-    if let Some(limit_complexity) = limit_complexity
+    if let Some(limit_complexity) = checks.complexity
         && complexity > limit_complexity
     {
         return Err(vec![ServerError::new("Query is too complex.", None)]);
     }
 
-    if let Some(limit_depth) = limit_depth
-        && depth > limit_depth
-    {
-        return Err(vec![ServerError::new("Query is nested too deep.", None)]);
-    }
+    check_depth(depth, checks.depth)?;
 
     if !errors.is_empty() {
         return Err(errors.into_iter().map(Into::into).collect());

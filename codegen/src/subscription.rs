@@ -403,7 +403,7 @@ pub fn generate(
                                     resp
                                 }
                             };
-                            ::std::result::Result::Ok(query_env.extensions.execute(query_env.operation_name.as_deref(), f).await)
+                            ::std::result::Result::Ok(query_env.extensions.execute(query_env.prepared.name.as_deref(), f).await)
                         }
                     }
                 });

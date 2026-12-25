@@ -6,7 +6,6 @@ publish = false
 
 [dependencies]
 graphql-turbo = { path = "../..", features = [
-    "apollo_persisted_queries",
     "apollo_tracing",
     "chrono",
     "chrono-duration",
@@ -17,6 +16,7 @@ graphql-turbo = { path = "../..", features = [
     "graphiql",
     "jiff",
     "log",
+    "persisted-queries",
     "raw_value",
     "regex",
     "secrecy",
