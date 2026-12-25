@@ -284,6 +284,146 @@ async fn concurrent_subscription_requests_keep_context_and_errors_isolated() {
     assert!(clean[0].errors.is_empty(), "{:?}", clean[0]);
 }
 
+/// Two operations on one connection, one event of which is done with its fields
+/// but held back until the event of the other is complete.
+#[tokio::test]
+async fn interleaved_operations_of_a_connection_keep_their_errors() {
+    use std::{sync::Arc, time::Duration};
+
+    use futures_util::SinkExt;
+    use graphql_turbo::{
+        extensions::{
+            BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextResolve, ResolveInfo,
+        },
+        http::{WebSocket, WebSocketProtocols},
+    };
+    use tokio::sync::Notify;
+
+    #[derive(Clone, Default)]
+    struct Coordination {
+        error_recorded: Arc<Notify>,
+        release_broken: Arc<Notify>,
+    }
+
+    struct HoldCompletedRoot;
+
+    impl ExtensionFactory for HoldCompletedRoot {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(Self)
+        }
+    }
+
+    impl Extension for HoldCompletedRoot {
+        fn resolve<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            info: ResolveInfo<'a>,
+            next: NextResolve<'a>,
+        ) -> BoxFuture<'a, graphql_turbo::ServerResult<Option<graphql_turbo::Value>>> {
+            Box::pin(async move {
+                let hold = info.name == "broken";
+                let result = next.run(ctx, info).await;
+                if hold {
+                    // The error of the field below was recorded by now.
+                    let coordination = ctx.data::<Coordination>().unwrap();
+                    coordination.error_recorded.notify_one();
+                    coordination.release_broken.notified().await;
+                }
+                result
+            })
+        }
+    }
+
+    fn event<'a>() -> SubscriptionFieldFuture<'a> {
+        SubscriptionFieldFuture::new(async { Ok(stream::iter([Ok(FieldValue::owned_any(()))])) })
+    }
+
+    let broken =
+        Object::new("Broken").field(Field::new("bad", TypeRef::named(TypeRef::STRING), |_| {
+            FieldFuture::new(async { Err::<Option<FieldValue<'_>>, _>(item_error()) })
+        }));
+    let clean = Object::new("Clean").field(Field::new(
+        "value",
+        TypeRef::named_nn(TypeRef::STRING),
+        |ctx| {
+            FieldFuture::new(async move {
+                ctx.data::<Coordination>()?.error_recorded.notified().await;
+                Ok(Some(FieldValue::value("clean")))
+            })
+        },
+    ));
+    let subscription = Subscription::new("Subscription")
+        .field(SubscriptionField::new(
+            "broken",
+            TypeRef::named_nn("Broken"),
+            |_| event(),
+        ))
+        .field(SubscriptionField::new(
+            "clean",
+            TypeRef::named_nn("Clean"),
+            |_| event(),
+        ));
+    let coordination = Coordination::default();
+    let schema = Schema::build("Query", None, Some("Subscription"))
+        .register(query())
+        .register(broken)
+        .register(clean)
+        .register(subscription)
+        .extension(HoldCompletedRoot)
+        .data(coordination.clone())
+        .finish()
+        .unwrap();
+
+    let (mut sender, receiver) = futures_channel::mpsc::unbounded();
+    let mut messages = WebSocket::new(schema, receiver, WebSocketProtocols::GraphQLWS);
+    for message in [
+        r#"{"type":"connection_init"}"#,
+        r#"{"type":"subscribe","id":"failed","payload":{"query":"subscription { broken { bad } }"}}"#,
+        r#"{"type":"subscribe","id":"healthy","payload":{"query":"subscription { clean { value } }"}}"#,
+    ] {
+        sender.send(message.to_string()).await.unwrap();
+    }
+    let mut next = async || {
+        let message = tokio::time::timeout(Duration::from_secs(60), messages.next()).await;
+        let text = message.unwrap().unwrap().unwrap_text();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+    assert_eq!(next().await["type"], "connection_ack");
+    assert_eq!(
+        next().await,
+        serde_json::json!({
+            "type": "next",
+            "id": "healthy",
+            "payload": { "data": { "clean": { "value": "clean" } } },
+        })
+    );
+    assert_eq!(
+        next().await,
+        serde_json::json!({ "type": "complete", "id": "healthy" })
+    );
+    coordination.release_broken.notify_one();
+    assert_eq!(
+        next().await,
+        serde_json::json!({
+            "type": "next",
+            "id": "failed",
+            "payload": {
+                "data": { "broken": { "bad": null } },
+                "errors": [{
+                    "message": "Cannot serialize item",
+                    "locations": [{ "line": 1, "column": 25 }],
+                    "path": ["broken", "bad"],
+                    "extensions": { "code": "SERIALIZATION_FAILED" },
+                }],
+            },
+        })
+    );
+    assert_eq!(
+        next().await,
+        serde_json::json!({ "type": "complete", "id": "failed" })
+    );
+}
+
 #[tokio::test]
 async fn source_stream_error_remains_terminal() {
     let subscription = Subscription::new("Subscription").field(SubscriptionField::new(
