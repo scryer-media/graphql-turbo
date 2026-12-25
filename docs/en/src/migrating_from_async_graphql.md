@@ -54,7 +54,8 @@ From 7.x, these are gone as well. The release candidates of 8.0.0 had already re
 | The pages of GraphQL Playground and Altair | `http::GraphiQLSource`, with the feature `graphiql` |
 | `GraphiQLSource::plugins` | |
 | The validators `email`, `url`, `ip`, `uuid` and `min_password_strength` | `EmailAddress` of `graphql-turbo-extras`, `url::Url`, `std::net::IpAddr`, `uuid::Uuid`, or a `custom` validator |
-| The features `bigdecimal`, `bson`, `cbor`, `hashbrown` and `smol_str` | A [custom scalar](custom_scalars.md) |
+| The feature `bigdecimal` | [`BigDecimal`](custom_scalars.md#numbers-of-any-size) of the feature `big-numbers`, whose text the crate reads. An argument with a point has to be text, `"1.5"` |
+| The features `bson`, `cbor`, `hashbrown` and `smol_str` | A [custom scalar](custom_scalars.md) |
 | The extension `OpenTelemetry` of the main crate | The one of `graphql-turbo-extras`, with its feature `opentelemetry` |
 | The feature `custom-error-conversion` | The trait `ErrorExtensions` |
 | The features `tokio-sync`, `tokio-timer` and `unblock` | `tokio` for the timer; `tempfile` includes `unblock` |

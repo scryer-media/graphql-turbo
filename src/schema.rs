@@ -27,6 +27,7 @@ use crate::{
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet},
     http::ResponseFormat,
+    int_width::InputRules,
     parser::{
         Positioned, parse_query,
         types::{BaseType, OperationType, VariableDefinition},
@@ -165,6 +166,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn int_width(mut self, int_width: IntWidth) -> Self {
         self.parts.registry.int_width = int_width;
+        self.parts.registry.input.int_width = int_width;
         self
     }
 
@@ -284,6 +286,19 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
         self.parts.checks.limits.comparisons = max_comparisons;
+        self
+    }
+
+    /// Set how many digits an argument of the scalars
+    /// [`BigInt`](crate::BigInt) and [`BigDecimal`](crate::BigDecimal) may have,
+    /// default is 4,096.
+    ///
+    /// They are counted without an exponent, so `1e3` has four. What a resolver
+    /// returns has no limit.
+    #[cfg(feature = "big-numbers")]
+    #[must_use]
+    pub fn limit_big_number_digits(mut self, max_digits: u32) -> Self {
+        self.parts.registry.input.digits = max_digits;
         self
     }
 
@@ -791,6 +806,7 @@ fn create_registry(
         description: None,
         default_max_age: None,
         int_width: IntWidth::default(),
+        input: InputRules::default(),
         uses_cache_control: false,
         types: Default::default(),
         directives: Default::default(),

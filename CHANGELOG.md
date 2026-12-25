@@ -556,6 +556,12 @@ What a crate that uses the library has to change:
 - A dynamic schema has the scalar if it refers to it as `TypeRef::DATE_TIME`,
   without registering it. One of that name that is registered is used in place of
   it.
+- `BigInt` and `BigDecimal`, with the feature `big-numbers`: exact numbers of any
+  size, as text in a response. An argument is text, or an integer of 64 bits. Any
+  other number is refused, as it is not exact any more. They have no arithmetic,
+  and compare by their value. `SchemaBuilder::limit_big_number_digits` limits the
+  digits of an argument, 4,096 by default. A dynamic schema has them as
+  `TypeRef::BIG_INT` and `TypeRef::BIG_DECIMAL`.
 
 ### Behaviour
 

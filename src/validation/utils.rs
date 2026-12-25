@@ -247,7 +247,7 @@ pub fn is_valid_input_value(
                     ..
                 } => {
                     // It may be made of integers.
-                    let is_valid = |value: &_| registry.int_width.accepts(|| is_valid_fn(value));
+                    let is_valid = |value: &_| registry.input.accepts(|| is_valid_fn(value));
                     let is_valid = match value {
                         Input::Const(value) | Input::Variable(value) => is_valid(value),
                         Input::Literal(value) => {

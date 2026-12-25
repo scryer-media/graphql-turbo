@@ -2,15 +2,12 @@ use std::{
     cmp::Ordering,
     fmt::{self, Display},
     hash::{Hash, Hasher},
-    str::FromStr,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-
 use super::{
     external::DateText,
-    native::{NativeScalar, native_error, native_scalar, parse_text},
+    native::{NativeScalar, native_error, native_scalar, native_text, parse_text},
 };
 use crate::{InputValueResult, JsonWriter, ScalarType, Value};
 
@@ -347,14 +344,6 @@ impl Display for DateTime {
     }
 }
 
-impl FromStr for DateTime {
-    type Err = DateTimeError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        Self::parse(text)
-    }
-}
-
 impl PartialEq for DateTime {
     fn eq(&self, other: &Self) -> bool {
         self.cmp(other).is_eq()
@@ -378,38 +367,6 @@ impl Ord for DateTime {
 impl Hash for DateTime {
     fn hash<H: Hasher>(&self, state: &mut H) {
         (self.seconds, self.nanos).hash(state);
-    }
-}
-
-impl Serialize for DateTime {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for DateTime {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Text;
-
-        impl de::Visitor<'_> for Text {
-            type Value = DateTime;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(DateTime::EXPECTED)
-            }
-
-            fn visit_str<E: de::Error>(self, text: &str) -> Result<DateTime, E> {
-                DateTime::parse(text).map_err(E::custom)
-            }
-        }
-
-        deserializer.deserialize_str(Text)
-    }
-}
-
-impl From<DateTime> for Value {
-    fn from(value: DateTime) -> Self {
-        Self::String(value.to_string())
     }
 }
 
@@ -462,6 +419,7 @@ impl NativeScalar for DateTime {
 }
 
 native_scalar!(DateTime as DateTime);
+native_text!(DateTime, DateTimeError);
 
 /// Reads the scalar into the type of another crate.
 #[cfg(any(feature = "chrono", feature = "jiff", feature = "time"))]

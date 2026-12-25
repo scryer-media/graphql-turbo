@@ -15,10 +15,23 @@ pub enum IntWidth {
     Bits64,
 }
 
+/// What is set on a schema for the scalars that a request has values of. A
+/// scalar is only given its value, so it asks the thread for the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InputRules {
+    pub(crate) int_width: IntWidth,
+    /// How many digits a `BigInt` and a `BigDecimal` may have.
+    #[cfg(feature = "big-numbers")]
+    pub(crate) digits: u32,
+}
+
+/// Each argument has two of these.
+const _: () = assert!(size_of::<InputRules>() <= 16);
+
 thread_local! {
-    /// The width in the schema whose input this thread parses. A scalar is only
-    /// given its value, and parsing does not wait for anything.
-    static WIDTH: Cell<IntWidth> = const { Cell::new(IntWidth::Bits32) };
+    /// The rules of the schema whose input this thread parses. Parsing does not
+    /// wait for anything.
+    static RULES: Cell<InputRules> = const { Cell::new(InputRules::DEFAULT) };
 }
 
 impl IntWidth {
@@ -34,17 +47,38 @@ impl IntWidth {
 
     /// The width for a scalar that is parsed or checked now.
     pub(crate) fn current() -> Self {
-        WIDTH.get()
+        InputRules::current().int_width
+    }
+}
+
+impl InputRules {
+    const DEFAULT: Self = Self {
+        int_width: IntWidth::Bits32,
+        #[cfg(feature = "big-numbers")]
+        digits: crate::types::BIG_NUMBER_DIGITS,
+    };
+
+    /// For a value that comes from a resolver and not from a request.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) const UNLIMITED: Self = Self {
+        #[cfg(feature = "big-numbers")]
+        digits: u32::MAX,
+        ..Self::DEFAULT
+    };
+
+    /// The rules for a scalar that is parsed or checked now.
+    pub(crate) fn current() -> Self {
+        RULES.get()
     }
 
-    /// Makes it the one for this thread, and gives the one that was.
+    /// Makes them those for this thread, and gives the ones that were.
     pub(crate) fn enter(self) -> Self {
-        WIDTH.replace(self)
+        RULES.replace(self)
     }
 
-    /// Whether `check` accepts a value where this is the width.
+    /// Whether `check` accepts a value where these are the rules.
     pub(crate) fn accepts(self, check: impl FnOnce() -> bool) -> bool {
-        struct Leave(IntWidth);
+        struct Leave(InputRules);
 
         impl Drop for Leave {
             fn drop(&mut self) {
@@ -54,5 +88,11 @@ impl IntWidth {
 
         let _leave = Leave(self.enter());
         check()
+    }
+}
+
+impl Default for InputRules {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }

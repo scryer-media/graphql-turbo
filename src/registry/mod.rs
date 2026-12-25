@@ -23,6 +23,7 @@ use crate::{
     Any, Context, ID, InputType, IntWidth, OutputType, Positioned, ServerResult, SubscriptionType,
     Value, VisitorContext,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
+    int_width::InputRules,
     model::__Schema,
     parser::types::{BaseType as ParsedBaseType, Field, Type as ParsedType, VariableDefinition},
     schema::IntrospectionMode,
@@ -1266,6 +1267,8 @@ pub struct Registry {
     pub default_max_age: Option<u32>,
     /// How many bits an `Int` has.
     pub int_width: IntWidth,
+    /// What a scalar goes by while it is parsed.
+    pub(crate) input: InputRules,
     /// Whether anything in the schema says how long it may be cached.
     pub(crate) uses_cache_control: bool,
     pub types: BTreeMap<Text, MetaType>,

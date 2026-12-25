@@ -3,6 +3,8 @@
 pub mod connection;
 
 mod any;
+#[cfg(feature = "big-numbers")]
+mod big_numbers;
 mod date_time;
 mod empty_mutation;
 mod empty_subscription;
@@ -19,6 +21,10 @@ mod upload;
 mod external;
 
 pub use any::Any;
+#[cfg(feature = "big-numbers")]
+pub(crate) use big_numbers::BIG_NUMBER_DIGITS;
+#[cfg(feature = "big-numbers")]
+pub use big_numbers::{BigDecimal, BigDecimalError, BigInt, BigIntError};
 pub use date_time::{DateTime, DateTimeError};
 pub use empty_mutation::EmptyMutation;
 pub use empty_subscription::EmptySubscription;

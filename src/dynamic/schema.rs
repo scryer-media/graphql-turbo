@@ -17,6 +17,7 @@ use crate::{
     },
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, IndexMap},
+    int_width::InputRules,
     registry::Text,
     registry::{MetaType, Registry},
     schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
@@ -36,7 +37,7 @@ pub struct SchemaBuilder {
     checks: Checks,
     error_mapper: Option<ErrorMapper>,
     enable_suggestions: bool,
-    int_width: IntWidth,
+    input: InputRules,
     introspection_mode: IntrospectionMode,
     enable_federation: bool,
     entity_resolver: Option<BoxResolverFn>,
@@ -205,7 +206,20 @@ impl SchemaBuilder {
     /// always have all the bits of their type, whatever this is set to.
     #[must_use]
     pub fn int_width(mut self, int_width: IntWidth) -> Self {
-        self.int_width = int_width;
+        self.input.int_width = int_width;
+        self
+    }
+
+    /// Set how many digits an argument of the scalars
+    /// [`BigInt`](crate::BigInt) and [`BigDecimal`](crate::BigDecimal) may have,
+    /// default is 4,096.
+    ///
+    /// They are counted without an exponent, so `1e3` has four. What a resolver
+    /// returns has no limit.
+    #[cfg(feature = "big-numbers")]
+    #[must_use]
+    pub fn limit_big_number_digits(mut self, max_digits: u32) -> Self {
+        self.input.digits = max_digits;
         self
     }
 
@@ -262,7 +276,8 @@ impl SchemaBuilder {
         let mut registry = Registry {
             description: self.description,
             default_max_age: None,
-            int_width: self.int_width,
+            int_width: self.input.int_width,
+            input: self.input,
             uses_cache_control: false,
             types: Default::default(),
             directives: Default::default(),
@@ -396,7 +411,7 @@ impl Schema {
             checks: Checks::default(),
             error_mapper: None,
             enable_suggestions: true,
-            int_width: IntWidth::default(),
+            input: InputRules::default(),
             introspection_mode: IntrospectionMode::Enabled,
             entity_resolver: None,
             enable_federation: false,

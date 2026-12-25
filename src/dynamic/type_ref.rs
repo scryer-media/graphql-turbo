@@ -47,6 +47,16 @@ impl TypeRef {
     /// input value of it needs no scalar to be registered.
     pub const DATE_TIME: &'static str = "DateTime";
 
+    /// The scalar of [`BigInt`](crate::BigInt), which needs none to be registered
+    /// either.
+    #[cfg(feature = "big-numbers")]
+    pub const BIG_INT: &'static str = "BigInt";
+
+    /// The scalar of [`BigDecimal`](crate::BigDecimal), which needs none to be
+    /// registered either.
+    #[cfg(feature = "big-numbers")]
+    pub const BIG_DECIMAL: &'static str = "BigDecimal";
+
     /// Returns the nullable type reference
     ///
     /// GraphQL Type: `T`

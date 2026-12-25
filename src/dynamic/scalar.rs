@@ -13,8 +13,13 @@ use crate::{
 
 /// The scalars of the library that a schema has without registering them, if it
 /// refers to them.
-pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] =
-    &[(TypeRef::DATE_TIME, Scalar::native::<DateTime>)];
+pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] = &[
+    (TypeRef::DATE_TIME, Scalar::native::<DateTime>),
+    #[cfg(feature = "big-numbers")]
+    (TypeRef::BIG_INT, Scalar::native::<crate::BigInt>),
+    #[cfg(feature = "big-numbers")]
+    (TypeRef::BIG_DECIMAL, Scalar::native::<crate::BigDecimal>),
+];
 
 /// A GraphQL scalar type
 ///

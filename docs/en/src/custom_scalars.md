@@ -66,6 +66,46 @@ With the features `chrono`, `time` and `jiff`, `DateTime<Utc>`, `OffsetDateTime`
 
 In a dynamic schema, use `TypeRef::DATE_TIME`. It needs no scalar to be registered.
 
+## Numbers of any size
+
+`BigInt` and `BigDecimal`, with the feature `big-numbers`, are exact. They are text in a response, since most clients read a JSON number as a float:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn price(&self) -> Result<BigDecimal> {
+        Ok(BigDecimal::parse("19.90")?)
+    }
+
+    async fn is_big(&self, value: BigInt) -> bool {
+        value > BigInt::from(i64::MAX)
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_big_number_digits(100)
+    .finish()
+    .unwrap();
+let response = schema.execute(r#"{ price isBig(value: "9223372036854775808") }"#).await;
+assert_eq!(response.data, value!({ "price": "19.90", "isBig": true }));
+# }
+```
+
+An argument is text too. An integer that fits in 64 bits may also be a number: `42`, but not `1.5` or `1e3`, which have to be `"1.5"` and `"1e3"`. A number with a point is a float before a scalar sees it, and is refused rather than rounded.
+
+`BigDecimal` keeps the zeros at the end: `1.50` stays `1.50`, and equals `1.5`. An exponent is written out, so `"1.50e3"` becomes `1500`.
+
+An argument may have 4,096 digits, or as many as `limit_big_number_digits` says. An exponent counts for the digits it stands for.
+
+Neither type calculates. They convert from and to the integers of Rust, and `as_str` has the text for a crate that does. In a dynamic schema, use `TypeRef::BIG_INT` and `TypeRef::BIG_DECIMAL`.
+
 ## Integers that need more than 32 bits
 
 `Int` is a signed integer of 32 bits, also where the Rust type is an `i64` or a `u64`. A `NewType` with a name is a scalar of

@@ -54,7 +54,8 @@ axum = "0.8"
 | GraphQL Playground 和 Altair 页面 | `http::GraphiQLSource`，需要特性 `graphiql` |
 | `GraphiQLSource::plugins` | |
 | 校验器 `email`、`url`、`ip`、`uuid` 和 `min_password_strength` | `graphql-turbo-extras` 的 `EmailAddress`、`url::Url`、`std::net::IpAddr`、`uuid::Uuid`，或 `custom` 校验器 |
-| 特性 `bigdecimal`、`bson`、`cbor`、`hashbrown` 和 `smol_str` | [自定义标量](custom_scalars.md) |
+| 特性 `bigdecimal` | 特性 `big-numbers` 的 [`BigDecimal`](custom_scalars.md#任意大小的数字)，该库可以读取它的文本。带小数点的参数必须是字符串，即 `"1.5"` |
+| 特性 `bson`、`cbor`、`hashbrown` 和 `smol_str` | [自定义标量](custom_scalars.md) |
 | 主包中的扩展 `OpenTelemetry` | `graphql-turbo-extras` 中的同名扩展，需要其特性 `opentelemetry` |
 | 特性 `custom-error-conversion` | trait `ErrorExtensions` |
 | 特性 `tokio-sync`、`tokio-timer` 和 `unblock` | 定时器使用 `tokio`；`tempfile` 已包含 `unblock` |

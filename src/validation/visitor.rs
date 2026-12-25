@@ -284,7 +284,7 @@ impl<'a> VisitorContext<'a> {
                 .or_else(|| def.node.default_value.as_ref().map(|value| &value.node))
                 .cloned())
         };
-        Argument::find(field.get_argument(name), &variable, self.registry.int_width)
+        Argument::find(field.get_argument(name), &variable, self.registry.input)
     }
 }
 

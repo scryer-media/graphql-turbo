@@ -137,6 +137,61 @@ macro_rules! native_scalar {
 }
 pub(crate) use native_scalar;
 
+/// The conversions of a scalar that is text: from it with its `parse`, and to it
+/// with its `Display`.
+macro_rules! native_text {
+    ($ty:ident, $err:ident) => {
+        impl ::std::str::FromStr for $ty {
+            type Err = $err;
+
+            fn from_str(text: &str) -> ::std::result::Result<Self, Self::Err> {
+                Self::parse(text)
+            }
+        }
+
+        impl ::serde::Serialize for $ty {
+            fn serialize<S: ::serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> ::std::result::Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $ty {
+            fn deserialize<D: ::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> ::std::result::Result<Self, D::Error> {
+                struct Text;
+
+                impl ::serde::de::Visitor<'_> for Text {
+                    type Value = $ty;
+
+                    fn expecting(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                        f.write_str(<$ty as $crate::types::NativeScalar>::EXPECTED)
+                    }
+
+                    fn visit_str<E: ::serde::de::Error>(
+                        self,
+                        text: &str,
+                    ) -> ::std::result::Result<$ty, E> {
+                        $ty::parse(text).map_err(E::custom)
+                    }
+                }
+
+                deserializer.deserialize_str(Text)
+            }
+        }
+
+        impl From<$ty> for $crate::Value {
+            fn from(value: $ty) -> Self {
+                Self::String(value.to_string())
+            }
+        }
+    };
+}
+pub(crate) use native_text;
+
 /// Declares why there is no value of a scalar: one variant for each cause, with
 /// the text of it.
 macro_rules! native_error {

@@ -68,6 +68,46 @@ assert_eq!(response.data, value!({ "inUtc": "2024-02-29T11:30:00.500Z" }));
 
 在动态模式中使用`TypeRef::DATE_TIME`，无需注册标量。
 
+## 任意大小的数字
+
+启用特性`big-numbers`后可以使用`BigInt`和`BigDecimal`，它们是精确的。大多数客户端把 JSON 数字读作浮点数，因此它们在响应中是字符串：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn price(&self) -> Result<BigDecimal> {
+        Ok(BigDecimal::parse("19.90")?)
+    }
+
+    async fn is_big(&self, value: BigInt) -> bool {
+        value > BigInt::from(i64::MAX)
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_big_number_digits(100)
+    .finish()
+    .unwrap();
+let response = schema.execute(r#"{ price isBig(value: "9223372036854775808") }"#).await;
+assert_eq!(response.data, value!({ "price": "19.90", "isBig": true }));
+# }
+```
+
+参数也是字符串。64 位以内的整数也可以写成数字：`42`可以，但`1.5`和`1e3`必须写成`"1.5"`和`"1e3"`。带小数点的数字在到达标量之前已经是浮点数，因此会被拒绝，而不是被舍入。
+
+`BigDecimal`保留末尾的零：`1.50`仍然是`1.50`，并且等于`1.5`。指数会被展开，因此`"1.50e3"`变成`1500`。
+
+参数最多有 4,096 位数字，可以用`limit_big_number_digits`修改。指数按它所代表的位数计算。
+
+这两个类型不做运算。它们可以与 Rust 的整数互相转换，`as_str`返回的文本可以交给能够运算的库。在动态模式中使用`TypeRef::BIG_INT`和`TypeRef::BIG_DECIMAL`。
+
 ## 使用`scalar!`宏定义标量
 
 如果你的类型实现了`serde :: Serialize`和`serde :: Deserialize`，那么可以使用此宏更简单地定义标量。
