@@ -170,6 +170,8 @@
 #[cfg(not(any(feature = "serde_json", feature = "sonic-rs")))]
 compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
 
+#[doc(hidden)]
+pub mod assertions;
 mod base;
 mod custom_directive;
 mod document_cache;

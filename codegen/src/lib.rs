@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod assertion;
 mod attrs;
 mod case;
 mod complex_object;
