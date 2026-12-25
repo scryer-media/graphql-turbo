@@ -317,6 +317,9 @@ What a crate that implements the traits of the library itself has to change:
 - The first answer takes a fifth fewer instructions. The types in it need no copies of
   their names, and an object of which some type never comes is not looked through again
   for every object after it. That is for any query.
+- A name of up to 16 bytes is compared without a call, which finding an argument or a
+  field of an input object does for each. Reading a `&str` argument takes 3.5% fewer
+  instructions, together with the rest of its field.
 - `parser::types::plan::Plan` and `PlannedField` have a field `settled` of a type of its
   own, `Settled`.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,

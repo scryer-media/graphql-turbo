@@ -672,11 +672,27 @@ impl<'a, T> ContextBase<'a, T> {
 
 type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
 
-/// Whether two names are the same. Most are short, and the lengths are compared
-/// before this calls anything.
+/// Whether two names are the same. Most are short, and a call to compare them takes
+/// longer than that does. Two parts of a name that has 4 to 16 bytes are all of it,
+/// though some of it may be in both.
 #[inline]
 pub(crate) fn is_same_name(name: &str, other: &str) -> bool {
-    name.len() == other.len() && name == other
+    let (name, other) = (name.as_bytes(), other.as_bytes());
+    if name.len() != other.len() {
+        return false;
+    }
+    match name.len() {
+        0..4 => name.iter().zip(other).all(|(one, two)| one == two),
+        4..8 => {
+            name.first_chunk::<4>() == other.first_chunk()
+                && name.last_chunk::<4>() == other.last_chunk()
+        }
+        8..=16 => {
+            name.first_chunk::<8>() == other.first_chunk()
+                && name.last_chunk::<8>() == other.last_chunk()
+        }
+        _ => name == other,
+    }
 }
 
 /// Up to how many fields of an input object are found sooner one after the other
@@ -921,7 +937,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
     #[doc(hidden)]
     pub fn arg_error<T: InputType>(&self, name: &str, err: InputValueError<T>) -> ServerError {
         let arguments = &self.item.node.arguments;
-        let argument = arguments.iter().find(|(it, _)| it.node.as_str() == name);
+        let argument = arguments
+            .iter()
+            .find(|(it, _)| is_same_name(it.node.as_str(), name));
         err.into_server_error(argument.map(|(_, value)| value.pos).unwrap_or_default())
     }
 
@@ -1185,6 +1203,27 @@ impl<'a> Iterator for SelectionFieldsIter<'a> {
                 None => {
                     self.iter.pop();
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_same_name;
+
+    #[test]
+    fn a_name_is_the_same_only_with_all_of_its_bytes() {
+        let name = "abcdefghijklmnopqrstuvwxyz";
+        for len in 0..=name.len() {
+            let name = &name[..len];
+            assert!(is_same_name(name, &name.to_owned()), "{name}");
+            for at in 0..len {
+                let mut other = name.to_owned();
+                other.replace_range(at..=at, "_");
+                assert!(!is_same_name(name, &other), "{name} {other}");
+                assert!(!is_same_name(name, &name[..at]), "{name} {at}");
+                assert!(!is_same_name(&name[..at], name), "{name} {at}");
             }
         }
     }
