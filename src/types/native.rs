@@ -234,6 +234,67 @@ pub(crate) enum ShortScalar {
     JiffTime(jiff::civil::Time),
     #[cfg(feature = "jiff")]
     JiffTimestamp(jiff::Timestamp),
+    #[cfg(feature = "jiff")]
+    Text(InlineText),
+}
+
+/// The text of a scalar that is larger than a view, if it is as short as most
+/// are.
+#[cfg(feature = "jiff")]
+#[derive(Clone, Copy)]
+pub(crate) struct InlineText {
+    len: u8,
+    text: [u8; 22],
+}
+
+#[cfg(feature = "jiff")]
+impl InlineText {
+    /// `None` if the text is too long.
+    pub(crate) fn of(value: &dyn Display) -> Option<Self> {
+        let mut text = Self {
+            len: 0,
+            text: [0; 22],
+        };
+        std::fmt::Write::write_fmt(&mut text, format_args!("{value}")).ok()?;
+        Some(text)
+    }
+
+    /// It is there whenever `of` made it.
+    fn as_str(&self) -> Option<&str> {
+        let text = self.text.get(..usize::from(self.len))?;
+        std::str::from_utf8(text).ok()
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl std::fmt::Write for InlineText {
+    fn write_str(&mut self, more: &str) -> std::fmt::Result {
+        let from = usize::from(self.len);
+        let to = from + more.len();
+        let place = self.text.get_mut(from..to).ok_or(std::fmt::Error)?;
+        place.copy_from_slice(more.as_bytes());
+        self.len = u8::try_from(to).map_err(|_| std::fmt::Error)?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl Leaf for InlineText {
+    fn write(&self, out: &mut crate::JsonWriter) -> bool {
+        match self.as_str() {
+            Some(text) => {
+                out.string(text);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn value(&self) -> crate::Result<Value> {
+        self.as_str()
+            .map(Value::from)
+            .ok_or_else(|| crate::resolver_utils::no_json("String", std::fmt::Error))
+    }
 }
 
 impl ShortScalar {
@@ -262,6 +323,8 @@ impl ShortScalar {
             Self::JiffTime(value) => value,
             #[cfg(feature = "jiff")]
             Self::JiffTimestamp(value) => value,
+            #[cfg(feature = "jiff")]
+            Self::Text(text) => text,
         }
     }
 }

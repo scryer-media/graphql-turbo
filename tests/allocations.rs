@@ -337,6 +337,19 @@ fn times_of_time_and_jiff_are_not_made_into_strings() {
         async fn jiff_time(&self) -> civil::Time {
             civil::Time::MAX
         }
+
+        async fn span(&self) -> jiff::Span {
+            jiff::Span::new()
+                .years(1)
+                .months(2)
+                .days(10)
+                .hours(2)
+                .minutes(30)
+        }
+
+        async fn no_span(&self) -> jiff::Span {
+            jiff::Span::new()
+        }
     }
 
     struct Query;
@@ -350,7 +363,7 @@ fn times_of_time_and_jiff_are_not_made_into_strings() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let run = |first: usize| {
-        let fields = "at day local jiffAt jiffDay jiffTime";
+        let fields = "at day local jiffAt jiffDay jiffTime span noSpan";
         let request = || format!("{{ made(first: {first}) {{ {fields} }} }}");
         schema.execute(request()).now_or_never().unwrap();
         let request = request();
@@ -367,6 +380,8 @@ fn times_of_time_and_jiff_are_not_made_into_strings() {
         "jiffAt": "1970-01-01T00:00:00Z",
         "jiffDay": "0000-01-01",
         "jiffTime": "23:59:59.999999999",
+        "span": "P1Y2M10DT2H30M",
+        "noSpan": "PT0S",
     }]);
     assert_eq!(run(1).1, value!({ "made": made }));
 }
