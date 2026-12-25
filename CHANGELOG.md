@@ -32,6 +32,7 @@ candidates of 8.0.0 had removed. The
   and its feature `apollo_persisted_queries`.
 - `Schema::default`, `SDLExportOptions::include_specified_by`, `async_trait` and
   `static_assertions_next`.
+- `FieldError` and `FieldResult`, which were other names for `Error` and `Result`.
 
 ### Taken from upstream pull requests
 
@@ -552,6 +553,8 @@ What a crate that implements the traits of the library itself has to change:
   before one that waits get as much as those of the last such object took. A query of
   80 fields over nested lists with resolvers that wait takes 19% fewer instructions
   with this, and half the allocations.
+- The document cache does not copy the name of an operation for each way to run it. A
+  long name took more than the limit of the cache allows.
 - The registry borrows the names, types, descriptions and default values that a
   program holds as `&'static str` and no longer copies them. Its fields, maps and
   sets are `registry::Text`, which is `Cow<'static, str>`, and so are the results
@@ -690,7 +693,8 @@ What a crate that implements the traits of the library itself has to change:
   an escape or which number a literal in it stands for is not looked at.
 - A request with the HTTP method `GET` only executes queries. A mutation or a
   subscription is answered with status 405 and `Allow: POST`.
-  `parse_query_string` sets the new `Request::queries_only` for this, and
+  `parse_query_string` sets the new `Request::queries_only` for this, as the method of
+  that name does, and
   `Response::http_status` and `BatchResponse::http_status` have the status.
 - A body is only read as a request if its content type is `application/json`,
   `application/graphql-response+json` or, with the feature `multipart`,
@@ -699,8 +703,9 @@ What a crate that implements the traits of the library itself has to change:
 - A multipart request and a `GET` request need the header
   `x-graphql-turbo-preflight` or `apollo-require-preflight`, or are refused with
   status 400, as a web page of anybody could have sent them. For a `GET` request a
-  JSON content type does as well. `RequestOptions` has other names for the
-  headers, and turns the check off.
+  JSON content type does as well. `RequestOptions::also_preflight_headers` adds
+  other headers to these two, `only_preflight_headers` replaces them, and
+  `preflight_check(false)` turns the check off.
 - `http::check_request` decides this for an integration from the method and all
   headers, and `ParseRequestError::http_status` has the status of each refusal.
   `RequestSource` tells a body of JSON from one with parts, as `Json` and `Multipart`
@@ -850,7 +855,9 @@ What a crate that implements the traits of the library itself has to change:
 - The hash of a persisted query is in `Request::persisted_query`, a `QueryHash`,
   and not in `Request::extensions`. It is read where it is in the text of the
   request, also in a query string, which has no text of its own for each parameter
-  any more. The extension stays in `extensions` if it does not have the right form.
+  any more. A program that builds a request sets it with the method of that name. The extension stays in `extensions` if it does not have the right form.
+- `Request::only_introspection` is `Request::introspection_only`, the name that it has
+  on `BatchRequest` and `SchemaBuilder`.
 - `Extensions` of a request is a `BTreeMap` that takes no memory until something is
   in it. It was a `HashMap` in a public field; `From` makes one from the other.
 - `PersistedQueryManifest::to_json` and `write_json` write a manifest, sorted by the
@@ -893,6 +900,8 @@ And with both protocols:
   older protocol.
 - The operations of a connection take turns. One that always had a response could
   be the only one that got any.
+- A connection takes at most 128 messages before its operations get a turn. A client
+  that sent without a pause kept them from running.
 - A connection asks only those of its operations that were woken. Each response was
   looked for in all of them, so 1,000 quiet subscriptions slowed down one busy one.
 - A connection has at most 10,000 operations at once, and `max_operations` changes
@@ -1075,7 +1084,7 @@ What a crate that uses the library has to change:
   `ConnectionNameType::description` and `EdgeNameType::description` set those of
   the connection and the edge, or leave them out.
 - Look-ahead can ask about one type. `Lookahead::for_type("Movie")`,
-  `Lookahead::on::<Movie>()` and `SelectionField::for_type` leave out the
+  `Lookahead::on::<Movie>()` and the same two of `SelectionField` leave out the
   selections in fragments on other types. Without a type a field that is selected
   for one implementer of an interface is selected, as before.
 - `Lookahead::type_conditions` has the types that the fragments of a selection are on.
@@ -1339,8 +1348,8 @@ What a crate that uses the library has to change:
 - What is in a public signature has a name in the crate with the signature.
   `parser::Value` is a value with variables, which `Field::get_argument` and
   `Directive::get_argument` of the parser return, and `parser::ConstValue`, also
-  `ConstValue`, is `Value`. New are `And` and `Or` of `GuardExt`, `BoxStream`,
-  `ParseNumberError`, `http::{Bytes, HeaderMap, HeaderName, HeaderValue,
+  `ConstValue`, is `Value`. New are `guard::And` and `guard::Or`, which `GuardExt`
+  returns, `BoxStream`, `ParseNumberError`, `http::{Bytes, HeaderMap, HeaderName, HeaderValue,
   HttpResponse, StatusCode}` and `runtime::{FutureObj, Spawn, SpawnError}`. The
   integrations export the crates that they are for: `graphql_turbo_axum::axum` and
   `graphql_turbo_actix_web::actix_web`.

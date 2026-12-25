@@ -349,7 +349,7 @@ async fn a_type_is_asked_for_one_level() {
                     .exists()
             );
             let series = ctx.field().for_type("Series");
-            let movie = ctx.field().for_type("Movie");
+            let movie = ctx.field().on::<Movie>();
             let both = Lookahead::try_from([series, movie].as_slice()).unwrap();
             assert!(both.field("studio").exists());
             vec![]

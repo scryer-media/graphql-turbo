@@ -124,6 +124,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | --- | --- |
 | ``enable the feature `serde_json` or `sonic-rs` `` | [Features](#features) |
 | ``unresolved import `async_graphql::dynamic` ``, or `GraphiQLSource`, `GraphQLSubscription` and others that need a feature | [Features](#features) |
+| ``cannot find type `FieldResult` in crate `async_graphql` ``, or `FieldError` | [Exports that are gone](#exports-that-are-gone) |
 | ``cannot find `async_trait` in `async_graphql` ``, ``unresolved import `async_graphql::static_assertions_next` `` | [Exports that are gone](#exports-that-are-gone) |
 | ``method `resolve` is not a member of trait `OutputType` `` | [Types by hand](#types-by-hand) |
 | ``lifetime parameters do not match the trait definition`` (with `#[async_trait]`), ``method `request` has an incompatible type for trait`` (without) | [Extensions and directives](#extensions-and-directives) |
@@ -131,6 +132,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``no method named `execute` found for enum `Result` `` | [`finish` returns a `Result`](#finish-returns-a-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [A resolver that is called directly](#a-resolver-that-is-called-directly), [Uploads](#uploads) |
 | ``method `is_valid` is not a member of trait `ScalarType` `` | [Scalars of your own](#scalars-of-your-own) |
+| ``no method named `only_introspection` found for struct `Request` `` | `Request::introspection_only`, as `BatchRequest` and `SchemaBuilder` have it |
 | ``no function or associated item named `items` found for enum`` | [The items of an enum](#the-items-of-an-enum) |
 | ``the validators `minimum`, `maximum` and `multiple_of` check numbers`` | [Numbers of your own](#numbers-of-your-own) |
 | ``expected `&Pattern`, found `&str` `` | [Patterns](#patterns) |
@@ -2449,6 +2451,7 @@ subscription Tick { tick { __typename } }
 
 - The guard of a resolver with `#[graphql(entity)]`, and that of a field with `#[graphql(flatten)]`, are asked. Both were ignored, and so was the guard of the whole object for them.
 - A guard is asked before the arguments it does not use are read, so a client that is not allowed to see a field gets the refusal, and not an error in such an argument.
+- What `GuardExt::and` and `GuardExt::or` return has a name: `guard::And` and `guard::Or`. They are only in the module `guard`, not in the root of the crate.
 
 ### Limits on queries
 
@@ -2934,7 +2937,7 @@ curl https://example.com/graphql \
   -F 0=@picture.png
 ```
 
-A `GET` request may have the content type `application/json` instead. The page of `GraphiQLSource` sends `POST` requests and needs nothing. If a page of yours on another origin sends such requests, allow the header in the CORS settings of the server. `RequestOptions::preflight_headers` names other headers, and `RequestOptions::preflight_check(false)` turns the check off. Do that only if the server does not rely on cookies, on other credentials that a browser adds by itself, or on being in a private network.
+A `GET` request may have the content type `application/json` instead. The page of `GraphiQLSource` sends `POST` requests and needs nothing. If a page of yours on another origin sends such requests, allow the header in the CORS settings of the server. `RequestOptions::also_preflight_headers` adds other headers, `only_preflight_headers` replaces the two, and `RequestOptions::preflight_check(false)` turns the check off. Do that only if the server does not rely on cookies, on other credentials that a browser adds by itself, or on being in a private network.
 
 ### Limits
 
@@ -3107,6 +3110,7 @@ These are gone as well, and only matter to code that named them:
 
 | Gone | Use |
 | --- | --- |
+| `FieldError`, `FieldResult` | `Error`, `Result` |
 | `MergedObject` and `MergedObjectTail`, the types | `#[derive(MergedObject)]` as before |
 | `resolver_utils::EnumItem`, `enum_name_of` | [`EnumType::NAMES` and `VALUES`](#the-items-of-an-enum) |
 | `RAW_VALUE_TOKEN` | The feature `raw_value`, which turns on `serde_json` |

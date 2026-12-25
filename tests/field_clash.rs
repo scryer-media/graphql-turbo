@@ -1,5 +1,8 @@
 //! Two fields of one name in one type, where no macro sees them both.
 
+// Only the resolvers read the fields and need all of the imports.
+#![cfg_attr(not(feature = "resolvers"), allow(dead_code, unused_imports))]
+
 use futures_util::{Stream, stream};
 use graphql_turbo::{
     connection::{Connection, Edge, EmptyFields},

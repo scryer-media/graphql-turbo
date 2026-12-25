@@ -29,6 +29,7 @@ use crate::{
 /// in a table, and each one has a number in there: its slot. What a query does
 /// with an object is worked out from that table, and an object is only asked to
 /// do what needs its type.
+#[doc(hidden)]
 pub trait ContainerType: Send + Sync {
     /// The object's fields.
     #[doc(hidden)]

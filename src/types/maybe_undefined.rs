@@ -49,12 +49,14 @@ use crate::{
 /// );
 /// # });
 /// ```
-#[allow(missing_docs)]
 #[derive(Copy, Clone, Default, PartialEq, PartialOrd, Eq, Ord, Debug, Hash)]
 pub enum MaybeUndefined<T> {
+    /// The client left it out.
     #[default]
     Undefined,
+    /// The client sent `null`.
     Null,
+    /// The client sent this value.
     Value(T),
 }
 

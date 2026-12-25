@@ -67,6 +67,18 @@ impl PersistedQueryManifest {
     /// Writes what [`to_json`](Self::to_json) returns, one operation after the other,
     /// so that no more than one is in memory as JSON.
     ///
+    /// ```
+    /// use graphql_turbo::persisted_queries::{PersistedOperation, PersistedQueryManifest};
+    ///
+    /// let manifest = PersistedQueryManifest {
+    ///     operations: vec![PersistedOperation::new("Hero", "query Hero { hero { name } }")],
+    /// };
+    /// let mut file = Vec::new();
+    /// manifest.write_json(&mut file)?;
+    /// assert_eq!(file, manifest.to_json()?);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
     /// # Errors
     ///
     /// Fails if `out` does.
@@ -126,6 +138,20 @@ impl PersistedQueryManifest {
 /// [`load_persisted_queries`](crate::Schema::load_persisted_queries), as it does not
 /// keep them. Who needs them, or the names, keeps this beside the schema. A clone
 /// shares the operations.
+///
+/// ```
+/// use graphql_turbo::persisted_queries::{
+///     PersistedOperation, PersistedQueryManifest, QueryHash,
+/// };
+///
+/// let text = "query Hero { hero { name } }";
+/// let manifest = PersistedQueryManifest {
+///     operations: vec![PersistedOperation::new("Hero", text)],
+/// };
+/// let list = manifest.into_list().unwrap();
+/// assert_eq!(list.get(&QueryHash::of(text)).unwrap().body, text);
+/// assert!(list.get(&QueryHash::of("{ hero }")).is_none());
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct PersistedQueryList(Arc<[(QueryHash, PersistedOperation)]>);
 

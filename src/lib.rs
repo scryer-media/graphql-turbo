@@ -310,7 +310,6 @@ mod error_code;
 mod error_order;
 #[cfg(feature = "resolvers")]
 mod executor;
-mod guard;
 #[cfg(feature = "resolvers")]
 mod hex;
 mod int_width;
@@ -354,6 +353,7 @@ pub mod dataloader;
 pub mod dynamic;
 #[cfg(feature = "resolvers")]
 pub mod extensions;
+pub mod guard;
 #[cfg(feature = "resolvers")]
 pub mod http;
 #[cfg(feature = "resolvers")]
@@ -410,7 +410,8 @@ pub use graphql_turbo_value::{
 };
 #[cfg(any(feature = "serde_json", feature = "sonic-rs"))]
 pub use graphql_turbo_value::{Rendered, json};
-pub use guard::{And, Guard, GuardExt, Or};
+#[doc(no_inline)]
+pub use guard::{Guard, GuardExt};
 #[doc(hidden)]
 pub use indexmap;
 pub use int_width::IntWidth;
@@ -420,8 +421,10 @@ pub use parser::{Pos, Positioned};
 pub use registry::{CacheControl, SDLExportOptions, SchemaError};
 #[cfg(feature = "resolvers")]
 pub use request::{BatchRequest, Request};
+#[doc(hidden)]
+pub use resolver_utils::ContainerType;
 #[doc(no_inline)]
-pub use resolver_utils::{ContainerType, EnumType, Output, ScalarType};
+pub use resolver_utils::{EnumType, Output, ScalarType};
 #[cfg(feature = "resolvers")]
 pub use response::{BatchResponse, Response};
 pub use schema::{IntrospectionMode, Schema, SchemaBuilder, SchemaEnv};
@@ -434,14 +437,6 @@ pub use validation::ValidationMode;
 #[cfg(feature = "resolvers")]
 pub use validation::{ValidationResult, VisitorContext};
 pub use validators::CustomValidator;
-
-/// An alias of [graphql_turbo::Error](struct.Error.html). Present for backward
-/// compatibility reasons.
-pub type FieldError = Error;
-
-/// An alias of [graphql_turbo::Result](type.Result.html). Present for backward
-/// compatibility reasons.
-pub type FieldResult<T> = Result<T>;
 
 #[doc = include_str!("docs/complex_object.md")]
 pub use graphql_turbo_derive::ComplexObject;

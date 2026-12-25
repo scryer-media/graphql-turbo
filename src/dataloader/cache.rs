@@ -116,6 +116,31 @@ impl<S: Send + Sync + BuildHasher + Default + 'static> HashMapCache<S> {
 
     /// How many entries it may hold of each key type. With zero it holds none, like
     /// [`NoCache`].
+    ///
+    /// ```
+    /// use graphql_turbo::{
+    ///     dataloader::{DataLoader, HashMapCache, Loader},
+    ///     runtime::{TokioSpawner, TokioTimer},
+    /// };
+    ///
+    /// struct Squares;
+    ///
+    /// impl Loader<u64> for Squares {
+    ///     type Value = u64;
+    ///     type Error = std::convert::Infallible;
+    ///
+    ///     async fn load(&self, keys: &[u64]) -> Result<Vec<Option<u64>>, Self::Error> {
+    ///         Ok(keys.iter().map(|key| Some(key * key)).collect())
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let cache = HashMapCache::default().max_entries(1_000_000);
+    /// let (spawner, timer) = (TokioSpawner::current(), TokioTimer::default());
+    /// let loader = DataLoader::with_cache(Squares, spawner, timer, cache);
+    /// assert_eq!(loader.load_one(3).await, Ok(Some(9)));
+    /// # });
+    /// ```
     #[must_use]
     pub fn max_entries(mut self, max_entries: usize) -> Self {
         self.max_entries = max_entries;
