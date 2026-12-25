@@ -211,6 +211,39 @@ impl Query {
 
 JavaScript 只能精确表示不超过 9,007,199,254,740,991 的整数。更大且必须精确的整数请使用`BigInt`。在动态模式中使用`TypeRef::LONG`。
 
+## 字节
+
+`Bytes`是以 base64 文本表示的任意字节。`bytes` crate 的`Bytes`是同一个标量：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn reversed(&self, mut data: Bytes) -> Bytes {
+        data.0.reverse();
+        data
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_decoded_bytes(1024)
+    .finish()
+    .unwrap();
+let response = schema.execute(r#"{ reversed(data: "-_8") }"#).await;
+assert_eq!(response.data, value!({ "reversed": "//s=" }));
+# }
+```
+
+响应中的文本使用标准字母表并带填充。参数也可以使用 URL 安全的字母表，或不带填充。参数解码后最多 16 MiB，可以用`limit_decoded_bytes`修改。
+
+base64 文本比原始字节长三分之一，并且全部保存在内存中。文件请使用`Upload`。在动态模式中使用`TypeRef::BYTES`。
+
 ## 任意 JSON
 
 `Json<T>`（标量`JSON`）是模式不描述其内容的值：`T`是实现了`serde` trait 的类型，或者是可以为任意内容的`Value`。启用`serde_json`特性后，`serde_json::Value`是同一个标量。

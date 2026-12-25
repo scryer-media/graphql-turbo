@@ -23,6 +23,8 @@ pub(crate) struct InputRules {
     /// How many digits a `BigInt` and a `BigDecimal` may have.
     #[cfg(feature = "big-numbers")]
     pub(crate) digits: u32,
+    /// How many bytes a `Bytes` may stand for.
+    pub(crate) bytes: u32,
 }
 
 /// Each argument has two of these.
@@ -56,6 +58,7 @@ impl InputRules {
         int_width: IntWidth::Bits32,
         #[cfg(feature = "big-numbers")]
         digits: crate::types::BIG_NUMBER_DIGITS,
+        bytes: crate::types::BYTES_LIMIT,
     };
 
     /// For a value that comes from a resolver and not from a request.
@@ -63,6 +66,7 @@ impl InputRules {
     pub(crate) const UNLIMITED: Self = Self {
         #[cfg(feature = "big-numbers")]
         digits: u32::MAX,
+        bytes: u32::MAX,
         ..Self::DEFAULT
     };
 

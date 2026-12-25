@@ -288,6 +288,18 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
         self
     }
 
+    /// Set how many bytes the text of an argument of the scalar
+    /// [`Bytes`](crate::Bytes) may stand for, default is 16 MiB.
+    ///
+    /// Text for more is refused before it is decoded. What a resolver returns has
+    /// no limit. The size of a request over HTTP has a limit of its own, which is
+    /// 16 MiB too: raise both.
+    #[must_use]
+    pub fn limit_decoded_bytes(mut self, max_bytes: u32) -> Self {
+        self.parts.registry.input.bytes = max_bytes;
+        self
+    }
+
     /// Set how many digits an argument of the scalars
     /// [`BigInt`](crate::BigInt) and [`BigDecimal`](crate::BigDecimal) may have,
     /// default is 4,096.

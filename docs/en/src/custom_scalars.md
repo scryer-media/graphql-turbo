@@ -209,6 +209,39 @@ impl Query {
 
 JavaScript holds integers exactly only up to 9,007,199,254,740,991. For larger ones that have to be exact there, use `BigInt`. In a dynamic schema, use `TypeRef::LONG`.
 
+## Bytes
+
+`Bytes` is any bytes as base64 text. The `Bytes` of the crate `bytes` is the same scalar:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn reversed(&self, mut data: Bytes) -> Bytes {
+        data.0.reverse();
+        data
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .limit_decoded_bytes(1024)
+    .finish()
+    .unwrap();
+let response = schema.execute(r#"{ reversed(data: "-_8") }"#).await;
+assert_eq!(response.data, value!({ "reversed": "//s=" }));
+# }
+```
+
+In a response, the text has the standard alphabet and padding. An argument may also have the URL-safe one, or no padding. It may stand for 16 MiB, or for as many bytes as `limit_decoded_bytes` says.
+
+Base64 is a third longer than the bytes, and all of it is in memory. For files, use an `Upload`. In a dynamic schema, use `TypeRef::BYTES`.
+
 ## Any JSON
 
 `Json<T>`, the scalar `JSON`, is a value that the schema says nothing about: a `T` that implements the traits of `serde`, or a `Value`, which can be anything. With the feature `serde_json`, a `serde_json::Value` is the same scalar.

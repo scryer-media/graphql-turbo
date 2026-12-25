@@ -19,6 +19,7 @@ pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] = &[
     (TypeRef::LOCAL_TIME, Scalar::native::<LocalTime>),
     (TypeRef::DURATION, Scalar::native::<crate::Duration>),
     (TypeRef::UUID, Scalar::native::<crate::Uuid>),
+    (TypeRef::BYTES, Scalar::native::<crate::Bytes>),
     (TypeRef::JSON, Scalar::json),
     (TypeRef::LONG, Scalar::native::<crate::Long>),
     #[cfg(feature = "big-numbers")]

@@ -5,6 +5,7 @@ pub mod connection;
 mod any;
 #[cfg(feature = "big-numbers")]
 mod big_numbers;
+mod bytes;
 mod date;
 mod date_time;
 mod duration;
@@ -31,6 +32,8 @@ pub use any::Any;
 pub(crate) use big_numbers::BIG_NUMBER_DIGITS;
 #[cfg(feature = "big-numbers")]
 pub use big_numbers::{BigDecimal, BigDecimalError, BigInt, BigIntError};
+pub(crate) use bytes::BYTES_LIMIT;
+pub use bytes::{Bytes, BytesError};
 pub use date::{Date, DateError};
 pub use date_time::{DateTime, DateTimeError};
 pub use duration::{Duration, DurationError};

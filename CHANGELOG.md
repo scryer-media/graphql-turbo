@@ -587,6 +587,12 @@ What a crate that uses the library has to change:
   ways, as <https://scalars.graphql.org/chillicream/long.html> has it. It has all
   its bits whatever `int_width` is set to. A dynamic schema has it as
   `TypeRef::LONG`.
+- `Bytes` is a scalar of the library: base64 text of RFC 4648 with the standard
+  alphabet and padding. An argument may also be URL-safe or without padding.
+  `SchemaBuilder::limit_decoded_bytes` limits an argument, to 16 MiB by default,
+  before it is decoded. A dynamic schema has it as `TypeRef::BYTES`.
+- `bytes::Bytes` is that scalar. It was a list of numbers in a response, and an
+  argument of it could not be sent as JSON. `Value::Binary` is no value of it.
 - `Json` and `serde_json::Value` are one scalar, `JSON`, as they were. A dynamic
   schema has it as `TypeRef::JSON`.
 - `BigInt` and `BigDecimal`, with the feature `big-numbers`: exact numbers of any
