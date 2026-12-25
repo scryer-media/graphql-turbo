@@ -1,7 +1,8 @@
 use std::{collections::BTreeMap, fmt::Write};
 
-use crate::registry::{
-    Deprecation, MetaDirective, MetaField, MetaInputValue, MetaType, Registry, Text,
+use crate::{
+    by_name::sort_by_name,
+    registry::{Deprecation, MetaDirective, MetaField, MetaInputValue, MetaType, Registry, Text},
 };
 
 const SYSTEM_SCALARS: &[&str] = &["Int", "Float", "String", "Boolean", "ID"];
@@ -285,7 +286,7 @@ impl Registry {
         let mut fields = it.collect::<Vec<_>>();
 
         if options.sorted_fields {
-            fields.sort_by_key(|field| &field.name);
+            sort_by_name(&mut fields, |field| &field.name);
         }
 
         for field in fields {
@@ -303,7 +304,7 @@ impl Registry {
             sdl.push_str(&field.name);
             let mut args = field.args.values().collect::<Vec<_>>();
             if options.sorted_arguments {
-                args.sort_by_key(|value| &value.name);
+                sort_by_name(&mut args, |value| &value.name);
             }
             write_arguments(sdl, options, 1, &args);
             sdl.push_str(": ");
@@ -558,7 +559,7 @@ impl Registry {
 
                 let mut values = enum_values.values().collect::<Vec<_>>();
                 if options.sorted_enum_values {
-                    values.sort_by_key(|value| &value.name);
+                    sort_by_name(&mut values, |value| &value.name);
                 }
 
                 for value in values {
@@ -624,7 +625,7 @@ impl Registry {
 
                 let mut fields = input_fields.values().collect::<Vec<_>>();
                 if options.sorted_fields {
-                    fields.sort_by_key(|value| &value.name);
+                    sort_by_name(&mut fields, |value| &value.name);
                 }
 
                 for field in fields {

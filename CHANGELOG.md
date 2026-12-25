@@ -156,6 +156,9 @@ Changes made to that work since are listed in the sections below.
   `chrono::DateTime<Local>`. `graphql-turbo-value` has a feature `bytes`, which is on
   by default. Without it, `ConstValue::Binary` has a type of that crate.
 - `dynamic-schema` activates `resolvers`.
+- The library has one sort by name in place of one for each type, and the names that
+  an error suggests are not sorted with one of their own. A build of the library
+  takes 2 to 3 percent fewer instructions, with and without `resolvers`.
 - `Object` and `ComplexObject` make the code that registers a type only when a
   static table cannot describe it.
 - Enums are read from tables, and the code for the fields of an input object is

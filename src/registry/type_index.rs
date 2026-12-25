@@ -1,5 +1,5 @@
 use super::{MetaField, MetaInputValue, MetaType, MetaTypeName, Registry, SchemaError, Text};
-use crate::hash::IndexMap;
+use crate::{by_name::sort_map, hash::IndexMap};
 
 /// Where a type is in [`Registry::types`].
 ///
@@ -48,7 +48,7 @@ impl Registry {
     /// over them see.
     pub(crate) fn sort_types(&mut self) {
         if !self.types.keys().is_sorted() {
-            self.types.sort_unstable_keys();
+            sort_map(&mut self.types);
         }
     }
 

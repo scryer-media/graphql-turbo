@@ -575,7 +575,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         for (Reverse(count), _, start) in others.iter() {
             fields.extend_from_slice(&self.fields[*start..start + count]);
         }
-        fields.sort_unstable_by_key(FieldUse::key);
+        sort_equal(fields);
         let mut group = std::mem::take(&mut self.group);
         for same in fields.chunk_by(|a, b| a.name == b.name) {
             group.clear();

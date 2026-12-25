@@ -99,8 +99,10 @@ impl<'a> Usage<'a> {
         definitions.extend(
             operations.map(|(name, operation)| unread(Definition::Operation(name, operation))),
         );
-        definitions[..count].sort_by_key(|(definition, _)| definition.pos());
-        definitions[count..].sort_by_key(|(definition, _)| definition.pos());
+        let (fragments, operations) = definitions.split_at_mut(count);
+        for part in [fragments, operations] {
+            part.sort_by_key(|(definition, _)| definition.pos());
+        }
 
         Self {
             fragments: definitions[..count]

@@ -10,6 +10,7 @@ use std::{
 use crate::persisted_queries::PersistedQueries;
 use crate::{
     InputType, IntWidth, ObjectType, OutputType, ServerError, SubscriptionType,
+    by_name::sort_map,
     context::Data,
     custom_directive::CustomDirectiveFactory,
     hash::{HashMap, HashSet},
@@ -543,10 +544,10 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
         for ty in self.parts.registry.types.values_mut() {
             match ty {
                 MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
-                    fields.sort_keys();
+                    sort_map(fields);
                 }
                 MetaType::InputObject { input_fields, .. } => {
-                    input_fields.sort_keys();
+                    sort_map(input_fields);
                 }
                 MetaType::Scalar { .. } | MetaType::Enum { .. } | MetaType::Union { .. } => {
                     // have no fields
@@ -561,7 +562,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
         use crate::registry::MetaType;
         for ty in &mut self.parts.registry.types.values_mut() {
             if let MetaType::Enum { enum_values, .. } = ty {
-                enum_values.sort_keys();
+                sort_map(enum_values);
             }
         }
         self

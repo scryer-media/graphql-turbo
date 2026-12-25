@@ -32,23 +32,16 @@ impl<'a> __Schema<'a> {
 
     /// A list of all types supported by this server.
     async fn types(&self) -> Vec<__Type<'a>> {
-        let mut types: Vec<_> = self
-            .registry
+        // These are in the order of their names.
+        self.registry
             .types
             .values()
             .filter_map(|ty| {
-                if self.visible_types.contains(ty.name()) {
-                    Some((
-                        ty.name(),
-                        __Type::new_simple(self.registry, self.visible_types, ty),
-                    ))
-                } else {
-                    None
-                }
+                self.visible_types
+                    .contains(ty.name())
+                    .then(|| __Type::new_simple(self.registry, self.visible_types, ty))
             })
-            .collect();
-        types.sort_by(|a, b| a.0.cmp(b.0));
-        types.into_iter().map(|(_, ty)| ty).collect()
+            .collect()
     }
 
     /// The type that query operations will be rooted at.
@@ -101,8 +94,8 @@ impl<'a> __Schema<'a> {
         ctx: &Context<'_>,
         #[graphql(default = false)] include_deprecated: bool,
     ) -> Vec<__Directive<'a>> {
-        let mut directives: Vec<_> = self
-            .registry
+        // These are in the order of their names.
+        self.registry
             .directives
             .values()
             .filter(|directive| include_deprecated || !directive.deprecation.is_deprecated())
@@ -112,8 +105,6 @@ impl<'a> __Schema<'a> {
                 visible_types: self.visible_types,
                 directive,
             })
-            .collect();
-        directives.sort_by(|a, b| a.directive.name.cmp(&b.directive.name));
-        directives
+            .collect()
     }
 }

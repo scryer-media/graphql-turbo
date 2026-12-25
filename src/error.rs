@@ -157,6 +157,17 @@ fn written_extensions(
         )
 }
 
+fn sent_extensions(
+    code: Option<ErrorCode>,
+    extensions: &ErrorExtensionValues,
+) -> ErrorExtensionValues {
+    let mut sent = extensions.clone();
+    if let Some(code) = code.filter(|_| !sent.0.contains_key("code")) {
+        sent.0.insert("code".to_string(), code.into());
+    }
+    sent
+}
+
 /// The extensions of an error, as they are written.
 struct Extensions<'a>(Option<ErrorCode>, &'a ErrorExtensionValues);
 
@@ -337,9 +348,7 @@ impl ServerError {
     /// in a format of its own reads these.
     #[must_use]
     pub fn sent_extensions(&self) -> ErrorExtensionValues {
-        written_extensions(self.code, self.extensions())
-            .map(|(name, value)| (name, value.into_owned()))
-            .collect()
+        sent_extensions(self.code, self.extensions())
     }
 
     /// Where the error occurred in the document.
@@ -868,9 +877,7 @@ impl Error {
     /// in a format of its own reads these.
     #[must_use]
     pub fn sent_extensions(&self) -> ErrorExtensionValues {
-        written_extensions(self.code, self.extensions())
-            .map(|(name, value)| (name, value.into_owned()))
-            .collect()
+        sent_extensions(self.code, self.extensions())
     }
 
     /// The source of the error, if it has one of this type.

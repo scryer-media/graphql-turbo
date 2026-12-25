@@ -300,6 +300,7 @@ mod after_poll;
 #[doc(hidden)]
 pub mod assertions;
 mod base;
+mod by_name;
 mod custom_directive;
 #[cfg(feature = "resolvers")]
 mod document_cache;
