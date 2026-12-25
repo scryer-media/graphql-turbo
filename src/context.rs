@@ -282,14 +282,36 @@ pub struct ContextBase<'a, T> {
     pub execute_data: Option<&'a Data>,
 }
 
+/// What few requests have. The state of all others has a pointer less for each.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Seldom {
+    /// Where the `__schema` of the query is, if it is always the same.
+    known_schema: Option<Arc<KnownSchema>>,
+    uploads: Vec<Arc<UploadValue>>,
+}
+
+impl Seldom {
+    /// `None` if the request has nothing of it.
+    pub(crate) fn new(
+        known_schema: Option<Arc<KnownSchema>>,
+        uploads: Vec<Arc<UploadValue>>,
+    ) -> Option<Box<Self>> {
+        (known_schema.is_some() || !uploads.is_empty()).then(|| {
+            Box::new(Self {
+                known_schema,
+                uploads,
+            })
+        })
+    }
+}
+
 #[doc(hidden)]
 pub struct QueryEnvInner {
     pub extensions: Extensions,
     pub variables: Variables,
     pub prepared: Prepared,
-    /// Where the `__schema` of the query is, if it is always the same.
-    pub known_schema: Option<Arc<KnownSchema>>,
-    pub uploads: Box<[Arc<UploadValue>]>,
+    pub seldom: Option<Box<Seldom>>,
     pub http_headers: Rare<Option<Box<http::HeaderMap>>>,
     pub introspection_mode: IntrospectionMode,
     pub errors: Rare<Vec<ServerError>>,
@@ -321,6 +343,16 @@ impl<T: Default> Rare<T> {
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Rare<Vec<ServerError>>>>);
+
+impl QueryEnvInner {
+    pub(crate) fn known_schema(&self) -> Option<&KnownSchema> {
+        self.seldom.as_deref()?.known_schema.as_deref()
+    }
+
+    pub(crate) fn uploads(&self) -> &[Arc<UploadValue>] {
+        self.seldom.as_deref().map_or(&[], |seldom| &seldom.uploads)
+    }
+}
 
 impl Deref for QueryEnv {
     type Target = QueryEnvInner;

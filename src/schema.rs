@@ -18,7 +18,7 @@ use crate::{
     ErrorExtensionValues, Executor, InputType, IntWidth, ObjectType, OutputType, QueryEnv,
     QueryPathSegment, Request, Response, ServerError, ServerResult, SubscriptionType, Value,
     Variables,
-    context::{Data, QueryEnvInner, QueryPathNode, SharedData},
+    context::{Data, QueryEnvInner, QueryPathNode, Seldom, SharedData},
     custom_directive::CustomDirectiveFactory,
     document_cache::{
         DocumentCache, DocumentCacheOptions, Passed, Prepared, PreparedOperation,
@@ -1389,8 +1389,7 @@ pub(crate) async fn prepare_request(
         extensions,
         variables: std::mem::take(&mut request.variables),
         prepared,
-        known_schema,
-        uploads: std::mem::take(&mut request.uploads).into_boxed_slice(),
+        seldom: Seldom::new(known_schema, std::mem::take(&mut request.uploads)),
         http_headers: Default::default(),
         introspection_mode: request.introspection_mode,
         errors: Default::default(),

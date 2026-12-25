@@ -57,7 +57,7 @@ async fn find_entity(root: &dyn ContainerType, ctx: Context<'_>, representation:
 /// Resolves `__schema`.
 pub(crate) async fn resolve_schema(ctx: &Context<'_>) -> ServerResult<Value> {
     check_introspection(ctx)?;
-    let known = ctx.query_env.known_schema.as_deref();
+    let known = ctx.query_env.known_schema();
     // It is that of the operation itself. A field may return the root again, and then
     // there is another one in it. An extension may do something else for each field,
     // every time.

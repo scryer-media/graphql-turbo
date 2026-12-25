@@ -234,7 +234,7 @@ impl Upload {
     ///
     /// Fails if the request has no such file.
     pub fn value(&self, ctx: &Context<'_>) -> Result<UploadValue, UploadError> {
-        match ctx.query_env.uploads.get(self.0) {
+        match ctx.query_env.uploads().get(self.0) {
             Some(upload) => Ok(UploadValue::clone(upload)),
             None => Err(UploadError::MissingFile),
         }

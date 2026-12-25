@@ -611,7 +611,7 @@ pub trait ExtensionFactory: Send + Sync + 'static {
 
 #[doc(hidden)]
 pub struct Extensions {
-    extensions: Vec<Arc<dyn Extension>>,
+    extensions: Box<[Arc<dyn Extension>]>,
     /// Bit `i` is set once extension `i` is seen to use the default
     /// [`Extension::resolve`]. When every extension does, fields and list items
     /// skip the per-field hooks, which would only pass each one straight through.

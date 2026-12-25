@@ -236,7 +236,7 @@ What a crate that implements the traits of the library itself has to change:
   the request five times over, and room for each hook of an extension. The request
   with the text of its query is dropped before the operation runs. The hooks before
   the execution have a boxed future each, which a schema without extensions does
-  not make. The state that the resolvers share has 232 bytes in place of 272.
+  not make. The state that the resolvers share has 208 bytes in place of 272.
 - `dynamic::Schema::execute` returns a boxed future, like `Schema::execute`. It has
   568 bytes: a root value is in a box of its own, for a request that has one.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
