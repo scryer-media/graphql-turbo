@@ -452,6 +452,7 @@ fn collect_conditions(selection_set: &SelectionSet, conditions: &mut Vec<Directi
 
 /// The operation a request asks for. None if there is no such operation, or more
 /// than one, which is an error once it is to be prepared.
+#[inline]
 pub(crate) fn selected_operation<'a>(
     document: &'a ExecutableDocument,
     operation_name: Option<&str>,

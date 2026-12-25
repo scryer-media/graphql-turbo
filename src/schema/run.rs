@@ -341,6 +341,7 @@ pub(crate) fn no_stream() -> Response {
 }
 
 /// The last thing that is done with a response before a transport gets it.
+#[inline]
 pub(crate) fn complete(
     mut response: Response,
     format: ResponseFormat,
@@ -490,7 +491,9 @@ impl Request {
 const MANY_FIELDS: usize = 256;
 
 /// Calls a function that is not needed again. If it were called where it is, an
-/// `async` block would keep room for it.
+/// `async` block would keep room for it. Inlined, as each function has one caller, which
+/// LLVM does not see when the two are in different codegen units.
+#[inline(always)]
 fn call<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
