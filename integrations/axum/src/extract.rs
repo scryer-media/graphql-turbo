@@ -16,7 +16,8 @@ use graphql_turbo::{
 
 /// Extractor for GraphQL request.
 ///
-/// The [`RequestOptions`] come from the layer `axum::Extension(options)`.
+/// The [`RequestOptions`] come from the layer
+/// [`GraphQLOptions`](crate::GraphQLOptions).
 pub struct GraphQLRequest<R = rejection::GraphQLRejection>(
     pub graphql_turbo::Request,
     PhantomData<R>,
@@ -70,7 +71,8 @@ where
 
 /// Extractor for GraphQL batch request.
 ///
-/// The [`RequestOptions`] come from the layer `axum::Extension(options)`.
+/// The [`RequestOptions`] come from the layer
+/// [`GraphQLOptions`](crate::GraphQLOptions).
 pub struct GraphQLBatchRequest<R = rejection::GraphQLRejection>(pub BatchRequest, PhantomData<R>);
 
 impl<R> GraphQLBatchRequest<R> {

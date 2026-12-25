@@ -10,8 +10,11 @@ use std::{
 };
 
 use axum::{
+    Router,
     body::{Body, to_bytes},
+    extract::{DefaultBodyLimit, State},
     http::{Request, Response},
+    routing::post,
 };
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use futures_util::{Stream, StreamExt, stream};
@@ -19,7 +22,7 @@ use graphql_turbo::{
     EmptyMutation, Object, Schema, Subscription,
     http::{MultipartOptions, RequestOptions},
 };
-use graphql_turbo_axum::GraphQL;
+use graphql_turbo_axum::{GraphQL, GraphQLOptions, GraphQLRequest, GraphQLResponse};
 use tower_service::Service;
 
 struct Query;
@@ -243,5 +246,39 @@ async fn refusals_say_whether_they_can_be_kept() {
             cache_control,
             "{body}"
         );
+    }
+}
+
+type AppSchema = Schema<Query, EmptyMutation, Numbers>;
+
+async fn handler(State(schema): State<AppSchema>, request: GraphQLRequest) -> GraphQLResponse {
+    schema.execute(request.into_inner()).await.into()
+}
+
+/// The layer needs no type, whatever is before it, and it is for a router too.
+#[tokio::test]
+async fn options_are_a_layer_after_others() {
+    let schema: AppSchema = Schema::new(Query, EmptyMutation, Numbers).unwrap();
+    let one_route: Router = Router::new().route(
+        "/",
+        post(handler)
+            .with_state(schema.clone())
+            .layer(DefaultBodyLimit::max(LIMIT))
+            .layer(GraphQLOptions(options())),
+    );
+    let all_routes: Router = Router::new()
+        .route("/", post(handler).with_state(schema))
+        .layer(GraphQLOptions(options()));
+
+    for mut app in [one_route, all_routes] {
+        for (len, expected) in [(0, 200), (LIMIT, 413)] {
+            let body = format!(r#"{{"query":"{{ value }}"{}}}"#, " ".repeat(len));
+            let request = Request::post("/")
+                .header("content-type", JSON)
+                .body(Body::from(body))
+                .unwrap();
+            let response = Service::call(&mut app, request).await.unwrap();
+            assert_eq!(response.status(), expected);
+        }
     }
 }

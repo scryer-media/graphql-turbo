@@ -913,7 +913,7 @@ Documents that are read differently:
   Accept`.
 - `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and
   the rejection of the extractors has to be made from one.
-- `RequestOptions` are set in axum with the layer `axum::Extension(options)` or
+- `RequestOptions` are set in axum with the layer `GraphQLOptions(options)` or
   with `GraphQL::options`, and in actix-web with `app_data`. In actix-web
   `MultipartOptions` in `app_data` are used where there are no `RequestOptions`.
 - A method other than `GET` and `POST` is answered with status 405 and `Allow:
