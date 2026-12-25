@@ -1,6 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use std::sync::Arc;
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_input_value_custom_error() {
@@ -13,21 +18,21 @@ pub async fn test_input_value_custom_error() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{ parseInt(n:289) }"#;
     assert_eq!(
         schema.execute(query).await.into_result().unwrap_err(),
-        vec![ServerError {
-            message: "Failed to parse \"Int\": Only integers from -128 to 127 are accepted."
-                .to_owned(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 14,
-            }],
-            path: vec![PathSegment::Field("parseInt".to_owned())],
-            extensions: None,
-        }],
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                "Failed to parse \"Int\": Only integers from -128 to 127 are accepted.",
+                Some(Pos {
+                    line: 1,
+                    column: 14,
+                })
+            )
+            .with_path(vec![PathSegment::Field("parseInt".to_owned())])
+        ],
     );
 }
 
@@ -46,7 +51,7 @@ pub async fn test_input_box_str() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{ boxStr(s: "abc") arcStr(s: "def") }"#;
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -72,7 +77,7 @@ pub async fn test_input_box_slice() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{ boxSlice(s: [1, 2, 3]) arcSlice(s: [4, 5, 6]) }"#;
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,

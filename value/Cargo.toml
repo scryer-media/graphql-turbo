@@ -1,21 +1,54 @@
 [package]
-name = "async-graphql-value"
-version = "8.0.0-rc.5"
-authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
+name = "graphql-turbo-value"
+readme = "../README.md"
+exclude = ["/tests/", "/benches/"]
+version = "8.0.0"
+authors = ["sunli <scott_s829@163.com>", "Koxiaet", "The graphql-turbo authors"]
 edition = "2024"
-description = "GraphQL value for async-graphql"
+description = "GraphQL value for graphql-turbo"
 license = "MIT OR Apache-2.0"
-documentation = "https://docs.rs/async-graphql/"
-homepage = "https://github.com/async-graphql/async-graphql"
-repository = "https://github.com/async-graphql/async-graphql"
+documentation = "https://docs.rs/graphql-turbo-value/"
+repository = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 categories = ["network-programming", "asynchronous"]
 
 [dependencies]
-serde_json.workspace = true
-serde.workspace = true
-bytes.workspace = true
+serde_core.workspace = true
+bytes = { workspace = true, optional = true }
 indexmap.workspace = true
+# What indexmap hashes with as well.
+foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
+rapidhash = { version = "4.5.1", default-features = false, features = ["std"], optional = true }
+# The text of numbers. Both JSON libraries write them with these too.
+itoa = "1.0"
+zmij = "1.0"
+
+# Reading a value back from its JSON text must give the same floats.
+serde_json = { workspace = true, features = [
+    "float_roundtrip",
+], optional = true }
+sonic-rs = { version = "0.5.12", optional = true }
+
+[dev-dependencies]
+bytes = { workspace = true, features = ["serde"] }
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [features]
-raw_value = ["serde_json/raw_value"]
+default = ["bytes", "serde_json"]
+# Keep the bytes of `ConstValue::Binary` in the type of the crate `bytes`, and not
+# in one of this crate.
+bytes = ["dep:bytes"]
+# Read and write JSON with serde_json, unless `sonic-rs` is enabled too, and
+# convert from and to its types.
+serde_json = ["json", "dep:serde_json"]
+# Read and write JSON with sonic-rs.
+sonic-rs = ["json", "dep:sonic-rs"]
+# What the hash tables hash with instead of foldhash: rapidhash, or SipHash of the
+# standard library, which is used if both are enabled.
+hash-rapidhash = ["dep:rapidhash"]
+hash-siphash = []
+# Keep a `serde_json::value::RawValue` as it is.
+raw_value = ["serde_json", "serde_json/raw_value"]
+# Not for use on its own: what needs either of the two libraries.
+json = []

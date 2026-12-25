@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 mod arguments_of_correct_type;
 mod default_values_of_correct_type;
 mod directives_unique;
@@ -15,6 +18,7 @@ mod overlapping_fields_can_be_merged;
 mod possible_fragment_spreads;
 mod provided_non_null_arguments;
 mod scalar_leafs;
+mod single_root_field;
 mod unique_argument_names;
 mod unique_variable_names;
 mod upload_file;
@@ -38,6 +42,7 @@ pub use overlapping_fields_can_be_merged::OverlappingFieldsCanBeMerged;
 pub use possible_fragment_spreads::PossibleFragmentSpreads;
 pub use provided_non_null_arguments::ProvidedNonNullArguments;
 pub use scalar_leafs::ScalarLeafs;
+pub use single_root_field::SingleRootField;
 pub use unique_argument_names::UniqueArgumentNames;
 pub use unique_variable_names::UniqueVariableNames;
 pub use upload_file::UploadFile;

@@ -1,0 +1,1526 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! JSON text as a value, so a resolver can write its answer straight to the
+//! bytes that are sent instead of building a tree of values first.
+
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    fmt,
+    ops::Range,
+};
+
+use serde_core::{
+    Deserializer, Serialize, Serializer,
+    de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor},
+    ser::{Error as _, SerializeMap, SerializeSeq},
+};
+
+use crate::{ConstValue, Key, Name, Number, SerializerError, json, write_quoted};
+
+/// A value that is already JSON text.
+///
+/// Objects and lists an executor resolves come as one of these. Fields that
+/// had to wait for something are kept beside the text, and are put in their
+/// places when the whole answer is written.
+///
+/// It serializes as the JSON it holds, and compares equal to the value that
+/// JSON stands for. Text that has no such value is only equal to the same text.
+/// [`ConstValue::write_json`] is the fast way to get the text;
+/// [`Rendered::to_value`] gives the tree.
+#[derive(Clone, Default)]
+pub struct Rendered(Box<Parts>);
+
+/// What a [`Rendered`] is made of. In a box, because values are moved a lot
+/// between the futures that resolve them, and because it is used again as a
+/// whole, see [`SPARE`].
+#[derive(Clone, Default)]
+struct Parts {
+    text: Vec<u8>,
+    /// Values that belong in the text, by where they go. In order.
+    holes: Vec<Hole>,
+    /// How long these are as text, about.
+    beside: usize,
+    /// How much of all this was noted already, see [`JsonWriter::uncharged`].
+    charged: usize,
+}
+
+#[derive(Clone)]
+struct Hole {
+    at: usize,
+    value: ConstValue,
+}
+
+impl Parts {
+    /// How much memory there is for text and holes.
+    fn memory(&self) -> usize {
+        self.text.capacity() + self.holes.capacity() * size_of::<Hole>()
+    }
+
+    fn len(&self) -> usize {
+        self.text.len() + self.beside
+    }
+
+    /// Takes over what was noted for as much of the text as `len`.
+    fn take_charged(&mut self, len: usize) -> usize {
+        let taken = self.charged.min(len);
+        self.charged -= taken;
+        taken
+    }
+}
+
+fn length_of(holes: &[Hole]) -> usize {
+    holes.iter().map(|hole| hole.value.json_len()).sum()
+}
+
+impl Rendered {
+    /// Keeps JSON that something else wrote.
+    ///
+    /// It is checked, and goes into a response exactly as it is, with its
+    /// spaces and the digits of its numbers. To serialize it with anything but
+    /// [`ConstValue::write_json`] and [`to_value`](crate::to_value) gives the values
+    /// in it, and not always the same text.
+    ///
+    /// # Errors
+    ///
+    /// When it is not one JSON value, or not one that [`json::from_str`] would
+    /// read.
+    pub fn from_json(json: impl Into<String>) -> json::Result<Self> {
+        let text = json.into().into_bytes();
+        json::check(&text)?;
+        Ok(Self(Box::new(Parts {
+            text,
+            ..Parts::default()
+        })))
+    }
+
+    pub(crate) fn from_value(value: &ConstValue) -> Self {
+        let mut writer = JsonWriter::default();
+        writer.value(value);
+        writer.0
+    }
+
+    /// The tree of values this text stands for.
+    ///
+    /// # Errors
+    ///
+    /// When the text is nested deeper than [`json::MAX_DEPTH`], or when a
+    /// custom scalar wrote something that is not JSON.
+    pub fn to_value(&self) -> json::Result<ConstValue> {
+        json::from_slice(&self.text())
+    }
+
+    /// The text, copied only if there are values beside it.
+    fn text(&self) -> Cow<'_, [u8]> {
+        if self.0.holes.is_empty() {
+            Cow::Borrowed(&self.0.text)
+        } else {
+            Cow::Owned(self.to_text())
+        }
+    }
+
+    fn to_text(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.len());
+        self.write_to(&mut out);
+        out
+    }
+
+    /// How long the text is, or a little less when it has values that are not text.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.len()
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The text with `before` and `after` around it, in the memory that the
+    /// longest part of it is in already.
+    ///
+    /// A long answer is nearly always one long list with little around it.
+    /// Copying that once more takes as much memory again, and for that much the
+    /// system hands out fresh pages each time, which is slower than the copy.
+    fn into_text(self, before: Cow<'_, [u8]>, after: &[u8]) -> Vec<u8> {
+        let len = self.len();
+        if len <= COPY_MAX {
+            let mut out = match before {
+                Cow::Owned(before) => before,
+                Cow::Borrowed(before) => {
+                    let mut out = Vec::with_capacity(before.len() + len + after.len());
+                    out.extend_from_slice(before);
+                    out
+                }
+            };
+            out.reserve_exact(len + after.len());
+            self.write_to(&mut out);
+            out.extend_from_slice(after);
+            keep_spare(self.0);
+            return out;
+        }
+        let mut rendered = self;
+        if rendered.0.holes.is_empty() {
+            let mut out = rendered.take_text();
+            wrap(&mut out, &before, after.len());
+            out.extend_from_slice(after);
+            return out;
+        }
+        let mut before = before.into_owned();
+        // What comes after, from the outside in.
+        let mut afters = vec![after.to_vec()];
+        while let Some(at) = rendered.long_hole() {
+            let from = rendered.0.holes[at].at;
+            rendered.write_range(0..at, 0..from, &mut before);
+            let mut after = Vec::new();
+            let (holes, end) = (rendered.0.holes.len(), rendered.0.text.len());
+            rendered.write_range(at + 1..holes, from..end, &mut after);
+            afters.push(after);
+            if let ConstValue::Rendered(inner) = std::mem::take(&mut rendered.0.holes[at].value) {
+                rendered = inner;
+            }
+        }
+        let after_len: usize = afters.iter().map(Vec::len).sum();
+        let mut out = if !rendered.0.holes.is_empty() {
+            before.reserve_exact(rendered.len() + after_len);
+            rendered.write_to(&mut before);
+            keep_spare(rendered.0);
+            before
+        } else {
+            let mut out = rendered.take_text();
+            wrap(&mut out, &before, after_len);
+            out
+        };
+        for after in afters.iter().rev() {
+            out.extend_from_slice(after);
+        }
+        out
+    }
+
+    /// The text of one without holes. The rest of its memory is kept.
+    fn take_text(mut self) -> Vec<u8> {
+        let text = std::mem::take(&mut self.0.text);
+        JsonWriter(self).keep_memory();
+        text
+    }
+
+    /// The hole that has more in it than there is around it, if that is much.
+    fn long_hole(&self) -> Option<usize> {
+        let half = (self.len() / 2).max(COPY_MAX);
+        self.0.holes.iter().position(
+            |hole| matches!(&hole.value, ConstValue::Rendered(inner) if inner.len() > half),
+        )
+    }
+
+    /// Writes part of the text, and the values of the holes in it.
+    fn write_range(&self, holes: Range<usize>, text: Range<usize>, out: &mut impl Output) {
+        let mut from = text.start;
+        for hole in &self.0.holes[holes] {
+            out.long(&self.0.text[from..hole.at]);
+            hole.value.write_json_to(out);
+            from = hole.at;
+        }
+        out.long(&self.0.text[from..text.end]);
+    }
+
+    pub(crate) fn write_to(&self, out: &mut impl Output) {
+        self.write_range(0..self.0.holes.len(), 0..self.0.text.len(), out);
+    }
+}
+
+/// Puts `before` before a text, and makes room for as many bytes after it.
+fn wrap(text: &mut Vec<u8>, before: &[u8], after: usize) {
+    text.reserve_exact(before.len() + after);
+    text.splice(0..0, before.iter().copied());
+}
+
+impl From<Rendered> for ConstValue {
+    fn from(value: Rendered) -> Self {
+        ConstValue::Rendered(value)
+    }
+}
+
+impl PartialEq for Rendered {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.to_value(), other.to_value()) {
+            (Ok(value), Ok(other)) => value == other,
+            (Err(_), Err(_)) => self.text() == other.text(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Rendered {}
+
+impl fmt::Debug for Rendered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.to_value() {
+            Ok(value) => fmt::Debug::fmt(&value, f),
+            Err(_) => f.write_str(&String::from_utf8_lossy(&self.text())),
+        }
+    }
+}
+
+/// As GraphQL. Text that cannot be read is written as it is.
+///
+/// It goes from the one text to the other without the values in between.
+impl fmt::Display for Rendered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = self.text();
+        if json::check(&text).is_err() {
+            return f.write_str(&String::from_utf8_lossy(&text));
+        }
+        json::visit(&text, GraphQl { f, name: false }).map_err(|_| fmt::Error)?
+    }
+}
+
+/// Writes the value it is handed as GraphQL.
+struct GraphQl<'f, 'w> {
+    f: &'f mut fmt::Formatter<'w>,
+    /// Whether it is the name of a field, which has no quotes.
+    name: bool,
+}
+
+impl<'w> GraphQl<'_, 'w> {
+    fn number(self, number: impl Into<Number>) -> fmt::Result {
+        number.into().with_text(|text| self.f.write_str(text))
+    }
+
+    fn part(&mut self, name: bool) -> GraphQl<'_, 'w> {
+        GraphQl { f: self.f, name }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for GraphQl<'_, '_> {
+    type Value = fmt::Result;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<fmt::Result, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for GraphQl<'_, '_> {
+    type Value = fmt::Result;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<fmt::Result, E> {
+        Ok(self.f.write_str("null"))
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<fmt::Result, E> {
+        Ok(fmt::Display::fmt(&value, self.f))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<fmt::Result, E> {
+        Ok(self.number(value))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<fmt::Result, E> {
+        Ok(self.number(value))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<fmt::Result, E> {
+        Ok(match Number::visited_f64(value) {
+            Some(number) => self.number(number),
+            None => self.f.write_str("null"),
+        })
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<fmt::Result, E> {
+        Ok(if self.name {
+            self.f.write_str(value)
+        } else {
+            write_quoted(value, self.f)
+        })
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut items: A) -> Result<fmt::Result, A::Error> {
+        let mut done = self.f.write_str("[");
+        let mut between = "";
+        while let Some(item) = items.next_element_seed(Between(between, self.part(false)))? {
+            done = done.and(item);
+            between = ", ";
+        }
+        Ok(done.and(self.f.write_str("]")))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut fields: A) -> Result<fmt::Result, A::Error> {
+        let mut done = self.f.write_str("{");
+        let mut between = "";
+        while let Some(name) = fields.next_key_seed(Between(between, self.part(true)))? {
+            done = done.and(name);
+            done = done.and(fields.next_value_seed(Between(": ", self.part(false)))?);
+            between = ", ";
+        }
+        Ok(done.and(self.f.write_str("}")))
+    }
+}
+
+/// Writes something before a value.
+struct Between<'f, 'w>(&'static str, GraphQl<'f, 'w>);
+
+impl<'de> DeserializeSeed<'de> for Between<'_, '_> {
+    type Value = fmt::Result;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<fmt::Result, D::Error> {
+        let before = self.1.f.write_str(self.0);
+        Ok(before.and(self.1.deserialize(deserializer)?))
+    }
+}
+
+/// Under this name a [`Rendered`] tells [`to_value`](crate::to_value) that it
+/// can be taken as it is. To every other serializer the name means nothing.
+pub(crate) const TOKEN: &str = "$graphql_turbo::private::Rendered";
+
+enum HandOver {
+    No,
+    Wanted,
+    Given(Rendered),
+}
+
+thread_local! {
+    static HAND_OVER: Cell<HandOver> = const { Cell::new(HandOver::No) };
+}
+
+/// Gives the [`Rendered`] that `serialize` was called for, without reading its
+/// text.
+pub(crate) fn take_whole<E>(
+    serialize: impl FnOnce() -> Result<ConstValue, E>,
+) -> Result<ConstValue, E> {
+    HAND_OVER.set(HandOver::Wanted);
+    let value = serialize();
+    match HAND_OVER.replace(HandOver::No) {
+        HandOver::Given(rendered) => Ok(ConstValue::Rendered(rendered)),
+        _ => value,
+    }
+}
+
+impl Serialize for Rendered {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_newtype_struct(TOKEN, &Content(self))
+    }
+}
+
+struct Content<'a>(&'a Rendered);
+
+impl Serialize for Content<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let HandOver::Wanted = HAND_OVER.replace(HandOver::No) {
+            HAND_OVER.set(HandOver::Given(self.0.clone()));
+            return serializer.serialize_unit();
+        }
+        let text = self.0.text();
+        json::visit(&text, Transcoder(serializer)).map_err(S::Error::custom)?
+    }
+}
+
+/// Where the JSON of a whole answer goes.
+pub(crate) trait Output {
+    /// Writes text that is there already.
+    fn long(&mut self, text: &[u8]);
+    /// Where to write text that is made on the spot.
+    fn short(&mut self) -> &mut Vec<u8>;
+}
+
+impl Output for Vec<u8> {
+    fn long(&mut self, text: &[u8]) {
+        self.extend_from_slice(text);
+    }
+
+    fn short(&mut self) -> &mut Vec<u8> {
+        self
+    }
+}
+
+/// How much text is gathered before it is written.
+const GATHER: usize = 16 * 1024;
+
+/// Writes JSON to anything that takes bytes, such as a compressor, without
+/// making one text of it first: long pieces go there as they are, and only
+/// short ones are gathered.
+pub struct JsonPieces<'a> {
+    gathered: Vec<u8>,
+    out: &'a mut dyn std::io::Write,
+    result: std::io::Result<()>,
+}
+
+impl<'a> JsonPieces<'a> {
+    /// Writes to `out`.
+    pub fn new(out: &'a mut dyn std::io::Write) -> Self {
+        Self {
+            gathered: Vec::new(),
+            out,
+            result: Ok(()),
+        }
+    }
+
+    /// Writes a value.
+    pub fn value(&mut self, value: &ConstValue) {
+        value.write_json_to(self);
+    }
+
+    /// Writes JSON as it is.
+    pub fn raw(&mut self, json: &[u8]) {
+        self.long(json);
+    }
+
+    /// Writes what is left, and says whether all of it could be written.
+    ///
+    /// # Errors
+    ///
+    /// The first error of what is written to.
+    pub fn finish(mut self) -> std::io::Result<()> {
+        self.flush();
+        self.result
+    }
+
+    fn write(&mut self, text: &[u8]) {
+        if self.result.is_ok() {
+            self.result = self.out.write_all(text);
+        }
+    }
+
+    fn flush(&mut self) {
+        let mut gathered = std::mem::take(&mut self.gathered);
+        self.write(&gathered);
+        gathered.clear();
+        self.gathered = gathered;
+    }
+}
+
+impl Output for JsonPieces<'_> {
+    fn long(&mut self, text: &[u8]) {
+        if self.gathered.len() + text.len() > GATHER {
+            self.flush();
+        }
+        if text.len() > GATHER / 2 {
+            self.flush();
+            self.write(text);
+        } else {
+            self.gathered.extend_from_slice(text);
+        }
+    }
+
+    fn short(&mut self) -> &mut Vec<u8> {
+        if self.gathered.len() > GATHER / 2 {
+            self.flush();
+        }
+        &mut self.gathered
+    }
+}
+
+/// Text longer than this is not copied into the text around it.
+const COPY_MAX: usize = 16 * 1024;
+
+/// How many buffers a thread keeps: about as many as there are objects in most
+/// responses that wait at the same time.
+const SPARE_MAX: usize = 256;
+
+/// The most memory there is in all of them.
+const SPARE_ALL: usize = 512 * 1024;
+
+/// The most memory a kept buffer has for its text. Text that is copied is at
+/// most [`COPY_MAX`] long, and growing to that can take twice as much.
+const SPARE_TEXT: usize = 2 * COPY_MAX;
+
+/// The most memory a kept buffer has for its holes.
+const SPARE_HOLES: usize = 8 * 1024;
+
+thread_local! {
+    /// Buffers whose text was copied to where it belongs, for the next object.
+    /// A response writes thousands of objects one after the other, and this way
+    /// they share a few buffers. A thread keeps at most [`SPARE_MAX`] of them,
+    /// with [`SPARE_TEXT`] and [`SPARE_HOLES`] bytes in each, and [`SPARE_ALL`] in
+    /// all of them.
+    static SPARE: RefCell<Spare> = const {
+        RefCell::new(Spare {
+            parts: Vec::new(),
+            bytes: 0,
+        })
+    };
+}
+
+struct Spare {
+    #[allow(clippy::vec_box)] // The boxes are what is used again.
+    parts: Vec<Box<Parts>>,
+    /// How much memory they have.
+    bytes: usize,
+}
+
+impl Spare {
+    fn take(&mut self) -> Option<Box<Parts>> {
+        let parts = self.parts.pop()?;
+        self.bytes -= parts.memory();
+        Some(parts)
+    }
+}
+
+/// Where a [`JsonWriter`] was, to go back to.
+#[doc(hidden)]
+#[derive(Clone, Copy, Default)]
+pub struct Mark {
+    text: usize,
+    holes: usize,
+}
+
+impl Mark {
+    fn end(parts: &Parts) -> Self {
+        Self {
+            text: parts.text.len(),
+            holes: parts.holes.len(),
+        }
+    }
+
+    /// How much text was before it.
+    #[must_use]
+    pub fn at(&self) -> usize {
+        self.text
+    }
+}
+
+/// Writes a value as JSON text.
+///
+/// Each value is written by one call. Custom scalars get one in
+/// `ScalarType::write_json`.
+#[derive(Default)]
+pub struct JsonWriter(Rendered);
+
+impl JsonWriter {
+    /// Makes room for `holes` more values that are not there yet.
+    #[doc(hidden)]
+    pub fn reserve_holes(&mut self, holes: usize) {
+        self.0.0.holes.reserve_exact(holes);
+    }
+
+    /// A writer with room for `capacity` bytes.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        let mut parts = SPARE
+            .with(|spare| spare.borrow_mut().take())
+            .unwrap_or_default();
+        if parts.text.capacity() < capacity {
+            // There is nothing in it that would have to be moved.
+            parts.text = Vec::with_capacity(capacity);
+        }
+        Self(Rendered(parts))
+    }
+
+    /// Writes `null`.
+    pub fn null(&mut self) {
+        self.raw("null");
+    }
+
+    /// Writes a boolean.
+    pub fn bool(&mut self, value: bool) {
+        // Copying a number of bytes that the compiler knows is one move.
+        if value {
+            self.raw("true");
+        } else {
+            self.raw("false");
+        }
+    }
+
+    /// Writes a string, with quotes, escaping what JSON needs escaped.
+    pub fn string(&mut self, value: &str) {
+        json::write_str(&mut self.0.0.text, value);
+    }
+
+    /// Writes an integer.
+    #[inline]
+    pub fn int(&mut self, value: i64) {
+        json::write_int(&mut self.0.0.text, value);
+    }
+
+    /// Writes an integer.
+    pub fn uint(&mut self, value: u64) {
+        json::write_uint(&mut self.0.0.text, value);
+    }
+
+    /// Writes a float.
+    ///
+    /// # Errors
+    ///
+    /// When it is not finite: JSON has no text for that. Nothing is written then.
+    pub fn float(&mut self, value: f64) -> Result<(), SerializerError> {
+        if !value.is_finite() {
+            return Err(SerializerError::not_finite(value));
+        }
+        json::write_float(&mut self.0.0.text, value);
+        Ok(())
+    }
+
+    /// Writes any value.
+    pub fn value(&mut self, value: &ConstValue) {
+        value.write_json(&mut self.0.0.text);
+    }
+
+    /// Writes a value as [`to_value`](crate::to_value) reads it. No
+    /// [`ConstValue`] is made for a number, a boolean, a string or a type that is
+    /// one of these inside.
+    ///
+    /// # Errors
+    ///
+    /// When `to_value` fails. Nothing is written then.
+    pub fn serialize<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), SerializerError> {
+        if value.serialize(crate::leaf::Leaf(self)).is_err() {
+            self.value(&crate::to_value(value)?);
+        }
+        Ok(())
+    }
+
+    /// Writes text that is a string's content and needs no escaping, such as a
+    /// number, a date or a uuid.
+    pub fn display(&mut self, value: impl fmt::Display) {
+        use std::io::Write;
+        self.0.0.text.push(b'"');
+        // Writing to memory does not fail.
+        let _ = write!(self.0.0.text, "{value}");
+        self.0.0.text.push(b'"');
+    }
+
+    /// The text and everything beside it.
+    #[must_use]
+    pub fn finish(self) -> ConstValue {
+        ConstValue::Rendered(self.0)
+    }
+
+    /// Appends JSON as it is.
+    #[doc(hidden)]
+    #[inline]
+    pub fn raw(&mut self, json: &str) {
+        json::write_raw(&mut self.0.0.text, json.as_bytes());
+    }
+
+    /// The text, to append a value to it.
+    #[doc(hidden)]
+    pub fn text_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0.0.text
+    }
+
+    /// Writes the key of a field. That of the first one opens the object.
+    #[doc(hidden)]
+    #[inline]
+    pub fn key(&mut self, key: &Key) {
+        key.write(&mut self.0.0.text);
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.0.text.len()
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.0.text.is_empty()
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn ends_with(&self, byte: u8) -> bool {
+        self.0.0.text.last() == Some(&byte)
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn mark(&self) -> Mark {
+        Mark::end(&self.0.0)
+    }
+
+    /// Takes back everything written since `mark`.
+    #[doc(hidden)]
+    pub fn rollback(&mut self, mark: Mark) {
+        let parts = &mut *self.0.0;
+        parts.text.truncate(mark.text);
+        if mark.holes < parts.holes.len() {
+            parts.beside -= length_of(&parts.holes[mark.holes..]);
+            parts.holes.truncate(mark.holes);
+        }
+    }
+
+    /// Takes out everything written since `mark`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn split_off(&mut self, mark: Mark) -> Self {
+        let parts = &mut *self.0.0;
+        let text = &parts.text[mark.text.min(parts.text.len())..];
+        let mut new = Self::with_capacity(text.len());
+        new.0.0.text.extend_from_slice(text);
+        let holes = parts.holes.get(mark.holes..).unwrap_or_default();
+        if !holes.is_empty() {
+            let beside = length_of(holes);
+            parts.beside -= beside;
+            new.0.0.beside = beside;
+            let holes = parts.holes.drain(mark.holes..).map(|hole| Hole {
+                at: hole.at - mark.text,
+                value: hole.value,
+            });
+            new.0.0.holes.extend(holes);
+        }
+        parts.text.truncate(mark.text);
+        new.0.0.charged = parts.take_charged(new.0.0.len());
+        new
+    }
+
+    /// Leaves a place for a value that is not there yet, and says which.
+    #[doc(hidden)]
+    pub fn hole(&mut self) -> usize {
+        self.0.0.beside += ConstValue::Null.json_len();
+        self.0.0.holes.push(Hole {
+            at: self.0.0.text.len(),
+            value: ConstValue::Null,
+        });
+        self.0.0.holes.len() - 1
+    }
+
+    /// Puts a value in the place left for it.
+    #[doc(hidden)]
+    pub fn fill(&mut self, hole: usize, value: ConstValue) {
+        let parts = &mut *self.0.0;
+        let place = &mut parts.holes[hole].value;
+        parts.beside = parts.beside + value.json_len() - place.json_len();
+        if let ConstValue::Rendered(rendered) = &value {
+            parts.charged += rendered.0.charged;
+        }
+        *place = value;
+    }
+
+    /// How much there is that [`JsonWriter::charge`] was not called for.
+    ///
+    /// Text that moves from one writer to another is only noted once. Text that is
+    /// copied more than once is noted each time.
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn uncharged(&self) -> usize {
+        self.0.0.len().saturating_sub(self.0.0.charged)
+    }
+
+    /// Says that all there is so far was noted.
+    #[doc(hidden)]
+    pub fn charge(&mut self) {
+        let len = self.0.0.len();
+        self.0.0.charged = self.0.0.charged.max(len);
+    }
+
+    /// Makes room for `bytes` more, and no more than that.
+    #[doc(hidden)]
+    pub fn reserve_exact(&mut self, bytes: usize) {
+        self.0.0.text.reserve_exact(bytes);
+    }
+
+    /// How much more fits in the memory that is there.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn room(&self) -> usize {
+        self.0.0.text.capacity() - self.0.0.text.len()
+    }
+
+    /// Writes a value that is not needed any more. Text is copied, so that the
+    /// memory it was in can be used again at once, unless it is long: that is
+    /// kept beside, and copied once when the whole answer is written.
+    #[doc(hidden)]
+    pub fn put(&mut self, value: ConstValue) {
+        match value {
+            ConstValue::Rendered(rendered) if rendered.0.text.len() <= COPY_MAX => {
+                self.append(rendered);
+            }
+            ConstValue::Rendered(_) | ConstValue::List(_) | ConstValue::Object(_) => {
+                let hole = self.hole();
+                self.fill(hole, value);
+            }
+            value => value.write_json(&mut self.0.0.text),
+        }
+    }
+
+    /// Writes a value that is needed again.
+    #[doc(hidden)]
+    pub fn copy_value(&mut self, value: &mut ConstValue) {
+        match value {
+            ConstValue::Rendered(Rendered(parts)) => {
+                let end = Mark::end(parts);
+                self.copy_parts(parts, Mark::default(), end);
+            }
+            value => self.put(value.clone()),
+        }
+    }
+
+    /// Writes what another writer has from one place to another.
+    #[doc(hidden)]
+    pub fn copy(&mut self, other: &mut JsonWriter, from: Mark, to: Mark) {
+        self.copy_parts(&mut other.0.0, from, to);
+    }
+
+    fn copy_parts(&mut self, parts: &mut Parts, from: Mark, to: Mark) {
+        let out = &mut *self.0.0;
+        let text = out.text.len();
+        let mut len = to.text - from.text;
+        out.text.extend_from_slice(&parts.text[from.text..to.text]);
+        if from.holes < to.holes {
+            let holes = &parts.holes[from.holes..to.holes];
+            let beside = length_of(holes);
+            out.beside += beside;
+            len += beside;
+            out.holes.extend(holes.iter().map(|hole| Hole {
+                at: hole.at - from.text + text,
+                value: hole.value.clone(),
+            }));
+        }
+        out.charged += parts.take_charged(len);
+    }
+
+    /// Makes a list of values that were written with a comma before each.
+    #[doc(hidden)]
+    pub fn make_list(&mut self) {
+        debug_assert_eq!(self.0.0.text.first(), Some(&b','));
+        self.0.0.text[0] = b'[';
+        self.raw("]");
+    }
+
+    fn append(&mut self, Rendered(mut parts): Rendered) {
+        let out = &mut *self.0.0;
+        let at = out.text.len();
+        out.text.extend_from_slice(&parts.text);
+        if !parts.holes.is_empty() {
+            out.holes.extend(parts.holes.drain(..).map(|hole| Hole {
+                at: at + hole.at,
+                value: hole.value,
+            }));
+            out.beside += parts.beside;
+        }
+        out.charged += parts.charged;
+        Self(Rendered(parts)).keep_memory();
+    }
+
+    /// Ends a writer whose text is not needed any more, and keeps its memory for
+    /// the next one.
+    #[doc(hidden)]
+    pub fn keep_memory(self) {
+        keep_spare(self.0.0);
+    }
+}
+
+/// Keeps a buffer that nothing needs any more for [`JsonWriter::with_capacity`].
+/// Those of the values beside its text are kept as well.
+fn keep_spare(mut parts: Box<Parts>) {
+    if !parts.holes.is_empty() {
+        keep_holes(&mut parts.holes);
+    }
+    let memory = parts.memory();
+    if parts.text.capacity() > SPARE_TEXT || memory - parts.text.capacity() > SPARE_HOLES {
+        return;
+    }
+    parts.text.clear();
+    parts.beside = 0;
+    parts.charged = 0;
+    SPARE.with(|spare| {
+        let mut spare = spare.borrow_mut();
+        if spare.parts.len() < SPARE_MAX && spare.bytes + memory <= SPARE_ALL {
+            spare.bytes += memory;
+            spare.parts.push(parts);
+        }
+    });
+}
+
+#[inline(never)]
+fn keep_holes(holes: &mut Vec<Hole>) {
+    for hole in holes.drain(..) {
+        if let ConstValue::Rendered(rendered) = hole.value {
+            keep_spare(rendered.0);
+        }
+    }
+}
+
+impl ConstValue {
+    /// Writes the value as JSON.
+    ///
+    /// The same text as [`json::to_vec`], but a [`Rendered`] value is copied
+    /// rather than read again.
+    pub fn write_json(&self, out: &mut Vec<u8>) {
+        match self {
+            ConstValue::Null => out.extend_from_slice(b"null"),
+            ConstValue::Boolean(true) => out.extend_from_slice(b"true"),
+            ConstValue::Boolean(false) => out.extend_from_slice(b"false"),
+            ConstValue::Number(number) => {
+                number.with_text(|text| json::write_raw(out, text.as_bytes()));
+            }
+            ConstValue::String(text) => json::write_str(out, text),
+            ConstValue::Enum(name) => json::write_str(out, name),
+            ConstValue::Binary(bytes) => json::write_list(out, bytes.iter(), |out, byte| {
+                json::write_uint(out, u64::from(*byte));
+            }),
+            ConstValue::Rendered(rendered) => rendered.write_to(out),
+            ConstValue::List(items) => {
+                json::write_list(out, items, |out, item| item.write_json(out));
+            }
+            ConstValue::Object(fields) => json::write_object(out, fields),
+        }
+    }
+
+    /// The value as JSON between `before` and `after`. When the text is long,
+    /// this does not copy it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn into_json_between(self, before: Cow<'_, [u8]>, after: &[u8]) -> Vec<u8> {
+        match self {
+            ConstValue::Rendered(rendered) => rendered.into_text(before, after),
+            value => {
+                let mut out = before.into_owned();
+                value.write_json(&mut out);
+                out.extend_from_slice(after);
+                out
+            }
+        }
+    }
+
+    fn write_json_to(&self, out: &mut impl Output) {
+        match self {
+            ConstValue::Rendered(rendered) => rendered.write_to(out),
+            value => value.write_json(out.short()),
+        }
+    }
+
+    /// About how long the JSON is, when that is known without writing it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn json_size_hint(&self) -> usize {
+        match self {
+            ConstValue::Rendered(rendered) => rendered.len(),
+            _ => 0,
+        }
+    }
+
+    /// How long the JSON is, about: what is escaped in a string, and most numbers,
+    /// take a little more.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn json_len(&self) -> usize {
+        match self {
+            ConstValue::Null | ConstValue::Boolean(_) => 4,
+            ConstValue::Number(_) => 1,
+            ConstValue::String(text) => text.len() + 2,
+            ConstValue::Enum(name) => name.len() + 2,
+            ConstValue::Binary(bytes) => 2 + 2 * bytes.len(),
+            ConstValue::Rendered(rendered) => rendered.len(),
+            ConstValue::List(items) => {
+                2 + items.len() + items.iter().map(Self::json_len).sum::<usize>()
+            }
+            ConstValue::Object(fields) => {
+                let fields = fields.iter();
+                2 + fields
+                    .map(|(name, value)| name.len() + 4 + value.json_len())
+                    .sum::<usize>()
+            }
+        }
+    }
+
+    /// Takes how much of the text was not noted, as [`JsonWriter::uncharged`] is,
+    /// and forgets what was. The value may become part of another response.
+    #[doc(hidden)]
+    pub fn take_uncharged(&mut self) -> usize {
+        match self {
+            ConstValue::Rendered(Rendered(parts)) => parts
+                .len()
+                .saturating_sub(std::mem::take(&mut parts.charged)),
+            // The one around the fields of the operation.
+            ConstValue::Object(fields) => {
+                let fields = fields.iter_mut();
+                2 + fields
+                    .map(|(name, value)| name.len() + 4 + value.take_uncharged())
+                    .sum::<usize>()
+            }
+            _ => 0,
+        }
+    }
+
+    /// The value as a tree, without any [`Rendered`] in it.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Rendered::to_value`].
+    pub fn into_tree(self) -> json::Result<ConstValue> {
+        Ok(match self {
+            ConstValue::Rendered(rendered) => rendered.to_value()?,
+            ConstValue::List(items) => ConstValue::List(
+                items
+                    .into_iter()
+                    .map(ConstValue::into_tree)
+                    .collect::<json::Result<_>>()?,
+            ),
+            ConstValue::Object(fields) => ConstValue::Object(
+                fields
+                    .into_iter()
+                    .map(|(name, value): (Name, _)| Ok((name, value.into_tree()?)))
+                    .collect::<json::Result<_>>()?,
+            ),
+            value => value,
+        })
+    }
+}
+
+/// Hands what one deserializer reads straight to a serializer.
+struct Transcoder<S>(S);
+
+/// The same for a value inside a list or an object, whose serializer only takes
+/// it whole.
+struct Transcode<D>(Cell<Option<D>>);
+
+impl<'de, D: Deserializer<'de>> Serialize for Transcode<D> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0
+            .take()
+            .ok_or_else(|| S::Error::custom("a value can only be read once"))?
+            .deserialize_any(Transcoder(serializer))
+            .map_err(S::Error::custom)?
+    }
+}
+
+/// Reads one item of a list into the serializer of the list.
+struct Item<'s, S>(&'s mut S);
+
+impl<'de, S: SerializeSeq> DeserializeSeed<'de> for Item<'_, S> {
+    type Value = Result<(), S::Error>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        Ok(self
+            .0
+            .serialize_element(&Transcode(Cell::new(Some(deserializer)))))
+    }
+}
+
+/// Reads one field's name into the serializer of the object.
+struct FieldName<'s, S>(&'s mut S);
+
+impl<'de, S: SerializeMap> DeserializeSeed<'de> for FieldName<'_, S> {
+    type Value = Result<(), S::Error>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'de, S: SerializeMap> Visitor<'de> for FieldName<'_, S> {
+    type Value = Result<(), S::Error>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the name of a field")
+    }
+
+    fn visit_str<E>(self, name: &str) -> Result<Self::Value, E> {
+        Ok(self.0.serialize_key(name))
+    }
+}
+
+/// Reads one field's value into the serializer of the object.
+struct Entry<'s, S>(&'s mut S);
+
+impl<'de, S: SerializeMap> DeserializeSeed<'de> for Entry<'_, S> {
+    type Value = Result<(), S::Error>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        Ok(self
+            .0
+            .serialize_value(&Transcode(Cell::new(Some(deserializer)))))
+    }
+}
+
+impl<'de, S: Serializer> Visitor<'de> for Transcoder<S> {
+    type Value = Result<S::Ok, S::Error>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(self.0.serialize_none())
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(self.0.serialize_bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(self.0.serialize_i64(value))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(self.0.serialize_u64(value))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+        Ok(self.0.serialize_f64(value))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(self.0.serialize_str(value))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Self::Value, A::Error> {
+        let mut seq = match self.0.serialize_seq(items.size_hint()) {
+            Ok(seq) => seq,
+            Err(err) => return Ok(Err(err)),
+        };
+        while let Some(written) = items.next_element_seed(Item(&mut seq))? {
+            written.map_err(A::Error::custom)?;
+        }
+        Ok(seq.end())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+        let mut map = match self.0.serialize_map(fields.size_hint()) {
+            Ok(map) => map,
+            Err(err) => return Ok(Err(err)),
+        };
+        while let Some(written) = fields.next_key_seed(FieldName(&mut map))? {
+            written.map_err(A::Error::custom)?;
+            fields
+                .next_value_seed(Entry(&mut map))?
+                .map_err(A::Error::custom)?;
+        }
+        Ok(map.end())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn text_is_charged_once_where_it_moves_and_each_time_it_is_copied() {
+        use super::JsonWriter;
+
+        let long = "a".repeat(super::COPY_MAX);
+        for text in ["short", &long] {
+            let len = text.len() + 2;
+            let mut inner = JsonWriter::default();
+            inner.string(text);
+            assert_eq!(inner.uncharged(), len);
+            inner.charge();
+            inner.raw(" ");
+            assert_eq!(inner.uncharged(), 1);
+            let to = inner.mark();
+
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            out.copy(&mut inner, super::Mark::default(), to);
+            assert_eq!(out.uncharged(), 2);
+            out.copy(&mut inner, super::Mark::default(), to);
+            assert_eq!(out.uncharged(), len + 3);
+
+            // The value is beside if it is long, and goes with the text around it.
+            inner.charge();
+            out.charge();
+            let before = out.mark();
+            out.put(inner.finish());
+            assert_eq!(out.uncharged(), 0);
+            assert_eq!(out.0.len(), 3 * (len + 1) + 1);
+            let mut other = JsonWriter::default();
+            let after = out.mark();
+            other.copy(&mut out, before, after);
+            assert_eq!((other.0.len(), other.uncharged()), (len + 1, 0));
+            other.copy(&mut out, before, after);
+            other.copy(&mut out, before, after);
+            other.copy(&mut out, before, after);
+            assert_eq!(other.uncharged(), 4 * (len + 1) - (3 * (len + 1) + 1));
+
+            let part = other.split_off(super::Mark::default());
+            assert_eq!((part.0.len(), other.0.len()), (4 * (len + 1), 0));
+            out.rollback(before);
+            assert_eq!(out.0.len(), 2 * (len + 1) + 1);
+            let mut value = part.finish();
+            assert_eq!(value.take_uncharged(), len);
+            assert_eq!(value.take_uncharged(), 4 * (len + 1));
+            let mut json = Vec::new();
+            value.write_json(&mut json);
+            assert_eq!(value.json_len(), json.len());
+        }
+    }
+
+    use serde::Serialize;
+
+    use super::*;
+
+    fn written(write: impl FnOnce(&mut JsonWriter)) -> String {
+        let mut writer = JsonWriter::default();
+        write(&mut writer);
+        let mut out = Vec::new();
+        writer.finish().write_json(&mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn what_is_split_off_takes_its_values_along() {
+        let long = |byte: &str| {
+            let mut writer = JsonWriter::default();
+            writer.string(&byte.repeat(COPY_MAX));
+            writer.finish()
+        };
+        let mut before = JsonWriter::default();
+        before.raw("[");
+        before.put(long("a"));
+        let mark = before.mark();
+        before.raw(",");
+        before.put(long("b"));
+        let mut after = before.split_off(mark);
+        after.raw("]");
+        assert_eq!(before.0.0.holes.len(), 1);
+        assert_eq!(after.0.0.holes.len(), 1);
+
+        let mut out = Vec::new();
+        before.finish().write_json(&mut out);
+        after.finish().write_json(&mut out);
+        let expected = format!(
+            "[\"{}\",\"{}\"]",
+            "a".repeat(COPY_MAX),
+            "b".repeat(COPY_MAX)
+        );
+        assert_eq!(String::from_utf8(out).unwrap(), expected);
+    }
+
+    #[test]
+    fn strings_are_escaped_wherever_it_is_needed() {
+        for len in 0..40 {
+            for special in [
+                "\"", "\\", "\n", "\u{0}", "\u{1f}", "\u{7f}", "\u{2028}", "é", "🌍",
+            ] {
+                for at in 0..=len {
+                    let text = format!("{}{special}{}", "a".repeat(at), "b".repeat(len - at));
+                    assert_eq!(
+                        written(|out| out.string(&text)),
+                        serde_json::to_string(&text).unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn numbers_come_back_as_they_were() {
+        for number in [-9.885121999999999, 0.1, 1.0, 1e300, f64::MIN_POSITIVE] {
+            let ConstValue::Rendered(rendered) = ({
+                let mut out = JsonWriter::default();
+                out.float(number).unwrap();
+                out.finish()
+            }) else {
+                unreachable!()
+            };
+            assert_eq!(rendered.to_value().ok(), ConstValue::from_f64(number));
+            assert_eq!(
+                serde_json::to_string(&rendered).unwrap(),
+                serde_json::to_string(&number).unwrap()
+            );
+        }
+        for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(written(|out| assert!(out.float(number).is_err())), "");
+            assert_eq!(written(|out| assert!(out.serialize(&number).is_err())), "");
+            assert!(crate::to_value(vec![number]).is_err());
+        }
+        assert_eq!(written(|out| out.int(i64::MIN)), i64::MIN.to_string());
+        assert_eq!(written(|out| out.uint(u64::MAX)), u64::MAX.to_string());
+    }
+
+    #[test]
+    fn what_did_not_work_out_is_taken_back() {
+        let text = written(|out| {
+            out.raw("[");
+            let hole = out.hole();
+            out.fill(hole, ConstValue::from("kept"));
+            let mark = out.mark();
+            out.raw(",[");
+            out.hole();
+            out.rollback(mark);
+            out.raw("]");
+        });
+        assert_eq!(text, r#"["kept"]"#);
+    }
+
+    #[test]
+    fn a_thread_keeps_a_bounded_amount_of_memory() {
+        let kept = || SPARE.with(|spare| spare.borrow().parts.len());
+        let bytes = || SPARE.with(|spare| spare.borrow().bytes);
+        let put = |make: &dyn Fn() -> JsonWriter| {
+            let mut inner = make();
+            inner.raw("1");
+            let mut out = JsonWriter::default();
+            out.put(inner.finish());
+            assert_eq!(out.len(), 1);
+        };
+        // A thread of its own has no buffers yet.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Little text in a lot of memory.
+                put(&|| JsonWriter::with_capacity(SPARE_TEXT + 1));
+                put(&|| {
+                    let mut inner = JsonWriter::default();
+                    inner.reserve_holes(SPARE_HOLES / size_of::<Hole>() + 1);
+                    inner
+                });
+                assert_eq!(kept(), 0);
+
+                put(&|| JsonWriter::with_capacity(SPARE_TEXT));
+                assert_eq!(kept(), 1);
+
+                for _ in 0..2 * SPARE_MAX {
+                    put(&JsonWriter::default);
+                }
+                assert_eq!(kept(), SPARE_MAX);
+
+                // Many that are large are too much together.
+                let large: Vec<_> = (0..SPARE_MAX)
+                    .map(|_| JsonWriter::with_capacity(SPARE_TEXT))
+                    .collect();
+                assert_eq!((kept(), bytes()), (0, 0));
+                large.into_iter().for_each(JsonWriter::keep_memory);
+                assert_eq!(kept(), SPARE_ALL / SPARE_TEXT);
+                assert_eq!(bytes(), SPARE_ALL);
+            });
+        });
+    }
+
+    #[test]
+    fn what_is_beside_a_text_is_kept_with_it() {
+        let kept = || SPARE.with(|spare| spare.borrow().parts.len());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut outer = JsonWriter::default();
+                for _ in 0..3 {
+                    let mut inner = JsonWriter::default();
+                    inner.raw(&"1".repeat(COPY_MAX + 1));
+                    outer.put(inner.finish());
+                }
+                assert_eq!((outer.len(), kept()), (0, 0));
+                outer.keep_memory();
+                assert_eq!(kept(), 4);
+                assert!(JsonWriter::with_capacity(0).is_empty());
+                assert_eq!(kept(), 3);
+            });
+        });
+    }
+
+    #[test]
+    fn equals_the_tree_it_stands_for() {
+        let tree: ConstValue =
+            serde_json::from_str(r#"{"a":[1,-2,2.5,null,true],"b":{"c":"x\ny"}}"#).unwrap();
+        let mut out = JsonWriter::default();
+        out.value(&tree);
+        let rendered = out.finish();
+        assert_eq!(rendered, tree);
+        assert_eq!(tree, rendered);
+        assert_eq!(rendered.to_string(), tree.to_string());
+        assert_ne!(rendered, ConstValue::Null);
+        assert_eq!(rendered.into_tree().unwrap(), tree);
+    }
+
+    #[test]
+    fn as_graphql_like_the_tree() {
+        for json in [
+            "null",
+            "[]",
+            "{}",
+            "[[],{},[null]]",
+            r#"{"a":{"b":[1,-1,0.5,1e300,-0.0,18446744073709551615]},"c":[true,false]}"#,
+            r#""a \"quote\", \\, \u0001, \n and é \ud83c\udf0d""#,
+            r#"{"with \"quote\"":""}"#,
+        ] {
+            let tree: ConstValue = serde_json::from_str(json).unwrap();
+            let rendered = Rendered::from_json(json).unwrap();
+            assert_eq!(rendered.to_string(), tree.to_string());
+            // Also what is beside the text.
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            let hole = out.hole();
+            out.fill(hole, rendered.into());
+            out.raw(",1]");
+            assert_eq!(out.finish().to_string(), format!("[{tree}, 1]"));
+        }
+    }
+
+    #[test]
+    fn text_that_cannot_be_read_is_not_null() {
+        let nested = |depth: usize| {
+            let mut out = JsonWriter::default();
+            out.raw(&"[".repeat(depth));
+            out.raw(&"]".repeat(depth));
+            out.finish()
+        };
+        let broken = {
+            let mut out = JsonWriter::default();
+            out.raw("oops");
+            out.finish()
+        };
+        assert!(nested(json::MAX_DEPTH).into_tree().is_ok());
+        let deep = nested(json::MAX_DEPTH + 1);
+        for (value, kind) in [
+            (&deep, json::ErrorKind::TooDeep),
+            (&broken, json::ErrorKind::Syntax),
+        ] {
+            let ConstValue::Rendered(rendered) = value else {
+                unreachable!()
+            };
+            assert_eq!(rendered.to_value().unwrap_err().kind(), kind);
+            // Also when it is inside another value.
+            let list = ConstValue::List(vec![value.clone()]);
+            assert_eq!(list.clone().into_tree().unwrap_err().kind(), kind);
+            assert!(crate::Value::try_from(list).is_err());
+            assert!(crate::from_value::<Option<ConstValue>>(value.clone()).is_err());
+
+            assert_ne!(*value, ConstValue::Null);
+            assert_eq!(*value, value.clone());
+            let text = value.to_string();
+            assert_ne!(text, "null");
+            assert_eq!(format!("{rendered:?}"), text);
+        }
+        assert_ne!(deep, broken);
+        assert_eq!(broken.to_string(), "oops");
+    }
+
+    #[test]
+    fn json_is_kept_as_it_is() {
+        #[derive(Serialize)]
+        struct Outer {
+            inner: Vec<Rendered>,
+        }
+
+        let json = " {\"a\" : [1.50, 1E2,\t\"\\u0041\"] } ";
+        let rendered = Rendered::from_json(json).unwrap();
+        assert_eq!(written(|out| out.put(rendered.clone().into())), json);
+
+        let value = crate::to_value(Outer {
+            inner: vec![rendered.clone()],
+        })
+        .unwrap();
+        let mut out = Vec::new();
+        value.write_json(&mut out);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{{\"inner\":[{json}]}}")
+        );
+        // The next value is not taken for it.
+        assert_eq!(crate::to_value(1).unwrap(), ConstValue::from(1));
+
+        // Other serializers get the values.
+        let values = r#"{"a":[1.5,100.0,"A"]}"#;
+        assert_eq!(serde_json::to_string(&rendered).unwrap(), values);
+        assert_eq!(json::to_string(&rendered).unwrap(), values);
+
+        for json in ["", "{", "1 2", "secret", "[1e999]"] {
+            assert!(Rendered::from_json(json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn numbers_inside_serialize_as_numbers() {
+        let json = r#"{"a":[1.5,-0.25,18446744073709551615],"b":{"c":2.5}}"#;
+        let mut out = JsonWriter::default();
+        out.raw(json);
+        let rendered = out.finish();
+        assert_eq!(serde_json::to_string(&rendered).unwrap(), json);
+        assert_eq!(
+            rendered.into_tree().unwrap(),
+            serde_json::from_str::<ConstValue>(json).unwrap()
+        );
+    }
+}

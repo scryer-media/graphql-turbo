@@ -1,11 +1,12 @@
-use async_graphql_parser::types::BaseType;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use crate::{
     Positioned, QueryPathSegment,
     context::QueryPathNode,
     parser::types::VariableDefinition,
     validation::{
-        utils::is_valid_input_value,
+        utils::{Input, is_valid_input_value},
         visitor::{Visitor, VisitorContext},
     },
 };
@@ -18,31 +19,26 @@ impl<'a> Visitor<'a> for DefaultValuesOfCorrectType {
         ctx: &mut VisitorContext<'a>,
         variable_definition: &'a Positioned<VariableDefinition>,
     ) {
-        if let BaseType::Named(vtype_name) = &variable_definition.node.var_type.node.base
-            && !ctx.registry.types.contains_key(vtype_name.as_str())
-        {
-            ctx.report_error(
-                vec![variable_definition.pos],
-                format!(r#"Unknown type "{}""#, vtype_name),
-            );
-            return;
-        }
-
         if let Some(value) = &variable_definition.node.default_value
             && let Some(reason) = is_valid_input_value(
                 ctx.registry,
+                None,
+                ctx.values,
                 &variable_definition.node.var_type.to_string(),
-                &value.node,
+                ctx.registry
+                    .concrete_type_by_parsed_type(&variable_definition.node.var_type.node),
+                Input::Const(&value.node),
                 QueryPathNode {
                     parent: None,
                     segment: QueryPathSegment::Name(&variable_definition.node.name.node),
                 },
             )
         {
-            ctx.report_error(
-                vec![variable_definition.pos],
-                format!("Invalid default value for argument: {}", reason),
-            )
+            ctx.report_value(
+                variable_definition.pos,
+                "Invalid default value for argument:",
+                reason,
+            );
         }
     }
 }

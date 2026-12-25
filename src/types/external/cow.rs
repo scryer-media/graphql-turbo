@@ -1,33 +1,48 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::borrow::Cow;
 
-use async_graphql_parser::types::Field;
+use crate::{
+    Output, OutputType, registry,
+    resolver_utils::{Returned, View},
+};
 
-use crate::{ContextSelectionSet, OutputType, Positioned, ServerResult, Value, registry};
-
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl<T> OutputType for Cow<'_, T>
 where
     T: OutputType + ToOwned + ?Sized,
-    <T as ToOwned>::Owned: Send + Sync,
+    <T as ToOwned>::Owned: Output,
 {
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         <T as OutputType>::create_type_info(registry)
-    }
-
-    async fn resolve(
-        &self,
-        ctx: &ContextSelectionSet<'_>,
-        field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        self.as_ref().resolve(ctx, field).await
     }
 }
 
-#[cfg(test)]
+impl<T> Output for Cow<'_, T>
+where
+    T: Output + ToOwned + ?Sized,
+    <T as ToOwned>::Owned: Output,
+{
+    fn view(&self) -> View<'_> {
+        self.as_ref().view()
+    }
+
+    fn into_returned<'a>(self) -> Returned<'a>
+    where
+        Self: 'a,
+    {
+        match self {
+            Self::Borrowed(value) => Returned::view(value.view()),
+            Self::Owned(value) => value.into_returned(),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "resolvers"))]
 mod test {
     use std::borrow::Cow;
 
@@ -81,7 +96,8 @@ mod test {
             },
             EmptyMutation,
             EmptySubscription,
-        );
+        )
+        .unwrap();
 
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,

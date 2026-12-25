@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #![allow(unused_variables)]
 #![allow(clippy::diverging_sub_expression)]
 #![allow(dead_code)]
@@ -383,7 +386,7 @@ where
     V: Visitor<'a> + 'a,
     F: Fn() -> V,
 {
-    let schema = TEST_HARNESS.get_or_init(|| Schema::new(Query, Mutation, Subscription));
+    let schema = TEST_HARNESS.get_or_init(|| Schema::new(Query, Mutation, Subscription).unwrap());
     let registry = &schema.0.env.registry;
     let mut ctx = VisitorContext::new(registry, doc, None, None);
     let mut visitor = factory();

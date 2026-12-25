@@ -1,28 +1,28 @@
-use std::str::FromStr;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use chrono::Duration;
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{DurationError, types::duration::signed_duration};
 
-/// Implement the Duration scalar
-///
-/// The input/output is a string in ISO8601 format.
-#[Scalar(
-    internal,
-    name = "Duration",
-    specified_by_url = "https://en.wikipedia.org/wiki/ISO_8601#Durations"
-)]
-impl ScalarType for Duration {
-    fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
-            Value::String(s) => Ok(Duration::from_std(std::time::Duration::from(
-                iso8601::Duration::from_str(s)?,
-            ))?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
-    }
+/// If it is not negative.
+impl TryFrom<Duration> for crate::Duration {
+    type Error = DurationError;
 
-    fn to_value(&self) -> Value {
-        Value::String(self.to_string())
+    fn try_from(value: Duration) -> Result<Self, Self::Error> {
+        value
+            .to_std()
+            .map(Self)
+            .map_err(|_| DurationError::Negative)
     }
 }
+
+impl TryFrom<crate::Duration> for Duration {
+    type Error = DurationError;
+
+    fn try_from(value: crate::Duration) -> Result<Self, Self::Error> {
+        Self::from_std(value.0).map_err(|_| DurationError::OutOfRange)
+    }
+}
+
+signed_duration!(Duration);

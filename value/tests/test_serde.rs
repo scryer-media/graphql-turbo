@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{collections::BTreeMap, fmt::Debug};
 
-use async_graphql_value::*;
 use bytes::Bytes;
+use graphql_turbo_value::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 fn test_value<T: Serialize + DeserializeOwned + Clone + PartialEq + Debug>(value: T) {
@@ -70,7 +73,6 @@ fn test_binary() {
 #[cfg(feature = "raw_value")]
 #[test]
 fn test_raw_value() {
-    use indexmap::IndexMap;
     use serde_json::value::RawValue;
 
     #[derive(Serialize)]
@@ -83,25 +85,47 @@ fn test_raw_value() {
     };
 
     let value = to_value(&object).unwrap();
+    let ConstValue::Object(fields) = &value else {
+        panic!("expected an object, got {value:?}");
+    };
+    assert!(matches!(fields.get("field"), Some(ConstValue::Rendered(_))));
     assert_eq!(
-        value,
-        ConstValue::Object({
-            let mut map = IndexMap::default();
-            map.insert(
-                Name::new("field"),
-                ConstValue::Object({
-                    let mut map = IndexMap::default();
-                    map.insert(
-                        Name::new(RAW_VALUE_TOKEN),
-                        ConstValue::String("[0, 1, 2]".into()),
-                    );
-                    map
-                }),
-            );
-            map
-        })
+        fields.get("field"),
+        Some(&ConstValue::List(vec![0.into(), 1.into(), 2.into()]))
     );
 
-    let value = serde_json::to_string(&value).unwrap();
-    assert_eq!(value, r#"{"field":[0, 1, 2]}"#);
+    let mut json = Vec::new();
+    value.write_json(&mut json);
+    assert_eq!(json, br#"{"field":[0, 1, 2]}"#);
+}
+
+#[test]
+fn test_numbers() {
+    let json = r#"{"latitude": 12.34, "count": 5, "negative": -0.5}"#;
+    let expected = [
+        ("latitude", Number::from_f64(12.34).unwrap()),
+        ("count", 5.into()),
+        ("negative", Number::from_f64(-0.5).unwrap()),
+    ];
+
+    let value: ConstValue = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        value,
+        expected
+            .map(|(name, number)| (Name::new(name), ConstValue::Number(number)))
+            .into_iter()
+            .collect::<graphql_turbo_value::hash::IndexMap<_, _>>()
+            .into()
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(json).unwrap(),
+        value.clone().into_value().unwrap()
+    );
+    assert_eq!(to_value(&value).unwrap(), value);
+}
+
+#[test]
+fn strings_are_displayed_as_graphql() {
+    let value = ConstValue::from("a\"\\\n\r\t\u{1f}\u{7f}\u{9f}é");
+    assert_eq!(value.to_string(), r#""a\"\\\n\r\t\u001f\u007f\u009fé""#);
 }

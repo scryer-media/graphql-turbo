@@ -1,7 +1,11 @@
-use std::collections::HashSet;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#[cfg(feature = "resolvers")]
+use crate::registry::is_visible;
 use crate::{
-    Object,
+    Context, Object,
+    hash::HashSet,
     model::{__Directive, __Type},
     registry,
 };
@@ -25,33 +29,20 @@ impl<'a> __Schema<'a> {
 /// points for query, mutation, and subscription operations.
 #[Object(internal, name = "__Schema")]
 impl<'a> __Schema<'a> {
-    /// description of __Schema for newer graphiql introspection schema
-    /// requirements
-    async fn description(&self) -> String {
-        String::from(
-            "A GraphQL Schema defines the capabilities of a GraphQL server. It exposes all available types and directives on the server, as well as the entry points for query, mutation, and subscription operations.",
-        )
+    /// The description of this schema.
+    async fn description(&self) -> Option<&'a str> {
+        self.registry.description.as_deref()
     }
 
     /// A list of all types supported by this server.
     async fn types(&self) -> Vec<__Type<'a>> {
-        let mut types: Vec<_> = self
-            .registry
+        // They are in the order of their names, as are the directives.
+        self.registry
             .types
             .values()
-            .filter_map(|ty| {
-                if self.visible_types.contains(ty.name()) {
-                    Some((
-                        ty.name(),
-                        __Type::new_simple(self.registry, self.visible_types, ty),
-                    ))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        types.sort_by(|a, b| a.0.cmp(b.0));
-        types.into_iter().map(|(_, ty)| ty).collect()
+            .filter(|ty| self.visible_types.contains(ty.name()))
+            .map(|ty| __Type::new_simple(self.registry, self.visible_types, ty))
+            .collect()
     }
 
     /// The type that query operations will be rooted at.
@@ -69,7 +60,7 @@ impl<'a> __Schema<'a> {
     #[inline]
     async fn mutation_type(&self) -> Option<__Type<'a>> {
         self.registry.mutation_type.as_ref().and_then(|ty| {
-            if self.visible_types.contains(ty.as_str()) {
+            if self.visible_types.contains(ty.as_ref()) {
                 Some(__Type::new_simple(
                     self.registry,
                     self.visible_types,
@@ -86,7 +77,7 @@ impl<'a> __Schema<'a> {
     #[inline]
     async fn subscription_type(&self) -> Option<__Type<'a>> {
         self.registry.subscription_type.as_ref().and_then(|ty| {
-            if self.visible_types.contains(ty.as_str()) {
+            if self.visible_types.contains(ty.as_ref()) {
                 Some(__Type::new_simple(
                     self.registry,
                     self.visible_types,
@@ -99,18 +90,21 @@ impl<'a> __Schema<'a> {
     }
 
     /// A list of all directives supported by this server.
-    async fn directives(&self) -> Vec<__Directive<'a>> {
-        let mut directives: Vec<_> = self
-            .registry
+    async fn directives(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(default = false)] include_deprecated: bool,
+    ) -> Vec<__Directive<'a>> {
+        self.registry
             .directives
             .values()
+            .filter(|directive| include_deprecated || !directive.deprecation.is_deprecated())
+            .filter(|directive| is_visible(ctx, &directive.visible))
             .map(|directive| __Directive {
                 registry: self.registry,
                 visible_types: self.visible_types,
                 directive,
             })
-            .collect();
-        directives.sort_by(|a, b| a.directive.name.cmp(&b.directive.name));
-        directives
+            .collect()
     }
 }

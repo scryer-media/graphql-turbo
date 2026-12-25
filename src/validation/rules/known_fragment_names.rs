@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use crate::{
     Positioned,
     parser::types::FragmentSpread,
@@ -13,12 +16,12 @@ impl<'a> Visitor<'a> for KnownFragmentNames {
         ctx: &mut VisitorContext<'a>,
         fragment_spread: &'a Positioned<FragmentSpread>,
     ) {
-        if !ctx.is_known_fragment(&fragment_spread.node.fragment_name.node) {
+        if ctx.spread.is_none() {
             ctx.report_error(
                 vec![fragment_spread.pos],
                 format!(
                     r#"Unknown fragment: "{}""#,
-                    fragment_spread.node.fragment_name.node
+                    crate::echo(&fragment_spread.node.fragment_name.node)
                 ),
             );
         }

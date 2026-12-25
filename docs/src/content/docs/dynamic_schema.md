@@ -1,0 +1,84 @@
+---
+title: Dynamic schemas
+---
+
+The macros make a schema from Rust types. If the types are only known when the program runs, for example because they come from the tables of a database, build the schema from values. This needs the feature `dynamic-schema`.
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{Value, dynamic::*, value};
+
+struct Book {
+    title: String,
+}
+
+# #[tokio::main]
+# async fn main() {
+let book = Object::new("Book").field(Field::new(
+    "title",
+    TypeRef::named_nn(TypeRef::STRING),
+    |ctx| {
+        FieldFuture::new(async move {
+            let book = ctx.parent_value.try_downcast_ref::<Book>()?;
+            Ok(Some(Value::from(book.title.clone())))
+        })
+    },
+));
+
+let query = Object::new("Query").field(
+    Field::new("books", TypeRef::named_nn_list_nn("Book"), |ctx| {
+        FieldFuture::new(async move {
+            let first = ctx.args.try_get("first")?.i64()?;
+            let books = (1..=first).map(|n| Book { title: format!("Volume {n}") });
+            Ok(Some(FieldValue::list(books.map(FieldValue::owned_any))))
+        })
+    })
+    .argument(InputValue::new("first", TypeRef::named_nn(TypeRef::INT))),
+);
+
+let schema = Schema::build("Query", None, None)
+    .register(book)
+    .register(query)
+    .finish()
+    .unwrap();
+
+let response = schema.execute("{ books(first: 2) { title } }").await;
+assert_eq!(
+    response.data,
+    value!({ "books": [{ "title": "Volume 1" }, { "title": "Volume 2" }] })
+);
+# }
+```
+
+## Types
+
+`Object`, `InputObject`, `Enum`, `Interface`, `Union`, `Scalar` and `Subscription` are builders, and `register` adds each to the schema. The names of the operation types go to `Schema::build`. `finish` checks the whole, and returns a `SchemaError` that says what is wrong.
+
+`TypeRef` names a type, with or without `null` and lists:
+
+| | |
+| --- | --- |
+| `TypeRef::named("Book")` | `Book` |
+| `TypeRef::named_nn("Book")` | `Book!` |
+| `TypeRef::named_list("Book")` | `[Book]` |
+| `TypeRef::named_nn_list("Book")` | `[Book!]` |
+| `TypeRef::named_list_nn("Book")` | `[Book]!` |
+| `TypeRef::named_nn_list_nn("Book")` | `[Book!]!` |
+
+`TypeRef::INT`, `FLOAT`, `STRING`, `BOOLEAN` and `ID` are the scalars of GraphQL. The [others of the library](scalars.md), such as `TypeRef::DATE_TIME`, need no scalar to be registered either.
+
+## Values
+
+A resolver returns a `FieldValue`:
+
+- `FieldValue::value` for a scalar or an enum. A `Value` converts by itself.
+- `FieldValue::owned_any` or `borrowed_any` for an object, with any Rust value. The fields of the object find it in `ctx.parent_value`.
+- `FieldValue::list` for a list.
+- `with_type("Book")` on one of these, where the field has an interface or a union.
+- `None` for `null`.
+
+`ctx.args` has the arguments, with the defaults filled in. `ResolverContext` also is a [`Context`](context.md), so `ctx.data` and `ctx.look_ahead` are there.
+
+## What is the same
+
+[Extensions](extensions.md), [limits](limits.md), [persisted queries](persisted_queries.md), [uploads](query_and_mutation.md#file-uploads) and the integrations take a dynamic schema like any other. `Schema::execute` takes a request, and `Request::root_value` gives the fields of the operation type a parent.

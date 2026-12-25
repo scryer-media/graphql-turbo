@@ -1,4 +1,9 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
 
 #[tokio::test]
 async fn test_flatten() {
@@ -31,7 +36,7 @@ async fn test_flatten() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ __type(name: \"B\") { fields { name } } }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -78,7 +83,7 @@ async fn test_non_async_resolvers() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let res = schema
         .execute(Request::from("{ a b(v: 2) c }").data(40i32))
         .await
@@ -126,7 +131,7 @@ async fn test_flatten_with_context() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ __type(name: \"B\") { fields { name } } }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -168,7 +173,7 @@ async fn test_object_process_with_field() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ test(processedArg: \"smol\") }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -213,7 +218,8 @@ async fn ignore_name_conflicts() {
         EmptySubscription,
         ["MyObj"],
     )
-    .finish();
+    .finish()
+    .unwrap();
 
     let query = r#"
     {
@@ -232,7 +238,7 @@ async fn ignore_name_conflicts() {
 
 #[tokio::test]
 async fn test_impl_dyn_trait() {
-    use async_graphql::*;
+    use graphql_turbo::*;
 
     trait MyTrait: Send + Sync {
         fn name(&self) -> &str;
@@ -266,7 +272,7 @@ async fn test_impl_dyn_trait() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let res = schema
         .execute("{ objs { name } }")
@@ -302,7 +308,7 @@ async fn test_optional_output_with_try() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let res = schema
         .execute(Request::from("{ obj }").data(B { some: Some(true) }))
@@ -328,5 +334,60 @@ async fn test_optional_output_with_try() {
         value!({
             "obj": null,
         })
+    );
+}
+
+/// The macro does not read the body of a method, so what is only allowed at the start of
+/// one has to stay there.
+#[tokio::test]
+async fn attributes_in_the_body_of_a_method() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn later(&self) -> i32 {
+            #![allow(unused_variables)]
+            let unused = 1;
+            std::future::ready(2).await
+        }
+
+        fn at_once(&self) -> i32 {
+            #![allow(unused_variables)]
+            let unused = 1;
+            3
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let data = schema.execute("{ later atOnce }").await.into_result();
+    assert_eq!(data.unwrap().data, value!({ "later": 2, "atOnce": 3 }));
+}
+
+#[tokio::test]
+async fn all_fields_are_those_of_a_flattened_object() {
+    #[derive(SimpleObject)]
+    struct Inner {
+        a: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(flatten)]
+        async fn inner(&self) -> Inner {
+            Inner { a: 100 }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    assert_eq!(
+        schema
+            .execute("{ __typename a }")
+            .await
+            .into_result()
+            .unwrap()
+            .data,
+        value!({ "__typename": "Query", "a": 100 })
     );
 }

@@ -1,6 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use std::{sync::Arc, time::Duration};
 
-use async_graphql::*;
+use graphql_turbo::*;
 use tokio::sync::Mutex;
 
 #[tokio::test]
@@ -36,7 +41,8 @@ pub async fn test_root_mutation_execution_order() {
     let list = List::default();
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .data(list.clone())
-        .finish();
+        .finish()
+        .unwrap();
     schema.execute("mutation { append1 append2 }").await;
     assert_eq!(&*list.lock().await, &[1, 2]);
 }
@@ -61,7 +67,7 @@ pub async fn test_mutation_fragment() {
         }
     }
 
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
     let resp = schema
         .execute(
             r#"
@@ -126,7 +132,8 @@ pub async fn test_serial_object() {
     let list = List::default();
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .data(list.clone())
-        .finish();
+        .finish()
+        .unwrap();
     schema.execute("mutation { obj { append1 append2 } }").await;
     assert_eq!(&*list.lock().await, &[1, 2]);
 }
@@ -177,7 +184,8 @@ pub async fn test_serial_simple_object() {
     let list = List::default();
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .data(list.clone())
-        .finish();
+        .finish()
+        .unwrap();
     schema.execute("mutation { obj { append1 append2 } }").await;
     assert_eq!(&*list.lock().await, &[1, 2]);
 }
@@ -245,9 +253,72 @@ pub async fn test_serial_merged_object() {
     let list = List::default();
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .data(list.clone())
-        .finish();
+        .finish()
+        .unwrap();
     schema
         .execute("mutation { obj { append1 append2 append3 append4 } }")
         .await;
     assert_eq!(&*list.lock().await, &[1, 2, 3, 4]);
+}
+
+#[tokio::test]
+pub async fn test_serial_simple_object_field_reads_after_previous_fields() {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    // A scalar whose value is read when it is resolved.
+    #[derive(Clone)]
+    struct Counter(Arc<AtomicI32>);
+
+    #[Scalar]
+    impl ScalarType for Counter {
+        fn parse(_value: Value) -> InputValueResult<Self> {
+            Err(InputValueError::custom("output only"))
+        }
+
+        fn to_value(&self) -> Value {
+            Value::from(self.0.load(Ordering::SeqCst))
+        }
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(serial, complex)]
+    struct Mutation {
+        current: Counter,
+    }
+
+    #[ComplexObject]
+    impl Mutation {
+        async fn bump(&self) -> i32 {
+            self.current.0.fetch_add(1, Ordering::SeqCst) + 1
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            0
+        }
+    }
+
+    let schema = Schema::new(
+        Query,
+        Mutation {
+            current: Counter(Arc::new(AtomicI32::new(0))),
+        },
+        EmptySubscription,
+    )
+    .unwrap();
+    // `current` is selected after `bump`, so in a serial container it must
+    // see the bump.
+    assert_eq!(
+        schema
+            .execute("mutation { bump current }")
+            .await
+            .into_result()
+            .unwrap()
+            .data,
+        value!({ "bump": 1, "current": 1 })
+    );
 }

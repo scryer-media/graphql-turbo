@@ -1,10 +1,15 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #![allow(clippy::diverging_sub_expression)]
 #![allow(dead_code)]
 
-use async_graphql::*;
-use static_assertions_next::_core::marker::PhantomData;
+use std::marker::PhantomData;
+
+use graphql_turbo::*;
 
 #[derive(SimpleObject)]
+#[graphql(getters)]
 struct ObjA<'a> {
     value: &'a i32,
 }

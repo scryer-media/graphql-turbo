@@ -1,8 +1,14 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{borrow::Cow, ops::Deref};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_core::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{InputType, InputValueError, InputValueResult, Value, registry};
+use crate::{
+    InputType, InputValueResult, Value, registry,
+    resolver_utils::{InputErrorParts, Supplied, from_read},
+};
 
 /// Similar to `Option`, but it has three states, `undefined`, `null` and `x`.
 ///
@@ -11,7 +17,7 @@ use crate::{InputType, InputValueError, InputValueResult, Value, registry};
 /// # Examples
 ///
 /// ```rust
-/// use async_graphql::*;
+/// use graphql_turbo::*;
 ///
 /// struct Query;
 ///
@@ -29,7 +35,7 @@ use crate::{InputType, InputValueError, InputValueResult, Value, registry};
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 /// let query = r#"
 ///     {
 ///         v1:value1(input: 99)
@@ -46,12 +52,14 @@ use crate::{InputType, InputValueError, InputValueResult, Value, registry};
 /// );
 /// # });
 /// ```
-#[allow(missing_docs)]
 #[derive(Copy, Clone, Default, PartialEq, PartialOrd, Eq, Ord, Debug, Hash)]
 pub enum MaybeUndefined<T> {
+    /// The client left it out.
     #[default]
     Undefined,
+    /// The client sent `null`.
     Null,
+    /// The client sent this value.
     Value(T),
 }
 
@@ -176,7 +184,7 @@ impl<T> MaybeUndefined<T> {
     /// # Example
     ///
     /// ```rust
-    /// use async_graphql::MaybeUndefined;
+    /// use graphql_turbo::MaybeUndefined;
     ///
     /// let mut value = None;
     ///
@@ -201,33 +209,37 @@ impl<T> MaybeUndefined<T> {
 impl<T: InputType> InputType for MaybeUndefined<T> {
     type RawValueType = T::RawValueType;
 
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.nullable();
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
 
-    fn qualified_type_name() -> String {
-        T::type_name().to_string()
+    fn qualified_type_name() -> registry::Text {
+        T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         T::create_type_info(registry);
-        T::type_name().to_string()
+        T::type_name()
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        from_read(Self::read_value(&mut Supplied::from(value)))
+    }
+
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
         match value {
-            None => Ok(MaybeUndefined::Undefined),
-            Some(Value::Null) => Ok(MaybeUndefined::Null),
-            Some(value) => Ok(MaybeUndefined::Value(
-                T::parse(Some(value)).map_err(InputValueError::propagate)?,
-            )),
+            Supplied::Absent => Ok(MaybeUndefined::Undefined),
+            value if value.is_null() => Ok(MaybeUndefined::Null),
+            value => T::read_value(value).map(MaybeUndefined::Value),
         }
     }
 
-    fn to_value(&self) -> Value {
+    fn to_value(&self) -> crate::Result<Value> {
         match self {
             MaybeUndefined::Value(value) => value.to_value(),
-            _ => Value::Null,
+            _ => Ok(Value::Null),
         }
     }
 

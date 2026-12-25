@@ -1,4 +1,9 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_input_object_default_value() {
@@ -66,7 +71,7 @@ pub async fn test_input_object_default_value() {
         }
     }
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             a(input:{e:777}) {
                 a b c d e
@@ -149,7 +154,8 @@ pub async fn test_inputobject_flatten_recursive() {
             },
             c: 30,
         }
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
            "a": 10,
            "b": 20,
@@ -180,7 +186,7 @@ pub async fn test_inputobject_flatten_recursive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(
@@ -279,7 +285,8 @@ pub async fn test_inputobject_flatten_multiple() {
             b: B { b: 20 },
             c: C { c: 30 }
         }
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
            "a": 10,
            "b": 20,
@@ -325,7 +332,8 @@ pub async fn test_inputobject_flatten_generic() {
             a_obj: A { a: 10 },
             c: 30,
         }
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
            "a": 10,
            "b": 20,
@@ -354,7 +362,7 @@ pub async fn test_inputobject_flatten_generic() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(
@@ -423,7 +431,7 @@ pub async fn test_input_object_skip_field() {
         }
     }
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             a(input:{a: 777})
         }"#;
@@ -454,7 +462,7 @@ pub async fn test_box_input_object() {
         }
     }
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             q(input: {value: 100, input: { value: 200, input: { value: 300 } } })
         }"#;
@@ -488,7 +496,7 @@ pub async fn test_both_input_output() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: {a: 1, b: true}) { a b } }")
@@ -544,7 +552,7 @@ pub async fn test_both_input_output_generic() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: {a: 123}) { a } }")
@@ -600,7 +608,7 @@ pub async fn test_both_input_output_generic_with_nesting() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: {a: OPTION1}) { a } }")
@@ -666,7 +674,7 @@ pub fn test_both_input_output_with_same_name() {
         }
     }
 
-    Schema::new(Query, EmptyMutation, EmptySubscription);
+    Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 }
 
 #[tokio::test]
@@ -697,7 +705,7 @@ pub async fn test_both_input_output_flatten() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: { a: 1, b: 2, c: 3 }) { a b c } }")
@@ -735,7 +743,7 @@ pub async fn test_skip_input() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: { a: 1 }) { a b } }")
@@ -772,7 +780,7 @@ pub async fn test_skip_output() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: { a: 1, b: 2 }) { a } }")
@@ -813,7 +821,7 @@ pub async fn test_complex_output() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: { a: 1 }) { a, double } }")
@@ -880,7 +888,7 @@ pub async fn test_input_object_process_with() {
         }
     }
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             a(input:{b: "test b   "}) {
                 a b
@@ -897,7 +905,7 @@ pub async fn test_input_object_process_with() {
         })
     );
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             a(input:{a: "test a ", b: "test"}) {
                 a b
@@ -941,7 +949,7 @@ pub async fn test_input_object_validator() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -957,16 +965,17 @@ pub async fn test_input_object_validator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: r#"Failed to parse "MyInput": invalid MyInput"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 12
-            }],
-            path: vec![PathSegment::Field("a".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "MyInput": invalid MyInput"#,
+                Some(Pos {
+                    line: 1,
+                    column: 12
+                })
+            )
+            .with_path(vec![PathSegment::Field("a".to_string())])
+        ]
     );
 }
 
@@ -1010,7 +1019,7 @@ pub async fn test_custom_validator_with_extensions_input() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: {v: 100}) }")
@@ -1023,22 +1032,17 @@ pub async fn test_custom_validator_with_extensions_input() {
 
     let mut error_extensions = ErrorExtensionValues::default();
     error_extensions.set("code", 99);
+    error_extensions.set("path", value!(["v"]));
     assert_eq!(
         schema
             .execute("{ value(n: {v: 11}) }")
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "ValueInput")"#.to_string(),
-            source: None,
-            locations: vec![Pos {
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "ValueInput")"#, Some(Pos {
                 line: 1,
                 column: 12
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: Some(error_extensions)
-        }]
+            })).with_path(vec![PathSegment::Field("value".to_string())]).with_extensions(error_extensions)]
     );
 }
 
@@ -1068,7 +1072,7 @@ pub async fn test_inputobject_generic_with_name_type() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{ testGenericInput(input: { content: [1, 2, 3], count: 3 }) }"#;
     let result = schema.execute(query).await;
 
@@ -1083,4 +1087,93 @@ pub async fn test_inputobject_generic_with_name_type() {
         <GenericInput<i32> as InputType>::type_name(),
         "IntGenericInput"
     );
+}
+
+/// The first field that is wrong is what the error says, also when it is a validator
+/// that finds it, and an object without fields to read has to be one.
+#[test]
+fn first_error_of_an_input_object() {
+    #[derive(InputObject, Debug)]
+    #[graphql(validator = "Together")]
+    struct Range {
+        #[graphql(validator(minimum = 1))]
+        from: i32,
+        #[graphql(default = 5)]
+        to: i32,
+    }
+
+    struct Together;
+
+    impl CustomValidator<Range> for Together {
+        fn check(&self, range: &Range) -> Result<(), InputValueError<Range>> {
+            if range.from > range.to {
+                Err(InputValueError::custom("backwards").with_extension("code", "BACKWARDS"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[derive(InputObject, Debug)]
+    struct Nothing {
+        #[graphql(skip)]
+        _unread: i32,
+    }
+
+    let message = |value: Value| {
+        let error = Range::parse(Some(value)).unwrap_err();
+        error.into_server_error(Pos::default())
+    };
+    let range = Range::parse(Some(value!({ "from": 5 }))).unwrap();
+    assert_eq!((range.from, range.to), (5, 5));
+    assert_eq!(
+        message(value!({ "from": 0, "to": "x" })).message,
+        r#"Failed to parse "Int": the value is 0, must be greater than or equal to 1 (occurred while parsing "Range")"#
+    );
+    assert_eq!(
+        message(value!({ "to": "x" })).message,
+        r#"Expected input type "Int", found null. (occurred while parsing "Range")"#
+    );
+    let backwards = message(value!({ "from": 9 }));
+    assert_eq!(backwards.message, r#"Failed to parse "Range": backwards"#);
+    assert_eq!(
+        backwards.extensions().get("code"),
+        Some(&Value::from("BACKWARDS"))
+    );
+    assert!(Nothing::parse(Some(value!({}))).is_ok());
+    assert!(Nothing::parse(Some(value!(1))).is_err());
+}
+
+/// The value of an input object has the fields of a flattened one among its own, and
+/// is an error if one of them is.
+#[test]
+fn value_of_an_input_object() {
+    #[derive(InputObject)]
+    struct Inner {
+        b: Option<f64>,
+    }
+
+    #[derive(InputObject)]
+    struct Outer {
+        a: i32,
+        #[graphql(flatten)]
+        inner: Inner,
+        #[graphql(name = "last")]
+        c: Vec<bool>,
+    }
+
+    let value = |b| {
+        let inner = Inner { b };
+        let c = vec![true];
+        Outer { a: 1, inner, c }.to_value()
+    };
+    assert_eq!(
+        value(Some(2.5)).unwrap(),
+        value!({ "a": 1, "b": 2.5, "last": [true] })
+    );
+    assert_eq!(
+        value(None).unwrap(),
+        value!({ "a": 1, "b": null, "last": [true] })
+    );
+    assert!(value(Some(f64::NAN)).is_err());
 }

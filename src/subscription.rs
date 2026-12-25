@@ -1,24 +1,51 @@
-use std::{borrow::Cow, pin::Pin};
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use futures_util::stream::{Stream, StreamExt};
+use std::borrow::Cow;
 
-use crate::{
-    Context, ContextSelectionSet, PathSegment, Response, ServerError, ServerResult,
-    parser::types::Selection, registry, registry::Registry,
-};
+#[cfg(not(feature = "resolvers"))]
+use crate::resolver_utils::Subscribed;
+use crate::{Context, registry, registry::Registry};
+
+#[cfg(feature = "resolvers")]
+mod run;
+#[cfg(feature = "resolvers")]
+mod start;
+
+#[cfg(feature = "resolvers")]
+pub(crate) use run::run_subscription;
+#[cfg(feature = "resolvers")]
+pub(crate) use start::{Begun, Responses, RootSubscription};
+#[cfg(feature = "resolvers")]
+pub use start::{Subscribed, subscribe, try_subscribe};
 
 /// A GraphQL subscription object
 pub trait SubscriptionType: Send + Sync {
-    /// Type the name.
-    fn type_name() -> Cow<'static, str>;
+    /// The name of the type.
+    ///
+    /// This and [`create_type_info`](Self::create_type_info) have a default for the
+    /// types of the macros, which have a table. Another type does not compile where
+    /// it is used without them.
+    fn type_name() -> Cow<'static, str> {
+        Cow::Borrowed(const { Self::TYPE_REF.table_name() })
+    }
 
     /// Qualified typename.
-    fn qualified_type_name() -> String {
-        format!("{}!", Self::type_name())
+    fn qualified_type_name() -> registry::Text {
+        crate::base::non_null(Self::type_name)
     }
 
     /// Create type information in the registry and return qualified typename.
-    fn create_type_info(registry: &mut registry::Registry) -> String;
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
+        registry.create_type_by_ref(const { Self::TYPE_REF.with_table() })
+    }
+
+    /// Where the tables of the macros find this type: its own table, or
+    /// `create_type_info`.
+    #[doc(hidden)]
+    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(
+        const { &registry::TypeTable::code_object(<Self as SubscriptionType>::create_type_info) },
+    );
 
     /// This function returns true of type `EmptySubscription` only.
     #[doc(hidden)]
@@ -26,49 +53,9 @@ pub trait SubscriptionType: Send + Sync {
         false
     }
 
+    /// Subscribes to a field.
     #[doc(hidden)]
-    fn create_field_stream<'a>(
-        &'a self,
-        ctx: &'a Context<'_>,
-    ) -> Option<Pin<Box<dyn Stream<Item = Response> + Send + 'a>>>;
-}
-
-pub(crate) type BoxFieldStream<'a> = Pin<Box<dyn Stream<Item = Response> + 'a + Send>>;
-
-pub(crate) fn collect_subscription_streams<'a, T: SubscriptionType + 'static>(
-    ctx: &ContextSelectionSet<'a>,
-    root: &'a T,
-    streams: &mut Vec<BoxFieldStream<'a>>,
-) -> ServerResult<()> {
-    for selection in &ctx.item.node.items {
-        if let Selection::Field(field) = &selection.node {
-            streams.push(Box::pin({
-                let ctx = ctx.clone();
-                asynk_strim::stream_fn(move |mut yielder| async move {
-                    let ctx = ctx.with_field(field);
-                    let field_name = ctx.item.node.response_key().node.clone();
-                    let stream = root.create_field_stream(&ctx);
-                    if let Some(mut stream) = stream {
-                        while let Some(resp) = stream.next().await {
-                            yielder.yield_item(resp).await;
-                        }
-                    } else {
-                        let err = ServerError::new(
-                            format!(
-                                r#"Cannot query field "{}" on type "{}"."#,
-                                field_name,
-                                T::type_name()
-                            ),
-                            Some(ctx.item.pos),
-                        )
-                        .with_path(vec![PathSegment::Field(field_name.to_string())]);
-                        yielder.yield_item(Response::from_errors(vec![err])).await;
-                    }
-                })
-            }))
-        }
-    }
-    Ok(())
+    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a>;
 }
 
 impl<T: SubscriptionType> SubscriptionType for &T {
@@ -76,14 +63,19 @@ impl<T: SubscriptionType> SubscriptionType for &T {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 
-    fn create_field_stream<'a>(
-        &'a self,
-        ctx: &'a Context<'_>,
-    ) -> Option<Pin<Box<dyn Stream<Item = Response> + Send + 'a>>> {
-        T::create_field_stream(*self, ctx)
+    fn is_empty() -> bool {
+        T::is_empty()
+    }
+
+    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a> {
+        T::subscribe(self, ctx)
     }
 }

@@ -1,0 +1,35 @@
+# The last crate of an application: it builds the schema of `compile-schema` and
+# serves it over HTTP and WebSockets. `cargo xtask compile-bench ir-report
+# --binary` says what that compiles again. It is a workspace of its own, so that
+# no other command builds it. The lock file is made from the one of the repository
+# on every run.
+[package]
+name = "compile-server"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+compile-schema = { path = "../compile-schema" }
+graphql-turbo = { path = "../..", default-features = false, features = [
+  "dataloader",
+  "resolvers",
+  "serde_json",
+  "tokio",
+] }
+graphql-turbo-axum = { path = "../../integrations/axum", features = ["ws"] }
+axum = { version = "0.8.1", default-features = false, features = [
+  "http1",
+  "tokio",
+  "ws",
+] }
+tokio = { version = "1.37.0", default-features = false, features = [
+  "net",
+  "rt",
+] }
+
+# As in the repository.
+[profile.dev]
+debug = false
+
+[workspace]

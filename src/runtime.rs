@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Runtime abstraction traits
 
 use std::time::Duration;
@@ -59,16 +62,17 @@ mod tokio {
     }
 }
 use futures_util::future::BoxFuture;
+/// What a `DataLoader` starts its batches with.
+#[doc(no_inline)]
+pub use futures_util::task::{FutureObj, Spawn, SpawnError};
 
 #[cfg(feature = "tokio")]
 pub use self::tokio::{TokioSpawner, TokioTimer};
 
 /// Timing facilities required by parts of the crate
 ///
-/// The purpose is to make async-graphql integrate nicely with whatever
-/// environment you're in.
-///
-/// Be it Tokio, smol, or even the browser.
+/// The purpose is to make graphql-turbo integrate nicely with whatever
+/// runtime you use, be it Tokio, smol or another.
 pub trait Timer: Send + Sync + 'static {
     /// Returns a future that resolves after the specified duration
     fn delay(&self, duration: Duration) -> BoxFuture<'static, ()>;

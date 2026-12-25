@@ -1,0 +1,153 @@
+---
+title: InputObject
+---
+
+An input object is an argument with fields of its own. It looks like a [SimpleObject](define_simple_object.md), but the one is only for input and the other only for output. A type can [be both](define_simple_object.md#used-for-both-input-and-output).
+
+A comment is the description of a field, and `#[graphql(name = "…")]` sets its name.
+
+```rust
+# extern crate graphql_turbo;
+# #[derive(SimpleObject)]
+# struct User { a: i32 }
+use graphql_turbo::*;
+
+#[derive(InputObject)]
+struct Coordinate {
+    latitude: f64,
+    longitude: f64
+}
+
+struct Mutation;
+
+#[Object]
+impl Mutation {
+    async fn users_at_location(&self, coordinate: Coordinate, radius: f64) -> Vec<User> {
+        // Look them up in the database.
+#       todo!()
+    }
+}
+```
+
+## Generic `InputObject`s
+
+A generic input object needs a name for each type it is used with, as GraphQL has no generics. This one makes two types:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(InputObject)]
+# struct SomeType { a: i32 }
+# #[derive(InputObject)]
+# struct SomeOtherType { a: i32 }
+#[derive(InputObject)]
+#[graphql(concrete(name = "SomeName", params(SomeType)))]
+#[graphql(concrete(name = "SomeOtherName", params(SomeOtherType)))]
+pub struct SomeGenericInput<T: InputType> {
+    field1: Option<T>,
+    field2: String
+}
+```
+
+Each generic parameter has to be an `InputType`. The schema has:
+
+```graphql
+input SomeName {
+  field1: SomeType
+  field2: String!
+}
+
+input SomeOtherName {
+  field1: SomeOtherType
+  field2: String!
+}
+```
+
+In a resolver or in another input object, it is a normal generic type:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(InputObject)]
+# struct SomeType { a: i32 }
+# #[derive(InputObject)]
+# struct SomeOtherType { a: i32 }
+# #[derive(InputObject)]
+# #[graphql(concrete(name = "SomeName", params(SomeType)))]
+# #[graphql(concrete(name = "SomeOtherName", params(SomeOtherType)))]
+# pub struct SomeGenericInput<T: InputType> {
+#     field1: Option<T>,
+#     field2: String
+# }
+#[derive(InputObject)]
+pub struct YetAnotherInput {
+    a: SomeGenericInput<SomeType>,
+    b: SomeGenericInput<SomeOtherType>,
+}
+```
+
+`params()` takes several types, with a comma between them.
+
+If it is an object as well, each concrete type needs a name for both:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject, InputObject)]
+#[graphql(concrete(
+    name = "SomeGenericTypeOut",
+    input_name = "SomeGenericTypeIn",
+    params(i32),
+))]
+pub struct SomeGenericType<T: InputType + OutputType> {
+    field1: Option<T>,
+    field2: String
+}
+```
+
+## Redacting sensitive data
+
+Mark what must not be in a log with `secret`:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(InputObject)]
+pub struct CredentialsInput {
+    username: String,
+    #[graphql(secret)]
+    password: String,
+}
+```
+
+It is `<secret>` in a log and in an error. With the feature `secrecy`, a field of the type `SecretString` or `SecretBox` is redacted without the mark.
+
+## Flattening fields
+
+`#[graphql(flatten)]` puts the fields of another input object in the place of a field:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(InputObject)]
+pub struct ChildInput {
+    b: String,
+    c: String,
+}
+
+#[derive(InputObject)]
+pub struct ParentInput {
+    a: String,
+    #[graphql(flatten)]
+    child: ChildInput,
+}
+
+// Is the same as
+
+#[derive(InputObject)]
+pub struct Input {
+    a: String,
+    b: String,
+    c: String,
+}
+```

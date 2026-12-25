@@ -1,5 +1,10 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use futures_util::stream::{Stream, StreamExt, TryStreamExt};
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_input_value_custom_error() {
@@ -47,7 +52,7 @@ pub async fn test_input_value_custom_error() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let query = r#"
         {
             type(match: 99)

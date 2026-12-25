@@ -1,0 +1,110 @@
+---
+title: 自定义指令
+---
+
+指令分为可执行指令和类型系统指令。客户端在查询中写前者，以改变字段的结果，例如 `@include` 和 `@skip`。后者写在模式中，说明关于类型或字段的某些内容，例如 `@deprecated`。两种都可以自己添加。
+
+## 可执行指令
+
+实现 `CustomDirective`：它的 `resolve_field` 代替 Resolver 运行，并以 future 的形式得到 Resolver。宏 `Directive` 由函数生成指令：函数的参数就是指令的参数，它返回的就是 `CustomDirective`。
+
+唯一的位置是 `Field`。
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+struct ConcatDirective {
+    value: String,
+}
+
+impl CustomDirective for ConcatDirective {
+    fn resolve_field<'a>(&'a self, _ctx: &'a Context<'_>, resolve: ResolveFut<'a>) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            resolve.await.map(|value| {
+                value.map(|value| match value {
+                    Value::String(str) => Value::String(str + &self.value),
+                    _ => value,
+                })
+            })
+        })
+    }
+}
+
+#[Directive(location = "Field")]
+fn concat(value: String) -> impl CustomDirective {
+    ConcatDirective { value }
+}
+```
+
+在构建模式时注册指令：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+# struct ConcatDirective { value: String, }
+# impl CustomDirective for ConcatDirective {
+#   fn resolve_field<'a>(&'a self, _ctx: &'a Context<'_>, resolve: ResolveFut<'a>) -> BoxFuture<'a, ServerResult<Option<Value>>> { todo!() }
+# }
+# #[Directive(location = "Field")]
+# fn concat(value: String) -> impl CustomDirective { ConcatDirective { value } }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .directive(concat)
+    .finish().unwrap();
+```
+
+## 类型系统指令
+
+要创建自定义的类型系统指令，可以在函数上使用宏 `#[TypeDirective]`：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[TypeDirective(
+    location = "FieldDefinition",
+    location = "Object",
+)]
+fn testDirective(scope: String, input: u32, opt: Option<u64>) {}
+```
+
+位置是 `ArgumentDefinition`、`Enum`、`EnumValue`、`FieldDefinition`、`InputFieldDefinition`、`InputObject`、`Interface`、`Object`、`Scalar` 和 `Union` 中的一个或多个。声明指令并导入该函数之后，就可以把它用在相应的位置：
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[TypeDirective(
+# location = "FieldDefinition",
+# location = "Object",
+# )]
+# fn testDirective(scope: String, input: u32, opt: Option<u64>) {}
+#[derive(SimpleObject)]
+#[graphql(
+    directive = testDirective::apply("simple object type".to_string(), 1, Some(3))
+)]
+struct SimpleValue {
+    #[graphql(
+        directive = testDirective::apply("field and param with \" symbol".to_string(), 2, Some(3))
+    )]
+    some_data: String,
+}
+```
+
+这个例子生成的模式如下：
+
+```graphql
+type SimpleValue @testDirective(scope: "simple object type", input: 1, opt: 3) {
+	someData: String! @testDirective(scope: "field and param with \" symbol", input: 2, opt: 3)
+}
+
+directive @testDirective(scope: String!, input: Int!, opt: Int) on FIELD_DEFINITION | OBJECT
+```
+
+一个指令在同一处只能出现一次。如果宏中有 `repeatable`，它就可以出现多次；否则第二个指令是 `finish()` 的错误。
+
+两个宏都接受 `deprecation` 或 `deprecation = "原因"`。这时指令在 SDL 中带有 `@deprecated`，并且只有 `directives(includeDeprecated: true)` 的内省才会列出它。用于 Federation 的 SDL 不包含这个 `@deprecated`，因为读取它的工具不认识这个位置上的 `@deprecated`。
+
+动态模式用 `dynamic::SchemaBuilder::type_directive(testDirective)` 获得指令的定义，或者使用在程序运行时创建的 `dynamic::DirectiveDefinition`。`finish()` 会根据定义检查每个 `dynamic::Directive`：它的位置，以及参数的名称、类型和是否存在。没有定义的指令是错误。对于 `@deprecated`、`@specifiedBy` 和 `@oneOf`，请使用方法 `deprecation`、`specified_by_url` 和 `oneof`。
+
+关于 Apollo Federation 的 `@composeDirective`，见[它的页面](apollo_federation.md#composedirective)。

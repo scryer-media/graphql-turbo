@@ -1,44 +1,43 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{borrow::Cow, collections::LinkedList};
 
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, read_list};
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    ServerResult, Value, parser::types::Field, registry, resolver_utils::resolve_list,
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{InputErrorParts, Supplied, View, from_read},
 };
 
 impl<T: InputType> InputType for LinkedList<T> {
     type RawValueType = Self;
 
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
+
     fn type_name() -> Cow<'static, str> {
-        Cow::Owned(format!("[{}]", T::qualified_type_name()))
+        list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
-        format!("[{}]!", T::qualified_type_name())
+    fn qualified_type_name() -> registry::Text {
+        list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
-        T::create_type_info(registry);
-        Self::qualified_type_name()
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
+        list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        match value.unwrap_or_default() {
-            Value::List(values) => values
-                .into_iter()
-                .map(|value| InputType::parse(Some(value)))
-                .collect::<Result<_, _>>()
-                .map_err(InputValueError::propagate),
-            value => Ok({
-                let mut result = Self::default();
-                result
-                    .push_front(InputType::parse(Some(value)).map_err(InputValueError::propagate)?);
-                result
-            }),
-        }
+        from_read(Self::read_value(&mut Supplied::from(value)))
     }
 
-    fn to_value(&self) -> Value {
-        Value::List(self.iter().map(InputType::to_value).collect())
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        let mut items = Self::default();
+        read_list::<T, Self>(value, |item| items.push_back(item))?;
+        Ok(items)
+    }
+
+    fn to_value(&self) -> crate::Result<Value> {
+        list_value(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -46,26 +45,22 @@ impl<T: InputType> InputType for LinkedList<T> {
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl<T: OutputType> OutputType for LinkedList<T> {
     fn type_name() -> Cow<'static, str> {
-        Cow::Owned(format!("[{}]", T::qualified_type_name()))
+        list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
-        format!("[{}]!", T::qualified_type_name())
+    fn qualified_type_name() -> registry::Text {
+        list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
-        T::create_type_info(registry);
-        Self::qualified_type_name()
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
+        list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
+}
 
-    async fn resolve(
-        &self,
-        ctx: &ContextSelectionSet<'_>,
-        field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        resolve_list(ctx, field, self, Some(self.len())).await
+impl<T: Output> Output for LinkedList<T> {
+    fn view(&self) -> View<'_> {
+        View::items(self.iter().map(Output::view))
     }
 }

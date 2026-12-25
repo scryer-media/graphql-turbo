@@ -1,50 +1,53 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::borrow::Cow;
 
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, read_list};
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    ServerResult, Value, parser::types::Field, registry, resolver_utils::resolve_list,
+    InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{InputErrorParts, Supplied, View, from_read},
 };
 
 impl<T: InputType, const N: usize> InputType for [T; N] {
     type RawValueType = Self;
 
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.list();
+
     fn type_name() -> Cow<'static, str> {
-        Cow::Owned(format!("[{}]", T::qualified_type_name()))
+        list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
-        format!("[{}]!", T::qualified_type_name())
+    fn qualified_type_name() -> registry::Text {
+        list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
-        T::create_type_info(registry);
-        Self::qualified_type_name()
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
+        list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        if let Some(Value::List(values)) = value {
-            let items: Vec<T> = values
-                .into_iter()
-                .map(|value| InputType::parse(Some(value)))
-                .collect::<Result<_, _>>()
-                .map_err(InputValueError::propagate)?;
-            let len = items.len();
-            items.try_into().map_err(|_| {
-                InputValueError::custom(format!(
-                    "Expected input type \"[{}; {}]\", found [{}; {}].",
-                    T::type_name(),
-                    N,
-                    T::type_name(),
-                    len
-                ))
-            })
-        } else {
-            Err(InputValueError::expected_type(value.unwrap_or_default()))
-        }
+        from_read(Self::read_value(&mut Supplied::from(value)))
     }
 
-    fn to_value(&self) -> Value {
-        Value::List(self.iter().map(InputType::to_value).collect())
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        let mut items = Vec::new();
+        read_list::<T, Self>(value, |item: T| items.push(item))?;
+        let len = items.len();
+        items.try_into().map_err(|_| {
+            InputValueError::<Self>::custom(format!(
+                "Expected input type \"[{}; {}]\", found [{}; {}].",
+                T::type_name(),
+                N,
+                T::type_name(),
+                len
+            ))
+            .parts
+        })
+    }
+
+    fn to_value(&self) -> crate::Result<Value> {
+        list_value(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -52,26 +55,22 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl<T: OutputType, const N: usize> OutputType for [T; N] {
     fn type_name() -> Cow<'static, str> {
-        Cow::Owned(format!("[{}]", T::qualified_type_name()))
+        list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
-        format!("[{}]!", T::qualified_type_name())
+    fn qualified_type_name() -> registry::Text {
+        list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
-        T::create_type_info(registry);
-        Self::qualified_type_name()
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
+        list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
+}
 
-    async fn resolve(
-        &self,
-        ctx: &ContextSelectionSet<'_>,
-        field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        resolve_list(ctx, field, self.iter(), Some(self.len())).await
+impl<T: Output, const N: usize> Output for [T; N] {
+    fn view(&self) -> View<'_> {
+        View::slice(self)
     }
 }

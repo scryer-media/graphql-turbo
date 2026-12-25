@@ -1,20 +1,42 @@
-use crate::{InputValueError, InputValueResult, Number, Scalar, ScalarType, Value};
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+use crate::{
+    InputType, InputValueError, InputValueResult, JsonWriter, Number, Result, Scalar, ScalarType,
+    Value,
+    resolver_utils::{Returned, View, not_finite},
+};
+
+fn read<T: InputType>(value: &Value) -> Result<f64, InputValueError<T>> {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .ok_or_else(|| InputValueError::custom("Invalid number")),
+        _ => Err(InputValueError::expected_type(value.clone())),
+    }
+}
+
+/// The nearest `f32`. One that is too large for the type would be infinite.
+fn read_single(value: &Value) -> InputValueResult<f32> {
+    let single = read(value)? as f32;
+    if single.is_finite() {
+        Ok(single)
+    } else {
+        Err(InputValueError::custom("The number is too large"))
+    }
+}
 
 /// The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).
 #[Scalar(internal, name = "Float")]
 impl ScalarType for f32 {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::Number(n) => Ok(n
-                .as_f64()
-                .ok_or_else(|| InputValueError::from("Invalid number"))?
-                as Self),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        Self::parse_ref(&value)
     }
 
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::Number(_))
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        read_single(value)
     }
 
     fn to_value(&self) -> Value {
@@ -23,23 +45,44 @@ impl ScalarType for f32 {
             None => Value::Null,
         }
     }
+
+    fn try_to_value(&self, name: Option<&str>) -> Result<Value> {
+        match Number::from_f64(*self as f64) {
+            Some(n) => Ok(Value::Number(n)),
+            None => Err(not_finite(name.unwrap_or("Float"), *self as f64)),
+        }
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        if !self.try_write_json(out) {
+            out.null();
+        }
+    }
+
+    fn try_write_json(&self, out: &mut JsonWriter) -> bool {
+        out.float(*self as f64).is_ok()
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::float(*self as f64)
+    }
+
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
+        Returned::view(View::float(self as f64))
+    }
 }
 
 /// The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).
 #[Scalar(internal, name = "Float")]
 impl ScalarType for f64 {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::Number(n) => Ok(n
-                .as_f64()
-                .ok_or_else(|| InputValueError::from("Invalid number"))?
-                as Self),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        Self::parse_ref(&value)
     }
 
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::Number(_))
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        read(value).map(|number| number as Self)
     }
 
     fn to_value(&self) -> Value {
@@ -47,5 +90,30 @@ impl ScalarType for f64 {
             Some(n) => Value::Number(n),
             None => Value::Null,
         }
+    }
+
+    fn try_to_value(&self, name: Option<&str>) -> Result<Value> {
+        match Number::from_f64(*self) {
+            Some(n) => Ok(Value::Number(n)),
+            None => Err(not_finite(name.unwrap_or("Float"), *self)),
+        }
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        if !self.try_write_json(out) {
+            out.null();
+        }
+    }
+
+    fn try_write_json(&self, out: &mut JsonWriter) -> bool {
+        out.float(*self).is_ok()
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::float(*self)
+    }
+
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
+        Returned::view(View::float(self))
     }
 }

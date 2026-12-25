@@ -1,4 +1,10 @@
-use crate::{InputValueResult, Value};
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+use crate::{
+    Error, ErrorCode, InputValueError, InputValueResult, JsonWriter, Value,
+    resolver_utils::{Returned, View},
+};
 
 /// A GraphQL scalar.
 ///
@@ -7,7 +13,7 @@ use crate::{InputValueResult, Value};
 /// # Examples
 ///
 /// ```rust
-/// use async_graphql::*;
+/// use graphql_turbo::*;
 ///
 /// struct MyInt(i32);
 ///
@@ -27,20 +33,127 @@ use crate::{InputValueResult, Value};
 ///     }
 /// }
 /// ```
+///
+/// An `Int` has 32 bits, and a larger `i64` or `u64` in a response is an error.
+/// [`Long`](crate::Long) has 64, and so can a scalar of your own:
+///
+/// ```rust
+/// use graphql_turbo::*;
+///
+/// /// A size in bytes.
+/// #[derive(NewType)]
+/// #[graphql(name = "FileSize")]
+/// struct FileSize(i64);
+/// ```
 pub trait ScalarType: Sized + Send {
+    /// Whether `parse_ref` never copies more than `parse` does. Then a value is not
+    /// moved to be read.
+    #[doc(hidden)]
+    const LOOKS: bool = false;
+
     /// Parse a scalar value.
     fn parse(value: Value) -> InputValueResult<Self>;
 
-    /// Checks for a valid scalar value.
+    /// `parse` for a value that stays where it is, as those of the variables of a
+    /// request do.
     ///
-    /// Implementing this function can find incorrect input values during the
-    /// verification phase, which can improve performance.
-    fn is_valid(_value: &Value) -> bool {
-        true
+    /// Unless you write it, this is `parse` with a copy of the value. Write it if
+    /// looking at the value is enough, or if only a part of it is kept.
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        Self::parse(value.clone())
+    }
+
+    /// Says why a value of a request is not one of the scalar, before anything
+    /// of the request is executed.
+    ///
+    /// This is `parse_ref` unless you write it, so a value is parsed for this and
+    /// again for the resolver. Write it if that takes long, for example because
+    /// the value is large, and there is a quicker way to know. A value that only
+    /// `parse` refuses is an error of the field, and not of the request.
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        Self::parse_ref(value).map(drop)
+    }
+
+    /// `parse` for a scalar of another name that is made of this one, as those
+    /// of `#[derive(NewType)]` are. The 32 bits of `Int` are not its bounds: an
+    /// `i64` may be any here.
+    fn parse_long(value: Value) -> InputValueResult<Self> {
+        Self::parse(value)
+    }
+
+    /// `parse_long` for a value that is only lent. It parses a copy, unless you
+    /// implement it.
+    fn parse_long_ref(value: &Value) -> InputValueResult<Self> {
+        Self::parse_long(value.clone())
+    }
+
+    /// `check` for what `parse_long` accepts.
+    fn check_long(value: &Value) -> Result<(), InputValueError<Self>> {
+        Self::check(value)
     }
 
     /// Convert the scalar to `Value`.
     fn to_value(&self) -> Value;
+
+    /// The same, or why there is no value for it. That is said of the scalar
+    /// `name`, if this one is all that is in it.
+    #[doc(hidden)]
+    fn try_to_value(&self, _name: Option<&str>) -> Result<Value, Error> {
+        Ok(self.to_value())
+    }
+
+    /// Write the scalar as JSON: what `to_value` gives, unless it can be written
+    /// without making a `Value` first.
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.value(&self.to_value());
+    }
+
+    /// The same, unless there is no value for it. Then it is `false`, and
+    /// nothing is written.
+    #[doc(hidden)]
+    fn try_write_json(&self, out: &mut JsonWriter) -> bool {
+        self.write_json(out);
+        true
+    }
+
+    /// What the scalar is in a response.
+    #[doc(hidden)]
+    fn scalar_view(&self) -> View<'_>
+    where
+        Self: Sync,
+    {
+        View::scalar(self)
+    }
+
+    /// The same for a scalar that is not needed any more.
+    #[doc(hidden)]
+    fn into_scalar_returned<'a>(self, name: Option<&str>) -> Returned<'a> {
+        Returned::view(match self.try_to_value(name) {
+            Ok(value) => View::value(value),
+            Err(err) => View::error(err),
+        })
+    }
+}
+
+/// The error for a value that a scalar has no JSON for. What was wrong is in
+/// its source: the text may have some of the value in it.
+#[doc(hidden)]
+#[must_use]
+pub fn no_json(scalar: &str, err: impl std::error::Error + Send + Sync + 'static) -> Error {
+    Error::coded(
+        ErrorCode::InternalServerError,
+        format!("{scalar} cannot represent the value."),
+    )
+    .with_source(err)
+}
+
+/// The error for a number that JSON has no text for.
+#[cold]
+pub(crate) fn not_finite(scalar: &str, value: f64) -> Error {
+    Error::coded(
+        ErrorCode::InternalServerError,
+        format!("{scalar} cannot represent the value {value}."),
+    )
 }
 
 /// Define a scalar
@@ -54,7 +167,7 @@ pub trait ScalarType: Sized + Send {
 /// # Examples
 ///
 /// ```rust
-/// use async_graphql::*;
+/// use graphql_turbo::*;
 /// use serde::{Serialize, Deserialize};
 /// use std::collections::HashMap;
 ///
@@ -85,7 +198,7 @@ pub trait ScalarType: Sized + Send {
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 /// let res = schema.execute(r#"{ value(input: {a: 10, b: {v1: 1, v2: 2} }) }"#).await.into_result().unwrap().data;
 /// assert_eq!(res, value!({
 ///     "value": {
@@ -101,8 +214,8 @@ macro_rules! scalar {
         $crate::scalar_internal!(
             $ty,
             $name,
-            ::std::option::Option::Some(::std::string::ToString::to_string($desc)),
-            ::std::option::Option::Some(::std::string::ToString::to_string($specified_by_url))
+            ::std::option::Option::Some(::std::convert::Into::into($desc)),
+            ::std::option::Option::Some(::std::convert::Into::into($specified_by_url))
         );
     };
 
@@ -110,7 +223,7 @@ macro_rules! scalar {
         $crate::scalar_internal!(
             $ty,
             $name,
-            ::std::option::Option::Some(::std::string::ToString::to_string($desc)),
+            ::std::option::Option::Some(::std::convert::Into::into($desc)),
             ::std::option::Option::None
         );
     };
@@ -146,6 +259,24 @@ macro_rules! scalar_internal {
             fn to_value(&self) -> $crate::Value {
                 $crate::to_value(self).unwrap_or_else(|_| $crate::Value::Null)
             }
+
+            fn try_to_value(
+                &self,
+                name: ::std::option::Option<&::std::primitive::str>,
+            ) -> $crate::Result<$crate::Value> {
+                $crate::to_value(self)
+                    .map_err(|err| $crate::resolver_utils::no_json(name.unwrap_or($name), err))
+            }
+
+            fn write_json(&self, out: &mut $crate::JsonWriter) {
+                if !$crate::ScalarType::try_write_json(self, out) {
+                    out.null();
+                }
+            }
+
+            fn try_write_json(&self, out: &mut $crate::JsonWriter) -> bool {
+                out.serialize(self).is_ok()
+            }
         }
 
         impl $crate::InputType for $ty {
@@ -155,22 +286,25 @@ macro_rules! scalar_internal {
                 ::std::borrow::Cow::Borrowed($name)
             }
 
+            fn qualified_type_name() -> $crate::registry::Text {
+                ::std::borrow::Cow::Borrowed(::std::concat!($name, "!"))
+            }
+
             fn create_type_info(
                 registry: &mut $crate::registry::Registry,
-            ) -> ::std::string::String {
+            ) -> $crate::registry::Text {
                 registry.create_input_type::<$ty, _>($crate::registry::MetaTypeId::Scalar, |_| {
                     $crate::registry::MetaType::Scalar {
-                        name: ::std::borrow::ToOwned::to_owned($name),
+                        name: ::std::borrow::Cow::Borrowed($name),
                         description: $desc,
-                        is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| {
-                            <$ty as $crate::ScalarType>::is_valid(value)
-                        })),
+                        check: $crate::registry::scalar_check::<$ty>(),
                         visible: ::std::option::Option::None,
                         inaccessible: false,
                         tags: ::std::default::Default::default(),
                         specified_by_url: $specified_by_url,
                         directive_invocations: ::std::vec::Vec::new(),
                         requires_scopes: ::std::vec::Vec::new(),
+                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<$ty>()),
                     }
                 })
             }
@@ -181,8 +315,17 @@ macro_rules! scalar_internal {
                 <$ty as $crate::ScalarType>::parse(value.unwrap_or_default())
             }
 
-            fn to_value(&self) -> $crate::Value {
-                <$ty as $crate::ScalarType>::to_value(self)
+            fn read_value(
+                value: &mut $crate::resolver_utils::Supplied<'_>,
+            ) -> ::std::result::Result<
+                Self,
+                ::std::boxed::Box<$crate::resolver_utils::InputErrorParts>,
+            > {
+                $crate::resolver_utils::read_scalar(value)
+            }
+
+            fn to_value(&self) -> $crate::Result<$crate::Value> {
+                <$ty as $crate::ScalarType>::try_to_value(self, ::std::option::Option::None)
             }
 
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
@@ -194,84 +337,52 @@ macro_rules! scalar_internal {
     };
 }
 
-#[cfg(feature = "boxed-trait")]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! scalar_internal_output {
     ($ty:ty, $name:expr, $desc:expr, $specified_by_url:expr) => {
-        #[$crate::async_trait::async_trait]
         impl $crate::OutputType for $ty {
+            const SHOWS: $crate::resolver_utils::Shows<Self> =
+                $crate::resolver_utils::Shows::coded();
+
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 ::std::borrow::Cow::Borrowed($name)
             }
 
+            fn qualified_type_name() -> $crate::registry::Text {
+                ::std::borrow::Cow::Borrowed(::std::concat!($name, "!"))
+            }
+
             fn create_type_info(
                 registry: &mut $crate::registry::Registry,
-            ) -> ::std::string::String {
+            ) -> $crate::registry::Text {
                 registry.create_output_type::<$ty, _>($crate::registry::MetaTypeId::Scalar, |_| {
                     $crate::registry::MetaType::Scalar {
-                        name: ::std::borrow::ToOwned::to_owned($name),
+                        name: ::std::borrow::Cow::Borrowed($name),
                         description: $desc,
-                        is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| {
-                            <$ty as $crate::ScalarType>::is_valid(value)
-                        })),
+                        check: $crate::registry::scalar_check::<$ty>(),
                         visible: ::std::option::Option::None,
                         inaccessible: false,
                         tags: ::std::default::Default::default(),
                         specified_by_url: $specified_by_url,
                         directive_invocations: ::std::vec::Vec::new(),
                         requires_scopes: ::std::vec::Vec::new(),
+                        rust_typename: ::std::option::Option::Some(::std::any::type_name::<$ty>()),
                     }
                 })
-            }
-
-            async fn resolve(
-                &self,
-                _: &$crate::ContextSelectionSet<'_>,
-                _field: &$crate::Positioned<$crate::parser::types::Field>,
-            ) -> $crate::ServerResult<$crate::Value> {
-                ::std::result::Result::Ok($crate::ScalarType::to_value(self))
             }
         }
-    };
-}
 
-#[cfg(not(feature = "boxed-trait"))]
-#[macro_export]
-#[doc(hidden)]
-macro_rules! scalar_internal_output {
-    ($ty:ty, $name:expr, $desc:expr, $specified_by_url:expr) => {
-        impl $crate::OutputType for $ty {
-            fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                ::std::borrow::Cow::Borrowed($name)
+        impl $crate::Output for $ty {
+            fn view(&self) -> $crate::resolver_utils::View<'_> {
+                $crate::ScalarType::scalar_view(self)
             }
 
-            fn create_type_info(
-                registry: &mut $crate::registry::Registry,
-            ) -> ::std::string::String {
-                registry.create_output_type::<$ty, _>($crate::registry::MetaTypeId::Scalar, |_| {
-                    $crate::registry::MetaType::Scalar {
-                        name: ::std::borrow::ToOwned::to_owned($name),
-                        description: $desc,
-                        is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| {
-                            <$ty as $crate::ScalarType>::is_valid(value)
-                        })),
-                        visible: ::std::option::Option::None,
-                        inaccessible: false,
-                        tags: ::std::default::Default::default(),
-                        specified_by_url: $specified_by_url,
-                        directive_invocations: ::std::vec::Vec::new(),
-                        requires_scopes: ::std::vec::Vec::new(),
-                    }
-                })
-            }
-
-            async fn resolve(
-                &self,
-                _: &$crate::ContextSelectionSet<'_>,
-                _field: &$crate::Positioned<$crate::parser::types::Field>,
-            ) -> $crate::ServerResult<$crate::Value> {
-                ::std::result::Result::Ok($crate::ScalarType::to_value(self))
+            fn into_returned<'__a>(self) -> $crate::resolver_utils::Returned<'__a>
+            where
+                Self: '__a,
+            {
+                $crate::ScalarType::into_scalar_returned(self, ::std::option::Option::None)
             }
         }
     };

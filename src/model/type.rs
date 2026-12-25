@@ -1,16 +1,19 @@
-use std::collections::HashSet;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#[cfg(feature = "resolvers")]
+use crate::registry::is_visible;
 use crate::{
     Context, Object,
+    hash::HashSet,
     model::{__EnumValue, __Field, __InputValue, __TypeKind},
     registry,
-    registry::is_visible,
 };
 
 enum TypeDetail<'a> {
     Named(&'a registry::MetaType),
-    NonNull(String),
-    List(String),
+    NonNull(&'a str),
+    List(&'a str),
 }
 
 pub struct __Type<'a> {
@@ -37,18 +40,18 @@ impl<'a> __Type<'a> {
     pub fn new(
         registry: &'a registry::Registry,
         visible_types: &'a HashSet<&'a str>,
-        type_name: &str,
+        type_name: &'a str,
     ) -> __Type<'a> {
         match registry::MetaTypeName::create(type_name) {
             registry::MetaTypeName::NonNull(ty) => __Type {
                 registry,
                 visible_types,
-                detail: TypeDetail::NonNull(ty.to_string()),
+                detail: TypeDetail::NonNull(ty),
             },
             registry::MetaTypeName::List(ty) => __Type {
                 registry,
                 visible_types,
-                detail: TypeDetail::List(ty.to_string()),
+                detail: TypeDetail::List(ty),
             },
             registry::MetaTypeName::Named(ty) => __Type {
                 registry,
@@ -114,6 +117,18 @@ impl<'a> __Type<'a> {
         }
     }
 
+    #[graphql(name = "specifiedByURL")]
+    async fn specified_by_url(&self) -> Option<&'a str> {
+        if let TypeDetail::Named(registry::MetaType::Scalar {
+            specified_by_url, ..
+        }) = &self.detail
+        {
+            specified_by_url.as_deref()
+        } else {
+            None
+        }
+    }
+
     async fn fields(
         &self,
         ctx: &Context<'_>,
@@ -141,14 +156,17 @@ impl<'a> __Type<'a> {
     }
 
     async fn interfaces(&self) -> Option<Vec<__Type<'a>>> {
-        if let TypeDetail::Named(registry::MetaType::Object { name, .. }) = &self.detail {
+        if let TypeDetail::Named(
+            registry::MetaType::Object { name, .. } | registry::MetaType::Interface { name, .. },
+        ) = &self.detail
+        {
             Some(
                 self.registry
                     .implements
                     .get(name)
-                    .unwrap_or(&Default::default())
-                    .iter()
-                    .filter(|ty| self.visible_types.contains(ty.as_str()))
+                    .into_iter()
+                    .flatten()
+                    .filter(|ty| self.visible_types.contains(ty.as_ref()))
                     .map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),
             )
@@ -164,7 +182,7 @@ impl<'a> __Type<'a> {
             Some(
                 possible_types
                     .iter()
-                    .filter(|ty| self.visible_types.contains(ty.as_str()))
+                    .filter(|ty| self.visible_types.contains(ty.as_ref()))
                     .map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),
             )
@@ -222,21 +240,9 @@ impl<'a> __Type<'a> {
     #[inline]
     async fn of_type(&self) -> Option<__Type<'a>> {
         if let TypeDetail::List(ty) = &self.detail {
-            Some(__Type::new(self.registry, self.visible_types, &ty))
+            Some(__Type::new(self.registry, self.visible_types, ty))
         } else if let TypeDetail::NonNull(ty) = &self.detail {
-            Some(__Type::new(self.registry, self.visible_types, &ty))
-        } else {
-            None
-        }
-    }
-
-    #[graphql(name = "specifiedByURL")]
-    async fn specified_by_url(&self) -> Option<&'a str> {
-        if let TypeDetail::Named(registry::MetaType::Scalar {
-            specified_by_url, ..
-        }) = &self.detail
-        {
-            specified_by_url.as_deref()
+            Some(__Type::new(self.registry, self.visible_types, ty))
         } else {
             None
         }

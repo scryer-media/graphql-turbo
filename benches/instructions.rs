@@ -1,0 +1,1047 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! How many instructions a request takes, which is the same every time, also on a
+//! machine that has other work.
+//!
+//! ```sh
+//! cargo bench --bench instructions
+//! cargo bench --bench instructions --features dataloader # and a `DataLoader`
+//! cargo bench --bench instructions --features dynamic-schema # and a schema of 3,000 types
+//! ```
+//!
+//! `cargo xtask run-bench` runs it for a default build and for one with
+//! `codegen-units = 1`. Report both: LLVM inlines other functions in each, and a
+//! change that helps one can cost as much in the other.
+//!
+//! With the name of a case, that one runs over and over, for a profiler.
+
+#[path = "../tests/support/instructions.rs"]
+mod instructions;
+#[allow(dead_code)]
+#[path = "static_schema.rs"]
+mod star_wars;
+
+use std::{future::ready, hint::black_box, time::Instant};
+
+use futures_util::{FutureExt, Stream, StreamExt, stream};
+use graphql_turbo::{
+    connection::{Connection, Edge},
+    *,
+};
+
+/// A row that is there already, with fields of the usual types.
+#[derive(SimpleObject, Clone)]
+struct Held {
+    a: i32,
+    b: String,
+    c: bool,
+    d: f64,
+    e: Option<i32>,
+    f: String,
+    g: i64,
+    h: Option<String>,
+    i: u32,
+    j: String,
+}
+
+/// The same with a resolver for each field.
+struct Called(Held);
+
+/// The same with resolvers that wait.
+struct Later(Held);
+
+macro_rules! resolvers {
+    ($object:ident { $($wait:tt)* }) => {
+        #[Object]
+        impl $object {
+            async fn a(&self) -> i32 { $($wait)* self.0.a }
+            async fn b(&self) -> &str { $($wait)* &self.0.b }
+            async fn c(&self) -> bool { $($wait)* self.0.c }
+            async fn d(&self) -> f64 { $($wait)* self.0.d }
+            async fn e(&self) -> Option<i32> { $($wait)* self.0.e }
+            async fn f(&self) -> &String { $($wait)* &self.0.f }
+            async fn g(&self) -> i64 { $($wait)* self.0.g }
+            async fn h(&self) -> &Option<String> { $($wait)* &self.0.h }
+            async fn i(&self) -> u32 { $($wait)* self.0.i }
+            async fn j(&self) -> &str { $($wait)* &self.0.j }
+        }
+    };
+}
+resolvers!(Called {});
+resolvers!(Later { ready(()).await; });
+
+#[derive(Enum, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    New,
+    Open,
+    Waiting,
+    Done,
+}
+
+/// A row that a client sends.
+#[derive(InputObject)]
+struct Sent {
+    a: i32,
+    #[graphql(validator(max_length = 100))]
+    b: String,
+    c: bool,
+    d: f64,
+    e: Option<i32>,
+    #[graphql(default)]
+    f: String,
+    g: Vec<i64>,
+    h: Option<String>,
+    kind: Kind,
+    other: Option<Kind>,
+}
+
+/// Types with more fields than the library has at once in a tuple, and one with as many.
+macro_rules! wide {
+    ($held:ident, $sent:ident: $($field:ident)*) => {
+        #[derive(SimpleObject, Clone, Default)]
+        struct $held { $($field: i32,)* }
+
+        #[derive(InputObject)]
+        struct $sent { $($field: i32,)* }
+
+        impl $held {
+            const FIELDS: &[&str] = &[$(stringify!($field)),*];
+        }
+    };
+}
+wide!(Wide16, WideSent16:
+    f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16
+);
+wide!(Wide33, WideSent33:
+    f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 f22
+    f23 f24 f25 f26 f27 f28 f29 f30 f31 f32 f33
+);
+wide!(Wide57, WideSent57:
+    f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 f21 f22
+    f23 f24 f25 f26 f27 f28 f29 f30 f31 f32 f33 f34 f35 f36 f37 f38 f39 f40 f41 f42
+    f43 f44 f45 f46 f47 f48 f49 f50 f51 f52 f53 f54 f55 f56 f57
+);
+
+struct Wide {
+    of16: Vec<Wide16>,
+    of33: Vec<Wide33>,
+    of57: Vec<Wide57>,
+}
+
+#[Object]
+impl Wide {
+    async fn of16(&self) -> &Vec<Wide16> {
+        &self.of16
+    }
+
+    async fn of33(&self) -> &Vec<Wide33> {
+        &self.of33
+    }
+
+    async fn of57(&self) -> &Vec<Wide57> {
+        &self.of57
+    }
+
+    async fn sent16(&self, rows: Vec<WideSent16>) -> usize {
+        black_box(rows).len()
+    }
+
+    async fn sent33(&self, rows: Vec<WideSent33>) -> usize {
+        black_box(rows).len()
+    }
+
+    async fn sent57(&self, rows: Vec<WideSent57>) -> usize {
+        black_box(rows).len()
+    }
+}
+
+/// What comes in pages, and what comes one after the other.
+struct Pages(Held);
+
+#[Object]
+impl Pages {
+    /// 50 edges.
+    async fn page(&self) -> Connection<i32, Held> {
+        let mut page = Connection::new(false, true);
+        let edges = (0..50).map(|cursor| Edge::new(cursor, self.0.clone()));
+        page.edges.extend(edges);
+        page
+    }
+}
+
+struct Events(Held);
+
+#[Subscription]
+impl Events {
+    /// 100 events.
+    async fn held(&self) -> impl Stream<Item = Held> + use<> {
+        stream::iter(vec![self.0.clone(); 100])
+    }
+}
+
+/// Rows with one field.
+#[derive(SimpleObject, Clone)]
+struct Row {
+    text: String,
+    texts: Vec<String>,
+    numbers: Vec<i32>,
+}
+
+/// A resolver that returns an object.
+struct Nesting(Held);
+
+#[Object]
+impl Nesting {
+    async fn child(&self) -> &Held {
+        &self.0
+    }
+}
+
+/// Resolvers that return an object whose type registers itself in code, for a
+/// reason each.
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Shapes {
+    id: i32,
+    #[graphql(skip)]
+    held: Held,
+}
+
+#[derive(SimpleObject)]
+#[graphql(concrete(name = "HeldGeneric", params(Held)))]
+struct Generic<T: OutputType> {
+    value: T,
+}
+
+#[derive(MergedObject)]
+struct Merged(Held, Text);
+
+#[derive(SimpleObject)]
+struct Text {
+    text: String,
+}
+
+#[derive(Union)]
+enum Inner {
+    Held(Held),
+    Text(Text),
+}
+
+#[derive(Union)]
+enum Flattened {
+    #[graphql(flatten)]
+    Inner(Inner),
+    Row(Row),
+}
+
+// The complexity is why the fields are not in a table.
+#[ComplexObject]
+impl Shapes {
+    #[graphql(complexity = 1)]
+    async fn plain(&self) -> Held {
+        self.held.clone()
+    }
+
+    async fn generic(&self) -> Generic<Held> {
+        Generic {
+            value: self.held.clone(),
+        }
+    }
+
+    async fn merged(&self) -> Merged {
+        let text = self.held.b.clone();
+        Merged(self.held.clone(), Text { text })
+    }
+
+    async fn flattened(&self) -> Flattened {
+        let text = &self.held.b;
+        match self.id % 3 {
+            0 => Flattened::Inner(Inner::Held(self.held.clone())),
+            1 => Flattened::Inner(Inner::Text(Text { text: text.clone() })),
+            _ => Flattened::Row(Row {
+                text: text.clone(),
+                texts: Vec::new(),
+                numbers: Vec::new(),
+            }),
+        }
+    }
+}
+
+/// Resolvers with an argument.
+struct Arguments;
+
+#[Object]
+impl Arguments {
+    async fn none(&self) -> i32 {
+        7
+    }
+
+    async fn int(&self, value: i32) -> i32 {
+        value
+    }
+
+    async fn borrowed(&self, value: &str) -> usize {
+        value.len()
+    }
+
+    async fn boolean(&self, value: bool) -> bool {
+        value
+    }
+
+    async fn id(&self, value: ID) -> bool {
+        value.is_empty()
+    }
+
+    async fn text(&self, value: String) -> bool {
+        value.is_empty()
+    }
+}
+
+struct Asked;
+
+#[Object]
+impl Asked {
+    async fn arguments(&self) -> [Arguments; 100] {
+        [const { Arguments }; 100]
+    }
+}
+
+/// 100 objects that each load a value, for 10 different keys.
+#[cfg(feature = "dataloader")]
+mod loads {
+    use std::{
+        convert::Infallible,
+        pin::pin,
+        sync::{Arc, Mutex},
+        task::{Context as Task, Poll, Waker},
+        time::Duration,
+    };
+
+    use futures_util::{
+        future::BoxFuture,
+        task::{FutureObj, Spawn, SpawnError},
+    };
+    use graphql_turbo::{
+        dataloader::{CacheFactory, DataLoader, HashMapCache, Loader, NoCache},
+        runtime::Timer,
+        *,
+    };
+
+    /// Runs tasks when the request waits, and lets no time pass.
+    #[derive(Clone, Default)]
+    pub struct Here(Arc<Mutex<Vec<FutureObj<'static, ()>>>>);
+
+    impl Spawn for Here {
+        fn spawn_obj(&self, task: FutureObj<'static, ()>) -> Result<(), SpawnError> {
+            self.0.lock().unwrap().push(task);
+            Ok(())
+        }
+    }
+
+    impl Timer for Here {
+        fn delay(&self, _: Duration) -> BoxFuture<'static, ()> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    impl Here {
+        pub fn run<T>(&self, request: impl Future<Output = T>) -> T {
+            let mut request = pin!(request);
+            let mut cx = Task::from_waker(Waker::noop());
+            loop {
+                if let Poll::Ready(result) = request.as_mut().poll(&mut cx) {
+                    return result;
+                }
+                let task = self.0.lock().unwrap().pop();
+                if let Some(mut task) = task {
+                    assert!(pin!(&mut task).poll(&mut cx).is_ready());
+                }
+            }
+        }
+    }
+
+    pub struct Names;
+
+    impl Loader<i32> for Names {
+        type Value = Arc<str>;
+        type Error = Infallible;
+
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<Arc<str>>>, Infallible> {
+            assert!(keys.len() % 10 == 0);
+            Ok(keys.iter().map(|_| Some("a name".into())).collect())
+        }
+    }
+
+    impl Loader<i64> for Names {
+        type Value = i64;
+        type Error = Infallible;
+
+        async fn load(&self, keys: &[i64]) -> Result<Vec<Option<i64>>, Infallible> {
+            assert_eq!(keys.len(), 10);
+            Ok(keys.iter().map(|key| Some(key * 1000)).collect())
+        }
+    }
+
+    /// Who waits for a turn, and how many had one.
+    struct Turns {
+        done: usize,
+        waiting: Vec<Option<Waker>>,
+    }
+
+    static TURNS: Mutex<Turns> = Mutex::new(Turns {
+        done: 0,
+        waiting: Vec::new(),
+    });
+
+    /// Gives a turn to one after the other.
+    fn run_turns<T>(request: impl Future<Output = T>) -> T {
+        let mut request = pin!(request);
+        let mut cx = Task::from_waker(Waker::noop());
+        TURNS.lock().unwrap().done = 0;
+        loop {
+            if let Poll::Ready(result) = request.as_mut().poll(&mut cx) {
+                return result;
+            }
+            let next = {
+                let mut turns = TURNS.lock().unwrap();
+                turns.done += 1;
+                let at = turns.done - 1;
+                turns.waiting[at].take()
+            };
+            next.unwrap().wake();
+        }
+    }
+
+    pub struct Loading(i32);
+
+    #[Object]
+    impl Loading {
+        /// Waits as long, and loads nothing.
+        async fn waits(&self) -> Result<Option<Arc<str>>> {
+            let mut waited = false;
+            let wait = std::future::poll_fn(|cx| {
+                cx.waker().wake_by_ref();
+                let done = std::mem::replace(&mut waited, true);
+                if done { Poll::Ready(()) } else { Poll::Pending }
+            });
+            wait.await;
+            Ok(None)
+        }
+
+        /// Waits until as many others are done as there are before it.
+        async fn turn(&self) -> i32 {
+            let at = self.0 as usize;
+            std::future::poll_fn(|cx| {
+                let mut turns = TURNS.lock().unwrap();
+                if turns.done > at {
+                    return Poll::Ready(());
+                }
+                if turns.waiting.len() <= at {
+                    turns.waiting.resize(at + 1, None);
+                }
+                turns.waiting[at] = Some(cx.waker().clone());
+                Poll::Pending
+            })
+            .await;
+            self.0
+        }
+
+        async fn name(&self, ctx: &Context<'_>) -> Result<Option<Arc<str>>> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_one(self.0 % 10).await?)
+        }
+
+        /// 100 keys.
+        async fn own(&self, ctx: &Context<'_>) -> Result<Option<Arc<str>>> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_one(self.0).await?)
+        }
+
+        /// A load of 100 keys, in one call.
+        async fn many(&self, ctx: &Context<'_>) -> Result<usize> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_many(0..100_i32).await?.len())
+        }
+
+        async fn each(&self, ctx: &Context<'_>) -> Result<usize> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_each((0..100_i32).map(Some)).await?.len())
+        }
+
+        async fn size(&self, ctx: &Context<'_>) -> Result<Option<i64>> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_one(i64::from(self.0) % 10).await?)
+        }
+
+        async fn kept(&self, ctx: &Context<'_>) -> Result<Option<Arc<str>>> {
+            let names = ctx.data_unchecked::<DataLoader<Names, HashMapCache>>();
+            Ok(names.load_one(self.0 % 10).await?)
+        }
+    }
+
+    pub struct Objects;
+
+    #[Object]
+    impl Objects {
+        async fn one(&self) -> Loading {
+            Loading(0)
+        }
+
+        async fn objects(&self) -> Vec<Loading> {
+            (0..100).map(Loading).collect()
+        }
+    }
+
+    pub fn loader<C: CacheFactory>(here: &Here, cache: C) -> DataLoader<Names, C> {
+        DataLoader::with_cache(Names, here.clone(), here.clone(), cache)
+    }
+
+    pub fn cases() {
+        let here = Here::default();
+        let schema = Schema::build(Objects, EmptyMutation, EmptySubscription)
+            .document_cache(super::cache())
+            .data(loader(&here, NoCache))
+            .data(loader(&here, HashMapCache::default()))
+            .finish()
+            .unwrap();
+        let delayed = Schema::build(Objects, EmptyMutation, EmptySubscription)
+            .document_cache(super::cache())
+            .data(loader(&here, NoCache).delay(Duration::from_millis(1)))
+            .finish()
+            .unwrap();
+        let run_with = |schema: &Schema<_, _, _>, query: &str| {
+            let response = here.run(schema.execute(query));
+            assert!(response.is_ok(), "{:?}", response.errors);
+        };
+        let run = |query: &str| run_with(&schema, query);
+        super::measure("load-none", 1000, || run("{ objects { waits } }"));
+        super::measure("load-turns", 200, || {
+            assert!(run_turns(schema.execute("{ objects { turn } }")).is_ok());
+        });
+        super::measure("load", 1000, || run("{ objects { name } }"));
+        super::measure("load-delayed", 1000, || {
+            run_with(&delayed, "{ objects { name } }");
+        });
+        super::measure("load-own", 1000, || run("{ objects { own } }"));
+        super::measure("load-many", 1000, || run("{ one { many } }"));
+        super::measure("load-each", 1000, || run("{ one { each } }"));
+        super::measure("load-two", 1000, || run("{ objects { name size } }"));
+        let kept = schema.data::<DataLoader<Names, HashMapCache>>().unwrap();
+        super::measure("load-miss", 1000, || {
+            kept.clear::<i32>();
+            run("{ objects { kept } }");
+        });
+        super::measure("load-hit", 1000, || run("{ objects { kept } }"));
+    }
+}
+
+/// What a subscription costs, and what each message of it does.
+struct Messages;
+
+#[Subscription]
+impl Messages {
+    async fn numbers(&self, count: i32) -> impl Stream<Item = i32> {
+        stream::iter(0..count)
+    }
+
+    async fn rows(&self, count: i32) -> impl Stream<Item = Row> {
+        stream::iter(0..count).map(|_| Row {
+            text: "hello world".to_owned(),
+            texts: Vec::new(),
+            numbers: Vec::new(),
+        })
+    }
+}
+
+struct Lists {
+    rows: Vec<Row>,
+    held: Vec<Held>,
+    nested: Vec<Nesting>,
+    shapes: Vec<Shapes>,
+    arguments: Vec<Arguments>,
+    numbers: Vec<i32>,
+    strings: Vec<String>,
+    called: Vec<Called>,
+    later: Vec<Later>,
+}
+
+#[Object]
+impl Lists {
+    async fn held(&self) -> &Vec<Held> {
+        &self.held
+    }
+
+    async fn rows(&self) -> &Vec<Row> {
+        &self.rows
+    }
+
+    async fn nested(&self) -> &Vec<Nesting> {
+        &self.nested
+    }
+
+    async fn shapes(&self) -> &Vec<Shapes> {
+        &self.shapes
+    }
+
+    async fn arguments(&self) -> &Vec<Arguments> {
+        &self.arguments
+    }
+
+    async fn numbers(&self) -> &Vec<i32> {
+        &self.numbers
+    }
+
+    async fn strings(&self) -> &Vec<String> {
+        &self.strings
+    }
+
+    async fn called(&self) -> &Vec<Called> {
+        &self.called
+    }
+
+    async fn later(&self) -> &Vec<Later> {
+        &self.later
+    }
+
+    async fn sent(&self, rows: Vec<Sent>) -> usize {
+        black_box(rows).len()
+    }
+}
+
+/// The making of a large schema and of its SDL, which takes about 2.5 MB. That of
+/// half the size shows whether anything takes more time for each type then.
+#[cfg(feature = "dynamic-schema")]
+mod large {
+    use std::hint::black_box;
+
+    use graphql_turbo::{dynamic::*, value};
+
+    /// Six in ten types are objects, and one of these in four has an interface.
+    fn schema(types: usize) -> SchemaBuilder {
+        let output = |at: usize| match at % 5 {
+            0 => TypeRef::named_nn(TypeRef::STRING),
+            1 => TypeRef::named(TypeRef::INT),
+            2 => TypeRef::named_nn_list_nn(format!("Object{}", at * 7 % types / 10 * 10)),
+            3 => TypeRef::named(format!("Enum{}", at % types / 10 * 10 + 7)),
+            _ => TypeRef::named(format!("Interface{}", at % types / 10 * 10 + 9)),
+        };
+        let input = |at: usize| match at % 3 {
+            0 => TypeRef::named_nn(TypeRef::STRING),
+            1 => TypeRef::named(format!("Enum{}", at % types / 10 * 10 + 7)),
+            _ => TypeRef::named(format!("Input{}", at * 3 % types / 10 * 10 + 8)),
+        };
+        let mut query = Object::new("Query");
+        let mut schema = Schema::build("Query", None, None);
+        for at in 0..types {
+            schema = match at % 10 {
+                0..6 => {
+                    let mut object = Object::new(format!("Object{at}"))
+                        .description("What the library knows of one of its rows.");
+                    for n in 0..10 {
+                        let args = InputValue::new("filter", input(at + n));
+                        object = object.field(
+                            Field::new(format!("field{n}"), output(at + n), |_| {
+                                FieldFuture::Value(None)
+                            })
+                            .description("A value that the row has, or none.")
+                            .argument(args.description("Which of them.")),
+                        );
+                    }
+                    if at % 4 == 0 {
+                        object = object
+                            .field(Field::new("id", TypeRef::named_nn(TypeRef::ID), |_| {
+                                FieldFuture::Value(None)
+                            }))
+                            .implement(format!("Interface{}", at / 10 * 10 + 9));
+                    }
+                    query = query.field(Field::new(
+                        format!("object{at}"),
+                        TypeRef::named(format!("Object{at}")),
+                        |_| FieldFuture::Value(None),
+                    ));
+                    schema.register(object)
+                }
+                6 => schema.register(
+                    Union::new(format!("Union{at}"))
+                        .possible_type(format!("Object{}", at - 1))
+                        .possible_type(format!("Object{}", at - 2)),
+                ),
+                7 => schema.register((0..8).fold(Enum::new(format!("Enum{at}")), |it, n| {
+                    it.item(EnumItem::new(format!("VALUE_{n}")).description("One of the values."))
+                })),
+                8 => {
+                    let name = format!("Input{at}");
+                    schema.register((0..8).fold(InputObject::new(name), |it, n| {
+                        let field = InputValue::new(format!("field{n}"), input(at + n));
+                        it.field(if (at + n) % 3 == 0 {
+                            field.default_value(value!("some text"))
+                        } else {
+                            field
+                        })
+                    }))
+                }
+                _ => schema.register(
+                    Interface::new(format!("Interface{at}"))
+                        .field(InterfaceField::new("id", TypeRef::named_nn(TypeRef::ID))),
+                ),
+            };
+        }
+        schema.register(query)
+    }
+
+    pub fn cases() {
+        for (types, build, sdl) in [
+            (1500, "build-1500", "sdl-1500"),
+            (3000, "build-3000", "sdl-3000"),
+        ] {
+            let made = schema(types).finish().unwrap();
+            super::measure("make", 4, || {
+                black_box(schema(types));
+            });
+            super::measure(build, 4, || {
+                black_box(schema(types).finish().unwrap());
+            });
+            super::measure(sdl, 8, || {
+                black_box(made.sdl());
+            });
+            println!("{sdl:>13} | {:>8} bytes", made.sdl().len());
+        }
+    }
+}
+
+fn measure(name: &str, times: u32, mut run: impl FnMut()) {
+    if let Some(only) = std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
+        while only == name {
+            run();
+        }
+        return;
+    }
+    for _ in 0..times / 4 {
+        run();
+    }
+    let mut best = (u64::MAX, u128::MAX);
+    for _ in 0..3 {
+        let (before, start) = (instructions::retired(), Instant::now());
+        for _ in 0..times {
+            run();
+        }
+        let time = start.elapsed().as_nanos() / u128::from(times);
+        let after = instructions::retired();
+        let count = after.unwrap_or(0) - before.unwrap_or(0);
+        best = (best.0.min(count / u64::from(times)), best.1.min(time));
+    }
+    println!("{name:>13} | {:>8} instructions | {:>7} ns", best.0, best.1);
+}
+
+fn cache() -> DocumentCacheOptions {
+    DocumentCacheOptions {
+        entries: 16,
+        ..Default::default()
+    }
+}
+
+fn main() {
+    measure("parse", 2000, || {
+        black_box(parser::parse_query(star_wars::Q).unwrap());
+    });
+
+    let star = || {
+        Schema::build(star_wars::QueryRoot, EmptyMutation, EmptySubscription)
+            .data(star_wars::StarWars::new())
+    };
+    measure("build", 200, || {
+        black_box(star().finish().unwrap());
+    });
+    let uncached = star().finish().unwrap();
+    let cached = star().document_cache(cache()).finish().unwrap();
+    for (name, schema) in [("star", uncached), ("star-cached", cached)] {
+        measure(name, 2000, || {
+            let response = schema.execute(star_wars::Q).now_or_never().unwrap();
+            assert!(response.is_ok());
+        });
+    }
+
+    let row = Held {
+        a: 1234,
+        b: "hello world".to_owned(),
+        c: true,
+        d: 1.5,
+        e: Some(7),
+        f: "another string of text".to_owned(),
+        g: 123_456_789,
+        h: None,
+        i: 42,
+        j: "last".to_owned(),
+    };
+    let lists = Lists {
+        rows: vec![
+            Row {
+                text: row.b.clone(),
+                texts: vec![row.b.clone(); 2],
+                numbers: vec![7, 1234],
+            };
+            100
+        ],
+        held: vec![row.clone(); 100],
+        nested: (0..100).map(|_| Nesting(row.clone())).collect(),
+        shapes: (0..100)
+            .map(|id| Shapes {
+                id,
+                held: row.clone(),
+            })
+            .collect(),
+        arguments: (0..100).map(|_| Arguments).collect(),
+        numbers: (0..1000).collect(),
+        strings: vec![row.b.clone(); 1000],
+        called: (0..100).map(|_| Called(row.clone())).collect(),
+        later: (0..100).map(|_| Later(row.clone())).collect(),
+    };
+    let schema = Schema::build(lists, EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .finish()
+        .unwrap();
+    const FIELDS: &str = "a b c d e f g h i j";
+    let cases = [
+        ("held", format!("{{ held {{ {FIELDS} }} }}")),
+        ("called", format!("{{ called {{ {FIELDS} }} }}")),
+        ("later", format!("{{ later {{ {FIELDS} }} }}")),
+        ("nested", format!("{{ nested {{ child {{ {FIELDS} }} }} }}")),
+        (
+            "in-code",
+            format!("{{ shapes {{ plain {{ {FIELDS} }} }} }}"),
+        ),
+        (
+            "generic",
+            format!("{{ shapes {{ generic {{ value {{ {FIELDS} }} }} }} }}"),
+        ),
+        (
+            "merged",
+            format!("{{ shapes {{ merged {{ {FIELDS} }} }} }}"),
+        ),
+        (
+            "flattened",
+            format!(
+                "{{ shapes {{ flattened {{ ... on Held {{ {FIELDS} }} ... on Text {{ text }} }} }} }}"
+            ),
+        ),
+        ("no-argument", "{ arguments { none } }".to_owned()),
+        ("int", "{ arguments { int(value: 7) } }".to_owned()),
+        ("bool", "{ arguments { boolean(value: true) } }".to_owned()),
+        ("id", r#"{ arguments { id(value: "7") } }"#.to_owned()),
+        ("text", r#"{ arguments { text(value: "7") } }"#.to_owned()),
+        (
+            "borrowed",
+            r#"{ arguments { borrowed(value: "7") } }"#.to_owned(),
+        ),
+        ("numbers", "{ numbers }".to_owned()),
+        ("strings", "{ strings }".to_owned()),
+        ("row", "{ rows { __typename } }".to_owned()),
+        ("row-text", "{ rows { __typename text } }".to_owned()),
+        ("row-texts", "{ rows { __typename texts } }".to_owned()),
+        ("row-numbers", "{ rows { __typename numbers } }".to_owned()),
+        ("nothing", "{ __typename }".to_owned()),
+    ];
+    for (name, query) in cases {
+        measure(name, 1000, || {
+            let response = schema.execute(&*query).now_or_never().unwrap();
+            assert!(response.is_ok());
+        });
+    }
+
+    let messages = Schema::build(star_wars::QueryRoot, EmptyMutation, Messages)
+        .document_cache(cache())
+        .finish()
+        .unwrap();
+    for (name, count, query) in [
+        ("subscribe", 1, "subscription { numbers(count: 1) }"),
+        ("messages", 100, "subscription { numbers(count: 100) }"),
+        (
+            "messages-rows",
+            100,
+            "subscription { rows(count: 100) { text } }",
+        ),
+    ] {
+        measure(name, 1000, || {
+            let responses = messages.execute_stream(query);
+            let is_ok = |response: Response| assert!(response.is_ok());
+            let responses = responses.map(is_ok).count().now_or_never().unwrap();
+            assert_eq!(responses, count);
+        });
+    }
+
+    let sent: Vec<Value> = (0..100)
+        .map(|_| {
+            value!({
+                "a": 1, "b": "hello world", "c": true, "d": 1.5, "e": 7, "g": [1, 2, 3],
+                "h": "text", "kind": "DONE", "other": "OPEN",
+            })
+        })
+        .collect();
+    let mut seven = Variables::default();
+    seven.insert(Name::new("value"), Value::from(7));
+    measure("variable", 1000, || {
+        let request = Request::new("query($value: Int!) { arguments { int(value: $value) } }");
+        let request = request.variables(seven.clone());
+        let response = schema.execute(request).now_or_never().unwrap();
+        assert!(response.is_ok());
+    });
+    let mut variables = Variables::default();
+    variables.insert(Name::new("rows"), Value::List(sent));
+    measure("sent", 1000, || {
+        let request = Request::new("query($rows: [Sent!]!) { sent(rows: $rows) }");
+        let response = schema
+            .execute(request.variables(variables.clone()))
+            .now_or_never()
+            .unwrap();
+        assert!(response.is_ok(), "{:?}", response.errors);
+    });
+
+    // An argument has to know the rules of a schema that has other ones.
+    let schema = Schema::build(Asked, EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .int_width(IntWidth::Bits64)
+        .finish()
+        .unwrap();
+    for (name, query) in [
+        ("wide-int", "{ arguments { int(value: 7) } }"),
+        ("wide-text", r#"{ arguments { text(value: "7") } }"#),
+    ] {
+        measure(name, 1000, || {
+            let response = schema.execute(query).now_or_never().unwrap();
+            assert!(response.is_ok());
+        });
+    }
+
+    wide();
+    pages(&row);
+    #[cfg(feature = "tracing")]
+    traced();
+    #[cfg(feature = "dataloader")]
+    loads::cases();
+    #[cfg(feature = "dynamic-schema")]
+    large::cases();
+}
+
+fn wide() {
+    let wide = Wide {
+        of16: vec![Wide16::default(); 100],
+        of33: vec![Wide33::default(); 100],
+        of57: vec![Wide57::default(); 100],
+    };
+    let schema = Schema::build(wide, EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .finish()
+        .unwrap();
+    for (name, sent, fields) in [
+        ("wide-16", "wide-sent-16", Wide16::FIELDS),
+        ("wide-33", "wide-sent-33", Wide33::FIELDS),
+        ("wide-57", "wide-sent-57", Wide57::FIELDS),
+    ] {
+        let count = fields.len();
+        let query = format!("{{ of{count} {{ {} }} }}", fields.join(" "));
+        measure(name, 500, || {
+            let response = schema.execute(&*query).now_or_never().unwrap();
+            assert!(response.is_ok());
+        });
+        let query = format!("query($rows: [WideSent{count}!]!) {{ sent{count}(rows: $rows) }}");
+        let row = fields.iter().map(|field| (Name::new(*field), value!(7)));
+        let rows = vec![Value::Object(row.collect()); 100];
+        let mut variables = Variables::default();
+        variables.insert(Name::new("rows"), Value::List(rows));
+        measure(sent, 500, || {
+            let request = Request::new(&*query).variables(variables.clone());
+            let response = schema.execute(request).now_or_never().unwrap();
+            assert!(response.is_ok(), "{:?}", response.errors);
+        });
+    }
+}
+
+fn pages(row: &Held) {
+    let schema = Schema::build(Pages(row.clone()), EmptyMutation, Events(row.clone()))
+        .document_cache(cache())
+        .finish()
+        .unwrap();
+    let query = "{ page { edges { cursor node { a b c } } pageInfo { hasNextPage endCursor } } }";
+    measure("page", 1000, || {
+        let response = schema.execute(query).now_or_never().unwrap();
+        assert!(response.is_ok());
+    });
+    measure("events", 1000, || {
+        let events = schema.execute_stream("subscription { held { a b c } }");
+        let events = events.filter(|event| ready(event.is_ok())).count();
+        assert_eq!(events.now_or_never(), Some(100));
+    });
+}
+
+/// The cost of the spans, for a subscriber that takes all of them and keeps none.
+#[cfg(feature = "tracing")]
+fn traced() {
+    use graphql_turbo::extensions::Tracing;
+    use tracing::{Event, Metadata, Subscriber, span};
+
+    struct Takes;
+
+    impl Subscriber for Takes {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+
+        fn event(&self, _: &Event<'_>) {}
+
+        fn enter(&self, _: &span::Id) {}
+
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    let schema = Schema::build(Rows::new(), EmptyMutation, EmptySubscription)
+        .document_cache(cache())
+        .extension(Tracing)
+        .finish()
+        .unwrap();
+    tracing::subscriber::with_default(Takes, || {
+        measure("traced", 1000, || {
+            let response = schema
+                .execute("{ rows { id name } }")
+                .now_or_never()
+                .unwrap();
+            assert!(response.is_ok());
+        });
+    });
+
+    struct Rows(Vec<Traced>);
+
+    #[derive(SimpleObject)]
+    struct Traced {
+        id: i32,
+        name: String,
+    }
+
+    impl Rows {
+        fn new() -> Self {
+            Self(
+                (0..50)
+                    .map(|id| Traced {
+                        id,
+                        name: "a row".to_owned(),
+                    })
+                    .collect(),
+            )
+        }
+    }
+
+    #[Object]
+    impl Rows {
+        async fn rows(&self) -> &Vec<Traced> {
+            &self.0
+        }
+    }
+}

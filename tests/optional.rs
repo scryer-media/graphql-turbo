@@ -1,4 +1,9 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_optional_type() {
@@ -50,7 +55,8 @@ pub async fn test_optional_type() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     let query = r#"{
             value1
             value1Ref

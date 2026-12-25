@@ -1,10 +1,13 @@
-use std::collections::HashSet;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
+#[cfg(feature = "resolvers")]
+use crate::registry::is_visible;
 use crate::{
     Context, Object,
+    hash::HashSet,
     model::{__InputValue, __Type},
     registry,
-    registry::is_visible,
 };
 
 pub struct __Field<'a> {

@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
 #![allow(clippy::uninlined_format_args)]
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_derived_field_object() {
@@ -28,7 +32,7 @@ pub async fn test_derived_field_object() {
     }
 
     let query = "{ value1 value2 }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -38,7 +42,7 @@ pub async fn test_derived_field_object() {
     );
 
     let query = "{ value1(input: 1) value2(input: 2) }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -82,7 +86,7 @@ pub async fn test_derived_field_object_with() {
     }
 
     let query = "{ value1 value2 }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -92,7 +96,7 @@ pub async fn test_derived_field_object_with() {
     );
 
     let query = "{ value1(input: 1) value2(input: 2) }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -133,7 +137,7 @@ pub async fn test_derived_field_simple_object() {
     }
 
     let query = "{ test { value1 value2 } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -145,7 +149,7 @@ pub async fn test_derived_field_simple_object() {
     );
 
     let query = "{ test(input: 2) { value1 value2 }}";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     dbg!(schema.execute(query).await);
     assert_eq!(
         schema.execute(query).await.data,
@@ -240,7 +244,7 @@ pub async fn test_derived_field_simple_object_option() {
     }
 
     let query = "{ test { value1 value2 valueVec1 valueVec2 valueOptVec1 valueOptVec2 } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -301,7 +305,7 @@ pub async fn test_derived_field_complex_object() {
     }
 
     let query = "{ obj { a b c d(v:100) e(v: 200) f } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     dbg!(schema.execute(query).await);
     assert_eq!(
         schema.execute(query).await.data,
@@ -367,7 +371,7 @@ pub async fn test_derived_field_complex_object_derived() {
     }
 
     let query = "{ obj { a b c d(v:100) e(v: 200) f } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -414,7 +418,7 @@ pub async fn test_derived_field_with_skip_simple_object() {
     }
 
     let query = "{ test { value2 } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -425,7 +429,7 @@ pub async fn test_derived_field_with_skip_simple_object() {
     );
 
     let query = "{ test(input: 2) { value2 }}";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     dbg!(schema.execute(query).await);
     assert_eq!(
         schema.execute(query).await.data,

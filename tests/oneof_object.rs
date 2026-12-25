@@ -1,7 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
 #![allow(clippy::uninlined_format_args)]
 #![allow(dead_code)]
 
-use async_graphql::{
+use graphql_turbo::{
     registry::{MetaType, Registry},
     *,
 };
@@ -29,7 +33,7 @@ async fn test_oneof_object() {
     );
 
     assert_eq!(
-        MyOneofObj::A(100).to_value(),
+        MyOneofObj::A(100).to_value().unwrap(),
         value!({
             "a": 100,
         })
@@ -54,7 +58,8 @@ async fn test_oneof_object() {
             a: 200,
             b: "abc".to_string()
         })
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
             "b": {
                 "a": 200,
@@ -75,7 +80,7 @@ async fn test_oneof_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -138,14 +143,14 @@ async fn test_oneof_object_concrete() {
     );
 
     assert_eq!(
-        MyObj::<i32>::A(100).to_value(),
+        MyObj::<i32>::A(100).to_value().unwrap(),
         value!({
             "a": 100,
         })
     );
 
     assert_eq!(
-        MyObj::<String>::B("abc".to_string()).to_value(),
+        MyObj::<String>::B("abc".to_string()).to_value().unwrap(),
         value!({
             "b": "abc",
         })
@@ -163,7 +168,7 @@ async fn test_oneof_object_concrete() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -269,7 +274,7 @@ async fn test_oneof_object_validation() {
 
 #[tokio::test]
 async fn test_oneof_object_vec() {
-    use async_graphql::*;
+    use graphql_turbo::*;
 
     #[derive(SimpleObject)]
     pub struct User {
@@ -296,7 +301,7 @@ async fn test_oneof_object_vec() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
     {
         searchUsers(by: [
@@ -338,7 +343,7 @@ async fn test_issue_923() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let query = r#"{ query(filter: {any: ["a", "b"]}) }"#;
     schema.execute(query).await.into_result().unwrap();

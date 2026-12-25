@@ -1,16 +1,18 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{
     collections::BTreeMap,
     fmt::{self, Display, Formatter},
     ops::{Deref, DerefMut},
 };
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde_core::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{ConstValue, Name};
 
 /// Variables of a query.
-#[derive(Debug, Clone, Default, Serialize, Eq, PartialEq)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct Variables(BTreeMap<Name, ConstValue>);
 
 impl Display for Variables {
@@ -20,6 +22,12 @@ impl Display for Variables {
             write!(f, "{}{}: {}", if i == 0 { "" } else { ", " }, name, value)?;
         }
         f.write_str("}")
+    }
+}
+
+impl Serialize for Variables {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
     }
 }
 
@@ -41,17 +49,6 @@ impl Variables {
             ConstValue::Object(obj) => Self(obj.into_iter().collect()),
             _ => Self::default(),
         }
-    }
-
-    /// Get the values from a JSON value.
-    ///
-    /// If the value is not a map or the keys of a map are not valid GraphQL
-    /// names, then no variables will be returned.
-    #[must_use]
-    pub fn from_json(value: serde_json::Value) -> Self {
-        ConstValue::from_json(value)
-            .map(Self::from_value)
-            .unwrap_or_default()
     }
 
     /// Get the variables as a GraphQL value.

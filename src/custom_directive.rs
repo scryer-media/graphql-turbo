@@ -1,9 +1,18 @@
-use std::borrow::Cow;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+use std::{borrow::Cow, pin::Pin};
 
 use crate::{
-    Context, ContextDirective, ServerResult, Value, extensions::ResolveFut,
-    parser::types::Directive, registry::Registry,
+    Context, ContextDirective, ServerResult, Value, parser::types::Directive, registry::Registry,
 };
+
+/// An owned dynamically typed [`Future`] for use in cases where you can't
+/// statically type your result or need to add some indirection.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A future type used to resolve the field
+pub type ResolveFut<'a> = &'a mut (dyn Future<Output = ServerResult<Option<Value>>> + Send + Unpin);
 
 #[doc(hidden)]
 pub trait CustomDirectiveFactory: Send + Sync + 'static {
@@ -27,15 +36,14 @@ pub trait TypeDirective {
 }
 
 /// Represents a custom directive.
-#[async_trait::async_trait]
 #[allow(unused_variables)]
 pub trait CustomDirective: Sync + Send + 'static {
     /// Called at resolve field.
-    async fn resolve_field(
-        &self,
-        ctx: &Context<'_>,
-        resolve: ResolveFut<'_>,
-    ) -> ServerResult<Option<Value>> {
-        resolve.await
+    fn resolve_field<'a>(
+        &'a self,
+        ctx: &'a Context<'_>,
+        resolve: ResolveFut<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(resolve)
     }
 }

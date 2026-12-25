@@ -1,344 +1,374 @@
-//! Parsing module.
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! A recursive-descent parser. It reads a document once, front to back.
 //!
-//! This module's structure mirrors `types`.
+//! What both kinds of documents have is here, the rest in a module for each.
 
-use std::collections::{HashMap, hash_map};
+mod cursor;
+mod executable;
+mod service;
 
-use pest::{
-    Parser,
-    iterators::{Pair, Pairs},
-};
-use utils::*;
+use std::iter;
+
+use cursor::{Cursor, Word};
+pub use executable::parse_query;
+use graphql_turbo_value::{ConstValue, Name, Number, Value, hash::IndexMap, indexmap::map::Entry};
+pub use service::parse_schema;
 
 use crate::{
-    Error, Result,
-    pos::{PositionCalculator, Positioned},
+    Error, Expected, Result,
+    pos::{Pos, Positioned},
     types::*,
 };
 
-mod executable;
-#[allow(clippy::redundant_static_lifetimes)]
-#[rustfmt::skip]
-#[allow(dead_code)]
-mod generated;
-mod service;
-mod utils;
+type Argument<V> = (Positioned<Name>, Positioned<V>);
 
-use async_graphql_value::{ConstValue, Name, Number, Value};
-pub use executable::parse_query;
-use generated::Rule;
-pub use service::parse_schema;
+/// How deep selection sets nest in that of an operation, and lists and objects
+/// in a value.
+const MAX_RECURSION_DEPTH: usize = 64;
 
-struct GraphQLParser;
+/// How deep lists nest in a type.
+const MAX_TYPE_DEPTH: usize = 128;
 
-fn parse_operation_type(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<OperationType>> {
-    debug_assert_eq!(pair.as_rule(), Rule::operation_type);
+/// A value that may have variables in it, or one that may not.
+trait AnyValue: Sized {
+    /// Makes a variable, unless there are none.
+    const VARIABLE: Option<fn(Name) -> Self>;
 
-    let pos = pc.step(&pair);
-
-    Ok(Positioned::new(
-        match pair.as_str() {
-            "query" => OperationType::Query,
-            "mutation" => OperationType::Mutation,
-            "subscription" => OperationType::Subscription,
-            _ => unreachable!(),
-        },
-        pos,
-    ))
+    fn boolean(value: bool) -> Self;
+    fn null() -> Self;
+    fn number(value: Number) -> Self;
+    fn string(value: String) -> Self;
+    fn name(value: Name) -> Self;
+    fn list(values: Vec<Self>) -> Self;
+    fn object(fields: IndexMap<Name, Self>) -> Self;
+    fn lists(lists: &mut Lists) -> &mut ValueLists<Self>;
 }
 
-fn parse_default_value(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<ConstValue>> {
-    debug_assert_eq!(pair.as_rule(), Rule::default_value);
+macro_rules! any_value {
+    ($value:ident, $lists:ident, $variable:expr) => {
+        impl AnyValue for $value {
+            const VARIABLE: Option<fn(Name) -> Self> = $variable;
 
-    parse_const_value(exactly_one(pair.into_inner()), pc)
+            fn boolean(value: bool) -> Self {
+                Self::Boolean(value)
+            }
+            fn null() -> Self {
+                Self::Null
+            }
+            fn number(value: Number) -> Self {
+                Self::Number(value)
+            }
+            fn string(value: String) -> Self {
+                Self::String(value)
+            }
+            fn name(value: Name) -> Self {
+                Self::Enum(value)
+            }
+            fn list(values: Vec<Self>) -> Self {
+                Self::List(values)
+            }
+            fn object(fields: IndexMap<Name, Self>) -> Self {
+                Self::Object(fields)
+            }
+            fn lists(lists: &mut Lists) -> &mut ValueLists<Self> {
+                &mut lists.$lists
+            }
+        }
+    };
 }
 
-fn parse_type(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Type>> {
-    debug_assert_eq!(pair.as_rule(), Rule::type_);
+any_value!(Value, values, Some(Value::Variable));
+any_value!(ConstValue, const_values, None);
 
-    Ok(Positioned::new(
-        Type::new(pair.as_str()).unwrap(),
-        pc.step(&pair),
-    ))
+/// The lists that are not read to their end yet, one kind after the other. A
+/// list inside another one of its kind is at the end. This way a list that is
+/// complete goes to memory of just its size, once.
+#[derive(Default)]
+struct Lists {
+    selections: Vec<Positioned<Selection>>,
+    variables: Vec<Positioned<VariableDefinition>>,
+    directives: Vec<Positioned<Directive>>,
+    const_directives: Vec<Positioned<ConstDirective>>,
+    values: ValueLists<Value>,
+    const_values: ValueLists<ConstValue>,
+    fields: Vec<Positioned<FieldDefinition>>,
+    inputs: Vec<Positioned<InputValueDefinition>>,
+    enum_values: Vec<Positioned<EnumValueDefinition>>,
 }
 
-fn parse_const_value(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<ConstValue>> {
-    debug_assert_eq!(pair.as_rule(), Rule::const_value);
-
-    let pos = pc.step(&pair);
-    let pair = exactly_one(pair.into_inner());
-
-    Ok(Positioned::new(
-        match pair.as_rule() {
-            Rule::number => ConstValue::Number(parse_number(pair, pc)?.node),
-            Rule::string => ConstValue::String(parse_string(pair, pc)?.node),
-            Rule::boolean => ConstValue::Boolean(parse_boolean(pair, pc)?.node),
-            Rule::null => ConstValue::Null,
-            Rule::enum_value => ConstValue::Enum(parse_enum_value(pair, pc)?.node),
-            Rule::const_list => ConstValue::List(
-                pair.into_inner()
-                    .map(|pair| Ok(parse_const_value(pair, pc)?.node))
-                    .collect::<Result<_>>()?,
-            ),
-            Rule::const_object => ConstValue::Object(
-                pair.into_inner()
-                    .map(|pair| {
-                        debug_assert_eq!(pair.as_rule(), Rule::const_object_field);
-
-                        let mut pairs = pair.into_inner();
-
-                        let name = parse_name(pairs.next().unwrap(), pc)?;
-                        let value = parse_const_value(pairs.next().unwrap(), pc)?;
-
-                        debug_assert_eq!(pairs.next(), None);
-
-                        Ok((name.node, value.node))
-                    })
-                    .collect::<Result<_>>()?,
-            ),
-            _ => unreachable!(),
-        },
-        pos,
-    ))
-}
-fn parse_value(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Value>> {
-    debug_assert_eq!(pair.as_rule(), Rule::value);
-
-    let pos = pc.step(&pair);
-    let pair = exactly_one(pair.into_inner());
-
-    Ok(Positioned::new(
-        match pair.as_rule() {
-            Rule::variable => Value::Variable(parse_variable(pair, pc)?.node),
-            Rule::number => Value::Number(parse_number(pair, pc)?.node),
-            Rule::string => Value::String(parse_string(pair, pc)?.node),
-            Rule::boolean => Value::Boolean(parse_boolean(pair, pc)?.node),
-            Rule::null => Value::Null,
-            Rule::enum_value => Value::Enum(parse_enum_value(pair, pc)?.node),
-            Rule::list => Value::List(
-                pair.into_inner()
-                    .map(|pair| Ok(parse_value(pair, pc)?.node))
-                    .collect::<Result<_>>()?,
-            ),
-            Rule::object => Value::Object(
-                pair.into_inner()
-                    .map(|pair| {
-                        debug_assert_eq!(pair.as_rule(), Rule::object_field);
-                        let mut pairs = pair.into_inner();
-
-                        let name = parse_name(pairs.next().unwrap(), pc)?;
-                        let value = parse_value(pairs.next().unwrap(), pc)?;
-
-                        debug_assert_eq!(pairs.next(), None);
-
-                        Ok((name.node, value.node))
-                    })
-                    .collect::<Result<_>>()?,
-            ),
-            _ => unreachable!(),
-        },
-        pos,
-    ))
+struct ValueLists<V> {
+    arguments: Vec<(Positioned<Name>, Positioned<V>)>,
+    items: Vec<V>,
+    fields: Vec<(Positioned<Name>, V)>,
 }
 
-fn parse_variable(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Name>> {
-    debug_assert_eq!(pair.as_rule(), Rule::variable);
-    parse_name(exactly_one(pair.into_inner()), pc)
-}
-fn parse_number(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Number>> {
-    debug_assert_eq!(pair.as_rule(), Rule::number);
-    let pos = pc.step(&pair);
-    Ok(Positioned::new(
-        pair.as_str().parse().map_err(|err| Error::Syntax {
-            message: format!("invalid number: {}", err),
-            start: pos,
-            end: None,
-        })?,
-        pos,
-    ))
-}
-fn parse_string(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<String>> {
-    debug_assert_eq!(pair.as_rule(), Rule::string);
-    let pos = pc.step(&pair);
-    let pair = exactly_one(pair.into_inner());
-    Ok(Positioned::new(
-        match pair.as_rule() {
-            Rule::block_string_content => block_string_value(pair.as_str()),
-            Rule::string_content => string_value(pair.as_str()),
-            _ => unreachable!(),
-        },
-        pos,
-    ))
-}
-fn parse_boolean(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<bool>> {
-    debug_assert_eq!(pair.as_rule(), Rule::boolean);
-    let pos = pc.step(&pair);
-    Ok(Positioned::new(
-        match pair.as_str() {
-            "true" => true,
-            "false" => false,
-            _ => unreachable!(),
-        },
-        pos,
-    ))
-}
-fn parse_enum_value(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Name>> {
-    debug_assert_eq!(pair.as_rule(), Rule::enum_value);
-    parse_name(exactly_one(pair.into_inner()), pc)
+impl<V> Default for ValueLists<V> {
+    fn default() -> Self {
+        Self {
+            arguments: Vec::new(),
+            items: Vec::new(),
+            fields: Vec::new(),
+        }
+    }
 }
 
-fn parse_opt_const_directives(
-    pairs: &mut Pairs<'_, Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<Positioned<ConstDirective>>> {
-    Ok(parse_if_rule(pairs, Rule::const_directives, |pair| {
-        parse_const_directives(pair, pc)
-    })?
-    .unwrap_or_default())
-}
-fn parse_opt_directives(
-    pairs: &mut Pairs<'_, Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<Positioned<Directive>>> {
-    Ok(
-        parse_if_rule(pairs, Rule::directives, |pair| parse_directives(pair, pc))?
-            .unwrap_or_default(),
-    )
-}
-fn parse_const_directives(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<Positioned<ConstDirective>>> {
-    debug_assert_eq!(pair.as_rule(), Rule::const_directives);
-
-    pair.into_inner()
-        .map(|pair| parse_const_directive(pair, pc))
-        .collect()
-}
-fn parse_directives(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<Positioned<Directive>>> {
-    debug_assert_eq!(pair.as_rule(), Rule::directives);
-
-    pair.into_inner()
-        .map(|pair| parse_directive(pair, pc))
-        .collect()
+/// Parse a value without variables, such as the default of an argument.
+///
+/// # Errors
+///
+/// Fails if the text is anything else.
+pub fn parse_const_value<T: AsRef<str>>(input: T) -> Result<ConstValue> {
+    let cursor = &mut Cursor::new(input.as_ref());
+    let value = cursor.positioned_value()?.node;
+    match cursor.peek() {
+        None => Ok(value),
+        Some(_) => Err(cursor.unexpected(Expected::End)),
+    }
 }
 
-fn parse_const_directive(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Positioned<ConstDirective>> {
-    debug_assert_eq!(pair.as_rule(), Rule::const_directive);
+/// More of them are not copied to where they stay.
+const LONG_LIST: usize = 1024;
 
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let name = parse_name(pairs.next().unwrap(), pc)?;
-    let arguments = parse_if_rule(&mut pairs, Rule::const_arguments, |pair| {
-        parse_const_arguments(pair, pc)
-    })?;
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        ConstDirective {
-            name,
-            arguments: arguments.unwrap_or_default(),
-        },
-        pos,
-    ))
-}
-fn parse_directive(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Directive>> {
-    debug_assert_eq!(pair.as_rule(), Rule::directive);
-
-    let pos = pc.step(&pair);
-    let mut pairs = pair.into_inner();
-
-    let name = parse_name(pairs.next().unwrap(), pc)?;
-    let arguments = parse_if_rule(&mut pairs, Rule::arguments, |pair| {
-        parse_arguments(pair, pc)
-    })?;
-
-    debug_assert_eq!(pairs.next(), None);
-
-    Ok(Positioned::new(
-        Directive {
-            name,
-            arguments: arguments.unwrap_or_default(),
-        },
-        pos,
-    ))
+/// Takes what a list has from `start` on.
+#[inline]
+fn taken<T, C: FromIterator<T>>(list: &mut Vec<T>, start: usize) -> C {
+    if start == 0 && list.len() > LONG_LIST {
+        // A `Vec` is made of the same memory again.
+        list.shrink_to_fit();
+        return std::mem::take(list).into_iter().collect();
+    }
+    list.drain(start..).collect()
 }
 
-fn parse_const_arguments(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<(Positioned<Name>, Positioned<ConstValue>)>> {
-    debug_assert_eq!(pair.as_rule(), Rule::const_arguments);
-    pair.into_inner()
-        .map(|pair| {
-            debug_assert_eq!(pair.as_rule(), Rule::const_argument);
-            let mut pairs = pair.into_inner();
+impl Cursor<'_> {
+    /// Reads all of a list: `open`, one item or more, and `close`. The result is
+    /// empty if the list is not there, which this finds out without a call.
+    #[inline(always)]
+    fn many<T, C: FromIterator<T> + Default>(
+        &mut self,
+        open: u8,
+        close: u8,
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        item: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<C> {
+        match self.peek() == Some(open) {
+            true => self.items(open, close, list, item),
+            false => Ok(C::default()),
+        }
+    }
 
-            let name = parse_name(pairs.next().unwrap(), pc)?;
-            let value = parse_const_value(pairs.next().unwrap(), pc)?;
+    #[inline(never)]
+    fn items<T, C: FromIterator<T>>(
+        &mut self,
+        open: u8,
+        close: u8,
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        item: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<C> {
+        let start = list(&mut self.lists).len();
+        self.expect(open)?;
+        loop {
+            let item = item(self)?;
+            let is_last = self.eat(close);
+            let items = list(&mut self.lists);
+            if is_last && items.len() == start {
+                // The only one is not put into the list of the others.
+                return Ok(iter::once(item).collect());
+            }
+            items.push(item);
+            if is_last {
+                return Ok(taken(items, start));
+            }
+        }
+    }
 
-            debug_assert_eq!(pairs.next(), None);
+    /// Like [`Cursor::many`], and the list may be empty.
+    fn any<T, C: FromIterator<T>>(
+        &mut self,
+        open: u8,
+        close: u8,
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        item: impl Fn(&mut Self) -> Result<T>,
+    ) -> Result<C> {
+        let start = list(&mut self.lists).len();
+        self.expect(open)?;
+        while !self.eat(close) {
+            let item = item(self)?;
+            list(&mut self.lists).push(item);
+        }
+        Ok(taken(list(&mut self.lists), start))
+    }
 
-            Ok((name, value))
+    fn description(&mut self) -> Result<Option<Positioned<String>>> {
+        if self.peek() != Some(b'"') {
+            return Ok(None);
+        }
+        let pos = self.pos();
+        Ok(Some(Positioned::new(self.string()?, pos)))
+    }
+
+    /// Reads a `$name`. The position is that of the name.
+    fn variable(&mut self) -> Result<Positioned<Name>> {
+        self.expect(b'$')?;
+        self.name()
+    }
+
+    fn ty(&mut self) -> Result<Positioned<Type>> {
+        let pos = self.pos();
+        let mut lists = 0;
+        while self.peek() == Some(b'[') {
+            if lists == MAX_TYPE_DEPTH {
+                return Err(self.too_deep());
+            }
+            lists += 1;
+            self.eat(b'[');
+        }
+        if !self.at_name() {
+            return Err(self.unexpected(Expected::Type));
+        }
+        let mut base = BaseType::Named(self.name()?.node);
+        loop {
+            let ty = Type {
+                base,
+                nullable: !self.eat(b'!'),
+            };
+            if lists == 0 {
+                return Ok(Positioned::new(ty, pos));
+            }
+            self.expect(b']')?;
+            lists -= 1;
+            base = BaseType::List(Box::new(ty));
+        }
+    }
+
+    /// Reads all the directives that are next.
+    #[inline(always)]
+    fn all_directives<T, V, A, C>(
+        &mut self,
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        directive: impl Fn(Pos, Positioned<Name>, A) -> T,
+    ) -> Result<C>
+    where
+        V: AnyValue,
+        A: FromIterator<Argument<V>> + Default,
+        C: FromIterator<T> + Default,
+    {
+        match self.peek() == Some(b'@') {
+            true => self.some_directives(list, directive),
+            false => Ok(C::default()),
+        }
+    }
+
+    #[inline(never)]
+    fn some_directives<T, V, A, C>(
+        &mut self,
+        list: impl Fn(&mut Lists) -> &mut Vec<T>,
+        directive: impl Fn(Pos, Positioned<Name>, A) -> T,
+    ) -> Result<C>
+    where
+        V: AnyValue,
+        A: FromIterator<Argument<V>> + Default,
+        C: FromIterator<T>,
+    {
+        let start = list(&mut self.lists).len();
+        while self.peek() == Some(b'@') {
+            let pos = self.pos();
+            self.eat(b'@');
+            let name = self.name()?;
+            let arguments = self.arguments::<V, A>()?;
+            list(&mut self.lists).push(directive(pos, name, arguments));
+        }
+        Ok(taken(list(&mut self.lists), start))
+    }
+
+    fn directives(&mut self) -> Result<Shared<Positioned<Directive>>> {
+        self.all_directives(
+            |lists| &mut lists.directives,
+            |pos, name, arguments| Positioned::new(Directive { name, arguments }, pos),
+        )
+    }
+
+    #[inline(always)]
+    fn arguments<V: AnyValue, C: FromIterator<Argument<V>> + Default>(&mut self) -> Result<C> {
+        self.many(
+            b'(',
+            b')',
+            |lists| &mut V::lists(lists).arguments,
+            |cursor| {
+                let name = cursor.name()?;
+                cursor.expect(b':')?;
+                Ok((name, cursor.positioned_value()?))
+            },
+        )
+    }
+
+    fn positioned_value<V: AnyValue>(&mut self) -> Result<Positioned<V>> {
+        let pos = self.pos();
+        Ok(Positioned::new(self.value(MAX_RECURSION_DEPTH)?, pos))
+    }
+
+    /// Reads an `=` and the value after it, if there is an `=`.
+    fn default_value(&mut self) -> Result<Option<Positioned<ConstValue>>> {
+        match self.eat(b'=') {
+            true => self.positioned_value().map(Some),
+            false => Ok(None),
+        }
+    }
+
+    /// Reads the fields of an object, whose names are all different.
+    fn object<V: AnyValue>(
+        &mut self,
+        value: impl Fn(&mut Self) -> Result<V>,
+    ) -> Result<IndexMap<Name, V>> {
+        let start = V::lists(&mut self.lists).fields.len();
+        self.expect(b'{')?;
+        while !self.eat(b'}') {
+            let name = self.name()?;
+            self.expect(b':')?;
+            let value = value(self)?;
+            V::lists(&mut self.lists).fields.push((name, value));
+        }
+        let read = V::lists(&mut self.lists).fields.drain(start..);
+        let mut fields = IndexMap::with_capacity_and_hasher(read.len(), Default::default());
+        for (name, value) in read {
+            match fields.entry(name.node) {
+                Entry::Vacant(entry) => entry.insert(value),
+                Entry::Occupied(entry) => {
+                    return Err(Error::InputFieldDuplicated {
+                        field: entry.key().clone(),
+                        pos: name.pos,
+                    });
+                }
+            };
+        }
+        Ok(fields)
+    }
+
+    fn value<V: AnyValue>(&mut self, remaining_depth: usize) -> Result<V> {
+        let deeper = |cursor: &mut Self| match remaining_depth.checked_sub(1) {
+            Some(remaining_depth) => cursor.value(remaining_depth),
+            None => Err(cursor.too_deep()),
+        };
+        Ok(match self.peek() {
+            Some(b'$') => match V::VARIABLE {
+                Some(variable) => variable(self.variable()?.node),
+                None => return Err(self.unexpected(Expected::ConstValue)),
+            },
+            Some(b'"') => V::string(self.string()?),
+            Some(b'-' | b'0'..=b'9') => V::number(self.number()?),
+            Some(b'[') => {
+                V::list(self.any(b'[', b']', |lists| &mut V::lists(lists).items, deeper)?)
+            }
+            Some(b'{') => V::object(self.object(deeper)?),
+            _ if self.at_name() => match self.word()? {
+                Word { text: "true", .. } => V::boolean(true),
+                Word { text: "false", .. } => V::boolean(false),
+                Word { text: "null", .. } => V::null(),
+                word => V::name(self.known(word)),
+            },
+            _ => return Err(self.unexpected(Expected::Value)),
         })
-        .collect()
-}
-fn parse_arguments(
-    pair: Pair<Rule>,
-    pc: &mut PositionCalculator,
-) -> Result<Vec<(Positioned<Name>, Positioned<Value>)>> {
-    debug_assert_eq!(pair.as_rule(), Rule::arguments);
-    pair.into_inner()
-        .map(|pair| {
-            debug_assert_eq!(pair.as_rule(), Rule::argument);
-            let mut pairs = pair.into_inner();
-
-            let name = parse_name(pairs.next().unwrap(), pc)?;
-            let value = parse_value(pairs.next().unwrap(), pc)?;
-
-            debug_assert_eq!(pairs.next(), None);
-
-            Ok((name, value))
-        })
-        .collect()
-}
-
-fn parse_name(pair: Pair<Rule>, pc: &mut PositionCalculator) -> Result<Positioned<Name>> {
-    debug_assert_eq!(pair.as_rule(), Rule::name);
-    Ok(Positioned::new(Name::new(pair.as_str()), pc.step(&pair)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_number_lookahead_restrictions() {
-        GraphQLParser::parse(Rule::const_list, "[123 abc]").unwrap();
-        GraphQLParser::parse(Rule::const_list, "[123.0123 abc]").unwrap();
-        GraphQLParser::parse(Rule::const_list, "[123.0123e7 abc]").unwrap();
-        GraphQLParser::parse(Rule::const_list, "[123.0123e77 abc]").unwrap();
-
-        assert!(GraphQLParser::parse(Rule::const_list, "[123abc]").is_err());
-        assert!(GraphQLParser::parse(Rule::const_list, "[123.0123abc]").is_err());
-        assert!(GraphQLParser::parse(Rule::const_list, "[123.0123e7abc]").is_err());
-        assert!(GraphQLParser::parse(Rule::const_list, "[123.0123e77abc]").is_err());
     }
 }

@@ -1,0 +1,3 @@
+#[graphql(default = "ten")] @ "ten"
+
+i32

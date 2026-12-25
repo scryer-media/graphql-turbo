@@ -7,7 +7,7 @@ type declaration as the GraphQL type description, you can use that derived macro
 # Examples
 
 ```rust
-use async_graphql::*;
+use graphql_turbo::*;
 
 /// This is MyObj
 #[derive(Description, Default)]
@@ -26,7 +26,7 @@ struct Query {
 }
 
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription);
+let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
 assert_eq!(
     schema
         .execute(r#"{ __type(name: "MyObj") { description } }"#)

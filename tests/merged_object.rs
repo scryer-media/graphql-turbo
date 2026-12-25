@@ -1,5 +1,10 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use futures_util::stream::{Stream, StreamExt};
+use graphql_turbo::*;
 
 #[derive(SimpleObject)]
 struct Object1 {
@@ -30,7 +35,7 @@ pub async fn test_merged_object_macro() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ obj { a b c } }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -58,7 +63,7 @@ pub async fn test_merged_object_derive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ obj { a b c } }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -107,7 +112,7 @@ pub async fn test_merged_object_default() {
     #[derive(MergedObject, Default)]
     struct Query(a::QueryA, b::QueryB);
 
-    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
     let query = "{ a b }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -152,7 +157,7 @@ pub async fn test_merged_subscription() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription::default());
+    let schema = Schema::new(Query, EmptyMutation, Subscription::default()).unwrap();
 
     {
         let mut stream = schema
@@ -238,7 +243,7 @@ pub async fn test_generic_merged_subscription() {
             values: vec!["a", "b", "c"],
         },
     );
-    let schema = Schema::new(Query, EmptyMutation, subscription);
+    let schema = Schema::new(Query, EmptyMutation, subscription).unwrap();
 
     {
         let mut stream = schema
@@ -316,7 +321,7 @@ pub async fn test_merged_entity() {
     #[derive(MergedObject, Default)]
     struct Query(FruitQuery, VegetableQuery);
 
-    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             _entities(representations: [{__typename: "Fruit", id: "1"}]) {
                 __typename
@@ -374,11 +379,11 @@ pub async fn test_issue_316() {
     struct Mutation(Mutation1);
 
     // This works
-    let schema = Schema::new(Query, Mutation1, EmptySubscription);
+    let schema = Schema::new(Query, Mutation1, EmptySubscription).unwrap();
     assert!(schema.execute("{ _service { sdl }}").await.is_ok());
 
     // This fails
-    let schema = Schema::new(Query, Mutation::default(), EmptySubscription);
+    let schema = Schema::new(Query, Mutation::default(), EmptySubscription).unwrap();
     assert!(schema.execute("{ _service { sdl }}").await.is_ok());
 }
 
@@ -416,7 +421,8 @@ pub async fn test_issue_333() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     assert_eq!(
         schema
             .execute("{ obj { fieldA fieldB } }")
@@ -463,7 +469,8 @@ pub async fn test_issue_539() {
         Query,
         Mutation(A { a: None }, B { b: None }),
         EmptySubscription,
-    );
+    )
+    .unwrap();
     assert_eq!(
         schema
             .execute("{ __type(name: \"Mutation\") { fields { name type { name } } } }")
@@ -506,7 +513,8 @@ pub async fn test_issue_694() {
         QueryRoot(Query, EmptyMutation),
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     assert_eq!(
         schema.execute("{ test }").await.into_result().unwrap().data,
         value!({
@@ -696,7 +704,7 @@ mod issue_1647 {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let query = "{ obj { f001 f065 f130 } }";
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,
@@ -709,4 +717,52 @@ mod issue_1647 {
             })
         );
     }
+}
+
+#[tokio::test]
+pub async fn test_max_age_of_one_member() {
+    #[derive(SimpleObject)]
+    #[graphql(cache_control(max_age = 30))]
+    struct Inner {
+        value: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(cache_control(max_age = 10))]
+    struct Cached {
+        cached: i32,
+        inner: Inner,
+        #[graphql(cache_control(max_age = 5))]
+        shorter: i32,
+    }
+
+    #[derive(SimpleObject)]
+    struct NotCached {
+        not_cached: i32,
+        #[graphql(cache_control(max_age = 0))]
+        never_cached: i32,
+    }
+
+    #[derive(MergedObject)]
+    struct Query(Cached, NotCached);
+
+    let query = Query(
+        Cached {
+            cached: 1,
+            inner: Inner { value: 2 },
+            shorter: 3,
+        },
+        NotCached {
+            not_cached: 4,
+            never_cached: 5,
+        },
+    );
+    let schema = Schema::new(query, EmptyMutation, EmptySubscription).unwrap();
+    let max_age = async |query: &str| schema.execute(query).await.cache_control.max_age;
+    assert_eq!(max_age("{ cached }").await, 10);
+    assert_eq!(max_age("{ cached shorter }").await, 5);
+    assert_eq!(max_age("{ inner { value } }").await, 10);
+    // Neither has one: this member says nothing, and that one says no.
+    assert!(max_age("{ notCached }").await <= 0);
+    assert!(max_age("{ cached neverCached }").await < 0);
 }

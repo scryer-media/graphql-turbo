@@ -1,8 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{fmt::Write, sync::Arc};
 
 use crate::{
     PathSegment, Response, ServerResult, Variables,
-    extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery},
+    extensions::{
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
+    },
     parser::types::{ExecutableDocument, OperationType, Selection},
 };
 
@@ -18,67 +23,70 @@ impl ExtensionFactory for Logger {
 
 struct LoggerExtension;
 
-#[async_trait::async_trait]
 impl Extension for LoggerExtension {
-    async fn parse_query(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        query: &str,
-        variables: &Variables,
-        next: NextParseQuery<'_>,
-    ) -> ServerResult<ExecutableDocument> {
-        let document = next.run(ctx, query, variables).await?;
-        let is_schema = document
-            .operations
-            .iter()
-            .filter(|(_, operation)| operation.node.ty == OperationType::Query)
-            .any(|(_, operation)| operation.node.selection_set.node.items.iter().any(|selection| matches!(&selection.node, Selection::Field(field) if field.node.name.node == "__schema")));
-        if !is_schema {
-            log::info!(
-                target: "async-graphql",
-                "[Execute] {}", ctx.stringify_execute_doc(&document, variables)
-            );
-        }
-        Ok(document)
+    fn parse_query<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        query: &'a str,
+        variables: &'a Variables,
+        next: NextParseQuery<'a>,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        Box::pin(async move {
+            let document = next.run(ctx, query, variables).await?;
+            let is_schema = document
+                .operations
+                .iter()
+                .filter(|(_, operation)| operation.node.ty == OperationType::Query)
+                .any(|(_, operation)| operation.node.selection_set.node.items.iter().any(|selection| matches!(&selection.node, Selection::Field(field) if field.node.name.node == "__schema")));
+            if !is_schema {
+                log::info!(
+                    target: "graphql-turbo",
+                    "[Execute] {}", ctx.stringify_execute_doc(&document, variables)
+                );
+            }
+            Ok(document)
+        })
     }
 
-    async fn execute(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        operation_name: Option<&str>,
-        next: NextExecute<'_>,
-    ) -> Response {
-        let resp = next.run(ctx, operation_name).await;
-        if resp.is_err() {
-            for err in &resp.errors {
-                if !err.path.is_empty() {
-                    let mut path = String::new();
-                    for (idx, s) in err.path.iter().enumerate() {
-                        if idx > 0 {
-                            path.push('.');
-                        }
-                        match s {
-                            PathSegment::Index(idx) => {
-                                let _ = write!(&mut path, "{}", idx);
+    fn execute<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        operation_name: Option<&'a str>,
+        next: NextExecute<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let resp = next.run(ctx, operation_name).await;
+            if resp.is_err() {
+                for err in &resp.errors {
+                    if !err.path().is_empty() {
+                        let mut path = String::new();
+                        for (idx, s) in err.path().iter().enumerate() {
+                            if idx > 0 {
+                                path.push('.');
                             }
-                            PathSegment::Field(name) => {
-                                let _ = write!(&mut path, "{}", name);
+                            match s {
+                                PathSegment::Index(idx) => {
+                                    let _ = write!(&mut path, "{}", idx);
+                                }
+                                PathSegment::Field(name) => {
+                                    let _ = write!(&mut path, "{}", name);
+                                }
                             }
                         }
-                    }
 
-                    log::info!(
-                        target: "async-graphql",
-                        "[Error] path={} message={}", path, err.message,
-                    );
-                } else {
-                    log::info!(
-                        target: "async-graphql",
-                        "[Error] message={}", err.message,
-                    );
+                        log::info!(
+                            target: "graphql-turbo",
+                            "[Error] path={} message={}", path, err.message,
+                        );
+                    } else {
+                        log::info!(
+                            target: "graphql-turbo",
+                            "[Error] message={}", err.message,
+                        );
+                    }
                 }
             }
-        }
-        resp
+            resp
+        })
     }
 }

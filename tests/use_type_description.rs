@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #![cfg(feature = "chrono")]
 #![allow(clippy::diverging_sub_expression)]
 
-use async_graphql::*;
 use chrono::{DateTime, Utc};
 use futures_util::stream::Stream;
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_object() {
@@ -23,7 +26,7 @@ pub async fn test_object() {
         obj: MyObj,
     }
 
-    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "MyObj") { description } }"#)
@@ -58,7 +61,7 @@ pub async fn test_object_with_lifetime() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "MyObj") { description } }"#)
@@ -92,7 +95,7 @@ pub async fn test_scalar() {
         obj: MyScalar,
     }
 
-    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "MyScalar") { description } }"#)
@@ -126,7 +129,7 @@ pub async fn test_subscription() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "Subscription") { description } }"#)
@@ -157,7 +160,8 @@ pub async fn test_override_description() {
     )
     .override_output_type_description::<Query>("Hehe")
     .override_output_type_description::<DateTime<Utc>>("DT")
-    .finish();
+    .finish()
+    .unwrap();
 
     assert_eq!(
         schema

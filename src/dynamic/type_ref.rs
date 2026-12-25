@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{
     borrow::Cow,
     fmt::{self, Display},
@@ -42,6 +45,48 @@ impl TypeRef {
 
     /// A Upload type
     pub const UPLOAD: &'static str = "Upload";
+
+    /// The scalar of [`DateTime`](crate::DateTime). A field, an argument or an
+    /// input value of it needs no scalar to be registered.
+    pub const DATE_TIME: &'static str = "DateTime";
+
+    /// The scalar of [`Date`](crate::Date), which needs none to be registered
+    /// either.
+    pub const DATE: &'static str = "Date";
+
+    /// The scalar of [`LocalTime`](crate::LocalTime), which needs none to be
+    /// registered either.
+    pub const LOCAL_TIME: &'static str = "LocalTime";
+
+    /// The scalar of [`Duration`](crate::Duration), which needs none to be
+    /// registered either.
+    pub const DURATION: &'static str = "Duration";
+
+    /// The scalar of [`Uuid`](crate::Uuid), which needs none to be registered
+    /// either.
+    pub const UUID: &'static str = "UUID";
+
+    /// The scalar of [`Bytes`](crate::Bytes), which needs none to be registered
+    /// either.
+    pub const BYTES: &'static str = "Bytes";
+
+    /// The scalar of [`Json`](crate::Json), which needs none to be registered
+    /// either.
+    pub const JSON: &'static str = "JSON";
+
+    /// The scalar of [`Long`](crate::Long), which needs none to be registered
+    /// either.
+    pub const LONG: &'static str = "Long";
+
+    /// The scalar of [`BigInt`](crate::BigInt), which needs none to be registered
+    /// either.
+    #[cfg(feature = "big-numbers")]
+    pub const BIG_INT: &'static str = "BigInt";
+
+    /// The scalar of [`BigDecimal`](crate::BigDecimal), which needs none to be
+    /// registered either.
+    #[cfg(feature = "big-numbers")]
+    pub const BIG_DECIMAL: &'static str = "BigDecimal";
 
     /// Returns the nullable type reference
     ///
@@ -116,24 +161,6 @@ impl TypeRef {
             TypeRef::NonNull(_) => false,
             TypeRef::List(_) => true,
         }
-    }
-
-    pub(crate) fn is_subtype(&self, sub: &TypeRef) -> bool {
-        fn is_subtype(cur: &TypeRef, sub: &TypeRef) -> bool {
-            match (cur, sub) {
-                (TypeRef::NonNull(super_type), TypeRef::NonNull(sub_type)) => {
-                    is_subtype(&super_type, &sub_type)
-                }
-                (_, TypeRef::NonNull(sub_type)) => is_subtype(cur, &sub_type),
-                (TypeRef::Named(super_type), TypeRef::Named(sub_type)) => super_type == sub_type,
-                (TypeRef::List(super_type), TypeRef::List(sub_type)) => {
-                    is_subtype(super_type, sub_type)
-                }
-                _ => false,
-            }
-        }
-
-        is_subtype(self, sub)
     }
 }
 

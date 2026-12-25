@@ -1,9 +1,12 @@
-use indexmap::{IndexMap, IndexSet};
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use super::{Directive, directive::to_meta_directive_invocation};
+use super::{Directive, directive::to_meta_directive_invocation, insert};
+use crate::hash::{IndexMap, IndexSet};
 use crate::{
     dynamic::{InputValue, SchemaError, TypeRef},
-    registry::{Deprecation, MetaField, MetaType, Registry},
+    registry::Text,
+    registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
 };
 
 /// A GraphQL interface field type
@@ -11,7 +14,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use async_graphql::{dynamic::*, value, Value};
+/// use graphql_turbo::{dynamic::*, value, Value};
 ///
 /// let obj_a = Object::new("MyObjA")
 ///     .implement("MyInterface")
@@ -84,29 +87,34 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct InterfaceField {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) arguments: IndexMap<String, InputValue>,
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) arguments: IndexMap<Text, InputValue>,
+    /// The first name that was added twice.
+    pub(crate) duplicate: Option<Text>,
     pub(crate) ty: TypeRef,
     pub(crate) deprecation: Deprecation,
     pub(crate) external: bool,
-    pub(crate) requires: Option<String>,
-    pub(crate) provides: Option<String>,
+    pub(crate) requires: Option<Text>,
+    pub(crate) provides: Option<Text>,
     pub(crate) shareable: bool,
     pub(crate) inaccessible: bool,
-    pub(crate) tags: Vec<String>,
-    pub(crate) override_from: Option<String>,
+    pub(crate) tags: Vec<Text>,
+    pub(crate) override_from: Option<Text>,
     pub(crate) directives: Vec<Directive>,
-    pub(crate) requires_scopes: Vec<String>,
+    pub(crate) requires_scopes: Vec<Text>,
 }
 
 impl InterfaceField {
     /// Create a GraphQL interface field type
     pub fn new(name: impl Into<String>, ty: impl Into<TypeRef>) -> Self {
         Self {
-            name: name.into(),
+            visible: None,
+            name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
+            duplicate: None,
             ty: ty.into(),
             deprecation: Deprecation::NoDeprecated,
             external: false,
@@ -122,6 +130,7 @@ impl InterfaceField {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_deprecation!();
     impl_set_external!();
     impl_set_requires!();
@@ -135,7 +144,8 @@ impl InterfaceField {
     /// Add an argument to the field
     #[inline]
     pub fn argument(mut self, input_value: InputValue) -> Self {
-        self.arguments.insert(input_value.name.clone(), input_value);
+        let name = input_value.name.clone();
+        insert(&mut self.arguments, &mut self.duplicate, name, input_value);
         self
     }
 }
@@ -143,16 +153,21 @@ impl InterfaceField {
 /// A GraphQL interface type
 #[derive(Debug)]
 pub struct Interface {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) fields: IndexMap<String, InterfaceField>,
-    pub(crate) implements: IndexSet<String>,
-    keys: Vec<String>,
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) fields: IndexMap<Text, InterfaceField>,
+    pub(crate) implements: IndexSet<Text>,
+    /// The first name that was added twice.
+    duplicate: Option<Text>,
+    /// The first interface that was added twice.
+    duplicate_interface: Option<Text>,
+    keys: Vec<Text>,
     extends: bool,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
-    requires_scopes: Vec<String>,
+    requires_scopes: Vec<Text>,
 }
 
 impl Interface {
@@ -160,10 +175,13 @@ impl Interface {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            visible: None,
+            name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
             implements: Default::default(),
+            duplicate: None,
+            duplicate_interface: None,
             keys: Vec::new(),
             extends: false,
             inaccessible: false,
@@ -174,6 +192,7 @@ impl Interface {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_extends!();
     impl_set_inaccessible!();
     impl_set_tags!();
@@ -182,25 +201,18 @@ impl Interface {
     /// Add a field to the interface type
     #[inline]
     pub fn field(mut self, field: InterfaceField) -> Self {
-        assert!(
-            !self.fields.contains_key(&field.name),
-            "Field `{}` already exists",
-            field.name
-        );
-        self.fields.insert(field.name.clone(), field);
+        let name = field.name.clone();
+        insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
 
     /// Add an implement to the interface type
     #[inline]
     pub fn implement(mut self, interface: impl Into<String>) -> Self {
-        let interface = interface.into();
-        assert!(
-            !self.implements.contains(&interface),
-            "Implement `{}` already exists",
-            interface
-        );
-        self.implements.insert(interface);
+        let interface = Text::Owned(interface.into());
+        if !self.implements.insert(interface.clone()) {
+            self.duplicate_interface.get_or_insert(interface);
+        }
         self
     }
 
@@ -208,7 +220,7 @@ impl Interface {
     ///
     /// See also: [`Object::key`](crate::dynamic::Object::key)
     pub fn key(mut self, fields: impl Into<String>) -> Self {
-        self.keys.push(fields.into());
+        self.keys.push(Text::Owned(fields.into()));
         self
     }
 
@@ -218,16 +230,30 @@ impl Interface {
         &self.name
     }
 
-    #[inline]
-    pub(crate) fn is_entity(&self) -> bool {
-        !self.keys.is_empty()
-    }
-
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
-        let mut fields = IndexMap::new();
+        if let Some(name) = &self.duplicate {
+            return Err(SchemaError::Duplicate {
+                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
+            });
+        }
+        if let Some(interface) = &self.duplicate_interface {
+            return Err(SchemaError::DuplicateInterface {
+                at: self.name.to_string(),
+                interface: interface.to_string(),
+            });
+        }
+        let mut fields = IndexMap::default();
 
         for field in self.fields.values() {
-            let mut args = IndexMap::new();
+            if let Some(argument) = &field.duplicate {
+                return Err(SchemaError::Duplicate {
+                    at: SchemaCoordinate::Type(&self.name)
+                        .member(&field.name)
+                        .argument(argument)
+                        .to_string(),
+                });
+            }
+            let mut args = IndexMap::default();
 
             for argument in field.arguments.values() {
                 args.insert(argument.name.clone(), argument.to_meta_input_value());
@@ -239,20 +265,23 @@ impl Interface {
                     name: field.name.clone(),
                     description: field.description.clone(),
                     args,
-                    ty: field.ty.to_string(),
+                    ty: Text::Owned(field.ty.to_string()),
+                    type_index: Default::default(),
                     deprecation: field.deprecation.clone(),
                     cache_control: Default::default(),
                     external: field.external,
                     requires: field.requires.clone(),
                     provides: field.provides.clone(),
-                    visible: None,
+                    visible: field.visible,
                     shareable: field.shareable,
                     inaccessible: field.inaccessible,
                     tags: field.tags.clone(),
                     override_from: field.override_from.clone(),
                     compute_complexity: None,
+                    dynamic_complexity: None,
                     directive_invocations: to_meta_directive_invocation(field.directives.clone()),
                     requires_scopes: field.requires_scopes.clone(),
+                    sure: false,
                 },
             );
         }
@@ -270,7 +299,7 @@ impl Interface {
                 } else {
                     None
                 },
-                visible: None,
+                visible: self.visible,
                 inaccessible: self.inaccessible,
                 tags: self.tags.clone(),
                 rust_typename: None,
@@ -279,13 +308,17 @@ impl Interface {
             },
         );
 
+        for interface in &self.implements {
+            registry.add_implements(self.name.clone(), interface.clone());
+        }
+
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use async_graphql_parser::Pos;
+    use graphql_turbo_parser::Pos;
 
     use crate::{PathSegment, ServerError, Value, dynamic::*, value};
 
@@ -396,17 +429,17 @@ mod tests {
         "#;
         assert_eq!(
             schema.execute(query).await.into_result().unwrap_err(),
-            vec![ServerError {
-                message: "internal: object \"MyObjA\" does not implement interface \"MyInterface\""
-                    .to_owned(),
-                source: None,
-                locations: vec![Pos {
-                    column: 13,
-                    line: 3
-                }],
-                path: vec![PathSegment::Field("valueA".to_owned())],
-                extensions: None,
-            }]
+            vec![
+                ServerError::coded(
+                    crate::ErrorCode::InternalServerError,
+                    "internal: object \"MyObjA\" does not implement interface \"MyInterface\"",
+                    Some(Pos {
+                        column: 13,
+                        line: 3
+                    })
+                )
+                .with_path(vec![PathSegment::Field("valueA".to_owned())])
+            ]
         );
     }
     #[tokio::test]

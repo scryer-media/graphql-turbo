@@ -1,0 +1,3 @@
+Id(Option<ID>), @ Option<ID>
+
+The one field that is there is never null: write the type without `Option`.

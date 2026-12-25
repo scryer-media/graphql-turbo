@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! What the macros expand to, without building it: that it is Rust, and how
+//! much of it there is.
+//!
+//! Every crate that uses the macros compiles their output, so its size is held
+//! to a limit here. A change that makes an expansion smaller lowers the limit.
+//! `cargo nextest run -p graphql-turbo-codegen --no-capture` prints the sizes.
+
+use std::path::Path;
+
+use graphql_turbo_codegen::{MacroKind, Mode, expand};
+use quote::ToTokens;
+use syn::parse_quote;
+
+/// An object with ten fields, each with a description.
+fn simple_object() -> String {
+    let types = [
+        "String",
+        "i32",
+        "Option<String>",
+        "Vec<String>",
+        "bool",
+        "f64",
+        "Option<i32>",
+        "ID",
+        "Option<Kind>",
+        "Vec<Other>",
+    ];
+    let mut item = "/// An object.\npub struct Simple {\n".to_owned();
+    for (at, ty) in types.iter().enumerate() {
+        item += &format!("/// Field {at}.\npub field_{at}: {ty},\n");
+    }
+    item + "}"
+}
+
+/// An object with ten methods: three without arguments, six with, and one that
+/// returns another object.
+const OBJECT: &str = "
+/// An object.
+impl Methods {
+    /// Plain 0.
+    async fn plain_0(&self) -> i32 { 0 }
+    /// Plain 1.
+    async fn plain_1(&self) -> i32 { 1 }
+    /// Plain 2.
+    async fn plain_2(&self) -> i32 { 2 }
+    async fn arg_3(&self, first: i32, #[graphql(default = 3)] second: i32) -> Result<i32> { Ok(first + second) }
+    async fn arg_4(&self, first: i32, #[graphql(default = 3)] second: i32) -> Result<i32> { Ok(first + second) }
+    async fn ctx_5(&self, ctx: &Context<'_>, name: Option<String>) -> Result<String> { todo(ctx, name) }
+    async fn ctx_6(&self, ctx: &Context<'_>, name: Option<String>) -> Result<String> { todo(ctx, name) }
+    async fn list_7(&self, input: Option<Input>) -> Vec<Simple> { todo(input) }
+    async fn list_8(&self, input: Option<Input>) -> Vec<Simple> { todo(input) }
+    async fn one_9(&self) -> Option<Simple> { None }
+}";
+
+const COMPLEX_OBJECT: &str = "
+impl Simple {
+    async fn plain(&self) -> i32 { 0 }
+    #[graphql(guard = \"Admin\")]
+    async fn guarded(&self, ctx: &Context<'_>, first: i32) -> Result<Vec<Simple>> { todo(ctx, first) }
+}";
+
+fn input_object() -> String {
+    let types = [
+        "String",
+        "i32",
+        "Option<String>",
+        "Vec<String>",
+        "bool",
+        "f64",
+        "Option<i32>",
+        "ID",
+    ];
+    let mut item = "pub struct Input {\n".to_owned();
+    for (at, ty) in types.iter().enumerate() {
+        item += &format!("/// Input field {at}.\npub field_{at}: {ty},\n");
+    }
+    item + "}"
+}
+
+fn enumeration() -> String {
+    let items: String = (0..8).map(|at| format!("Item{at},\n")).collect();
+    format!("pub enum Kind {{\n{items}}}")
+}
+
+const INTERFACE: &str = "
+#[graphql(field(name = \"id\", ty = \"&i32\"), field(name = \"name\", ty = \"String\"))]
+pub enum Node { A(A), B(B), C(C) }";
+
+const UNION: &str = "pub enum Any { A(A), B(B), C(C) }";
+
+const MERGED_OBJECT: &str = "pub struct Merged(A, B, C);";
+
+const SUBSCRIPTION: &str = "
+impl Subscription {
+    async fn ticks(&self, count: i32) -> impl Stream<Item = i32> { ticks(count) }
+}";
+
+fn size(kind: MacroKind, item: &str) -> usize {
+    let tokens = expand(
+        kind,
+        Mode::Full,
+        Default::default(),
+        item.parse().unwrap(),
+        || parse_quote!(::graphql_turbo),
+    )
+    .unwrap_or_else(|errors| panic!("{kind:?}: {errors}"));
+    let file: syn::File =
+        syn::parse2(tokens.clone()).unwrap_or_else(|err| panic!("{kind:?}: {err}"));
+    assert!(!file.items.is_empty());
+    tokens.to_string().len()
+}
+
+#[test]
+fn expansions_stay_small() {
+    let mut over = Vec::new();
+    for (kind, item, limit) in [
+        (MacroKind::SimpleObject, &*simple_object(), 380),
+        (MacroKind::Object, OBJECT, 12_597),
+        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_277),
+        (MacroKind::InputObject, &*input_object(), 385),
+        (MacroKind::Enum, &*enumeration(), 190),
+        (MacroKind::Interface, INTERFACE, 5_511),
+        (MacroKind::Union, UNION, 2_009),
+        (MacroKind::MergedObject, MERGED_OBJECT, 1_777),
+        (MacroKind::Subscription, SUBSCRIPTION, 2_112),
+    ] {
+        let size = size(kind, item);
+        println!("{kind:?}: {size} bytes, limit {limit}");
+        if size > limit {
+            over.push((kind, size, limit));
+        }
+    }
+    assert!(over.is_empty(), "larger than their limit: {over:?}");
+}
+
+fn text(kind: MacroKind, item: &str) -> String {
+    text_in(Mode::Full, kind, item)
+}
+
+fn text_in(mode: Mode, kind: MacroKind, item: &str) -> String {
+    expand(
+        kind,
+        mode,
+        Default::default(),
+        item.parse().unwrap(),
+        || parse_quote!(::graphql_turbo),
+    )
+    .unwrap_or_else(|errors| panic!("{kind:?}: {errors}"))
+    .to_string()
+}
+
+/// An incremental build compiles an item again only if its expansion is another
+/// one, so it depends on the item and nothing else: not on what was expanded
+/// before it, on how often, or on the order of a hash map.
+#[test]
+fn an_expansion_depends_on_its_item_only() {
+    let items = [
+        (MacroKind::SimpleObject, simple_object()),
+        (MacroKind::Object, OBJECT.to_owned()),
+        (MacroKind::ComplexObject, COMPLEX_OBJECT.to_owned()),
+        (MacroKind::InputObject, input_object()),
+        (MacroKind::Enum, enumeration()),
+        (MacroKind::Interface, INTERFACE.to_owned()),
+        (MacroKind::Union, UNION.to_owned()),
+        (MacroKind::MergedObject, MERGED_OBJECT.to_owned()),
+        (MacroKind::Subscription, SUBSCRIPTION.to_owned()),
+    ];
+    let first: Vec<_> = items.iter().map(|(kind, item)| text(*kind, item)).collect();
+    // The crate changes: other items come first, and there are more of them.
+    text(MacroKind::Object, &OBJECT.replace("plain_0", "renamed"));
+    text(
+        MacroKind::SimpleObject,
+        "pub struct Another { pub a: Simple }",
+    );
+    text(MacroKind::Enum, "pub enum Another { A, B }");
+    for ((kind, item), first) in items.iter().zip(&first).rev() {
+        assert_eq!(&text(*kind, item), first, "{kind:?}");
+        // A new process starts with another state of the hash maps; a new thread
+        // has the same effect.
+        let (kind, item) = (*kind, item.clone());
+        let elsewhere = std::thread::spawn(move || text(kind, &item))
+            .join()
+            .unwrap();
+        assert_eq!(&elsewhere, first, "{kind:?}");
+    }
+}
+
+/// The macros of the crate that measures compile times, and what they expand to:
+/// the kind, the item and the expansion.
+fn expand_crate(files: &[(String, String)], mode: Mode) -> Vec<(MacroKind, String, String)> {
+    let kind_of = |path: &syn::Path| {
+        Some(match &*path.segments.last()?.ident.to_string() {
+            "ComplexObject" => MacroKind::ComplexObject,
+            "Enum" => MacroKind::Enum,
+            "InputObject" => MacroKind::InputObject,
+            "Interface" => MacroKind::Interface,
+            "MergedObject" => MacroKind::MergedObject,
+            "MergedSubscription" => MacroKind::MergedSubscription,
+            "Object" => MacroKind::Object,
+            "SimpleObject" => MacroKind::SimpleObject,
+            "Subscription" => MacroKind::Subscription,
+            "Union" => MacroKind::Union,
+            _ => return None,
+        })
+    };
+    let mut expansions = Vec::new();
+    for (name, source) in files {
+        let file = syn::parse_file(source).unwrap_or_else(|err| panic!("{name}: {err}"));
+        for mut item in file.items {
+            let attributes = match &mut item {
+                syn::Item::Enum(item) => &mut item.attrs,
+                syn::Item::Impl(item) => &mut item.attrs,
+                syn::Item::Struct(item) => &mut item.attrs,
+                _ => continue,
+            };
+            let mut kinds = Vec::new();
+            attributes.retain(|attribute| {
+                if attribute.path().is_ident("derive") {
+                    let derives = attribute
+                        .parse_args_with(
+                            syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+                        )
+                        .unwrap();
+                    kinds.extend(derives.iter().filter_map(kind_of));
+                    return true;
+                }
+                let kind = kind_of(attribute.path());
+                kinds.extend(kind);
+                kind.is_none()
+            });
+            let item = item.to_token_stream().to_string();
+            for kind in kinds {
+                let expansion = text_in(mode, kind, &item);
+                expansions.push((kind, item.clone(), expansion));
+            }
+        }
+    }
+    expansions
+}
+
+/// The functions in an expansion, and what else there is of it.
+fn functions(expansion: &str) -> Vec<String> {
+    fn of(items: &[syn::Item], functions: &mut Vec<String>) {
+        for item in items {
+            match item {
+                syn::Item::Impl(item) => {
+                    functions.extend(
+                        item.items
+                            .iter()
+                            .map(|item| item.to_token_stream().to_string()),
+                    );
+                }
+                syn::Item::Const(item) => match &*item.expr {
+                    syn::Expr::Block(block) => {
+                        for stmt in &block.block.stmts {
+                            if let syn::Stmt::Item(item) = stmt {
+                                of(std::slice::from_ref(item), functions);
+                            }
+                        }
+                    }
+                    _ => functions.push(item.to_token_stream().to_string()),
+                },
+                item => functions.push(item.to_token_stream().to_string()),
+            }
+        }
+    }
+    let mut functions = Vec::new();
+    of(
+        &syn::parse_str::<syn::File>(expansion).unwrap().items,
+        &mut functions,
+    );
+    functions
+}
+
+/// In a whole crate: it expands to the same twice, a change to one item changes
+/// the expansion of that item alone, and there only what the change is about.
+#[test]
+fn a_change_stays_where_it_is() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../benches/compile-schema/src");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let source = std::fs::read_to_string(entry.path()).unwrap();
+            (entry.file_name().into_string().unwrap(), source)
+        })
+        .collect();
+    files.sort();
+
+    for mode in [Mode::Full, Mode::SchemaOnly] {
+        let before = expand_crate(&files, mode);
+        assert!(before.len() > 100);
+        assert!(before == expand_crate(&files, mode), "{mode:?}");
+
+        for (file, from, to, item, parts) in [
+            // The body of a resolver, which the schema alone does not have.
+            (
+                "query.rs",
+                "name: id.to_string(),",
+                "name: format!(\"{id}\"),",
+                "impl Query",
+                usize::from(mode == Mode::Full),
+            ),
+            // What a field is described as.
+            (
+                "part0.rs",
+                "/// Value 3 of the record.",
+                "/// Another value.",
+                "struct Record0x0",
+                1,
+            ),
+        ] {
+            let mut files = files.clone();
+            let source = files.iter_mut().find(|(name, _)| name == file).unwrap();
+            let changed = source.1.replacen(from, to, 1);
+            assert_ne!(changed, source.1);
+            source.1 = changed;
+
+            let after = expand_crate(&files, mode);
+            assert_eq!(after.len(), before.len());
+            let differ: Vec<_> = before
+                .iter()
+                .zip(&after)
+                .filter(|(before, after)| before.2 != after.2)
+                .collect();
+            assert_eq!(differ.len(), parts, "{mode:?} {file}");
+            for (before, after) in differ {
+                assert!(before.1.contains(item), "{}", before.1);
+                let (before, after) = (functions(&before.2), functions(&after.2));
+                assert_eq!(before.len(), after.len());
+                let differ = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+                assert_eq!(differ, parts, "{mode:?} {file}");
+            }
+        }
+
+        // An `async` block or function is a state machine that the compiler
+        // builds, so the only ones are those of the item that wait, or
+        // return a type that only they know.
+        let mut most = 0;
+        for (kind, item, expansion) in &before {
+            let count = |text: &str| {
+                text.split_whitespace()
+                    .filter(|word| *word == "async")
+                    .count()
+            };
+            let waits = syn::parse_str::<syn::ItemImpl>(item).map_or(0, |item| {
+                item.items
+                    .iter()
+                    .map(|item| item.to_token_stream().to_string())
+                    .filter(|item| item.contains(". await") || item.contains("-> impl"))
+                    .map(|item| count(&item))
+                    .sum()
+            });
+            assert!(count(expansion) <= waits, "{mode:?} {kind:?}: {item}");
+            most = most.max(count(item) - waits);
+        }
+        assert!(most > 0);
+    }
+}
+
+#[test]
+fn errors_name_what_is_wrong() {
+    let errors = expand(
+        MacroKind::SimpleObject,
+        Mode::Full,
+        Default::default(),
+        "struct Unit;".parse().unwrap(),
+        || parse_quote!(::graphql_turbo),
+    )
+    .unwrap_err();
+    assert!(errors.to_string().contains("compile_error"));
+}
+
+/// A crate that has the library under another name says so, or is the library.
+#[test]
+fn description_uses_the_crate_it_is_told() {
+    for (attribute, path) in [
+        ("", ":: graphql_turbo :: Description"),
+        (
+            "#[graphql(crate = \"other::name\")]",
+            "other :: name :: Description",
+        ),
+        ("#[graphql(internal)]", "crate :: Description"),
+    ] {
+        let expanded = text(
+            MacroKind::Description,
+            &format!("/// Text.\n{attribute} struct A;"),
+        );
+        assert!(
+            expanded.contains(&format!("impl {path} for A")),
+            "{attribute}: {expanded}"
+        );
+    }
+}
+
+/// Without execution nothing is left of a resolver but its signature and what
+/// describes it.
+#[test]
+fn a_schema_alone_has_no_resolvers() {
+    const ITEM: &str = "
+    impl Methods {
+        /// Described.
+        #[graphql(guard = \"Guarded\", complexity = \"costs(child_complexity)\", deprecation = \"old\")]
+        async fn field(
+            &self,
+            #[graphql(default_with = \"kept()\", validator(custom = \"Validated\"))] first: i32,
+        ) -> Result<i32> { body(first) }
+        #[graphql(skip)]
+        fn helper(&self) -> i32 { helped() }
+    }";
+    let dropped = ["Guarded", "costs", "Validated", "body"];
+    let kept = ["kept", "Described", "old", "helped"];
+    for kind in [MacroKind::Object, MacroKind::ComplexObject] {
+        let full = text(kind, ITEM);
+        let schema = text_in(Mode::SchemaOnly, kind, ITEM);
+        for name in dropped {
+            assert!(full.contains(name), "{kind:?} {name}");
+            assert!(!schema.contains(name), "{kind:?} {name}: {schema}");
+        }
+        for name in kept {
+            assert!(schema.contains(name), "{kind:?} {name}: {schema}");
+        }
+    }
+
+    // Nor what else names something that only the resolvers need.
+    let remote = "#[graphql(remote = \"app::Kind\")] pub enum Kind { A, B }";
+    let filter = "#[graphql(validator = \"app::Whole\")] pub struct Filter {
+        #[graphql(process_with = \"app::trim\", validator(custom = \"app::Checked\"))]
+        pub text: String,
+    }";
+    let film = "pub struct Film {
+        #[graphql(owned, derived(name = \"name\", into = \"Name\", with = \"app::name\"))]
+        pub title: String,
+    }";
+    for (kind, item) in [
+        (MacroKind::Enum, remote),
+        (MacroKind::InputObject, filter),
+        (MacroKind::SimpleObject, film),
+    ] {
+        assert!(text(kind, item).contains("app ::"), "{kind:?}");
+        let schema = text_in(Mode::SchemaOnly, kind, item);
+        assert!(!schema.contains("app ::"), "{kind:?}: {schema}");
+    }
+
+    // A type only says what is in the schema.
+    let input = "pub struct Filter { pub text: String }";
+    let checked = "#[graphql(concrete(name = \"Filter\", params(i32)))] pub struct Filter<T: InputType> { pub text: T }";
+    let one = "pub enum By { Id(i32) }";
+    let whole = "pub enum Any { A(A), B(B) }";
+    let node = "#[graphql(field(name = \"id\", ty = \"i32\"))] pub enum Node { A(A) }";
+    let getters = "#[graphql(getters)] pub struct Film { pub title: String }";
+    for (kind, item, dropped) in [
+        (MacroKind::InputObject, input, "__read_object !"),
+        (MacroKind::InputObject, checked, "__read_fields !"),
+        (MacroKind::OneofObject, one, "fn parse"),
+        (MacroKind::Union, whole, "From <"),
+        (MacroKind::Union, whole, "fn view"),
+        (MacroKind::Interface, node, "From <"),
+        (MacroKind::Interface, node, "fn r#id"),
+        (MacroKind::SimpleObject, getters, "fn title"),
+        (MacroKind::Enum, "pub enum Kind { A }", "[value] Kind"),
+        (
+            MacroKind::NewType,
+            "pub struct Name(String);",
+            "Into < String > for Name",
+        ),
+    ] {
+        assert!(text(kind, item).contains(dropped), "{kind:?} {dropped}");
+        let schema = text_in(Mode::SchemaOnly, kind, item);
+        assert!(!schema.contains(dropped), "{kind:?} {dropped}: {schema}");
+    }
+
+    // Neither do the types of the library itself, but its scalars write default values.
+    let internal = "#[graphql(internal)] pub struct Known { pub a: i32 }";
+    let schema = text_in(Mode::SchemaOnly, MacroKind::SimpleObject, internal);
+    assert!(!schema.contains("__held_object !"), "{schema}");
+    let scalar =
+        "impl ScalarType for Text { fn to_value(&self) -> Value { self.0.clone().into() } }";
+    let texts = |args: &str| {
+        [Mode::Full, Mode::SchemaOnly].map(|mode| {
+            let args = args.parse().unwrap();
+            let item = scalar.parse().unwrap();
+            let path = || syn::parse_quote!(::graphql_turbo);
+            expand(MacroKind::Scalar, mode, args, item, path)
+                .unwrap()
+                .to_string()
+        })
+    };
+    let [full, schema] = texts("internal");
+    assert_eq!(schema, full);
+    let [full, schema] = texts("");
+    assert_ne!(schema, full);
+}
+
+/// A resolver whose type only its body knows still has one.
+#[test]
+fn a_schema_alone_has_streams() {
+    for (returns, instead) in [
+        (
+            "impl Stream<Item = i32>",
+            "ready (:: graphql_turbo :: resolver_utils :: pending ())",
+        ),
+        (
+            "Result<impl Stream<Item = i32> + use<>>",
+            "Result :: Ok (:: graphql_turbo",
+        ),
+        (
+            "BoxStream<'static, i32>",
+            "resolver_utils :: schema_only ()",
+        ),
+        ("impl Ticks<Item = i32>", "ticks ()"),
+    ] {
+        let item =
+            format!("impl Subscription {{ async fn ticks(&self) -> {returns} {{ ticks() }} }}");
+        let schema = text_in(Mode::SchemaOnly, MacroKind::Subscription, &item);
+        assert!(schema.contains(instead), "{returns}: {schema}");
+    }
+}

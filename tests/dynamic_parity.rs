@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! What a static schema has with attributes, on the types of a dynamic one.
+
+#![cfg(feature = "dynamic-schema")]
+
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use graphql_turbo::{
+    Any, CacheControl, Context, CustomDirective, Directive as CustomDirectiveMacro, Error,
+    ErrorCode, InputValueError, PathSegment, Pos, ResolveFut, Response, ServerResult, Value,
+    dynamic::{
+        Directive, DirectiveDefinition, DirectiveLocation, Enum, EnumItem, Field, FieldFuture,
+        FieldValue, InputObject, InputValue, Interface, InterfaceField, Object, Schema,
+        SchemaBuilder, SchemaError, Subscription, SubscriptionField, SubscriptionFieldFuture,
+        TypeRef,
+    },
+    extensions::BoxFuture,
+    validators::{max_items, max_length, maximum},
+    value,
+};
+
+/// A field that returns its argument `value`.
+fn echo(argument: InputValue) -> Field {
+    Field::new("echo", TypeRef::named("JSON"), |ctx| {
+        FieldFuture::from_value(ctx.args.get("value").map(|it| it.as_value().clone()))
+    })
+    .argument(argument)
+}
+
+fn build(field: Field) -> SchemaBuilder {
+    Schema::build("Query", None, None).register(Object::new("Query").field(field))
+}
+
+fn only_error(response: &Response) -> &graphql_turbo::ServerError {
+    let [error] = response.errors.as_slice() else {
+        panic!("{:?}", response.errors);
+    };
+    error
+}
+
+#[tokio::test]
+async fn validators_say_the_same_as_those_of_a_static_schema() {
+    let first = InputValue::new("value", TypeRef::named_nn(TypeRef::INT))
+        .validator(|value: &i32| maximum(value, 10));
+    let schema = build(echo(first)).finish().unwrap();
+
+    let response = schema.execute("{ echo(value: 10) }").await;
+    assert_eq!(response.into_result().unwrap().data, value!({ "echo": 10 }));
+
+    let response = schema.execute("{ echo(value: 11) }").await;
+    let error = only_error(&response);
+    assert_eq!(error.code, Some(ErrorCode::ValueTooLarge));
+    assert_eq!(
+        error.locations(),
+        [Pos {
+            line: 1,
+            column: 15
+        }]
+    );
+    let extensions = error.extensions();
+    assert_eq!(extensions.get("actual"), Some(&value!(11)));
+    assert_eq!(error.path(), [PathSegment::Field("echo".to_string())]);
+}
+
+#[tokio::test]
+async fn a_default_is_checked_and_null_is_not() {
+    let value = InputValue::new("value", TypeRef::named(TypeRef::INT))
+        .default_value(11)
+        .validator(|value: &i32| maximum(value, 10));
+    let schema = build(echo(value)).finish().unwrap();
+    let response = schema.execute("{ echo }").await;
+    assert_eq!(only_error(&response).code, Some(ErrorCode::ValueTooLarge));
+    let response = schema.execute("{ echo(value: null) }").await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "echo": null })
+    );
+}
+
+#[tokio::test]
+async fn a_validator_of_an_input_field_says_where_it_is() {
+    let point = InputObject::new("Point").field(
+        InputValue::new("x", TypeRef::named_nn(TypeRef::INT))
+            .validator(|value: &i32| maximum(value, 10)),
+    );
+    let points = InputValue::new("value", TypeRef::named_nn_list_nn("Point"))
+        .validator(|value: &Vec<Any>| max_items(value, 2));
+    let schema = build(echo(points)).register(point).finish().unwrap();
+
+    let response = schema
+        .execute("{ echo(value: [{ x: 1 }, { x: 11 }]) }")
+        .await;
+    let error = serde_json::to_value(only_error(&response)).unwrap();
+    assert_eq!(error["extensions"]["code"], "VALUE_TOO_LARGE");
+    assert_eq!(
+        error["extensions"]["path"],
+        serde_json::json!([1, "x"]),
+        "{error}"
+    );
+
+    let response = schema
+        .execute("{ echo(value: [{ x: 1 }, { x: 2 }, { x: 3 }]) }")
+        .await;
+    let error = serde_json::to_value(only_error(&response)).unwrap();
+    assert_eq!(error["extensions"]["code"], "TOO_MANY_ITEMS", "{error}");
+}
+
+#[tokio::test]
+async fn an_input_object_is_checked_as_a_whole() {
+    let range = InputObject::new("Range")
+        .field(InputValue::new("from", TypeRef::named_nn(TypeRef::INT)))
+        .field(InputValue::new("to", TypeRef::named_nn(TypeRef::INT)))
+        .validator(|range: &Any| {
+            let Value::Object(range) = &range.0 else {
+                return Ok(());
+            };
+            let bound = |name: &str| match range.get(name) {
+                Some(Value::Number(number)) => number.as_i64(),
+                _ => None,
+            };
+            if bound("from") > bound("to") {
+                return Err(InputValueError::custom("ends before it begins"));
+            }
+            Ok(())
+        });
+    let value = InputValue::new("value", TypeRef::named_nn("Range"));
+    let schema = build(echo(value)).register(range).finish().unwrap();
+    let response = schema.execute("{ echo(value: { from: 1, to: 2 }) }").await;
+    assert!(response.is_ok(), "{:?}", response.errors);
+    let response = schema.execute("{ echo(value: { from: 2, to: 1 }) }").await;
+    let error = only_error(&response);
+    assert_eq!(error.code, Some(ErrorCode::BadUserInput));
+    assert!(error.message.contains("ends before it begins"), "{error}");
+}
+
+#[tokio::test]
+async fn values_are_processed_and_checked_in_order() {
+    let value = InputValue::new("value", TypeRef::named_nn(TypeRef::STRING))
+        .process_with(|value| {
+            if let Value::String(text) = value {
+                *text = text.trim().to_string();
+            }
+        })
+        .validator(|value: &String| max_length(value, 3));
+    let schema = build(echo(value)).finish().unwrap();
+    let response = schema.execute(r#"{ echo(value: "  abc  ") }"#).await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "echo": "abc" })
+    );
+}
+
+#[tokio::test]
+async fn a_secret_is_not_in_an_error() {
+    let code = InputValue::new("value", TypeRef::named_nn(TypeRef::INT))
+        .secret()
+        .validator(|value: &i32| maximum(value, 10));
+    let schema = build(echo(code)).finish().unwrap();
+    let response = schema.execute("{ echo(value: 4711) }").await;
+    let error = serde_json::to_string(only_error(&response)).unwrap();
+    assert!(error.contains("<secret>"), "{error}");
+    assert!(!error.contains("4711"), "{error}");
+
+    let login = InputObject::new("Login").field(
+        InputValue::new("pin", TypeRef::named_nn(TypeRef::INT))
+            .validator(|value: &i32| maximum(value, 10)),
+    );
+    let login_value = InputValue::new("value", TypeRef::named_nn("Login")).secret();
+    let schema = build(echo(login_value)).register(login).finish().unwrap();
+    let response = schema.execute("{ echo(value: { pin: 4711 }) }").await;
+    let error = serde_json::to_string(only_error(&response)).unwrap();
+    assert!(!error.contains("4711"), "{error}");
+}
+
+struct SignedIn;
+
+fn signed_in(ctx: &Context<'_>) -> graphql_turbo::Result<()> {
+    match ctx.data_opt::<SignedIn>() {
+        Some(_) => Ok(()),
+        None => Err(Error::coded(ErrorCode::OperationNotSupported, "sign in")),
+    }
+}
+
+#[tokio::test]
+async fn a_guard_is_asked_before_the_arguments_are_checked() {
+    let value = InputValue::new("value", TypeRef::named_nn(TypeRef::INT))
+        .validator(|value: &i32| maximum(value, 10));
+    let schema = build(echo(value).guard(signed_in)).finish().unwrap();
+    let response = schema.execute("{ echo(value: 11) }").await;
+    assert_eq!(
+        only_error(&response).code,
+        Some(ErrorCode::OperationNotSupported)
+    );
+    let request = graphql_turbo::Request::new("{ echo(value: 9) }").data(SignedIn);
+    assert!(schema.execute(request).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_field_of_a_subscription_has_what_other_fields_have() {
+    let ticks = SubscriptionField::new("ticks", TypeRef::named_nn(TypeRef::INT), |ctx| {
+        let first = ctx.args.get("first").and_then(|it| it.i64().ok());
+        SubscriptionFieldFuture::new(async move {
+            Ok(futures_util::stream::iter(
+                (0..first.unwrap_or(1)).map(|n| Ok(Value::from(n))),
+            ))
+        })
+    })
+    .argument(
+        InputValue::new("first", TypeRef::named_nn(TypeRef::INT))
+            .validator(|value: &i32| maximum(value, 2)),
+    )
+    .guard(signed_in)
+    .complexity(|args, _| {
+        let first = args.get("first").and_then(|it| it.u64().ok()).unwrap_or(0);
+        usize::try_from(first).unwrap_or(usize::MAX)
+    })
+    .directive(Directive::new("owner"));
+    let owner = DirectiveDefinition::new("owner")
+        .location(DirectiveLocation::OBJECT)
+        .location(DirectiveLocation::FIELD_DEFINITION);
+    let query = Field::new("value", TypeRef::named(TypeRef::INT), |_| {
+        FieldFuture::from_value(None)
+    });
+    let subscription = Subscription::new("Subscription")
+        .field(ticks)
+        .directive(Directive::new("owner"));
+    let schema = Schema::build("Query", None, Some("Subscription"))
+        .register(Object::new("Query").field(query))
+        .register(subscription)
+        .type_directive(owner)
+        .limit_complexity(5)
+        .finish()
+        .unwrap();
+    let sdl = schema.sdl();
+    assert!(sdl.contains("type Subscription @owner {"), "{sdl}");
+    assert!(sdl.contains("ticks(first: Int!): Int! @owner"), "{sdl}");
+
+    let run = |first: i32, signed_in: bool| {
+        let mut request =
+            graphql_turbo::Request::new(format!("subscription {{ ticks(first: {first}) }}"));
+        if signed_in {
+            request = request.data(SignedIn);
+        }
+        schema.execute_stream(request).collect::<Vec<_>>()
+    };
+    let data: Vec<_> = run(2, true).await.into_iter().map(|it| it.data).collect();
+    assert_eq!(data, [value!({ "ticks": 0 }), value!({ "ticks": 1 })]);
+    let code = |responses: Vec<Response>| only_error(&responses[0]).code.clone();
+    assert_eq!(
+        code(run(3, false).await),
+        Some(ErrorCode::OperationNotSupported)
+    );
+    assert_eq!(code(run(3, true).await), Some(ErrorCode::ValueTooLarge));
+    assert_eq!(code(run(6, true).await), Some(ErrorCode::QueryTooComplex));
+}
+
+#[tokio::test]
+async fn the_complexity_is_calculated_from_the_arguments() {
+    let users = Field::new("users", TypeRef::named_nn_list_nn("User"), |_| {
+        FieldFuture::from_value(Some(Value::List(Vec::new())))
+    })
+    .argument(InputValue::new("first", TypeRef::named(TypeRef::INT)).default_value(10))
+    .complexity(|args, child| {
+        let first = args.get("first").and_then(|it| it.u64().ok()).unwrap_or(1);
+        usize::try_from(first)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(child)
+    });
+    let name = Field::new("name", TypeRef::named(TypeRef::STRING), |_| {
+        FieldFuture::from_value(None)
+    });
+    let schema = build(users)
+        .register(Object::new("User").field(name))
+        .limit_complexity(9)
+        .finish()
+        .unwrap();
+    assert!(schema.execute("{ users(first: 9) { name } }").await.is_ok());
+    let default = schema.execute("{ users { name } }").await;
+    assert_eq!(only_error(&default).code, Some(ErrorCode::QueryTooComplex));
+    let variable = graphql_turbo::Request::new("query($n: Int) { users(first: $n) { name } }")
+        .variables(graphql_turbo::Variables::from_value(value!({ "n": 20 })));
+    let response = schema.execute(variable).await;
+    assert_eq!(only_error(&response).code, Some(ErrorCode::QueryTooComplex));
+}
+
+#[tokio::test]
+async fn responses_say_how_long_they_may_be_cached() {
+    let field = |name: &str| {
+        Field::new(name, TypeRef::named(TypeRef::INT), |_| {
+            FieldFuture::from_value(None)
+        })
+    };
+    let control = |max_age| CacheControl {
+        public: true,
+        max_age,
+    };
+    let query = Object::new("Query")
+        .field(field("long").cache_control(control(60)))
+        .field(field("short").cache_control(control(5)))
+        .field(field("unset"));
+    let build = || Schema::build("Query", None, None);
+    let schema = build().register(query).finish().unwrap();
+    let header = async |schema: &Schema, query: &str| {
+        let response = schema.execute(query).await;
+        response.cache_control_header().map(|it| it.into_owned())
+    };
+    assert_eq!(
+        header(&schema, "{ long }").await.as_deref(),
+        Some("max-age=60")
+    );
+    assert_eq!(
+        header(&schema, "{ long short }").await.as_deref(),
+        Some("max-age=5")
+    );
+    assert_eq!(
+        header(&schema, "{ unset }").await.as_deref(),
+        Some("no-store")
+    );
+
+    let query = Object::new("Query")
+        .field(field("value"))
+        .cache_control(control(30));
+    let schema = build().register(query).finish().unwrap();
+    assert_eq!(
+        header(&schema, "{ value }").await.as_deref(),
+        Some("max-age=30")
+    );
+
+    let query = Object::new("Query").field(field("value"));
+    let schema = build().register(query).default_max_age(7).finish().unwrap();
+    assert_eq!(
+        header(&schema, "{ value }").await.as_deref(),
+        Some("max-age=7")
+    );
+}
+
+fn is_admin(ctx: &Context<'_>) -> bool {
+    ctx.data_opt::<SignedIn>().is_some()
+}
+
+#[tokio::test]
+async fn introspection_shows_what_is_visible() {
+    let mock = |name: &str, ty: &str| {
+        Field::new(name, TypeRef::named(ty), |_| FieldFuture::from_value(None))
+    };
+    let query = Object::new("Query")
+        .field(
+            mock("shown", "Role")
+                .argument(
+                    InputValue::new("hiddenArg", TypeRef::named(TypeRef::INT)).visible(is_admin),
+                )
+                .argument(InputValue::new("input", TypeRef::named("Input"))),
+        )
+        .field(mock("hidden", "Secret").visible(is_admin))
+        .field(mock("node", "Node"));
+    let role = Enum::new("Role")
+        .item("USER")
+        .item(EnumItem::new("ADMIN").visible(is_admin));
+    let secret = Object::new("Secret")
+        .field(mock("id", TypeRef::ID))
+        .implement("Node")
+        .visible(is_admin);
+    let node = Interface::new("Node")
+        .field(InterfaceField::new("id", TypeRef::named(TypeRef::ID)).visible(is_admin))
+        .field(InterfaceField::new("name", TypeRef::named(TypeRef::ID)));
+    let secret = secret.field(mock("name", TypeRef::ID));
+    let input = InputObject::new("Input")
+        .field(InputValue::new("a", TypeRef::named(TypeRef::INT)))
+        .field(InputValue::new("b", TypeRef::named(TypeRef::INT)).visible(is_admin));
+    let schema = Schema::build("Query", None, None)
+        .register(query)
+        .register(role)
+        .register(secret)
+        .register(node)
+        .register(input)
+        .finish()
+        .unwrap();
+    let query = "{ __schema { types { name fields { name args { name } } inputFields { name } \
+                 enumValues { name } } } }";
+    let names = async |request: graphql_turbo::Request| {
+        let data = schema.execute(request).await.into_result().unwrap().data;
+        serde_json::to_string(&data).unwrap()
+    };
+    let hidden = [
+        "hiddenArg",
+        "\"hidden\"",
+        "ADMIN",
+        "Secret",
+        "\"id\"",
+        "\"b\"",
+    ];
+    let public = names(graphql_turbo::Request::new(query)).await;
+    let all = names(graphql_turbo::Request::new(query).data(SignedIn)).await;
+    for name in hidden {
+        assert!(!public.contains(name), "{name}: {public}");
+        assert!(all.contains(name), "{name}: {all}");
+    }
+}
+
+struct Plus {
+    n: i64,
+}
+
+impl CustomDirective for Plus {
+    fn resolve_field<'a>(
+        &'a self,
+        _ctx: &'a Context<'_>,
+        resolve: ResolveFut<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move {
+            Ok(resolve.await?.map(|value| match value {
+                Value::Number(number) => number.as_i64().map(|it| it + self.n).into(),
+                value => value,
+            }))
+        })
+    }
+}
+
+#[CustomDirectiveMacro(location = "Field")]
+fn plus(n: i64) -> impl CustomDirective {
+    Plus { n }
+}
+
+#[tokio::test]
+async fn directives_run_around_resolvers() {
+    let value = InputValue::new("value", TypeRef::named_nn(TypeRef::INT));
+    let schema = build(echo(value)).directive(plus).finish().unwrap();
+    let response = schema
+        .execute("{ echo(value: 1) @plus(n: 2) other: echo(value: 1) @plus(n: 2) @plus(n: 3) }")
+        .await;
+    assert_eq!(
+        only_error(&response).code,
+        Some(ErrorCode::ValidationFailed)
+    );
+    let response = schema.execute("{ echo(value: 1) @plus(n: 2) }").await;
+    assert_eq!(response.into_result().unwrap().data, value!({ "echo": 3 }));
+
+    let value = InputValue::new("value", TypeRef::named_nn(TypeRef::INT));
+    let twice = build(echo(value)).directive(plus).directive(plus).finish();
+    assert_eq!(
+        twice.err(),
+        Some(SchemaError::Duplicate {
+            at: "@plus".to_string()
+        })
+    );
+}
+
+/// The fields of an object that is not the root ran one after another.
+#[tokio::test(start_paused = true)]
+async fn the_fields_of_an_object_run_at_the_same_time() {
+    let slow = |name: &str| {
+        Field::new(name, TypeRef::named(TypeRef::INT), |_| {
+            FieldFuture::new(async {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                Ok(Some(Value::from(1)))
+            })
+        })
+    };
+    let object = Object::new("Slow").field(slow("a")).field(slow("b"));
+    let field = Field::new("slow", TypeRef::named_nn("Slow"), |_| {
+        FieldFuture::Value(Some(FieldValue::owned_any(())))
+    });
+    let schema = Schema::build("Query", None, None)
+        .register(Object::new("Query").field(field))
+        .register(object)
+        .finish()
+        .unwrap();
+    let start = tokio::time::Instant::now();
+    assert!(schema.execute("{ slow { a b } }").await.is_ok());
+    assert_eq!(start.elapsed(), Duration::from_secs(1));
+}
+
+#[test]
+fn a_schema_has_its_names_and_data() {
+    let value = InputValue::new("value", TypeRef::named_nn(TypeRef::INT));
+    let schema = build(echo(value)).data(5_u8).finish().unwrap();
+    assert_eq!(schema.data::<u8>(), Some(&5));
+    assert_eq!(schema.data::<u16>(), None);
+    assert!(schema.names().contains(&"echo".to_string()));
+}
+
+#[test]
+fn an_input_field_has_its_own_tags() {
+    let input = InputObject::new("Input")
+        .field(InputValue::new("a", TypeRef::named(TypeRef::INT)).tags(["field"]))
+        .tags(["object"]);
+    let value = InputValue::new("value", TypeRef::named("Input"));
+    let schema = build(echo(value)).register(input).finish().unwrap();
+    let options = graphql_turbo::SDLExportOptions::new().federation();
+    let sdl = schema.sdl_with_options(options);
+    assert!(sdl.contains(r#"a: Int @tag(name: "field")"#), "{sdl}");
+    assert!(sdl.contains(r#"input Input @tag(name: "object")"#), "{sdl}");
+}

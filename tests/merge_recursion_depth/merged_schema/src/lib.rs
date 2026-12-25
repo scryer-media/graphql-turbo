@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #![recursion_limit = "64"]
 //! Merges 13 cross-crate Object types into a single MergedObject.
 //!
@@ -6,7 +9,7 @@
 //! iteration. The cross-crate boundary forces the compiler to fully resolve
 //! type layouts during monomorphization, amplifying the recursion depth.
 
-use async_graphql::*;
+use graphql_turbo::*;
 use merge_recursion_member_types::*;
 
 #[rustfmt::skip] // otherwise many lines

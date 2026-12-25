@@ -1,4 +1,9 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -6,7 +11,7 @@ use serde::{Deserialize, Serialize};
 #[serde(transparent)]
 struct AssetId(pub uuid::Uuid);
 
-async_graphql::scalar!(AssetId);
+graphql_turbo::scalar!(AssetId);
 
 #[tokio::test]
 /// Test case for
@@ -31,7 +36,8 @@ pub async fn test_serialize_uuid() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     let query = r#"{ data }"#;
     assert_eq!(
         schema.execute(query).await.data,

@@ -1,5 +1,10 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use futures_util::stream::{Stream, StreamExt};
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_generic_object() {
@@ -34,7 +39,7 @@ pub async fn test_generic_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             objI32 { value }
             objBool { value }
@@ -80,7 +85,7 @@ pub async fn test_input_object_generic() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             q1(input: { equals: 7, notEquals: 8 } )
             q2(input: { equals: "ab", notEquals: "cd" } )
@@ -174,7 +179,7 @@ pub async fn test_generic_simple_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ q1 { a b } q2 { a b } }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -263,11 +268,7 @@ pub async fn test_generic_subscription() {
         T: Clone + Send + Sync + Unpin,
     {
         async fn values(&self) -> Result<impl Stream<Item = T> + '_> {
-            Ok(asynk_strim::stream_fn(move |mut yielder| async move {
-                for value in self.values.iter().cloned() {
-                    yielder.yield_item(value).await;
-                }
-            }))
+            Ok(futures_util::stream::iter(self.values.iter().cloned()))
         }
     }
 
@@ -280,7 +281,7 @@ pub async fn test_generic_subscription() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, MySubscription { values: vec![1, 2] });
+    let schema = Schema::new(Query, EmptyMutation, MySubscription { values: vec![1, 2] }).unwrap();
     {
         let mut stream = schema
             .execute_stream("subscription { values }")
@@ -326,7 +327,7 @@ pub async fn test_concrete_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ a { __typename a b } b { __typename a b } }")
@@ -392,7 +393,8 @@ pub async fn test_concrete_object_with_lifetime() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
 
     assert_eq!(
         schema

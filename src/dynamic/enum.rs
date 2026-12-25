@@ -1,19 +1,23 @@
-use indexmap::IndexMap;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use super::{Directive, directive::to_meta_directive_invocation};
+use super::{Directive, directive::to_meta_directive_invocation, insert};
+use crate::hash::IndexMap;
 use crate::{
     dynamic::SchemaError,
-    registry::{Deprecation, MetaEnumValue, MetaType, Registry},
+    registry::Text,
+    registry::{Deprecation, MetaEnumValue, MetaType, Registry, SchemaCoordinate},
 };
 
 /// A GraphQL enum item
 #[derive(Debug)]
 pub struct EnumItem {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
     pub(crate) deprecation: Deprecation,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
 }
 
@@ -21,7 +25,8 @@ impl<T: Into<String>> From<T> for EnumItem {
     #[inline]
     fn from(name: T) -> Self {
         EnumItem {
-            name: name.into(),
+            visible: None,
+            name: Text::Owned(name.into()),
             description: None,
             deprecation: Deprecation::NoDeprecated,
             inaccessible: false,
@@ -39,6 +44,7 @@ impl EnumItem {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_deprecation!();
     impl_set_inaccessible!();
     impl_set_tags!();
@@ -48,13 +54,16 @@ impl EnumItem {
 /// A GraphQL enum type
 #[derive(Debug)]
 pub struct Enum {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) enum_values: IndexMap<String, EnumItem>,
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) enum_values: IndexMap<Text, EnumItem>,
+    /// The first name that was added twice.
+    duplicate: Option<Text>,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
-    requires_scopes: Vec<String>,
+    requires_scopes: Vec<Text>,
 }
 
 impl Enum {
@@ -62,9 +71,11 @@ impl Enum {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            visible: None,
+            name: Text::Owned(name.into()),
             description: None,
             enum_values: Default::default(),
+            duplicate: None,
             inaccessible: false,
             tags: Vec::new(),
             directives: Vec::new(),
@@ -73,21 +84,22 @@ impl Enum {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_directive!();
 
     /// Add an item
     #[inline]
     pub fn item(mut self, item: impl Into<EnumItem>) -> Self {
         let item = item.into();
-        self.enum_values.insert(item.name.clone(), item);
+        let name = item.name.clone();
+        insert(&mut self.enum_values, &mut self.duplicate, name, item);
         self
     }
 
     /// Add items
     pub fn items(mut self, items: impl IntoIterator<Item = impl Into<EnumItem>>) -> Self {
         for item in items {
-            let item = item.into();
-            self.enum_values.insert(item.name.clone(), item);
+            self = self.item(item);
         }
         self
     }
@@ -102,16 +114,21 @@ impl Enum {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
-        let mut enum_values = IndexMap::new();
+        if let Some(name) = &self.duplicate {
+            return Err(SchemaError::Duplicate {
+                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
+            });
+        }
+        let mut enum_values = IndexMap::default();
 
         for item in self.enum_values.values() {
             enum_values.insert(
                 item.name.clone(),
                 MetaEnumValue {
-                    name: item.name.as_str().into(),
+                    name: item.name.clone(),
                     description: item.description.clone(),
                     deprecation: item.deprecation.clone(),
-                    visible: None,
+                    visible: item.visible,
                     inaccessible: item.inaccessible,
                     tags: item.tags.clone(),
                     directive_invocations: to_meta_directive_invocation(item.directives.clone()),
@@ -125,7 +142,7 @@ impl Enum {
                 name: self.name.clone(),
                 description: self.description.clone(),
                 enum_values,
-                visible: None,
+                visible: self.visible,
                 inaccessible: self.inaccessible,
                 tags: self.tags.clone(),
                 rust_typename: None,
@@ -195,13 +212,14 @@ mod tests {
                 .await
                 .into_result()
                 .unwrap_err(),
-            vec![ServerError {
-                message: "internal: invalid item for enum \"MyEnum\"".to_owned(),
-                source: None,
-                locations: vec![Pos { column: 3, line: 1 }],
-                path: vec![PathSegment::Field("errValue".to_owned())],
-                extensions: None,
-            }]
+            vec![
+                ServerError::coded(
+                    crate::ErrorCode::InternalServerError,
+                    "internal: invalid item for enum \"MyEnum\"",
+                    Some(Pos { column: 3, line: 1 })
+                )
+                .with_path(vec![PathSegment::Field("errValue".to_owned())])
+            ]
         );
     }
 }

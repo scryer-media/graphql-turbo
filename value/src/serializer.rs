@@ -1,16 +1,26 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{error::Error, fmt};
 
-use indexmap::IndexMap;
-use serde::{
+use serde_core::{
     Serialize,
     ser::{self, Impossible},
 };
 
-use crate::{ConstValue, Name, Number};
+use crate::{ConstValue, Name, hash::IndexMap};
 
 /// This type represents errors that can occur when serializing.
 #[derive(Debug)]
 pub struct SerializerError(String);
+
+impl SerializerError {
+    /// JSON has no text for these.
+    #[cold]
+    pub(crate) fn not_finite(value: f64) -> Self {
+        Self(format!("The number {value} is not finite."))
+    }
+}
 
 impl fmt::Display for SerializerError {
     fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
@@ -104,10 +114,7 @@ impl ser::Serializer for Serializer {
 
     #[inline]
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
-        match Number::from_f64(v) {
-            Some(v) => Ok(ConstValue::Number(v)),
-            None => Ok(ConstValue::Null),
-        }
+        v.try_into()
     }
 
     #[inline]
@@ -161,12 +168,17 @@ impl ser::Serializer for Serializer {
     #[inline]
     fn serialize_newtype_struct<T>(
         self,
-        _name: &'static str,
+        name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error>
     where
         T: ser::Serialize + ?Sized,
     {
+        #[cfg(feature = "json")]
+        if name == crate::rendered::TOKEN {
+            return crate::rendered::take_whole(|| value.serialize(self));
+        }
+        let _ = name;
         value.serialize(self)
     }
 
@@ -182,7 +194,7 @@ impl ser::Serializer for Serializer {
         T: ser::Serialize + ?Sized,
     {
         value.serialize(self).map(|v| {
-            let mut map = IndexMap::new();
+            let mut map = IndexMap::default();
             map.insert(Name::new(variant), v);
             ConstValue::Object(map)
         })
@@ -224,7 +236,7 @@ impl ser::Serializer for Serializer {
     #[inline]
     fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
         Ok(SerializeMap {
-            map: IndexMap::new(),
+            map: IndexMap::default(),
             key: None,
         })
     }
@@ -235,7 +247,7 @@ impl ser::Serializer for Serializer {
         _name: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStruct, Self::Error> {
-        Ok(SerializeStruct(IndexMap::new()))
+        Ok(SerializeStruct(IndexMap::default()))
     }
 
     #[inline]
@@ -246,7 +258,10 @@ impl ser::Serializer for Serializer {
         variant: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
-        Ok(SerializeStructVariant(Name::new(variant), IndexMap::new()))
+        Ok(SerializeStructVariant(
+            Name::new(variant),
+            IndexMap::default(),
+        ))
     }
 
     #[inline]
@@ -339,7 +354,7 @@ impl ser::SerializeTupleVariant for SerializeTupleVariant {
 
     #[inline]
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        let mut map = IndexMap::new();
+        let mut map = IndexMap::default();
         map.insert(self.0, ConstValue::List(self.1));
         Ok(ConstValue::Object(map))
     }
@@ -399,6 +414,21 @@ impl ser::SerializeStruct for SerializeStruct {
 
     #[inline]
     fn end(self) -> Result<Self::Ok, Self::Error> {
+        #[cfg(feature = "serde_json")]
+        if let Some(ConstValue::String(number)) = self.0.get(crate::serde_json_compat::NUMBER_TOKEN)
+        {
+            return crate::serde_json_compat::number(number)
+                .map(ConstValue::Number)
+                .map_err(ser::Error::custom);
+        }
+        #[cfg(feature = "raw_value")]
+        if let Some(ConstValue::String(text)) =
+            self.0.get(crate::serde_json_compat::RAW_VALUE_TOKEN)
+        {
+            return crate::Rendered::from_json(text.as_str())
+                .map(ConstValue::Rendered)
+                .map_err(ser::Error::custom);
+        }
         Ok(ConstValue::Object(self.0))
     }
 }
@@ -422,7 +452,7 @@ impl ser::SerializeStructVariant for SerializeStructVariant {
 
     #[inline]
     fn end(self) -> Result<Self::Ok, Self::Error> {
-        let mut map = IndexMap::new();
+        let mut map = IndexMap::default();
         map.insert(self.0, ConstValue::Object(self.1));
         Ok(ConstValue::Object(map))
     }
@@ -435,7 +465,7 @@ fn key_must_be_a_string() -> SerializerError {
 
 struct MapKeySerializer;
 
-impl serde::Serializer for MapKeySerializer {
+impl serde_core::Serializer for MapKeySerializer {
     type Ok = Name;
     type Error = SerializerError;
     type SerializeSeq = Impossible<Name, SerializerError>;

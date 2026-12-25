@@ -1,19 +1,24 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering},
 };
 
-use async_graphql::{
+use futures_util::{StreamExt, lock::Mutex, stream::Stream};
+use graphql_turbo::{
     extensions::{
-        Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
         NextPrepareRequest, NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
     },
     futures_util::stream::BoxStream,
     parser::types::ExecutableDocument,
     *,
 };
-use async_graphql_value::ConstValue;
-use futures_util::{StreamExt, lock::Mutex, stream::Stream};
+use graphql_turbo_value::ConstValue;
 
 #[tokio::test]
 pub async fn test_extension_ctx() {
@@ -41,19 +46,20 @@ pub async fn test_extension_ctx() {
 
     struct MyExtensionImpl;
 
-    #[async_trait::async_trait]
     impl Extension for MyExtensionImpl {
-        async fn parse_query(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            query: &str,
-            variables: &Variables,
-            next: NextParseQuery<'_>,
-        ) -> ServerResult<ExecutableDocument> {
-            if let Ok(data) = ctx.data::<MyData>() {
-                *data.0.lock().await = 100;
-            }
-            next.run(ctx, query, variables).await
+        fn parse_query<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            query: &'a str,
+            variables: &'a Variables,
+            next: NextParseQuery<'a>,
+        ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+            Box::pin(async move {
+                if let Ok(data) = ctx.data::<MyData>() {
+                    *data.0.lock().await = 100;
+                }
+                next.run(ctx, query, variables).await
+            })
         }
     }
 
@@ -71,7 +77,8 @@ pub async fn test_extension_ctx() {
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
             .data(data.clone())
             .extension(MyExtension)
-            .finish();
+            .finish()
+            .unwrap();
         assert_eq!(
             schema
                 .execute("{ value }")
@@ -90,7 +97,8 @@ pub async fn test_extension_ctx() {
         let data = MyData::default();
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
             .extension(MyExtension)
-            .finish();
+            .finish()
+            .unwrap();
 
         assert_eq!(
             schema
@@ -109,7 +117,8 @@ pub async fn test_extension_ctx() {
     {
         let schema = Schema::build(Query, EmptyMutation, Subscription)
             .extension(MyExtension)
-            .finish();
+            .finish()
+            .unwrap();
 
         let mut data = Data::default();
         data.insert(MyData::default());
@@ -132,94 +141,118 @@ pub async fn test_extension_call_order() {
         calls: Arc<Mutex<Vec<&'static str>>>,
     }
 
-    #[async_trait::async_trait]
     #[allow(unused_variables)]
     impl Extension for MyExtensionImpl {
-        async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-            self.calls.lock().await.push("request_start");
-            let res = next.run(ctx).await;
-            self.calls.lock().await.push("request_end");
-            res
+        fn request<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            next: NextRequest<'a>,
+        ) -> BoxFuture<'a, Response> {
+            Box::pin(async move {
+                self.calls.lock().await.push("request_start");
+                let res = next.run(ctx).await;
+                self.calls.lock().await.push("request_end");
+                res
+            })
         }
 
         fn subscribe<'s>(
             &self,
             ctx: &ExtensionContext<'_>,
-            mut stream: BoxStream<'s, Response>,
+            stream: BoxStream<'s, Response>,
             next: NextSubscribe<'_>,
         ) -> BoxStream<'s, Response> {
             let calls = self.calls.clone();
             next.run(
                 ctx,
-                Box::pin(asynk_strim::stream_fn(|mut yielder| async move {
-                    calls.lock().await.push("subscribe_start");
-                    while let Some(item) = stream.next().await {
-                        yielder.yield_item(item).await;
-                    }
-                    calls.lock().await.push("subscribe_end");
-                })),
+                Box::pin(futures_util::stream::unfold(
+                    (stream, false),
+                    move |(mut stream, started)| {
+                        let calls = calls.clone();
+                        async move {
+                            if !started {
+                                calls.lock().await.push("subscribe_start");
+                            }
+                            let item = stream.next().await;
+                            if item.is_none() {
+                                calls.lock().await.push("subscribe_end");
+                            }
+                            item.map(|item| (item, (stream, true)))
+                        }
+                    },
+                )),
             )
         }
 
-        async fn prepare_request(
-            &self,
-            ctx: &ExtensionContext<'_>,
+        fn prepare_request<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
             request: Request,
-            next: NextPrepareRequest<'_>,
-        ) -> ServerResult<Request> {
-            self.calls.lock().await.push("prepare_request_start");
-            let res = next.run(ctx, request).await;
-            self.calls.lock().await.push("prepare_request_end");
-            res
+            next: NextPrepareRequest<'a>,
+        ) -> BoxFuture<'a, ServerResult<Request>> {
+            Box::pin(async move {
+                self.calls.lock().await.push("prepare_request_start");
+                let res = next.run(ctx, request).await;
+                self.calls.lock().await.push("prepare_request_end");
+                res
+            })
         }
 
-        async fn parse_query(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            query: &str,
-            variables: &Variables,
-            next: NextParseQuery<'_>,
-        ) -> ServerResult<ExecutableDocument> {
-            self.calls.lock().await.push("parse_query_start");
-            let res = next.run(ctx, query, variables).await;
-            self.calls.lock().await.push("parse_query_end");
-            res
+        fn parse_query<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            query: &'a str,
+            variables: &'a Variables,
+            next: NextParseQuery<'a>,
+        ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+            Box::pin(async move {
+                self.calls.lock().await.push("parse_query_start");
+                let res = next.run(ctx, query, variables).await;
+                self.calls.lock().await.push("parse_query_end");
+                res
+            })
         }
 
-        async fn validation(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            next: NextValidation<'_>,
-        ) -> Result<ValidationResult, Vec<ServerError>> {
-            self.calls.lock().await.push("validation_start");
-            let res = next.run(ctx).await;
-            self.calls.lock().await.push("validation_end");
-            res
+        fn validation<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            next: NextValidation<'a>,
+        ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+            Box::pin(async move {
+                self.calls.lock().await.push("validation_start");
+                let res = next.run(ctx).await;
+                self.calls.lock().await.push("validation_end");
+                res
+            })
         }
 
-        async fn execute(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            operation_name: Option<&str>,
-            next: NextExecute<'_>,
-        ) -> Response {
-            assert_eq!(operation_name, Some("Abc"));
-            self.calls.lock().await.push("execute_start");
-            let res = next.run(ctx, operation_name).await;
-            self.calls.lock().await.push("execute_end");
-            res
+        fn execute<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            operation_name: Option<&'a str>,
+            next: NextExecute<'a>,
+        ) -> BoxFuture<'a, Response> {
+            Box::pin(async move {
+                assert_eq!(operation_name, Some("Abc"));
+                self.calls.lock().await.push("execute_start");
+                let res = next.run(ctx, operation_name).await;
+                self.calls.lock().await.push("execute_end");
+                res
+            })
         }
 
-        async fn resolve(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            info: ResolveInfo<'_>,
-            next: NextResolve<'_>,
-        ) -> ServerResult<Option<ConstValue>> {
-            self.calls.lock().await.push("resolve_start");
-            let res = next.run(ctx, info).await;
-            self.calls.lock().await.push("resolve_end");
-            res
+        fn resolve<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            info: ResolveInfo<'a>,
+            next: NextResolve<'a>,
+        ) -> BoxFuture<'a, ServerResult<Option<ConstValue>>> {
+            Box::pin(async move {
+                self.calls.lock().await.push("resolve_start");
+                let res = next.run(ctx, info).await;
+                self.calls.lock().await.push("resolve_end");
+                res
+            })
         }
     }
 
@@ -263,7 +296,8 @@ pub async fn test_extension_call_order() {
             .extension(MyExtension {
                 calls: calls.clone(),
             })
-            .finish();
+            .finish()
+            .unwrap();
         let _ = schema
             .execute("query Abc { value1 value2 }")
             .await
@@ -297,7 +331,8 @@ pub async fn test_extension_call_order() {
             .extension(MyExtension {
                 calls: calls.clone(),
             })
-            .finish();
+            .finish()
+            .unwrap();
         let mut stream = schema.execute_stream("subscription Abc { value }");
         while stream.next().await.is_some() {}
         let calls = calls.lock().await;
@@ -337,20 +372,21 @@ pub async fn test_extension_call_order() {
 pub async fn query_execute_with_data() {
     struct MyExtensionImpl<T>(T);
 
-    #[async_trait::async_trait]
     impl<T> Extension for MyExtensionImpl<T>
     where
         T: Copy + Sync + Send + 'static,
     {
-        async fn execute(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            operation_name: Option<&str>,
-            next: NextExecute<'_>,
-        ) -> Response {
-            let mut data = Data::default();
-            data.insert(self.0);
-            next.run_with_data(ctx, operation_name, data).await
+        fn execute<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            operation_name: Option<&'a str>,
+            next: NextExecute<'a>,
+        ) -> BoxFuture<'a, Response> {
+            Box::pin(async move {
+                let mut data = Data::default();
+                data.insert(self.0);
+                next.run_with_data(ctx, operation_name, data).await
+            })
         }
     }
 
@@ -377,7 +413,8 @@ pub async fn query_execute_with_data() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .extension(MyExtension(100i32))
         .extension(MyExtension(200i64))
-        .finish();
+        .finish()
+        .unwrap();
     let query = "{ value }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -401,24 +438,25 @@ pub async fn subscription_execute_with_data() {
         }
     }
 
-    #[async_trait::async_trait]
     impl Extension for MyExtensionImpl {
-        async fn execute(
-            &self,
-            ctx: &ExtensionContext<'_>,
-            operation_name: Option<&str>,
-            next: NextExecute<'_>,
-        ) -> Response {
-            let mut data = Data::default();
+        fn execute<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            operation_name: Option<&'a str>,
+            next: NextExecute<'a>,
+        ) -> BoxFuture<'a, Response> {
+            Box::pin(async move {
+                let mut data = Data::default();
 
-            let current_counter = self.counter.fetch_add(1, Ordering::SeqCst);
-            data.insert(current_counter);
-            self.append_log(ctx, LogElement::PreHook(current_counter))
-                .await;
-            let resp = next.run_with_data(ctx, operation_name, data).await;
-            self.append_log(ctx, LogElement::PostHook(current_counter))
-                .await;
-            resp
+                let current_counter = self.counter.fetch_add(1, Ordering::SeqCst);
+                data.insert(current_counter);
+                self.append_log(ctx, LogElement::PreHook(current_counter))
+                    .await;
+                let resp = next.run_with_data(ctx, operation_name, data).await;
+                self.append_log(ctx, LogElement::PostHook(current_counter))
+                    .await;
+                resp
+            })
         }
     }
 
@@ -495,7 +533,8 @@ pub async fn subscription_execute_with_data() {
             .extension(MyExtension {
                 counter: message_counter.clone(),
             })
-            .finish();
+            .finish()
+            .unwrap();
     let mut stream = schema.execute_stream("subscription { outers { inner { value } } }");
 
     for i in 10i32..13 {
@@ -532,4 +571,233 @@ pub async fn subscription_execute_with_data() {
             "Log mismatch"
         );
     }
+}
+
+#[tokio::test]
+pub async fn test_resolve_hook_runs_behind_pass_through_extensions() {
+    // An extension that keeps the default `resolve`, which only calls the next one.
+    struct PassThrough;
+
+    impl ExtensionFactory for PassThrough {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(PassThrough)
+        }
+    }
+
+    impl Extension for PassThrough {}
+
+    // An extension that counts every field and list item it resolves.
+    struct Counter(Arc<AtomicI32>);
+
+    impl ExtensionFactory for Counter {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(Counter(self.0.clone()))
+        }
+    }
+
+    impl Extension for Counter {
+        fn resolve<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            info: ResolveInfo<'a>,
+            next: NextResolve<'a>,
+        ) -> BoxFuture<'a, ServerResult<Option<ConstValue>>> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                next.run(ctx, info).await
+            })
+        }
+    }
+
+    #[derive(SimpleObject)]
+    struct Item {
+        a: i32,
+        b: String,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn items(&self) -> Vec<Item> {
+            (0..3)
+                .map(|a| Item {
+                    a,
+                    b: a.to_string(),
+                })
+                .collect()
+        }
+
+        async fn numbers(&self) -> Vec<i32> {
+            vec![1, 2, 3]
+        }
+    }
+
+    let query = "{ items { a b } numbers }";
+    let expected = value!({
+        "items": [{"a": 0, "b": "0"}, {"a": 1, "b": "1"}, {"a": 2, "b": "2"}],
+        "numbers": [1, 2, 3],
+    });
+
+    // Only pass-through extensions: the hooks are skipped once that is known,
+    // and the response is unchanged.
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .extension(PassThrough)
+        .extension(PassThrough)
+        .finish()
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            schema.execute(query).await.into_result().unwrap().data,
+            expected
+        );
+    }
+
+    // A counting extension behind a pass-through one still sees every field
+    // (2 + 3 items x 2 fields) and every list item (3 + 3), on every request.
+    let count = Arc::new(AtomicI32::new(0));
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .extension(PassThrough)
+        .extension(Counter(count.clone()))
+        .finish()
+        .unwrap();
+    for request in 1..=2 {
+        assert_eq!(
+            schema.execute(query).await.into_result().unwrap().data,
+            expected
+        );
+        assert_eq!(count.load(Ordering::SeqCst), request * 14);
+    }
+}
+
+#[tokio::test]
+pub async fn test_resolve_hook_runs_around_a_wrapped_extension() {
+    // An extension that keeps the default `resolve`, which only calls the next one.
+    struct PassThrough;
+
+    impl Extension for PassThrough {}
+
+    // An extension that counts the fields and hands each on to the one it wraps.
+    struct Wrapper {
+        count: Arc<AtomicI32>,
+        inner: PassThrough,
+    }
+
+    impl ExtensionFactory for Wrapper {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(Wrapper {
+                count: self.count.clone(),
+                inner: PassThrough,
+            })
+        }
+    }
+
+    impl Extension for Wrapper {
+        fn resolve<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            info: ResolveInfo<'a>,
+            next: NextResolve<'a>,
+        ) -> BoxFuture<'a, ServerResult<Option<ConstValue>>> {
+            Box::pin(async move {
+                self.count.fetch_add(1, Ordering::SeqCst);
+                self.inner.resolve(ctx, info, next).await
+            })
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn numbers(&self) -> Vec<i32> {
+            vec![1, 2, 3]
+        }
+
+        async fn value(&self) -> i32 {
+            4
+        }
+    }
+
+    let count = Arc::new(AtomicI32::new(0));
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .extension(Wrapper {
+            count: count.clone(),
+            inner: PassThrough,
+        })
+        .finish()
+        .unwrap();
+    let response = schema.execute("{ numbers value }").await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "numbers": [1, 2, 3], "value": 4 })
+    );
+    // Two fields and three items.
+    assert_eq!(count.load(Ordering::SeqCst), 5);
+}
+
+#[tokio::test]
+pub async fn test_a_hook_passes_on_a_query_of_its_own() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            10
+        }
+    }
+
+    /// Notes the query it gets, and passes on a longer one.
+    #[derive(Clone)]
+    struct Comment(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl Extension for Comment {
+        fn parse_query<'a>(
+            &'a self,
+            ctx: &'a ExtensionContext<'_>,
+            query: &'a str,
+            variables: &'a Variables,
+            next: NextParseQuery<'a>,
+        ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push(query.to_string());
+                let query = format!("{query} #");
+                next.run(ctx, &query, variables).await
+            })
+        }
+    }
+
+    impl ExtensionFactory for Comment {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(self.clone())
+        }
+    }
+
+    /// Uses the default of every hook.
+    struct Nothing;
+
+    impl Extension for Nothing {}
+
+    impl ExtensionFactory for Nothing {
+        fn create(&self) -> Arc<dyn Extension> {
+            Arc::new(Nothing)
+        }
+    }
+
+    let comment = Comment(Default::default());
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .extension(comment.clone())
+        .extension(Nothing)
+        .extension(comment.clone())
+        .extension(Nothing)
+        .finish()
+        .unwrap();
+    let data = schema
+        .execute("{ value }")
+        .await
+        .into_result()
+        .unwrap()
+        .data;
+    assert_eq!(data, value!({ "value": 10 }));
+    assert_eq!(*comment.0.lock().unwrap(), ["{ value }", "{ value } #"]);
 }

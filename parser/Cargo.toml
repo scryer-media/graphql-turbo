@@ -1,22 +1,26 @@
 [package]
-authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
+authors = ["sunli <scott_s829@163.com>", "Koxiaet", "The graphql-turbo authors"]
 categories = ["network-programming", "asynchronous"]
-description = "GraphQL query parser for async-graphql"
-documentation = "https://docs.rs/async-graphql/"
+description = "GraphQL query parser for graphql-turbo"
+documentation = "https://docs.rs/graphql-turbo-parser/"
 edition = "2024"
-homepage = "https://github.com/async-graphql/async-graphql"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
-name = "async-graphql-parser"
-repository = "https://github.com/async-graphql/async-graphql"
-version = "8.0.0-rc.5"
+name = "graphql-turbo-parser"
+readme = "../README.md"
+exclude = ["/tests/", "/benches/"]
+repository = "https://github.com/scryer-media/graphql-turbo"
+version = "8.0.0"
 
 [dependencies]
-async-graphql-value.workspace = true
-pest = "2.7.11"
-serde.workspace = true
-serde_json.workspace = true
+graphql-turbo-value.workspace = true
+indexmap.workspace = true
+serde = { workspace = true, optional = true }
+serde_core.workspace = true
+
+[features]
+# Serialize and deserialize the types of a parsed query.
+serde = ["dep:serde"]
 
 [dev-dependencies]
-pest_generator = "2.7.8"
-proc-macro2 = "1.0.79"
+serde_json.workspace = true

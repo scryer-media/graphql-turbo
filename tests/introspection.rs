@@ -1,10 +1,13 @@
-#![cfg(feature = "chrono")]
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(all(feature = "resolvers", feature = "chrono"))]
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::diverging_sub_expression)]
 
-use async_graphql::*;
 use chrono::{NaiveDate, NaiveDateTime};
 use futures_util::stream::{self, Stream};
+use graphql_turbo::*;
 
 #[derive(Clone, Debug)]
 struct Circle {
@@ -40,7 +43,12 @@ impl Square {
 }
 
 #[derive(Clone, Debug, Interface)]
-#[graphql(field(name = "scale", ty = "TestInterface", arg(name = "s", ty = "f32")))]
+#[graphql(field(
+    name = "scale",
+    ty = "TestInterface",
+    deprecation = "Not for all shapes",
+    arg(name = "s", ty = "f32")
+))]
 enum TestInterface {
     Circle(Circle),
     Square(Square),
@@ -84,10 +92,6 @@ struct TestScalar(i32);
 impl ScalarType for TestScalar {
     fn parse(_value: Value) -> InputValueResult<Self> {
         Ok(TestScalar(42))
-    }
-
-    fn is_valid(_value: &Value) -> bool {
-        true
     }
 
     fn to_value(&self) -> Value {
@@ -182,7 +186,7 @@ impl Subscription {
 
 // #[tokio::test]
 // pub async fn test_introspection_schema() {
-//     let schema = Schema::new(Query, Mutation, Subscription);
+//     let schema = Schema::new(Query, Mutation, Subscription).unwrap();
 
 //     let query = r#"
 //     {
@@ -226,7 +230,7 @@ impl Subscription {
 
 // #[tokio::test]
 // pub async fn test_introspection_documentation() {
-//     let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+//     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 //
 //     let query = r#"
 //     {
@@ -293,7 +297,7 @@ impl Subscription {
 
 #[tokio::test]
 pub async fn test_introspection_deprecation() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let get_object_query = |obj, is_deprecated| {
         format!(
@@ -346,12 +350,12 @@ pub async fn test_introspection_deprecation() {
               {
                 "name": "e2",
                 "isDeprecated": true,
-                "deprecationReason": null
+                "deprecationReason": "No longer supported"
               },
               {
                 "name": "e3",
                 "isDeprecated": true,
-                "deprecationReason": null
+                "deprecationReason": "No longer supported"
               },
               {
                 "name": "e4",
@@ -550,7 +554,7 @@ pub async fn test_introspection_deprecation() {
 
 #[tokio::test]
 pub async fn test_introspection_type_kind() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let get_type_kind_query = |obj| {
         format!(
@@ -709,7 +713,7 @@ pub async fn test_introspection_type_kind() {
 
 #[tokio::test]
 pub async fn test_introspection_scalar() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -736,7 +740,7 @@ pub async fn test_introspection_scalar() {
 
 #[tokio::test]
 pub async fn test_introspection_union() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -772,7 +776,7 @@ pub async fn test_introspection_union() {
 
 #[tokio::test]
 pub async fn test_introspection_interface() {
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     // Test if possibleTypes and other fields are set
     let mut query = r#"
@@ -782,7 +786,7 @@ pub async fn test_introspection_interface() {
             name
             description
             possibleTypes { name }
-            fields { name }
+            fields(includeDeprecated: true) { name }
         }
    }
    "#;
@@ -850,7 +854,7 @@ pub async fn test_introspection_interface() {
 
 #[tokio::test]
 pub async fn test_introspection_enum() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -899,7 +903,7 @@ pub async fn test_introspection_enum() {
 
 #[tokio::test]
 pub async fn test_introspection_input_object() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -932,7 +936,7 @@ pub async fn test_introspection_input_object() {
 
 #[tokio::test]
 pub async fn test_introspection_mutation() {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
 
     let query = r#"
     {
@@ -980,7 +984,7 @@ pub async fn test_introspection_mutation() {
 
 #[tokio::test]
 pub async fn test_introspection_subscription() {
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 
     let query = r#"
     {
@@ -1028,7 +1032,7 @@ pub async fn test_introspection_subscription() {
 
 // #[tokio::test]
 // pub async fn test_introspection_full() {
-//     let schema = Schema::new(Query, EmptyMutation, Subscription);
+//     let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
 //
 //     let query = r#"
 //     {
@@ -1233,30 +1237,41 @@ pub async fn test_disable_introspection() {
         value: i32,
     }
 
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    #[track_caller]
+    fn assert_refused(resp: Response, field: &str, data: Value) {
+        assert_eq!(resp.data, data);
+        assert_eq!(resp.errors.len(), 1);
+        assert_eq!(resp.errors[0].message, "Introspection is disabled.");
+        assert_eq!(resp.errors[0].code, Some(ErrorCode::IntrospectionDisabled));
+        assert_eq!(resp.errors[0].path(), [PathSegment::Field(field.into())]);
+    }
+
+    let schema = Schema::build(Query { value: 10 }, EmptyMutation, EmptySubscription)
         .disable_introspection()
-        .finish();
-    assert_eq!(
+        .finish()
+        .unwrap();
+    let query = "{ value t: __type(name: \"Query\") { name } }";
+    let without_type = || value!({ "value": 10, "t": null });
+    assert_refused(schema.execute(query).await, "t", without_type());
+    assert_refused(
         schema
-            .execute("{ __type(name: \"Query\") { name } }")
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "__type": null })
+            .execute(Request::new(query).disable_introspection())
+            .await,
+        "t",
+        without_type(),
+    );
+    // It is not nullable.
+    assert_refused(
+        schema
+            .execute("{ value __schema { types { name } } }")
+            .await,
+        "__schema",
+        Value::Null,
     );
 
-    assert_eq!(
-        schema
-            .execute(Request::new("{ __type(name: \"Query\") { name } }").disable_introspection())
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "__type": null })
-    );
-
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
+    let schema = Schema::build(Query { value: 10 }, EmptyMutation, EmptySubscription)
+        .finish()
+        .unwrap();
     assert_eq!(
         schema
             .execute("{ __type(name: \"Query\") { name } }")
@@ -1267,14 +1282,90 @@ pub async fn test_disable_introspection() {
         value!({ "__type": { "name": "Query" } })
     );
 
-    assert_eq!(
+    assert_refused(
         schema
-            .execute(Request::new("{ __type(name: \"Query\") { name } }").disable_introspection())
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "__type": null })
+            .execute(Request::new(query).disable_introspection())
+            .await,
+        "t",
+        without_type(),
+    );
+}
+
+#[tokio::test]
+pub async fn test_schema_description() {
+    #[derive(SimpleObject)]
+    struct Query {
+        value: i32,
+    }
+
+    let query = "{ __schema { description } }";
+    let schema = Schema::new(Query { value: 1 }, EmptyMutation, EmptySubscription).unwrap();
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "__schema": { "description": null } })
+    );
+
+    let schema = Schema::build(Query { value: 1 }, EmptyMutation, EmptySubscription)
+        .description("The \"best\" schema.")
+        .finish()
+        .unwrap();
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "__schema": { "description": "The \"best\" schema." } })
+    );
+    let sdl = schema.sdl();
+    assert!(
+        sdl.ends_with("\"\"\"\nThe \"best\" schema.\n\"\"\"\nschema {\n\tquery: Query\n}\n"),
+        "{sdl}"
+    );
+}
+
+#[tokio::test]
+pub async fn test_interfaces_of_interface() {
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct Thing {
+        id: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"))]
+    enum Node {
+        Thing(Thing),
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"))]
+    enum Entity {
+        Node(Node),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn entity(&self) -> Entity {
+            Entity::Node(Node::Thing(Thing { id: 1 }))
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let interfaces = |name: &str| {
+        let query = format!("{{ __type(name: \"{name}\") {{ interfaces {{ name }} }} }}");
+        let schema = schema.clone();
+        async move { schema.execute(query).await.into_result().unwrap().data }
+    };
+    assert_eq!(
+        interfaces("Node").await,
+        value!({ "__type": { "interfaces": [{ "name": "Entity" }] } })
+    );
+    assert_eq!(
+        interfaces("Entity").await,
+        value!({ "__type": { "interfaces": [] } })
+    );
+    assert_eq!(
+        interfaces("Int").await,
+        value!({ "__type": { "interfaces": null } })
     );
 }
 
@@ -1282,7 +1373,8 @@ pub async fn test_disable_introspection() {
 pub async fn test_introspection_only() {
     let schema = Schema::build(Query, Mutation, EmptySubscription)
         .introspection_only()
-        .finish();
+        .finish()
+        .unwrap();
 
     // Test whether introspection works.
     let query = r#"
@@ -1399,13 +1491,13 @@ pub async fn test_introspection_default() {
         #[graphql(default_with = "NaiveDate::from_ymd(2016, 7, 8).and_hms(9, 10, 11)")]
         pub date: NaiveDateTime,
         // a required json with no default
-        pub json: serde_json::Value,
+        pub json: Json<Value>,
         // basic default (JSON null)
         #[graphql(default)]
-        pub json_def: serde_json::Value,
+        pub json_def: Option<Json<Value>>,
         // complex default (JSON object)
-        #[graphql(default_with = "serde_json::Value::Object(Default::default())")]
-        pub json_def_obj: serde_json::Value,
+        #[graphql(default_with = "Json(Value::Object(Default::default()))")]
+        pub json_def_obj: Json<Value>,
         #[graphql(default)]
         pub json_def_struct: Json<MyStruct>,
     }
@@ -1422,7 +1514,8 @@ pub async fn test_introspection_default() {
 
     let schema = Schema::build(Query, LocalMutation, EmptySubscription)
         .introspection_only()
-        .finish();
+        .finish()
+        .unwrap();
 
     // Test whether introspection works.
     let query = r#"
@@ -1478,18 +1571,15 @@ pub async fn test_introspection_default() {
               },
               {
                 "name": "jsonDef",
-                "defaultValue": "\"null\"",
+                "defaultValue": "null",
                 "type": {
-                  "kind": "NON_NULL",
-                  "ofType": {
-                      "kind": "SCALAR",
-                      "name": "JSON"
-                  },
+                  "kind": "SCALAR",
+                  "ofType": null,
                 },
               },
               {
                 "name": "jsonDefObj",
-                "defaultValue": "\"{}\"",
+                "defaultValue": "{}",
                 "type": {
                   "kind": "NON_NULL",
                   "ofType": {
@@ -1500,7 +1590,7 @@ pub async fn test_introspection_default() {
               },
               {
                 "name": "jsonDefStruct",
-                "defaultValue": "\"{\\\"a\\\":0,\\\"b\\\":0}\"",
+                "defaultValue": "{a: 0, b: 0}",
                 "type": {
                   "kind": "NON_NULL",
                   "ofType": {
@@ -1527,7 +1617,7 @@ pub async fn test_introspection_directives() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
       query IntrospectionQuery {
         __schema {
@@ -1567,15 +1657,19 @@ pub async fn test_introspection_directives() {
             "FIELD_DEFINITION",
             "ARGUMENT_DEFINITION",
             "INPUT_FIELD_DEFINITION",
-            "ENUM_VALUE"
+            "ENUM_VALUE",
+            "DIRECTIVE_DEFINITION"
           ],
           "args": [
             {
               "name": "reason",
               "type": {
-                "kind": "SCALAR",
-                "name": "String",
-                "ofType": null
+                "kind": "NON_NULL",
+                "name": null,
+                "ofType": {
+                  "kind": "SCALAR",
+                  "name": "String"
+                }
               },
               "defaultValue": "\"No longer supported\""
             }
@@ -1657,4 +1751,37 @@ pub async fn test_introspection_directives() {
     let res = schema.execute(query).await.into_result().unwrap().data;
 
     assert_eq!(res, res_json);
+}
+
+/// The scalars that every schema has are those that the schema uses.
+#[tokio::test]
+async fn test_introspection_builtin_scalars() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn a(&self) -> f64 {
+            1.0
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = r#"{
+        __schema { types { name } }
+        float: __type(name: "Float") { name }
+        int: __type(name: "Int") { name }
+    }"#;
+    let data = schema.execute(query).await.into_result().unwrap().data;
+    let data = serde_json::to_value(&data).unwrap();
+    let names: Vec<_> = data["__schema"]["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|ty| ty["name"].as_str().unwrap())
+        .filter(|name| !name.starts_with("__"))
+        .collect();
+    // The directives and introspection itself use two of them.
+    assert_eq!(names, ["Boolean", "Float", "Query", "String"]);
+    assert_eq!(data["float"]["name"], "Float");
+    assert!(data["int"].is_null());
 }

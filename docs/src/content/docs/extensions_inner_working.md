@@ -1,0 +1,236 @@
+---
+title: How extensions are defined
+---
+
+An extension is a type that implements the trait `Extension`. Each of its methods is a hook around one step of a request. A hook gets the `ExtensionContext`, and `next`, which is the rest of that step: what stands before `next.run` happens before it, and what stands after it, after it. All hooks have a default that does nothing, so write only those you need.
+
+An `ExtensionFactory` makes one extension for each request, so the extension can hold what belongs to the request:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{*, extensions::*};
+use std::{sync::Arc, time::Instant};
+
+struct Slow;
+
+impl ExtensionFactory for Slow {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(SlowRequest)
+    }
+}
+
+struct SlowRequest;
+
+impl Extension for SlowRequest {
+    fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let start = Instant::now();
+            let response = next.run(ctx).await;
+            if start.elapsed().as_millis() > 500 {
+                eprintln!("a slow request: {:?}", start.elapsed());
+            }
+            response
+        })
+    }
+
+    // This one has no hook for fields.
+    fn has_resolve(&self) -> bool {
+        false
+    }
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Slow)
+    .finish()
+    .unwrap();
+```
+
+The hooks return a `BoxFuture`, so an extension needs no `async_trait`. With several extensions, the one that was added first is the outermost. `ExtensionContext::data` finds the data of the request and of the schema.
+
+A request has no extension at all if `ExtensionFactory::is_enabled` returns `false`, which is asked when the request starts. That is for an extension that can be turned off while the server runs.
+
+## The steps of a request
+
+### request
+
+The whole request, if it is not a subscription. What it returns is the response.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# struct MyExtension;
+# impl Extension for MyExtension {
+fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        next.run(ctx).await
+    })
+}
+# }
+```
+
+### prepare_request
+
+It gets the `Request` before anything is done with it, and can change it or refuse it.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# struct MyExtension;
+# impl Extension for MyExtension {
+fn prepare_request<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    request: Request,
+    next: NextPrepareRequest<'a>,
+) -> BoxFuture<'a, ServerResult<Request>> {
+    Box::pin(async move {
+        next.run(ctx, request).await
+    })
+}
+# }
+```
+
+### persisted_query
+
+It is told what became of a request for a [persisted query](persisted_queries.md#counting), and changes nothing.
+
+### parse_query
+
+It makes the `ExecutableDocument` of the text. It is called for a document that the schema has [kept](run_time.md#keep-the-documents) too: `next` returns that one then.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# use graphql_turbo::parser::types::ExecutableDocument;
+# struct MyExtension;
+# impl Extension for MyExtension {
+/// Called at parse query.
+fn parse_query<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    // The raw query
+    query: &'a str,
+    // The variables
+    variables: &'a Variables,
+    next: NextParseQuery<'a>,
+) -> BoxFuture<'a, ServerResult<std::sync::Arc<ExecutableDocument>>> {
+    Box::pin(async move {
+        next.run(ctx, query, variables).await
+    })
+}
+# }
+```
+
+### validation
+
+It checks the document against the schema, by the rules of the `validation_mode`, and against the limits. The `ValidationResult` has the complexity and the depth.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# struct MyExtension;
+# impl Extension for MyExtension {
+/// Called at validation query.
+fn validation<'a>(
+  &'a self,
+  ctx: &'a ExtensionContext<'_>,
+  next: NextValidation<'a>,
+) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+    Box::pin(async move {
+      next.run(ctx).await
+    })
+}
+# }
+```
+
+### execute
+
+It runs the operation: the fields of a query side by side, and those of a mutation one after the other. For a subscription it is called for each event.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# struct MyExtension;
+# impl Extension for MyExtension {
+/// Called at execute query.
+fn execute<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    operation_name: Option<&'a str>,
+    next: NextExecute<'a>,
+) -> BoxFuture<'a, Response> {
+    Box::pin(async move {
+        next.run(ctx, operation_name).await
+    })
+}
+# }
+```
+
+### resolve
+
+It is called for each field, and for each item of a list.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# struct MyExtension;
+# impl Extension for MyExtension { 
+/// Called at resolve field.
+fn resolve<'a>(
+    &'a self,
+    ctx: &'a ExtensionContext<'_>,
+    info: ResolveInfo<'a>,
+    next: NextResolve<'a>,
+) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+    Box::pin(async move {
+        next.run(ctx, info).await
+    })
+}
+# }
+```
+
+Being told of a field takes time, and most fields are scalars. With `has_resolve` an extension says for a request that it is for no field at all, and with `wants` which fields it is for. The answer of `wants` is kept with the document of the query, so it may depend on the schema and on how the extension was set up, and not on the request:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::extensions::*;
+# struct MyExtension;
+# impl Extension for MyExtension {
+/// `resolve` is not called for scalars and enums.
+fn wants(&self, field: &FieldInfo<'_>) -> bool {
+    !field.is_leaf()
+}
+# }
+```
+
+### subscribe
+
+It is what `request` is, for a subscription, and gets the stream of responses.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::extensions::*;
+# use futures_util::stream::BoxStream;
+# struct MyExtension;
+# impl Extension for MyExtension {
+/// Called at subscribe request.
+fn subscribe<'s>(
+    &self,
+    ctx: &ExtensionContext<'_>,
+    stream: BoxStream<'s, Response>,
+    next: NextSubscribe<'_>,
+) -> BoxStream<'s, Response> {
+    next.run(ctx, stream)
+}
+# }
+```

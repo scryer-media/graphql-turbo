@@ -1,4 +1,9 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_batch_request() {
@@ -11,7 +16,7 @@ pub async fn test_batch_request() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let batch: BatchRequest = vec![
         Request::new("{ value(a: 10, b: 20) }"),
         Request::new("{ value(a: 30, b: 40) }"),
@@ -24,8 +29,9 @@ pub async fn test_batch_request() {
         serde_json::json!([
             {"data": { "value": 30 }},
             {"data": { "value": 70 }},
-            {"data": null, "errors": [{
+            {"errors": [{
                 "message": r#"Unknown field "value1" on type "Query". Did you mean "value"?"#,
+                "extensions": {"code": "GRAPHQL_VALIDATION_FAILED"},
                 "locations": [{"line": 1, "column": 3}]
             }]},
         ])

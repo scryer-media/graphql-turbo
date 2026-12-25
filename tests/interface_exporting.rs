@@ -1,13 +1,19 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+use graphql_turbo::*;
 use serde::Deserialize;
 
 #[derive(SimpleObject)]
+#[graphql(getters)]
 struct ObjectA {
     id: i32,
     title: String,
 }
 
 #[derive(SimpleObject)]
+#[graphql(getters)]
 struct ObjectB {
     id: i32,
     title: String,
@@ -36,6 +42,7 @@ enum InvisibleInterface {
 }
 
 #[derive(SimpleObject)]
+#[graphql(getters)]
 struct ObjectC {
     id: i32,
     title: String,
@@ -80,6 +87,7 @@ fn build_schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
         .register_output_type::<InvisibleInterface>()
         .register_output_type::<UnreferencedInterface>()
         .finish()
+        .unwrap()
 }
 
 #[tokio::test]

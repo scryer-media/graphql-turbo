@@ -1,10 +1,15 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::sync::Arc;
 
 use futures_util::lock::Mutex;
 
 use crate::{
     Response, ServerError, ValidationResult,
-    extensions::{Extension, ExtensionContext, ExtensionFactory, NextRequest, NextValidation},
+    extensions::{
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextRequest, NextValidation,
+    },
     value,
 };
 
@@ -25,31 +30,38 @@ struct AnalyzerExtension {
     validation_result: Mutex<Option<ValidationResult>>,
 }
 
-#[async_trait::async_trait]
 impl Extension for AnalyzerExtension {
-    async fn request(&self, ctx: &ExtensionContext<'_>, next: NextRequest<'_>) -> Response {
-        let mut resp = next.run(ctx).await;
-        let validation_result = self.validation_result.lock().await.take();
-        if let Some(validation_result) = validation_result {
-            resp = resp.extension(
-                "analyzer",
-                value! ({
-                    "complexity": validation_result.complexity,
-                    "depth": validation_result.depth,
-                }),
-            );
-        }
-        resp
+    fn request<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextRequest<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let mut resp = next.run(ctx).await;
+            let validation_result = self.validation_result.lock().await.take();
+            if let Some(validation_result) = validation_result {
+                resp = resp.extension(
+                    "analyzer",
+                    value! ({
+                        "complexity": validation_result.complexity,
+                        "depth": validation_result.depth,
+                    }),
+                );
+            }
+            resp
+        })
     }
 
-    async fn validation(
-        &self,
-        ctx: &ExtensionContext<'_>,
-        next: NextValidation<'_>,
-    ) -> Result<ValidationResult, Vec<ServerError>> {
-        let res = next.run(ctx).await?;
-        *self.validation_result.lock().await = Some(res);
-        Ok(res)
+    fn validation<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextValidation<'a>,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        Box::pin(async move {
+            let res = next.run(ctx).await?;
+            *self.validation_result.lock().await = Some(res);
+            Ok(res)
+        })
     }
 }
 
@@ -93,7 +105,8 @@ mod tests {
     async fn analyzer() {
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
             .extension(extensions::Analyzer)
-            .finish();
+            .finish()
+            .unwrap();
 
         let res = schema
             .execute(

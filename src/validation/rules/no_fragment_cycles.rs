@@ -1,118 +1,78 @@
-use std::collections::{HashMap, HashSet};
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use crate::{
-    Name, Pos, Positioned,
-    parser::types::{ExecutableDocument, FragmentDefinition, FragmentSpread},
-    validation::visitor::{RuleError, Visitor, VisitorContext},
+    parser::types::ExecutableDocument,
+    validation::{
+        usage::Usage,
+        visitor::{RuleError, Visitor, VisitorContext},
+    },
 };
 
-struct CycleDetector<'a> {
-    visited: HashSet<&'a str>,
-    spreads: &'a HashMap<&'a str, Vec<(&'a str, Pos)>>,
-    path_indices: HashMap<&'a str, usize>,
-    errors: Vec<RuleError>,
-}
+pub struct NoFragmentCycles;
 
-impl<'a> CycleDetector<'a> {
-    fn detect_from(&mut self, from: &'a str, path: &mut Vec<(&'a str, Pos)>) {
-        self.visited.insert(from);
-
-        if !self.spreads.contains_key(from) {
-            return;
-        }
-
-        self.path_indices.insert(from, path.len());
-
-        for (name, pos) in &self.spreads[from] {
-            let index = self.path_indices.get(name).cloned();
-
-            if let Some(index) = index {
-                let err_pos = if index < path.len() {
-                    path[index].1
-                } else {
-                    *pos
-                };
-
-                self.errors.push(RuleError::new(
-                    vec![err_pos],
-                    format!("Cannot spread fragment \"{}\"", name),
-                ));
-            } else if !self.visited.contains(name) {
-                path.push((name, *pos));
-                self.detect_from(name, path);
-                path.pop();
-            }
-        }
-
-        self.path_indices.remove(from);
-    }
-}
-
-#[derive(Default)]
-pub struct NoFragmentCycles<'a> {
-    current_fragment: Option<&'a str>,
-    spreads: HashMap<&'a str, Vec<(&'a str, Pos)>>,
-    fragment_order: Vec<&'a str>,
-}
-
-impl<'a> Visitor<'a> for NoFragmentCycles<'a> {
+impl<'a> Visitor<'a> for NoFragmentCycles {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
-        let mut detector = CycleDetector {
-            visited: HashSet::new(),
-            spreads: &self.spreads,
-            path_indices: HashMap::new(),
-            errors: Vec::new(),
-        };
+        let errors = find_cycles(&ctx.usage);
+        ctx.append_errors(errors);
+    }
+}
 
-        for frag in &self.fragment_order {
-            if !detector.visited.contains(frag) {
-                let mut path = Vec::new();
-                detector.detect_from(frag, &mut path);
+fn find_cycles(usage: &Usage<'_>) -> Vec<RuleError> {
+    let mut errors = Vec::new();
+    if usage
+        .fragments()
+        .all(|index| usage.spreads(index).is_empty())
+    {
+        return errors;
+    }
+
+    let mut visited = vec![false; usage.fragments().len()];
+    // Where on the path a fragment is.
+    let mut on_path = vec![None; usage.fragments().len()];
+    // The fragments, each spread by the one before it, and how many of their
+    // spreads were followed.
+    let mut path = Vec::new();
+    for from in usage.fragments() {
+        if visited[from] {
+            continue;
+        }
+        visited[from] = true;
+        on_path[from] = Some(0);
+        path.push((from, 0));
+        while let Some((index, followed)) = path.last_mut() {
+            let Some(spread) = usage.spreads(*index).get(*followed) else {
+                on_path[*index] = None;
+                path.pop();
+                continue;
+            };
+            *followed += 1;
+            let Some(fragment) = spread.fragment else {
+                continue;
+            };
+            if let Some(at) = on_path[fragment] {
+                // The spread that leads away from the fragment for the first time.
+                let (index, followed) = path[at];
+                errors.push(RuleError::new(
+                    vec![usage.spreads(index)[followed - 1].pos],
+                    format!("Cannot spread fragment \"{}\"", crate::echo(&spread.name)),
+                ));
+            } else if !visited[fragment] {
+                visited[fragment] = true;
+                on_path[fragment] = Some(path.len());
+                path.push((fragment, 0));
             }
         }
-
-        ctx.append_errors(detector.errors);
     }
-
-    fn enter_fragment_definition(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        name: &'a Name,
-        _fragment_definition: &'a Positioned<FragmentDefinition>,
-    ) {
-        self.current_fragment = Some(name);
-        self.fragment_order.push(name);
-    }
-
-    fn exit_fragment_definition(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _name: &'a Name,
-        _fragment_definition: &'a Positioned<FragmentDefinition>,
-    ) {
-        self.current_fragment = None;
-    }
-
-    fn enter_fragment_spread(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        fragment_spread: &'a Positioned<FragmentSpread>,
-    ) {
-        if let Some(current_fragment) = self.current_fragment {
-            self.spreads.entry(current_fragment).or_default().push((
-                &fragment_spread.node.fragment_name.node,
-                fragment_spread.pos,
-            ));
-        }
-    }
+    errors
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    pub fn factory<'a>() -> NoFragmentCycles<'a> {
-        NoFragmentCycles::default()
+    pub fn factory() -> NoFragmentCycles {
+        NoFragmentCycles
     }
 
     #[test]

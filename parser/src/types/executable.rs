@@ -1,5 +1,9 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Executable document-related GraphQL types.
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -7,27 +11,29 @@ use super::*;
 /// An executable GraphQL file or request string.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#ExecutableDocument).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct ExecutableDocument {
     /// The operations of the document.
     pub operations: DocumentOperations,
-    /// The fragments of the document.
-    pub fragments: HashMap<Name, Positioned<FragmentDefinition>>,
+    /// The fragments of the document, in its order.
+    pub fragments: IndexMap<Name, Positioned<FragmentDefinition>>,
 }
 
 /// The operations of a GraphQL document.
 ///
 /// There is either one anonymous operation or many named operations.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum DocumentOperations {
     /// The document contains a single anonymous operation.
     Single(Positioned<OperationDefinition>),
-    /// The document contains many named operations.
-    Multiple(HashMap<Name, Positioned<OperationDefinition>>),
+    /// The document contains many named operations, which are in its order.
+    Multiple(IndexMap<Name, Positioned<OperationDefinition>>),
 }
 
 impl DocumentOperations {
-    /// Iterate over the operations of the document.
+    /// Iterate over the operations of the document, in its order.
     #[must_use]
     pub fn iter(&self) -> OperationsIter<'_> {
         OperationsIter(match self {
@@ -83,21 +89,24 @@ impl ExactSizeIterator for OperationsIter<'_> {
 #[derive(Debug, Clone)]
 enum OperationsIterInner<'a> {
     Single(Option<&'a Positioned<OperationDefinition>>),
-    Multiple(hash_map::Iter<'a, Name, Positioned<OperationDefinition>>),
+    Multiple(map::Iter<'a, Name, Positioned<OperationDefinition>>),
 }
 
 /// A GraphQL operation, such as `mutation($content:String!) { makePost(content:
 /// $content) { id } }`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#OperationDefinition).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct OperationDefinition {
+    /// What it is for, if the document says so. It changes nothing.
+    pub description: Option<Positioned<String>>,
     /// The type of operation.
     pub ty: OperationType,
     /// The variable definitions.
     pub variable_definitions: Vec<Positioned<VariableDefinition>>,
     /// The operation's directives.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The operation's selection set.
     pub selection_set: Positioned<SelectionSet>,
 }
@@ -106,14 +115,17 @@ pub struct OperationDefinition {
 /// `$name:String!`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#VariableDefinition).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct VariableDefinition {
+    /// What it is for, if the document says so. It changes nothing.
+    pub description: Option<Positioned<String>>,
     /// The name of the variable, without the preceding `$`.
     pub name: Positioned<Name>,
     /// The type of the variable.
     pub var_type: Positioned<Type>,
     /// The variable's directives.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The optional default value of the variable.
     pub default_value: Option<Positioned<ConstValue>>,
 }
@@ -136,17 +148,34 @@ impl VariableDefinition {
 /// A set of fields to be selected, for example `{ name age }`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#SelectionSet).
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct SelectionSet {
     /// The fields to be selected.
-    pub items: Vec<Positioned<Selection>>,
+    pub items: Shared<Positioned<Selection>>,
+    /// How the executor runs it.
+    #[doc(hidden)]
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub plans: Plans,
+}
+
+impl SelectionSet {
+    /// A set of these fields.
+    #[must_use]
+    pub fn new(items: Vec<Positioned<Selection>>) -> Self {
+        Self {
+            items: items.into(),
+            plans: Plans::default(),
+        }
+    }
 }
 
 /// A part of an object to be selected; a single field, a fragment spread or an
 /// inline fragment.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#Selection).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Selection {
     /// Select a single field, such as `name` or `weightKilos: weight(unit:
     /// KILOGRAMS)`.
@@ -160,7 +189,7 @@ pub enum Selection {
 impl Selection {
     /// Get a reference to the directives of the selection.
     #[must_use]
-    pub fn directives(&self) -> &Vec<Positioned<Directive>> {
+    pub fn directives(&self) -> &[Positioned<Directive>] {
         match self {
             Self::Field(field) => &field.node.directives,
             Self::FragmentSpread(spread) => &spread.node.directives,
@@ -169,7 +198,7 @@ impl Selection {
     }
     /// Get a mutable reference to the directives of the selection.
     #[must_use]
-    pub fn directives_mut(&mut self) -> &mut Vec<Positioned<Directive>> {
+    pub fn directives_mut(&mut self) -> &mut Shared<Positioned<Directive>> {
         match self {
             Self::Field(field) => &mut field.node.directives,
             Self::FragmentSpread(spread) => &mut spread.node.directives,
@@ -182,16 +211,17 @@ impl Selection {
 /// weight(unit: KILOGRAMS)`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#Field).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Field {
     /// The optional field alias.
     pub alias: Option<Positioned<Name>>,
     /// The name of the field.
     pub name: Positioned<Name>,
     /// The arguments to the field, empty if no arguments are provided.
-    pub arguments: Vec<(Positioned<Name>, Positioned<Value>)>,
+    pub arguments: Shared<(Positioned<Name>, Positioned<Value>)>,
     /// The directives in the field selector.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The subfields being selected in this field, if it is an object. Empty if
     /// no fields are being selected.
     pub selection_set: Positioned<SelectionSet>,
@@ -218,23 +248,25 @@ impl Field {
 /// A fragment selector, such as `... userFields`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#FragmentSpread).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct FragmentSpread {
     /// The name of the fragment being selected.
     pub fragment_name: Positioned<Name>,
     /// The directives in the fragment selector.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
 }
 
 /// An inline fragment selector, such as `... on User { name }`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#InlineFragment).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct InlineFragment {
     /// The type condition.
     pub type_condition: Option<Positioned<TypeCondition>>,
     /// The directives in the inline fragment.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The selected fields of the fragment.
     pub selection_set: Positioned<SelectionSet>,
 }
@@ -243,12 +275,15 @@ pub struct InlineFragment {
 /// age }`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#FragmentDefinition).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct FragmentDefinition {
+    /// What it is for, if the document says so. It changes nothing.
+    pub description: Option<Positioned<String>>,
     /// The type this fragment operates on.
     pub type_condition: Positioned<TypeCondition>,
     /// Directives in the fragment.
-    pub directives: Vec<Positioned<Directive>>,
+    pub directives: Shared<Positioned<Directive>>,
     /// The fragment's selection set.
     pub selection_set: Positioned<SelectionSet>,
 }
@@ -256,7 +291,8 @@ pub struct FragmentDefinition {
 /// A type a fragment can apply to (`on` followed by the type).
 ///
 /// [Reference](https://spec.graphql.org/October2021/#TypeCondition).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct TypeCondition {
     /// The type this fragment applies to.
     pub on: Positioned<Name>,

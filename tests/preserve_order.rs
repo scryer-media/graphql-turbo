@@ -1,4 +1,9 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_preserve_order() {
@@ -9,7 +14,7 @@ pub async fn test_preserve_order() {
         c: i32,
     }
 
-    let schema = Schema::new(Root { a: 1, b: 2, c: 3 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root { a: 1, b: 2, c: 3 }, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ a c b }")

@@ -1,0 +1,4 @@
+#[graphql(oneof)] @ oneof
+
+Unknown option: `oneof`.
+derive `OneofObject` for an enum with a variant for each

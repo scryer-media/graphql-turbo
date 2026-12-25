@@ -1,0 +1,5 @@
+async fn count(&self) -> std::result::Result<i32, Failure> { @ std
+
+a resolver cannot fail with `Failure`
+`Failure` is no error that a response can have
+implement `Display` for `Failure`

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use crate::{
     Positioned,
     parser::types::VariableDefinition,
@@ -22,7 +25,7 @@ impl<'a> Visitor<'a> for VariablesAreInputTypes {
                 vec![variable_definition.pos],
                 format!(
                     "Variable \"{}\" cannot be of non-input type \"{}\"",
-                    variable_definition.node.name.node,
+                    crate::echo(&variable_definition.node.name.node),
                     ty.name()
                 ),
             );

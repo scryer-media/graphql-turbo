@@ -1,18 +1,23 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{
     any::Any,
     borrow::Cow,
     fmt::{self, Debug},
     ops::Deref,
+    sync::Arc,
 };
 
 use futures_util::{Future, FutureExt, future::BoxFuture};
-use indexmap::IndexMap;
 
-use super::Directive;
+use super::{Directive, checks::Guards, insert};
 use crate::{
-    Context, Error, Result, Value,
+    CacheControl, Context, Error, ErrorCode, Name, Result, Value,
     dynamic::{InputValue, ObjectAccessor, TypeRef},
-    registry::Deprecation,
+    hash::IndexMap,
+    registry::Text,
+    registry::{Deprecation, DynamicComplexityFn},
 };
 
 /// A value returned from the resolver function
@@ -83,6 +88,9 @@ impl<'a, T: Into<FieldValue<'a>>> From<Vec<T>> for FieldValue<'a> {
 
 impl<'a> FieldValue<'a> {
     /// A null value equivalent to `FieldValue::Value(Value::Null)`
+    ///
+    /// It is null for a field of any type. For an object that has no data, whose
+    /// fields do not need any, use `FieldValue::owned_any(())`.
     pub const NULL: FieldValue<'a> = Self(FieldValueInner::Value(Value::Null));
 
     /// A none value equivalent to `None::<FieldValue>`
@@ -92,7 +100,7 @@ impl<'a> FieldValue<'a> {
     /// # Examples
     ///
     /// ```
-    /// use async_graphql::dynamic::*;
+    /// use graphql_turbo::dynamic::*;
     ///
     /// let query =
     ///     Object::new("Query").field(Field::new("value", TypeRef::named(TypeRef::INT), |ctx| {
@@ -153,7 +161,7 @@ impl<'a> FieldValue<'a> {
     /// # Examples
     ///
     /// ```
-    /// use async_graphql::{dynamic::*, value, Value};
+    /// use graphql_turbo::{dynamic::*, value, Value};
     ///
     /// struct MyObjData {
     ///     a: i32,
@@ -210,6 +218,7 @@ impl<'a> FieldValue<'a> {
     pub fn as_value(&self) -> Option<&Value> {
         match &self.0 {
             FieldValueInner::Value(value) => Some(value),
+            FieldValueInner::WithType { value, .. } => value.as_value(),
             _ => None,
         }
     }
@@ -217,8 +226,12 @@ impl<'a> FieldValue<'a> {
     /// Like `as_value`, but returns `Result`.
     #[inline]
     pub fn try_to_value(&self) -> Result<&Value> {
-        self.as_value()
-            .ok_or_else(|| Error::new(format!("internal: \"{:?}\" not a Value", self)))
+        self.as_value().ok_or_else(|| {
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("internal: \"{:?}\" not a Value", self),
+            )
+        })
     }
 
     /// If the FieldValue is a list, returns the associated
@@ -227,6 +240,7 @@ impl<'a> FieldValue<'a> {
     pub fn as_list(&self) -> Option<&[FieldValue<'_>]> {
         match &self.0 {
             FieldValueInner::List(values) => Some(values),
+            FieldValueInner::WithType { value, .. } => value.as_list(),
             _ => None,
         }
     }
@@ -234,8 +248,12 @@ impl<'a> FieldValue<'a> {
     /// Like `as_list`, but returns `Result`.
     #[inline]
     pub fn try_to_list(&self) -> Result<&[FieldValue<'_>]> {
-        self.as_list()
-            .ok_or_else(|| Error::new(format!("internal: \"{:?}\" not a List", self)))
+        self.as_list().ok_or_else(|| {
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("internal: \"{:?}\" not a List", self),
+            )
+        })
     }
 
     /// If the FieldValue is a any, returns the associated
@@ -253,11 +271,14 @@ impl<'a> FieldValue<'a> {
     #[inline]
     pub fn try_downcast_ref<T: Any>(&self) -> Result<&T> {
         self.downcast_ref().ok_or_else(|| {
-            Error::new(format!(
-                "internal: \"{:?}\" is not of the expected type \"{}\"",
-                self,
-                std::any::type_name::<T>()
-            ))
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!(
+                    "internal: \"{:?}\" is not of the expected type \"{}\"",
+                    self,
+                    std::any::type_name::<T>()
+                ),
+            )
         })
     }
 }
@@ -316,24 +337,53 @@ impl<'a> FieldFuture<'a> {
 pub(crate) type BoxResolverFn =
     Box<dyn for<'a> Fn(ResolverContext<'a>) -> FieldFuture<'a> + Send + Sync>;
 
+pub(crate) type BoxComplexityFn = Arc<dyn Fn(&ObjectAccessor<'_>, usize) -> usize + Send + Sync>;
+
+/// What the check of the limits calls for the complexity of a field.
+pub(crate) fn compute_complexity(
+    complexity: Option<&BoxComplexityFn>,
+    arguments: &IndexMap<Text, InputValue>,
+) -> Option<DynamicComplexityFn> {
+    let complexity = complexity?.clone();
+    let arguments: Vec<_> = arguments
+        .values()
+        .map(|it| (it.name.clone(), it.default_value.clone()))
+        .collect();
+    Some(Arc::new(move |ctx, variables, field, child| {
+        let mut values = IndexMap::default();
+        for (name, default) in &arguments {
+            let value = ctx.argument_value(variables, field, name)?;
+            if let Some(value) = value.or_else(|| default.clone()) {
+                values.insert(Name::new(name), Cow::Owned(value));
+            }
+        }
+        Ok(complexity(&ObjectAccessor::arguments(values), child))
+    }))
+}
+
 /// A GraphQL field
 pub struct Field {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) arguments: IndexMap<String, InputValue>,
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) arguments: IndexMap<Text, InputValue>,
+    /// The first name that was added twice.
+    pub(crate) duplicate: Option<Text>,
     pub(crate) ty: TypeRef,
-    pub(crate) ty_str: String,
     pub(crate) resolver_fn: BoxResolverFn,
+    pub(crate) guards: Guards,
+    pub(crate) complexity: Option<BoxComplexityFn>,
+    pub(crate) cache_control: CacheControl,
     pub(crate) deprecation: Deprecation,
     pub(crate) external: bool,
-    pub(crate) requires: Option<String>,
-    pub(crate) provides: Option<String>,
+    pub(crate) requires: Option<Text>,
+    pub(crate) provides: Option<Text>,
     pub(crate) shareable: bool,
     pub(crate) inaccessible: bool,
-    pub(crate) tags: Vec<String>,
-    pub(crate) override_from: Option<String>,
+    pub(crate) tags: Vec<Text>,
+    pub(crate) override_from: Option<Text>,
     pub(crate) directives: Vec<Directive>,
-    pub(crate) requires_scopes: Vec<String>,
+    pub(crate) requires_scopes: Vec<Text>,
 }
 
 impl Debug for Field {
@@ -356,14 +406,17 @@ impl Field {
         T: Into<TypeRef>,
         F: for<'a> Fn(ResolverContext<'a>) -> FieldFuture<'a> + Send + Sync + 'static,
     {
-        let ty = ty.into();
         Self {
-            name: name.into(),
+            visible: None,
+            name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
-            ty_str: ty.to_string(),
-            ty,
+            duplicate: None,
+            ty: ty.into(),
             resolver_fn: Box::new(resolver_fn),
+            guards: Guards::default(),
+            complexity: None,
+            cache_control: CacheControl::default(),
             deprecation: Deprecation::NoDeprecated,
             external: false,
             requires: None,
@@ -378,6 +431,7 @@ impl Field {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_deprecation!();
     impl_set_external!();
     impl_set_requires!();
@@ -387,11 +441,15 @@ impl Field {
     impl_set_tags!();
     impl_set_override_from!();
     impl_directive!();
+    impl_set_cache_control!();
+    impl_guard!();
+    impl_set_complexity!();
 
     /// Add an argument to the field
     #[inline]
     pub fn argument(mut self, input_value: InputValue) -> Self {
-        self.arguments.insert(input_value.name.clone(), input_value);
+        let name = input_value.name.clone();
+        insert(&mut self.arguments, &mut self.duplicate, name, input_value);
         self
     }
 }

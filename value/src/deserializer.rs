@@ -1,7 +1,9 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{fmt, vec};
 
-use indexmap::IndexMap;
-use serde::{
+use serde_core::{
     de::{
         self, Deserialize, DeserializeOwned, DeserializeSeed, EnumAccess, Error as DeError,
         IntoDeserializer, MapAccess, SeqAccess, Unexpected, VariantAccess, Visitor,
@@ -9,7 +11,7 @@ use serde::{
     forward_to_deserialize_any,
 };
 
-use crate::{ConstValue, Name};
+use crate::{ConstValue, Name, hash::IndexMap};
 
 /// This type represents errors that can occur when deserializing.
 #[derive(Debug)]
@@ -38,6 +40,13 @@ impl fmt::Display for DeserializerError {
     }
 }
 
+#[cfg(feature = "json")]
+impl From<crate::json::Error> for DeserializerError {
+    fn from(e: crate::json::Error) -> DeserializerError {
+        DeserializerError(e.to_string())
+    }
+}
+
 impl From<de::value::Error> for DeserializerError {
     #[inline]
     fn from(e: de::value::Error) -> DeserializerError {
@@ -57,6 +66,8 @@ impl ConstValue {
             ConstValue::Enum(v) => Unexpected::Str(v),
             ConstValue::List(_) => Unexpected::Seq,
             ConstValue::Object(_) => Unexpected::Map,
+            #[cfg(feature = "json")]
+            ConstValue::Rendered(_) => Unexpected::Other("JSON"),
         }
     }
 }
@@ -110,15 +121,15 @@ impl<'de> de::Deserializer<'de> for ConstValue {
     {
         match self {
             ConstValue::Null => visitor.visit_unit(),
-            ConstValue::Number(v) => v
-                .deserialize_any(visitor)
-                .map_err(|err| DeserializerError(err.to_string())),
+            ConstValue::Number(v) => v.visit(visitor),
             ConstValue::String(v) => visitor.visit_str(&v),
             ConstValue::Boolean(v) => visitor.visit_bool(v),
             ConstValue::Binary(bytes) => visitor.visit_bytes(&bytes),
             ConstValue::Enum(v) => visitor.visit_str(v.as_str()),
             ConstValue::List(v) => visit_array(v, visitor),
             ConstValue::Object(v) => visit_object(v, visitor),
+            #[cfg(feature = "json")]
+            ConstValue::Rendered(v) => v.to_value()?.deserialize_any(visitor),
         }
     }
 
@@ -151,22 +162,29 @@ impl<'de> de::Deserializer<'de> for ConstValue {
         visitor.visit_newtype_struct(self)
     }
 
+    #[cfg_attr(not(feature = "json"), allow(unused_variables))]
     fn deserialize_enum<V>(
         self,
-        _name: &'static str,
-        _variants: &'static [&'static str],
+        name: &'static str,
+        variants: &'static [&'static str],
         visitor: V,
     ) -> Result<<V as Visitor<'de>>::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
         let (variant, value) = match self {
+            #[cfg(feature = "json")]
+            ConstValue::Rendered(rendered) => {
+                return rendered
+                    .to_value()?
+                    .deserialize_enum(name, variants, visitor);
+            }
             ConstValue::Object(value) => {
                 let mut iter = value.into_iter();
                 let (variant, value) = match iter.next() {
                     Some(v) => v,
                     None => {
-                        return Err(serde::de::Error::invalid_value(
+                        return Err(serde_core::de::Error::invalid_value(
                             Unexpected::Map,
                             &"map with a single key",
                         ));
@@ -174,7 +192,7 @@ impl<'de> de::Deserializer<'de> for ConstValue {
                 };
                 // enums are encoded in json as maps with a single key:value pair
                 if iter.next().is_some() {
-                    return Err(serde::de::Error::invalid_value(
+                    return Err(serde_core::de::Error::invalid_value(
                         Unexpected::Map,
                         &"map with a single key",
                     ));
@@ -263,9 +281,9 @@ impl<'de> VariantAccess<'de> for VariantDeserializer {
     {
         match self.value {
             Some(ConstValue::List(v)) => {
-                serde::Deserializer::deserialize_any(SeqDeserializer::new(v), visitor)
+                serde_core::Deserializer::deserialize_any(SeqDeserializer::new(v), visitor)
             }
-            Some(other) => Err(serde::de::Error::invalid_type(
+            Some(other) => Err(serde_core::de::Error::invalid_type(
                 other.unexpected(),
                 &"tuple variant",
             )),
@@ -286,7 +304,7 @@ impl<'de> VariantAccess<'de> for VariantDeserializer {
     {
         match self.value {
             Some(ConstValue::Object(v)) => {
-                serde::Deserializer::deserialize_any(MapDeserializer::new(v), visitor)
+                serde_core::Deserializer::deserialize_any(MapDeserializer::new(v), visitor)
             }
             Some(other) => Err(DeserializerError::invalid_type(
                 other.unexpected(),
@@ -312,7 +330,7 @@ impl SeqDeserializer {
     }
 }
 
-impl<'de> serde::Deserializer<'de> for SeqDeserializer {
+impl<'de> serde_core::Deserializer<'de> for SeqDeserializer {
     type Error = DeserializerError;
 
     #[inline]
@@ -405,7 +423,7 @@ impl<'de> MapAccess<'de> for MapDeserializer {
     {
         match self.value.take() {
             Some(value) => seed.deserialize(value),
-            None => Err(serde::de::Error::custom("value is missing")),
+            None => Err(serde_core::de::Error::custom("value is missing")),
         }
     }
 
@@ -418,7 +436,7 @@ impl<'de> MapAccess<'de> for MapDeserializer {
     }
 }
 
-impl<'de> serde::Deserializer<'de> for MapDeserializer {
+impl<'de> serde_core::Deserializer<'de> for MapDeserializer {
     type Error = DeserializerError;
 
     #[inline]
@@ -440,7 +458,7 @@ struct MapKeyDeserializer {
     key: Name,
 }
 
-impl<'de> serde::Deserializer<'de> for MapKeyDeserializer {
+impl<'de> serde_core::Deserializer<'de> for MapKeyDeserializer {
     type Error = DeserializerError;
 
     #[inline]

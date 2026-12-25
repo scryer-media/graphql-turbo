@@ -1,20 +1,15 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::fmt::{self, Formatter};
 
-use indexmap::IndexMap;
-use serde::{
+use serde_core::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error as DeError, MapAccess, SeqAccess, Visitor},
     ser::SerializeMap,
 };
 
-use crate::{ConstValue, Name, Number, Value};
-
-/// The token used by `serde_json` to represent raw values.
-///
-/// It should be kept in sync with the following original until made public:
-/// https://github.com/serde-rs/json/blob/b48b9a3a0c09952579e98c8940fe0d1ee4aae588/src/raw.rs#L292
-#[cfg(feature = "raw_value")]
-pub const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
+use crate::{ConstValue, Name, Number, SerializerError, Value, hash::IndexMap};
 
 impl Serialize for ConstValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -26,16 +21,9 @@ impl Serialize for ConstValue {
             ConstValue::Binary(v) => serializer.serialize_bytes(v),
             ConstValue::Enum(v) => serializer.serialize_str(v),
             ConstValue::List(v) => v.serialize(serializer),
-            ConstValue::Object(v) => {
-                #[cfg(feature = "raw_value")]
-                if v.len() == 1
-                    && let Some(ConstValue::String(v)) = v.get(RAW_VALUE_TOKEN)
-                    && let Ok(v) = serde_json::value::RawValue::from_string(v.clone())
-                {
-                    return v.serialize(serializer);
-                }
-                v.serialize(serializer)
-            }
+            #[cfg(feature = "json")]
+            ConstValue::Rendered(v) => v.serialize(serializer),
+            ConstValue::Object(v) => v.serialize(serializer),
         }
     }
 }
@@ -81,7 +69,9 @@ impl<'de> Deserialize<'de> for ConstValue {
             where
                 E: DeError,
             {
-                Ok(Number::from_f64(v).map_or(ConstValue::Null, ConstValue::Number))
+                Number::visited_f64(v)
+                    .map(ConstValue::Number)
+                    .ok_or_else(|| E::custom(SerializerError::not_finite(v)))
             }
 
             #[inline]
@@ -155,10 +145,21 @@ impl<'de> Deserialize<'de> for ConstValue {
             where
                 A: MapAccess<'de>,
             {
-                let mut map = IndexMap::new();
+                let mut map = IndexMap::default();
                 while let Some((name, value)) = visitor.next_entry()? {
                     map.insert(name, value);
                 }
+
+                #[cfg(feature = "serde_json")]
+                if map.len() == 1
+                    && let Some(ConstValue::String(number)) =
+                        map.get(crate::serde_json_compat::NUMBER_TOKEN)
+                {
+                    return crate::serde_json_compat::number(number)
+                        .map(ConstValue::Number)
+                        .map_err(DeError::custom);
+                }
+
                 Ok(ConstValue::Object(map))
             }
         }
@@ -235,7 +236,9 @@ impl<'de> Deserialize<'de> for Value {
             where
                 E: DeError,
             {
-                Ok(Number::from_f64(v).map_or(Value::Null, Value::Number))
+                Number::visited_f64(v)
+                    .map(Value::Number)
+                    .ok_or_else(|| E::custom(SerializerError::not_finite(v)))
             }
 
             #[inline]
@@ -309,7 +312,7 @@ impl<'de> Deserialize<'de> for Value {
             where
                 A: MapAccess<'de>,
             {
-                let mut map = IndexMap::new();
+                let mut map = IndexMap::default();
                 while let Some((name, value)) = visitor.next_entry()? {
                     match &value {
                         Value::String(value) if name == "$var" => {
@@ -320,6 +323,17 @@ impl<'de> Deserialize<'de> for Value {
                         }
                     }
                 }
+
+                #[cfg(feature = "serde_json")]
+                if map.len() == 1
+                    && let Some(Value::String(number)) =
+                        map.get(crate::serde_json_compat::NUMBER_TOKEN)
+                {
+                    return crate::serde_json_compat::number(number)
+                        .map(Value::Number)
+                        .map_err(DeError::custom);
+                }
+
                 Ok(Value::Object(map))
             }
         }
@@ -338,5 +352,35 @@ mod tests {
         let s = serde_json::to_string(&var).unwrap();
         assert_eq!(s, r#"{"$var":"abc"}"#);
         assert_eq!(var, serde_json::from_str(&s).unwrap());
+    }
+
+    #[test]
+    fn a_float_that_is_not_finite_has_no_value() {
+        use serde::de::{IntoDeserializer, value::F64Deserializer};
+
+        type Reader = F64Deserializer<serde::de::value::Error>;
+
+        for float in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let message = format!("The number {float} is not finite.");
+            assert_eq!(ConstValue::from_f64(float), None);
+            let errors = [
+                ConstValue::try_from(float).unwrap_err().to_string(),
+                ConstValue::try_from(float as f32).unwrap_err().to_string(),
+                Number::try_from(float).unwrap_err().to_string(),
+                crate::to_value(float).unwrap_err().to_string(),
+            ];
+            assert_eq!(errors, [message.as_str(); 4]);
+            // From a format that has such numbers.
+            let reader: Reader = float.into_deserializer();
+            let err = ConstValue::deserialize(reader).unwrap_err();
+            assert_eq!(err.to_string(), message);
+            let reader: Reader = float.into_deserializer();
+            assert_eq!(Value::deserialize(reader).unwrap_err().to_string(), message);
+        }
+        let number = Number::from_f64(1.5).unwrap();
+        assert_eq!(ConstValue::from(number), ConstValue::Number(number));
+        assert_eq!(ConstValue::try_from(1.5_f64).unwrap(), number.into());
+        assert_eq!(ConstValue::try_from(1.5_f32).unwrap(), number.into());
+        assert_eq!(ConstValue::from_f64(1.5), Some(number.into()));
     }
 }

@@ -1,9 +1,15 @@
-use indexmap::{IndexMap, IndexSet};
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use super::{Directive, directive::to_meta_directive_invocation};
+use super::{
+    Directive, directive::to_meta_directive_invocation, field::compute_complexity, insert,
+};
+use crate::hash::{IndexMap, IndexSet};
 use crate::{
+    CacheControl,
     dynamic::{Field, SchemaError},
-    registry::{MetaField, MetaType, Registry},
+    registry::Text,
+    registry::{MetaField, MetaType, Registry, SchemaCoordinate},
 };
 
 /// A GraphQL object type
@@ -11,7 +17,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use async_graphql::{dynamic::*, value, Value};
+/// use graphql_turbo::{dynamic::*, value, Value};
 ///
 /// let query = Object::new("Query").field(Field::new("value", TypeRef::named_nn(TypeRef::STRING), |ctx| {
 ///     FieldFuture::new(async move { Ok(Some(Value::from("abc"))) })
@@ -38,19 +44,25 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct Object {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) fields: IndexMap<String, Field>,
-    pub(crate) implements: IndexSet<String>,
-    keys: Vec<String>,
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) fields: IndexMap<Text, Field>,
+    pub(crate) implements: IndexSet<Text>,
+    /// The first name that was added twice.
+    duplicate: Option<Text>,
+    /// The first interface that was added twice.
+    duplicate_interface: Option<Text>,
+    keys: Vec<Text>,
     extends: bool,
     shareable: bool,
     resolvable: bool,
     inaccessible: bool,
     interface_object: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
-    requires_scopes: Vec<String>,
+    cache_control: CacheControl,
+    requires_scopes: Vec<Text>,
 }
 
 impl Object {
@@ -58,10 +70,13 @@ impl Object {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            visible: None,
+            name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
             implements: Default::default(),
+            duplicate: None,
+            duplicate_interface: None,
             keys: Vec::new(),
             extends: false,
             shareable: false,
@@ -70,40 +85,36 @@ impl Object {
             interface_object: false,
             tags: Vec::new(),
             directives: Vec::new(),
+            cache_control: CacheControl::default(),
             requires_scopes: Vec::new(),
         }
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_extends!();
     impl_set_shareable!();
     impl_set_inaccessible!();
     impl_set_interface_object!();
     impl_set_tags!();
     impl_directive!();
+    impl_set_cache_control!();
 
     /// Add an field to the object
     #[inline]
     pub fn field(mut self, field: Field) -> Self {
-        assert!(
-            !self.fields.contains_key(&field.name),
-            "Field `{}` already exists",
-            field.name
-        );
-        self.fields.insert(field.name.clone(), field);
+        let name = field.name.clone();
+        insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
 
     /// Add an implement to the object
     #[inline]
     pub fn implement(mut self, interface: impl Into<String>) -> Self {
-        let interface = interface.into();
-        assert!(
-            !self.implements.contains(&interface),
-            "Implement `{}` already exists",
-            interface
-        );
-        self.implements.insert(interface);
+        let interface = Text::Owned(interface.into());
+        if !self.implements.insert(interface.clone()) {
+            self.duplicate_interface.get_or_insert(interface);
+        }
         self
     }
 
@@ -112,7 +123,7 @@ impl Object {
     /// # Examples
     ///
     /// ```
-    /// use async_graphql::{Value, dynamic::*};
+    /// use graphql_turbo::{Value, dynamic::*};
     ///
     /// let obj = Object::new("MyObj")
     ///     .field(Field::new("a", TypeRef::named(TypeRef::INT), |_| {
@@ -128,7 +139,7 @@ impl Object {
     ///     .key("c");
     /// ```
     pub fn key(mut self, fields: impl Into<String>) -> Self {
-        self.keys.push(fields.into());
+        self.keys.push(Text::Owned(fields.into()));
         self
     }
 
@@ -139,7 +150,7 @@ impl Object {
     /// # Examples
     ///
     /// ```
-    /// use async_graphql::{Value, dynamic::*};
+    /// use graphql_turbo::{Value, dynamic::*};
     ///
     /// let obj = Object::new("MyObj")
     ///     .field(Field::new("a", TypeRef::named(TypeRef::INT), |_| {
@@ -152,7 +163,7 @@ impl Object {
     /// resolved by the current subgraph.
     pub fn unresolvable(mut self, fields: impl Into<String>) -> Self {
         self.resolvable = false;
-        self.keys.push(fields.into());
+        self.keys.push(Text::Owned(fields.into()));
         self
     }
 
@@ -163,10 +174,29 @@ impl Object {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
-        let mut fields = IndexMap::new();
+        if let Some(name) = &self.duplicate {
+            return Err(SchemaError::Duplicate {
+                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
+            });
+        }
+        if let Some(interface) = &self.duplicate_interface {
+            return Err(SchemaError::DuplicateInterface {
+                at: self.name.to_string(),
+                interface: interface.to_string(),
+            });
+        }
+        let mut fields = IndexMap::default();
 
         for field in self.fields.values() {
-            let mut args = IndexMap::new();
+            if let Some(argument) = &field.duplicate {
+                return Err(SchemaError::Duplicate {
+                    at: SchemaCoordinate::Type(&self.name)
+                        .member(&field.name)
+                        .argument(argument)
+                        .to_string(),
+                });
+            }
+            let mut args = IndexMap::default();
 
             for argument in field.arguments.values() {
                 args.insert(argument.name.clone(), argument.to_meta_input_value());
@@ -178,20 +208,26 @@ impl Object {
                     name: field.name.clone(),
                     description: field.description.clone(),
                     args,
-                    ty: field.ty.to_string(),
+                    ty: Text::Owned(field.ty.to_string()),
+                    type_index: Default::default(),
                     deprecation: field.deprecation.clone(),
-                    cache_control: Default::default(),
+                    cache_control: field.cache_control,
                     external: field.external,
                     requires: field.requires.clone(),
                     provides: field.provides.clone(),
-                    visible: None,
+                    visible: field.visible,
                     shareable: field.shareable,
                     inaccessible: field.inaccessible,
                     tags: field.tags.clone(),
                     override_from: field.override_from.clone(),
                     compute_complexity: None,
+                    dynamic_complexity: compute_complexity(
+                        field.complexity.as_ref(),
+                        &field.arguments,
+                    ),
                     directive_invocations: to_meta_directive_invocation(field.directives.clone()),
                     requires_scopes: field.requires_scopes.clone(),
+                    sure: false,
                 },
             );
         }
@@ -202,7 +238,7 @@ impl Object {
                 name: self.name.clone(),
                 description: self.description.clone(),
                 fields,
-                cache_control: Default::default(),
+                cache_control: self.cache_control,
                 extends: self.extends,
                 shareable: self.shareable,
                 resolvable: self.resolvable,
@@ -211,7 +247,7 @@ impl Object {
                 } else {
                     None
                 },
-                visible: None,
+                visible: self.visible,
                 inaccessible: self.inaccessible,
                 interface_object: self.interface_object,
                 tags: self.tags.clone(),
@@ -223,15 +259,10 @@ impl Object {
         );
 
         for interface in &self.implements {
-            registry.add_implements(&self.name, interface);
+            registry.add_implements(self.name.clone(), interface.clone());
         }
 
         Ok(())
-    }
-
-    #[inline]
-    pub(crate) fn is_entity(&self) -> bool {
-        !self.keys.is_empty()
     }
 }
 

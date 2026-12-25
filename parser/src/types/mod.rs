@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! GraphQL types.
 //!
 //! The two root types are
@@ -8,24 +11,29 @@
 //! This follows the [June 2018 edition of the GraphQL spec](https://spec.graphql.org/October2021/).
 
 mod executable;
+#[doc(hidden)]
+pub mod plan;
 mod service;
+mod shared;
 
-use std::{
-    collections::{HashMap, hash_map},
-    fmt::{self, Display, Formatter, Write},
-};
+use std::fmt::{self, Display, Formatter, Write};
 
-use async_graphql_value::{ConstValue, Name, Value};
 pub use executable::*;
+use graphql_turbo_value::{ConstValue, DeserializerError, Name, Value, hash::IndexMap};
+use indexmap::map;
+use plan::Plans;
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 pub use service::*;
+pub use shared::Shared;
 
 use crate::pos::Positioned;
 
 /// The type of an operation; `query`, `mutation` or `subscription`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#OperationType).
-#[derive(Debug, PartialEq, Eq, Copy, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum OperationType {
     /// A query.
     Query,
@@ -48,7 +56,8 @@ impl Display for OperationType {
 /// A GraphQL type, for example `String` or `[String!]!`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#Type).
-#[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Type {
     /// The base type.
     pub base: BaseType,
@@ -89,7 +98,8 @@ impl Display for Type {
 
 /// A GraphQL base type, for example `String` or `[String!]`. This does not
 /// include whether the type is nullable; for that see [Type](struct.Type.html).
-#[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum BaseType {
     /// A named type, such as `String`.
     Named(Name),
@@ -122,16 +132,22 @@ pub struct ConstDirective {
 
 impl ConstDirective {
     /// Convert this `ConstDirective` into a `Directive`.
-    #[must_use]
-    pub fn into_directive(self) -> Directive {
-        Directive {
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ConstValue::into_value`].
+    pub fn into_directive(self) -> Result<Directive, DeserializerError> {
+        Ok(Directive {
             name: self.name,
             arguments: self
                 .arguments
                 .into_iter()
-                .map(|(name, value)| (name, value.map(ConstValue::into_value)))
-                .collect(),
-        }
+                .map(|(name, value)| {
+                    let value = Positioned::new(value.node.into_value()?, value.pos);
+                    Ok((name, value))
+                })
+                .collect::<Result<_, DeserializerError>>()?,
+        })
     }
 
     /// Get the argument with the given name.
@@ -147,12 +163,13 @@ impl ConstDirective {
 /// A GraphQL directive, such as `@deprecated(reason: "Use the other field")`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#Directive).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Directive {
     /// The name of the directive.
     pub name: Positioned<Name>,
     /// The arguments to the directive.
-    pub arguments: Vec<(Positioned<Name>, Positioned<Value>)>,
+    pub arguments: Shared<(Positioned<Name>, Positioned<Value>)>,
 }
 
 impl Directive {

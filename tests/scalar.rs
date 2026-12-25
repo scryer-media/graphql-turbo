@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
 #![allow(clippy::diverging_sub_expression)]
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 mod test_mod {
     use serde::{Deserialize, Serialize};
@@ -30,7 +34,7 @@ pub async fn test_scalar_macro() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name:"MV") { name description specifiedByURL } }"#)
@@ -59,14 +63,16 @@ pub async fn test_float_inf() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
-        schema
-            .execute("{ value }")
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "value": null })
+        schema.execute("{ value }").await.into_result().unwrap_err(),
+        vec![
+            ServerError::coded(
+                ErrorCode::InternalServerError,
+                "Float cannot represent the value inf.",
+                Some(Pos { line: 1, column: 3 })
+            )
+            .with_path(vec![PathSegment::Field("value".to_owned().into())])
+        ]
     );
 }

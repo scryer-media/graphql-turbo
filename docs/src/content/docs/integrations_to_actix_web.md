@@ -1,0 +1,174 @@
+---
+title: Actix-web
+---
+
+The crate is `graphql-turbo-actix-web`. `GraphQL` is a handler that executes the requests of a route:
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::*;
+# #[derive(Default,SimpleObject)]
+# struct Query { a: i32 }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use actix_web::{App, web};
+use graphql_turbo_actix_web::GraphQL;
+
+let app = App::new().service(web::resource("/").to(GraphQL::new(schema)));
+```
+
+A handler of your own can do more. Give the schema to the `App` as `web::Data`:
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::*;
+# #[derive(Default,SimpleObject)]
+# struct Query { a: i32 }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use actix_web::web;
+use graphql_turbo_actix_web::{GraphQLRequest, GraphQLResponse};
+
+async fn index(
+    schema: web::Data<Schema<Query, EmptyMutation, EmptySubscription>>,
+    request: GraphQLRequest,
+) -> GraphQLResponse {
+    schema.execute(request.into_inner()).await.into()
+}
+```
+
+## Options
+
+[HTTP requests](http_requests.md) says which requests are accepted, what limits they have, and which status and content type a response gets. `RequestOptions` changes these. Register it with `app_data`, without a `web::Data` around it. Where there is none, a `MultipartOptions` in the `app_data` is used for the limits of uploads.
+
+```rust
+# extern crate graphql_turbo;
+# extern crate actix_web;
+use actix_web::App;
+use graphql_turbo::http::{MultipartOptions, RequestOptions};
+
+let options = RequestOptions::default()
+    .max_batch_size(10)
+    .multipart(MultipartOptions::default().max_file_size(10 * 1024 * 1024));
+let app = App::new().app_data(options);
+```
+
+## Compression and the order of layers
+
+This library neither compresses nor decompresses. A request with a `Content-Encoding` that nothing in front of the handler decoded is refused with status 415. The limits of `RequestOptions` count the bytes after decompression, and reading stops where one is passed, so a small body cannot become a large one in memory.
+
+Actix-web only decompresses in its own extractors, so a server that takes compressed requests needs a middleware for it. This one needs the feature `compress-gzip` of `actix-web`:
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::{EmptyMutation, EmptySubscription, Schema, SimpleObject, http::RequestOptions};
+# #[derive(Default, SimpleObject)]
+# struct Query { a: i32 }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+# let options = RequestOptions::default();
+use actix_web::{
+    App, Error, HttpMessage,
+    body::MessageBody,
+    dev::{Decompress, Payload, ServiceRequest, ServiceResponse},
+    middleware::{Compress, Next, from_fn},
+    web,
+};
+use graphql_turbo_actix_web::GraphQL;
+
+async fn decompress(
+    mut request: ServiceRequest,
+    next: Next<impl MessageBody>,
+) -> Result<ServiceResponse<impl MessageBody>, Error> {
+    let gzip = request
+        .headers()
+        .get("content-encoding")
+        .is_some_and(|encoding| encoding == "gzip");
+    if gzip {
+        let body = request.take_payload();
+        let body = Decompress::from_headers(body, request.headers()).limit(20 * 1024 * 1024);
+        request.set_payload(Payload::Stream {
+            payload: Box::pin(body),
+        });
+        request.headers_mut().remove("content-encoding");
+    }
+    next.call(request).await
+}
+
+let app = App::new()
+    .app_data(options)
+    .wrap(from_fn(decompress))
+    .wrap(Compress::default())
+    .service(web::resource("/").to(GraphQL::new(schema)));
+```
+
+A request passes the decompression with its limit, then the handler, and the response is compressed after that. Without `limit`, each piece that arrives is decompressed whole before the handler sees it. The `PayloadConfig` of actix-web does not apply to this handler or its extractors. Set the limits in `RequestOptions`, also those for uploads: a file has at most 256 MiB by default.
+
+`Compress` also compresses streamed responses, which are `multipart/mixed`. Use `actix-http` 3.18.12 or later for this. It sends what it has while the stream waits, and an older one keeps a part back until more parts follow.
+
+## Subscriptions
+
+Subscriptions over WebSockets need the `ws` feature:
+
+```toml
+[dependencies]
+graphql-turbo-actix-web = { version = "8.0.0", features = ["ws"] }
+```
+
+`GraphQLSubscription` is a handler for all connections. `request_data`, which `GraphQL` has as well, puts data that comes from the HTTP request into each of them, or into each request of a batch, where a resolver finds it with `Context::data`:
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::*;
+# #[derive(Default,SimpleObject)]
+# struct Query { a: i32 }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use actix_web::{App, HttpRequest, http::header::AUTHORIZATION, web};
+use graphql_turbo_actix_web::{GraphQL, GraphQLSubscription};
+
+struct Token(String);
+
+fn token(request: &HttpRequest, data: &mut Data) {
+    if let Some(Ok(value)) = request.headers().get(AUTHORIZATION).map(|value| value.to_str()) {
+        data.insert(Token(value.to_owned()));
+    }
+}
+
+let graphql = GraphQL::new(schema.clone()).request_data(token);
+let subscriptions = GraphQLSubscription::new(schema).request_data(token);
+let app = App::new()
+    .route("/", web::post().to(graphql))
+    .route("/ws", web::get().to(subscriptions));
+```
+
+A handler of your own can wait for something first, and then start the connection:
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::*;
+# struct Session;
+# async fn session(_: &HttpRequest) -> actix_web::Result<Session> { Ok(Session) }
+use actix_web::{web, HttpRequest, HttpResponse};
+use graphql_turbo_actix_web::GraphQLSubscription;
+
+async fn index_ws(
+    subscriptions: web::Data<GraphQLSubscription>,
+    request: HttpRequest,
+    payload: web::Payload,
+) -> actix_web::Result<HttpResponse> {
+    let mut data = Data::default();
+    data.insert(session(&request).await?);
+    subscriptions.start_with_data(&request, payload, data)
+}
+```
+
+[WebSockets](websockets.md) has the protocols, the limits and the methods that change them.
+
+`GraphQL` also runs subscriptions, over HTTP. A client that prefers `multipart/mixed;boundary=graphql;subscriptionSpec=1.0` in its `Accept` header gets each event as a part of the response.

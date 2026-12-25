@@ -1,6 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 #[cfg(test)]
 mod tests {
-    use async_graphql::*;
+    use graphql_turbo::*;
 
     #[derive(InputObject)]
     struct MyInput {
@@ -34,7 +39,7 @@ mod tests {
 
     #[tokio::test]
     pub async fn test_maybe_undefined_type() {
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let query = r#"
             {
                 v1:value1(input: 99)
@@ -60,7 +65,7 @@ mod tests {
 
     #[tokio::test]
     pub async fn test_maybe_undefined_in_operation() {
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let query_operation = r#"
             query TestQuery($input: Int) {
                 v1:value1(input: null)
@@ -81,7 +86,7 @@ mod tests {
     #[tokio::test]
     pub async fn test_maybe_undefined_with_variables() {
         // An omitted variable should stay undefined instead of being coerced to `null`.
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let query = Request::new(
             r#"
                 query TestQuery($input: Int, $input2: Int, $input3: Int) {
@@ -108,7 +113,7 @@ mod tests {
     #[tokio::test]
     pub async fn test_maybe_undefined_input_object_with_variables() {
         // Omitted variables inside input objects should leave the field undefined.
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let query = Request::new(
             r#"
                 query TestQuery($input: Int, $input2: Int, $input3: Int) {

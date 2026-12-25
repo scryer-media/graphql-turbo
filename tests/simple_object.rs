@@ -1,4 +1,9 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
 
 #[tokio::test]
 async fn test_flatten() {
@@ -27,7 +32,7 @@ async fn test_flatten() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ __type(name: \"B\") { fields { name } } }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -75,7 +80,7 @@ async fn recursive_fragment_definition() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "fragment f on Query {...f} { __typename }";
     assert!(schema.execute(query).await.into_result().is_err());
 }
@@ -100,7 +105,7 @@ async fn recursive_fragment_definition_nested() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "fragment f on Query { a { ...f a { ...f } } } { __typename }";
     assert!(schema.execute(query).await.into_result().is_err());
 }

@@ -1,0 +1,491 @@
+---
+title: Apollo Federation
+---
+
+Apollo Federation makes one schema, the supergraph, of the schemas of several servers, the subgraphs. A router in front of them sends each part of a query to the server that has it. The [documentation of Apollo](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/federation) explains it. This page is about writing a subgraph.
+
+## Enabling federation support
+
+A schema with an `#[graphql(entity)]` resolver is a subgraph. For one without entities, `enable_federation` makes it one:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query {
+#    async fn hello(&self) -> String { "Hello".to_string() }
+# }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .enable_federation()
+    .finish().unwrap();
+let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
+assert!(sdl.contains("https://specs.apollo.dev/federation/v2.5"));
+```
+
+The router reads the schema from the field `_service`, and entities from `_entities`. `SDLExportOptions::federation` writes the same schema to a file: it leaves out these two fields, and has the [`@link`](https://www.apollographql.com/docs/graphos/reference/federation/directives#link) for version 2.5 of the federation directives.
+
+## Entities and `@key`
+
+An [entity](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/entities/intro) is a type to which several subgraphs contribute fields. It has a `@key`, the fields that identify it. A resolver with `#[graphql(entity)]` on the query object finds an entity by its key. It is not a field of the schema, but gives the type its `@key`.
+
+The router asks for many entities at once, and the resolver runs for each of them. Use a [DataLoader](dataloader.md) in it.
+
+### Example
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(SimpleObject)]
+# struct User { id: ID }
+struct Query;
+
+#[Object]
+impl Query {
+    #[graphql(entity)]
+    async fn find_user_by_id(&self, id: ID) -> User {
+        User { id }
+    }
+
+    #[graphql(entity)]
+    async fn find_user_by_id_with_username(&self, #[graphql(key)] id: ID, username: String) -> User {
+        User { id }
+    }
+
+    #[graphql(entity)]
+    async fn find_user_by_id_and_username(&self, id: ID, username: String) -> User {
+        User { id }
+    }
+}
+```
+
+All three find a `User`:
+
+- `find_user_by_id` has the key `id`.
+- `find_user_by_id_with_username` has the key `id` as well, as only that argument is marked with `key`. The router also sends the `username`, for a field that `@requires` it.
+- `find_user_by_id_and_username` has the key `id username`.
+
+With the first and the last, the schema has:
+
+```graphql
+type User @key(fields: "id") @key(fields: "id username") {
+  id: ID!
+}
+```
+
+### Defining a compound primary key
+
+A key can have several fields, and fields inside of an object. For the latter, the argument is an `InputObject` with these fields. Here the key is `key { a b }`:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(SimpleObject)]
+# struct User { key: Key }
+# #[derive(SimpleObject)]
+# struct Key { a: i32, b: i32 }
+#[derive(InputObject)]
+struct NestedKey {
+  a: i32,
+  b: i32,
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+  #[graphql(entity)]
+  async fn find_user_by_key(&self, key: NestedKey) -> User {
+    let NestedKey { a, b } = key;
+    User { key: Key{a, b} }
+  }
+}
+```
+
+The schema has:
+
+```graphql
+type User @key(fields: "key { a b }") {
+  key: Key!
+}
+
+type Key {
+  a: Int!
+  b: Int!
+}
+```
+
+### Entities of another subgraph
+
+A subgraph can refer to an entity of another one without adding a field to it. Here the reviews know the `id` of a product, and nothing else about it. `unresolvable` says so:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+struct Review {
+    product: Product,
+    score: u64,
+}
+
+#[derive(SimpleObject)]
+#[graphql(unresolvable)]
+struct Product {
+    id: u64,
+}
+```
+
+`Product` has `@key(fields: "id", resolvable: false)`, with all of its fields as the key. For another key, write it out:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+#[graphql(unresolvable = "id organization { id }")]
+struct User {
+    id: u64,
+    organization: Organization,
+}
+
+#[derive(SimpleObject)]
+struct Organization {
+    id: u64,
+}
+```
+
+Nothing checks whether the fields in this text exist.
+
+## `@shareable`
+
+[`@shareable`](https://www.apollographql.com/docs/graphos/reference/federation/directives#shareable) is for a field that several subgraphs can resolve. On a type, it is for all of its fields.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Position {
+  #[graphql(shareable)]
+  x: u64,
+}
+
+#[ComplexObject]
+impl Position {
+  #[graphql(shareable)]
+  async fn y(&self) -> u64 {
+    0
+  }
+}
+```
+
+The schema has:
+
+```graphql
+type Position {
+  x: Int! @shareable
+  y: Int! @shareable
+}
+```
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+#[graphql(shareable)]
+struct Position {
+  x: u64,
+  y: u64,
+}
+```
+
+The schema has:
+
+```graphql
+type Position @shareable {
+  x: Int!
+  y: Int!
+}
+```
+
+## `@inaccessible`
+
+[`@inaccessible`](https://www.apollographql.com/docs/graphos/reference/federation/directives#inaccessible) keeps something out of the schema that clients see. An example is a new field of a type that is `@shareable`, until all subgraphs have it.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+#[graphql(shareable)]
+struct Position {
+  x: u32,
+  y: u32,
+  #[graphql(inaccessible)]
+  z: u32,
+} 
+```
+
+The schema has:
+
+```graphql
+type Position @shareable {
+  x: Int!
+  y: Int!
+  z: Int! @inaccessible
+}
+```
+
+## `@override`
+
+[`@override`](https://www.apollographql.com/docs/graphos/reference/federation/directives#override) takes a field over from another subgraph. If a new subgraph takes `inStock` over from the one with the name `Products`, it has:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+struct Product {
+  id: ID,
+  #[graphql(override_from = "Products")]
+  in_stock: bool,
+}
+```
+
+The schema has:
+
+```graphql
+type Product {
+  id: ID!
+  inStock: Boolean! @override(from: "Products")
+}
+```
+
+## `@external`
+
+[`@external`](https://www.apollographql.com/docs/graphos/reference/federation/directives#external) marks a field that another subgraph resolves, and that this one needs for a `@requires` or a `@provides`.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+struct Product {
+  id: ID,
+  #[graphql(external)]
+  name: String,
+  in_stock: bool,
+}
+```
+
+The schema has:
+
+```graphql
+type Product {
+  id: ID!
+  name: String! @external
+  inStock: Boolean!
+}
+```
+
+## `@provides`
+
+[`@provides`](https://www.apollographql.com/docs/graphos/reference/federation/directives#provides) is on a field whose resolver also knows an `@external` field of what it returns. The router then takes it from there, instead of asking the other subgraph.
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+struct Product {
+    id: ID,
+    #[graphql(external)]
+    human_name: String,
+    in_stock: bool,
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    /// This operation will provide the `humanName` field on `Product`
+    #[graphql(provides = "humanName")]
+    async fn out_of_stock_products(&self) -> Vec<Product> {
+      vec![Product {
+        id: "1".into(),
+        human_name: "My Product".to_string(),
+        in_stock: false,
+      }]
+    }
+    async fn discontinued_products(&self) -> Vec<Product> {
+        vec![Product {
+            id: "2".into(),
+            human_name: String::new(),  // This is ignored by the router
+            in_stock: false,
+        }]
+    }
+    #[graphql(entity)]
+    async fn find_product_by_id(&self, id: ID) -> Product {
+        Product {
+            id,
+            human_name: String::new(),  // This is ignored by the router
+            in_stock: true,
+        }
+    }
+}
+```
+
+`provides` takes the name of the field in the schema, and not that in Rust.
+
+The schema has:
+
+```graphql
+type Product @key(fields: "id") {
+    id: ID!
+    humanName: String! @external
+    inStock: Boolean!
+}
+
+type Query {
+    outOfStockProducts: [Product!]! @provides(fields: "humanName")
+    discontinuedProducts: [Product!]!
+}
+```
+
+## `@requires`
+
+[`@requires`](https://www.apollographql.com/docs/graphos/reference/federation/directives#requires) is on a field whose resolver needs `@external` fields. Here `shippingEstimate` needs `size` and `weightInPounds`:
+
+```graphql
+type Product @key(fields: "id") {
+  id: ID!
+  size: Int! @external
+  weightInPounds: Int! @external
+  shippingEstimate: String! @requires(fields: "size weightInPounds")
+}
+```
+
+In Rust:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+#[graphql(complex)]
+struct Product {
+  id: ID,
+  #[graphql(external)]
+  size: u32,
+  #[graphql(external)]
+  weight_in_pounds: u32,
+}
+
+#[ComplexObject]
+impl Product {
+  #[graphql(requires = "size weightInPounds")]
+  async fn shipping_estimate(&self) -> String {
+    let price = self.size * self.weight_in_pounds;
+    format!("${}", price)
+  }
+}
+```
+
+`requires` takes the names of the schema as well. The entity resolver gets the values of the external fields as arguments:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(SimpleObject)]
+# struct Product {
+#     id: ID,
+#     #[graphql(external)]
+#     size: u32,
+#     #[graphql(external)]
+#     weight_in_pounds: u32,
+# }
+# struct Query;
+#[Object]
+impl Query {
+  #[graphql(entity)]
+  async fn find_product_by_id(
+    &self, 
+    #[graphql(key)] id: ID, 
+    size: Option<u32>, 
+    weight_in_pounds: Option<u32>
+  ) -> Product {
+    Product {
+      id,
+      size: size.unwrap_or_default(),
+      weight_in_pounds: weight_in_pounds.unwrap_or_default(),
+    }
+  }
+}
+```
+
+The router sends `size` and `weightInPounds` only if the client asks for a field that requires them. So the arguments for external fields have to be an `Option`, or the resolver fails for all other queries.
+
+`Product` needs some value for its external fields even then. The default is never seen, as nothing asked for it, but a resolver that uses an external field without saying so with `requires` would see it.
+
+### Nested `@requires`
+
+If an `Order` has a `product`, its entity resolver knows nothing of `size` and `weightInPounds`:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(SimpleObject)]
+# pub struct Order { id: ID }
+# struct Query;
+#[Object]
+impl Query {
+  #[graphql(entity)]
+  async fn find_order_by_id(&self, id: ID) -> Option<Order> {
+      Some(Order { id })
+  }
+}
+```
+
+For a query such as `order { product { shippingEstimate } }`, the router calls `find_product_by_id` with these values, as it does for every field with `@requires`. So the code of one entity does not have to care where in a query it is.
+
+## `@tag`
+
+[`@tag`](https://www.apollographql.com/docs/graphos/reference/federation/directives#tag) adds a name to something in the schema, for features of the router such as contracts:
+
+```graphql
+type User @tag(name: "team-accounts") {
+  id: ID!
+  name: String!
+}
+```
+
+In Rust:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[derive(SimpleObject)]
+#[graphql(tag = "team-accounts")]
+struct User {
+  id: ID,
+  name: String,
+}
+```
+
+## `@composeDirective`
+
+[`@composeDirective`](https://www.apollographql.com/docs/graphos/reference/federation/directives#composedirective) keeps a [directive of your own](custom_directive.md#type-system-directives) in the supergraph, which leaves it out otherwise. Add `composable` with the URL of its specification:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+#[TypeDirective(
+    location = "Object",
+    composable = "https://custom.spec.dev/extension/v1.0",
+)]
+fn custom() {}
+```
+
+`SDLExportOptions::new().federation().compose_directive()` writes this in addition to the definition of the directive:
+
+```graphql
+extend schema @link(
+	url: "https://custom.spec.dev/extension/v1.0"
+	import: ["@custom"]
+)
+	@composeDirective(name: "@custom")
+```

@@ -1,0 +1,1377 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! Static type descriptions.
+//!
+//! The derive macros describe each non-generic type as a `static` table (its
+//! name, fields, arguments and the types those refer to), and one shared
+//! builder here turns the tables into [`MetaType`]s. Before this, every type
+//! carried its own `create_type_info` function, so building a schema ran
+//! about a thousand separate functions spread over the whole binary. On a cold
+//! start each of those pages has to be read from disk first, which made
+//! building the schema take 30 times longer than on a warm process. Tables are
+//! plain data, packed together, and read by the same few functions.
+//!
+//! A table refers to the types of its fields through [`TypeRef`], the
+//! `TYPE_REF` constant of `OutputType` and `InputType`. A derived type's
+//! constant points at its static table. `Option`, lists, `Box`, `Arc`,
+//! references and `Result` describe themselves as a wrapper of their inner
+//! type's reference. Every other type keeps a function pointer to its own
+//! `create_type_info`.
+
+use std::marker::PhantomData;
+
+use crate::{
+    InputType, OutputType,
+    resolver_utils::{
+        HeldColumns, ReadColumns,
+        layout::{AnyType, Around},
+    },
+};
+
+use super::{
+    CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
+    MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
+    add_input_value, enum_value, enum_values, list_name,
+};
+
+use crate::hash::{IndexMap, IndexSet};
+
+/// A reference to a type's description, as found in a table.
+///
+/// Two types can refer to each other, so a table can point at a static that
+/// points back at it. The compiler refuses that for a constant that holds a
+/// plain reference, as it checks what a reference in a constant points at, and
+/// goes round in circles. It does not follow the pointer in a [`Kept`].
+///
+/// What is around the type is in the reference itself, so `Option<T>` and `Vec<T>` have
+/// no table of their own, for each of which the compiler would have something to do.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct TypeRef {
+    table: Kept<TypeTable>,
+    /// Two bits for each step, as in [`Wrapper`], and the one that is around all others
+    /// first, from the lowest bit on.
+    wrappers: u64,
+}
+
+/// A `&'static T` that the compiler does not look into.
+///
+/// It asks of the type of each constant and static whether something in it can change
+/// after all. For that it goes through all parts of the type, and does so again each time
+/// if one is a reference, since it does not keep the answer then. That was a fifth of what
+/// a small type of the derive macros took.
+pub(crate) struct Kept<T: 'static>(*const T);
+
+impl<T> Kept<T> {
+    pub(crate) const fn new(of: &'static T) -> Self {
+        Self(of)
+    }
+
+    #[inline]
+    pub(crate) const fn get(self) -> &'static T {
+        // SAFETY: it is only made of a reference that is there for good.
+        unsafe { &*self.0 }
+    }
+}
+
+impl<T> Clone for Kept<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Kept<T> {}
+
+// SAFETY: it is a shared reference.
+unsafe impl<T: Sync> Send for Kept<T> {}
+// SAFETY: as above.
+unsafe impl<T: Sync> Sync for Kept<T> {}
+
+/// What there is around a type.
+#[derive(Clone, Copy)]
+enum Wrapper {
+    /// It is nullable (`Option<T>`).
+    Nullable = 1,
+    /// It is a list that is not nullable (`Vec<T>`, slices).
+    List = 2,
+    /// Its values are secret (`SecretBox<T>`).
+    Secret = 3,
+}
+
+impl TypeRef {
+    /// What a table's `DEFAULT` has, which every field and argument replaces.
+    pub(crate) const UNSET: Self = Self::new(const { &TypeTable::code(|_| Text::Borrowed("")) });
+
+    /// Points at a description: a static or a promoted constant.
+    #[inline]
+    pub const fn new(table: &'static TypeTable) -> Self {
+        Self {
+            table: Kept::new(table),
+            wrappers: 0,
+        }
+    }
+
+    /// The type registers itself in code. A function, and not in the constant that has it
+    /// in one of its branches, which the compiler would make for the others as well.
+    pub(crate) const fn input_code<T: InputType>() -> Self {
+        Self::new(const { &TypeTable::code(T::create_type_info) })
+    }
+
+    /// The same for an output type.
+    pub(crate) const fn output_code<T: OutputType + ?Sized>() -> Self {
+        Self::new(const { &TypeTable::code(T::create_type_info) })
+    }
+
+    /// # Panics
+    ///
+    /// If there are too many, which makes it an error of the compiler: it is for
+    /// constants.
+    const fn within(self, wrapper: Wrapper) -> Self {
+        assert!(
+            self.wrappers >> 62 == 0,
+            "a type has more than 32 lists and options around it"
+        );
+        Self {
+            wrappers: self.wrappers << 2 | wrapper as u64,
+            ..self
+        }
+    }
+
+    /// The type of an `Option` of it.
+    pub(crate) const fn nullable(self) -> Self {
+        self.within(Wrapper::Nullable)
+    }
+
+    /// The type of a list of it.
+    pub(crate) const fn list(self) -> Self {
+        self.within(Wrapper::List)
+    }
+
+    /// It with secret values.
+    #[cfg(feature = "secrecy")]
+    pub(crate) const fn secret(self) -> Self {
+        self.within(Wrapper::Secret)
+    }
+
+    /// What is around it, and what is in that.
+    const fn unwrap(self) -> Option<(Wrapper, Self)> {
+        let wrapper = match self.wrappers & 3 {
+            0 => return None,
+            1 => Wrapper::Nullable,
+            2 => Wrapper::List,
+            _ => Wrapper::Secret,
+        };
+        let inner = Self {
+            wrappers: self.wrappers >> 2,
+            ..self
+        };
+        Some((wrapper, inner))
+    }
+
+    #[cfg(not(feature = "resolvers"))]
+    /// The names of its fields, if these are in its table.
+    pub(crate) fn field_names(self) -> impl Iterator<Item = &'static str> {
+        let names = self.table().texts.split('\0').step_by(2);
+        names.map(|name| name.split(DEFAULT).next().unwrap_or_default())
+    }
+
+    /// Whether this refers to a type described by a table.
+    pub fn is_desc(self) -> bool {
+        self.has_table()
+    }
+
+    /// The name in the table, for a type that has one.
+    ///
+    /// # Panics
+    ///
+    /// Without a table, which makes it an error of the compiler: it is for constants.
+    pub(crate) const fn table_name(self) -> &'static str {
+        assert!(
+            self.has_table(),
+            "an impl of `InputType` or `OutputType` has to have `type_name`"
+        );
+        self.table().name()
+    }
+
+    const fn has_table(self) -> bool {
+        self.wrappers == 0 && self.table().code.is_none()
+    }
+
+    /// The same reference, and again an error for a type without a table.
+    pub(crate) const fn with_table(self) -> Self {
+        assert!(
+            self.has_table(),
+            "an impl of `InputType` or `OutputType` has to have `create_type_info`"
+        );
+        self
+    }
+
+    /// See [`MetaField::sure`].
+    pub(crate) fn is_sure(self) -> bool {
+        self.is_sure_within(4)
+    }
+
+    /// `depth` is how many unions may be in each other. One that has itself in it
+    /// is an error elsewhere, and must not go on for ever here.
+    fn is_sure_within(self, depth: usize) -> bool {
+        let all_sure =
+            |types: &[Self]| depth > 0 && types.iter().all(|ty| ty.is_sure_within(depth - 1));
+        match &self.table().kind {
+            TypeKind::Code => false,
+            TypeKind::OneOf(types) => all_sure(types),
+            TypeKind::Union(union) => all_sure(union.possible_types),
+            _ => true,
+        }
+    }
+
+    /// Whether a value is secret by its type.
+    pub fn is_secret(self) -> bool {
+        let mut ty = self;
+        while let Some((wrapper, inner)) = ty.unwrap() {
+            if matches!(wrapper, Wrapper::Secret) {
+                return true;
+            }
+            ty = inner;
+        }
+        false
+    }
+
+    #[inline]
+    const fn table(self) -> &'static TypeTable {
+        self.table.get()
+    }
+}
+
+impl AnyType {
+    fn is_sure(self) -> bool {
+        match self.around() {
+            Around::Nullable(inner) | Around::List(inner) => inner.is_sure(),
+            Around::Nothing(ty) => ty.is_sure(),
+        }
+    }
+
+    fn is_secret(self) -> bool {
+        match self.around() {
+            Around::Nullable(inner) | Around::List(inner) => inner.is_secret(),
+            Around::Nothing(ty) => ty.is_secret(),
+        }
+    }
+}
+
+/// What a [`TypeRef`] points at: a type described by a table, or one that registers
+/// itself in code.
+///
+/// There is one for each type, and the compiler looks into the type of each part of it
+/// again for each. So there are few parts, and what is in `kind` is behind a reference,
+/// which for most types is to the same constant.
+#[doc(hidden)]
+pub struct TypeTable {
+    /// The type's name as a type that is not null: with a `!` at the end.
+    qualified: &'static str,
+    /// The Rust type, for the name conflict check.
+    rust_typename: &'static str,
+    /// Empty if there is none, and [`EMPTY`] if there is one that is empty.
+    description: &'static str,
+    /// The first two parts of the [`Columns`] of its fields, if it has these here.
+    texts: &'static str,
+    types: &'static [TypeRef],
+    kind: &'static TypeKind,
+    /// What registers it and returns its qualified name, if nothing else is here.
+    code: Option<Create>,
+}
+
+type Create = fn(&mut Registry) -> Text;
+
+// SAFETY: there is nothing in it but shared references and a function, and nothing that
+// these lead to can change. The compiler finds that by itself, but takes longer for it
+// than for all else it does with a table. `tests::tables_can_be_shared` has it look once.
+unsafe impl Sync for TypeTable {}
+
+/// Stands for a description that is there and is empty.
+const EMPTY: &str = "\0";
+
+/// What a [`TypeTable`] has for its kind of type.
+#[doc(hidden)]
+pub enum TypeKind {
+    /// A type that registers itself in code.
+    Code,
+    /// The same for an object of the macros or of this library, whose values are
+    /// sure to be of the type that it registers.
+    CodeObject,
+    /// An interface or a union, which registers itself in code. Its values are of
+    /// one of these types, or of one of those that a union among them stands for.
+    OneOf(&'static [TypeRef]),
+    /// An object, and what some of the fields in the table have.
+    Object(&'static [(usize, FieldMore)], &'static ObjectDesc),
+    /// One whose fields are elsewhere.
+    ObjectOf(ObjectFields, &'static ObjectDesc),
+    InputObject(&'static [(usize, InputMore)], &'static InputObjectDesc),
+    InputObjectOf(InputFields, &'static InputObjectDesc),
+    Enum(EnumValues, &'static EnumDesc),
+    Union(UnionDesc),
+}
+
+impl TypeKind {
+    /// An object that has nothing but fields, as most have.
+    const PLAIN_OBJECT: &'static Self = &Self::Object(&[], &ObjectDesc::DEFAULT);
+    const PLAIN_INPUT: &'static Self = &Self::InputObject(&[], &InputObjectDesc::DEFAULT);
+
+    fn type_id(&self) -> MetaTypeId {
+        match self {
+            Self::Code | Self::CodeObject | Self::Object(..) | Self::ObjectOf(..) => {
+                MetaTypeId::Object
+            }
+            Self::InputObject(..) | Self::InputObjectOf(..) => MetaTypeId::InputObject,
+            Self::Enum(..) => MetaTypeId::Enum,
+            Self::OneOf(_) | Self::Union(_) => MetaTypeId::Union,
+        }
+    }
+}
+
+/// The fields of an object.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum ObjectFields {
+    Described(Fields),
+    /// Those of a struct, from the table that says where they are.
+    Held(HeldColumns),
+    /// Those of other objects, which may also say how long the fields may be cached.
+    Merged(&'static [TypeRef]),
+}
+
+/// The fields of an input object.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum InputFields {
+    Described(Inputs),
+    /// Those of a struct, from the table that says how they are read.
+    Read(ReadColumns),
+}
+
+/// An object (`Object`, `SimpleObject`), but for its fields. Most have nothing of this.
+#[doc(hidden)]
+pub struct ObjectDesc {
+    /// The fields of its `ComplexObject`, added after its own.
+    pub complex: Option<FieldList>,
+    pub cache_control: CacheControl,
+    pub extends: bool,
+    pub shareable: bool,
+    pub not_resolvable: bool,
+    pub keys: Option<&'static str>,
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub interface_object: bool,
+    pub subscription: bool,
+    pub tags: &'static [&'static str],
+    pub requires_scopes: &'static [&'static str],
+}
+
+impl ObjectDesc {
+    /// What an object leaves out.
+    pub const DEFAULT: ObjectDesc = ObjectDesc {
+        complex: None,
+        cache_control: FieldExtra::DEFAULT.cache_control,
+        extends: false,
+        shareable: false,
+        not_resolvable: false,
+        keys: None,
+        visible: None,
+        inaccessible: false,
+        interface_object: false,
+        subscription: false,
+        tags: &[],
+        requires_scopes: &[],
+    };
+}
+
+/// An input object (`InputObject`, `OneofObject`), but for its fields.
+#[doc(hidden)]
+pub struct InputObjectDesc {
+    pub oneof: bool,
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+}
+
+impl InputObjectDesc {
+    /// What an input object leaves out.
+    pub const DEFAULT: InputObjectDesc = InputObjectDesc {
+        oneof: false,
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+    };
+}
+
+/// The values of an enum.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum EnumValues {
+    Described(&'static [EnumValueDef]),
+    /// The names of those that have nothing else, and their descriptions. There are
+    /// fewer of these if the rest have none.
+    Named(&'static [&'static str], &'static [&'static str]),
+}
+
+impl EnumValues {
+    fn register(self) -> IndexMap<Text, MetaEnumValue> {
+        match self {
+            Self::Described(values) => enum_values(values),
+            Self::Named(names, descriptions) => {
+                let descriptions = descriptions.iter().copied().chain(std::iter::repeat(""));
+                let values: Vec<_> = names
+                    .iter()
+                    .zip(descriptions)
+                    .map(|(name, description)| enum_value(name, description))
+                    .collect();
+                enum_values(&values)
+            }
+        }
+    }
+}
+
+/// An enum, but for its values.
+#[doc(hidden)]
+pub struct EnumDesc {
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+    pub requires_scopes: &'static [&'static str],
+}
+
+impl EnumDesc {
+    /// What an enum leaves out.
+    pub const DEFAULT: EnumDesc = EnumDesc {
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+        requires_scopes: &[],
+    };
+}
+
+/// A union.
+#[doc(hidden)]
+pub struct UnionDesc {
+    pub possible_types: &'static [TypeRef],
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+}
+
+impl UnionDesc {
+    /// What a union leaves out.
+    pub const DEFAULT: UnionDesc = UnionDesc {
+        possible_types: &[],
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+    };
+}
+
+/// A `ComplexObject`'s fields: a table, or its `fields` function when the
+/// derive could not describe them as one.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum FieldList {
+    Static(Fields),
+    Code(fn(&mut Registry) -> Vec<(Text, MetaField)>),
+}
+
+impl FieldList {
+    /// # Panics
+    ///
+    /// If it is code, which makes it an error of the compiler: it is for constants.
+    pub(crate) const fn expect_static(self) -> Self {
+        assert!(
+            matches!(self, Self::Static(_)),
+            "an impl of `ComplexObject` has to have `fields`"
+        );
+        self
+    }
+
+    /// Builds the fields, registering their types.
+    pub fn build(self, registry: &mut Registry) -> Vec<(Text, MetaField)> {
+        match self {
+            FieldList::Static(fields) => registry
+                .described_fields(ObjectFields::Described(fields))
+                .into_iter()
+                .collect(),
+            FieldList::Code(fields) => fields(registry),
+        }
+    }
+}
+
+/// The types of several fields, as one tuple type. The compiler looks at one constant of
+/// it, and not at one for each field.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(message = "the types of these fields are not all output types")]
+pub trait OutputTypes {
+    const LIST: &'static [TypeRef];
+}
+
+/// The same for arguments, or the fields of an input object.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(message = "the types of these fields are not all input types")]
+pub trait InputTypes {
+    const LIST: &'static [TypeRef];
+}
+
+macro_rules! types {
+    ($($first:ident $($rest:ident)*)?) => {$(
+        impl<$first: OutputType, $($rest: OutputType),*> OutputTypes for ($first, $($rest,)*) {
+            const LIST: &'static [TypeRef] = &[$first::TYPE_REF, $($rest::TYPE_REF),*];
+        }
+
+        impl<$first: InputType, $($rest: InputType),*> InputTypes for ($first, $($rest,)*) {
+            const LIST: &'static [TypeRef] = &[$first::TYPE_REF, $($rest::TYPE_REF),*];
+        }
+
+        types!($($rest)*);
+    )?};
+}
+
+// The macros know how many there are at most.
+types!(A B C D E F G H I J K L M N O P);
+
+/// More values than there are in the longest of these tuples: `A` is such a tuple.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Both<A, B>(pub A, pub B);
+
+/// The same for types, of which there are `N` in both.
+#[doc(hidden)]
+pub struct Joined<const N: usize, A, B>(PhantomData<(A, B)>);
+
+impl<const N: usize, A: OutputTypes, B: OutputTypes> OutputTypes for Joined<N, A, B> {
+    const LIST: &'static [TypeRef] = &joined::<N>(A::LIST, B::LIST);
+}
+
+impl<const N: usize, A: InputTypes, B: InputTypes> InputTypes for Joined<N, A, B> {
+    const LIST: &'static [TypeRef] = &joined::<N>(A::LIST, B::LIST);
+}
+
+const fn joined<const N: usize>(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef; N] {
+    let mut all = [first[0]; N];
+    let (start, rest) = all.split_at_mut(first.len());
+    start.copy_from_slice(first);
+    // It is an error of the compiler if there are not as many.
+    rest.copy_from_slice(then);
+    all
+}
+
+/// Fields or arguments, with the parts that all of them have next to each other: the
+/// compiler has one text and one list of types to work on, and not a value for each.
+#[doc(hidden)]
+pub struct Columns<M: 'static>(
+    /// The name and the description of each, and a `\0` between any two of these. The
+    /// name may have a [`DEFAULT`] after it, and the default value after that.
+    pub &'static str,
+    /// The type of each.
+    pub &'static [TypeRef],
+    /// What some have beside that, each with the index of the one it is for.
+    pub &'static [(usize, M)],
+);
+
+/// See [`Columns`].
+const DEFAULT: char = '\u{1}';
+
+/// The fields of an object, a subscription or an interface.
+pub type Fields = Columns<FieldMore>;
+/// Arguments, or the fields of an input object.
+pub type Inputs = Columns<InputMore>;
+
+impl<M> Clone for Columns<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for Columns<M> {}
+
+/// One of [`Columns`].
+struct Entry<M: 'static> {
+    name: &'static str,
+    description: &'static str,
+    ty: TypeRef,
+    more: Option<&'static M>,
+}
+
+impl<M> Columns<M> {
+    const NONE: Self = Self("", &[], &[]);
+
+    fn entries(self) -> impl Iterator<Item = Entry<M>> {
+        let mut texts = self.0.split('\0');
+        let mut more = self.2.iter().peekable();
+        self.1.iter().enumerate().map(move |(index, ty)| Entry {
+            name: texts.next().unwrap_or_default(),
+            description: texts.next().unwrap_or_default(),
+            ty: *ty,
+            more: more.next_if(|(of, _)| *of == index).map(|(_, more)| more),
+        })
+    }
+}
+
+/// What a field has beside a name, a description and a type.
+#[doc(hidden)]
+pub enum FieldMore {
+    Args(Inputs),
+    Extra(&'static FieldExtra),
+    Both(Inputs, &'static FieldExtra),
+}
+
+/// What an argument or a field of an input object has beside a name, a description
+/// and a type.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct InputMore {
+    pub default_value: Option<DefaultValue>,
+    pub extra: Option<&'static InputValueExtra>,
+}
+
+impl InputMore {
+    /// What most have.
+    pub const DEFAULT: Self = Self {
+        default_value: None,
+        extra: None,
+    };
+}
+
+/// A text that is there unless it is empty.
+pub(super) const fn text(text: &'static str) -> Option<&'static str> {
+    if text.is_empty() { None } else { Some(text) }
+}
+
+/// The rarely set parts of a field.
+#[doc(hidden)]
+pub struct FieldExtra {
+    /// `None` when not deprecated, otherwise the optional reason.
+    pub deprecation: Option<Option<&'static str>>,
+    pub cache_control: CacheControl,
+    pub external: bool,
+    pub requires: Option<&'static str>,
+    pub provides: Option<&'static str>,
+    pub visible: Option<MetaVisibleFn>,
+    pub shareable: bool,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+    pub override_from: Option<&'static str>,
+    pub compute_complexity: Option<ComputeComplexityFn>,
+    pub requires_scopes: &'static [&'static str],
+}
+
+impl FieldExtra {
+    /// Every part at its default, to fill in what a field leaves out.
+    pub const DEFAULT: FieldExtra = FieldExtra {
+        deprecation: None,
+        cache_control: CacheControl {
+            public: true,
+            max_age: 0,
+        },
+        external: false,
+        requires: None,
+        provides: None,
+        visible: None,
+        shareable: false,
+        inaccessible: false,
+        tags: &[],
+        override_from: None,
+        compute_complexity: None,
+        requires_scopes: &[],
+    };
+}
+
+/// A default value as GraphQL.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum DefaultValue {
+    Text(&'static str),
+    /// It is computed when the schema is built.
+    Code(fn() -> Text),
+}
+
+/// The text of a default value.
+#[doc(hidden)]
+pub fn default_text<T: InputType>(value: &T) -> Text {
+    default_of(value.to_value())
+}
+
+fn default_of(value: crate::Result<crate::Value>) -> Text {
+    Text::Owned(match value {
+        Ok(value) => value.to_string(),
+        // Not a value in GraphQL, so the check of the schema refuses it.
+        Err(err) => format!("({})", err.message),
+    })
+}
+
+/// The rarely set parts of an argument or a field of an input object.
+#[doc(hidden)]
+pub struct InputValueExtra {
+    pub deprecation: Option<Option<&'static str>>,
+    pub visible: Option<MetaVisibleFn>,
+    pub inaccessible: bool,
+    pub tags: &'static [&'static str],
+    pub is_secret: bool,
+    pub pattern: Option<&'static str>,
+}
+
+impl InputValueExtra {
+    /// Every part at its default, to fill in what a value leaves out.
+    pub const DEFAULT: InputValueExtra = InputValueExtra {
+        deprecation: None,
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+        is_secret: false,
+        pattern: None,
+    };
+}
+
+fn deprecation(deprecation: Option<Option<&'static str>>) -> Deprecation {
+    match deprecation {
+        None => Deprecation::NoDeprecated,
+        Some(reason) => Deprecation::Deprecated {
+            reason: reason.map(Text::Borrowed),
+        },
+    }
+}
+
+fn strings(values: &[&'static str]) -> Vec<Text> {
+    values.iter().copied().map(Text::Borrowed).collect()
+}
+
+impl TypeTable {
+    /// A type that registers itself in code.
+    pub const fn code(create: Create) -> Self {
+        Self::coded(create, &TypeKind::Code)
+    }
+
+    /// The same for an object, see [`TypeKind::CodeObject`].
+    pub const fn code_object(create: Create) -> Self {
+        Self::coded(create, &TypeKind::CodeObject)
+    }
+
+    /// The same with [`TypeKind::OneOf`].
+    pub const fn coded(create: Create, kind: &'static TypeKind) -> Self {
+        Self {
+            code: Some(create),
+            ..Self::of("", "", "", kind)
+        }
+    }
+
+    /// A type that has everything in `kind`.
+    pub const fn of(
+        rust_typename: &'static str,
+        qualified: &'static str,
+        description: &'static str,
+        kind: &'static TypeKind,
+    ) -> Self {
+        Self {
+            qualified,
+            rust_typename,
+            description,
+            texts: "",
+            types: &[],
+            kind,
+            code: None,
+        }
+    }
+
+    /// An object with these fields and nothing else. `texts` is as in [`Columns`].
+    pub const fn object<T: OutputTypes>(
+        rust_typename: &'static str,
+        qualified: &'static str,
+        description: &'static str,
+        texts: &'static str,
+    ) -> Self {
+        Self {
+            qualified,
+            rust_typename,
+            description,
+            texts,
+            types: T::LIST,
+            kind: TypeKind::PLAIN_OBJECT,
+            code: None,
+        }
+    }
+
+    /// The same with what most have not.
+    pub const fn object_with<T: OutputTypes>(
+        rust_typename: &'static str,
+        qualified: &'static str,
+        description: &'static str,
+        texts: &'static str,
+        kind: &'static TypeKind,
+    ) -> Self {
+        Self {
+            qualified,
+            rust_typename,
+            description,
+            texts,
+            types: T::LIST,
+            kind,
+            code: None,
+        }
+    }
+
+    /// An input object with these fields and nothing else.
+    pub const fn input_object<T: InputTypes>(
+        rust_typename: &'static str,
+        qualified: &'static str,
+        description: &'static str,
+        texts: &'static str,
+    ) -> Self {
+        Self {
+            qualified,
+            rust_typename,
+            description,
+            texts,
+            types: T::LIST,
+            kind: TypeKind::PLAIN_INPUT,
+            code: None,
+        }
+    }
+
+    /// The same with what most have not.
+    pub const fn input_object_with<T: InputTypes>(
+        rust_typename: &'static str,
+        qualified: &'static str,
+        description: &'static str,
+        texts: &'static str,
+        kind: &'static TypeKind,
+    ) -> Self {
+        Self {
+            qualified,
+            rust_typename,
+            description,
+            texts,
+            types: T::LIST,
+            kind,
+            code: None,
+        }
+    }
+
+    /// The macros put the `!` there.
+    const fn name(&self) -> &'static str {
+        match self.qualified.as_bytes() {
+            [name @ .., b'!'] => self.qualified.split_at(name.len()).0,
+            _ => self.qualified,
+        }
+    }
+}
+
+/// What the derive macros write for an object that has a table: the tokens they would
+/// make themselves, which costs several times as much as having them here.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __object {
+    ($ty:ident $name:literal $description:literal $texts:literal $types:tt $($kind:expr)?) => {
+        impl $crate::resolver_utils::Output for $ty {}
+        impl $crate::ObjectType for $ty {}
+        impl $crate::OutputType for $ty {
+            const TYPE_REF: $crate::registry::TypeRef = {
+                static TABLE: $crate::registry::TypeTable = $crate::__table!(
+                    object object_with $ty $name $description $texts $types $($kind)?
+                );
+                $crate::registry::TypeRef::new(&TABLE)
+            };
+        }
+    };
+}
+
+/// The same for an input object, with its fields in the same order. With `resolvers` one
+/// has more than that.
+#[cfg(not(feature = "resolvers"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __input_object {
+    (
+        $ty:ident $name:literal $description:literal $texts:literal $types:tt
+        [$($fields:tt)*] $($kind:expr)?
+    ) => {
+        impl $crate::InputType for $ty {
+            type RawValueType = Self;
+
+            const TYPE_REF: $crate::registry::TypeRef = {
+                static TABLE: $crate::registry::TypeTable = $crate::__table!(
+                    input_object input_object_with $ty $name $description $texts $types $($kind)?
+                );
+                $crate::registry::TypeRef::new(&TABLE)
+            };
+
+            #[inline]
+            fn to_value(&self) -> $crate::Result<$crate::Value> {
+                $crate::resolver_utils::table_value(
+                    <Self as $crate::InputType>::TYPE_REF,
+                    $crate::__field_refs!(self $($fields)*),
+                )
+            }
+        }
+        impl $crate::InputObjectType for $ty {}
+    };
+}
+
+/// References to the fields of `$this`, in as many tuples as there are lists of them.
+#[cfg(not(feature = "resolvers"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __field_refs {
+    ($this:ident [$($field:ident)*]) => {
+        ($(&$this.$field,)*)
+    };
+    ($this:ident [$($field:ident)*] $($more:tt)+) => {
+        $crate::registry::Both(($(&$this.$field,)*), $crate::__field_refs!($this $($more)+))
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __table {
+    (
+        $plain:ident $with:ident
+        $ty:ident $name:literal $description:literal $texts:literal ($($types:tt)*)
+    ) => {
+        $crate::registry::TypeTable::$plain::<($($types)*)>(
+            $crate::__rust_name!($ty), $name, $description, $texts,
+        )
+    };
+    (
+        $plain:ident $with:ident
+        $ty:ident $name:literal $description:literal $texts:literal ($($types:tt)*) $kind:expr
+    ) => {
+        $crate::registry::TypeTable::$with::<($($types)*)>(
+            $crate::__rust_name!($ty), $name, $description, $texts, $kind,
+        )
+    };
+}
+
+/// The name of a type with that of its module. It is used in `unsafe` blocks, so it takes a
+/// name or a literal and calls nothing that could be another crate's.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __rust_name {
+    ($ty:ident) => {
+        $crate::resolver_utils::mem::concat!(
+            $crate::resolver_utils::mem::module_path!(),
+            "::",
+            $crate::resolver_utils::mem::stringify!($ty)
+        )
+    };
+    ($name:literal) => {
+        $crate::resolver_utils::mem::concat!(
+            $crate::resolver_utils::mem::module_path!(),
+            "::",
+            $name
+        )
+    };
+}
+
+/// The name of a type that may be null, from that of the same one that may not.
+fn nullable(name: Text) -> Text {
+    match name {
+        Text::Borrowed(name) => Text::Borrowed(name.strip_suffix('!').unwrap_or(name)),
+        Text::Owned(mut name) => {
+            if name.ends_with('!') {
+                name.pop();
+            }
+            Text::Owned(name)
+        }
+    }
+}
+
+impl Registry {
+    /// Registers the type a [`TypeRef`] refers to, and the types it uses, and
+    /// returns its qualified name: what `create_type_info` does for it.
+    #[doc(hidden)]
+    pub fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
+        if let Some((wrapper, inner)) = ty.unwrap() {
+            let inner = self.create_type_by_ref(inner);
+            return match wrapper {
+                Wrapper::Nullable => nullable(inner),
+                Wrapper::List => list_name(&inner),
+                Wrapper::Secret => inner,
+            };
+        }
+        let table = ty.table();
+        if let Some(create_type_info) = table.code {
+            return create_type_info(self);
+        }
+        self.create_type(
+            &mut |registry| registry.build_table_type(table),
+            Text::Borrowed(table.name()),
+            table.rust_typename,
+            table.kind.type_id(),
+        );
+        Text::Borrowed(table.qualified)
+    }
+
+    fn create_members(&mut self, members: &[TypeRef]) -> IndexSet<Text> {
+        let mut names = IndexSet::with_capacity_and_hasher(members.len(), Default::default());
+        for ty in members {
+            names.insert(nullable(self.create_type_by_ref(*ty)));
+        }
+        names
+    }
+
+    /// The types that implement an interface, which `one_of` has all of.
+    #[doc(hidden)]
+    pub fn create_implementors(&mut self, one_of: TypeRef, interface: Text) -> IndexSet<Text> {
+        let TypeKind::OneOf(members) = one_of.table().kind else {
+            // An interface without implementors would be a wrong schema.
+            unreachable!("`Interface` gives a `OneOf` with the implementors")
+        };
+        let names = self.create_members(members);
+        for name in &names {
+            self.add_implements(name.clone(), interface.clone());
+        }
+        names
+    }
+
+    fn create_any_type(&mut self, ty: AnyType) -> Text {
+        match ty.around() {
+            Around::Nullable(inner) => nullable(self.create_any_type(inner)),
+            Around::List(inner) => {
+                let inner = self.create_any_type(inner);
+                Text::Owned(format!("[{inner}]!"))
+            }
+            Around::Nothing(ty) => self.create_type_by_ref(ty),
+        }
+    }
+
+    /// The fields of an object in a table.
+    #[doc(hidden)]
+    pub fn described_fields(&mut self, fields: ObjectFields) -> IndexMap<Text, MetaField> {
+        let count = match fields {
+            ObjectFields::Described(fields) => fields.1.len(),
+            ObjectFields::Held(fields) => fields.len(),
+            ObjectFields::Merged(members) => return self.merged(members).0,
+        };
+        let mut map = IndexMap::with_capacity_and_hasher(count, Default::default());
+        match fields {
+            ObjectFields::Described(fields) => {
+                for field in fields.entries() {
+                    let ty = AnyType::Ref(field.ty);
+                    let texts = [field.name, field.description];
+                    let (args, extra) = match field.more {
+                        None => (Columns::NONE, None),
+                        Some(FieldMore::Args(args)) => (*args, None),
+                        Some(FieldMore::Extra(extra)) => (Columns::NONE, Some(*extra)),
+                        Some(FieldMore::Both(args, extra)) => (*args, Some(*extra)),
+                    };
+                    self.add_desc_field(&mut map, texts, ty, args, extra);
+                }
+            }
+            ObjectFields::Held(fields) => {
+                for (texts, ty, extra) in fields.describe() {
+                    self.add_desc_field(&mut map, texts, ty, Columns::NONE, extra);
+                }
+            }
+            ObjectFields::Merged(_) => {}
+        }
+        map
+    }
+
+    fn merged(&mut self, members: &[TypeRef]) -> (IndexMap<Text, MetaField>, CacheControl) {
+        let names: Vec<_> = members
+            .iter()
+            .map(|member| self.create_type_by_ref(*member))
+            .collect();
+        self.merge_fields(&names)
+    }
+
+    /// The same of an input object.
+    #[doc(hidden)]
+    pub fn described_inputs(&mut self, fields: InputFields) -> IndexMap<Text, MetaInputValue> {
+        let count = match fields {
+            InputFields::Described(fields) => fields.1.len(),
+            InputFields::Read(fields) => fields.len(),
+        };
+        let mut map = IndexMap::with_capacity_and_hasher(count, Default::default());
+        match fields {
+            InputFields::Described(fields) => {
+                self.add_desc_inputs(&mut map, fields);
+            }
+            InputFields::Read(fields) => {
+                for (texts, ty, more) in fields.describe() {
+                    self.add_desc_input_value(&mut map, texts, ty, more);
+                }
+            }
+        }
+        map
+    }
+
+    fn build_table_type(&mut self, table: &'static TypeTable) -> MetaType {
+        let name = Text::Borrowed(table.name());
+        let description = match table.description {
+            EMPTY => Some(Text::Borrowed("")),
+            description => text(description).map(Text::Borrowed),
+        };
+        let rust_typename = Some(table.rust_typename);
+        match table.kind {
+            // These have code, which is what makes them.
+            TypeKind::Code | TypeKind::CodeObject | TypeKind::OneOf(_) => unreachable!(),
+            TypeKind::Object(_, object) | TypeKind::ObjectOf(_, object) => {
+                let fields = match *table.kind {
+                    TypeKind::ObjectOf(fields, _) => fields,
+                    TypeKind::Object(more, _) => {
+                        ObjectFields::Described(Columns(table.texts, table.types, more))
+                    }
+                    _ => ObjectFields::Described(Columns::NONE),
+                };
+                let (mut fields, cache_control) = match fields {
+                    ObjectFields::Merged(members) => {
+                        let (fields, merged) = self.merged(members);
+                        (fields, merged.merge(&object.cache_control))
+                    }
+                    fields => (self.described_fields(fields), object.cache_control),
+                };
+                if let Some(complex) = object.complex {
+                    let more = complex.build(self);
+                    self.join_fields(&mut fields, more);
+                }
+                MetaType::Object {
+                    name,
+                    description,
+                    fields,
+                    cache_control,
+                    extends: object.extends,
+                    shareable: object.shareable,
+                    resolvable: !object.not_resolvable,
+                    keys: object.keys.map(|keys| vec![Text::Borrowed(keys)]),
+                    visible: object.visible,
+                    inaccessible: object.inaccessible,
+                    interface_object: object.interface_object,
+                    tags: strings(object.tags),
+                    is_subscription: object.subscription,
+                    rust_typename,
+                    directive_invocations: Vec::new(),
+                    requires_scopes: strings(object.requires_scopes),
+                }
+            }
+            TypeKind::InputObject(_, input) | TypeKind::InputObjectOf(_, input) => {
+                let fields = match *table.kind {
+                    TypeKind::InputObjectOf(fields, _) => fields,
+                    TypeKind::InputObject(more, _) => {
+                        InputFields::Described(Columns(table.texts, table.types, more))
+                    }
+                    _ => InputFields::Described(Columns::NONE),
+                };
+                let input_fields = self.described_inputs(fields);
+                MetaType::InputObject {
+                    name,
+                    description,
+                    input_fields,
+                    visible: input.visible,
+                    inaccessible: input.inaccessible,
+                    tags: strings(input.tags),
+                    rust_typename,
+                    oneof: input.oneof,
+                    directive_invocations: Vec::new(),
+                }
+            }
+            TypeKind::Enum(values, e) => {
+                let enum_values: IndexMap<Text, MetaEnumValue> = values.register();
+                MetaType::Enum {
+                    name,
+                    description,
+                    enum_values,
+                    visible: e.visible,
+                    inaccessible: e.inaccessible,
+                    tags: strings(e.tags),
+                    rust_typename,
+                    directive_invocations: Vec::new(),
+                    requires_scopes: strings(e.requires_scopes),
+                }
+            }
+            TypeKind::Union(union) => MetaType::Union {
+                name,
+                description,
+                possible_types: self.create_members(union.possible_types),
+                visible: union.visible,
+                inaccessible: union.inaccessible,
+                tags: strings(union.tags),
+                rust_typename,
+                directive_invocations: Vec::new(),
+            },
+        }
+    }
+
+    fn add_desc_field(
+        &mut self,
+        fields: &mut IndexMap<Text, MetaField>,
+        [name, description]: [&'static str; 2],
+        ty: AnyType,
+        args: Inputs,
+        extra: Option<&'static FieldExtra>,
+    ) {
+        let field = add_field(fields, name, self.create_any_type(ty));
+        field.sure = ty.is_sure();
+        self.add_desc_inputs(&mut field.args, args);
+        field.description = text(description).map(Text::Borrowed);
+        if let Some(extra) = extra {
+            field.deprecation = deprecation(extra.deprecation);
+            field.cache_control = extra.cache_control;
+            field.external = extra.external;
+            field.requires = extra.requires.map(Text::Borrowed);
+            field.provides = extra.provides.map(Text::Borrowed);
+            field.visible = extra.visible;
+            field.shareable = extra.shareable;
+            field.inaccessible = extra.inaccessible;
+            field.tags = strings(extra.tags);
+            field.override_from = extra.override_from.map(Text::Borrowed);
+            field.compute_complexity = extra.compute_complexity;
+            field.requires_scopes = strings(extra.requires_scopes);
+        }
+    }
+
+    fn add_desc_inputs(&mut self, values: &mut IndexMap<Text, MetaInputValue>, inputs: Inputs) {
+        for input in inputs.entries() {
+            let ty = AnyType::Ref(input.ty);
+            let mut more = *input.more.unwrap_or(&InputMore::DEFAULT);
+            let mut name = input.name;
+            if let Some((before, default)) = name.split_once(DEFAULT) {
+                name = before;
+                more.default_value = Some(DefaultValue::Text(default));
+            }
+            self.add_desc_input_value(values, [name, input.description], ty, more);
+        }
+    }
+
+    fn add_desc_input_value(
+        &mut self,
+        values: &mut IndexMap<Text, MetaInputValue>,
+        [name, description]: [&'static str; 2],
+        ty: AnyType,
+        more: InputMore,
+    ) {
+        let value = add_input_value(values, name, self.create_any_type(ty));
+        value.description = text(description).map(Text::Borrowed);
+        value.default_value = more.default_value.map(|value| match value {
+            DefaultValue::Text(text) => Text::Borrowed(text),
+            DefaultValue::Code(code) => code(),
+        });
+        value.is_secret = ty.is_secret();
+        if let Some(extra) = more.extra {
+            value.deprecation = deprecation(extra.deprecation);
+            value.visible = extra.visible;
+            value.inaccessible = extra.inaccessible;
+            value.tags = strings(extra.tags);
+            value.is_secret |= extra.is_secret;
+            value.pattern = extra.pattern.map(Text::Borrowed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn code(_: &mut Registry) -> Text {
+        Text::Borrowed("Some!")
+    }
+
+    const CODE: TypeRef = TypeRef::new(const { &TypeTable::code(code) });
+    const OBJECT: TypeRef = TypeRef::new(const { &TypeTable::code_object(code) });
+
+    const fn object(
+        qualified: &'static str,
+        texts: &'static str,
+        types: &'static [TypeRef],
+    ) -> TypeTable {
+        TypeTable {
+            texts,
+            types,
+            ..TypeTable::of(qualified, qualified, "", TypeKind::PLAIN_OBJECT)
+        }
+    }
+
+    /// Two objects that refer to each other.
+    static LEFT: TypeTable = object("Left!", "right", &[TypeRef::new(&RIGHT).nullable()]);
+    static RIGHT: TypeTable = object("Right!", "lefts", &[TypeRef::new(&LEFT).list()]);
+
+    const fn either(kind: &'static TypeKind) -> TypeTable {
+        TypeTable::of("Either", "Either!", "", kind)
+    }
+
+    static EITHER: TypeTable = either(&TypeKind::Union(UnionDesc {
+        possible_types: &[TypeRef::new(&LEFT), TypeRef::new(&RIGHT)],
+        ..UnionDesc::DEFAULT
+    }));
+    static IN_CODE: TypeTable =
+        TypeTable::coded(code, &TypeKind::OneOf(&[OBJECT, TypeRef::new(&EITHER)]));
+    static WITH_CODE: TypeTable = either(&TypeKind::Union(UnionDesc {
+        possible_types: &[TypeRef::new(&LEFT), CODE],
+        ..UnionDesc::DEFAULT
+    }));
+    static WITH_ITSELF: TypeTable = either(&TypeKind::Union(UnionDesc {
+        possible_types: &[TypeRef::new(&LEFT), TypeRef::new(&WITH_ITSELF)],
+        ..UnionDesc::DEFAULT
+    }));
+
+    #[test]
+    fn tables_can_be_shared() {
+        fn is_sync<T: Sync>(_: &T) {}
+        // Nobody's word is taken for the parts, and none is left out.
+        let TypeTable {
+            qualified,
+            rust_typename,
+            description,
+            texts,
+            types,
+            kind,
+            code,
+        } = &LEFT;
+        for text in [qualified, rust_typename, description, texts] {
+            is_sync(text);
+        }
+        is_sync(types);
+        is_sync(kind);
+        is_sync(code);
+    }
+
+    #[test]
+    fn tables_that_refer_to_each_other() {
+        // Built on another thread than the one that looks at the result.
+        let (name, registry) = std::thread::spawn(|| {
+            let mut registry = Registry::default();
+            let name = registry.create_type_by_ref(TypeRef::new(&LEFT));
+            (name, registry)
+        })
+        .join()
+        .unwrap();
+        assert_eq!(&*name, "Left!");
+        let field = |ty: &str, field: &str| {
+            let field = registry.types[ty].field_by_name(field).unwrap();
+            (field.ty.to_string(), field.sure)
+        };
+        assert_eq!(field("Left", "right"), ("Right".to_owned(), true));
+        assert_eq!(field("Right", "lefts"), ("[Left!]!".to_owned(), true));
+    }
+
+    #[test]
+    fn which_references_are_sure() {
+        for sure in [
+            OBJECT,
+            TypeRef::new(&LEFT),
+            TypeRef::new(&EITHER),
+            OBJECT.nullable(),
+            OBJECT.list(),
+            TypeRef::new(const { &TypeTable::coded(code, &TypeKind::OneOf(&[OBJECT])) }),
+            TypeRef::new(&IN_CODE),
+        ] {
+            assert!(sure.is_sure());
+        }
+        for unsure in [
+            CODE,
+            TypeRef::UNSET,
+            TypeRef::new(&WITH_CODE),
+            TypeRef::new(&WITH_ITSELF),
+            CODE.nullable(),
+            CODE.list(),
+            TypeRef::new(const { &TypeTable::coded(code, &TypeKind::OneOf(&[OBJECT, CODE])) }),
+        ] {
+            assert!(!unsure.is_sure());
+        }
+    }
+}

@@ -1,0 +1,12 @@
+# Depends on the integrations and `graphql-turbo`, not on what those are for. See
+# `src/lib.rs`.
+[package]
+name = "graphql-turbo-names-integrations"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+graphql-turbo = { path = "../..", default-features = false, features = ["resolvers", "serde_json"] }
+graphql-turbo-actix-web = { path = "../../integrations/actix-web", features = ["ws"] }
+graphql-turbo-axum = { path = "../../integrations/axum", features = ["ws"] }

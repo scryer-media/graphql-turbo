@@ -1,12 +1,15 @@
-#![cfg(feature = "dataloader")]
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(all(feature = "resolvers", feature = "dataloader"))]
 #![cfg(feature = "tokio")]
 #![allow(unreachable_code)]
 #![allow(dead_code)]
 #![allow(clippy::diverging_sub_expression)]
 
-use std::{collections::HashMap, convert::Infallible};
+use std::convert::Infallible;
 
-use async_graphql::{
+use graphql_turbo::{
     dataloader::{DataLoader, Loader},
     runtime::{TokioSpawner, TokioTimer},
     *,
@@ -25,12 +28,6 @@ pub async fn test_nested_key() {
     struct MyInputB {
         v: i32,
     }
-
-    assert_eq!(MyInputB::federation_fields().as_deref(), Some("{ v }"));
-    assert_eq!(
-        MyInputA::federation_fields().as_deref(),
-        Some("{ a b c { v } }")
-    );
 
     struct Query;
 
@@ -53,7 +50,13 @@ pub async fn test_nested_key() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
+    assert!(
+        sdl.contains(r#"@key(fields: "input { a b c { v } }")"#),
+        "{sdl}"
+    );
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             _entities(representations: [{__typename: "MyObj", input: {a: 1, b: 2, c: { v: 3 }}}]) {
                 __typename
@@ -69,6 +72,52 @@ pub async fn test_nested_key() {
                 {"__typename": "MyObj", "a": 1, "b": 2, "c": 3},
             ]
         })
+    );
+}
+
+#[tokio::test]
+pub async fn test_key_of_boxed_and_flattened_inputs() {
+    #[derive(InputObject)]
+    struct Shared {
+        x: i32,
+        y: Option<Inner>,
+    }
+
+    #[derive(InputObject)]
+    struct Inner {
+        v: i32,
+    }
+
+    #[derive(InputObject)]
+    struct Key {
+        #[graphql(flatten)]
+        shared: Shared,
+        inner: Box<Inner>,
+        many: Vec<Inner>,
+    }
+
+    #[derive(SimpleObject)]
+    struct Found {
+        v: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn find(&self, id: i32, key: Key) -> Found {
+            Found {
+                v: id + key.shared.x + key.inner.v,
+            }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
+    assert!(
+        sdl.contains(r#"@key(fields: "id key { x y inner { v } many }")"#),
+        "{sdl}"
     );
 }
 
@@ -138,7 +187,7 @@ pub async fn test_federation() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             _entities(representations: [{__typename: "Product", upc: "B00005N5PF"}]) {
                 __typename
@@ -161,23 +210,18 @@ pub async fn test_federation() {
 pub async fn test_find_entity_with_context() {
     struct MyLoader;
 
-    #[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
     impl Loader<ID> for MyLoader {
         type Value = MyObj;
         type Error = Infallible;
 
-        async fn load(&self, keys: &[ID]) -> Result<HashMap<ID, Self::Value>, Self::Error> {
+        async fn load(&self, keys: &[ID]) -> Result<Vec<Option<MyObj>>, Infallible> {
             Ok(keys
                 .iter()
-                .filter(|id| id.as_str() != "999")
                 .map(|id| {
-                    (
-                        id.clone(),
-                        MyObj {
-                            id: id.clone(),
-                            value: 999,
-                        },
-                    )
+                    (id.as_str() != "999").then(|| MyObj {
+                        id: id.clone(),
+                        value: 999,
+                    })
                 })
                 .collect())
         }
@@ -194,7 +238,7 @@ pub async fn test_find_entity_with_context() {
     #[Object]
     impl Query {
         #[graphql(entity)]
-        async fn find_user_by_id(&self, ctx: &Context<'_>, id: ID) -> FieldResult<MyObj> {
+        async fn find_user_by_id(&self, ctx: &Context<'_>, id: ID) -> Result<MyObj> {
             let loader = ctx.data_unchecked::<DataLoader<MyLoader>>();
             loader
                 .load_one(id)
@@ -210,7 +254,8 @@ pub async fn test_find_entity_with_context() {
             TokioSpawner::current(),
             TokioTimer::default(),
         ))
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
             _entities(representations: [
                 {__typename: "MyObj", id: "1"},
@@ -239,28 +284,224 @@ pub async fn test_find_entity_with_context() {
 
     let query = r#"{
             _entities(representations: [
-                {__typename: "MyObj", id: "999"}
+                {__typename: "MyObj", id: "1"},
+                {__typename: "MyObj", id: "999"},
+                {__typename: "Other", id: "1"},
+                {id: "1"},
+                {__typename: "MyObj", id: "2"}
             ]) {
-                __typename
                 ... on MyObj {
                     id
-                    value
                 }
             }
         }"#;
+    let response = schema.execute(query).await;
     assert_eq!(
-        schema.execute(query).await.into_result().unwrap_err(),
-        vec![ServerError {
-            message: "Not found".to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 2,
-                column: 13
-            }],
-            path: vec![PathSegment::Field("_entities".to_owned())],
-            extensions: None,
-        }]
+        response.data,
+        value!({ "_entities": [{ "id": "1" }, null, null, null, { "id": "2" }] })
     );
+    let mut errors = response
+        .errors
+        .into_iter()
+        .map(|err| (err.path().to_vec(), err.message))
+        .collect::<Vec<_>>();
+    errors.sort_by_key(|(path, _)| format!("{path:?}"));
+    let path = |idx| {
+        vec![
+            PathSegment::Field("_entities".to_owned()),
+            PathSegment::Index(idx),
+        ]
+    };
+    assert_eq!(
+        errors,
+        [
+            (path(1), "Not found".to_string()),
+            (
+                path(2),
+                "No entity resolver takes this representation.".to_string()
+            ),
+            (
+                path(3),
+                r#""__typename" must be an existing string."#.to_string()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+pub async fn test_entity_that_is_not_there() {
+    #[derive(SimpleObject)]
+    struct MyObj {
+        id: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn find_obj(&self, id: i32) -> Option<MyObj> {
+            (id == 1).then_some(MyObj { id })
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = r#"{
+            _entities(representations: [{__typename: "MyObj", id: 2}, {__typename: "MyObj", id: 1}]) {
+                ... on MyObj { id }
+            }
+        }"#;
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "_entities": [null, { "id": 1 }] })
+    );
+}
+
+#[tokio::test]
+pub async fn test_service() {
+    #[derive(SimpleObject)]
+    struct Query {
+        value: i32,
+    }
+
+    let schema = Schema::build(Query { value: 1 }, EmptyMutation, EmptySubscription)
+        .enable_federation()
+        .finish()
+        .unwrap();
+    let query = r#"{ __type(name: "_Service") { fields { name type { kind ofType { name } } } } }"#;
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({
+            "__type": {
+                "fields": [
+                    { "name": "sdl", "type": { "kind": "NON_NULL", "ofType": { "name": "String" } } },
+                ]
+            }
+        })
+    );
+}
+
+#[tokio::test]
+pub async fn test_entity_union_of_an_interface() {
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct A {
+        id: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct B {
+        id: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"))]
+    enum Node {
+        A(A),
+        B(B),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn node(&self, id: i32) -> Node {
+            Node::B(B { id })
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = r#"{
+            __type(name: "_Entity") { possibleTypes { name kind } }
+            _entities(representations: [{__typename: "Node", id: 7}]) {
+                __typename
+                ... on Node { id }
+            }
+        }"#;
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({
+            "__type": {
+                "possibleTypes": [
+                    { "name": "A", "kind": "OBJECT" },
+                    { "name": "B", "kind": "OBJECT" },
+                ]
+            },
+            "_entities": [{ "__typename": "B", "id": 7 }]
+        })
+    );
+}
+
+/// What the text of a schema has to keep, whatever is in the strings.
+#[tokio::test]
+pub async fn test_federation_sdl() {
+    #[derive(SimpleObject)]
+    #[graphql(name = "Things")]
+    struct Query {
+        /// Says """hello""" and C:\new.
+        #[graphql(tag = "a\\b\"c")]
+        thing: Entity,
+        #[graphql(deprecation = "Not \"good\".")]
+        id: Id,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct Thing {
+        id: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"), tag = "inner")]
+    enum Node {
+        Thing(Thing),
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"))]
+    enum Entity {
+        Node(Node),
+    }
+
+    struct Id;
+
+    #[Scalar(specified_by_url = "https://example.com/id")]
+    impl ScalarType for Id {
+        fn parse(_value: Value) -> InputValueResult<Self> {
+            Ok(Id)
+        }
+
+        fn to_value(&self) -> Value {
+            Value::Null
+        }
+    }
+
+    let schema = Schema::build(
+        Query {
+            thing: Entity::Node(Node::Thing(Thing { id: 1 })),
+            id: Id,
+        },
+        EmptyMutation,
+        EmptySubscription,
+    )
+    .enable_federation()
+    .finish()
+    .unwrap();
+    let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
+    for part in [
+        "schema {\n\tquery: Things\n}\n",
+        "interface Node implements Entity @tag(name: \"inner\") {",
+        r#"Says \"""hello\""" and C:\new."#,
+        r#"@tag(name: "a\\b\"c")"#,
+        r#"@deprecated(reason: "Not \"good\".")"#,
+        "type Thing implements Node & Entity {",
+        r#"scalar Id @specifiedBy(url: "https://example.com/id")"#,
+    ] {
+        assert!(sdl.contains(part), "{part}\n---\n{sdl}");
+    }
+    graphql_turbo::parser::parse_schema(&sdl).unwrap();
 }
 
 #[tokio::test]
@@ -280,7 +521,7 @@ pub async fn test_entity_union() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             __type(name: "_Entity") { possibleTypes { name } }
         }"#;
@@ -325,6 +566,7 @@ pub async fn test_entity_shareable() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
     assert!(schema_sdl.contains("fieldShareableA: Int! @shareable"),);
 
@@ -350,6 +592,7 @@ pub async fn test_field_override_directive() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
     assert!(schema_sdl.contains("fieldOverrideA: Int! @override(from: \"AnotherSubgraph\")"),);
 }
@@ -411,11 +654,13 @@ pub async fn test_entity_inaccessible() {
     }
 
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     struct MyInterfaceObjA {
         inaccessible_interface_value: String,
     }
 
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     #[graphql(inaccessible)]
     struct MyInterfaceObjB {
         inaccessible_interface_value: String,
@@ -506,6 +751,7 @@ pub async fn test_entity_inaccessible() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     // FIELD_DEFINITION
@@ -617,6 +863,7 @@ pub async fn test_link_directive() {
 
     let schema_sdl = Schema::build(Query, EmptyMutation, EmptySubscription)
         .finish()
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     let path = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
@@ -691,11 +938,13 @@ pub async fn test_entity_tag() {
     }
 
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     struct MyInterfaceObjA {
         tagged_interface_value: String,
     }
 
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     #[graphql(tag = "interface_object")]
     struct MyInterfaceObjB {
         tagged_interface_value: String,
@@ -790,6 +1039,7 @@ pub async fn test_entity_tag() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     // FIELD_DEFINITION
@@ -886,11 +1136,13 @@ pub async fn test_entity_requires_scopes() {
     }
 
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     struct MyInterfaceObjA {
         requires_scoped_interface_value: String,
     }
 
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     #[graphql(requires_scopes = "objB:read")]
     struct MyInterfaceObjB {
         requires_scoped_interface_value: String,
@@ -976,6 +1228,7 @@ pub async fn test_entity_requires_scopes() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     // FIELD_DEFINITION
@@ -1023,6 +1276,7 @@ pub async fn test_entity_requires_scopes() {
 #[tokio::test]
 pub async fn test_interface_object() {
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     struct VariantA {
         pub id: u64,
     }
@@ -1069,6 +1323,7 @@ pub async fn test_interface_object() {
     }
 
     let schema_sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
         .sdl_with_options(SDLExportOptions::new().federation());
 
     // Interface with @key directive
@@ -1155,7 +1410,7 @@ pub async fn test_unresolvable_entity() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let schema_sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
 
     assert!(schema_sdl.contains(r#"type ResolvableObject @key(fields: "id")"#));
@@ -1187,5 +1442,181 @@ pub async fn test_unresolvable_entity() {
                 ]
             }
         })
+    );
+}
+
+#[tokio::test]
+pub async fn test_entity_key_of_another_type() {
+    struct Query;
+
+    #[derive(SimpleObject)]
+    struct Book {
+        id: i32,
+        title: String,
+    }
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn by_shelf(&self, id: i32, shelf: i32) -> Book {
+            let title = format!("shelf {shelf}");
+            Book { id, title }
+        }
+
+        #[graphql(entity)]
+        async fn by_id(&self, id: i32) -> Book {
+            let title = "id".to_string();
+            Book { id, title }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let find = async |keys: &str| {
+        let query = format!(
+            r#"{{ _entities(representations: [{{ __typename: "Book", {keys} }}]) {{
+                ... on Book {{ id title }}
+            }} }}"#
+        );
+        schema.execute(query).await
+    };
+    assert_eq!(
+        find("id: 1, shelf: 2").await.into_result().unwrap().data,
+        value!({ "_entities": [{ "id": 1, "title": "shelf 2" }] })
+    );
+    assert_eq!(
+        find("id: 1").await.into_result().unwrap().data,
+        value!({ "_entities": [{ "id": 1, "title": "id" }] })
+    );
+    let errors = find(r#"id: "one""#).await.errors;
+    assert_eq!(errors.len(), 1);
+    assert_eq!(
+        errors[0].message,
+        r#"Expected input type "Int", found "one"."#
+    );
+}
+
+#[tokio::test]
+pub async fn test_interface_field_federation_directives() {
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct Parcel {
+        weight: i32,
+        cost: i32,
+        owner: i32,
+        plain: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(
+        field(name = "weight", ty = "&i32", external),
+        field(name = "cost", ty = "&i32", requires = "weight"),
+        field(name = "owner", ty = "&i32", provides = "id", override_from = "Users"),
+        field(name = "plain", ty = "&i32")
+    )]
+    enum Shipped {
+        Parcel(Parcel),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn shipped(&self) -> Shipped {
+            todo!()
+        }
+    }
+
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
+        .sdl_with_options(SDLExportOptions::new().federation());
+    let start = sdl.find("interface Shipped {").expect("the interface");
+    let interface = &sdl[start..start + sdl[start..].find('}').expect("its end")];
+    let fields: Vec<_> = interface.lines().skip(1).map(str::trim).collect();
+    assert_eq!(
+        fields,
+        [
+            "weight: Int! @external",
+            "cost: Int! @requires(fields: \"weight\")",
+            "owner: Int! @provides(fields: \"id\") @override(from: \"Users\")",
+            "plain: Int!",
+        ]
+    );
+}
+
+#[tokio::test]
+pub async fn test_concrete_object_requires_scopes() {
+    #[derive(SimpleObject)]
+    #[graphql(concrete(name = "HeldInt", params(i32)), requires_scopes = "held:read")]
+    struct Held<T: OutputType> {
+        value: T,
+    }
+
+    struct Made<T>(T);
+
+    #[Object(concrete(name = "MadeInt", params(i32)), requires_scopes = "made:read")]
+    impl<T: OutputType> Made<T> {
+        async fn value(&self) -> &T {
+            &self.0
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn held(&self) -> Held<i32> {
+            todo!()
+        }
+
+        async fn made(&self) -> Made<i32> {
+            todo!()
+        }
+    }
+
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription)
+        .unwrap()
+        .sdl_with_options(SDLExportOptions::new().federation());
+    assert!(
+        sdl.contains("type HeldInt @requiresScopes(scopes: [[\"held:read\"]])"),
+        "{sdl}"
+    );
+    assert!(
+        sdl.contains("type MadeInt @requiresScopes(scopes: [[\"made:read\"]])"),
+        "{sdl}"
+    );
+}
+
+#[tokio::test]
+pub async fn test_subscription_argument_marks() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            0
+        }
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn events(
+            &self,
+            #[graphql(inaccessible)] from: i32,
+            #[graphql(tag = "internal")] to: i32,
+        ) -> impl futures_util::Stream<Item = i32> {
+            futures_util::stream::iter(from..to)
+        }
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, Subscription)
+        .enable_subscription_in_federation()
+        .finish()
+        .unwrap();
+    let sdl = schema.sdl_with_options(SDLExportOptions::new().federation());
+    assert!(
+        sdl.contains("events(from: Int! @inaccessible, to: Int! @tag(name: \"internal\")): Int!"),
+        "{sdl}"
     );
 }

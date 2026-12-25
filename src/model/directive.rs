@@ -1,6 +1,10 @@
-use std::collections::HashSet;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use crate::{Enum, Object, model::__InputValue, registry};
+use crate::hash::HashSet;
+#[cfg(feature = "resolvers")]
+use crate::registry::is_visible;
+use crate::{Context, Enum, Object, model::__InputValue, registry};
 
 /// A Directive can be adjacent to many parts of the GraphQL language, a
 /// __DirectiveLocation describes one such possible adjacencies.
@@ -64,6 +68,9 @@ pub enum __DirectiveLocation {
 
     /// Location adjacent to an input object field definition.
     INPUT_FIELD_DEFINITION,
+
+    /// Location adjacent to a directive definition.
+    DIRECTIVE_DEFINITION,
 }
 
 // Traits for compile time checking if location at which directive is called is
@@ -92,6 +99,10 @@ pub mod location_traits {
         fn check() {}
     }
 
+    pub trait Directive_At_UNION {
+        fn check() {}
+    }
+
     pub trait Directive_At_INTERFACE {
         fn check() {}
     }
@@ -101,6 +112,10 @@ pub mod location_traits {
     }
 
     pub trait Directive_At_ENUM_VALUE {
+        fn check() {}
+    }
+
+    pub trait Directive_At_SCALAR {
         fn check() {}
     }
 }
@@ -131,18 +146,25 @@ impl<'a> __Directive<'a> {
     }
 
     #[inline]
+    async fn is_repeatable(&self) -> bool {
+        self.directive.is_repeatable
+    }
+
+    #[inline]
     async fn locations(&self) -> &Vec<__DirectiveLocation> {
         &self.directive.locations
     }
 
     async fn args(
         &self,
+        ctx: &Context<'_>,
         #[graphql(default = false)] include_deprecated: bool,
     ) -> Vec<__InputValue<'a>> {
         self.directive
             .args
             .values()
             .filter(|input_value| include_deprecated || !input_value.deprecation.is_deprecated())
+            .filter(|input_value| is_visible(ctx, &input_value.visible))
             .map(|input_value| __InputValue {
                 registry: self.registry,
                 visible_types: self.visible_types,
@@ -152,7 +174,12 @@ impl<'a> __Directive<'a> {
     }
 
     #[inline]
-    async fn is_repeatable(&self) -> bool {
-        self.directive.is_repeatable
+    async fn is_deprecated(&self) -> bool {
+        self.directive.deprecation.is_deprecated()
+    }
+
+    #[inline]
+    async fn deprecation_reason(&self) -> Option<&str> {
+        self.directive.deprecation.reason()
     }
 }

@@ -1,0 +1,5 @@
+Number(i32), @ i32
+
+`i32` is no GraphQL object
+this has to be an object
+derive `SimpleObject` for it, or use `#[Object]`

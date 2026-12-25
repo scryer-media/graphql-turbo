@@ -1,8 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
 #![allow(dead_code)]
 #![allow(unexpected_cfgs)]
 
-use async_graphql::*;
 use futures_util::stream::{Stream, StreamExt};
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_field_features() {
@@ -51,7 +55,7 @@ pub async fn test_field_features() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let query = "{ value }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -63,14 +67,11 @@ pub async fn test_field_features() {
     let query = "{ valueAbc }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap_err(),
-        vec![ServerError {
-            message: r#"Unknown field "valueAbc" on type "Query". Did you mean "value"?"#
-                .to_owned(),
-            source: None,
-            locations: vec![Pos { column: 3, line: 1 }],
-            path: Vec::new(),
-            extensions: None,
-        }]
+        vec![ServerError::coded(
+            ErrorCode::ValidationFailed,
+            r#"Unknown field "valueAbc" on type "Query". Did you mean "value"?"#,
+            Some(Pos { column: 3, line: 1 })
+        )]
     );
 
     let query = "{ obj { value } }";
@@ -84,14 +85,11 @@ pub async fn test_field_features() {
     let query = "{ obj { valueAbc } }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap_err(),
-        vec![ServerError {
-            message: r#"Unknown field "valueAbc" on type "MyObj". Did you mean "value"?"#
-                .to_owned(),
-            source: None,
-            locations: vec![Pos { column: 9, line: 1 }],
-            path: Vec::new(),
-            extensions: None,
-        }]
+        vec![ServerError::coded(
+            ErrorCode::ValidationFailed,
+            r#"Unknown field "valueAbc" on type "MyObj". Did you mean "value"?"#,
+            Some(Pos { column: 9, line: 1 })
+        )]
     );
 
     let mut stream = schema.execute_stream("subscription { values }");
@@ -113,16 +111,13 @@ pub async fn test_field_features() {
             .await
             .unwrap()
             .errors,
-        vec![ServerError {
-            message: r#"Unknown field "valuesAbc" on type "Subscription". Did you mean "values"?"#
-                .to_owned(),
-            source: None,
-            locations: vec![Pos {
+        vec![ServerError::coded(
+            ErrorCode::ValidationFailed,
+            r#"Unknown field "valuesAbc" on type "Subscription". Did you mean "values"?"#,
+            Some(Pos {
                 column: 16,
                 line: 1
-            }],
-            path: Vec::new(),
-            extensions: None,
-        }]
+            })
+        )]
     );
 }

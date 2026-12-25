@@ -1,8 +1,13 @@
-use std::{borrow::Cow, pin::Pin};
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
-use futures_util::stream::{self, Stream};
+use std::borrow::Cow;
 
-use crate::{Context, Response, ServerError, SubscriptionType, registry};
+#[cfg(not(feature = "resolvers"))]
+use crate::resolver_utils::Subscribed;
+#[cfg(feature = "resolvers")]
+use crate::subscription::Subscribed;
+use crate::{Context, SubscriptionType, registry};
 
 /// Empty subscription
 ///
@@ -16,9 +21,9 @@ impl SubscriptionType for EmptySubscription {
         Cow::Borrowed("EmptySubscription")
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         registry.create_subscription_type::<Self, _>(|_| registry::MetaType::Object {
-            name: "EmptySubscription".to_string(),
+            name: "EmptySubscription".into(),
             description: None,
             fields: Default::default(),
             cache_control: Default::default(),
@@ -41,16 +46,7 @@ impl SubscriptionType for EmptySubscription {
         true
     }
 
-    fn create_field_stream<'a>(
-        &'a self,
-        _ctx: &'a Context<'_>,
-    ) -> Option<Pin<Box<dyn Stream<Item = Response> + Send + 'a>>>
-    where
-        Self: Send + Sync + 'static + Sized,
-    {
-        Some(Box::pin(stream::once(async move {
-            let err = ServerError::new("Schema is not configured for subscription.", None);
-            Response::from_errors(vec![err])
-        })))
+    fn subscribe<'a>(&'a self, _ctx: &'a Context<'a>) -> Subscribed<'a> {
+        Subscribed::none()
     }
 }

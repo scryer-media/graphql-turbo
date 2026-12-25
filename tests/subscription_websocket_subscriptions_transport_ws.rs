@@ -1,9 +1,14 @@
-use async_graphql::{http::WebSocketProtocols, *};
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use futures_channel::mpsc;
 use futures_util::{
     SinkExt,
     stream::{Stream, StreamExt},
 };
+use graphql_turbo::{http::WebSocketProtocols, *};
 
 #[tokio::test]
 pub async fn test_subscription_ws_transport() {
@@ -25,7 +30,7 @@ pub async fn test_subscription_ws_transport() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 
@@ -106,7 +111,7 @@ pub async fn test_subscription_ws_transport_with_token() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS)
         .on_connection_init(|value| async {
@@ -115,7 +120,7 @@ pub async fn test_subscription_ws_transport_with_token() {
                 token: String,
             }
 
-            let payload: Payload = serde_json::from_value(value).unwrap();
+            let payload: Payload = from_value(value).unwrap();
             let mut data = Data::default();
             data.insert(Token(payload.token));
             Ok(data)
@@ -206,7 +211,7 @@ pub async fn test_subscription_ws_transport_error() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 
@@ -287,7 +292,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 
@@ -320,7 +325,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
         Some(value!({
             "type": "connection_error",
             "payload": {
-                "message": "Too many initialisation requests."
+                "message": "Too many initialisation requests"
             },
         })),
         serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()
@@ -338,7 +343,7 @@ pub async fn test_query_over_websocket() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 
@@ -400,7 +405,7 @@ pub async fn test_start_before_connection_init() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let (mut tx, rx) = mpsc::unbounded();
     let mut stream = http::WebSocket::new(schema, rx, WebSocketProtocols::SubscriptionsTransportWS);
 

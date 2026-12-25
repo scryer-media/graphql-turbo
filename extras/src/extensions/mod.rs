@@ -1,4 +1,7 @@
-//! Extra extensions for async-graphql services
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+//! Extra extensions for graphql-turbo services
 
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry;

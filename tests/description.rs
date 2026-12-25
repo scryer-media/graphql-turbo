@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
 #![allow(clippy::diverging_sub_expression)]
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_use_type_description() {
@@ -21,7 +25,7 @@ pub async fn test_use_type_description() {
         obj: MyObj,
     }
 
-    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "MyObj") { description } }"#)
@@ -58,7 +62,7 @@ pub async fn test_use_type_external() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "MyObj") { description } }"#)
@@ -102,7 +106,7 @@ pub async fn test_use_type_external_macro() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "MyObj") { description } }"#)
@@ -139,7 +143,7 @@ pub async fn test_fields() {
         }
     }
 
-    let schema = Schema::new(Obj::default(), EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Obj::default(), EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "Obj") { fields { name, description } } }"#)

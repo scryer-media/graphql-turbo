@@ -1,4 +1,7 @@
-use crate::{InputValueResult, Scalar, ScalarType, Value};
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
 
 /// Any scalar (For [Apollo Federation](https://www.apollographql.com/docs/apollo-server/federation/introduction))
 ///
@@ -15,8 +18,8 @@ impl ScalarType for Any {
         Ok(Self(value))
     }
 
-    fn is_valid(_value: &Value) -> bool {
-        true
+    fn check(_value: &Value) -> Result<(), InputValueError<Self>> {
+        Ok(())
     }
 
     fn to_value(&self) -> Value {

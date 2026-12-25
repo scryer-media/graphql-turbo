@@ -1,0 +1,199 @@
+---
+title: Context
+---
+
+A resolver finds in the `Context` what it shares with others: the data of the server, the data of the request, and what the client asks for. It is the second parameter, after `&self`, and may be left out.
+
+## Data
+
+The data is a value for each type. `ctx.data::<T>()` returns a reference to that of the type `T`, or an error if there is none. `data_opt` returns an `Option`, and `data_unchecked` panics. A type has to be `Send`, `Sync` and `'static`.
+
+To return a reference to it, name the lifetime of the context:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn borrow_from_context_data<'ctx>(
+        &self,
+        ctx: &Context<'ctx>
+    ) -> Result<&'ctx String> {
+        ctx.data::<String>()
+    }
+}
+```
+
+### Schema data
+
+`SchemaBuilder::data` is for what does not change, like a pool of connections:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(Default,SimpleObject)]
+# struct Query { version: i32}
+# struct EnvStruct;
+# let env_struct = EnvStruct;
+# struct S3Object;
+# let s3_storage = S3Object;
+# struct DBConnection;
+# let db_core = DBConnection;
+let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
+    .data(env_struct)
+    .data(s3_storage)
+    .data(db_core)
+    .finish().unwrap();
+```
+
+### Request data
+
+`Request::data` is for what belongs to one request, like the user. It takes the place of data of the schema with the same type. In a handler of axum:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate graphql_turbo_axum;
+# extern crate axum;
+# use graphql_turbo::*;
+# #[derive(Default, SimpleObject)]
+# struct Query { name: String }
+# struct AuthInfo { pub token: Option<String> }
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use graphql_turbo_axum::{GraphQLRequest, GraphQLResponse};
+use axum::{Router, extract::State, http::HeaderMap, routing::post};
+
+async fn graphql(
+    State(schema): State<Schema<Query, EmptyMutation, EmptySubscription>>,
+    headers: HeaderMap,
+    request: GraphQLRequest,
+) -> GraphQLResponse {
+    let token = headers
+        .get("Authorization")
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    let your_auth_data = AuthInfo { token };
+
+    schema
+        .execute(request.into_inner().data(your_auth_data))
+        .await
+        .into()
+}
+
+let app: Router = Router::new()
+    .route("/graphql", post(graphql))
+    .with_state(schema);
+```
+
+[`GraphQL::request_data`](integrations_to_axum.md#data-of-the-http-request) does this without a handler. A WebSocket has data for all of its operations as well, which `on_connection_init` returns.
+
+## Headers
+
+`insert_http_header` and `append_http_header` set headers of the response, for a request over HTTP:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate http;
+# use ::http::header::ACCESS_CONTROL_ALLOW_ORIGIN;
+# use graphql_turbo::*;
+# struct Query;
+#[Object]
+impl Query {
+    async fn greet(&self, ctx: &Context<'_>) -> String {
+        // With one of the constants of the crate `http`, or with text.
+        ctx.insert_http_header(ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+        ctx.insert_http_header("Custom-Header", "1234");
+
+        // A second `insert` takes the place of the first. `append` adds to it.
+        ctx.append_http_header("Custom-Header", "Hello World");
+
+        String::from("Hello world")
+    }
+}
+```
+
+## Selection / LookAhead
+
+A resolver can look at what is selected in its field, and load only that. `ctx.look_ahead()` answers questions about it, and `ctx.field()` returns a `SelectionField`, which goes through the fields one by one.
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+#[derive(SimpleObject)]
+struct Detail {
+    c: i32,
+    d: i32,
+}
+
+#[derive(SimpleObject)]
+struct MyObj {
+    a: i32,
+    b: i32,
+    detail: Detail,
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn obj(&self, ctx: &Context<'_>) -> MyObj {
+        let selected = ctx.look_ahead();
+        let detail = if selected.field("detail").exists() {
+            // Only now ask the database for it.
+            Detail { c: 3, d: 4 }
+        } else {
+            Detail { c: 0, d: 0 }
+        };
+        // `obj { detail { c } }` has this one, and `obj { a }` has not.
+        let _has_c = selected.field("detail").field("c").exists();
+        MyObj { a: 1, b: 2, detail }
+    }
+}
+```
+
+### Interfaces and unions
+
+A field that returns an interface or a union can have fragments for one type only. `look_ahead()` and `field()` answer for all types together: a field is selected if it is selected for any of them. Ask for one type with `on::<T>()`, or with `for_type("Name")`, which also works for a dynamic schema:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# #[derive(SimpleObject)]
+# #[graphql(getters)]
+# struct Movie { title: String, credits: Vec<String> }
+# #[derive(SimpleObject)]
+# #[graphql(getters)]
+# struct Series { title: String, credits: Vec<String> }
+#[derive(Interface)]
+#[graphql(
+    field(name = "title", ty = "&String"),
+    field(name = "credits", ty = "&Vec<String>")
+)]
+enum Title {
+    Movie(Movie),
+    Series(Series),
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn titles(&self, ctx: &Context<'_>) -> Vec<Title> {
+        // For a query like `titles { title ... on Movie { credits } }`
+        let selected = ctx.look_ahead();
+        let any = selected.field("credits").exists(); // true
+        let movies = selected.on::<Movie>().field("credits").exists(); // true
+        let series = selected.for_type("Series").field("credits").exists(); // false
+        # let _ = (any, movies, series);
+        # vec![]
+        // ...
+    }
+}
+```
+
+The type is that of the fields directly below. `SelectionField::for_type` does the same for `selection_set()`.
+
+`Lookahead::type_conditions()` lists the types that the fragments are on, also of a fragment in another one. `SelectionField::selections()` has the fragments one by one, where `selection_set()` has only the fields in them: each item is a `Selected::Field` or a `Selected::Fragment`, and the latter has its `type_condition()` and its own `selections()`.

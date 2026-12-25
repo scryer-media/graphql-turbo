@@ -1,9 +1,12 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Support for dynamic schema
 //!
 //! # Create a simple GraphQL schema
 //!
 //! ```
-//! use async_graphql::{dynamic::*, value, Value};
+//! use graphql_turbo::{dynamic::*, value, Value};
 //!
 //! let query = Object::new("Query").field(Field::new("value", TypeRef::named_nn(TypeRef::INT), |ctx| {
 //!     FieldFuture::new(async move { Ok(Some(Value::from(100))) })
@@ -32,11 +35,9 @@
 #[macro_use]
 mod macros;
 
-mod base;
-mod check;
+mod checks;
 mod directive;
 mod r#enum;
-mod error;
 mod field;
 mod input_object;
 mod input_value;
@@ -52,9 +53,8 @@ mod type_ref;
 mod union;
 mod value_accessor;
 
-pub use directive::Directive;
+pub use directive::{Directive, DirectiveDefinition};
 pub use r#enum::{Enum, EnumItem};
-pub use error::SchemaError;
 pub use field::{Field, FieldFuture, FieldValue, ResolverContext};
 pub use indexmap;
 pub use input_object::InputObject;
@@ -69,3 +69,24 @@ pub use r#type::Type;
 pub use type_ref::TypeRef;
 pub use union::Union;
 pub use value_accessor::{ListAccessor, ObjectAccessor, ValueAccessor};
+
+use crate::registry::Text;
+pub use crate::registry::{__DirectiveLocation as DirectiveLocation, SchemaError};
+
+/// Adds what a builder is given. Builders do not fail, so a name that is there
+/// already is kept for [`SchemaBuilder::finish`] to report.
+fn insert<T>(
+    all: &mut crate::hash::IndexMap<Text, T>,
+    duplicate: &mut Option<Text>,
+    name: Text,
+    value: T,
+) {
+    match all.entry(name) {
+        indexmap::map::Entry::Vacant(entry) => {
+            entry.insert(value);
+        }
+        indexmap::map::Entry::Occupied(entry) => {
+            duplicate.get_or_insert_with(|| entry.key().clone());
+        }
+    }
+}

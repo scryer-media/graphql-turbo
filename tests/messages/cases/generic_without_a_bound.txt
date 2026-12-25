@@ -1,0 +1,4 @@
+items: Vec<T>, @ T
+
+`T` is no GraphQL output type
+a field cannot return this

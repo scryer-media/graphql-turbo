@@ -1,5 +1,10 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use futures_util::stream::{Stream, StreamExt};
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_enum() {
@@ -23,6 +28,7 @@ pub async fn test_enum() {
             EmptyMutation,
             EmptySubscription
         )
+        .unwrap()
         .execute("{ value }")
         .await
         .into_result()
@@ -42,6 +48,7 @@ pub async fn test_simple_object() {
 
     assert_eq!(
         Schema::new(Query { a: 100 }, EmptyMutation, EmptySubscription)
+            .unwrap()
             .execute("{ A }")
             .await
             .into_result()
@@ -64,6 +71,7 @@ pub async fn test_object() {
 
     assert_eq!(
         Schema::new(Query, EmptyMutation, EmptySubscription)
+            .unwrap()
             .execute("{ A(Ab1Cd2:10) }")
             .await
             .into_result()
@@ -94,6 +102,7 @@ pub async fn test_input_object() {
 
     assert_eq!(
         Schema::new(Query, EmptyMutation, EmptySubscription)
+            .unwrap()
             .execute("{ obj(obj: {a: 10, ab_cd: 30}) }")
             .await
             .into_result()
@@ -126,6 +135,7 @@ pub async fn test_subscription() {
 
     assert_eq!(
         Schema::new(Query, EmptyMutation, Subscription)
+            .unwrap()
             .execute_stream("subscription { CREATE_OBJECT(objectid: 100) }")
             .next()
             .await

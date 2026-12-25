@@ -1,6 +1,11 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use core::marker::PhantomData;
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[tokio::test]
 async fn test_complex_object_process_with_method_field() {
@@ -29,7 +34,7 @@ async fn test_complex_object_process_with_method_field() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ obj { test(processedComplexArg: \"smol\") } }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -75,7 +80,8 @@ async fn test_complex_object_non_async_resolvers() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .data(30i32)
-        .finish();
+        .finish()
+        .unwrap();
     let res = schema
         .execute("{ obj { a b(v: 2) c } }")
         .await
@@ -98,6 +104,7 @@ async fn test_complex_object_non_async_resolvers() {
 pub async fn test_complex_object() {
     /// A complex object.
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     #[graphql(complex)]
     struct MyObj {
         a: i32,
@@ -143,7 +150,7 @@ pub async fn test_complex_object() {
     }
 
     let query = "{ obj { a b c d(v:100) } obj2 { a b c d(v:200) } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.data,
         value!({
@@ -223,7 +230,8 @@ pub async fn test_complex_object_with_generic_context_data() {
         EmptySubscription,
     )
     .data(DefaultMyData {})
-    .finish();
+    .finish()
+    .unwrap();
 
     assert_eq!(
         schema.execute("{ obj { myVal } }").await.data,
@@ -276,7 +284,7 @@ pub async fn test_complex_object_with_generic_concrete_type() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ q1 { a b valueA } q2 { a b valueB } }";
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
@@ -434,7 +442,7 @@ async fn test_flatten() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ __type(name: \"B\") { fields { name } } }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -498,7 +506,7 @@ async fn test_flatten_with_generics() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ __type(name: \"B\") { fields { name } } }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -562,7 +570,7 @@ async fn test_flatten_with_context() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ __type(name: \"B\") { fields { name } } }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -609,7 +617,7 @@ async fn test_flatten_with_result() {
     #[ComplexObject]
     impl B {
         #[graphql(flatten)]
-        async fn a(&self) -> FieldResult<&A> {
+        async fn a(&self) -> Result<&A> {
             Ok(&self.a)
         }
     }
@@ -626,7 +634,7 @@ async fn test_flatten_with_result() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = "{ __type(name: \"B\") { fields { name } } }";
     assert_eq!(
         schema.execute(query).await.data,

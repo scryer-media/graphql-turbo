@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Service-related GraphQL types.
 
 use super::*;
@@ -33,6 +36,9 @@ pub enum TypeSystemDefinition {
 pub struct SchemaDefinition {
     /// Whether the schema is an extension of another schema.
     pub extend: bool,
+    /// The description of the schema, if present. This is never present on an
+    /// extension.
+    pub description: Option<Positioned<String>>,
     /// The directives of the schema definition.
     pub directives: Vec<Positioned<ConstDirective>>,
     /// The query root. This is always `Some` when the schema is not extended.
@@ -177,15 +183,21 @@ pub struct InputValueDefinition {
 
 /// The definition of a directive in a service.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#DirectiveDefinition).
+/// [Reference](https://spec.graphql.org/draft/#DirectiveDefinition). This also covers
+/// [extensions](https://spec.graphql.org/draft/#DirectiveExtension), which have the name
+/// and the directives, and nothing else.
 #[derive(Debug, Clone)]
 pub struct DirectiveDefinition {
+    /// Whether it is an extension of another definition.
+    pub extend: bool,
     /// The description of the directive.
     pub description: Option<Positioned<String>>,
     /// The name of the directive.
     pub name: Positioned<Name>,
     /// The arguments of the directive.
     pub arguments: Vec<Positioned<InputValueDefinition>>,
+    /// The directives of the directive, such as `@deprecated`.
+    pub directives: Vec<Positioned<ConstDirective>>,
     /// Whether the directive can be repeated.
     pub is_repeatable: bool,
     /// The locations the directive applies to.
@@ -194,7 +206,7 @@ pub struct DirectiveDefinition {
 
 /// Where a directive can apply to.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#DirectiveLocation).
+/// [Reference](https://spec.graphql.org/draft/#DirectiveLocation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectiveLocation {
     /// A [query](enum.OperationType.html#variant.Query)
@@ -238,6 +250,8 @@ pub enum DirectiveLocation {
     /// An [input value definition](struct.InputValueDefinition.html) on an
     /// input object but not a field.
     InputFieldDefinition,
+    /// A [directive definition](struct.DirectiveDefinition.html).
+    DirectiveDefinition,
     /// An [variable definition](struct.VariableDefinition.html).
     VariableDefinition,
 }

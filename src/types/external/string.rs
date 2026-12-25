@@ -1,8 +1,13 @@
-use std::borrow::Cow;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+use std::{borrow::Cow, mem::take};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    Scalar, ScalarType, ServerResult, Value, parser::types::Field, registry, registry::Registry,
+    InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Scalar,
+    ScalarType, Value, registry,
+    registry::Registry,
+    resolver_utils::{InputErrorParts, Returned, Supplied, View, from_read},
 };
 
 /// The `String` scalar type represents textual data, represented as UTF-8
@@ -17,12 +22,34 @@ impl ScalarType for String {
         }
     }
 
-    fn is_valid(value: &Value) -> bool {
-        matches!(value, Value::String(_))
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        match value {
+            Value::String(s) => Ok(s.clone()),
+            _ => Err(InputValueError::expected_type(value.clone())),
+        }
+    }
+
+    fn check(value: &Value) -> Result<(), InputValueError<Self>> {
+        match value {
+            Value::String(_) => Ok(()),
+            _ => Err(InputValueError::expected_type(value.clone())),
+        }
     }
 
     fn to_value(&self) -> Value {
         Value::String(self.clone())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.string(self);
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::string(self)
+    }
+
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
+        Returned::value(Value::String(self))
     }
 }
 
@@ -35,20 +62,24 @@ macro_rules! impl_input_string_for_smart_ptr {
                 Cow::Borrowed("String")
             }
 
-            fn create_type_info(registry: &mut Registry) -> String {
+            fn create_type_info(registry: &mut Registry) -> registry::Text {
                 <String as OutputType>::create_type_info(registry)
             }
 
             fn parse(value: Option<Value>) -> InputValueResult<Self> {
-                let value = value.unwrap_or_default();
+                from_read(Self::read_value(&mut Supplied::from(value)))
+            }
+
+            fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
                 match value {
-                    Value::String(s) => Ok(s.into()),
-                    _ => Err(InputValueError::expected_type(value)),
+                    Supplied::Lent(Value::String(s)) => Ok(s.as_str().into()),
+                    Supplied::Owned(Value::String(s)) => Ok(take(s).into()),
+                    value => Err(value.unexpected(<Self as InputType>::type_name())),
                 }
             }
 
-            fn to_value(&self) -> Value {
-                Value::String(self.to_string())
+            fn to_value(&self) -> crate::Result<Value> {
+                Ok(Value::String(self.to_string()))
             }
 
             fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -61,21 +92,18 @@ macro_rules! impl_input_string_for_smart_ptr {
 impl_input_string_for_smart_ptr!(Box<str>);
 impl_input_string_for_smart_ptr!(std::sync::Arc<str>);
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl OutputType for str {
     fn type_name() -> Cow<'static, str> {
         Cow::Borrowed("String")
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         <String as OutputType>::create_type_info(registry)
     }
+}
 
-    async fn resolve(
-        &self,
-        _: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        Ok(Value::String(self.to_string()))
+impl Output for str {
+    fn view(&self) -> View<'_> {
+        View::string(self)
     }
 }

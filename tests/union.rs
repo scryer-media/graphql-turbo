@@ -1,4 +1,9 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_union_simple_object() {
@@ -33,7 +38,7 @@ pub async fn test_union_simple_object() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -77,7 +82,7 @@ pub async fn test_union_simple_object2() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -131,7 +136,8 @@ pub async fn test_multiple_unions() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<UnionA>() // `UnionA` is not directly referenced, so manual registration is required.
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
             unionA {
                ... on MyObj {
@@ -215,7 +221,8 @@ pub async fn test_multiple_objects_in_multiple_unions() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<UnionB>() // `UnionB` is not directly referenced, so manual registration is required.
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
             myObj {
                 ... on MyObjTwo {
@@ -274,7 +281,7 @@ pub async fn test_union_field_result() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -333,7 +340,7 @@ pub async fn test_union_flatten() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"
     {
         value1 {
@@ -404,7 +411,7 @@ pub async fn test_trait_object_in_union() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value { ... on ProductTrait { id } } }")
@@ -472,7 +479,7 @@ pub async fn test_union_with_oneof_object() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -494,7 +501,7 @@ pub async fn test_union_with_generic() {
         concrete(name = "MyObjString", params(String)),
         concrete(name = "MyObjInt", params(i64))
     )]
-    impl<T: Send + Sync + async_graphql::OutputType> MyObj<T> {
+    impl<T: Send + Sync + graphql_turbo::OutputType> MyObj<T> {
         async fn id(&self) -> i32 {
             10
         }
@@ -511,7 +518,7 @@ pub async fn test_union_with_generic() {
     #[derive(Union)]
     #[graphql(concrete(name = "NodeInt", params(i64)))]
     #[graphql(concrete(name = "NodeString", params(String)))]
-    enum Node<T: Send + Sync + async_graphql::OutputType> {
+    enum Node<T: Send + Sync + graphql_turbo::OutputType> {
         MyObj(MyObj<T>),
     }
 
@@ -542,7 +549,7 @@ pub async fn test_union_with_generic() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -584,7 +591,7 @@ pub async fn test_union_with_sub_generic() {
 
     #[derive(Union)]
     #[graphql(concrete(name = "NodeMyObj", params("MyObj<G>"), bounds("G: Send + Sync")))]
-    enum Node<T: Send + Sync + async_graphql::OutputType> {
+    enum Node<T: Send + Sync + graphql_turbo::OutputType> {
         Nested(MyObj2<T>),
         NotNested(T),
     }
@@ -616,7 +623,7 @@ pub async fn test_union_with_sub_generic() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -627,4 +634,31 @@ pub async fn test_union_with_sub_generic() {
     );
 
     println!("{}", schema.sdl());
+}
+
+#[test]
+fn a_concrete_union_is_a_union() {
+    #[derive(SimpleObject)]
+    struct One {
+        a: i32,
+    }
+
+    #[derive(SimpleObject)]
+    struct Two {
+        b: i32,
+    }
+
+    #[allow(dead_code)]
+    #[derive(Union)]
+    #[graphql(concrete(name = "OneOrTwo", params(Two)))]
+    enum Either<T: OutputType> {
+        One(One),
+        Other(T),
+    }
+
+    fn is_union<T: UnionType>() -> String {
+        T::type_name().into_owned()
+    }
+
+    assert_eq!(is_union::<Either<Two>>(), "OneOrTwo");
 }

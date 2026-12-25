@@ -1,0 +1,197 @@
+"""
+Any bytes, as base64 text of RFC 4648 with padding. An argument may also be URL-safe or without padding.
+"""
+scalar Bytes
+
+"""
+A date without a time, in the format of RFC 3339, such as `2024-02-29`.
+"""
+scalar Date @specifiedBy(url: "https://scalars.graphql.org/chillicream/date.html")
+
+"""
+A date and time with its offset from UTC, in the format of RFC 3339, such as `2024-02-29T12:30:00Z`.
+"""
+scalar DateTime @specifiedBy(url: "https://scalars.graphql.org/chillicream/date-time.html")
+
+"""
+A length of time in days of 24 hours, hours, minutes and seconds, in the format of ISO 8601, such as `PT1H30M`. It is not negative, and has no years or months.
+"""
+scalar Duration
+
+"""
+A film.
+"""
+type Film implements Node @audited(by: "the house") @key(fields: "id") {
+	"""
+	Its key.
+	"""
+	id: Int!
+	title: String! @deprecated(reason: "use `name`")
+	name: String! @deprecated(reason: "use `name`")
+	director: String @audited(by: "them", times: 2)
+	key: Int!
+	copies(
+		"""
+		At most.
+		"""
+		atMost: Int! = 50
+	): [Series!]!
+}
+
+input FilmBy @oneOf {
+	id: FilmId
+	title: String
+}
+
+input FilmFilter {
+	of: Kind
+	title: String! = "a \"title\""
+	number: Int! = 1
+	size: Int! = 25
+}
+
+"""
+The key of a film.
+"""
+scalar FilmId
+
+type FilmList {
+	items: [Film!]!
+	length: Minutes!
+}
+
+union Found = Film | Series
+
+"""
+A scalar that can represent any JSON value.
+"""
+scalar JSON
+
+"""
+Which films.
+"""
+enum Kind {
+	"""
+	In colour.
+	"""
+	COLOUR
+	BW @deprecated(reason: "nobody asks")
+}
+
+input Limit @oneOf {
+	first: Int
+	last: Int
+}
+
+"""
+A time of day without a date or an offset from UTC, in the format of RFC 3339, such as `12:30:00`.
+"""
+scalar LocalTime @specifiedBy(url: "https://scalars.graphql.org/chillicream/local-time.html")
+
+"""
+A whole number from -9223372036854775808 to 9223372036854775807.
+"""
+scalar Long @specifiedBy(url: "https://scalars.graphql.org/chillicream/long.html")
+
+"""
+How long a film is.
+"""
+scalar Minutes
+
+type Mutation {
+	add(times: Int! = 0): Boolean!
+}
+
+"""
+What has a key.
+"""
+interface Node {
+	"""
+	The key.
+	"""
+	key: Int!
+}
+
+enum Order {
+	UP
+	DOWN
+}
+
+"""
+Where it was filmed.
+"""
+scalar Place @specifiedBy(url: "https://example.com/place")
+
+type Query {
+	"""
+	How many there are.
+	"""
+	count(of: Kind): Int!
+	film(by: FilmBy!): Film
+	list(filter: FilmFilter): FilmList!
+	sorted(sort: Sort! = {order: DOWN, near: "here", after: 1, then: null}, limit: Limit! = {last: 5}, order: Order! = UP): [Place!]!
+	stars: Int!
+	sameFilm(by: FilmBy!): Film
+	scalars(of: ScalarsInput!): Scalars!
+	node: Node!
+	search(text: String!): [Found!]!
+}
+
+"""
+The scalars that come with the library.
+"""
+type Scalars {
+	at: DateTime!
+	day: Date!
+	time: LocalTime!
+	length: Duration!
+	size: Long!
+	key: UUID!
+	data: Bytes!
+	more: JSON
+}
+
+"""
+The scalars that come with the library.
+"""
+input ScalarsInput {
+	at: DateTime!
+	day: Date!
+	time: LocalTime!
+	length: Duration!
+	size: Long! = 1099511627776
+	key: UUID!
+	data: Bytes!
+	more: JSON
+}
+
+type Series implements Node {
+	id: Int!
+	of: Kind!
+	key: Int!
+}
+
+"""
+How films are sorted.
+"""
+input Sort {
+	order: Order!
+	near: Place! = "somewhere"
+	after: FilmId! = 3
+	then: Sort
+}
+
+"""
+An identifier of 128 bits, in the format of RFC 9562, such as `f81d4fae-7dec-11d0-a765-00a0c91e6bf6`.
+"""
+scalar UUID @specifiedBy(url: "https://scalars.graphql.org/chillicream/uuid.html")
+
+directive @audited(by: String!, times: Int) on FIELD_DEFINITION | OBJECT
+"""
+Says it louder.
+"""
+directive @loud(times: Int! = 2) on FIELD
+extend schema @link(
+	url: "https://specs.apollo.dev/federation/v2.5",
+	import: ["@key", "@tag", "@shareable", "@inaccessible", "@override", "@external", "@provides", "@requires", "@composeDirective", "@interfaceObject", "@requiresScopes"]
+)

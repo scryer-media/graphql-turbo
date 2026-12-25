@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use crate::{
     Upload,
     dynamic::{Enum, InputObject, Interface, Object, Scalar, SchemaError, Subscription, Union},
@@ -49,24 +52,6 @@ impl Type {
     }
 
     #[inline]
-    pub(crate) fn as_interface(&self) -> Option<&Interface> {
-        if let Type::Interface(interface) = self {
-            Some(interface)
-        } else {
-            None
-        }
-    }
-
-    #[inline]
-    pub(crate) fn as_input_object(&self) -> Option<&InputObject> {
-        if let Type::InputObject(obj) = self {
-            Some(obj)
-        } else {
-            None
-        }
-    }
-
-    #[inline]
     pub(crate) fn as_subscription(&self) -> Option<&Subscription> {
         if let Type::Subscription(subscription) = self {
             Some(subscription)
@@ -75,35 +60,12 @@ impl Type {
         }
     }
 
-    pub(crate) fn is_output_type(&self) -> bool {
-        match self {
-            Type::Scalar(_) => true,
-            Type::Object(_) => true,
-            Type::InputObject(_) => false,
-            Type::Enum(_) => true,
-            Type::Interface(_) => true,
-            Type::Union(_) => true,
-            Type::Subscription(_) => false,
-            Type::Upload => false,
-        }
-    }
-
-    pub(crate) fn is_input_type(&self) -> bool {
-        match self {
-            Type::Scalar(_) => true,
-            Type::Object(_) => false,
-            Type::InputObject(_) => true,
-            Type::Enum(_) => true,
-            Type::Interface(_) => false,
-            Type::Union(_) => false,
-            Type::Subscription(_) => false,
-            Type::Upload => true,
-        }
-    }
-
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
         if registry.types.contains_key(self.name()) {
-            return Err(format!("Type \"{0}\" already exists", self.name()).into());
+            return Err(SchemaError::DuplicateType {
+                name: self.name().to_string(),
+                rust_types: None,
+            });
         }
 
         match self {

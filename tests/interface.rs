@@ -1,8 +1,14 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_interface_simple_object() {
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     struct MyObj {
         id: i32,
         title: String,
@@ -34,7 +40,7 @@ pub async fn test_interface_simple_object() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -48,6 +54,7 @@ pub async fn test_interface_simple_object() {
 #[tokio::test]
 pub async fn test_interface_simple_object2() {
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     struct MyObj {
         id: i32,
         title: String,
@@ -79,7 +86,7 @@ pub async fn test_interface_simple_object2() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -132,7 +139,8 @@ pub async fn test_multiple_interfaces() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<InterfaceA>() // `InterfaceA` is not directly referenced, so manual registration is required.
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
             myObj {
                ... on InterfaceA {
@@ -210,7 +218,8 @@ pub async fn test_multiple_objects_in_multiple_interfaces() {
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .register_output_type::<InterfaceB>() // `InterfaceB` is not directly referenced, so manual registration is required.
-        .finish();
+        .finish()
+        .unwrap();
     let query = r#"{
              myObj {
                 ... on InterfaceA {
@@ -244,7 +253,7 @@ pub async fn test_interface_field_result() {
 
     #[Object]
     impl MyObj {
-        async fn value(&self) -> FieldResult<i32> {
+        async fn value(&self) -> Result<i32> {
             Ok(10)
         }
     }
@@ -271,7 +280,7 @@ pub async fn test_interface_field_result() {
                 }
             }
         }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -321,7 +330,7 @@ pub async fn test_interface_field_method() {
     }
 
     let query = "{ test { created_at } }";
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -384,7 +393,7 @@ pub async fn test_interface_implement_other_interface() {
             organization { id }
         }
     "#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -458,7 +467,7 @@ pub async fn test_issue_330() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ book { number { number } } }")
@@ -477,6 +486,7 @@ pub async fn test_issue_330() {
 #[tokio::test]
 pub async fn test_interface_with_oneof_object() {
     #[derive(SimpleObject, InputObject)]
+    #[graphql(getters)]
     #[graphql(input_name = "MyObjAInput")]
     struct MyObjA {
         id: i32,
@@ -484,6 +494,7 @@ pub async fn test_interface_with_oneof_object() {
     }
 
     #[derive(SimpleObject, InputObject)]
+    #[graphql(getters)]
     #[graphql(input_name = "MyObjBInput")]
     struct MyObjB {
         id: i32,
@@ -506,7 +517,7 @@ pub async fn test_interface_with_oneof_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query_a = r#"{
             node(input: { myObjA: { id: 10, titleA: "abc" } }) {
                 id
@@ -597,7 +608,7 @@ pub async fn test_interface_generic_with_where_clause() {
             value
         }
     }"#;
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema.execute(query).await.into_result().unwrap().data,
         value!({
@@ -611,10 +622,11 @@ pub async fn test_interface_generic_with_where_clause() {
 /// Module docs
 #[deny(missing_docs)]
 pub mod test_interface_docs {
-    use async_graphql::*;
+    use graphql_turbo::*;
 
     /// Some object
     #[derive(SimpleObject)]
+    #[graphql(getters)]
     pub struct MyObj {
         id: i32,
         title: String,

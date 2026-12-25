@@ -1,11 +1,14 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::collections::HashMap;
 
-use async_graphql::{
+use criterion::{Criterion, criterion_group, criterion_main};
+use graphql_turbo::{
     Context, Enum, Error, Interface, Object, OutputType, Result,
     connection::{Connection, Edge, query},
     *,
 };
-use criterion::{Criterion, criterion_group, criterion_main};
 use slab::Slab;
 
 pub struct StarWarsChar {
@@ -26,7 +29,7 @@ pub struct StarWars {
 }
 
 impl StarWars {
-    #[allow(clippy::new_without_default)]
+    #[expect(clippy::new_without_default, reason = "it is only made once, by name")]
     pub fn new() -> Self {
         let mut chars = Slab::new();
 
@@ -432,7 +435,8 @@ fn criterion_benchmark(c: &mut Criterion) {
     c.bench_function("Static Schema", |b| {
         let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
             .data(StarWars::new())
-            .finish();
+            .finish()
+            .unwrap();
         b.to_async(tokio::runtime::Runtime::new().unwrap())
             .iter(|| async {
                 schema.execute(Q).await.into_result().unwrap();

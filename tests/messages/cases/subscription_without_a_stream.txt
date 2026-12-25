@@ -1,0 +1,5 @@
+async fn ticks(&self) -> i32 { @ i32
+
+`i32` is no stream
+the resolver of a subscription returns a stream
+return `impl Stream<Item = i32>` for events of this type

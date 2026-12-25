@@ -1,22 +1,49 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{
     any::Any,
+    borrow::Cow,
     collections::BTreeMap,
-    fmt::{self, Debug, Display, Formatter},
+    fmt::{self, Debug, Display, Formatter, Write},
     marker::PhantomData,
+    ops::Range,
     sync::Arc,
 };
 
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+#[cfg(feature = "resolvers")]
+use graphql_turbo_value::json;
+use serde_core::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{Error as DeError, Unexpected, Visitor},
+    ser::SerializeStruct,
+};
 
-use crate::{InputType, Pos, Value, parser};
+#[cfg(feature = "resolvers")]
+use crate::members::read_members;
+use crate::{ErrorCode, InputType, Pos, UploadError, Value, members::transparent, parser};
+
+#[cfg(feature = "resolvers")]
+mod request;
+
+#[cfg(all(feature = "resolvers", feature = "multipart"))]
+pub use request::MultipartError;
+#[cfg(feature = "resolvers")]
+pub use request::ParseRequestError;
 
 /// Extensions to the error.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ErrorExtensionValues(BTreeMap<String, Value>);
 
+transparent!(ErrorExtensionValues);
+
 impl ErrorExtensionValues {
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Set an extension value.
     pub fn set(&mut self, name: impl AsRef<str>, value: impl Into<Value>) {
         self.0.insert(name.as_ref().to_string(), value.into());
@@ -31,38 +58,213 @@ impl ErrorExtensionValues {
     pub fn get(&self, name: impl AsRef<str>) -> Option<&Value> {
         self.0.get(name.as_ref())
     }
+
+    /// Iterate over the extension values.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.0.iter()
+    }
+}
+
+impl<K: Into<String>, V: Into<Value>> FromIterator<(K, V)> for ErrorExtensionValues {
+    fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
+        Self(
+            iter.into_iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+        )
+    }
+}
+
+impl IntoIterator for ErrorExtensionValues {
+    type Item = (String, Value);
+    type IntoIter = std::collections::btree_map::IntoIter<String, Value>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+/// What most errors have little of. It is behind one pointer, because the results
+/// that errors are in are returned from every resolver.
+#[derive(Clone, Default)]
+struct Detail {
+    source: Option<Arc<dyn Any + Send + Sync>>,
+    locations: Vec<Pos>,
+    path: Vec<PathSegment>,
+    extensions: ErrorExtensionValues,
+    shown: Shown,
+}
+
+/// The bytes of a message that show a value of the request, if it does. For a
+/// value that turns out to be secret.
+pub(crate) type Shown = Option<Range<usize>>;
+
+/// Why a value was refused.
+pub(crate) struct Reason {
+    pub(crate) text: String,
+    pub(crate) shown: Shown,
+}
+
+/// What stands for a value that is secret.
+pub(crate) const SECRET: &str = "<secret>";
+
+/// Takes the value out of an error about it. The message is not changed if it is
+/// another one by now.
+pub(crate) fn hide_value(
+    message: &mut String,
+    shown: &mut Shown,
+    extensions: &mut ErrorExtensionValues,
+) {
+    if let Some(range) = shown.take()
+        && message.get(range.clone()).is_some()
+    {
+        message.replace_range(range, SECRET);
+    }
+    extensions.unset("actual");
+}
+
+/// The [`Detail`] of an error, if it has any.
+#[derive(Clone, Default)]
+struct Details(Option<Box<Detail>>);
+
+impl Details {
+    fn get(&self) -> &Detail {
+        static NONE: Detail = Detail {
+            source: None,
+            locations: Vec::new(),
+            path: Vec::new(),
+            extensions: ErrorExtensionValues(BTreeMap::new()),
+            shown: None,
+        };
+        self.0.as_deref().unwrap_or(&NONE)
+    }
+
+    fn get_mut(&mut self) -> &mut Detail {
+        self.0.get_or_insert_default()
+    }
+
+    fn source<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.get().source.as_ref()?.downcast_ref()
+    }
+}
+
+/// What is written for the extensions of an error: its code, unless they have
+/// one already, and then all of them.
+fn written_extensions(
+    code: Option<ErrorCode>,
+    extensions: &ErrorExtensionValues,
+) -> impl Iterator<Item = (&str, Cow<'_, Value>)> {
+    code.filter(|_| !extensions.0.contains_key("code"))
+        .map(|code| ("code", Cow::Owned(code.into())))
+        .into_iter()
+        .chain(
+            extensions
+                .iter()
+                .map(|(name, value)| (name.as_str(), Cow::Borrowed(value))),
+        )
+}
+
+fn sent_extensions(
+    code: Option<ErrorCode>,
+    extensions: &ErrorExtensionValues,
+) -> ErrorExtensionValues {
+    let mut sent = extensions.clone();
+    if let Some(code) = code.filter(|_| !sent.0.contains_key("code")) {
+        sent.0.insert("code".to_string(), code.into());
+    }
+    sent
+}
+
+/// The extensions of an error, as they are written.
+struct Extensions<'a>(Option<ErrorCode>, &'a ErrorExtensionValues);
+
+impl Serialize for Extensions<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(written_extensions(self.0, self.1))
+    }
+}
+
+/// Takes the code of this library out of the extensions, if they have one.
+fn take_code(extensions: &mut ErrorExtensionValues) -> Option<ErrorCode> {
+    let code = match extensions.get("code") {
+        Some(Value::String(code)) => ErrorCode::from_wire(code)?,
+        _ => return None,
+    };
+    extensions.unset("code");
+    Some(code)
+}
+
+/// The `code` that is sent.
+fn sent_code(code: Option<ErrorCode>, extensions: &ErrorExtensionValues) -> Option<&str> {
+    match extensions.get("code") {
+        Some(Value::String(code)) => Some(code),
+        Some(_) => None,
+        None => code.map(ErrorCode::as_str),
+    }
 }
 
 /// An error in a GraphQL server.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct ServerError {
     /// An explanatory message of the error.
     pub message: String,
-    /// The source of the error.
-    #[serde(skip)]
-    pub source: Option<Arc<dyn Any + Send + Sync>>,
-    /// Where the error occurred.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub locations: Vec<Pos>,
-    /// If the error occurred in a resolver, the path to the error.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub path: Vec<PathSegment>,
-    /// Extensions to the error.
-    #[serde(skip_serializing_if = "error_extensions_is_empty", default)]
-    pub extensions: Option<ErrorExtensionValues>,
+    /// What went wrong, for a client to decide on. It is written as `code` into
+    /// the extensions, unless they have a `code` of their own.
+    pub code: Option<ErrorCode>,
+    details: Details,
 }
 
-fn error_extensions_is_empty(values: &Option<ErrorExtensionValues>) -> bool {
-    values.as_ref().is_none_or(|values| values.0.is_empty())
+impl Serialize for ServerError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut error = serializer.serialize_struct("ServerError", 4)?;
+        error.serialize_field("message", &self.message)?;
+        if !self.locations().is_empty() {
+            error.serialize_field("locations", self.locations())?;
+        }
+        if !self.path().is_empty() {
+            error.serialize_field("path", self.path())?;
+        }
+        if has_extensions(self.code, self.extensions()) {
+            error.serialize_field("extensions", &Extensions(self.code, self.extensions()))?;
+        }
+        error.end()
+    }
+}
+
+#[cfg(feature = "resolvers")]
+impl<'de> Deserialize<'de> for ServerError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = read_members!(deserializer, "an error", {
+            message = "message": String,
+            locations = "locations": Vec<Pos>,
+            path = "path": Vec<PathSegment>,
+            extensions = "extensions": Option<ErrorExtensionValues>,
+        })?;
+        let Some(message) = fields.message else {
+            return Err(DeError::missing_field("message"));
+        };
+        let mut extensions = fields.extensions.flatten().unwrap_or_default();
+        let mut err = Self::new(message, None);
+        err.code = take_code(&mut extensions);
+        Ok(err
+            .with_locations(fields.locations.unwrap_or_default())
+            .with_path(fields.path.unwrap_or_default())
+            .with_extensions(extensions))
+    }
+}
+
+fn has_extensions(code: Option<ErrorCode>, extensions: &ErrorExtensionValues) -> bool {
+    code.is_some() || !extensions.is_empty()
 }
 
 impl Debug for ServerError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerError")
             .field("message", &self.message)
-            .field("locations", &self.locations)
-            .field("path", &self.path)
-            .field("extensions", &self.extensions)
+            .field("code", &self.code)
+            .field("locations", &self.locations())
+            .field("path", &self.path())
+            .field("extensions", self.extensions())
             .finish()
     }
 }
@@ -70,21 +272,175 @@ impl Debug for ServerError {
 impl PartialEq for ServerError {
     fn eq(&self, other: &Self) -> bool {
         self.message.eq(&other.message)
-            && self.locations.eq(&other.locations)
-            && self.path.eq(&other.path)
-            && self.extensions.eq(&other.extensions)
+            && self.code == other.code
+            && self.locations().eq(other.locations())
+            && self.path().eq(other.path())
+            && self.extensions().eq(other.extensions())
     }
 }
 
 impl ServerError {
-    /// Create a new server error with the message.
+    /// Writes the error as JSON, the same text as serializing it gives.
+    #[cfg(feature = "resolvers")]
+    pub(crate) fn write_json(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(b"{\"message\":");
+        json::write_str(out, &self.message);
+        if !self.locations().is_empty() {
+            out.extend_from_slice(b",\"locations\":");
+            json::write_list(out, self.locations(), |out, pos| {
+                out.extend_from_slice(b"{\"line\":");
+                json::write_uint(out, pos.line as u64);
+                out.extend_from_slice(b",\"column\":");
+                json::write_uint(out, pos.column as u64);
+                out.push(b'}');
+            });
+        }
+        if !self.path().is_empty() {
+            out.extend_from_slice(b",\"path\":");
+            json::write_list(out, self.path(), |out, segment| match segment {
+                PathSegment::Field(name) => json::write_str(out, name),
+                PathSegment::Index(idx) => json::write_uint(out, *idx as u64),
+            });
+        }
+        if has_extensions(self.code, self.extensions()) {
+            out.extend_from_slice(b",\"extensions\":{");
+            for (idx, (name, value)) in written_extensions(self.code, self.extensions()).enumerate()
+            {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                json::write_str(out, name);
+                out.push(b':');
+                value.write_json(out);
+            }
+            out.push(b'}');
+        }
+        out.push(b'}');
+    }
+
+    /// Create a new server error with the message, and without a code.
     pub fn new(message: impl Into<String>, pos: Option<Pos>) -> Self {
         Self {
             message: message.into(),
-            source: None,
-            locations: pos.map(|pos| vec![pos]).unwrap_or_default(),
-            path: Vec::new(),
-            extensions: None,
+            code: None,
+            details: Details::default(),
+        }
+        .with_locations(pos.map_or_else(Vec::new, |pos| vec![pos]))
+    }
+
+    /// Create a new server error with a code and the message.
+    pub fn coded(code: ErrorCode, message: impl Into<String>, pos: Option<Pos>) -> Self {
+        Self {
+            code: Some(code),
+            ..Self::new(message, pos)
+        }
+    }
+
+    /// The `code` that is sent in the extensions: the one that is set there, or
+    /// else [`ServerError::code`].
+    ///
+    /// This is how a server reads the code of an error. The field
+    /// [`code`](Self::code) has only codes of this library, and
+    /// [`extensions`](Self::extensions) only what was set there.
+    #[must_use]
+    pub fn sent_code(&self) -> Option<&str> {
+        sent_code(self.code, self.extensions())
+    }
+
+    /// All extensions as they are sent, with the `code` that
+    /// [`sent_code`](Self::sent_code) returns. A server that passes an error on
+    /// in a format of its own reads these.
+    #[must_use]
+    pub fn sent_extensions(&self) -> ErrorExtensionValues {
+        sent_extensions(self.code, self.extensions())
+    }
+
+    /// Where the error occurred in the document.
+    #[must_use]
+    pub fn locations(&self) -> &[Pos] {
+        &self.details.get().locations
+    }
+
+    /// The path to the field that the error is about, if a resolver caused it or
+    /// what it returned.
+    #[must_use]
+    pub fn path(&self) -> &[PathSegment] {
+        &self.details.get().path
+    }
+
+    /// The extensions of the error, without the [`code`](Self::code).
+    #[must_use]
+    pub fn extensions(&self) -> &ErrorExtensionValues {
+        &self.details.get().extensions
+    }
+
+    /// The extensions of the error, to change them.
+    pub fn extensions_mut(&mut self) -> &mut ErrorExtensionValues {
+        &mut self.details.get_mut().extensions
+    }
+
+    /// Sets the code.
+    #[must_use]
+    pub fn with_code(mut self, code: ErrorCode) -> Self {
+        self.code = Some(code);
+        self
+    }
+
+    /// Sets the source, which [`source`](Self::source) returns. It is not sent.
+    #[must_use]
+    pub fn with_source(mut self, source: impl Any + Send + Sync) -> Self {
+        self.details.get_mut().source = Some(Arc::new(source));
+        self
+    }
+
+    /// Sets all of the extensions, in place of those it has.
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: ErrorExtensionValues) -> Self {
+        if !extensions.is_empty() || !self.extensions().is_empty() {
+            self.details.get_mut().extensions = extensions;
+        }
+        self
+    }
+
+    /// Sets where the error occurred.
+    #[must_use]
+    pub fn with_locations(mut self, locations: Vec<Pos>) -> Self {
+        if !locations.is_empty() || !self.locations().is_empty() {
+            self.details.get_mut().locations = locations;
+        }
+        self
+    }
+
+    /// Sets the path to the field that the error is about.
+    #[must_use]
+    pub fn with_path(mut self, path: Vec<PathSegment>) -> Self {
+        if !path.is_empty() || !self.path().is_empty() {
+            self.details.get_mut().path = path;
+        }
+        self
+    }
+
+    /// Set an extension value.
+    #[must_use]
+    pub fn with_extension(mut self, name: impl AsRef<str>, value: impl Into<Value>) -> Self {
+        self.extensions_mut().set(name, value);
+        self
+    }
+
+    /// Takes the value of an argument that is secret out of the error about it.
+    #[doc(hidden)]
+    pub fn hide_value(&mut self) {
+        let detail = self.details.get_mut();
+        hide_value(&mut self.message, &mut detail.shown, &mut detail.extensions);
+    }
+
+    /// Sets the `limit` that something is past, and the `actual` value where it
+    /// is known.
+    pub(crate) fn with_limit(self, limit: usize, actual: Option<usize>) -> Self {
+        let err = self.with_extension("limit", limit);
+        match actual {
+            Some(actual) => err.with_extension("actual", actual),
+            None => err,
         }
     }
 
@@ -95,7 +451,7 @@ impl ServerError {
     /// ```rust
     /// use std::io::ErrorKind;
     ///
-    /// use async_graphql::*;
+    /// use graphql_turbo::*;
     ///
     /// struct Query;
     ///
@@ -106,7 +462,7 @@ impl ServerError {
     ///     }
     /// }
     ///
-    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     ///
     /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
     /// let err = schema
@@ -119,13 +475,7 @@ impl ServerError {
     /// # });
     /// ```
     pub fn source<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.source.as_ref().map(|err| err.downcast_ref()).flatten()
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_path(self, path: Vec<PathSegment>) -> Self {
-        Self { path, ..self }
+        self.details.source()
     }
 }
 
@@ -135,6 +485,8 @@ impl Display for ServerError {
     }
 }
 
+impl std::error::Error for ServerError {}
+
 impl From<ServerError> for Vec<ServerError> {
     fn from(single: ServerError) -> Self {
         vec![single]
@@ -143,13 +495,8 @@ impl From<ServerError> for Vec<ServerError> {
 
 impl From<parser::Error> for ServerError {
     fn from(e: parser::Error) -> Self {
-        Self {
-            message: e.to_string(),
-            source: None,
-            locations: e.positions().collect(),
-            path: Vec::new(),
-            extensions: None,
-        }
+        Self::coded(ErrorCode::ParseFailed, e.to_string(), None)
+            .with_locations(e.positions().collect())
     }
 }
 
@@ -157,13 +504,57 @@ impl From<parser::Error> for ServerError {
 ///
 /// This is like [`QueryPathSegment`](enum.QueryPathSegment.html), but owned and
 /// used as a part of errors instead of during execution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathSegment {
     /// A field in an object.
     Field(String),
     /// An index in a list.
     Index(usize),
+}
+
+impl Serialize for PathSegment {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Field(name) => serializer.serialize_str(name),
+            Self::Index(index) => index.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PathSegment {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Segment;
+
+        impl Visitor<'_> for Segment {
+            type Value = PathSegment;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("a name or an index")
+            }
+
+            fn visit_str<E: DeError>(self, name: &str) -> Result<PathSegment, E> {
+                Ok(PathSegment::Field(name.to_string()))
+            }
+
+            fn visit_string<E: DeError>(self, name: String) -> Result<PathSegment, E> {
+                Ok(PathSegment::Field(name))
+            }
+
+            fn visit_u64<E: DeError>(self, index: u64) -> Result<PathSegment, E> {
+                let index = usize::try_from(index)
+                    .map_err(|_| E::invalid_value(Unexpected::Unsigned(index), &self))?;
+                Ok(PathSegment::Index(index))
+            }
+
+            fn visit_i64<E: DeError>(self, index: i64) -> Result<PathSegment, E> {
+                let index = usize::try_from(index)
+                    .map_err(|_| E::invalid_value(Unexpected::Signed(index), &self))?;
+                Ok(PathSegment::Index(index))
+            }
+        }
+
+        deserializer.deserialize_any(Segment)
+    }
 }
 
 /// Alias for `Result<T, ServerError>`.
@@ -175,31 +566,152 @@ pub type ServerResult<T> = std::result::Result<T, ServerError>;
 /// regular error.
 #[derive(Debug)]
 pub struct InputValueError<T> {
-    message: String,
-    extensions: Option<ErrorExtensionValues>,
+    pub(crate) parts: Box<InputErrorParts>,
     phantom: PhantomData<T>,
 }
 
-impl<T: InputType> InputValueError<T> {
-    fn new(message: String, extensions: Option<ErrorExtensionValues>) -> Self {
-        Self {
+/// What an [`InputValueError`] holds. Behind one pointer, because results with
+/// such an error are passed along in code that is compiled for every type.
+#[derive(Debug)]
+pub struct InputErrorParts {
+    message: String,
+    /// Where in the message it says why. From there to the end, unless it says
+    /// no more than which type was expected.
+    reason: Option<usize>,
+    code: ErrorCode,
+    extensions: ErrorExtensionValues,
+    shown: Shown,
+    /// The way to the wrong part of the value, which begins with the last step.
+    path: Vec<PathSegment>,
+}
+
+impl InputErrorParts {
+    pub(crate) fn new(message: String, reason: Option<usize>) -> Box<Self> {
+        Box::new(Self {
             message,
-            extensions,
+            reason,
+            code: ErrorCode::BadUserInput,
+            extensions: ErrorExtensionValues::default(),
+            shown: None,
+            path: Vec::new(),
+        })
+    }
+
+    /// Adds the step before those that are in the path.
+    pub(crate) fn push_step(&mut self, step: PathSegment) {
+        self.path.push(step);
+    }
+
+    pub(crate) fn hide_value(&mut self) {
+        hide_value(&mut self.message, &mut self.shown, &mut self.extensions);
+    }
+
+    pub(crate) fn expected_type(type_name: fn() -> Cow<'static, str>, actual: Value) -> Box<Self> {
+        expected_type(&type_name(), actual)
+    }
+
+    pub(crate) fn expected(type_name: Cow<'static, str>, actual: Value) -> Box<Self> {
+        expected_type(&type_name, actual)
+    }
+
+    #[cfg(feature = "regex")]
+    pub(crate) fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<Self> {
+        custom(&type_name, msg)
+    }
+
+    /// Like [`custom`](Self::custom), for a message with `value` in the middle.
+    pub(crate) fn about(
+        type_name: &dyn Fn() -> Cow<'static, str>,
+        before: &dyn Display,
+        value: &dyn Display,
+        after: &dyn Display,
+    ) -> Box<Self> {
+        let mut parts = custom(type_name, before);
+        parts.show(value, after);
+        parts
+    }
+
+    /// Goes on with the message.
+    fn show(&mut self, value: &dyn Display, after: &dyn Display) {
+        let start = self.message.len();
+        // A `Display` that fails leaves the message short.
+        let _ = write!(self.message, "{value}");
+        self.shown = Some(start..self.message.len());
+        let _ = write!(self.message, "{after}");
+    }
+
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
+    pub(crate) fn set_code(&mut self, code: ErrorCode) {
+        self.code = code;
+    }
+
+    pub(crate) fn set_extension(&mut self, name: &str, value: Value) {
+        self.extensions.set(name, value);
+    }
+
+    /// Why the value was refused, if it says that, and the extensions.
+    pub(crate) fn into_reason(self) -> (Option<Reason>, ErrorExtensionValues) {
+        let reason = self.reason.and_then(|at| {
+            let text = self.message.get(at..)?.to_owned();
+            let shown = self
+                .shown
+                .and_then(|shown| Some(shown.start.checked_sub(at)?..shown.end.checked_sub(at)?));
+            Some(Reason { text, shown })
+        });
+        (reason, self.extensions)
+    }
+
+    pub(crate) fn propagated(
+        self: Box<Self>,
+        from: Cow<'static, str>,
+        to: Cow<'static, str>,
+    ) -> Box<Self> {
+        propagated(self, from, to)
+    }
+}
+
+/// Adds the type `to` to the message of an error of the type `from`. Not
+/// generic, so it is compiled once rather than once per pair of types.
+#[inline(never)]
+fn propagated(
+    mut parts: Box<InputErrorParts>,
+    from: Cow<'static, str>,
+    to: Cow<'static, str>,
+) -> Box<InputErrorParts> {
+    if from != to {
+        parts.message = format!(r#"{} (occurred while parsing "{}")"#, parts.message, to);
+    }
+    parts
+}
+
+impl<T> InputValueError<T> {
+    pub(crate) fn from_parts(parts: Box<InputErrorParts>) -> Self {
+        Self {
+            parts,
             phantom: PhantomData,
         }
     }
 
+    /// An error that says why, and not of which type.
+    pub(crate) fn refused(reason: &dyn Display) -> Self {
+        Self::from_parts(InputErrorParts::new(reason.to_string(), Some(0)))
+    }
+
+    /// The same error for a type with the same name.
+    pub(crate) fn retyped<U>(self) -> InputValueError<U> {
+        InputValueError::from_parts(self.parts)
+    }
+}
+
+impl<T: InputType> InputValueError<T> {
     /// The expected input type did not match the actual input type.
     #[must_use]
     pub fn expected_type(actual: Value) -> Self {
-        Self::new(
-            format!(
-                r#"Expected input type "{}", found {}."#,
-                T::type_name(),
-                actual
-            ),
-            None,
-        )
+        Self::from_parts(InputErrorParts::expected_type(T::type_name, actual))
     }
 
     /// A custom error message.
@@ -208,42 +720,106 @@ impl<T: InputType> InputValueError<T> {
     /// you use the `?` operator.
     #[must_use]
     pub fn custom(msg: impl Display) -> Self {
-        Self::new(
-            format!(r#"Failed to parse "{}": {}"#, T::type_name(), msg),
-            None,
-        )
+        Self::from_parts(custom(&T::type_name, &msg))
     }
 
     /// Propagate the error message to a different type.
     pub fn propagate<U: InputType>(self) -> InputValueError<U> {
-        if T::type_name() != U::type_name() {
-            InputValueError::new(
-                format!(
-                    r#"{} (occurred while parsing "{}")"#,
-                    self.message,
-                    U::type_name()
-                ),
-                self.extensions,
-            )
-        } else {
-            InputValueError::new(self.message, self.extensions)
-        }
+        InputValueError::from_parts(propagated(self.parts, T::type_name(), U::type_name()))
     }
 
     /// Set an extension value.
     pub fn with_extension(mut self, name: impl AsRef<str>, value: impl Into<Value>) -> Self {
-        self.extensions
-            .get_or_insert_with(ErrorExtensionValues::default)
-            .set(name, value);
+        self.parts.extensions.set(name, value);
         self
     }
 
     /// Convert the error into a server error.
     pub fn into_server_error(self, pos: Pos) -> ServerError {
-        let mut err = ServerError::new(self.message, Some(pos));
-        err.extensions = self.extensions;
-        err
+        input_server_error(*self.parts, pos)
     }
+
+    /// Says which item of `list` it is about.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn at_item<L: InputType>(mut self, _list: &L, index: usize) -> Self {
+        if L::HAS_ORDER {
+            self.parts.set_extension("index", index.into());
+            self.parts.push_step(PathSegment::Index(index));
+        }
+        self
+    }
+
+    /// Says which field of an input object it is about.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn at_field(mut self, name: &str) -> Self {
+        self.parts.push_step(PathSegment::Field(name.to_owned()));
+        self
+    }
+
+    /// Takes the value out of the error, which is about one that is secret.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn hide_value(mut self) -> Self {
+        self.parts.hide_value();
+        self
+    }
+
+    /// The same, if the type of the value says that it is secret.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn hide_if_secret<V: InputType>(self, _value: &V) -> Self {
+        if V::TYPE_REF.is_secret() {
+            self.hide_value()
+        } else {
+            self
+        }
+    }
+}
+
+// The bodies of `InputValueError`'s constructors, outside the generic impl so
+// they are compiled once rather than once per input type (and per message type).
+
+#[inline(never)]
+fn expected_type(type_name: &str, actual: Value) -> Box<InputErrorParts> {
+    let message = format!(r#"Expected input type "{}", found "#, type_name);
+    let mut parts = InputErrorParts::new(message, None);
+    parts.show(&crate::echo(&actual), &".");
+    parts
+}
+
+#[inline(never)]
+fn custom(type_name: &dyn Fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputErrorParts> {
+    let mut message = format!(r#"Failed to parse "{}": "#, type_name());
+    let reason = message.len();
+    // A `Display` that fails leaves the message short.
+    let _ = write!(message, "{msg}");
+    InputErrorParts::new(message, Some(reason))
+}
+
+#[inline(never)]
+pub(crate) fn input_server_error(parts: InputErrorParts, pos: Pos) -> ServerError {
+    let InputErrorParts {
+        message,
+        code,
+        mut extensions,
+        shown,
+        path,
+        ..
+    } = parts;
+    if !path.is_empty() && extensions.get("path").is_none() {
+        let steps = path.into_iter().rev().map(|step| match step {
+            PathSegment::Field(name) => Value::from(name),
+            PathSegment::Index(index) => Value::from(index),
+        });
+        extensions.set("path", Value::List(steps.collect()));
+    }
+    let mut err = ServerError::coded(code, message, Some(pos)).with_extensions(extensions);
+    if shown.is_some() {
+        err.details.get_mut().shown = shown;
+    }
+    err
 }
 
 impl<T: InputType, E: Display> From<E> for InputValueError<T> {
@@ -256,30 +832,46 @@ impl<T: InputType, E: Display> From<E> for InputValueError<T> {
 pub type InputValueResult<T> = Result<T, InputValueError<T>>;
 
 /// An error with a message and optional extensions.
-#[derive(Clone, Serialize)]
+///
+/// Everything that implements `Display` becomes one with `?`. For this reason it
+/// does not implement `Display` itself: the text is in
+/// [`message`](Self::message).
+#[derive(Clone)]
 pub struct Error {
     /// The error message.
     pub message: String,
-    /// The source of the error.
-    #[serde(skip)]
-    pub source: Option<Arc<dyn Any + Send + Sync>>,
-    /// Extensions to the error.
-    #[serde(skip_serializing_if = "error_extensions_is_empty")]
-    pub extensions: Option<ErrorExtensionValues>,
+    /// What went wrong, for a client to decide on. It is written as `code` into
+    /// the extensions, unless they have a `code` of their own.
+    pub code: Option<ErrorCode>,
+    details: Details,
+}
+
+impl Serialize for Error {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut error = serializer.serialize_struct("Error", 2)?;
+        error.serialize_field("message", &self.message)?;
+        if has_extensions(self.code, self.extensions()) {
+            error.serialize_field("extensions", &Extensions(self.code, self.extensions()))?;
+        }
+        error.end()
+    }
 }
 
 impl Debug for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("Error")
             .field("message", &self.message)
-            .field("extensions", &self.extensions)
+            .field("code", &self.code)
+            .field("extensions", self.extensions())
             .finish()
     }
 }
 
 impl PartialEq for Error {
     fn eq(&self, other: &Self) -> bool {
-        self.message.eq(&other.message) && self.extensions.eq(&other.extensions)
+        self.message.eq(&other.message)
+            && self.code == other.code
+            && self.extensions().eq(other.extensions())
     }
 }
 
@@ -288,109 +880,126 @@ impl Error {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
-            source: None,
-            extensions: None,
+            code: None,
+            details: Details::default(),
         }
+    }
+
+    /// Create an error with a code and the given error message.
+    pub fn coded(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code: Some(code),
+            ..Self::new(message)
+        }
+    }
+
+    /// The error of a source, compiled once for all of them.
+    fn of_source(message: String, source: Arc<dyn Any + Send + Sync>) -> Self {
+        let mut err = Self::new(message);
+        err.code = source.downcast_ref().map(UploadError::code);
+        err.details.get_mut().source = Some(source);
+        err
+    }
+
+    /// The `code` that is sent in the extensions: the one that is set there, or
+    /// else [`Error::code`].
+    ///
+    /// This is how a server reads the code of an error. The field
+    /// [`code`](Self::code) has only codes of this library, and
+    /// [`extensions`](Self::extensions) only what was set there.
+    #[must_use]
+    pub fn sent_code(&self) -> Option<&str> {
+        sent_code(self.code, self.extensions())
+    }
+
+    /// All extensions as they are sent, with the `code` that
+    /// [`sent_code`](Self::sent_code) returns. A server that passes an error on
+    /// in a format of its own reads these.
+    #[must_use]
+    pub fn sent_extensions(&self) -> ErrorExtensionValues {
+        sent_extensions(self.code, self.extensions())
+    }
+
+    /// The source of the error, if it has one of this type.
+    #[must_use]
+    pub fn source<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.details.source()
+    }
+
+    /// The extensions of the error, without the [`code`](Self::code).
+    #[must_use]
+    pub fn extensions(&self) -> &ErrorExtensionValues {
+        &self.details.get().extensions
+    }
+
+    /// The extensions of the error, to change them.
+    pub fn extensions_mut(&mut self) -> &mut ErrorExtensionValues {
+        &mut self.details.get_mut().extensions
+    }
+
+    /// Sets the code.
+    #[must_use]
+    pub fn with_code(mut self, code: ErrorCode) -> Self {
+        self.code = Some(code);
+        self
+    }
+
+    /// Sets the source, which [`source`](Self::source) returns. It is not sent.
+    #[must_use]
+    pub fn with_source(mut self, source: impl Any + Send + Sync) -> Self {
+        self.details.get_mut().source = Some(Arc::new(source));
+        self
+    }
+
+    /// Sets all of the extensions, in place of those it has.
+    #[must_use]
+    pub fn with_extensions(mut self, extensions: ErrorExtensionValues) -> Self {
+        if !extensions.is_empty() || !self.extensions().is_empty() {
+            self.details.get_mut().extensions = extensions;
+        }
+        self
     }
 
     /// Create an error with a type that implements `Display`, and it will also
     /// set the `source` of the error to this value.
     pub fn new_with_source(source: impl Display + Send + Sync + 'static) -> Self {
-        Self {
-            message: source.to_string(),
-            source: Some(Arc::new(source)),
-            extensions: None,
-        }
+        Self::of_source(source.to_string(), Arc::new(source))
     }
 
-    /// Convert the error to a server error.
+    /// Set an extension value.
+    #[must_use]
+    pub fn with_extension(mut self, name: impl AsRef<str>, value: impl Into<Value>) -> Self {
+        self.extensions_mut().set(name, value);
+        self
+    }
+
+    /// Convert the error to a server error at a place in the document.
     #[must_use]
     pub fn into_server_error(self, pos: Pos) -> ServerError {
+        self.into_server_error_without_position()
+            .with_locations(vec![pos])
+    }
+
+    /// Convert the error to a server error that is about no place in the
+    /// document, such as that a user is not signed in.
+    #[must_use]
+    pub fn into_server_error_without_position(self) -> ServerError {
         ServerError {
             message: self.message,
-            source: self.source,
-            locations: vec![pos],
-            path: Vec::new(),
-            extensions: self.extensions,
+            code: self.code,
+            details: self.details,
         }
     }
 }
 
 impl<T: Display + Send + Sync + 'static> From<T> for Error {
     fn from(e: T) -> Self {
-        Self {
-            message: e.to_string(),
-            source: Some(Arc::new(e)),
-            extensions: None,
-        }
+        Self::of_source(e.to_string(), Arc::new(e))
     }
 }
 
 /// An alias for `Result<T, Error>`.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
-
-/// An error parsing the request.
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum ParseRequestError {
-    /// An IO error occurred.
-    #[error("{0}")]
-    Io(#[from] std::io::Error),
-
-    /// The request's syntax was invalid.
-    #[error("Invalid request: {0}")]
-    InvalidRequest(Box<dyn std::error::Error + Send + Sync>),
-
-    /// The request's files map was invalid.
-    #[error("Invalid files map: {0}")]
-    InvalidFilesMap(Box<dyn std::error::Error + Send + Sync>),
-
-    /// The request's multipart data was invalid.
-    #[error("Invalid multipart data")]
-    InvalidMultipart(multer::Error),
-
-    /// Missing "operators" part for multipart request.
-    #[error("Missing \"operators\" part")]
-    MissingOperatorsPart,
-
-    /// Missing "map" part for multipart request.
-    #[error("Missing \"map\" part")]
-    MissingMapPart,
-
-    /// It's not an upload operation
-    #[error("It's not an upload operation")]
-    NotUpload,
-
-    /// Files were missing the request.
-    #[error("Missing files")]
-    MissingFiles,
-
-    /// The request's payload is too large, and this server rejected it.
-    #[error("Payload too large")]
-    PayloadTooLarge,
-
-    /// The request is a batch request, but the server does not support batch
-    /// requests.
-    #[error("Batch requests are not supported")]
-    UnsupportedBatch,
-}
-
-impl From<multer::Error> for ParseRequestError {
-    fn from(err: multer::Error) -> Self {
-        match err {
-            multer::Error::FieldSizeExceeded { .. } | multer::Error::StreamSizeExceeded { .. } => {
-                ParseRequestError::PayloadTooLarge
-            }
-            _ => ParseRequestError::InvalidMultipart(err),
-        }
-    }
-}
-
-impl From<mime::FromStrError> for ParseRequestError {
-    fn from(e: mime::FromStrError) -> Self {
-        Self::InvalidRequest(Box::new(e))
-    }
-}
 
 /// An error which can be extended into a `Error`.
 pub trait ErrorExtensions: Sized {
@@ -405,20 +1014,9 @@ pub trait ErrorExtensions: Sized {
         let mut new_extensions = Default::default();
         cb(&self, &mut new_extensions);
 
-        let Error {
-            message,
-            source,
-            extensions,
-        } = self.extend();
-
-        let mut extensions = extensions.unwrap_or_default();
-        extensions.0.extend(new_extensions.0);
-
-        Error {
-            message,
-            source,
-            extensions: Some(extensions),
-        }
+        let mut err = self.extend();
+        err.extensions_mut().0.extend(new_extensions.0);
+        err
     }
 }
 
@@ -432,11 +1030,7 @@ impl ErrorExtensions for Error {
 // for E which does not conflict with this implementation acting as a fallback.
 impl<E: Display> ErrorExtensions for &E {
     fn extend(&self) -> Error {
-        Error {
-            message: self.to_string(),
-            source: None,
-            extensions: None,
-        }
+        Error::new(self.to_string())
     }
 }
 

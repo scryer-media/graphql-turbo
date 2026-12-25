@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
 
 use crate::{
     Name, Positioned, VisitorContext,
+    hash::HashSet,
     parser::types::{
         Directive, Field, FragmentDefinition, FragmentSpread, InlineFragment, OperationDefinition,
         VariableDefinition,
@@ -61,8 +63,10 @@ impl<'a> Visitor<'a> for DirectivesUnique {
 }
 
 fn check_duplicate_directive(ctx: &mut VisitorContext<'_>, directives: &[Positioned<Directive>]) {
-    let mut exists = HashSet::new();
-
+    if directives.len() < 2 {
+        return;
+    }
+    let mut exists = HashSet::default();
     for directive in directives {
         let name = &directive.node.name.node;
         if let Some(meta_directive) = ctx.registry.directives.get(name.as_str())
@@ -71,8 +75,12 @@ fn check_duplicate_directive(ctx: &mut VisitorContext<'_>, directives: &[Positio
             if exists.contains(name) {
                 ctx.report_error(
                     vec![directive.pos],
-                    format!("Duplicate directive \"{}\"", name),
+                    format!("Duplicate directive \"{}\"", crate::echo(name)),
                 );
+                // Nobody reads the rest.
+                if ctx.is_stopped() {
+                    return;
+                }
                 continue;
             }
             exists.insert(name);

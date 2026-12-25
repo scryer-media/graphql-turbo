@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Cross-crate Object types for testing MergedObject recursion depth.
 //!
 //! Each "chain" defines 3 levels of async resolver nesting:
@@ -7,7 +10,7 @@
 //! the compiler must compute the layout of the combined async state machine
 //! across crate boundaries, which amplifies monomorphization depth.
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 macro_rules! define_leaf {
     ($name:ident, $field:ident) => {

@@ -1,29 +1,45 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use uuid::Uuid;
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{
+    InputValueResult, JsonWriter, ScalarType, Value,
+    types::native::{native_scalar, parse_text, returned_short},
+};
 
-#[Scalar(
-    internal,
-    name = "UUID",
-    specified_by_url = "http://tools.ietf.org/html/rfc4122"
-)]
-/// A UUID is a unique 128-bit number, stored as 16 octets. UUIDs are parsed as
-/// Strings within GraphQL. UUIDs are used to assign unique identifiers to
-/// entities without requiring a central allocating authority.
-///
-/// # References
-///
-/// * [Wikipedia: Universally Unique Identifier](http://en.wikipedia.org/wiki/Universally_unique_identifier)
-/// * [RFC4122: A Universally Unique Identifier (UUID) URN Namespace](http://tools.ietf.org/html/rfc4122)
+impl From<Uuid> for crate::Uuid {
+    fn from(value: Uuid) -> Self {
+        Self(value.into_bytes())
+    }
+}
+
+impl From<crate::Uuid> for Uuid {
+    fn from(value: crate::Uuid) -> Self {
+        Self::from_bytes(value.0)
+    }
+}
+
+native_scalar!(Uuid as crate::Uuid);
+
 impl ScalarType for Uuid {
+    const LOOKS: bool = true;
+
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::String(s) => Ok(Uuid::parse_str(&s)?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        Self::parse_ref(&value)
+    }
+
+    fn parse_ref(value: &Value) -> InputValueResult<Self> {
+        parse_text::<crate::Uuid, _, _>(value, |text| crate::Uuid::parse(text).map(Into::into))
     }
 
     fn to_value(&self) -> Value {
-        Value::String(self.to_string())
+        ScalarType::to_value(&crate::Uuid::from(*self))
     }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        ScalarType::write_json(&crate::Uuid::from(*self), out);
+    }
+
+    returned_short!(Uuid, crate::Uuid::from);
 }

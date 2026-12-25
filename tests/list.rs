@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
 #![allow(clippy::uninlined_format_args)]
 
 use std::{
@@ -5,7 +9,7 @@ use std::{
     collections::{BTreeSet, HashSet, LinkedList, VecDeque},
 };
 
-use async_graphql::*;
+use graphql_turbo::*;
 
 #[tokio::test]
 pub async fn test_list_type() {
@@ -71,7 +75,8 @@ pub async fn test_list_type() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     let json_value: serde_json::Value = vec![1, 2, 3, 4, 5].into();
     let query = format!(
         r#"{{
@@ -89,7 +94,7 @@ pub async fn test_list_type() {
             "#,
         json_value
     );
-    let mut res = schema.execute(&query).await.data;
+    let mut res = schema.execute(&query).await.data.into_tree().unwrap();
 
     if let Value::Object(obj) = &mut res
         && let Some(Value::List(array)) = obj.get_mut("valueHashSet")
@@ -137,7 +142,7 @@ pub async fn test_array_type() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -169,16 +174,41 @@ pub async fn test_array_type() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: r#"Failed to parse "[Int!]": Expected input type "[Int; 6]", found [Int; 5]."#
-                .to_owned(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 22,
-            }],
-            path: vec![PathSegment::Field("arrayInput".to_owned())],
-            extensions: None,
-        }],
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "[Int!]": Expected input type "[Int; 6]", found [Int; 5]."#,
+                Some(Pos {
+                    line: 1,
+                    column: 22,
+                })
+            )
+            .with_path(vec![PathSegment::Field("arrayInput".to_owned())])
+        ],
+    );
+}
+
+/// "If the value passed as an input to a list type is not a list and not the null
+/// value, then the result of input coercion is a list of size one".
+#[test]
+fn a_single_value_is_a_list_and_null_is_none() {
+    use std::collections::{LinkedList, VecDeque};
+
+    fn check<T: InputType + PartialEq + std::fmt::Debug>(one: T) {
+        assert_eq!(T::parse(Some(value!(1))).ok(), Some(one));
+        assert!(T::parse(Some(Value::Null)).is_err());
+        assert!(T::parse(None).is_err());
+    }
+    check::<Vec<Option<i32>>>(vec![Some(1)]);
+    check::<VecDeque<Option<i32>>>([Some(1)].into());
+    check::<LinkedList<Option<i32>>>([Some(1)].into());
+    check::<BTreeSet<Option<i32>>>([Some(1)].into());
+    check::<HashSet<Option<i32>>>([Some(1)].into());
+    check::<Box<[Option<i32>]>>([Some(1)].into());
+    check::<[Option<i32>; 1]>([Some(1)]);
+    assert!(<[i32; 2]>::parse(Some(value!(1))).is_err());
+    assert_eq!(
+        Option::<Vec<Option<i32>>>::parse(Some(Value::Null)).ok(),
+        Some(None)
     );
 }

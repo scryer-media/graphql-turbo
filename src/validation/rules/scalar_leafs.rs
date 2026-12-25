@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use crate::{
     Positioned,
     parser::types::Field,
@@ -9,10 +12,7 @@ pub struct ScalarLeafs;
 
 impl<'a> Visitor<'a> for ScalarLeafs {
     fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
-        if let Some(ty) = ctx.parent_type()
-            && let Some(schema_field) = ty.field_by_name(&field.node.name.node)
-            && let Some(ty) = ctx.registry.concrete_type_by_name(&schema_field.ty)
-        {
+        if let Some(ty) = ctx.current_type() {
             if ty.is_leaf() && !field.node.selection_set.node.items.is_empty() {
                 ctx.report_error(
                     vec![field.pos],

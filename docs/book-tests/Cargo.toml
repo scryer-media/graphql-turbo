@@ -5,9 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
-async-graphql = { path = "../..", features = [
-    "apollo_persisted_queries",
+graphql-turbo = { path = "../..", features = [
     "apollo_tracing",
+    "big-numbers",
     "chrono",
     "chrono-duration",
     "dataloader",
@@ -17,7 +17,9 @@ async-graphql = { path = "../..", features = [
     "graphiql",
     "jiff",
     "log",
+    "persisted-queries",
     "raw_value",
+    "regex",
     "secrecy",
     "string_number",
     "tempfile",
@@ -29,14 +31,18 @@ async-graphql = { path = "../..", features = [
 ] }
 
 # Integration crates
-async-graphql-warp = { path = "../../integrations/warp" }
-async-graphql-poem = { path = "../../integrations/poem" }
-async-graphql-actix-web = { path = "../../integrations/actix-web" }
+graphql-turbo-axum = { path = "../../integrations/axum", features = ["ws"] }
+graphql-turbo-actix-web = { path = "../../integrations/actix-web", features = ["ws"] }
 
 # Crates referenced directly in book examples
-warp = { version = "0.4", features = ["server", "websocket"] }
-poem = { version = "3.1.10" }
-actix-web = { version = "4.5.1" }
+axum = { version = "0.8.1" }
+# Without its defaults for cookies and HTTP/2, which no example uses.
+actix-web = { version = "4.5.1", default-features = false, features = [
+    "macros",
+    "compress-brotli",
+    "compress-gzip",
+    "compress-zstd",
+] }
 tokio = { version = "1.37.0", features = ["rt", "time", "macros", "rt-multi-thread"] }
 tokio-stream = "0.1.15"
 futures-util = "0.3.30"
@@ -44,3 +50,5 @@ serde = { version = "1.0.197", features = ["derive"] }
 chrono = { version = "0.4.37", features = ["clock", "std"] }
 thiserror = "2.0.17"
 http = "1.1.0"
+secrecy = "0.10.3"
+tower-http = { version = "0.7", default-features = false, features = ["compression-gzip", "decompression-gzip", "limit"] }

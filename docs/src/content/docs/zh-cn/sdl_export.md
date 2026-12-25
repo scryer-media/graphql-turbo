@@ -1,0 +1,87 @@
+---
+title: 导出 SDL
+---
+
+`Schema::sdl` 用模式定义语言（SDL）写出模式，代码生成器和其他工具可以读取它：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn add(&self, u: i32, v: i32) -> i32 {
+        u + v
+    }
+}
+
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+assert_eq!(
+    schema.sdl(),
+    "type Query {\n\tadd(u: Int!, v: Int!): Int!\n}\n\n"
+);
+```
+
+只有在 `schema { … }` 定义能说明某些内容时才会写出它：有描述，或者操作类型的名称不是 `Query`、`Mutation` 或 `Subscription`。
+
+## 选项
+
+`Schema::sdl_with_options` 接受 `SDLExportOptions`：
+
+| 方法 | |
+| --- | --- |
+| `sorted_fields`、`sorted_arguments`、`sorted_enum_items` | 按名称排序，这样在 Rust 代码中移动位置不会改变任何内容。 |
+| `use_space_ident` | 用空格代替制表符缩进。 |
+| `indent_width` | 空格的数量，默认是 2。 |
+| `prefer_single_line_descriptions` | 把只有一行的描述写在一行中。 |
+| `include_builtin_directives` | 写出每个模式都有的指令的定义，例如 `@skip` 和 `@deprecated`。默认不写出，不认识它们的工具则需要这些定义。 |
+| `federation` | 写出[子图](apollo_federation.md)的模式。 |
+| `compose_directive` | 为需要的自定义指令写出 `@composeDirective`。 |
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let options = SDLExportOptions::new()
+    .sorted_fields()
+    .use_space_ident()
+    .indent_width(4);
+let sdl = schema.sdl_with_options(options);
+assert!(sdl.contains("    version: String!"));
+```
+
+## 不带 Resolver 的构建
+
+只把模式写入文件的程序不需要 Resolver，没有它们编译得更快。它们属于默认特性 `resolvers`。在不带它的构建中，宏为每个 Resolver 生成空的函数体，并去掉守卫、校验器和复杂度。模式的文本相同。
+
+为你的 crate 添加一个同名的特性，并把只有 Resolver 使用的内容放在它之下：
+
+```toml
+[features]
+default = ["resolvers"]
+resolvers = [
+    "graphql-turbo/resolvers",
+    "graphql-turbo/serde_json",
+    "dep:app",
+]
+
+[dependencies]
+graphql-turbo = { version = "8.0.0", default-features = false }
+app = { path = "../app", optional = true }
+```
+
+```shell
+cargo run --bin export-schema --no-default-features > schema.graphql
+```
+
+- 没有函数体的 Resolver 会使许多内容未被使用：`#![cfg_attr(not(feature = "resolvers"), allow(unused))]` 可以关闭这些警告。
+- Resolver 的签名、字段或默认值中写到的内容在两种构建中都必须存在。只在函数体中写到的内容则不必。
+- 执行请求的一切都不存在：`Schema::execute`、`Request`、`Response`、扩展和模块 `http`。联合和接口的 `From` 实现以及 getter 也不存在。Resolver 之外使用它们的代码需要 `#[cfg(feature = "resolvers")]`。
+- 只要构建中有任何 crate 启用了 `resolvers`，它就对所有 crate 启用。集成会启用它，因此导出程序不要包含它们。
+
+[crate 的文档](https://docs.rs/graphql-turbo/latest/graphql_turbo/#writing-the-schema-to-a-file)中有包含以上全部内容的例子。不带这个特性时服务端不能通过编译，因此不会误以这种方式构建服务端。

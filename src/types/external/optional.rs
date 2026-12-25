@@ -1,40 +1,46 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::borrow::Cow;
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-    ServerResult, Value, parser::types::Field, registry,
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{InputErrorParts, Reads, Returned, Shows, Supplied, View, from_read, layout},
 };
 
 impl<T: InputType> InputType for Option<T> {
+    const READS: Reads<Self> = Reads::option();
+
     type RawValueType = T::RawValueType;
+
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.nullable();
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
 
-    fn qualified_type_name() -> String {
-        T::type_name().to_string()
+    fn qualified_type_name() -> registry::Text {
+        T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         T::create_type_info(registry);
-        T::type_name().to_string()
+        T::type_name()
     }
 
+    #[inline]
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        match value.unwrap_or_default() {
-            Value::Null => Ok(None),
-            value => Ok(Some(
-                T::parse(Some(value)).map_err(InputValueError::propagate)?,
-            )),
-        }
+        from_read(Self::read_value(&mut Supplied::from(value)))
     }
 
-    fn to_value(&self) -> Value {
-        match self {
-            Some(value) => value.to_value(),
-            None => Value::Null,
-        }
+    #[inline]
+    fn read_value(value: &mut Supplied<'_>) -> Result<Self, Box<InputErrorParts>> {
+        layout::read(value)
+    }
+
+    #[inline]
+    fn to_value(&self) -> crate::Result<Value> {
+        layout::write(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -45,36 +51,40 @@ impl<T: InputType> InputType for Option<T> {
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
-impl<T: OutputType + Sync> OutputType for Option<T> {
+impl<T: OutputType> OutputType for Option<T> {
+    const SHOWS: Shows<Self> = Shows::option();
+
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF.nullable();
+
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
 
-    fn qualified_type_name() -> String {
-        T::type_name().to_string()
+    fn qualified_type_name() -> registry::Text {
+        T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         T::create_type_info(registry);
-        T::type_name().to_string()
+        T::type_name()
+    }
+}
+
+impl<T: Output> Output for Option<T> {
+    fn view(&self) -> View<'_> {
+        match self {
+            Some(value) => value.view().nullable(),
+            None => View::null(),
+        }
     }
 
-    async fn resolve(
-        &self,
-        ctx: &ContextSelectionSet<'_>,
-        field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        if let Some(inner) = self {
-            match OutputType::resolve(inner, ctx, field).await {
-                Ok(value) => Ok(value),
-                Err(err) => {
-                    ctx.add_error(err);
-                    Ok(Value::Null)
-                }
-            }
-        } else {
-            Ok(Value::Null)
+    fn into_returned<'a>(self) -> Returned<'a>
+    where
+        Self: 'a,
+    {
+        match self {
+            Some(value) => value.into_returned().nullable(),
+            None => Returned::view(View::null()),
         }
     }
 }

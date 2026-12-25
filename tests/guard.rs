@@ -1,5 +1,10 @@
-use async_graphql::*;
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
+#![cfg(feature = "resolvers")]
+
 use futures_util::stream::{Stream, StreamExt};
+use graphql_turbo::*;
 
 #[derive(Eq, PartialEq, Copy, Clone)]
 enum Role {
@@ -17,7 +22,6 @@ impl RoleGuard {
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl Guard for RoleGuard {
     async fn check(&self, ctx: &Context<'_>) -> Result<()> {
         if ctx.data_opt::<Role>() == Some(&self.role) {
@@ -40,7 +44,6 @@ impl<'a> UserGuard<'a> {
     }
 }
 
-#[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
 impl Guard for UserGuard<'_> {
     async fn check(&self, ctx: &Context<'_>) -> Result<()> {
         if ctx.data_opt::<Username>().map(|name| name.0.as_str()) == Some(self.username) {
@@ -69,7 +72,7 @@ pub async fn test_guard_simple_rule() {
         }
     }
 
-    let schema = Schema::new(Query { value: 10 }, EmptyMutation, Subscription);
+    let schema = Schema::new(Query { value: 10 }, EmptyMutation, Subscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -87,13 +90,10 @@ pub async fn test_guard_simple_rule() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 
     assert_eq!(
@@ -116,16 +116,16 @@ pub async fn test_guard_simple_rule() {
             .await
             .unwrap()
             .errors,
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 16
-            }],
-            path: vec![PathSegment::Field("values".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new(
+                "Forbidden",
+                Some(Pos {
+                    line: 1,
+                    column: 16
+                })
+            )
+            .with_path(vec![PathSegment::Field("values".to_owned())])
+        ]
     );
 }
 
@@ -137,7 +137,7 @@ pub async fn test_guard_and_operator() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -163,13 +163,10 @@ pub async fn test_guard_and_operator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 
     let query = "{ value }";
@@ -183,13 +180,10 @@ pub async fn test_guard_and_operator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 
     let query = "{ value }";
@@ -203,13 +197,10 @@ pub async fn test_guard_and_operator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -221,7 +212,7 @@ pub async fn test_guard_or_operator() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -273,13 +264,10 @@ pub async fn test_guard_or_operator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -296,7 +284,6 @@ pub async fn test_guard_use_params() {
         }
     }
 
-    #[cfg_attr(feature = "boxed-trait", async_trait::async_trait)]
     impl Guard for EqGuard {
         async fn check(&self, _ctx: &Context<'_>) -> Result<()> {
             if self.expect != self.actual {
@@ -317,7 +304,7 @@ pub async fn test_guard_use_params() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -335,13 +322,10 @@ pub async fn test_guard_use_params() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("get".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("get".to_owned())])
+        ]
     );
 }
 
@@ -353,7 +337,7 @@ pub async fn test_guard_on_simple_object() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 100 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 100 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -371,13 +355,10 @@ pub async fn test_guard_on_simple_object() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -390,7 +371,7 @@ pub async fn test_guard_on_simple_object_field() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 100 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 100 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -408,13 +389,10 @@ pub async fn test_guard_on_simple_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -429,7 +407,7 @@ pub async fn test_guard_on_object() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -447,13 +425,10 @@ pub async fn test_guard_on_object() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -469,7 +444,7 @@ pub async fn test_guard_on_object_field() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -487,13 +462,10 @@ pub async fn test_guard_on_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
 }
 
@@ -512,7 +484,7 @@ pub async fn test_guard_on_complex_object() {
         }
     }
 
-    let schema = Schema::new(Query { value1: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value1: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value2 }";
     assert_eq!(
@@ -530,13 +502,10 @@ pub async fn test_guard_on_complex_object() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value2".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value2".to_owned())])
+        ]
     );
 }
 
@@ -556,7 +525,7 @@ pub async fn test_guard_on_complex_object_field() {
         }
     }
 
-    let schema = Schema::new(Query { value1: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value1: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value2 }";
     assert_eq!(
@@ -574,13 +543,10 @@ pub async fn test_guard_on_complex_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value2".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value2".to_owned())])
+        ]
     );
 }
 
@@ -600,7 +566,7 @@ pub async fn test_guard_with_fn() {
         value: i32,
     }
 
-    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query { value: 10 }, EmptyMutation, EmptySubscription).unwrap();
 
     let query = "{ value }";
     assert_eq!(
@@ -617,12 +583,185 @@ pub async fn test_guard_with_fn() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "Forbidden".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("value".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("Forbidden", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("value".to_owned())])
+        ]
     );
+}
+
+#[tokio::test]
+pub async fn test_guard_on_nullable_field_simple_object() {
+    #[derive(SimpleObject)]
+    struct Author {
+        id: String,
+        #[graphql(guard = "RoleGuard::new(Role::Admin)")]
+        age: Option<i32>,
+    }
+
+    #[derive(SimpleObject)]
+    struct Query {
+        post_id: String,
+        author: Author,
+    }
+
+    let schema = Schema::new(
+        Query {
+            post_id: "1".to_string(),
+            author: Author {
+                id: "2".to_string(),
+                age: Some(42),
+            },
+        },
+        EmptyMutation,
+        EmptySubscription,
+    )
+    .unwrap();
+
+    // Admin can see age
+    let res = schema
+        .execute(Request::new("{ postId author { id age } }").data(Role::Admin))
+        .await;
+    assert_eq!(
+        res.data,
+        value!({"postId": "1", "author": {"id": "2", "age": 42}})
+    );
+
+    // Guest: age should be null, but the rest of the data should be intact
+    let res = schema
+        .execute(Request::new("{ postId author { id age } }").data(Role::Guest))
+        .await;
+    assert_eq!(
+        res.data,
+        value!({"postId": "1", "author": {"id": "2", "age": null}})
+    );
+    assert_eq!(res.errors.len(), 1);
+    assert_eq!(res.errors[0].message, "Forbidden");
+    assert_eq!(
+        res.errors[0].path(),
+        vec![
+            PathSegment::Field("author".to_owned()),
+            PathSegment::Field("age".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+pub async fn test_guard_on_nullable_field_object() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn author(&self) -> Author {
+            Author {
+                id: "2".to_string(),
+                age: Some(42),
+            }
+        }
+    }
+
+    struct Author {
+        id: String,
+        age: Option<i32>,
+    }
+
+    #[Object]
+    impl Author {
+        async fn id(&self) -> &str {
+            &self.id
+        }
+
+        #[graphql(guard = "RoleGuard::new(Role::Admin)")]
+        async fn age(&self) -> Option<i32> {
+            self.age
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+
+    // Admin can see age
+    let res = schema
+        .execute(Request::new("{ author { id age } }").data(Role::Admin))
+        .await;
+    assert_eq!(res.data, value!({"author": {"id": "2", "age": 42}}));
+
+    // Guest: age should be null, rest of data intact
+    let res = schema
+        .execute(Request::new("{ author { id age } }").data(Role::Guest))
+        .await;
+    assert_eq!(res.data, value!({"author": {"id": "2", "age": null}}));
+    assert_eq!(res.errors.len(), 1);
+    assert_eq!(res.errors[0].message, "Forbidden");
+}
+
+#[tokio::test]
+pub async fn test_guard_on_nullable_field_complex_object() {
+    #[derive(SimpleObject)]
+    #[graphql(complex)]
+    struct Author {
+        id: String,
+    }
+
+    #[ComplexObject]
+    impl Author {
+        #[graphql(guard = "RoleGuard::new(Role::Admin)")]
+        async fn age(&self) -> Option<i32> {
+            Some(42)
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn author(&self) -> Author {
+            Author {
+                id: "2".to_string(),
+            }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+
+    // Admin can see age
+    let res = schema
+        .execute(Request::new("{ author { id age } }").data(Role::Admin))
+        .await;
+    assert_eq!(res.data, value!({"author": {"id": "2", "age": 42}}));
+
+    // Guest: age should be null, rest of data intact
+    let res = schema
+        .execute(Request::new("{ author { id age } }").data(Role::Guest))
+        .await;
+    assert_eq!(res.data, value!({"author": {"id": "2", "age": null}}));
+    assert_eq!(res.errors.len(), 1);
+    assert_eq!(res.errors[0].message, "Forbidden");
+}
+
+#[tokio::test]
+pub async fn test_guard_on_non_nullable_field_still_propagates() {
+    #[derive(SimpleObject)]
+    struct Query {
+        #[graphql(guard = "RoleGuard::new(Role::Admin)")]
+        value: i32,
+        other: String,
+    }
+
+    let schema = Schema::new(
+        Query {
+            value: 10,
+            other: "hello".to_string(),
+        },
+        EmptyMutation,
+        EmptySubscription,
+    )
+    .unwrap();
+
+    // Non-nullable field guard failure should still propagate
+    let res = schema
+        .execute(Request::new("{ value other }").data(Role::Guest))
+        .await;
+    assert_eq!(res.data, value!(null));
+    assert_eq!(res.errors.len(), 1);
+    assert_eq!(res.errors[0].message, "Forbidden");
 }
