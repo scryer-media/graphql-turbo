@@ -689,19 +689,24 @@ fn call_quick(
     ctx: &Context<'_>,
     out: &mut JsonWriter,
 ) -> Result<(), Box<ServerError>> {
-    let returned = match part_of(object, planned).map(|part| part.call(slot, ctx).start(ctx)) {
-        Some(Ok(Started::Returned(Ok(returned)))) => returned,
-        Some(Ok(Started::Returned(Err(err)))) => return Err(Box::new(resolver_error(ctx, err))),
-        Some(Err(err)) => return Err(Box::new(err)),
-        // Neither happens to the objects the macros make.
-        Some(Ok(Started::Waits(_))) | None => return Err(Box::new(no_value(ctx))),
+    // Neither this nor something to wait for happens to the objects the macros make.
+    let Some(part) = part_of(object, planned) else {
+        return Err(Box::new(no_value(ctx)));
     };
-    if let Kept::View(view) = &returned.0
+    let call = part.call(slot, ctx);
+    // Most are written from where they are. Moving one takes longer than that.
+    if let Some(view) = call.view()
         && write_leaf(view, out)
     {
-        std::mem::forget(returned);
+        std::mem::forget(call);
         return Ok(());
     }
+    let returned = match call.start(ctx) {
+        Ok(Started::Returned(Ok(returned))) => returned,
+        Ok(Started::Returned(Err(err))) => return Err(Box::new(resolver_error(ctx, err))),
+        Ok(Started::Waits(_)) => return Err(Box::new(no_value(ctx))),
+        Err(err) => return Err(Box::new(err)),
+    };
     let mark = out.mark();
     match write_returned(&returned, scope, None, ctx.item, out) {
         Wrote::Done => Ok(()),

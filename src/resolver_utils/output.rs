@@ -487,6 +487,14 @@ impl<'a> Call<'a> {
         Self(Called::Now(Ok(Returned::view(View::null()))))
     }
 
+    /// What the resolver returned, if it is there and in no box.
+    pub(super) const fn view(&self) -> Option<&View<'a>> {
+        match &self.0 {
+            Called::Now(Ok(Returned(Kept::View(view)))) => Some(view),
+            _ => None,
+        }
+    }
+
     /// What there is to wait for.
     pub(super) fn start(self, ctx: &Context<'_>) -> ServerResult<Started<'a>> {
         match self.0 {
