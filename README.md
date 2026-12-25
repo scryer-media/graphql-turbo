@@ -22,7 +22,7 @@ It is a hard fork of [async-graphql](https://github.com/async-graphql/async-grap
 - **Ultra fast codegen and compile times.** The macros generate little code, so a crate that defines a schema builds quickly, also on a small CI machine.
 - **Fast at run time, with minimal memory overhead.** A request is answered with as little work and as little memory as it needs.
 
-The fork also takes in fixes that are waiting to be merged into async-graphql, and it can read and write JSON with [sonic-rs](https://github.com/cloudwego/sonic-rs) in place of `serde_json`. It includes the compile-time and runtime work of the [yaaytravel fork](https://github.com/yaaytravel/async-graphql), with thanks to its authors.
+The fork also takes in fixes that are waiting to be merged into async-graphql, and it can read and write JSON with [sonic-rs](https://github.com/cloudwego/sonic-rs) in place of `serde_json`.
 
 ## Coming from async-graphql
 
@@ -242,6 +242,15 @@ The [`graphql-turbo-extras`](./extras) crate has more extensions. They need depe
 - [Apollo Tracing](https://github.com/apollographql/apollo-tracing)
 - [Apollo Federation](https://www.apollographql.com/docs/apollo-server/federation/introduction)
 
+## Acknowledgements
+
+graphql-turbo stands on years of work by other people.
+
+- **async-graphql.** The library began as [async-graphql](https://github.com/async-graphql/async-graphql), written by sunli and Koxiaet and improved by its many contributors. The way a schema is written, the macros and most of what a user of the library sees are their design. The history of this repository keeps their commits, so `git log` and `git blame` name them.
+- **The yaaytravel fork.** The compile-time and runtime work of [yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) is what this fork started from.
+
+Thank you. This README also began as async-graphql's.
+
 ## License
 
 Licensed under either of
@@ -251,5 +260,3 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](./LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 at your option.
-
-This file began as async-graphql's README.
