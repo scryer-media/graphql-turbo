@@ -387,6 +387,11 @@ What a crate that implements the traits of the library itself has to change:
   `ServerError`, `with_locations` and `with_path` set it. `extensions()` returns an `ErrorExtensionValues`, which is
   empty where there was a `None`. That type can be collected from pairs and has
   `is_empty`.
+- `sent_code()` of a `ServerError` or an `Error` is the code that a client gets, and
+  `sent_extensions()` has all extensions as they are sent. `extensions()` does not
+  have a code of the library.
+- `Error::into_server_error_without_position` makes a `ServerError` that is about no
+  place in the document.
 - Every public error type implements `Display` and `std::error::Error`, now also
   `ServerError`, `http::RequestRefusal`, `parser::SyntaxError` and the
   `GraphQLRejection` of the axum integration. `Error` and `InputValueError` do not:

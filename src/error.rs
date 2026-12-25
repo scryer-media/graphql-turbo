@@ -280,9 +280,23 @@ impl ServerError {
 
     /// The `code` that is sent in the extensions: the one that is set there, or
     /// else [`ServerError::code`].
+    ///
+    /// This is how a server reads the code of an error. The field
+    /// [`code`](Self::code) has only codes of this library, and
+    /// [`extensions`](Self::extensions) only what was set there.
     #[must_use]
     pub fn sent_code(&self) -> Option<&str> {
         sent_code(self.code, self.extensions())
+    }
+
+    /// All extensions as they are sent, with the `code` that
+    /// [`sent_code`](Self::sent_code) returns. A server that passes an error on
+    /// in a format of its own reads these.
+    #[must_use]
+    pub fn sent_extensions(&self) -> ErrorExtensionValues {
+        written_extensions(self.code, self.extensions())
+            .map(|(name, value)| (name, value.into_owned()))
+            .collect()
     }
 
     /// Where the error occurred in the document.
@@ -648,6 +662,27 @@ impl Error {
         err
     }
 
+    /// The `code` that is sent in the extensions: the one that is set there, or
+    /// else [`Error::code`].
+    ///
+    /// This is how a server reads the code of an error. The field
+    /// [`code`](Self::code) has only codes of this library, and
+    /// [`extensions`](Self::extensions) only what was set there.
+    #[must_use]
+    pub fn sent_code(&self) -> Option<&str> {
+        sent_code(self.code, self.extensions())
+    }
+
+    /// All extensions as they are sent, with the `code` that
+    /// [`sent_code`](Self::sent_code) returns. A server that passes an error on
+    /// in a format of its own reads these.
+    #[must_use]
+    pub fn sent_extensions(&self) -> ErrorExtensionValues {
+        written_extensions(self.code, self.extensions())
+            .map(|(name, value)| (name, value.into_owned()))
+            .collect()
+    }
+
     /// The source of the error, if it has one of this type.
     #[must_use]
     pub fn source<T: Any + Send + Sync>(&self) -> Option<&T> {
@@ -701,15 +736,22 @@ impl Error {
         self
     }
 
-    /// Convert the error to a server error.
+    /// Convert the error to a server error at a place in the document.
     #[must_use]
     pub fn into_server_error(self, pos: Pos) -> ServerError {
+        self.into_server_error_without_position()
+            .with_locations(vec![pos])
+    }
+
+    /// Convert the error to a server error that is about no place in the
+    /// document, such as that a user is not signed in.
+    #[must_use]
+    pub fn into_server_error_without_position(self) -> ServerError {
         ServerError {
             message: self.message,
             code: self.code,
             details: self.details,
         }
-        .with_locations(vec![pos])
     }
 }
 
