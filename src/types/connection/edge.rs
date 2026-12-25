@@ -1,7 +1,7 @@
 use std::{borrow::Cow, marker::PhantomData};
 
 use crate::{
-    JsonWriter, ObjectType, OutputType, TypeName, Value,
+    JsonWriter, ObjectType, OutputType, Result, TypeName, Value,
     connection::{DefaultEdgeName, EmptyFields},
     registry::{MetaTypeId, ObjectBuilder, Registry, add_field},
     resolver_utils::{ContainerType, Leaf, ObjectName, ObjectTable, Output, View},
@@ -63,12 +63,13 @@ where
     EdgeFields: ObjectType,
     Name: EdgeNameType,
 {
-    fn write(&self, out: &mut JsonWriter) {
+    fn write(&self, out: &mut JsonWriter) -> bool {
         self.cursor.write_cursor(out);
+        true
     }
 
-    fn value(&self) -> Value {
-        Value::String(self.cursor.encode_cursor())
+    fn value(&self) -> Result<Value> {
+        Ok(Value::String(self.cursor.encode_cursor()))
     }
 }
 

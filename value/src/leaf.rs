@@ -195,7 +195,9 @@ mod tests {
         fn check(value: impl Serialize) {
             let mut out = JsonWriter::default();
             out.raw("[");
-            out.serialize(&value);
+            if out.serialize(&value).is_err() {
+                out.null();
+            }
             out.raw("]");
             let mut expected = b"[".to_vec();
             to_value(&value)

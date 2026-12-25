@@ -6,16 +6,16 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    InputType, InputValueResult, JsonWriter, Output, OutputType, Value, from_value, json,
+    InputType, InputValueResult, JsonWriter, Output, OutputType, Result, Value, from_value, json,
     registry::{MetaType, MetaTypeId, Registry},
-    resolver_utils::{Leaf, View},
+    resolver_utils::{Leaf, View, no_json},
     to_value,
 };
 
 /// A scalar that can represent any JSON value.
 ///
 /// If the inner type cannot be serialized as JSON (e.g. it has non-string keys)
-/// it will be `null`.
+/// that is an error at the field.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq, Hash, Default)]
 #[serde(transparent)]
 pub struct Json<T>(pub T);
@@ -101,12 +101,12 @@ impl<T: Serialize + Send + Sync> Output for Json<T> {
 }
 
 impl<T: Serialize + Send + Sync> Leaf for Json<T> {
-    fn write(&self, out: &mut JsonWriter) {
-        out.value(&self.value());
+    fn write(&self, out: &mut JsonWriter) -> bool {
+        out.serialize(&self.0).is_ok()
     }
 
-    fn value(&self) -> Value {
-        to_value(&self.0).unwrap_or_default()
+    fn value(&self) -> Result<Value> {
+        to_value(&self.0).map_err(|err| no_json("JSON", err))
     }
 }
 
@@ -173,7 +173,10 @@ impl OutputType for serde_json::Value {
 #[cfg(feature = "serde_json")]
 impl Output for serde_json::Value {
     fn view(&self) -> View<'_> {
-        View::value(to_value(self).unwrap_or_default())
+        match to_value(self) {
+            Ok(value) => View::value(value),
+            Err(err) => View::error(no_json("JSON", err)),
+        }
     }
 }
 

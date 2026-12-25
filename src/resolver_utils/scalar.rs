@@ -1,5 +1,5 @@
 use crate::{
-    InputValueResult, JsonWriter, Value,
+    Error, InputValueResult, JsonWriter, Value,
     resolver_utils::{Returned, View},
 };
 
@@ -54,13 +54,40 @@ pub trait ScalarType: Sized + Send {
         true
     }
 
+    /// `parse` for a scalar of another name that is made of this one, as those
+    /// of `#[derive(NewType)]` are. The 32 bits of `Int` are not its bounds: an
+    /// `i64` may be any here.
+    fn parse_long(value: Value) -> InputValueResult<Self> {
+        Self::parse(value)
+    }
+
+    /// `is_valid` for what `parse_long` accepts.
+    #[must_use]
+    fn is_valid_long(value: &Value) -> bool {
+        Self::is_valid(value)
+    }
+
     /// Convert the scalar to `Value`.
     fn to_value(&self) -> Value;
+
+    /// The same, or why there is no value for it.
+    #[doc(hidden)]
+    fn try_to_value(&self) -> Result<Value, Error> {
+        Ok(self.to_value())
+    }
 
     /// Write the scalar as JSON: what `to_value` gives, unless it can be written
     /// without making a `Value` first.
     fn write_json(&self, out: &mut JsonWriter) {
         out.value(&self.to_value());
+    }
+
+    /// The same, unless there is no value for it. Then it is `false`, and
+    /// nothing is written.
+    #[doc(hidden)]
+    fn try_write_json(&self, out: &mut JsonWriter) -> bool {
+        self.write_json(out);
+        true
     }
 
     /// What the scalar is in a response.
@@ -75,7 +102,23 @@ pub trait ScalarType: Sized + Send {
     /// The same for a scalar that is not needed any more.
     #[doc(hidden)]
     fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::value(self.to_value())
+        Returned::view(match self.try_to_value() {
+            Ok(value) => View::value(value),
+            Err(err) => View::error(err),
+        })
+    }
+}
+
+/// The error for a value that a scalar has no JSON for. What was wrong is in
+/// its source: the text may have some of the value in it.
+// The one place that makes these errors, so the one to give them a code.
+#[doc(hidden)]
+#[must_use]
+pub fn no_json(scalar: &str, err: impl std::error::Error + Send + Sync + 'static) -> Error {
+    Error {
+        message: format!("{scalar} cannot represent the value."),
+        source: Some(std::sync::Arc::new(err)),
+        extensions: None,
     }
 }
 
@@ -183,8 +226,18 @@ macro_rules! scalar_internal {
                 $crate::to_value(self).unwrap_or_else(|_| $crate::Value::Null)
             }
 
+            fn try_to_value(&self) -> $crate::Result<$crate::Value> {
+                $crate::to_value(self).map_err(|err| $crate::resolver_utils::no_json($name, err))
+            }
+
             fn write_json(&self, out: &mut $crate::JsonWriter) {
-                out.serialize(self);
+                if !$crate::ScalarType::try_write_json(self, out) {
+                    out.null();
+                }
+            }
+
+            fn try_write_json(&self, out: &mut $crate::JsonWriter) -> bool {
+                out.serialize(self).is_ok()
             }
         }
 

@@ -240,6 +240,21 @@ What a crate that uses the library has to change:
   `u32`, `usize`, `isize` or `NonZero` of these that does not fit is an error at
   its field. Give larger numbers a scalar of their own, and return that:
   `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`
+- `Int` has 32 bits in an argument too. Every integer type of Rust is published as
+  `Int`, `u64` and `NonZeroU64` as well, so a field or an argument of these cannot
+  carry more than 2147483647: ids, sizes in bytes and counters that may be larger
+  need a scalar of their own. A `NewType` with a name of its own accepts and
+  returns all numbers of the type in it, through the new
+  `ScalarType::parse_long` and `is_valid_long`.
+- Validation refuses what `parse` of an integer type would: a `NonZero` type
+  takes no 0 there, an unsigned one no negative number, and `NonZeroU64` takes
+  numbers beyond an `i64` where it is not an `Int`. A `NewType` is validated as the
+  type in it; it used to accept anything until it was parsed.
+- A `Json`, `HashMap`, `BTreeMap`, `serde_json::Value` or type of `scalar!` that
+  cannot be serialized is an error at its field, with the reason as the source of
+  the error. It was written as `null`, also where the type does not allow that.
+  `JsonWriter::serialize` returns a `Result`.
+- A `NewType` can be made of another `NewType`.
 - `View::int` takes an `i32`. `View::wide_int` and `View::wide_uint` check that a
   number fits, and `View::long` and `View::ulong` are for scalars of 64 bits.
 - A value of the `time` crate that has no text, such as a year before 0 as

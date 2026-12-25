@@ -14,7 +14,7 @@ use serde::{
     ser::{Error as _, SerializeMap, SerializeSeq},
 };
 
-use crate::{ConstValue, Key, Name, Number, json, write_quoted};
+use crate::{ConstValue, Key, Name, Number, SerializerError, json, write_quoted};
 
 /// A value that is already JSON text.
 ///
@@ -557,13 +557,18 @@ impl JsonWriter {
         value.write_json(&mut self.0.0.text);
     }
 
-    /// Writes a value as [`to_value`](crate::to_value) reads it, or `null` if
-    /// that fails. No [`ConstValue`] is made for a number, a boolean, a string
-    /// or a type that is one of these inside.
-    pub fn serialize<T: Serialize + ?Sized>(&mut self, value: &T) {
+    /// Writes a value as [`to_value`](crate::to_value) reads it. No
+    /// [`ConstValue`] is made for a number, a boolean, a string or a type that is
+    /// one of these inside.
+    ///
+    /// # Errors
+    ///
+    /// When `to_value` fails. Nothing is written then.
+    pub fn serialize<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), SerializerError> {
         if value.serialize(crate::leaf::Leaf(self)).is_err() {
-            self.value(&crate::to_value(value).unwrap_or_default());
+            self.value(&crate::to_value(value)?);
         }
+        Ok(())
     }
 
     /// Writes text that is a string's content and needs no escaping, such as a

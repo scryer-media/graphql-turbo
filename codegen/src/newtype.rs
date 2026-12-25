@@ -39,7 +39,13 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
         Some(name) => quote! { ::std::borrow::Cow::Borrowed(#name) },
         None => quote! { <#inner_ty as #crate_name::InputType>::type_name() },
     };
+    // The bounds of `Int` are those of an `i64` that has that name, and not of a
+    // scalar of its own that is made of one.
     let renamed = gql_typename.is_some().then(|| quote! { .renamed() });
+    let (parse, is_valid) = match &gql_typename {
+        Some(_) => (quote!(parse_long), quote!(is_valid_long)),
+        None => (quote!(parse), quote!(is_valid)),
+    };
     let create_type_info = if let Some(name) = &gql_typename {
         let specified_by_url = match &newtype_args.specified_by_url {
             Some(specified_by_url) => quote! { ::std::option::Option::Some(#specified_by_url) },
@@ -67,15 +73,35 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::ScalarType for #ident #ty_generics #where_clause {
             fn parse(value: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
-                <#inner_ty as #crate_name::ScalarType>::parse(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
+                <#inner_ty as #crate_name::ScalarType>::#parse(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
+            }
+
+            fn parse_long(value: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
+                <#inner_ty as #crate_name::ScalarType>::parse_long(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
+            }
+
+            fn is_valid(value: &#crate_name::Value) -> bool {
+                <#inner_ty as #crate_name::ScalarType>::#is_valid(value)
+            }
+
+            fn is_valid_long(value: &#crate_name::Value) -> bool {
+                <#inner_ty as #crate_name::ScalarType>::is_valid_long(value)
             }
 
             fn to_value(&self) -> #crate_name::Value {
                 <#inner_ty as #crate_name::ScalarType>::to_value(&self.0)
             }
 
+            fn try_to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                <#inner_ty as #crate_name::ScalarType>::try_to_value(&self.0)
+            }
+
             fn write_json(&self, out: &mut #crate_name::JsonWriter) {
                 <#inner_ty as #crate_name::ScalarType>::write_json(&self.0, out)
+            }
+
+            fn try_write_json(&self, out: &mut #crate_name::JsonWriter) -> bool {
+                <#inner_ty as #crate_name::ScalarType>::try_write_json(&self.0, out)
             }
 
             fn scalar_view(&self) -> #crate_name::resolver_utils::View<'_> {
@@ -102,7 +128,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
 
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::InputType for #ident #ty_generics #where_clause {
-            type RawValueType = #inner_ty;
+            type RawValueType = <#inner_ty as #crate_name::InputType>::RawValueType;
 
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #type_name

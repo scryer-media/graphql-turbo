@@ -39,10 +39,13 @@ pub(super) async fn resolve_view<'a>(
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
         }
+        Kind::Leaf(leaf) => leaf
+            .value()
+            .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
         kind if let Some(err) = out_of_range(kind) => {
             Err(ctx.set_error_path(ServerError::new(err, Some(field.pos))))
         }
-        kind => Ok(leaf(kind)),
+        kind => Ok(simple(kind)),
     };
     match result {
         Err(err) if nullable => {
@@ -68,7 +71,7 @@ fn out_of_range(kind: &Kind<'_>) -> Option<String> {
 }
 
 /// The value of something that has nothing in it. Others are not asked for.
-fn leaf(kind: &Kind<'_>) -> Value {
+fn simple(kind: &Kind<'_>) -> Value {
     match kind {
         Kind::Bool(value) => Value::Boolean(*value),
         Kind::Int(value) | Kind::WideInt(value) => Value::from(*value),
@@ -77,7 +80,6 @@ fn leaf(kind: &Kind<'_>) -> Value {
         Kind::Str(value) => Value::from(*value),
         Kind::Enum(name) => Value::Enum(Name::new(name)),
         Kind::Value(value) => value.clone(),
-        Kind::Leaf(leaf) => leaf.value(),
         _ => Value::Null,
     }
 }
@@ -151,7 +153,7 @@ pub(super) fn write_leaf(view: &View<'_>, out: &mut JsonWriter) -> bool {
         Kind::Float(value) if value.is_finite() => out.float(*value),
         Kind::Str(value) => out.string(value),
         Kind::Enum(name) => out.string(name),
-        Kind::Leaf(leaf) => leaf.write(out),
+        Kind::Leaf(leaf) => return leaf.write(out),
         _ => return false,
     }
     true

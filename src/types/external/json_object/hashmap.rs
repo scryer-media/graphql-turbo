@@ -110,15 +110,6 @@ where
     S: Send + Sync,
 {
     fn view(&self) -> View<'_> {
-        View::value(Value::Object(
-            self.iter()
-                .map(|(name, value)| {
-                    (
-                        Name::new(name.to_string()),
-                        to_value(value).unwrap_or_default(),
-                    )
-                })
-                .collect(),
-        ))
+        super::view(self.iter())
     }
 }

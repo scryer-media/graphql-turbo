@@ -63,17 +63,19 @@ pub(super) enum Kind<'a> {
 /// A scalar that knows its JSON.
 #[doc(hidden)]
 pub trait Leaf: Send + Sync {
-    fn write(&self, out: &mut JsonWriter);
-    fn value(&self) -> Value;
+    /// Writes it, unless there is no JSON for it. Then it is `false`, and
+    /// nothing is written.
+    fn write(&self, out: &mut JsonWriter) -> bool;
+    fn value(&self) -> Result<Value, Error>;
 }
 
 impl<T: ScalarType + Sync> Leaf for T {
-    fn write(&self, out: &mut JsonWriter) {
-        self.write_json(out);
+    fn write(&self, out: &mut JsonWriter) -> bool {
+        self.try_write_json(out)
     }
 
-    fn value(&self) -> Value {
-        self.to_value()
+    fn value(&self) -> Result<Value, Error> {
+        self.try_to_value()
     }
 }
 
@@ -333,7 +335,7 @@ impl<'a> Returned<'a> {
             Kind::Str(value) => Value::from(value),
             Kind::Enum(name) => Value::Enum(Name::new(name)),
             Kind::Value(value) => value,
-            Kind::Leaf(leaf) => leaf.value(),
+            Kind::Leaf(leaf) if let Ok(value) = leaf.value() => value,
             kind => return Err(Self(Kept::View(View { kind, nullable }))),
         })
     }
