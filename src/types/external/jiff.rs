@@ -10,7 +10,7 @@ use crate::{
     LocalTime, LocalTimeError, Scalar, ScalarType, Value,
     types::{
         duration::signed_duration,
-        native::{native_scalar, parse_as},
+        native::{native_scalar, parse_as, returned_short},
     },
 };
 
@@ -54,6 +54,8 @@ impl ScalarType for Date {
     fn write_json(&self, out: &mut JsonWriter) {
         out.display(self.strftime(DATE_FORMAT));
     }
+
+    returned_short!(JiffDate, |value| value);
 }
 
 impl TryFrom<Time> for LocalTime {
@@ -98,6 +100,8 @@ impl ScalarType for Time {
     fn write_json(&self, out: &mut JsonWriter) {
         out.display(self.strftime(TIME_FORMAT));
     }
+
+    returned_short!(JiffTime, |value| value);
 }
 
 impl TryFrom<Timestamp> for crate::DateTime {
@@ -155,6 +159,8 @@ impl ScalarType for Timestamp {
     fn write_json(&self, out: &mut JsonWriter) {
         out.display(self);
     }
+
+    returned_short!(JiffTimestamp, |value| value);
 }
 
 #[Scalar(
@@ -172,6 +178,19 @@ impl ScalarType for Zoned {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        // The name of a time zone may be any text.
+        let plain = |name: &str| {
+            name.bytes()
+                .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\'))
+        };
+        if self.time_zone().iana_name().is_none_or(plain) {
+            out.display(self);
+        } else {
+            out.string(&self.to_string());
+        }
     }
 }
 
@@ -232,7 +251,30 @@ mod tests {
         civil::{Date, Time},
     };
 
-    use crate::{ScalarType, Value};
+    use crate::{JsonWriter, ScalarType, Value};
+
+    #[track_caller]
+    fn written(value: &impl ScalarType, expected: &str) {
+        let mut out = JsonWriter::default();
+        value.write_json(&mut out);
+        assert_eq!(out.finish(), Value::from(expected));
+    }
+
+    #[test]
+    fn the_name_of_a_time_zone_is_escaped() {
+        // A file of version 1 with one type of local time, UTC.
+        let mut file = b"TZif".to_vec();
+        file.extend([0; 16]);
+        for count in [0_u32, 0, 0, 0, 1, 4] {
+            file.extend(count.to_be_bytes());
+        }
+        file.extend([0, 0, 0, 0, 0, 0]);
+        file.extend(b"UTC\0");
+        let name = "a \"zone\"";
+        let zone = jiff::tz::TimeZone::tzif(name, &file).unwrap();
+        let value = Timestamp::UNIX_EPOCH.to_zoned(zone);
+        written(&value, &format!("1970-01-01T00:00:00+00:00[{name}]"));
+    }
 
     #[test]
     fn test_span_to_value() {
@@ -260,6 +302,7 @@ mod tests {
         ];
 
         for (value, expected) in cases {
+            written(&value, expected);
             let value = value.to_value();
 
             if let Value::String(s) = value {
@@ -332,6 +375,7 @@ mod tests {
         ];
 
         for (value, expected) in cases {
+            written(&value, expected);
             let value = value.to_value();
 
             if let Value::String(s) = value {
@@ -379,6 +423,7 @@ mod tests {
             ),
         ];
         for (value, expected) in cases {
+            written(&value, expected);
             let value = value.to_value();
 
             if let Value::String(s) = value {
@@ -418,6 +463,7 @@ mod tests {
             ("2023-12-31".parse::<Date>().unwrap(), "2023-12-31"),
         ];
         for (value, expected) in cases {
+            written(&value, expected);
             let value = value.to_value();
 
             if let Value::String(s) = value {
@@ -435,6 +481,7 @@ mod tests {
             ("07:30:19".parse::<Time>().unwrap(), "07:30:19"),
         ];
         for (value, expected) in cases {
+            written(&value, expected);
             let value = value.to_value();
 
             if let Value::String(s) = value {

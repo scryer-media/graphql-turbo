@@ -91,6 +91,37 @@ mod time_tests {
         assert_eq!(response.data, Value::Null);
         assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
     }
+
+    /// The text that the crate `time` makes, for all that go another way.
+    #[test]
+    fn a_time_is_written_as_its_value() {
+        fn check(value: impl ScalarType) {
+            let expected = value.to_value();
+            assert_ne!(expected, Value::Null);
+            let mut out = JsonWriter::default();
+            value.write_json(&mut out);
+            assert_eq!(out.finish(), expected);
+        }
+        for date in [
+            date!(0000 - 01 - 01),
+            date!(2024 - 02 - 29),
+            date!(9999 - 12 - 31),
+        ] {
+            check(date);
+            for nanos in [0, 1, 10, 120_000_000, 123_456_789, 999_999_999, 5_000] {
+                let Ok(time) = date.with_hms_nano(1, 2, 59, nanos) else {
+                    panic!("no time");
+                };
+                check(time);
+                check(time.assume_utc());
+                check(
+                    time.assume_offset(UtcOffset::from_hms(-3, -30, 0).unwrap_or(UtcOffset::UTC)),
+                );
+            }
+        }
+        check(date!(-0044 - 03 - 15));
+        check(date!(-0044 - 03 - 15).midnight());
+    }
 }
 
 #[cfg(test)]

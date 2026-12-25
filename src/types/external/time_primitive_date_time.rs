@@ -2,12 +2,22 @@ use time::{PrimitiveDateTime, format_description::FormatItem, macros::format_des
 
 use super::text_view;
 use crate::{
-    InputValueError, InputValueResult, Scalar, ScalarType, Value,
+    InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
     resolver_utils::{Returned, View},
+    types::{ShortScalar, ShortText},
 };
 
 const PRIMITIVE_DATE_TIME_FORMAT: &[FormatItem<'_>] =
     format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond]");
+
+/// The time itself, or why it has no text.
+fn view(time: PrimitiveDateTime) -> View<'static> {
+    if (0..10_000).contains(&time.year()) {
+        View::short(ShortScalar::PrimitiveDateTime(time))
+    } else {
+        text_view(time.format(&PRIMITIVE_DATE_TIME_FORMAT))
+    }
+}
 
 /// A local datetime without timezone offset.
 ///
@@ -31,12 +41,32 @@ impl ScalarType for PrimitiveDateTime {
         Ok(Value::String(self.format(&PRIMITIVE_DATE_TIME_FORMAT)?))
     }
 
+    fn write_json(&self, out: &mut JsonWriter) {
+        let mut text = ShortText::new();
+        let written = u32::try_from(self.year()).ok().and_then(|year| {
+            text.year_month_day(year, u8::from(self.month()).into(), self.day().into());
+            text.push(b'T');
+            text.hour_minute_second(
+                self.hour().into(),
+                self.minute().into(),
+                self.second().into(),
+                0,
+            );
+            text.shortest_fraction(self.nanosecond());
+            text.as_str()
+        });
+        match written {
+            Some(text) => out.raw(text),
+            None => out.value(&self.to_value()),
+        }
+    }
+
     fn scalar_view(&self) -> View<'_> {
-        text_view(self.format(&PRIMITIVE_DATE_TIME_FORMAT))
+        view(*self)
     }
 
     fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
-        Returned::view(text_view(self.format(&PRIMITIVE_DATE_TIME_FORMAT)))
+        Returned::view(view(self))
     }
 }
 

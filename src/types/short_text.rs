@@ -113,6 +113,21 @@ impl ShortText {
         self.push(b'0' + (value % 10) as u8);
     }
 
+    /// A point and the digits up to the last that is not zero, one at least.
+    #[cfg(feature = "time")]
+    pub(crate) fn shortest_fraction(&mut self, nanos: u32) {
+        self.push(b'.');
+        let (mut rest, mut unit) = (nanos, 100_000_000);
+        loop {
+            self.push(b'0' + (rest / unit % 10) as u8);
+            rest %= unit;
+            if rest == 0 {
+                break;
+            }
+            unit /= 10;
+        }
+    }
+
     fn thousands(&mut self, value: u32) {
         let [a, b] = digits(value / 10);
         let [_, c] = digits(value % 10);

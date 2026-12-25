@@ -211,6 +211,10 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Memory
 
+- The dates and times of `time` and `jiff` that a resolver returns are written
+  into the response without a `String` for each, as those of `chrono` are. A
+  `jiff::Zoned` and a `jiff::Span` still take one when a resolver returns them,
+  and none in a field without a resolver.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
