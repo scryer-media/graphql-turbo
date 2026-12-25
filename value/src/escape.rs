@@ -6,6 +6,21 @@
 //! bytes from there on are written through a table, without a branch for each.
 //!
 //! The text is what `serde_json` writes.
+//!
+//! On x86-64, SSE2 is the baseline and AVX2 is used from 33 bytes on. Measured on
+//! a Xeon Platinum 8488C, in GB/s:
+//!
+//! |            bytes | table | SSE2 | AVX2 |
+//! |-----------------:|------:|-----:|-----:|
+//! |               40 |   1.7 |  5.0 |  5.9 |
+//! |              100 |   2.0 |  9.1 | 11.3 |
+//! |              256 |   1.9 | 15.1 | 22.8 |
+//! |           64 KiB |   2.1 | 20.6 | 34.4 |
+//! | 256, 10% escaped |   0.9 |  3.1 |  4.2 |
+//!
+//! A kernel for AVX-512 was up to a quarter faster than the one for AVX2 between
+//! 40 and 100 bytes, and slower from 256 bytes on, by 40% at 64 KiB. There is none
+//! for this reason.
 
 #[cfg(all(
     target_arch = "aarch64",
@@ -39,12 +54,6 @@ pub(crate) fn write_string(out: &mut Vec<u8>, value: &str) {
         // The answers of the detection are kept by the standard library.
         #[cfg(target_arch = "x86_64")]
         {
-            if avx512::is_available() {
-                // SAFETY: the processor has AVX-512BW, which is all that the
-                // function asks.
-                unsafe { avx512::write(out, value.as_bytes()) };
-                return;
-            }
             // A shorter string does not fill one vector.
             if value.len() >= avx2::WIDTH && std::arch::is_x86_feature_detected!("avx2") {
                 // SAFETY: the processor has AVX2, which is all that the function
@@ -635,132 +644,6 @@ mod avx2 {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-mod avx512 {
-    use core::arch::x86_64::{
-        __m512i, _mm512_cmpeq_epu8_mask, _mm512_cmplt_epu8_mask, _mm512_loadu_epi8,
-        _mm512_mask_storeu_epi8, _mm512_maskz_loadu_epi8, _mm512_set1_epi8, _mm512_storeu_epi8,
-    };
-
-    use super::{DENSE, FEW, SPARE, WRITTEN, grow, write_each};
-
-    const WIDTH: usize = 64;
-
-    /// From how many bytes on it pays to write at addresses that are a multiple
-    /// of the width. Every other write would be to two cache lines.
-    const LONG: usize = 512;
-
-    /// Whether to use this module.
-    ///
-    /// It needs only AVX-512BW. VBMI2 leaves out the processors before Ice Lake,
-    /// which lower their clock when they use vectors of this size, so that a few
-    /// short strings could slow down everything else.
-    #[inline]
-    pub(super) fn is_available() -> bool {
-        std::arch::is_x86_feature_detected!("avx512bw")
-            && std::arch::is_x86_feature_detected!("avx512vbmi2")
-    }
-
-    /// The last bytes, of any number, are read and written with a mask, so there
-    /// is no other way for what does not fill a vector.
-    #[target_feature(enable = "avx512bw")]
-    pub(super) fn write(out: &mut Vec<u8>, bytes: &[u8]) {
-        let len = bytes.len();
-        out.reserve(len + SPARE + 1);
-        // SAFETY: `at` is at most `len`. Before each vector there is room at `to`
-        // for the `len - at` bytes left and the quote, and before any escape is
-        // written, for `SPARE` more than the bytes left, which covers the up to
-        // `DENSE` or `FEW` escapes that follow. `copy` is told how many bytes are
-        // left where it reads.
-        unsafe {
-            let from = bytes.as_ptr();
-            let mut end = out.as_mut_ptr().add(out.capacity());
-            let mut to = out.as_mut_ptr().add(out.len());
-            to.write(b'"');
-            to = to.add(1);
-            let mut at = 0;
-            while at < len {
-                let left = len - at;
-                let mut mask = copy(from.add(at), to, left);
-                if mask == 0 {
-                    // Some bytes are copied twice for the later writes to be to
-                    // one cache line each.
-                    let clean = match to.align_offset(WIDTH) {
-                        first @ 1..WIDTH if at == 0 && len >= LONG => first,
-                        _ => WIDTH.min(left),
-                    };
-                    at += clean;
-                    to = to.add(clean);
-                    continue;
-                }
-                if end.offset_from_unsigned(to) < left + SPARE {
-                    to = grow(out, to, left + SPARE);
-                    end = out.as_mut_ptr().add(out.capacity());
-                    copy(from.add(at), to, left);
-                }
-                if mask.count_ones() > FEW {
-                    let dense = DENSE.min(left);
-                    to = write_each(from.add(at), dense, to);
-                    at += dense;
-                    continue;
-                }
-                // The bytes after each escape are written again, behind it.
-                let mut done = 0;
-                while mask != 0 {
-                    let next = mask.trailing_zeros() as usize;
-                    mask &= mask - 1;
-                    to = to.add(next - done);
-                    let written = WRITTEN[usize::from(*from.add(at + next))];
-                    to.cast::<[u8; 8]>().write(written.to_le_bytes());
-                    to = to.add((written >> 56) as usize);
-                    done = next + 1;
-                    copy(from.add(at + done), to, left - done);
-                }
-                let vector = WIDTH.min(left);
-                at += vector;
-                to = to.add(vector - done);
-            }
-            to.write(b'"');
-            out.set_len(to.add(1).offset_from_unsigned(out.as_ptr()));
-        }
-    }
-
-    /// Copies up to 64 of the `left` bytes, and returns which of them need an
-    /// escape, one bit for each.
-    ///
-    /// # Safety
-    ///
-    /// The `left` bytes must be readable at `from` and writable at `to`.
-    #[inline]
-    #[target_feature(enable = "avx512bw")]
-    unsafe fn copy(from: *const u8, to: *mut u8, left: usize) -> u64 {
-        // SAFETY: a whole vector is copied where there are 64 bytes or more, and
-        // otherwise only the bytes with a bit in `wanted`, which has one for
-        // each of those left.
-        unsafe {
-            if left >= WIDTH {
-                let vector = _mm512_loadu_epi8(from.cast());
-                _mm512_storeu_epi8(to.cast(), vector);
-                mask(vector)
-            } else {
-                let wanted = (1 << left) - 1;
-                let vector = _mm512_maskz_loadu_epi8(wanted, from.cast());
-                _mm512_mask_storeu_epi8(to.cast(), wanted, vector);
-                mask(vector) & wanted
-            }
-        }
-    }
-
-    /// One bit for each byte that needs an escape.
-    #[inline]
-    #[target_feature(enable = "avx512bw")]
-    fn mask(bytes: __m512i) -> u64 {
-        _mm512_cmplt_epu8_mask(bytes, _mm512_set1_epi8(0x20))
-            | _mm512_cmpeq_epu8_mask(bytes, _mm512_set1_epi8(b'"' as i8))
-            | _mm512_cmpeq_epu8_mask(bytes, _mm512_set1_epi8(b'\\' as i8))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -803,15 +686,6 @@ mod tests {
                 }));
             } else {
                 eprintln!("no AVX2 here, so its kernel is not tested");
-            }
-            // Also where it is not used because of the clock.
-            if std::arch::is_x86_feature_detected!("avx512bw") {
-                // SAFETY: the processor has AVX-512BW.
-                kernels.push(("avx512", |out, value| unsafe {
-                    avx512::write(out, value.as_bytes())
-                }));
-            } else {
-                eprintln!("no AVX-512BW here, so its kernel is not tested");
             }
         }
         kernels
