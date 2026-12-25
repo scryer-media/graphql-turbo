@@ -567,6 +567,11 @@ impl InputErrorParts {
         let _ = write!(self.message, "{after}");
     }
 
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     pub(crate) fn set_code(&mut self, code: ErrorCode) {
         self.code = code;
     }

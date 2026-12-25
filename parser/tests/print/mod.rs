@@ -207,7 +207,7 @@ pub fn service(document: &ServiceDocument) -> String {
                 let location =
                     |location: &Positioned<_>| format!("|{:?}@{}", location.node, location.pos);
                 join([
-                    format!("directive@{}", directive.pos),
+                    format!("{}directive@{}", extend(node.extend), directive.pos),
                     description(&node.description),
                     at(&node.name),
                     list("(", ")", node.arguments.iter().map(input_value)),

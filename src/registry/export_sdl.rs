@@ -6,6 +6,20 @@ use crate::registry::{
 
 const SYSTEM_SCALARS: &[&str] = &["Int", "Float", "String", "Boolean", "ID"];
 const BUILTIN_DIRECTIVES: &[&str] = &["skip", "include", "deprecated", "specifiedBy", "oneOf"];
+/// Those that the SDL for federation imports.
+pub(super) const FEDERATION_DIRECTIVES: [&str; 11] = [
+    "key",
+    "tag",
+    "shareable",
+    "inaccessible",
+    "override",
+    "external",
+    "provides",
+    "requires",
+    "composeDirective",
+    "interfaceObject",
+    "requiresScopes",
+];
 const FEDERATION_SCALARS: &[&str] = &["Any"];
 
 /// Options for SDL export
@@ -167,7 +181,8 @@ impl Registry {
                 tab(&options)
             )
             .ok();
-            writeln!(sdl, "{}import: [\"@key\", \"@tag\", \"@shareable\", \"@inaccessible\", \"@override\", \"@external\", \"@provides\", \"@requires\", \"@composeDirective\", \"@interfaceObject\", \"@requiresScopes\"]", tab(&options)).ok();
+            let names = FEDERATION_DIRECTIVES.map(|name| format!("\"@{name}\""));
+            writeln!(sdl, "{}import: [{}]", tab(&options), names.join(", ")).ok();
             writeln!(sdl, ")").ok();
 
             if options.compose_directive {

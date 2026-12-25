@@ -33,12 +33,13 @@ impl Cursor<'_> {
                     pos,
                 ))
             }
-            "directive" if !extend => {
+            "directive" => {
                 self.word()?;
-                TypeSystemDefinition::Directive(Positioned::new(
-                    self.directive_definition(description)?,
-                    pos,
-                ))
+                let directive = match extend {
+                    true => self.directive_extension()?,
+                    false => self.directive_definition(description)?,
+                };
+                TypeSystemDefinition::Directive(Positioned::new(directive, pos))
             }
             kind @ ("scalar" | "type" | "interface" | "union" | "enum" | "input") => {
                 self.word()?;
@@ -265,12 +266,32 @@ impl Cursor<'_> {
             locations.push(self.directive_location()?);
         }
         Ok(DirectiveDefinition {
+            extend: false,
             description,
             name,
             arguments,
             directives,
             is_repeatable,
             locations,
+        })
+    }
+
+    /// Reads what comes after `extend directive`.
+    fn directive_extension(&mut self) -> Result<DirectiveDefinition> {
+        self.expect(b'@')?;
+        let name = self.name()?;
+        let directives = self.const_directives()?;
+        if directives.is_empty() {
+            return Err(self.unexpected(Expected::Extension));
+        }
+        Ok(DirectiveDefinition {
+            extend: true,
+            description: None,
+            name,
+            arguments: Vec::new(),
+            directives,
+            is_repeatable: false,
+            locations: Vec::new(),
         })
     }
 

@@ -3,17 +3,18 @@ use std::{
     borrow::Cow,
     fmt::{self, Debug},
     ops::Deref,
+    sync::Arc,
 };
 
 use futures_util::{Future, FutureExt, future::BoxFuture};
 
-use super::{Directive, insert};
+use super::{Directive, checks::Guards, insert};
 use crate::{
-    Context, Error, ErrorCode, Result, Value,
+    CacheControl, Context, Error, ErrorCode, Name, Result, Value,
     dynamic::{InputValue, ObjectAccessor, TypeRef},
     hash::IndexMap,
-    registry::Deprecation,
     registry::Text,
+    registry::{Deprecation, DynamicComplexityFn},
 };
 
 /// A value returned from the resolver function
@@ -333,16 +334,43 @@ impl<'a> FieldFuture<'a> {
 pub(crate) type BoxResolverFn =
     Box<dyn for<'a> Fn(ResolverContext<'a>) -> FieldFuture<'a> + Send + Sync>;
 
+pub(crate) type BoxComplexityFn = Arc<dyn Fn(&ObjectAccessor<'_>, usize) -> usize + Send + Sync>;
+
+/// What the check of the limits calls for the complexity of a field.
+pub(crate) fn compute_complexity(
+    complexity: Option<&BoxComplexityFn>,
+    arguments: &IndexMap<Text, InputValue>,
+) -> Option<DynamicComplexityFn> {
+    let complexity = complexity?.clone();
+    let arguments: Vec<_> = arguments
+        .values()
+        .map(|it| (it.name.clone(), it.default_value.clone()))
+        .collect();
+    Some(Arc::new(move |ctx, variables, field, child| {
+        let mut values = IndexMap::default();
+        for (name, default) in &arguments {
+            let value = ctx.argument_value(variables, field, name)?;
+            if let Some(value) = value.or_else(|| default.clone()) {
+                values.insert(Name::new(name), value);
+            }
+        }
+        Ok(complexity(&ObjectAccessor(Cow::Owned(values)), child))
+    }))
+}
+
 /// A GraphQL field
 pub struct Field {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) arguments: IndexMap<Text, InputValue>,
     /// The first name that was added twice.
     pub(crate) duplicate: Option<Text>,
     pub(crate) ty: TypeRef,
-    pub(crate) ty_str: Text,
     pub(crate) resolver_fn: BoxResolverFn,
+    pub(crate) guards: Guards,
+    pub(crate) complexity: Option<BoxComplexityFn>,
+    pub(crate) cache_control: CacheControl,
     pub(crate) deprecation: Deprecation,
     pub(crate) external: bool,
     pub(crate) requires: Option<Text>,
@@ -375,15 +403,17 @@ impl Field {
         T: Into<TypeRef>,
         F: for<'a> Fn(ResolverContext<'a>) -> FieldFuture<'a> + Send + Sync + 'static,
     {
-        let ty = ty.into();
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
             duplicate: None,
-            ty_str: Text::Owned(ty.to_string()),
-            ty,
+            ty: ty.into(),
             resolver_fn: Box::new(resolver_fn),
+            guards: Guards::default(),
+            complexity: None,
+            cache_control: CacheControl::default(),
             deprecation: Deprecation::NoDeprecated,
             external: false,
             requires: None,
@@ -398,6 +428,7 @@ impl Field {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_deprecation!();
     impl_set_external!();
     impl_set_requires!();
@@ -407,6 +438,9 @@ impl Field {
     impl_set_tags!();
     impl_set_override_from!();
     impl_directive!();
+    impl_set_cache_control!();
+    impl_guard!();
+    impl_set_complexity!();
 
     /// Add an argument to the field
     #[inline]

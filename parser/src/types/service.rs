@@ -180,9 +180,13 @@ pub struct InputValueDefinition {
 
 /// The definition of a directive in a service.
 ///
-/// [Reference](https://spec.graphql.org/draft/#DirectiveDefinition).
+/// [Reference](https://spec.graphql.org/draft/#DirectiveDefinition). This also covers
+/// [extensions](https://spec.graphql.org/draft/#DirectiveExtension), which have the name
+/// and the directives, and nothing else.
 #[derive(Debug, Clone)]
 pub struct DirectiveDefinition {
+    /// Whether it is an extension of another definition.
+    pub extend: bool,
     /// The description of the directive.
     pub description: Option<Positioned<String>>,
     /// The name of the directive.

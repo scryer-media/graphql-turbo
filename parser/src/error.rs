@@ -109,7 +109,7 @@ pub enum Expected {
     /// The definition of a type, a directive or the schema, which is what a description is
     /// for.
     DescribedDefinition,
-    /// The name of a kind of type or `schema`, after `extend`.
+    /// The name of a kind of type, `schema` or `directive`, after `extend`.
     ExtendedDefinition,
     /// Something that an extension adds.
     Extension,
@@ -213,7 +213,7 @@ impl Display for Expected {
             Self::ExecutableDefinition => "an operation or a fragment",
             Self::TypeSystemDefinition => "a definition",
             Self::DescribedDefinition => "the definition of a type, a directive or the schema",
-            Self::ExtendedDefinition => "`schema` or a kind of type",
+            Self::ExtendedDefinition => "`schema`, `directive` or a kind of type",
             Self::Extension => "something to extend with",
             Self::Selection => "a selection",
             Self::Name => "a name",

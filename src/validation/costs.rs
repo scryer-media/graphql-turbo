@@ -327,16 +327,13 @@ impl<'a> Walk<'a, '_> {
             return Ok(measure);
         }
         measure.depth += 1;
-        measure.complexity = match meta_field.and_then(|field| field.compute_complexity) {
-            Some(compute) if matches!(place.ty, Some(MetaType::Object { .. })) => {
+        let computed = meta_field
+            .filter(|_| matches!(place.ty, Some(MetaType::Object { .. })))
+            // Leaves the expression of the schema room to calculate.
+            .and_then(|field| self.compute(field, node, measure.complexity.min(u32::MAX as usize)));
+        measure.complexity = match computed {
+            Some(computed) => {
                 self.computed = true;
-                let computed = compute(
-                    self.ctx,
-                    &self.operation.variable_definitions,
-                    node,
-                    // Leaves the expression of the schema room to calculate.
-                    measure.complexity.min(u32::MAX as usize),
-                );
                 computed.unwrap_or_else(|err| {
                     self.errors.push(RuleError {
                         code: err.code.unwrap_or(ErrorCode::ValidationFailed),
@@ -348,6 +345,24 @@ impl<'a> Walk<'a, '_> {
             _ => measure.complexity.saturating_add(1),
         };
         Ok(measure)
+    }
+
+    /// The complexity of a field that the schema has a way to calculate it for.
+    fn compute(
+        &self,
+        meta_field: &MetaField,
+        node: &Field,
+        child: usize,
+    ) -> Option<ServerResult<usize>> {
+        let variables = &self.operation.variable_definitions;
+        if let Some(compute) = meta_field.compute_complexity {
+            return Some(compute(self.ctx, variables, node, child));
+        }
+        #[cfg(feature = "dynamic-schema")]
+        if let Some(compute) = &meta_field.dynamic_complexity {
+            return Some(compute(self.ctx, variables, node, child));
+        }
+        None
     }
 
     /// The place under a type condition. An object stays what it is under that of

@@ -20,7 +20,7 @@ type Query {
 	scalar: TestScalar
 }
 
-enum TestEnum @oneOf {
+enum TestEnum @some_of {
 	A
 	B @default
 	C
@@ -35,3 +35,15 @@ scalar TestScalar @json
 
 union TestUnion @wrap = OutputType | OutputType2
 
+directive @a on INPUT_OBJECT
+directive @b on INPUT_OBJECT
+directive @default on ENUM_VALUE
+directive @id on FIELD_DEFINITION
+directive @input_a(test: Int) on INPUT_FIELD_DEFINITION
+directive @json on SCALAR
+directive @pin on FIELD_DEFINITION
+directive @some_of on ENUM
+directive @test(a: Int, b: Boolean, c: String) on INTERFACE | FIELD_DEFINITION
+directive @type on OBJECT
+directive @validate on ARGUMENT_DEFINITION
+directive @wrap on UNION

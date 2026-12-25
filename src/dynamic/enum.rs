@@ -9,6 +9,7 @@ use crate::{
 /// A GraphQL enum item
 #[derive(Debug)]
 pub struct EnumItem {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) deprecation: Deprecation,
@@ -21,6 +22,7 @@ impl<T: Into<String>> From<T> for EnumItem {
     #[inline]
     fn from(name: T) -> Self {
         EnumItem {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             deprecation: Deprecation::NoDeprecated,
@@ -39,6 +41,7 @@ impl EnumItem {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_deprecation!();
     impl_set_inaccessible!();
     impl_set_tags!();
@@ -48,6 +51,7 @@ impl EnumItem {
 /// A GraphQL enum type
 #[derive(Debug)]
 pub struct Enum {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) enum_values: IndexMap<Text, EnumItem>,
@@ -64,6 +68,7 @@ impl Enum {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             enum_values: Default::default(),
@@ -76,6 +81,7 @@ impl Enum {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_directive!();
 
     /// Add an item
@@ -119,7 +125,7 @@ impl Enum {
                     name: item.name.clone(),
                     description: item.description.clone(),
                     deprecation: item.deprecation.clone(),
-                    visible: None,
+                    visible: item.visible,
                     inaccessible: item.inaccessible,
                     tags: item.tags.clone(),
                     directive_invocations: to_meta_directive_invocation(item.directives.clone()),
@@ -133,7 +139,7 @@ impl Enum {
                 name: self.name.clone(),
                 description: self.description.clone(),
                 enum_values,
-                visible: None,
+                visible: self.visible,
                 inaccessible: self.inaccessible,
                 tags: self.tags.clone(),
                 rust_typename: None,

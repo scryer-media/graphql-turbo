@@ -18,11 +18,11 @@ mod turns;
 mod value;
 
 pub use container::ContainerType;
-#[cfg(feature = "dynamic-schema")]
-pub(crate) use container::create_value_object;
 pub(crate) use container::resolve_entity;
 #[doc(hidden)]
 pub use container::{ObjectName, ObjectTable, resolve_output};
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use container::{create_value_object, resolve_field_with_hooks};
 pub use r#enum::*;
 #[doc(hidden)]
 pub use field_return::*;

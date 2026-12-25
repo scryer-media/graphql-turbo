@@ -3,8 +3,9 @@ mod tests {
     use graphql_turbo::{
         Value,
         dynamic::{
-            Directive, Enum, EnumItem, Field, FieldFuture, InputObject, InputValue, Interface,
-            InterfaceField, Object, ResolverContext, Scalar, Schema, SchemaError, TypeRef, Union,
+            Directive, DirectiveDefinition, DirectiveLocation, Enum, EnumItem, Field, FieldFuture,
+            InputObject, InputValue, Interface, InterfaceField, Object, ResolverContext, Scalar,
+            Schema, SchemaError, TypeRef, Union,
         },
     };
 
@@ -17,7 +18,7 @@ mod tests {
             .item(EnumItem::new("A"))
             .item(EnumItem::new("B").directive(Directive::new("default")))
             .item(EnumItem::new("C"))
-            .directive(Directive::new("oneOf"));
+            .directive(Directive::new("some_of"));
 
         let interface = Interface::new("TestInterface")
             .field(
@@ -120,7 +121,34 @@ mod tests {
                 mock_resolver_fn,
             ));
 
+        let defined = |name: &str, locations: &[DirectiveLocation]| {
+            let definition = DirectiveDefinition::new(name);
+            locations
+                .iter()
+                .fold(definition, |all, location| all.location(*location))
+        };
+        let argument = |name: &str, ty: &str| InputValue::new(name, TypeRef::named(ty));
+        use DirectiveLocation as At;
+        let test = defined("test", &[At::INTERFACE, At::FIELD_DEFINITION])
+            .argument(argument("a", TypeRef::INT))
+            .argument(argument("b", TypeRef::BOOLEAN))
+            .argument(argument("c", TypeRef::STRING));
+        let input_a = defined("input_a", &[At::INPUT_FIELD_DEFINITION])
+            .argument(argument("test", TypeRef::INT));
+
         Schema::build(query.type_name(), None, None)
+            .type_directive(test)
+            .type_directive(input_a)
+            .type_directive(defined("default", &[At::ENUM_VALUE]))
+            .type_directive(defined("some_of", &[At::ENUM]))
+            .type_directive(defined("id", &[At::FIELD_DEFINITION]))
+            .type_directive(defined("type", &[At::OBJECT]))
+            .type_directive(defined("wrap", &[At::UNION]))
+            .type_directive(defined("a", &[At::INPUT_OBJECT]))
+            .type_directive(defined("b", &[At::INPUT_OBJECT]))
+            .type_directive(defined("json", &[At::SCALAR]))
+            .type_directive(defined("validate", &[At::ARGUMENT_DEFINITION]))
+            .type_directive(defined("pin", &[At::FIELD_DEFINITION]))
             .register(test_enum)
             .register(interface)
             .register(input_type)

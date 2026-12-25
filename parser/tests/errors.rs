@@ -129,12 +129,7 @@ fn unexpected_in_documents_of_the_type_system() {
         ("\"a\" extend type A @b", 5, DescribedDefinition, Some('e')),
         ("extend", 7, ExtendedDefinition, None),
         ("extend extend type A", 8, ExtendedDefinition, Some('e')),
-        (
-            "extend directive @a on FIELD",
-            8,
-            ExtendedDefinition,
-            Some('d'),
-        ),
+        ("extend directive @a on FIELD", 21, Extension, Some('o')),
         ("extend \"a\" type A @b", 8, ExtendedDefinition, Some('"')),
         ("schema", 7, Punctuator('{'), None),
         ("schema @a", 10, Punctuator('{'), None),

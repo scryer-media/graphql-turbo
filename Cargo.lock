@@ -445,6 +445,7 @@ dependencies = [
  "graphql-turbo-actix-web",
  "graphql-turbo-axum",
  "http 1.6.0",
+ "secrecy",
  "serde",
  "thiserror",
  "tokio",

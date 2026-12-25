@@ -1284,11 +1284,22 @@ mod tests {
             crate::Error::from(LoadError::Loader(extended.clone())),
             extended
         );
-        for (err, message) in [
-            (LoadError::Loader("no"), "no"),
-            (LoadError::NotLoaded, "The data was not loaded"),
-        ] {
-            assert_eq!(crate::Error::from(err).message, message);
+        assert_eq!(crate::Error::from(LoadError::Loader("no")).message, "no");
+        let source = crate::Error::from(LoadError::Loader(std::fmt::Error));
+        assert_eq!(source.source(), Some(&std::fmt::Error));
+    }
+
+    /// `?` lost the code unless the loader's error was an `Error`.
+    #[test]
+    fn a_load_that_did_not_end_has_a_code_whatever_the_error_of_the_loader_is() {
+        fn load(err: LoadError<&'static str>) -> crate::Result<()> {
+            Err(err)?
+        }
+        let of_text = load(LoadError::NotLoaded).unwrap_err();
+        let of_error = crate::Error::from(LoadError::<crate::Error>::NotLoaded);
+        for err in [of_text, of_error] {
+            assert_eq!(err.code, Some(crate::ErrorCode::DataNotLoaded));
+            assert_eq!(err.message, "The data was not loaded");
         }
     }
 
