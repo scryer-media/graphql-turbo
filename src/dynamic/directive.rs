@@ -1,7 +1,123 @@
-use crate::hash::IndexMap;
-use crate::{Value, registry::MetaDirectiveInvocation, registry::Text};
+use std::borrow::Cow;
 
-/// A GraphQL directive
+use super::{InputValue, insert};
+use crate::hash::IndexMap;
+use crate::{
+    TypeDirective, Value,
+    registry::{
+        __DirectiveLocation, Deprecation, MetaDirective, MetaDirectiveInvocation, Registry,
+        SchemaCoordinate, SchemaError, Text,
+    },
+};
+
+/// The definition of a directive that types, fields, values and so on can have.
+///
+/// Register it with [`SchemaBuilder::type_directive`](super::SchemaBuilder::type_directive),
+/// which also takes one that is made with `#[TypeDirective]`. A [`Directive`] uses
+/// it.
+///
+/// # Examples
+///
+/// ```
+/// use graphql_turbo::{dynamic::*, value};
+///
+/// let unit = DirectiveDefinition::new("unit")
+///     .argument(InputValue::new("name", TypeRef::named_nn(TypeRef::STRING)))
+///     .location(DirectiveLocation::FIELD_DEFINITION);
+/// let speed = Field::new("speed", TypeRef::named(TypeRef::FLOAT), |_| {
+///     FieldFuture::from_value(None)
+/// })
+/// .directive(Directive::new("unit").argument("name", value!("m/s")));
+/// let schema = Schema::build("Query", None, None)
+///     .register(Object::new("Query").field(speed))
+///     .type_directive(unit)
+///     .finish()?;
+/// assert!(schema.sdl().contains(r#"speed: Float @unit(name: "m/s")"#));
+/// # Ok::<_, SchemaError>(())
+/// ```
+#[derive(Debug)]
+pub struct DirectiveDefinition {
+    name: Text,
+    description: Option<Text>,
+    arguments: IndexMap<Text, InputValue>,
+    duplicate: Option<Text>,
+    locations: Vec<__DirectiveLocation>,
+    is_repeatable: bool,
+    deprecation: Deprecation,
+}
+
+impl DirectiveDefinition {
+    /// Create the definition of a directive. It needs a [`location`](Self::location).
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: Text::Owned(name.into()),
+            description: None,
+            arguments: IndexMap::default(),
+            duplicate: None,
+            locations: Vec::new(),
+            is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
+        }
+    }
+
+    impl_set_description!();
+    impl_set_deprecation!();
+
+    /// Add an argument
+    #[must_use]
+    pub fn argument(mut self, argument: InputValue) -> Self {
+        let name = argument.name.clone();
+        insert(&mut self.arguments, &mut self.duplicate, name, argument);
+        self
+    }
+
+    /// Add something that the directive can be on
+    #[must_use]
+    pub fn location(mut self, location: __DirectiveLocation) -> Self {
+        if !self.locations.contains(&location) {
+            self.locations.push(location);
+        }
+        self
+    }
+
+    /// Allow it more than once on one thing
+    #[must_use]
+    pub fn repeatable(mut self) -> Self {
+        self.is_repeatable = true;
+        self
+    }
+}
+
+impl TypeDirective for DirectiveDefinition {
+    fn name(&self) -> Cow<'static, str> {
+        self.name.clone()
+    }
+
+    fn register(&self, registry: &mut Registry) {
+        if let Some(argument) = &self.duplicate {
+            let at = SchemaCoordinate::Directive(&self.name).argument(argument);
+            let at = at.to_string();
+            registry.error.get_or_insert(SchemaError::Duplicate { at });
+        }
+        let arguments = self.arguments.iter();
+        registry.add_directive(MetaDirective {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            locations: self.locations.clone(),
+            args: arguments
+                .map(|(name, argument)| (name.clone(), argument.to_meta_input_value()))
+                .collect(),
+            is_repeatable: self.is_repeatable,
+            deprecation: self.deprecation.clone(),
+            visible: None,
+            composable: None,
+        });
+    }
+}
+
+/// The use of a directive, whose definition is a [`DirectiveDefinition`] or made
+/// with `#[TypeDirective]`.
 #[derive(Debug, Clone)]
 pub struct Directive {
     name: Text,

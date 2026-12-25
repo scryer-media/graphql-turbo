@@ -49,7 +49,7 @@ mod type_ref;
 mod union;
 mod value_accessor;
 
-pub use directive::Directive;
+pub use directive::{Directive, DirectiveDefinition};
 pub use r#enum::{Enum, EnumItem};
 pub use field::{Field, FieldFuture, FieldValue, ResolverContext};
 pub use indexmap;
@@ -66,8 +66,8 @@ pub use type_ref::TypeRef;
 pub use union::Union;
 pub use value_accessor::{ListAccessor, ObjectAccessor, ValueAccessor};
 
-pub use crate::registry::SchemaError;
 use crate::registry::Text;
+pub use crate::registry::{__DirectiveLocation as DirectiveLocation, SchemaError};
 
 /// Adds what a builder is given. Builders do not fail, so a name that is there
 /// already is kept for [`SchemaBuilder::finish`] to report.

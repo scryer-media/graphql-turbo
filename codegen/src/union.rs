@@ -8,12 +8,12 @@ use syn::{Error, Type};
 
 use crate::{
     Mode,
-    args::{self, RenameTarget},
+    args::{self, RenameTarget, TypeDirectiveLocation},
     assertion::{TypeKind, assert_kind},
     static_desc,
     utils::{
-        GeneratorResult, description, get_crate_path, texts, type_name_of, visible_fn,
-        without_lifetimes,
+        GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
+        visible_fn, without_lifetimes,
     },
 };
 
@@ -38,6 +38,11 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
     let inaccessible = union_args.inaccessible;
     let tags = texts(&union_args.tags);
     let desc = description(&union_args.attrs)?;
+    let directives = gen_directive_calls(
+        &crate_name,
+        &union_args.directives,
+        TypeDirectiveLocation::Union,
+    );
 
     let mut lazy_types = Vec::new();
 
@@ -174,6 +179,7 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
     };
 
     let static_desc = (union_args.generics.params.is_empty()
+        && directives.is_empty()
         && union_args.concretes.is_empty()
         && !union_args.name_type
         && lazy_types.iter().all(|lazy| !lazy.flatten))
@@ -255,7 +261,7 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
                                     inaccessible: #inaccessible,
                                     tags: ::std::vec![ #(#tags),* ],
                                     rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                                    directive_invocations: ::std::vec::Vec::new(),
+                                    directive_invocations: ::std::vec![ #(#directives),* ],
                                 }
                             })
                         }
@@ -389,7 +395,7 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
                                 inaccessible: #inaccessible,
                                 tags: ::std::vec![ #(#tags),* ],
                                 rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                                directive_invocations: ::std::vec::Vec::new()
+                                directive_invocations: ::std::vec![ #(#directives),* ]
                             }
                         })
                     }

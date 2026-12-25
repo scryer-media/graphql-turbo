@@ -1103,13 +1103,22 @@ follows the specification now:
   have the location `DIRECTIVE_DEFINITION`, which a client that knows all the
   locations by name has to add. `registry::MetaDirective` has a `deprecation`.
 - A directive that is on something twice without being `repeatable` is
-  `SchemaError::RepeatedDirective`. So is `@deprecated`, `@specifiedBy` or `@oneOf`
-  on something that is already deprecated and so on by its own attribute.
-- `parse_schema` reads directives on the definition of a directive.
-  `DirectiveDefinition` has `directives`, and `DirectiveLocation` has
-  `DirectiveDefinition`.
-- `dynamic::SchemaBuilder::type_directive` adds the definition of a directive to a
-  dynamic schema, which had only the uses of it.
+  `SchemaError::RepeatedDirective`.
+- `finish()` checks each use of a type-system directive against its definition. A
+  `dynamic::Directive` without a definition was only written to the SDL, and is now
+  `SchemaError::UnknownDirective`: `dynamic::SchemaBuilder::type_directive` adds the
+  definition, which is a `dynamic::DirectiveDefinition` or made with
+  `#[TypeDirective]`. The other errors are `MisplacedDirective`,
+  `UnknownDirectiveArgument`, `MissingDirectiveArgument` and
+  `InvalidDirectiveValue`. The directives that the SDL for federation imports need
+  no definition with `enable_federation`.
+- A directive of your own that is named `deprecated`, `specifiedBy` or `oneOf` is
+  `SchemaError::BuiltinDirective`. The method or attribute for it, such as
+  `deprecation`, does what it says.
+- `#[derive(Union)]` takes `directive`, and `#[TypeDirective]` the location `Union`.
+- `parse_schema` reads directives on the definition of a directive, and
+  `extend directive @a @b`. `DirectiveDefinition` has `directives` and `extend`, and
+  `DirectiveLocation` has `DirectiveDefinition`.
 - The definitions of the directives that every schema has, which are `@skip`,
   `@include`, `@deprecated`, `@specifiedBy` and `@oneOf`, are no longer in the SDL.
   `SDLExportOptions::include_builtin_directives` writes all of them, for tools that

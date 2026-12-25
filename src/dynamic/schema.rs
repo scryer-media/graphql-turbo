@@ -66,8 +66,10 @@ impl SchemaBuilder {
         self
     }
 
-    /// Register the definition of a directive for the types, made with
-    /// `#[TypeDirective]`. A [`Directive`](super::Directive) is where one is used.
+    /// Register the definition of a directive for the types: a
+    /// [`DirectiveDefinition`](super::DirectiveDefinition), or what is made with
+    /// `#[TypeDirective]`. A [`Directive`](super::Directive) is where one is used,
+    /// and needs its definition.
     ///
     /// The schema can have only one of a name: [`finish`](Self::finish) returns
     /// the error.
