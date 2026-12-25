@@ -8,7 +8,10 @@ use axum::{
 use graphql_turbo::{
     BatchRequest, ParseRequestError,
     futures_util::{TryStreamExt, future::BoxFuture},
-    http::{RequestOptions, RequestSource, check_request, parse_query_string, receive_batch_body},
+    http::{
+        RequestOptions, RequestRefusal, RequestSource, check_request, parse_query_string,
+        receive_batch_body, response_format,
+    },
 };
 
 /// Extractor for GraphQL request.
@@ -29,31 +32,24 @@ impl<R> GraphQLRequest<R> {
 
 /// Rejection response types.
 pub mod rejection {
-    use axum::{
-        http::header,
-        response::{IntoResponse, Response},
-    };
-    use graphql_turbo::ParseRequestError;
+    use axum::response::{IntoResponse, Response};
+    use graphql_turbo::http::RequestRefusal;
 
-    /// Rejection used for [`GraphQLRequest`](GraphQLRequest).
-    pub struct GraphQLRejection(pub ParseRequestError);
+    use crate::GraphQLResponse;
+
+    /// Rejection used for [`GraphQLRequest`](GraphQLRequest). It answers with a
+    /// GraphQL response that has the error.
+    pub struct GraphQLRejection(pub RequestRefusal);
 
     impl IntoResponse for GraphQLRejection {
         fn into_response(self) -> Response {
-            let mut response = (self.0.http_status(), self.0.to_string()).into_response();
-            if matches!(self.0, ParseRequestError::UnsupportedMethod) {
-                response.headers_mut().insert(
-                    header::ALLOW,
-                    header::HeaderValue::from_static(ParseRequestError::ALLOWED_METHODS),
-                );
-            }
-            response
+            GraphQLResponse::from(self.0.to_response()).into_response()
         }
     }
 
-    impl From<ParseRequestError> for GraphQLRejection {
-        fn from(err: ParseRequestError) -> Self {
-            GraphQLRejection(err)
+    impl From<RequestRefusal> for GraphQLRejection {
+        fn from(refusal: RequestRefusal) -> Self {
+            GraphQLRejection(refusal)
         }
     }
 }
@@ -61,16 +57,14 @@ pub mod rejection {
 impl<S, R> FromRequest<S> for GraphQLRequest<R>
 where
     S: Send + Sync,
-    R: IntoResponse + From<ParseRequestError>,
+    R: IntoResponse + From<RequestRefusal>,
 {
     type Rejection = R;
 
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
         let options = options(&req).allow_batch(false);
-        Ok(GraphQLRequest(
-            read_batch(req, options).await?.into_single()?,
-            PhantomData,
-        ))
+        let request = read_batch(req, options).await?;
+        Ok(GraphQLRequest(single(request)?, PhantomData))
     }
 }
 
@@ -90,7 +84,7 @@ impl<R> GraphQLBatchRequest<R> {
 impl<S, R> FromRequest<S> for GraphQLBatchRequest<R>
 where
     S: Send + Sync,
-    R: IntoResponse + From<ParseRequestError>,
+    R: IntoResponse + From<RequestRefusal>,
 {
     type Rejection = R;
 
@@ -108,7 +102,33 @@ pub(crate) fn options(req: &Request) -> RequestOptions {
         .unwrap_or_default()
 }
 
+/// The options refuse a list, so there is none here.
+pub(crate) fn single(request: BatchRequest) -> Result<graphql_turbo::Request, RequestRefusal> {
+    let format = match &request {
+        BatchRequest::Single(request) => request.response_format,
+        BatchRequest::Batch(_) => Default::default(),
+    };
+    request
+        .into_single()
+        .map_err(|error| RequestRefusal { error, format })
+}
+
 pub(crate) fn read_batch(
+    req: Request,
+    options: RequestOptions,
+) -> BoxFuture<'static, Result<BatchRequest, RequestRefusal>> {
+    let accept = req.headers().get_all(http::header::ACCEPT).into_iter();
+    let format = response_format(accept.filter_map(|value| value.to_str().ok()), &options);
+    Box::pin(async move {
+        let format = format?;
+        match read_body(req, options).await {
+            Ok(request) => Ok(request.response_format(format)),
+            Err(error) => Err(RequestRefusal { error, format }),
+        }
+    })
+}
+
+fn read_body(
     req: Request,
     options: RequestOptions,
 ) -> BoxFuture<'static, Result<BatchRequest, ParseRequestError>> {
@@ -165,15 +185,13 @@ mod tests {
         };
         const TWO: &str = r#"[{"query":"{ a }"},{"query":"{ b }"}]"#;
         assert_eq!(batch(2, TWO).ok().unwrap().0.iter().count(), 2);
-        assert_eq!(batch(1, TWO).err().unwrap(), 400);
+        assert_eq!(batch(1, TWO).err().unwrap(), 422);
 
         // A single request is not found out after reading all of them.
         let response = rejection(post(r#"[{"query":"{ a }"},"#, RequestOptions::default()));
         let body = to_bytes(response.into_body(), usize::MAX).now_or_never();
-        assert_eq!(
-            body.unwrap().unwrap(),
-            ParseRequestError::UnsupportedBatch.to_string().as_bytes()
-        );
+        let body = body.unwrap().unwrap();
+        assert!(body.starts_with(br#"{"errors":[{"message":"Batch requests are not supported"#));
     }
 
     #[test]
@@ -214,17 +232,20 @@ mod tests {
             );
             let body = to_bytes(response.into_body(), usize::MAX).now_or_never();
             let body = String::from_utf8(body.unwrap().unwrap().to_vec()).unwrap();
-            assert!(body.starts_with(message), "{body}");
-            for wrong in ["hunter2", "InvalidRequest", "{"] {
+            assert!(
+                body.starts_with(&format!(r#"{{"errors":[{{"message":"{message}"#)),
+                "{body}"
+            );
+            for wrong in ["hunter2", "InvalidRequest"] {
                 assert!(!body.contains(wrong), "{body}");
             }
         }
 
         for (err, status) in [
-            (ParseRequestError::PayloadTooLarge, 413),
+            (ParseRequestError::PayloadTooLarge(1), 413),
             (ParseRequestError::UnsupportedMultipart, 415),
         ] {
-            let response = rejection::GraphQLRejection(err).into_response();
+            let response = rejection::GraphQLRejection(err.into()).into_response();
             assert_eq!(response.status(), status);
         }
     }

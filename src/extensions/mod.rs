@@ -32,8 +32,8 @@ pub use self::logger::Logger;
 #[cfg(feature = "tracing")]
 pub use self::tracing::Tracing;
 use crate::{
-    Data, DataContext, Error, QueryPathNode, Request, Response, Result, SDLExportOptions,
-    SchemaEnv, ServerError, ServerResult, ValidationResult, Value, Variables,
+    Data, DataContext, Error, ErrorCode, QueryPathNode, Request, Response, Result,
+    SDLExportOptions, SchemaEnv, ServerError, ServerResult, ValidationResult, Value, Variables,
     parser::types::{ExecutableDocument, Field},
     persisted_queries::PersistedQueryEvent,
 };
@@ -106,10 +106,10 @@ impl<'a> ExtensionContext<'a> {
     /// Returns a `Error` if the specified type data does not exist.
     pub fn data<D: Any + Send + Sync>(&self) -> Result<&'a D> {
         self.data_opt::<D>().ok_or_else(|| {
-            Error::new(format!(
-                "Data `{}` does not exist.",
-                std::any::type_name::<D>()
-            ))
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("Data `{}` does not exist.", std::any::type_name::<D>()),
+            )
         })
     }
 

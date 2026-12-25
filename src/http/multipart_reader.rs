@@ -90,7 +90,9 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
                     size += range.len();
                     // The end of a line that was put there does not count.
                     if size > self.options.max_header_size.saturating_add(2) {
-                        return Err(MultipartError::PreambleTooLarge.into());
+                        return Err(
+                            MultipartError::PreambleTooLarge(self.options.max_header_size).into(),
+                        );
                     }
                 }
             }
@@ -104,7 +106,7 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
             return Ok(None);
         }
         if self.parts == self.options.max_num_parts {
-            return Err(MultipartError::TooManyParts.into());
+            return Err(MultipartError::TooManyParts(self.options.max_num_parts).into());
         }
         self.parts += 1;
         let part = self.headers().await?;
@@ -122,8 +124,10 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
             return Ok(None);
         };
         let size = size.saturating_add(range.len());
-        if self.options.max_file_size.is_some_and(|max| size > max) {
-            return Err(ParseRequestError::PayloadTooLarge);
+        if let Some(max) = self.options.max_file_size
+            && size > max
+        {
+            return Err(ParseRequestError::PayloadTooLarge(max));
         }
         self.state = State::Content { size };
         Ok(Some(&self.buffer[range]))
@@ -197,7 +201,7 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
             // Without the two ends of a line around them, and as much of the
             // second one as may be here.
             if bytes.len() > max.saturating_add(5) {
-                return Err(MultipartError::HeadersTooLarge.into());
+                return Err(MultipartError::HeadersTooLarge(max).into());
             }
             searched = bytes.len().saturating_sub(END.len() - 1);
             self.fill().await?;
@@ -207,7 +211,7 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
             .get(2..)
             .unwrap_or_default();
         if headers.len() > max {
-            return Err(MultipartError::HeadersTooLarge.into());
+            return Err(MultipartError::HeadersTooLarge(max).into());
         }
         let part = parse_headers(headers, &self.options)?;
         self.start += len + END.len();
@@ -246,7 +250,7 @@ fn parse_headers(headers: &[u8], options: &MultipartOptions) -> Result<Part, Mul
     let (mut disposition, mut content_type) = (false, false);
     for (index, header) in headers.split("\r\n").enumerate() {
         if index == options.max_num_headers {
-            return Err(MultipartError::TooManyHeaders);
+            return Err(MultipartError::TooManyHeaders(options.max_num_headers));
         }
         let (name, value) = header
             .split_once(':')
@@ -266,7 +270,7 @@ fn parse_headers(headers: &[u8], options: &MultipartOptions) -> Result<Part, Mul
                 .as_ref()
                 .is_some_and(|name| name.len() > options.max_name_length)
             {
-                return Err(MultipartError::NameTooLong);
+                return Err(MultipartError::NameTooLong(options.max_name_length));
             }
         } else if name.eq_ignore_ascii_case("content-type") {
             if std::mem::replace(&mut content_type, true) {
@@ -428,7 +432,7 @@ mod tests {
             let result = match read_chunks(body, "part", chunk, options).await {
                 Ok(parts) => Ok(parts),
                 Err(ParseRequestError::InvalidMultipart(err)) => Err(Failure::Multipart(err)),
-                Err(ParseRequestError::PayloadTooLarge) => Err(Failure::TooLarge),
+                Err(ParseRequestError::PayloadTooLarge(_)) => Err(Failure::TooLarge),
                 Err(err) => panic!("{err:?}"),
             };
             match &first {
@@ -691,7 +695,7 @@ mod tests {
             &body,
             2,
             MultipartOptions::max_num_parts,
-            Multipart(TooManyParts),
+            Multipart(TooManyParts(1)),
         )
         .await;
         at_and_past(&body, 5, MultipartOptions::max_file_size, TooLarge).await;
@@ -700,7 +704,7 @@ mod tests {
             &body,
             A.len() - 2,
             MultipartOptions::max_header_size,
-            Multipart(HeadersTooLarge),
+            Multipart(HeadersTooLarge(A.len() - 3)),
         )
         .await;
 
@@ -709,7 +713,7 @@ mod tests {
             &body,
             3,
             MultipartOptions::max_num_headers,
-            Multipart(TooManyHeaders),
+            Multipart(TooManyHeaders(2)),
         )
         .await;
 
@@ -721,7 +725,7 @@ mod tests {
             &body,
             100,
             MultipartOptions::max_name_length,
-            Multipart(NameTooLong),
+            Multipart(NameTooLong(99)),
         )
         .await;
 
@@ -729,7 +733,7 @@ mod tests {
             &format!("{}\r\n--part--", "p".repeat(100)),
             100,
             MultipartOptions::max_header_size,
-            Multipart(PreambleTooLarge),
+            Multipart(PreambleTooLarge(99)),
         )
         .await;
         at_and_past(
@@ -752,7 +756,7 @@ mod tests {
         assert!(matches!(
             reader.next_part().await,
             Err(ParseRequestError::InvalidMultipart(
-                MultipartError::HeadersTooLarge
+                MultipartError::HeadersTooLarge(_)
             ))
         ));
         assert!(reader.buffer.len() <= options.max_header_size + 2 * CHUNK);

@@ -6,8 +6,8 @@ use graphql_turbo_parser::types::OperationType;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
-    Data, Executor, IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions, SchemaEnv,
-    ServerError, ServerResult, ValidationMode,
+    Data, ErrorCode, Executor, IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions,
+    SchemaEnv, ServerError, ServerResult, ValidationMode,
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
@@ -17,7 +17,7 @@ use crate::{
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, IndexMap},
     registry::{MetaType, Registry},
-    schema::{Checks, SchemaEnvInner, prepare_request},
+    schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
 };
 
 /// Dynamic schema builder
@@ -29,6 +29,7 @@ pub struct SchemaBuilder {
     data: Data,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     checks: Checks,
+    error_mapper: Option<ErrorMapper>,
     enable_suggestions: bool,
     introspection_mode: IntrospectionMode,
     enable_federation: bool,
@@ -62,6 +63,18 @@ impl SchemaBuilder {
     #[must_use]
     pub fn extension(mut self, extension: impl ExtensionFactory) -> Self {
         self.extensions.push(Box::new(extension));
+        self
+    }
+
+    /// Change the errors of a response before it is sent. The function is called
+    /// once for each of them, after the extensions, and what it returns takes
+    /// the place of the error.
+    #[must_use]
+    pub fn map_errors(
+        mut self,
+        f: impl Fn(ServerError) -> ServerError + Send + Sync + 'static,
+    ) -> Self {
+        self.error_mapper = Some(Box::new(f));
         self
     }
 
@@ -244,6 +257,7 @@ impl SchemaBuilder {
             extensions: self.extensions,
             types: self.types,
             checks: self.checks,
+            error_mapper: self.error_mapper,
             entity_resolver: self.entity_resolver,
         };
         inner.check()?;
@@ -268,6 +282,7 @@ pub struct SchemaInner {
     pub(crate) types: IndexMap<String, Type>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     checks: Checks,
+    error_mapper: Option<ErrorMapper>,
     pub(crate) entity_resolver: Option<BoxResolverFn>,
 }
 
@@ -282,6 +297,7 @@ impl Schema {
             data: Default::default(),
             extensions: Default::default(),
             checks: Checks::default(),
+            error_mapper: None,
             enable_suggestions: true,
             introspection_mode: IntrospectionMode::Enabled,
             entity_resolver: None,
@@ -302,7 +318,9 @@ impl Schema {
             .types
             .get(&self.0.env.registry.query_type)
             .and_then(Type::as_object)
-            .ok_or_else(|| ServerError::new("Query root not found", None))
+            .ok_or_else(|| {
+                ServerError::coded(ErrorCode::InternalServerError, "Query root not found", None)
+            })
     }
 
     fn mutation_root(&self) -> ServerResult<&Object> {
@@ -313,7 +331,13 @@ impl Schema {
             .as_ref()
             .and_then(|mutation_name| self.0.types.get(mutation_name))
             .and_then(Type::as_object)
-            .ok_or_else(|| ServerError::new("Mutation root not found", None))
+            .ok_or_else(|| {
+                ServerError::coded(
+                    ErrorCode::OperationNotSupported,
+                    "Mutation root not found",
+                    None,
+                )
+            })
     }
 
     fn subscription_root(&self) -> ServerResult<&Subscription> {
@@ -324,7 +348,13 @@ impl Schema {
             .as_ref()
             .and_then(|subscription_name| self.0.types.get(subscription_name))
             .and_then(Type::as_subscription)
-            .ok_or_else(|| ServerError::new("Subscription root not found", None))
+            .ok_or_else(|| {
+                ServerError::coded(
+                    ErrorCode::OperationNotSupported,
+                    "Subscription root not found",
+                    None,
+                )
+            })
     }
 
     /// Returns SDL(Schema Definition Language) of this schema.
@@ -365,10 +395,7 @@ impl Schema {
                     })
                     .await
             }
-            OperationType::Subscription => Err(ServerError::new(
-                "Subscriptions are not supported on this transport.",
-                None,
-            )),
+            OperationType::Subscription => return no_stream(),
         };
 
         let mut resp = match res {
@@ -408,6 +435,7 @@ impl Schema {
     /// Execute a GraphQL query.
     pub async fn execute(&self, request: impl Into<DynamicRequest>) -> Response {
         let request = request.into();
+        let format = request.inner.response_format;
         let extensions = self.create_extensions(Default::default());
         let request_fut = {
             let extensions = extensions.clone();
@@ -441,7 +469,8 @@ impl Schema {
             }
         };
         futures_util::pin_mut!(request_fut);
-        extensions.request(&mut request_fut).await
+        let response = extensions.request(&mut request_fut).await;
+        complete(response, format, self.0.error_mapper.as_ref())
     }
 
     /// Execute a GraphQL subscription with session data.
@@ -452,9 +481,11 @@ impl Schema {
     ) -> BoxStream<'static, Response> {
         let schema = self.clone();
         let request = request.into();
+        let format = request.inner.response_format;
         let extensions = self.create_extensions(session_data.clone());
 
         let stream = {
+            let schema = schema.clone();
             let extensions = extensions.clone();
 
             asynk_strim::stream_fn(|mut yielder| async move {
@@ -506,7 +537,10 @@ impl Schema {
                 }
             })
         };
-        extensions.subscribe(stream.boxed())
+        extensions
+            .subscribe(stream.boxed())
+            .map(move |response| complete(response, format, schema.0.error_mapper.as_ref()))
+            .boxed()
     }
 
     /// Execute a GraphQL subscription.
@@ -784,6 +818,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError {
                 message: "internal: non-null types require a return value".to_owned(),
+                code: Some(crate::ErrorCode::InternalServerError),
                 source: None,
                 locations: vec![Pos { column: 3, line: 1 }],
                 path: vec![PathSegment::Field("valueA".to_owned())],

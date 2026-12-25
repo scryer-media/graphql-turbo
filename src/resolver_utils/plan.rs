@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    ContextBase, Name, Positioned, SchemaEnv, ServerError, ServerResult,
+    ContextBase, ErrorCode, Name, Positioned, SchemaEnv, ServerError, ServerResult,
     context::QueryEnv,
     hash::IndexMap,
     parser::types::{
@@ -165,7 +165,8 @@ impl<'a> WriteScope<'a> {
                     let name = &spread.node.fragment_name.node;
                     let fragment =
                         self.query_env.prepared.fragments.get(name).ok_or_else(|| {
-                            ServerError::new(
+                            ServerError::coded(
+                                ErrorCode::ValidationFailed,
                                 format!(r#"Unknown fragment "{name}"."#),
                                 Some(spread.pos),
                             )

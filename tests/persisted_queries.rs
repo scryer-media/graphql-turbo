@@ -154,15 +154,18 @@ async fn send<E: Executor>(
             }
         }
     };
-    let not_cached = response
-        .http_headers
-        .get(::http::header::CACHE_CONTROL)
-        .is_some_and(|value| value == "no-store");
+    let cache_control = response.http_headers.get(::http::header::CACHE_CONTROL);
+    let cache_control = cache_control.map(|value| value.to_str().unwrap().to_string());
     let outcome = outcome(serde_json::to_value(&response).unwrap());
-    let refused = outcome
-        .as_ref()
-        .is_err_and(|codes| codes[0].starts_with("PERSISTED_QUERY_"));
-    assert_eq!(not_cached, refused, "{outcome:?}");
+    let code = outcome.as_ref().err().map(|codes| codes[0].as_str());
+    let expected = match code {
+        Some("PERSISTED_QUERY_NOT_FOUND" | "PERSISTED_QUERY_NOT_SUPPORTED") => {
+            Some("private, no-cache, must-revalidate")
+        }
+        Some(code) if code.starts_with("PERSISTED_QUERY_") => Some("no-store"),
+        _ => None,
+    };
+    assert_eq!(cache_control.as_deref(), expected, "{outcome:?}");
     outcome
 }
 
@@ -380,7 +383,7 @@ async fn what_is_not_a_hash_is_refused() {
             (with(json!(1), json!("hunter2")), "INVALID"),
             (with(json!(1), json!("z".repeat(64))), "INVALID"),
             (with(json!(1), zeros(100_000)), "INVALID"),
-            (with(json!(2), json!(good)), "NOT_SUPPORTED"),
+            (with(json!(2), json!(good)), "INVALID"),
             (with(json!(1), zeros(64)), "HASH_MISMATCH"),
         ] {
             let request = json!({ "query": query, "extensions": { "persistedQuery": persisted } });
@@ -401,7 +404,7 @@ async fn what_is_not_a_hash_is_refused() {
 fn codes_are_stable() {
     use PersistedQueryError::*;
     assert_eq!(
-        [NotFound, NotSupported, HashMismatch, NotInList, Invalid].map(PersistedQueryError::code),
+        [NotFound, NotSupported, HashMismatch, NotInList, Invalid].map(|err| err.code().as_str()),
         [
             "PERSISTED_QUERY_NOT_FOUND",
             "PERSISTED_QUERY_NOT_SUPPORTED",
@@ -410,7 +413,7 @@ fn codes_are_stable() {
             "PERSISTED_QUERY_INVALID",
         ]
     );
-    // Clients look for these two.
+    // Clients match on these two texts, some of them on nothing else.
     assert_eq!(NotFound.message(), "PersistedQueryNotFound");
     assert_eq!(NotSupported.message(), "PersistedQueryNotSupported");
 }

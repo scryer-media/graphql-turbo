@@ -1,5 +1,6 @@
 //! A helper module that supports HTTP
 
+mod accept;
 #[cfg(feature = "graphiql")]
 mod graphiql_source;
 #[cfg(feature = "multipart")]
@@ -17,13 +18,14 @@ mod websocket;
 
 use std::pin::{Pin, pin};
 
+pub use accept::{RequestRefusal, ResponseFormat, response_format};
 use futures_util::{
     future::BoxFuture,
     io::{AsyncRead, AsyncReadExt},
 };
 #[cfg(feature = "graphiql")]
 pub use graphiql_source::{Credentials, GraphiQLSource};
-use graphql_turbo_value::json;
+use graphql_turbo_value::{Extensions, json};
 pub use multipart_options::MultipartOptions;
 pub use multipart_subscribe::{create_multipart_mixed_stream, is_accept_multipart_mixed};
 use query_string::ParameterError;
@@ -42,7 +44,12 @@ use crate::{BatchRequest, ParseRequestError, Request, request::BatchVisitor};
 /// Such a request can only have a query, never a mutation or a subscription. See
 /// [`Request::queries_only`].
 pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
-    let invalid = |err| ParseRequestError::InvalidRequest(Box::new(err));
+    let invalid = |err: ParameterError| match err {
+        ParameterError::Invalid(_, json) if json.kind() != json::ErrorKind::Structure => {
+            ParseRequestError::InvalidRequest(Box::new(err))
+        }
+        _ => ParseRequestError::NotARequest(Box::new(err)),
+    };
     let request = query_string::Parameters::parse(input).map_err(invalid)?;
     let variables = request
         .variables
@@ -50,18 +57,24 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
         .transpose()
         .map_err(|err| invalid(ParameterError::Invalid("variables", err)))?
         .unwrap_or_default();
-    let extensions = request
+    let extensions: Extensions = request
         .extensions
         .map(|data| json::from_str(&data))
         .transpose()
         .map_err(|err| invalid(ParameterError::Invalid("extensions", err)))?
         .unwrap_or_default();
+    let query = match request.query {
+        Some(query) => query,
+        // As in JSON, an extension may know the query by something else.
+        None if !extensions.is_empty() => String::new(),
+        None => return Err(invalid(ParameterError::Missing("query"))),
+    };
 
     Ok(Request {
         operation_name: request.operation_name,
         variables,
         extensions,
-        ..Request::new(request.query.unwrap_or_default()).only_queries()
+        ..Request::new(query).only_queries()
     })
 }
 
@@ -141,7 +154,10 @@ pub(crate) fn parse_batch(
     data: &[u8],
     opts: &RequestOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
-    let invalid = |err| ParseRequestError::InvalidRequest(Box::new(err));
+    let invalid = |err: json::Error| match err.kind() {
+        json::ErrorKind::Structure => ParseRequestError::NotARequest(Box::new(err)),
+        _ => ParseRequestError::InvalidRequest(Box::new(err)),
+    };
     let data = match std::str::from_utf8(data) {
         Ok(data) => data,
         // For where it is not UTF-8.
@@ -163,8 +179,6 @@ pub(crate) fn parse_batch(
 #[cfg(test)]
 mod tests {
     use crate::hash::HashMap;
-
-    use graphql_turbo_value::Extensions;
 
     use super::*;
     use crate::{Variables, value};
@@ -208,22 +222,30 @@ mod tests {
 
     #[test]
     fn test_invalid_query_string() {
-        for (input, message) in [
+        for (input, status, message) in [
             (
                 "variables={hunter2",
+                400,
                 "Invalid request: the parameter `variables` is invalid: ",
             ),
             (
                 "query={a}&extensions=[]",
+                422,
                 "Invalid request: the parameter `extensions` is invalid: ",
             ),
             (
                 "query={a}&query={b}",
+                422,
                 "Invalid request: the parameter `query` is there more than once",
+            ),
+            (
+                "variables={}",
+                422,
+                "Invalid request: the parameter `query` is missing",
             ),
         ] {
             let err = parse_query_string(input).unwrap_err();
-            assert!(matches!(err, ParseRequestError::InvalidRequest(_)));
+            assert_eq!(err.http_status(), status, "{input}");
             assert!(err.to_string().starts_with(message), "{err}");
             assert!(!format!("{err} {err:?}").contains("hunter2"));
         }

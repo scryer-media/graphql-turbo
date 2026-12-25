@@ -180,12 +180,51 @@ Changes made to that work since are listed in the sections below.
   a list.
 - An empty list is refused; it was a request without a query. So is a list of the
   fields of a request.
+- A request without a `query` is refused, unless it has `extensions` that an
+  extension of the schema may find the query with. It was a syntax error at the
+  start of an empty query. A WebSocket is closed with the code 4400 for one.
+- JSON that is no GraphQL request is `ParseRequestError::NotARequest` with status
+  422, and `ParseRequestError::InvalidRequest` is only for what is not JSON, with
+  status 400. A list of requests that is too long, or is not supported, has status
+  422 as well.
 - A request that is refused before it is executed, for example by the validation,
   has no `data` in its response; it was `null`. `Response::from_request_errors`
   makes such a response, and `Response::is_request_error` tells it from others.
   `data` stays `null` for an error of a field that takes everything with it.
 - A `Response` cannot be written as a literal any more, as it has a field that is
   not public. `Response::new` and `Response::default` make one.
+- `extensions.code` of an error that the library makes says what it is, as an
+  `ErrorCode`: `GRAPHQL_PARSE_FAILED`, `GRAPHQL_VALIDATION_FAILED`,
+  `BAD_USER_INPUT`, `OPERATION_RESOLUTION_FAILURE`, `QUERY_TOO_DEEP` and others.
+  An error about a limit also has the `limit` and, where it is known, the
+  `actual` value. An error of a resolver keeps the code that it has, and gets none.
+- `ServerError` and `Error` have the field `code`, which a literal of them needs,
+  and `ServerError::coded` and `Error::coded` make one with it.
+- `SchemaBuilder::map_errors` takes a function that is called once for each error
+  before it is sent, and can change it. Dynamic schemas have it as well.
+- The variants of `MultipartError` and `ParseRequestError` for a limit carry the
+  limit. `ParseRequestError::TooManyFiles` is new; it was `PayloadTooLarge`.
+- `http::response_format` decides from the header `Accept` whether a response is
+  `application/graphql-response+json` or `application/json`. An error is only
+  sent as `application/json` if the client does not accept the other type.
+  `Request::response_format` carries this to `Response::content_type`, and both
+  types come with `charset=utf-8`.
+- A request that is refused before it is executed has status 400 if its document
+  does not parse, and 422 if the document, the variables or the name of the
+  operation do not fit. It was 200. `RequestOptions::legacy_status` brings that
+  back for responses of the type `application/json`.
+- A client that accepts neither type is refused with status 406, before anything
+  is executed. `RequestOptions::accept_check` turns this off.
+- Each variable of a request is checked against the type that the operation
+  declares for it, whether or not it is used, and in both validation modes. A
+  request with one that does not fit is refused before it is executed. The
+  extensions of the error have the name of the `variable` and the `path` to the
+  wrong part of its value. A variable that needs a value has to have one, also if
+  the argument that uses it does not need one.
+- The validation refuses a value for an input object that is not an object. It was
+  an error of the field.
+- A subscription that is sent to `Schema::execute` is refused before it is
+  executed, so the response has no `data`.
 - Persisted queries are a part of the schema, set with
   `SchemaBuilder::persisted_queries`, and no extension any more. A registered
   query runs from its hash without its text being parsed, checked or hashed
@@ -306,7 +345,10 @@ What a crate that uses the library has to change:
 - The query of a URL may say `operationName`, as other servers expect it. It was
   left out before, and only `operation_name` was read.
 - An `Upload` that names a file the request does not have is an error; it used to
-  panic.
+  panic. `Upload::value` returns the `Result` of this library, not that of
+  `std::io`.
+- `__schema` and `__type` are errors with the code `INTROSPECTION_DISABLED` where
+  introspection is turned off. They were `null`, or left out by a dynamic schema.
 - The GraphiQL page writes its values as the script reads them: an endpoint with
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
@@ -378,12 +420,17 @@ Documents that are read differently:
   over HTTP do not.
 - The actix-web integration answers a `GET` request that it cannot read with
   status 400; it used to be 500.
-- The body of a rejected request is the text of the error in both integrations.
-  With axum it was the `Debug` form of `ParseRequestError`, and it was empty for a
-  request that is too large.
+- The body of a rejected request is a GraphQL response with the error and its code
+  in both integrations. It was plain text, with axum the `Debug` form of
+  `ParseRequestError`.
+- Without `Accept: application/graphql-response+json` the content type of a
+  response is `application/json`. A response with `Cache-Control` also has `Vary:
+  Accept`.
+- `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and
+  the rejection of the extractors has to be made from one.
 - `RequestOptions` are set in axum with the layer `axum::Extension(options)` or
-  with `GraphQL::options`, and in actix-web with `app_data`. In actix-web they
-  replace `MultipartOptions`, which has no effect in `app_data` any more.
+  with `GraphQL::options`, and in actix-web with `app_data`. In actix-web
+  `MultipartOptions` in `app_data` are used where there are no `RequestOptions`.
 - A method other than `GET` and `POST` is answered with status 405 and `Allow:
   GET, POST`. The axum integration used to read a request of any other method.
 - `GraphQLSubscription` and `GraphQLWebSocket` close a connection that is not

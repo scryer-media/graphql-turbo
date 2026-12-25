@@ -26,3 +26,33 @@ impl Query {
     }
 }
 ```
+
+#### 库自身的错误
+
+由库自身产生的错误带有 `ErrorCode`，以 `extensions.code` 发送，例如 `GRAPHQL_VALIDATION_FAILED` 或 `QUERY_TOO_DEEP`。与限制有关的错误还会在扩展中带有 `limit`，并在已知时带有 `actual` 值。解析函数的错误只有在它自己设置时才有代码：使用 `Error::coded`，或在扩展中设置 `code`。
+
+`SchemaBuilder::map_errors` 在每个错误发送之前调用一次，并且可以修改它：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn value(&self) -> Result<i32> {
+        Err(Error::new("cannot connect to 10.0.0.1"))
+    }
+}
+
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .map_errors(|mut err| {
+        if err.sent_code().is_none() {
+            err.message = "Something went wrong.".to_string();
+            err.code = Some(ErrorCode::InternalServerError);
+        }
+        err
+    })
+    .finish();
+```

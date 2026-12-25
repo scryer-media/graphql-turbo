@@ -32,7 +32,7 @@ async fn index(
 
 multipart 请求和 `GET` 请求必须带有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 请求头，否则以状态码 400 拒绝；网页只有在浏览器先询问过你的服务器之后才能发送这样的请求头。`GET` 请求也可以改用 JSON 内容类型。`GET` 请求只执行查询，变更会以状态码 405 回应。
 
-`http::RequestOptions` 可以更改这些请求头或关闭该检查，限制一个批次中请求的数量（默认 1,000），并设置上传的限制。用 `app_data` 注册它，不要包在 `web::Data` 里。
+`http::RequestOptions` 可以更改这些请求头或关闭该检查，限制一个批次中请求的数量（默认 1,000），并设置上传的限制。用 `app_data` 注册它，不要包在 `web::Data` 里。如果没有注册它，则使用 `app_data` 中的 `MultipartOptions` 作为上传的限制。
 
 ```rust
 # extern crate graphql_turbo;
@@ -45,6 +45,24 @@ let options = RequestOptions::default()
     .multipart(MultipartOptions::default().max_file_size(10 * 1024 * 1024));
 let app = App::new().app_data(options);
 ```
+
+## 状态码和内容类型
+
+已经执行的请求状态码为 200，即使其中一些字段失败。在执行之前就被拒绝的请求，对所有客户端使用相同的状态码：
+
+| 状态码 | 情况 |
+| --- | --- |
+| 400 | 请求体不是 JSON，或者文档无法解析。 |
+| 422 | JSON 不是 GraphQL 请求，例如没有 `query`；或者文档、变量或操作名称与 schema 不符。 |
+| 405、406、415 | 不支持请求的方法、`Accept` 请求头或内容类型。 |
+
+响应始终是 GraphQL 响应，`extensions.code` 说明是哪一种错误。批次的状态码为 200，其中每个请求都有自己的结果，除非整个批次被拒绝。
+
+内容类型由请求头 `Accept` 决定。写明 `application/graphql-response+json` 且不更偏好 `application/json` 的客户端会得到该类型；其它客户端在状态码为 200 时得到 `application/json`。只要客户端接受 `application/graphql-response+json`，包括使用 `*/*` 或没有该请求头的情况，错误就以该类型发送；只有不接受它的客户端才会得到 `application/json`。
+
+同时包含 `data` 和 `errors` 的响应有意使用状态码 200：GraphQL over HTTP 草案还为此提到了 294，但该状态码没有注册，而且草案自己的示例使用 200。
+
+有些客户端把 200 以外的状态码都当作网络故障，不显示响应体中的错误。对于这些客户端，`RequestOptions::default().legacy_status(true)` 会在响应为 `application/json` 时，以状态码 200 回应每个能够读取的 GraphQL 请求。
 
 ## 订阅例子
 

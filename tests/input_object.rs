@@ -958,6 +958,7 @@ pub async fn test_input_object_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "MyInput": invalid MyInput"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -1030,6 +1031,7 @@ pub async fn test_custom_validator_with_extensions_input() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "ValueInput")"#.to_string(),
             source: None,
             locations: vec![Pos {

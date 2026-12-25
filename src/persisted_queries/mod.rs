@@ -7,7 +7,7 @@
 //!
 //! This is the same for every transport, as it is a part of running a request.
 
-use crate::{Request, Response, ServerError};
+use crate::{ErrorCode, Request, Response, ServerError};
 
 #[cfg(feature = "persisted-queries")]
 mod hash;
@@ -41,27 +41,27 @@ pub enum PersistedQueryError {
     /// Nothing is registered under the hash. The client is to send the text of
     /// the query with it.
     NotFound,
-    /// The schema takes no persisted queries, or not this version of them.
+    /// The schema takes no persisted queries.
     NotSupported,
     /// The hash is not the one of the text that came with it.
     HashMismatch,
     /// Only the queries of a list run, and this is none of them.
     NotInList,
-    /// The extension does not have the form it should, or the hash is not 64
-    /// hexadecimal digits.
+    /// The extension does not have the form it should: the version is not 1, or
+    /// the hash is not 64 hexadecimal digits.
     Invalid,
 }
 
 impl PersistedQueryError {
     /// The `code` in the extensions of the error that the client gets.
     #[must_use]
-    pub const fn code(self) -> &'static str {
+    pub const fn code(self) -> ErrorCode {
         match self {
-            Self::NotFound => "PERSISTED_QUERY_NOT_FOUND",
-            Self::NotSupported => "PERSISTED_QUERY_NOT_SUPPORTED",
-            Self::HashMismatch => "PERSISTED_QUERY_HASH_MISMATCH",
-            Self::NotInList => "PERSISTED_QUERY_NOT_IN_LIST",
-            Self::Invalid => "PERSISTED_QUERY_INVALID",
+            Self::NotFound => ErrorCode::PersistedQueryNotFound,
+            Self::NotSupported => ErrorCode::PersistedQueryNotSupported,
+            Self::HashMismatch => ErrorCode::PersistedQueryHashMismatch,
+            Self::NotInList => ErrorCode::PersistedQueryNotInList,
+            Self::Invalid => ErrorCode::PersistedQueryInvalid,
         }
     }
 
@@ -79,11 +79,16 @@ impl PersistedQueryError {
 
     /// No cache may keep it: the same request can succeed a moment later.
     pub(crate) fn into_response(self) -> Response {
-        let error = ServerError::new(self.message(), None).with_code(self.code());
+        let error = ServerError::coded(self.code(), self.message(), None);
+        let cache = match self {
+            // What Apollo Server sends, for the caches that are set up for it.
+            Self::NotFound | Self::NotSupported => "private, no-cache, must-revalidate",
+            Self::HashMismatch | Self::NotInList | Self::Invalid => "no-store",
+        };
         let mut response = Response::from_request_errors(vec![error]);
         response.http_headers.insert(
             http::header::CACHE_CONTROL,
-            http::HeaderValue::from_static("no-store"),
+            http::HeaderValue::from_static(cache),
         );
         response
     }

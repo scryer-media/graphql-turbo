@@ -130,15 +130,15 @@ A client can send a listed query by its hash or as text. With `ad_hoc: true` any
 
 ## Errors
 
-A refused request has one error with a `code` in its extensions, and the header `Cache-Control: no-store`:
+A refused request has one error with a `code` in its extensions, and a `Cache-Control` header that keeps it out of caches:
 
 | Code | Cause |
 |---|---|
 | `PERSISTED_QUERY_NOT_FOUND` | The hash is unknown. The client sends the text with it. |
-| `PERSISTED_QUERY_NOT_SUPPORTED` | The mode is `Off` and there is no text, or the `version` is not 1. |
+| `PERSISTED_QUERY_NOT_SUPPORTED` | The mode is `Off`, and there is no text. |
 | `PERSISTED_QUERY_HASH_MISMATCH` | The hash is not the one of the text. |
 | `PERSISTED_QUERY_NOT_IN_LIST` | The query is not in the list. |
-| `PERSISTED_QUERY_INVALID` | `persistedQuery` does not have the form above. |
+| `PERSISTED_QUERY_INVALID` | `persistedQuery` does not have the form above, or its `version` is not 1. |
 
 ## GET requests and CDNs
 

@@ -12,14 +12,16 @@ they must all internally use the below functions.
 
 - Conversion from HTTP library's request to `graphql_turbo::BatchRequest`:
 	1. Get the `graphql_turbo::http::RequestOptions` that the application has set, or their default.
+	1. Call `graphql_turbo::http::response_format` with all values of the `Accept` header. It tells
+	   the content type of the response, or refuses a client that takes neither.
 	1. Call `graphql_turbo::http::check_request` with the method and the headers. It tells where the
 	   GraphQL request is, and refuses what browsers send without asking the server first.
 	1. If it is in the query string, return what `graphql_turbo::http::parse_query_string` makes of it.
 	1. If it is in the body, call `graphql_turbo::http::receive_batch_body` with the `Content-Type`
 	   header, the body and the options.
-	1. Convert any `ParseRequestError` to a response with the status of
-	   `ParseRequestError::http_status`. One with the status 405 has the header `Allow` with
-	   `ParseRequestError::ALLOWED_METHODS`.
+	1. Set the content type of the response with `BatchRequest::response_format`.
+	1. Convert any `ParseRequestError` to a GraphQL response with `RequestRefusal::to_response`, and
+	   that one to a response as below.
 - Conversion from HTTP library's request to `graphql_turbo::Request`:
 	1. Call the above function with `RequestOptions::allow_batch(false)`.
 	1. Call `BatchRequest::into_single` on the result.
@@ -30,7 +32,8 @@ they must all internally use the below functions.
 	1. If the GraphQL response is ok, set the response's `Cache-Control` header to the response's
 	   cache control value.
 	1. Set the response's body to the GraphQL response serialized as JSON, also setting the
-	   `Content-Type` header to `application/graphql-response+json`.
+	   `Content-Type` header to `BatchResponse::content_type`. A response with a `Cache-Control`
+	   header has `Vary: Accept` as well.
 - GraphQL over websocket support:
 	1. Create an `graphql_turbo::http::WebSocket` using `graphql_turbo::http::WebSocket::new`.
 	1. Set a `connection_init_timeout`, by default `DEFAULT_CONNECTION_INIT_TIMEOUT`.

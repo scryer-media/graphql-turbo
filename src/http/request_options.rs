@@ -35,6 +35,21 @@ pub struct RequestOptions {
     /// The headers of which a request needs one that is not empty.
     /// `x-graphql-turbo-preflight` and `apollo-require-preflight` by default.
     pub preflight_headers: Cow<'static, [Cow<'static, str>]>,
+    /// Whether to refuse a client that accepts none of the content types of a
+    /// GraphQL response, before anything is executed. Such a client is refused
+    /// by default. Turn this off for a handler that answers with something else,
+    /// such as `text/event-stream`.
+    pub accept_check: bool,
+    /// Whether a GraphQL request that is refused before it is executed is answered
+    /// with the status 200 if the response is `application/json`. It is not by
+    /// default.
+    ///
+    /// Turn this on for clients that do not read the body of a response with
+    /// another status, and so would not show the errors of a request that does not
+    /// parse or validate. It changes nothing for what is no GraphQL request, such as
+    /// a body that is not JSON, nor for a mutation that came with `GET`, nor for
+    /// clients that prefer `application/graphql-response+json`.
+    pub legacy_status: bool,
 }
 
 impl Default for RequestOptions {
@@ -45,6 +60,8 @@ impl Default for RequestOptions {
             max_batch_size: 1_000,
             preflight_check: true,
             preflight_headers: Cow::Borrowed(&PREFLIGHT_HEADERS),
+            accept_check: true,
+            legacy_status: false,
         }
     }
 }
@@ -100,6 +117,26 @@ impl RequestOptions {
             ..self
         }
     }
+
+    /// Set whether to refuse a client that accepts none of the content types of
+    /// a GraphQL response.
+    #[must_use]
+    pub fn accept_check(self, accept_check: bool) -> Self {
+        Self {
+            accept_check,
+            ..self
+        }
+    }
+
+    /// Set whether a refused request is answered with the status 200 if the
+    /// response is `application/json`.
+    #[must_use]
+    pub fn legacy_status(self, legacy_status: bool) -> Self {
+        Self {
+            legacy_status,
+            ..self
+        }
+    }
 }
 
 /// Where the GraphQL request of an HTTP request is.
@@ -120,7 +157,7 @@ pub enum RequestSource {
 ///
 /// # Errors
 ///
-/// The status to answer with is [`ParseRequestError::http_status`].
+/// What to answer with is [`ParseRequestError::to_response`].
 pub fn check_request(
     method: &str,
     content_type: Option<&str>,

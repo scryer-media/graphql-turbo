@@ -9,8 +9,9 @@ use std::{
 use graphql_turbo_value::ConstValue;
 
 use crate::{
-    ContainerType, Context, ContextSelectionSet, Error, InputValueError, InputValueResult,
-    JsonWriter, Positioned, QueryPathNode, Result, ServerError, ServerResult, Value,
+    ContainerType, Context, ContextSelectionSet, Error, ErrorCode, InputValueError,
+    InputValueResult, JsonWriter, Positioned, QueryPathNode, Result, ServerError, ServerResult,
+    Value,
     parser::types::Field,
     registry::{self, Registry},
     resolver_utils::{BoxColumn, Rows, WriteScope},
@@ -424,7 +425,8 @@ pub trait ComplexObject {
         ctx: Context<'a>,
         _paths: &'a [QueryPathNode<'a>],
     ) -> BoxColumn<'a> {
-        Box::pin(std::future::ready(Err(ServerError::new(
+        Box::pin(std::future::ready(Err(ServerError::coded(
+            ErrorCode::InternalServerError,
             "There is no such batch resolver.",
             Some(ctx.item.pos),
         ))))

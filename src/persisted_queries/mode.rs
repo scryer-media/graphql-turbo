@@ -233,7 +233,6 @@ fn asked_for(request: &Request) -> Result<Option<QueryHash>, PersistedQueryError
     };
     match fields.get("version") {
         Some(Value::Number(version)) if version.as_i64() == Some(1) => {}
-        Some(Value::Number(_)) => return Err(PersistedQueryError::NotSupported),
         _ => return Err(PersistedQueryError::Invalid),
     }
     match fields.get("sha256Hash") {

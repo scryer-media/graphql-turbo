@@ -2,7 +2,7 @@ use std::{borrow::Cow, pin::Pin};
 
 use futures_util::stream::{self, Stream};
 
-use crate::{Context, Response, ServerError, SubscriptionType, registry};
+use crate::{Context, ErrorCode, Response, ServerError, SubscriptionType, registry};
 
 /// Empty subscription
 ///
@@ -49,7 +49,11 @@ impl SubscriptionType for EmptySubscription {
         Self: Send + Sync + 'static + Sized,
     {
         Some(Box::pin(stream::once(async move {
-            let err = ServerError::new("Schema is not configured for subscription.", None);
+            let err = ServerError::coded(
+                ErrorCode::OperationNotSupported,
+                "Schema is not configured for subscription.",
+                None,
+            );
             Response::from_request_errors(vec![err])
         })))
     }

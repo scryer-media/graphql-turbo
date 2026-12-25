@@ -44,8 +44,10 @@ pub(super) async fn receive_batch_multipart(
             }
             _ => {
                 if let (Some(name), Some(filename)) = (part.name, part.filename) {
-                    if opts.max_num_files.is_some_and(|max| files.len() >= max) {
-                        return Err(ParseRequestError::PayloadTooLarge);
+                    if let Some(max) = opts.max_num_files
+                        && files.len() >= max
+                    {
+                        return Err(ParseRequestError::TooManyFiles(max));
                     }
                     let content_type = part.content_type.map(|mime| mime.to_string());
 
@@ -189,7 +191,9 @@ impl<'de> Visitor<'de> for Entries<'_> {
         let mut read = 0;
         while let Some(name) = access.next_key()? {
             if read == self.opts.max_num_map_entries {
-                *self.past = Some(MultipartError::TooManyMapEntries);
+                *self.past = Some(MultipartError::TooManyMapEntries(
+                    self.opts.max_num_map_entries,
+                ));
                 return Err(A::Error::custom(""));
             }
             read += 1;
@@ -227,7 +231,7 @@ impl<'de> Visitor<'de> for Paths<'_> {
         let mut paths = Vec::new();
         while let Some(path) = access.next_element()? {
             if paths.len() == self.max {
-                *self.past = Some(MultipartError::TooManyMapPaths);
+                *self.past = Some(MultipartError::TooManyMapPaths(self.max));
                 return Err(A::Error::custom(""));
             }
             paths.push(path);

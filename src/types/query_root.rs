@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
 use crate::{
-    Any, Context, ContextSelectionSet, JsonWriter, ObjectType, OutputType, Positioned, ServerError,
-    ServerResult, SimpleObject, Value,
+    Any, Context, ContextSelectionSet, ErrorCode, JsonWriter, ObjectType, OutputType, Positioned,
+    ServerError, ServerResult, SimpleObject, Value,
     model::{__Schema, __Type},
     parser::types::Field,
     registry::SDLExportOptions,
@@ -145,6 +145,21 @@ impl<'a> ErasedContainer<'a> for QueryRoot<'a> {
     }
 }
 
+/// The answer to `__schema` and `__type` where introspection is off. Only the
+/// second can be null.
+pub(crate) fn introspection_disabled(ctx: &Context<'_>) -> ServerResult<Value> {
+    let err = ctx.set_error_path(ServerError::coded(
+        ErrorCode::IntrospectionDisabled,
+        "Introspection is disabled.",
+        Some(ctx.item.pos),
+    ));
+    if ctx.item.node.name.node == "__schema" {
+        return Err(err);
+    }
+    ctx.add_error(err);
+    Ok(Value::Null)
+}
+
 fn introspection_only(ctx: &Context<'_>) -> bool {
     ctx.schema_env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
         || ctx.query_env.introspection_mode == IntrospectionMode::IntrospectionOnly
@@ -189,6 +204,10 @@ async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult
         }
     }
 
+    if matches!(ctx.item.node.name.node.as_str(), "__schema" | "__type") {
+        return introspection_disabled(ctx).map(Some);
+    }
+
     if introspection_only(ctx) {
         return Ok(None);
     }
@@ -198,9 +217,13 @@ async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
             let res =
                 futures_util::future::try_join_all(representations.iter().map(|item| async move {
-                    root.find_entity(ctx, &item.0)
-                        .await?
-                        .ok_or_else(|| ServerError::new("Entity not found.", Some(ctx.item.pos)))
+                    root.find_entity(ctx, &item.0).await?.ok_or_else(|| {
+                        ServerError::coded(
+                            ErrorCode::BadUserInput,
+                            "Entity not found.",
+                            Some(ctx.item.pos),
+                        )
+                    })
                 }))
                 .await?;
             return Ok(Some(Value::List(res)));

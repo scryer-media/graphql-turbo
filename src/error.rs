@@ -8,9 +8,9 @@ use std::{
 };
 
 use graphql_turbo_value::json;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
-use crate::{InputType, Pos, Value, parser};
+use crate::{ErrorCode, InputType, Pos, Response, Value, http::ResponseFormat, parser};
 
 /// Extensions to the error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -48,33 +48,132 @@ impl IntoIterator for ErrorExtensionValues {
     }
 }
 
+/// What is written for the extensions of an error: its code, unless they have
+/// one already, and then all of them.
+fn written_extensions<'a>(
+    code: Option<ErrorCode>,
+    extensions: &'a Option<ErrorExtensionValues>,
+) -> impl Iterator<Item = (&'a str, Cow<'a, Value>)> {
+    let entries = extensions.as_ref().map(|extensions| &extensions.0);
+    code.filter(|_| entries.is_none_or(|entries| !entries.contains_key("code")))
+        .map(|code| ("code", Cow::Owned(code.into())))
+        .into_iter()
+        .chain(
+            entries
+                .into_iter()
+                .flatten()
+                .map(|(name, value)| (name.as_str(), Cow::Borrowed(value))),
+        )
+}
+
+fn serialize_extensions<S: Serializer>(
+    code: Option<ErrorCode>,
+    extensions: &Option<ErrorExtensionValues>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(written_extensions(code, extensions))
+}
+
+/// Takes the code of this library out of the extensions, if they have one.
+fn take_code(extensions: &mut Option<ErrorExtensionValues>) -> Option<ErrorCode> {
+    let entries = extensions.as_mut()?;
+    let code = match entries.get("code") {
+        Some(Value::String(code)) => ErrorCode::from_wire(code)?,
+        _ => return None,
+    };
+    entries.unset("code");
+    if entries.0.is_empty() {
+        *extensions = None;
+    }
+    Some(code)
+}
+
+/// The `code` that is sent.
+fn sent_code(code: Option<ErrorCode>, extensions: &Option<ErrorExtensionValues>) -> Option<&str> {
+    match extensions.as_ref().and_then(|entries| entries.get("code")) {
+        Some(Value::String(code)) => Some(code),
+        Some(_) => None,
+        None => code.map(ErrorCode::as_str),
+    }
+}
+
 /// An error in a GraphQL server.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone)]
 pub struct ServerError {
     /// An explanatory message of the error.
     pub message: String,
+    /// What went wrong, for a client to decide on. It is written as `code` into
+    /// the extensions, unless they have a `code` of their own.
+    pub code: Option<ErrorCode>,
     /// The source of the error.
-    #[serde(skip)]
     pub source: Option<Arc<dyn Any + Send + Sync>>,
     /// Where the error occurred.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub locations: Vec<Pos>,
     /// If the error occurred in a resolver, the path to the error.
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub path: Vec<PathSegment>,
     /// Extensions to the error.
-    #[serde(skip_serializing_if = "error_extensions_is_empty", default)]
     pub extensions: Option<ErrorExtensionValues>,
 }
 
-fn error_extensions_is_empty(values: &Option<ErrorExtensionValues>) -> bool {
-    values.as_ref().is_none_or(|values| values.0.is_empty())
+impl Serialize for ServerError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        struct Extensions<'a>(&'a ServerError);
+
+        impl Serialize for Extensions<'_> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serialize_extensions(self.0.code, &self.0.extensions, serializer)
+            }
+        }
+
+        let mut error = serializer.serialize_struct("ServerError", 4)?;
+        error.serialize_field("message", &self.message)?;
+        if !self.locations.is_empty() {
+            error.serialize_field("locations", &self.locations)?;
+        }
+        if !self.path.is_empty() {
+            error.serialize_field("path", &self.path)?;
+        }
+        if has_extensions(self.code, &self.extensions) {
+            error.serialize_field("extensions", &Extensions(self))?;
+        }
+        error.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ServerError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields {
+            message: String,
+            #[serde(default)]
+            locations: Vec<Pos>,
+            #[serde(default)]
+            path: Vec<PathSegment>,
+            #[serde(default)]
+            extensions: Option<ErrorExtensionValues>,
+        }
+
+        let mut fields = Fields::deserialize(deserializer)?;
+        Ok(Self {
+            message: fields.message,
+            code: take_code(&mut fields.extensions),
+            source: None,
+            locations: fields.locations,
+            path: fields.path,
+            extensions: fields.extensions,
+        })
+    }
+}
+
+fn has_extensions(code: Option<ErrorCode>, extensions: &Option<ErrorExtensionValues>) -> bool {
+    code.is_some() || extensions.as_ref().is_some_and(|it| !it.0.is_empty())
 }
 
 impl Debug for ServerError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerError")
             .field("message", &self.message)
+            .field("code", &self.code)
             .field("locations", &self.locations)
             .field("path", &self.path)
             .field("extensions", &self.extensions)
@@ -85,6 +184,7 @@ impl Debug for ServerError {
 impl PartialEq for ServerError {
     fn eq(&self, other: &Self) -> bool {
         self.message.eq(&other.message)
+            && self.code == other.code
             && self.locations.eq(&other.locations)
             && self.path.eq(&other.path)
             && self.extensions.eq(&other.extensions)
@@ -113,23 +213,65 @@ impl ServerError {
                 PathSegment::Index(idx) => json::write_int(out, *idx),
             });
         }
-        if let Some(ErrorExtensionValues(extensions)) = &self.extensions
-            && !extensions.is_empty()
-        {
-            out.extend_from_slice(b",\"extensions\":");
-            json::write_object(out, extensions);
+        if has_extensions(self.code, &self.extensions) {
+            out.extend_from_slice(b",\"extensions\":{");
+            for (idx, (name, value)) in written_extensions(self.code, &self.extensions).enumerate()
+            {
+                if idx > 0 {
+                    out.push(b',');
+                }
+                json::write_str(out, name);
+                out.push(b':');
+                value.write_json(out);
+            }
+            out.push(b'}');
         }
         out.push(b'}');
     }
 
-    /// Create a new server error with the message.
+    /// Create a new server error with the message, and without a code.
     pub fn new(message: impl Into<String>, pos: Option<Pos>) -> Self {
         Self {
             message: message.into(),
+            code: None,
             source: None,
             locations: pos.map(|pos| vec![pos]).unwrap_or_default(),
             path: Vec::new(),
             extensions: None,
+        }
+    }
+
+    /// Create a new server error with a code and the message.
+    pub fn coded(code: ErrorCode, message: impl Into<String>, pos: Option<Pos>) -> Self {
+        Self {
+            code: Some(code),
+            ..Self::new(message, pos)
+        }
+    }
+
+    /// The `code` that is sent in the extensions: the one that is set there, or
+    /// else [`ServerError::code`].
+    #[must_use]
+    pub fn sent_code(&self) -> Option<&str> {
+        sent_code(self.code, &self.extensions)
+    }
+
+    /// Set an extension value.
+    #[must_use]
+    pub fn with_extension(mut self, name: impl AsRef<str>, value: impl Into<Value>) -> Self {
+        self.extensions
+            .get_or_insert_with(ErrorExtensionValues::default)
+            .set(name, value);
+        self
+    }
+
+    /// Sets the `limit` that something is past, and the `actual` value where it
+    /// is known.
+    pub(crate) fn with_limit(self, limit: usize, actual: Option<usize>) -> Self {
+        let err = self.with_extension("limit", limit);
+        match actual {
+            Some(actual) => err.with_extension("actual", actual),
+            None => err,
         }
     }
 
@@ -167,14 +309,6 @@ impl ServerError {
         self.source.as_ref().map(|err| err.downcast_ref()).flatten()
     }
 
-    /// Sets `extensions.code`.
-    pub(crate) fn with_code(mut self, code: &str) -> Self {
-        self.extensions
-            .get_or_insert_with(ErrorExtensionValues::default)
-            .set("code", code);
-        self
-    }
-
     #[doc(hidden)]
     #[must_use]
     pub fn with_path(self, path: Vec<PathSegment>) -> Self {
@@ -198,6 +332,7 @@ impl From<parser::Error> for ServerError {
     fn from(e: parser::Error) -> Self {
         Self {
             message: e.to_string(),
+            code: Some(ErrorCode::ParseFailed),
             source: None,
             locations: e.positions().collect(),
             path: Vec::new(),
@@ -335,7 +470,7 @@ fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputE
 
 #[inline(never)]
 fn input_server_error(parts: Box<InputErrorParts>, pos: Pos) -> ServerError {
-    let mut err = ServerError::new(parts.message, Some(pos));
+    let mut err = ServerError::coded(ErrorCode::BadUserInput, parts.message, Some(pos));
     err.extensions = parts.extensions;
     err
 }
@@ -350,22 +485,43 @@ impl<T: InputType, E: Display> From<E> for InputValueError<T> {
 pub type InputValueResult<T> = Result<T, InputValueError<T>>;
 
 /// An error with a message and optional extensions.
-#[derive(Clone, Serialize)]
+#[derive(Clone)]
 pub struct Error {
     /// The error message.
     pub message: String,
+    /// What went wrong, for a client to decide on. It is written as `code` into
+    /// the extensions, unless they have a `code` of their own.
+    pub code: Option<ErrorCode>,
     /// The source of the error.
-    #[serde(skip)]
     pub source: Option<Arc<dyn Any + Send + Sync>>,
     /// Extensions to the error.
-    #[serde(skip_serializing_if = "error_extensions_is_empty")]
     pub extensions: Option<ErrorExtensionValues>,
+}
+
+impl Serialize for Error {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        struct Extensions<'a>(&'a Error);
+
+        impl Serialize for Extensions<'_> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serialize_extensions(self.0.code, &self.0.extensions, serializer)
+            }
+        }
+
+        let mut error = serializer.serialize_struct("Error", 2)?;
+        error.serialize_field("message", &self.message)?;
+        if has_extensions(self.code, &self.extensions) {
+            error.serialize_field("extensions", &Extensions(self))?;
+        }
+        error.end()
+    }
 }
 
 impl Debug for Error {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("Error")
             .field("message", &self.message)
+            .field("code", &self.code)
             .field("extensions", &self.extensions)
             .finish()
     }
@@ -373,7 +529,9 @@ impl Debug for Error {
 
 impl PartialEq for Error {
     fn eq(&self, other: &Self) -> bool {
-        self.message.eq(&other.message) && self.extensions.eq(&other.extensions)
+        self.message.eq(&other.message)
+            && self.code == other.code
+            && self.extensions.eq(&other.extensions)
     }
 }
 
@@ -382,8 +540,17 @@ impl Error {
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            code: None,
             source: None,
             extensions: None,
+        }
+    }
+
+    /// Create an error with a code and the given error message.
+    pub fn coded(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code: Some(code),
+            ..Self::new(message)
         }
     }
 
@@ -392,6 +559,7 @@ impl Error {
     pub fn new_with_source(source: impl Display + Send + Sync + 'static) -> Self {
         Self {
             message: source.to_string(),
+            code: None,
             source: Some(Arc::new(source)),
             extensions: None,
         }
@@ -402,6 +570,7 @@ impl Error {
     pub fn into_server_error(self, pos: Pos) -> ServerError {
         ServerError {
             message: self.message,
+            code: self.code,
             source: self.source,
             locations: vec![pos],
             path: Vec::new(),
@@ -414,6 +583,7 @@ impl<T: Display + Send + Sync + 'static> From<T> for Error {
     fn from(e: T) -> Self {
         Self {
             message: e.to_string(),
+            code: None,
             source: Some(Arc::new(e)),
             extensions: None,
         }
@@ -423,7 +593,7 @@ impl<T: Display + Send + Sync + 'static> From<T> for Error {
 /// An alias for `Result<T, Error>`.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// What is wrong with a multipart body.
+/// What is wrong with a multipart body. Those about a limit have the limit.
 #[cfg(feature = "multipart")]
 #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,26 +615,26 @@ pub enum MultipartError {
     /// There is more before the first part than
     /// [`max_header_size`](crate::http::MultipartOptions::max_header_size)
     /// allows.
-    PreambleTooLarge,
+    PreambleTooLarge(usize),
 
     /// There are more parts than
     /// [`max_num_parts`](crate::http::MultipartOptions::max_num_parts) allows.
-    TooManyParts,
+    TooManyParts(usize),
 
     /// The headers of a part are larger than
     /// [`max_header_size`](crate::http::MultipartOptions::max_header_size)
     /// allows.
-    HeadersTooLarge,
+    HeadersTooLarge(usize),
 
     /// A part has more headers than
     /// [`max_num_headers`](crate::http::MultipartOptions::max_num_headers)
     /// allows.
-    TooManyHeaders,
+    TooManyHeaders(usize),
 
     /// The name of a part is longer than
     /// [`max_name_length`](crate::http::MultipartOptions::max_name_length)
     /// allows.
-    NameTooLong,
+    NameTooLong(usize),
 
     /// A header of a part is malformed.
     InvalidHeader,
@@ -478,12 +648,12 @@ pub enum MultipartError {
     /// The `map` names more files than
     /// [`max_num_map_entries`](crate::http::MultipartOptions::max_num_map_entries)
     /// allows.
-    TooManyMapEntries,
+    TooManyMapEntries(usize),
 
     /// The `map` has more paths for a file than
     /// [`max_num_map_paths`](crate::http::MultipartOptions::max_num_map_paths)
     /// allows.
-    TooManyMapPaths,
+    TooManyMapPaths(usize),
 }
 
 #[cfg(feature = "multipart")]
@@ -494,22 +664,46 @@ impl Display for MultipartError {
             Self::InvalidBoundary => "the boundary is invalid",
             Self::Incomplete => "the body ends before the last boundary",
             Self::InvalidDelimiter => "the line of a boundary is invalid",
-            Self::PreambleTooLarge => "too much stands before the first part",
-            Self::TooManyParts => "there are too many parts",
-            Self::HeadersTooLarge => "the headers of a part are too large",
-            Self::TooManyHeaders => "a part has too many headers",
-            Self::NameTooLong => "the name of a part is too long",
+            Self::PreambleTooLarge(_) => "too much stands before the first part",
+            Self::TooManyParts(_) => "there are too many parts",
+            Self::HeadersTooLarge(_) => "the headers of a part are too large",
+            Self::TooManyHeaders(_) => "a part has too many headers",
+            Self::NameTooLong(_) => "the name of a part is too long",
             Self::InvalidHeader => "a header of a part is invalid",
             Self::DuplicateHeader => "a header of a part is there twice",
             Self::InvalidDisposition => "the content disposition of a part is invalid",
-            Self::TooManyMapEntries => "the map names too many files",
-            Self::TooManyMapPaths => "the map has too many paths for a file",
+            Self::TooManyMapEntries(_) => "the map names too many files",
+            Self::TooManyMapPaths(_) => "the map has too many paths for a file",
         })
     }
 }
 
 #[cfg(feature = "multipart")]
 impl std::error::Error for MultipartError {}
+
+#[cfg(feature = "multipart")]
+impl MultipartError {
+    /// The limit that the body is past.
+    #[must_use]
+    pub fn limit(&self) -> Option<usize> {
+        match self {
+            Self::PreambleTooLarge(limit)
+            | Self::TooManyParts(limit)
+            | Self::HeadersTooLarge(limit)
+            | Self::TooManyHeaders(limit)
+            | Self::NameTooLong(limit)
+            | Self::TooManyMapEntries(limit)
+            | Self::TooManyMapPaths(limit) => Some(*limit),
+            Self::MissingBoundary
+            | Self::InvalidBoundary
+            | Self::Incomplete
+            | Self::InvalidDelimiter
+            | Self::InvalidHeader
+            | Self::DuplicateHeader
+            | Self::InvalidDisposition => None,
+        }
+    }
+}
 
 /// An error parsing the request.
 #[derive(Debug)]
@@ -520,6 +714,10 @@ pub enum ParseRequestError {
 
     /// The request's syntax was invalid.
     InvalidRequest(Box<dyn std::error::Error + Send + Sync>),
+
+    /// The syntax is right, but it is not a GraphQL request: for example it has no
+    /// `query`, or the `query` is not a string.
+    NotARequest(Box<dyn std::error::Error + Send + Sync>),
 
     /// The request's files map was invalid.
     InvalidFilesMap(Box<dyn std::error::Error + Send + Sync>),
@@ -541,16 +739,24 @@ pub enum ParseRequestError {
     /// Files were missing the request.
     MissingFiles,
 
-    /// The request's payload is too large, and this server rejected it.
-    PayloadTooLarge,
+    /// A file is larger than
+    /// [`MultipartOptions::max_file_size`](crate::http::MultipartOptions::max_file_size),
+    /// which is in here.
+    PayloadTooLarge(usize),
+
+    /// There are more files than
+    /// [`MultipartOptions::max_num_files`](crate::http::MultipartOptions::max_num_files),
+    /// which is in here.
+    TooManyFiles(usize),
 
     /// The request is a batch request, but the server does not support batch
     /// requests.
     UnsupportedBatch,
 
     /// The list of requests is longer than
-    /// [`RequestOptions::max_batch_size`](crate::http::RequestOptions::max_batch_size).
-    BatchTooLarge,
+    /// [`RequestOptions::max_batch_size`](crate::http::RequestOptions::max_batch_size),
+    /// which is in here.
+    BatchTooLarge(usize),
 
     /// The request is a multipart request, but the `multipart` feature is off.
     UnsupportedMultipart,
@@ -565,6 +771,10 @@ pub enum ParseRequestError {
     /// the [`RequestOptions::preflight_headers`](crate::http::RequestOptions::preflight_headers)
     /// shows that it was not so.
     MissingPreflightHeader,
+
+    /// The header `Accept` allows none of the content types that a GraphQL
+    /// response has.
+    NotAcceptable,
 }
 
 impl ParseRequestError {
@@ -576,11 +786,16 @@ impl ParseRequestError {
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         match self {
-            Self::PayloadTooLarge => http::StatusCode::PAYLOAD_TOO_LARGE,
+            Self::PayloadTooLarge(_) | Self::TooManyFiles(_) => http::StatusCode::PAYLOAD_TOO_LARGE,
+            Self::NotAcceptable => http::StatusCode::NOT_ACCEPTABLE,
             Self::UnsupportedMultipart | Self::UnsupportedContentType => {
                 http::StatusCode::UNSUPPORTED_MEDIA_TYPE
             }
             Self::UnsupportedMethod => http::StatusCode::METHOD_NOT_ALLOWED,
+            // These could be read, but are nothing that the server takes.
+            Self::NotARequest(_) | Self::UnsupportedBatch | Self::BatchTooLarge(_) => {
+                http::StatusCode::UNPROCESSABLE_ENTITY
+            }
             Self::Io(_)
             | Self::InvalidRequest(_)
             | Self::InvalidFilesMap(_)
@@ -588,12 +803,95 @@ impl ParseRequestError {
             | Self::MissingMapPart
             | Self::NotUpload
             | Self::MissingFiles
-            | Self::UnsupportedBatch
-            | Self::BatchTooLarge
             | Self::MissingPreflightHeader => http::StatusCode::BAD_REQUEST,
             #[cfg(feature = "multipart")]
             Self::InvalidMultipart(_) => http::StatusCode::BAD_REQUEST,
         }
+    }
+
+    /// The code of this error.
+    #[must_use]
+    pub fn code(&self) -> ErrorCode {
+        match self {
+            Self::Io(_) | Self::InvalidRequest(_) | Self::NotARequest(_) => ErrorCode::BadRequest,
+            Self::InvalidFilesMap(_)
+            | Self::MissingOperatorsPart
+            | Self::MissingMapPart
+            | Self::NotUpload => ErrorCode::UploadMalformed,
+            #[cfg(feature = "multipart")]
+            Self::InvalidMultipart(err) => match err.limit() {
+                Some(_) => ErrorCode::UploadLimitExceeded,
+                None => ErrorCode::UploadMalformed,
+            },
+            Self::MissingFiles => ErrorCode::UploadMissingFile,
+            Self::PayloadTooLarge(_) => ErrorCode::PayloadTooLarge,
+            Self::TooManyFiles(_) => ErrorCode::UploadLimitExceeded,
+            Self::UnsupportedBatch => ErrorCode::BatchNotSupported,
+            Self::BatchTooLarge(_) => ErrorCode::BatchTooLarge,
+            Self::UnsupportedMultipart | Self::UnsupportedContentType => {
+                ErrorCode::UnsupportedMediaType
+            }
+            Self::UnsupportedMethod => ErrorCode::MethodNotAllowed,
+            Self::MissingPreflightHeader => ErrorCode::PreflightRequired,
+            Self::NotAcceptable => ErrorCode::NotAcceptable,
+        }
+    }
+
+    /// The limit that the request is past.
+    fn limit(&self) -> Option<usize> {
+        match self {
+            Self::PayloadTooLarge(limit)
+            | Self::TooManyFiles(limit)
+            | Self::BatchTooLarge(limit) => Some(*limit),
+            #[cfg(feature = "multipart")]
+            Self::InvalidMultipart(err) => err.limit(),
+            _ => None,
+        }
+    }
+
+    /// Where the JSON of the request is wrong, if that is known.
+    fn json_error(&self) -> Option<&json::Error> {
+        let (Self::InvalidRequest(err) | Self::InvalidFilesMap(err)) = self else {
+            return None;
+        };
+        let mut err: &(dyn std::error::Error + 'static) = &**err;
+        loop {
+            match err.downcast_ref::<json::Error>() {
+                // The place is not known where the JSON itself is right.
+                Some(err) => {
+                    let known = err.line() > 0 && err.kind() != json::ErrorKind::Structure;
+                    return known.then_some(err);
+                }
+                None => err = err.source()?,
+            }
+        }
+    }
+
+    /// The response to the request that is refused with this error. It has the
+    /// [`code`](ParseRequestError::code), the
+    /// [`http_status`](ParseRequestError::http_status) and the header `Allow`
+    /// where that is needed. What the client has to know is in the extensions of
+    /// the error: the `limit` it is past, or the `line` and `column` where its
+    /// JSON is wrong.
+    #[must_use]
+    pub fn to_response(&self, format: ResponseFormat) -> Response {
+        let mut err = ServerError::coded(self.code(), self.to_string(), None);
+        if let Some(limit) = self.limit() {
+            err = err.with_limit(limit, None);
+        }
+        if let Some(json) = self.json_error() {
+            err = err
+                .with_extension("line", json.line())
+                .with_extension("column", json.column());
+        }
+        let mut response = Response::refused_with(self.http_status(), err).format(format);
+        if matches!(self, Self::UnsupportedMethod) {
+            response.http_headers.insert(
+                http::header::ALLOW,
+                http::HeaderValue::from_static(Self::ALLOWED_METHODS),
+            );
+        }
+        response
     }
 
     /// The value of the header `Allow` for [`ParseRequestError::UnsupportedMethod`].
@@ -604,7 +902,9 @@ impl Display for ParseRequestError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Io(err) => return Display::fmt(err, f),
-            Self::InvalidRequest(err) => return write!(f, "Invalid request: {err}"),
+            Self::InvalidRequest(err) | Self::NotARequest(err) => {
+                return write!(f, "Invalid request: {err}");
+            }
             Self::InvalidFilesMap(err) => return write!(f, "Invalid files map: {err}"),
             #[cfg(feature = "multipart")]
             Self::InvalidMultipart(err) => return write!(f, "Invalid multipart data: {err}"),
@@ -612,9 +912,10 @@ impl Display for ParseRequestError {
             Self::MissingMapPart => "Missing \"map\" part",
             Self::NotUpload => "It's not an upload operation",
             Self::MissingFiles => "Missing files",
-            Self::PayloadTooLarge => "Payload too large",
+            Self::PayloadTooLarge(_) => "Payload too large",
+            Self::TooManyFiles(_) => "Too many files",
             Self::UnsupportedBatch => "Batch requests are not supported",
-            Self::BatchTooLarge => "Too many requests in one batch",
+            Self::BatchTooLarge(_) => "Too many requests in one batch",
             Self::UnsupportedMultipart => "Multipart requests are not supported",
             Self::UnsupportedContentType => {
                 "The content type has to be one of a GraphQL request, such as application/json"
@@ -624,6 +925,10 @@ impl Display for ParseRequestError {
                 "This request could come from any web page. Send a header that needs a CORS \
                  preflight request, such as x-graphql-turbo-preflight or the one this server is \
                  set up with"
+            }
+            Self::NotAcceptable => {
+                "The header Accept has to allow application/graphql-response+json or \
+                 application/json"
             }
         })
     }
@@ -666,6 +971,7 @@ pub trait ErrorExtensions: Sized {
 
         let Error {
             message,
+            code,
             source,
             extensions,
         } = self.extend();
@@ -675,6 +981,7 @@ pub trait ErrorExtensions: Sized {
 
         Error {
             message,
+            code,
             source,
             extensions: Some(extensions),
         }
@@ -693,6 +1000,7 @@ impl<E: Display> ErrorExtensions for &E {
     fn extend(&self) -> Error {
         Error {
             message: self.to_string(),
+            code: None,
             source: None,
             extensions: None,
         }

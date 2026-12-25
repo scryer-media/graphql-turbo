@@ -178,6 +178,7 @@ mod base;
 mod custom_directive;
 mod document_cache;
 mod error;
+mod error_code;
 mod executor;
 mod guard;
 mod look_ahead;
@@ -224,6 +225,7 @@ pub use error::{
     Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult,
     ParseRequestError, PathSegment, Result, ResultExt, ServerError, ServerResult,
 };
+pub use error_code::ErrorCode;
 pub use executor::Executor;
 pub use extensions::{BoxFuture, ResolveFut};
 #[doc(hidden)]

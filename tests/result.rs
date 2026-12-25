@@ -36,6 +36,7 @@ pub async fn test_fieldresult() {
         resp.errors,
         vec![
             ServerError {
+                code: None,
                 message: "TestError".to_string(),
                 source: None,
                 locations: vec![Pos { line: 1, column: 3 }],
@@ -43,6 +44,7 @@ pub async fn test_fieldresult() {
                 extensions: None,
             },
             ServerError {
+                code: None,
                 message: "TestError".to_string(),
                 source: None,
                 locations: vec![Pos {
@@ -62,6 +64,7 @@ pub async fn test_fieldresult() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: None,
             message: "TestError".to_string(),
             source: None,
             locations: vec![Pos { line: 1, column: 3 }],
@@ -77,6 +80,7 @@ pub async fn test_fieldresult() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: None,
             message: "TestError".to_string(),
             source: None,
             locations: vec![Pos { line: 1, column: 3 }],
@@ -189,6 +193,7 @@ pub async fn test_error_propagation() {
     assert_eq!(
         resp.errors,
         vec![ServerError {
+            code: None,
             message: "myerror".to_string(),
             source: None,
             locations: vec![Pos {
@@ -216,6 +221,7 @@ pub async fn test_error_propagation() {
     assert_eq!(
         resp.errors,
         vec![ServerError {
+            code: None,
             message: "myerror".to_string(),
             source: None,
             locations: vec![Pos {
@@ -236,6 +242,7 @@ pub async fn test_error_propagation() {
     assert_eq!(
         resp.errors,
         vec![ServerError {
+            code: None,
             message: "myerror".to_string(),
             source: None,
             locations: vec![Pos {
@@ -265,6 +272,7 @@ pub async fn test_error_propagation() {
     assert_eq!(
         resp.errors,
         vec![ServerError {
+            code: None,
             message: "myerror".to_string(),
             source: None,
             locations: vec![Pos {

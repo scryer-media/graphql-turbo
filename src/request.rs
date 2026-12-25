@@ -11,6 +11,7 @@ use serde::{
 
 use crate::{
     Data, Extensions, ParseRequestError, ServerError, UploadValue, Value, Variables,
+    http::ResponseFormat,
     parser::{parse_query, types::ExecutableDocument},
     schema::IntrospectionMode,
 };
@@ -19,7 +20,8 @@ use crate::{
 ///
 /// This can be deserialized from a structure of the query string, the operation
 /// name and the variables. The names are all in `camelCase` (e.g.
-/// `operationName`).
+/// `operationName`). Other names are left out. The query has to be there, unless
+/// there are `extensions` that can tell which one it is.
 #[non_exhaustive]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +62,12 @@ pub struct Request {
     /// [`parse_query_string`](crate::http::parse_query_string) sets this.
     #[serde(skip)]
     pub queries_only: bool,
+
+    /// The content type that the client accepts for the response, which the
+    /// [`Response`](crate::Response) takes over.
+    /// [`response_format`](crate::http::response_format) tells it.
+    #[serde(skip)]
+    pub response_format: ResponseFormat,
 }
 
 /// What a request has in JSON.
@@ -67,7 +75,7 @@ pub struct Request {
 #[serde(rename_all = "camelCase")]
 struct RequestFields {
     #[serde(default)]
-    query: String,
+    query: Option<String>,
     #[serde(default)]
     operation_name: Option<String>,
     #[serde(default)]
@@ -94,11 +102,16 @@ impl<'de> Visitor<'de> for RequestVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Request, A::Error> {
         let fields = RequestFields::deserialize(MapAccessDeserializer::new(map))?;
+        // An extension of the schema may know the query by something else, such as
+        // its hash.
+        if fields.query.is_none() && fields.extensions.is_empty() {
+            return Err(A::Error::missing_field("query"));
+        }
         Ok(Request {
             operation_name: fields.operation_name,
             variables: fields.variables,
             extensions: fields.extensions,
-            ..Request::new(fields.query)
+            ..Request::new(fields.query.unwrap_or_default())
         })
     }
 }
@@ -116,6 +129,7 @@ impl Request {
             parsed_query: None,
             introspection_mode: IntrospectionMode::Enabled,
             queries_only: false,
+            response_format: ResponseFormat::default(),
         }
     }
 
@@ -125,6 +139,16 @@ impl Request {
     pub fn only_queries(mut self) -> Self {
         self.queries_only = true;
         self
+    }
+
+    /// Set the content type of the response. See
+    /// [`response_format`](Request::response_format).
+    #[must_use]
+    pub fn response_format(self, response_format: ResponseFormat) -> Self {
+        Self {
+            response_format,
+            ..self
+        }
     }
 
     /// Specify the operation name of the request.
@@ -285,6 +309,16 @@ impl BatchRequest {
         }
     }
 
+    /// Set the content type of the response. See
+    /// [`Request::response_format`](Request#structfield.response_format).
+    #[must_use]
+    pub fn response_format(mut self, response_format: ResponseFormat) -> Self {
+        for request in self.iter_mut() {
+            request.response_format = response_format;
+        }
+        self
+    }
+
     /// Specify the variables for each requests.
     #[must_use]
     pub fn variables(mut self, variables: Variables) -> Self {
@@ -359,7 +393,7 @@ impl<'de> Visitor<'de> for BatchVisitor<'_> {
         let mut requests = Vec::new();
         while let Some(request) = list.next_element()? {
             if requests.len() == max {
-                *self.refusal = Some(ParseRequestError::BatchTooLarge);
+                *self.refusal = Some(ParseRequestError::BatchTooLarge(max));
                 return Err(A::Error::custom(""));
             }
             requests.push(request);

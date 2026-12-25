@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use graphql_turbo_value::{JsonPieces, json};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
-use crate::{CacheControl, Result, ServerError, Value};
+use crate::{CacheControl, ErrorCode, Result, ServerError, Value, http::ResponseFormat};
 
 /// Query response
 #[non_exhaustive]
@@ -25,6 +25,16 @@ pub struct Response {
     pub http_headers: http::HeaderMap,
 
     outcome: Outcome,
+    format: ResponseFormat,
+}
+
+/// The status for a request that is refused with these errors. They are of one
+/// kind, as each step only runs if the one before it had none.
+fn refusal_status(errors: &[ServerError]) -> http::StatusCode {
+    errors
+        .first()
+        .and_then(|err| err.code)
+        .map_or(http::StatusCode::BAD_REQUEST, ErrorCode::refusal_status)
 }
 
 /// How far a request came.
@@ -33,10 +43,10 @@ enum Outcome {
     /// It was executed, also if that ended with an error.
     #[default]
     Executed,
-    /// It was refused before that.
-    Refused,
-    /// It was refused because it did not come with the method `POST`.
-    NeedsPost,
+    /// It was a GraphQL request, and was refused before that.
+    Refused(http::StatusCode),
+    /// It was not one that HTTP lets the server take.
+    NotTaken(http::StatusCode),
 }
 
 impl Serialize for Response {
@@ -78,7 +88,7 @@ impl<'de> Deserialize<'de> for Response {
         let fields = Fields::deserialize(deserializer)?;
         Ok(Self {
             outcome: if fields.data.is_none() && !fields.errors.is_empty() {
-                Outcome::Refused
+                Outcome::Refused(refusal_status(&fields.errors))
             } else {
                 Outcome::Executed
             },
@@ -117,19 +127,29 @@ impl Response {
     #[must_use]
     pub fn from_request_errors(errors: Vec<ServerError>) -> Self {
         Self {
+            outcome: Outcome::Refused(refusal_status(&errors)),
             errors,
-            outcome: Outcome::Refused,
             ..Default::default()
         }
     }
 
+    /// The response to a request that is refused with a status of its own.
+    pub(crate) fn refused_with(status: http::StatusCode, error: ServerError) -> Self {
+        let mut response = Self::from_request_errors(vec![error]);
+        response.outcome = Outcome::NotTaken(status);
+        response
+    }
+
     /// The response to a mutation or a subscription that came with `GET`.
     pub(crate) fn needs_post() -> Self {
-        let mut response = Self::from_request_errors(vec![ServerError::new(
-            "Only queries can be sent with the HTTP method GET.",
-            None,
-        )]);
-        response.outcome = Outcome::NeedsPost;
+        let mut response = Self::refused_with(
+            http::StatusCode::METHOD_NOT_ALLOWED,
+            ServerError::coded(
+                ErrorCode::MethodNotAllowed,
+                "Only queries can be sent with the HTTP method GET.",
+                None,
+            ),
+        );
         response
             .http_headers
             .insert(http::header::ALLOW, http::HeaderValue::from_static("POST"));
@@ -142,20 +162,46 @@ impl Response {
     pub fn is_request_error(&self) -> bool {
         match self.outcome {
             Outcome::Executed => false,
-            Outcome::Refused | Outcome::NeedsPost => {
+            Outcome::Refused(_) | Outcome::NotTaken(_) => {
                 !self.errors.is_empty() && self.data == Value::Null
             }
         }
     }
 
-    /// The status of the HTTP response to send this with: 405 for a mutation or
-    /// a subscription that came with `GET`, and otherwise 200.
+    /// The status of the HTTP response to send this with.
+    ///
+    /// It is 200 for a request that was executed, also if fields of it failed.
+    /// One that was refused before that has 400 if its document cannot be parsed,
+    /// and 422 if the document, the variables or the name of the operation do not
+    /// fit. A mutation that came with `GET` has 405. The status is 500 if the code
+    /// of the first error says that the server is at fault, and 400 if that error
+    /// has no code, as one of an extension may.
+    ///
+    /// Only [`ResponseFormat::LegacyJson`] has 200 instead of 400, 422 and 500.
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         match self.outcome {
-            Outcome::Executed | Outcome::Refused => http::StatusCode::OK,
-            Outcome::NeedsPost => http::StatusCode::METHOD_NOT_ALLOWED,
+            Outcome::NotTaken(status) => status,
+            Outcome::Refused(status)
+                if self.is_request_error() && self.format != ResponseFormat::LegacyJson =>
+            {
+                status
+            }
+            Outcome::Refused(_) | Outcome::Executed => http::StatusCode::OK,
         }
+    }
+
+    /// The content type of the HTTP response to send this with, which also depends
+    /// on the [status](Response::http_status). The schema takes the format from [`Request::response_format`](crate::Request#structfield.response_format).
+    #[must_use]
+    pub fn content_type(&self) -> &'static str {
+        self.format.content_type(self.http_status())
+    }
+
+    /// Set which content type the response has.
+    #[must_use]
+    pub fn format(self, format: ResponseFormat) -> Self {
+        Self { format, ..self }
     }
 
     /// Set the extension result of the response.
@@ -370,8 +416,20 @@ impl BatchResponse {
     pub fn http_status(&self) -> http::StatusCode {
         match self {
             BatchResponse::Single(response) => response.http_status(),
-            // A list of requests only comes with `POST`.
+            // Each of them has its own outcome, and there is only one status.
             BatchResponse::Batch(_) => http::StatusCode::OK,
+        }
+    }
+
+    /// The content type of the HTTP response. See [`Response::content_type`].
+    #[must_use]
+    pub fn content_type(&self) -> &'static str {
+        match self {
+            BatchResponse::Single(response) => response.content_type(),
+            BatchResponse::Batch(responses) => responses
+                .first()
+                .map_or(ResponseFormat::default(), |response| response.format)
+                .content_type(self.http_status()),
         }
     }
 

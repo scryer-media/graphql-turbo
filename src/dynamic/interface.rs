@@ -398,6 +398,7 @@ mod tests {
             vec![ServerError {
                 message: "internal: object \"MyObjA\" does not implement interface \"MyInterface\""
                     .to_owned(),
+                code: Some(crate::ErrorCode::InternalServerError),
                 source: None,
                 locations: vec![Pos {
                     column: 13,

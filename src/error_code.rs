@@ -1,0 +1,222 @@
+use std::fmt::{self, Display, Formatter};
+
+use http::StatusCode;
+
+use crate::Value;
+
+macro_rules! error_codes {
+    ($($(#[$doc:meta])* $variant:ident = $wire:literal,)*) => {
+        /// What went wrong, for a client to decide on.
+        ///
+        /// Every error that this library makes has one of these. It is sent as the
+        /// `code` in the `extensions` of the error. The names stay the same, unlike the
+        /// messages, which are only for people to read.
+        ///
+        /// The error of a resolver has the code that the resolver gives it, or none.
+        ///
+        /// # Examples
+        ///
+        /// ```rust
+        /// use graphql_turbo::*;
+        ///
+        /// struct Query;
+        ///
+        /// #[Object]
+        /// impl Query {
+        ///     async fn page(&self, number: i32) -> Result<i32> {
+        ///         if number < 1 {
+        ///             return Err(Error::coded(ErrorCode::BadUserInput, "There is no such page."));
+        ///         }
+        ///         Ok(number)
+        ///     }
+        /// }
+        ///
+        /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+        /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        /// let response = schema.execute("{ page(number: 0) }").await;
+        /// assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+        /// let response = schema.execute("{ pages }").await;
+        /// assert_eq!(response.errors[0].code, Some(ErrorCode::ValidationFailed));
+        /// # });
+        /// ```
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
+        pub enum ErrorCode {
+            $($(#[$doc])* $variant,)*
+        }
+
+        impl ErrorCode {
+            /// All of them.
+            pub const ALL: &[Self] = &[$(Self::$variant),*];
+
+            /// The code as it is sent.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire,)*
+                }
+            }
+
+            /// The code that is sent as `code`, or `None` if this library has no
+            /// such code.
+            #[must_use]
+            pub fn from_wire(code: &str) -> Option<Self> {
+                match code {
+                    $($wire => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+error_codes! {
+    /// The query is not a GraphQL document.
+    ParseFailed = "GRAPHQL_PARSE_FAILED",
+    /// The query does not fit the schema.
+    ValidationFailed = "GRAPHQL_VALIDATION_FAILED",
+    /// An argument or a variable has a value that its type or a validator does
+    /// not allow.
+    BadUserInput = "BAD_USER_INPUT",
+    /// The document has no operation of the requested name, or has several and
+    /// the request names none.
+    OperationResolutionFailure = "OPERATION_RESOLUTION_FAILURE",
+    /// The schema or the transport has no operations of this type.
+    OperationNotSupported = "OPERATION_NOT_SUPPORTED",
+    /// What came over HTTP is not a GraphQL request.
+    BadRequest = "BAD_REQUEST",
+    /// The server is at fault, not the request.
+    InternalServerError = "INTERNAL_SERVER_ERROR",
+    /// The fields are nested deeper than `limit_depth` allows. The extensions
+    /// have the `limit` and the `actual` depth.
+    QueryTooDeep = "QUERY_TOO_DEEP",
+    /// The query costs more than `limit_complexity` allows. The extensions have
+    /// the `limit` and the `actual` complexity.
+    QueryTooComplex = "QUERY_TOO_COMPLEX",
+    /// The selection sets are nested deeper than `limit_recursive_depth`
+    /// allows. The extensions have the `limit`.
+    RecursionLimitExceeded = "RECURSION_LIMIT_EXCEEDED",
+    /// There are more aliases than `limit_aliases` allows. The extensions have
+    /// the `limit`.
+    AliasLimitExceeded = "ALIAS_LIMIT_EXCEEDED",
+    /// A field has more directives than `limit_directives` allows. The
+    /// extensions have the `limit` and the `actual` number.
+    DirectiveLimitExceeded = "DIRECTIVE_LIMIT_EXCEEDED",
+    /// There are more requests in one body than the server takes. The
+    /// extensions have the `limit`.
+    BatchTooLarge = "BATCH_TOO_LARGE",
+    /// The server takes no list of requests here.
+    BatchNotSupported = "BATCH_NOT_SUPPORTED",
+    /// The server does not answer questions about its schema.
+    IntrospectionDisabled = "INTROSPECTION_DISABLED",
+    /// The HTTP method is not one for this request. The header `Allow` has those
+    /// that are.
+    MethodNotAllowed = "METHOD_NOT_ALLOWED",
+    /// The content type of the request is not one the server reads.
+    UnsupportedMediaType = "UNSUPPORTED_MEDIA_TYPE",
+    /// The client accepts no content type that the server answers with.
+    NotAcceptable = "NOT_ACCEPTABLE",
+    /// Any web page could have made a browser send the request, and it has no
+    /// header that shows otherwise.
+    PreflightRequired = "PREFLIGHT_REQUIRED",
+    /// A file is larger than the server allows. The extensions have the
+    /// `limit`, in bytes.
+    PayloadTooLarge = "PAYLOAD_TOO_LARGE",
+    /// The multipart body, or the map of its files, is malformed.
+    UploadMalformed = "UPLOAD_MALFORMED",
+    /// The multipart body lacks a file that its map names.
+    UploadMissingFile = "UPLOAD_MISSING_FILE",
+    /// The multipart body has more files, parts or headers than the server
+    /// allows. The extensions have the `limit`.
+    UploadLimitExceeded = "UPLOAD_LIMIT_EXCEEDED",
+    /// A [`DataLoader`](crate::dataloader::DataLoader) ended without a result.
+    DataNotLoaded = "DATA_NOT_LOADED",
+    /// The server does not know the query of this hash. The client can send the
+    /// query with it.
+    PersistedQueryNotFound = "PERSISTED_QUERY_NOT_FOUND",
+    /// The server has no persisted queries.
+    PersistedQueryNotSupported = "PERSISTED_QUERY_NOT_SUPPORTED",
+    /// The hash is not the one of the query that came with it.
+    PersistedQueryHashMismatch = "PERSISTED_QUERY_HASH_MISMATCH",
+    /// The server only runs the queries of a list, and this is none of them.
+    PersistedQueryNotInList = "PERSISTED_QUERY_NOT_IN_LIST",
+    /// The extension for persisted queries does not have the form it should.
+    PersistedQueryInvalid = "PERSISTED_QUERY_INVALID",
+}
+
+impl ErrorCode {
+    /// The status of the HTTP response to a GraphQL request that was read, but is
+    /// refused for this before it is executed.
+    ///
+    /// It is 400 for a document that cannot be parsed, and 422 for one that can
+    /// but is not to be executed with this schema and these variables.
+    pub(crate) const fn refusal_status(self) -> StatusCode {
+        match self {
+            Self::ParseFailed | Self::PersistedQueryHashMismatch | Self::PersistedQueryInvalid => {
+                StatusCode::BAD_REQUEST
+            }
+            Self::ValidationFailed
+            | Self::BadUserInput
+            | Self::OperationResolutionFailure
+            | Self::OperationNotSupported
+            | Self::BadRequest
+            | Self::QueryTooDeep
+            | Self::QueryTooComplex
+            | Self::RecursionLimitExceeded
+            | Self::AliasLimitExceeded
+            | Self::DirectiveLimitExceeded
+            | Self::BatchTooLarge
+            | Self::BatchNotSupported
+            | Self::IntrospectionDisabled
+            | Self::PersistedQueryNotFound
+            | Self::PersistedQueryNotSupported
+            | Self::PersistedQueryNotInList => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::InternalServerError | Self::DataNotLoaded => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
+            Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::NotAcceptable => StatusCode::NOT_ACCEPTABLE,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::PreflightRequired
+            | Self::UploadMalformed
+            | Self::UploadMissingFile
+            | Self::UploadLimitExceeded => StatusCode::BAD_REQUEST,
+        }
+    }
+}
+
+impl Display for ErrorCode {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<ErrorCode> for Value {
+    fn from(code: ErrorCode) -> Self {
+        Value::String(code.as_str().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn codes_are_distinct_and_read_back() {
+        let mut seen = HashSet::new();
+        for code in ErrorCode::ALL {
+            let wire = code.as_str();
+            assert!(seen.insert(wire), "{wire} is there twice");
+            assert!(
+                wire.split('_')
+                    .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_uppercase())),
+                "{wire}"
+            );
+            assert_eq!(ErrorCode::from_wire(wire), Some(*code));
+        }
+        for unknown in ["", "NO_SUCH_CODE", "bad_request"] {
+            assert_eq!(ErrorCode::from_wire(unknown), None);
+        }
+    }
+}

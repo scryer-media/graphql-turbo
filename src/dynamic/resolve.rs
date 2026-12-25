@@ -4,8 +4,8 @@ use futures_util::{Future, FutureExt, future::BoxFuture};
 use graphql_turbo_parser::{Positioned, types::Field};
 
 use crate::{
-    Context, ContextSelectionSet, Error, IntrospectionMode, Name, SDLExportOptions, ServerError,
-    ServerResult, SimpleObject, Value,
+    Context, ContextSelectionSet, Error, ErrorCode, IntrospectionMode, Name, SDLExportOptions,
+    ServerError, ServerResult, SimpleObject, Value,
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
         field::FieldValueInner,
@@ -14,6 +14,7 @@ use crate::{
     hash::{HashSet, IndexMap},
     parser::types::Selection,
     resolver_utils::create_value_object,
+    types::introspection_disabled,
 };
 
 /// Federation service
@@ -182,8 +183,11 @@ fn collect_entities_field<'a>(
             let ctx_field = ctx.with_field(field);
             let entity_resolver = schema.0.entity_resolver.as_ref().ok_or_else(|| {
                 ctx_field.set_error_path(
-                    Error::new("internal: missing entity resolver")
-                        .into_server_error(ctx_field.item.pos),
+                    Error::coded(
+                        ErrorCode::InternalServerError,
+                        "internal: missing entity resolver",
+                    )
+                    .into_server_error(ctx_field.item.pos),
                 )
             })?;
             let entity_type = TypeRef::named_list_nn("_Entity");
@@ -365,6 +369,20 @@ fn collect_field_futures<'a>(
             }
         }
 
+        if object.name == schema.0.env.registry.query_type
+            && matches!(field.node.name.node.as_str(), "__schema" | "__type")
+        {
+            let ctx = ctx.clone();
+            fields.push(
+                async move {
+                    let value = introspection_disabled(&ctx.with_field(field))?;
+                    Ok((field.node.response_key().node.clone(), value))
+                }
+                .boxed(),
+            );
+            continue;
+        }
+
         if ctx.schema_env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
             || ctx.query_env.introspection_mode == IntrospectionMode::IntrospectionOnly
         {
@@ -418,7 +436,8 @@ pub(super) fn collect_fields(
                             .fragments
                             .get(&spread.node.fragment_name.node)
                             .ok_or_else(|| {
-                                ServerError::new(
+                                ServerError::coded(
+                                    ErrorCode::ValidationFailed,
                                     format!(
                                         "Unknown fragment \"{}\".",
                                         spread.node.fragment_name.node
@@ -477,8 +496,11 @@ pub(crate) fn resolve<'a>(
             (TypeRef::NonNull(type_ref), value) => {
                 match resolve(schema, ctx, type_ref, value).await? {
                     None | Some(Value::Null) => Err(ctx.set_error_path(
-                        Error::new("internal: non-null types require a return value")
-                            .into_server_error(ctx.item.pos),
+                        Error::coded(
+                            ErrorCode::InternalServerError,
+                            "internal: non-null types require a return value",
+                        )
+                        .into_server_error(ctx.item.pos),
                     )),
                     value => Ok(value),
                 }
@@ -499,7 +521,8 @@ pub(crate) fn resolve<'a>(
                 resolve_list(schema, ctx, type_ref, &values).await
             }
             (TypeRef::List(_), Some(_)) => Err(ctx.set_error_path(
-                Error::new("internal: expects an array").into_server_error(ctx.item.pos),
+                Error::coded(ErrorCode::InternalServerError, "internal: expects an array")
+                    .into_server_error(ctx.item.pos),
             )),
             (TypeRef::List(_), None) => Ok(None),
         }
@@ -572,7 +595,7 @@ async fn resolve_value(
             Ok(Some(value.clone()))
         }
         (Type::Scalar(scalar), _) => Err(ctx.set_error_path(
-            Error::new(format!(
+            Error::coded(ErrorCode::InternalServerError, format!(
                 "internal: invalid value for scalar \"{}\", expected \"FieldValue::Value\"",
                 scalar.name
             ))
@@ -591,7 +614,7 @@ async fn resolve_value(
         }
 
         (Type::InputObject(obj), _) => Err(ctx.set_error_path(
-            Error::new(format!(
+            Error::coded(ErrorCode::InternalServerError, format!(
                 "internal: cannot use input object \"{}\" as output value",
                 obj.name
             ))
@@ -601,7 +624,7 @@ async fn resolve_value(
         (Type::Enum(e), FieldValueInner::Value(Value::Enum(name))) => {
             if !e.enum_values.contains_key(name.as_str()) {
                 return Err(ctx.set_error_path(
-                    Error::new(format!("internal: invalid item for enum \"{}\"", e.name))
+                    Error::coded(ErrorCode::InternalServerError, format!("internal: invalid item for enum \"{}\"", e.name))
                         .into_server_error(ctx.item.pos),
                 ));
             }
@@ -610,14 +633,14 @@ async fn resolve_value(
         (Type::Enum(e), FieldValueInner::Value(Value::String(name))) => {
             if !e.enum_values.contains_key(name) {
                 return Err(ctx.set_error_path(
-                    Error::new(format!("internal: invalid item for enum \"{}\"", e.name))
+                    Error::coded(ErrorCode::InternalServerError, format!("internal: invalid item for enum \"{}\"", e.name))
                         .into_server_error(ctx.item.pos),
                 ));
             }
             Ok(Some(Value::Enum(Name::new(name))))
         }
         (Type::Enum(e), _) => Err(ctx.set_error_path(
-            Error::new(format!("internal: invalid item for enum \"{}\"", e.name))
+            Error::coded(ErrorCode::InternalServerError, format!("internal: invalid item for enum \"{}\"", e.name))
                 .into_server_error(ctx.item.pos),
         )),
 
@@ -636,7 +659,7 @@ async fn resolve_value(
                 .unwrap_or_default();
             if !is_contains_obj {
                 return Err(ctx.set_error_path(
-                    Error::new(format!(
+                    Error::coded(ErrorCode::InternalServerError, format!(
                         "internal: object \"{}\" does not implement interface \"{}\"",
                         ty, interface.name,
                     ))
@@ -650,14 +673,14 @@ async fn resolve_value(
                 .get(ty.as_ref())
                 .ok_or_else(|| {
                     ctx.set_error_path(
-                        Error::new(format!("internal: object \"{}\" does not registered", ty))
+                        Error::coded(ErrorCode::InternalServerError, format!("internal: object \"{}\" does not registered", ty))
                             .into_server_error(ctx.item.pos),
                     )
                 })?
                 .as_object()
                 .ok_or_else(|| {
                     ctx.set_error_path(
-                        Error::new(format!("internal: type \"{}\" is not object", ty))
+                        Error::coded(ErrorCode::InternalServerError, format!("internal: type \"{}\" is not object", ty))
                             .into_server_error(ctx.item.pos),
                     )
                 })?;
@@ -672,7 +695,7 @@ async fn resolve_value(
             .await
         }
         (Type::Interface(interface), _) => Err(ctx.set_error_path(
-            Error::new(format!(
+            Error::coded(ErrorCode::InternalServerError, format!(
                 "internal: invalid value for interface \"{}\", expected \"FieldValue::WithType\"",
                 interface.name
             ))
@@ -682,7 +705,7 @@ async fn resolve_value(
         (Type::Union(union), FieldValueInner::WithType { value, ty }) => {
             if !union.possible_types.contains(ty.as_ref()) {
                 return Err(ctx.set_error_path(
-                    Error::new(format!(
+                    Error::coded(ErrorCode::InternalServerError, format!(
                         "internal: union \"{}\" does not contain object \"{}\"",
                         union.name, ty,
                     ))
@@ -696,14 +719,14 @@ async fn resolve_value(
                 .get(ty.as_ref())
                 .ok_or_else(|| {
                     ctx.set_error_path(
-                        Error::new(format!("internal: object \"{}\" does not registered", ty))
+                        Error::coded(ErrorCode::InternalServerError, format!("internal: object \"{}\" does not registered", ty))
                             .into_server_error(ctx.item.pos),
                     )
                 })?
                 .as_object()
                 .ok_or_else(|| {
                     ctx.set_error_path(
-                        Error::new(format!("internal: type \"{}\" is not object", ty))
+                        Error::coded(ErrorCode::InternalServerError, format!("internal: type \"{}\" is not object", ty))
                             .into_server_error(ctx.item.pos),
                     )
                 })?;
@@ -718,21 +741,21 @@ async fn resolve_value(
             .await
         }
         (Type::Union(union), _) => Err(ctx.set_error_path(
-            Error::new(format!(
+            Error::coded(ErrorCode::InternalServerError, format!(
                 "internal: invalid value for union \"{}\", expected \"FieldValue::WithType\"",
                 union.name
             ))
             .into_server_error(ctx.item.pos),
         )),
         (Type::Subscription(subscription), _) => Err(ctx.set_error_path(
-            Error::new(format!(
+            Error::coded(ErrorCode::InternalServerError, format!(
                 "internal: cannot use subscription \"{}\" as output value",
                 subscription.name
             ))
             .into_server_error(ctx.item.pos),
         )),
         (Type::Upload, _) => Err(ctx.set_error_path(
-            Error::new("internal: cannot use upload as output value")
+            Error::coded(ErrorCode::InternalServerError, "internal: cannot use upload as output value")
                 .into_server_error(ctx.item.pos),
         )),
     }

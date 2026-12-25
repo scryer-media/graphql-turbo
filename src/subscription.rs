@@ -3,8 +3,8 @@ use std::{borrow::Cow, pin::Pin};
 use futures_util::stream::{Stream, StreamExt};
 
 use crate::{
-    Context, ContextSelectionSet, PathSegment, Response, ServerError, parser::types::Selection,
-    registry, registry::Registry,
+    Context, ContextSelectionSet, ErrorCode, PathSegment, Response, ServerError,
+    parser::types::Selection, registry, registry::Registry,
 };
 
 /// A GraphQL subscription object
@@ -70,7 +70,8 @@ pub(crate) fn collect_subscription_streams<'a>(
                             yielder.yield_item(resp).await;
                         }
                     } else {
-                        let err = ServerError::new(
+                        let err = ServerError::coded(
+                            ErrorCode::ValidationFailed,
                             format!(
                                 r#"Cannot query field "{}" on type "{}"."#,
                                 field_name,

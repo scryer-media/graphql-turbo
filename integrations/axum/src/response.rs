@@ -8,7 +8,8 @@ use axum::{
 /// Responder for a GraphQL response.
 ///
 /// This contains a batch response, but since regular responses are a type of
-/// batch response it works for both.
+/// batch response it works for both. The status and the content type are those that
+/// the response has.
 pub struct GraphQLResponse(pub graphql_turbo::BatchResponse);
 
 impl From<graphql_turbo::Response> for GraphQLResponse {
@@ -28,17 +29,21 @@ impl IntoResponse for GraphQLResponse {
         let cache_control = self.0.is_ok().then(|| self.0.cache_control().value());
         let headers = self.0.http_headers();
         let status = self.0.http_status();
+        let content_type = self.0.content_type();
         let mut resp = Response::new(Body::from(self.0.into_json_text()));
         *resp.status_mut() = status;
         resp.headers_mut().insert(
             http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/graphql-response+json"),
+            HeaderValue::from_static(content_type),
         );
         if let Some(Some(cache_control)) = cache_control
             && let Ok(value) = HeaderValue::from_str(&cache_control)
         {
             resp.headers_mut()
                 .insert(http::header::CACHE_CONTROL, value);
+            // A cache is not to give it to a client that wants another type.
+            resp.headers_mut()
+                .insert(http::header::VARY, HeaderValue::from_static("accept"));
         }
 
         resp.headers_mut().extend(headers);
