@@ -204,6 +204,13 @@ impl JsonBody {
     }
 
     /// The request, or the list of them, once every piece is there.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseRequestError::InvalidRequest`] if the body is not JSON,
+    /// [`ParseRequestError::NotARequest`] if it is something else than a request,
+    /// [`ParseRequestError::UnsupportedBatch`] or [`ParseRequestError::BatchTooLarge`]
+    /// for a list that `opts` do not allow.
     pub fn parse(&self, opts: &RequestOptions) -> Result<BatchRequest, ParseRequestError> {
         parse_batch(self.data(), opts)
     }

@@ -427,7 +427,7 @@ impl BatchRequest {
         self
     }
 
-    /// Insert some data for  for each requests.
+    /// Insert some data for each request.
     #[must_use]
     pub fn data<D: Any + Clone + Send + Sync>(mut self, data: D) -> Self {
         for request in self.iter_mut() {

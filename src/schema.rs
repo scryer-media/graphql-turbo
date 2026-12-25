@@ -282,6 +282,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     ///
     /// If the value is too large, a field with as many custom directives can overflow
     /// the stack, as its resolver runs inside of each of them.
+    #[must_use]
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.parts.checks.limits.directives = max_directives;
         self

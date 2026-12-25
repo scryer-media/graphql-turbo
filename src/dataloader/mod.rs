@@ -1016,11 +1016,9 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         self
     }
 
-    /// pub fn Specify the max batch size for loading data, the default is
-    /// `1000`.
+    /// Set how many keys are loaded at once at most. (default: 1,000)
     ///
-    /// If the keys waiting to be loaded reach the threshold, they are loaded
-    /// immediately.
+    /// When so many keys wait, they are loaded without waiting for more.
     #[must_use]
     pub fn max_batch_size(mut self, max_batch_size: usize) -> Self {
         self.schedule.max_batch_size = max_batch_size;
