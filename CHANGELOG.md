@@ -291,6 +291,7 @@ What a crate that implements the traits of the library itself has to change:
 - A resolver can take a text argument as `&str`, `Cow<'_, str>` or an `Option` of
   one, and borrows it from the document or the variables: it is not copied. To
   clients it is a `String`, with the same schema, errors, defaults and validators.
+  The items of a stream can borrow it too.
   An argument of a directive or an entity resolver cannot be borrowed.
 - The futures of resolvers no longer take an allocation each. A thread keeps the
   memory of those that are gone for the next ones of about the same size, 4 KiB at

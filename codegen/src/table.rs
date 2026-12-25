@@ -11,7 +11,7 @@ use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentEx
 
 use crate::{
     Mode,
-    utils::{Text, mentions},
+    utils::{Text, mentions, without_lifetimes},
     validators::{Check, Validators},
 };
 
@@ -109,6 +109,11 @@ impl Arg<'_> {
             ..
         } = self;
         let ident = &ident.ident;
+        // A lifetime of the method has no name here.
+        let written = match Text::of(ty) {
+            Some(_) => without_lifetimes(ty),
+            None => ty.to_token_stream(),
+        };
         let read = self.value(crate_name, outcome, &TokenStream::new());
         let mutable = process_with.is_some().then(|| quote!(mut));
         let process = process_with
@@ -132,7 +137,7 @@ impl Arg<'_> {
             None => TokenStream::new(),
         };
         quote! {
-            let #mutable #ident: #ty = #read;
+            let #mutable #ident: #written = #read;
             #process
             #validators
         }

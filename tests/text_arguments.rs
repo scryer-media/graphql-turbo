@@ -408,3 +408,255 @@ async fn what_is_borrowed_can_be_returned() {
         expected
     );
 }
+
+/// Text that a stream, an object or a batch keeps while it waits is that of its own
+/// request, also when the document is one from the cache.
+#[tokio::test]
+async fn borrowed_text_stays_where_it_is() {
+    struct Query;
+
+    #[derive(SimpleObject)]
+    #[graphql(complex)]
+    struct Part {
+        id: i32,
+    }
+
+    /// Is resolved after the resolver that borrowed the text.
+    struct Holder<'a>(&'a str);
+
+    #[Object]
+    impl Holder<'_> {
+        async fn text(&self) -> String {
+            tokio::task::yield_now().await;
+            self.0.to_owned()
+        }
+
+        async fn inner(&self) -> Holder<'_> {
+            tokio::task::yield_now().await;
+            Holder(self.0)
+        }
+    }
+
+    #[ComplexObject]
+    impl Part {
+        #[graphql(batch)]
+        async fn together(parts: &[&Self], text: &str) -> Vec<String> {
+            tokio::task::yield_now().await;
+            vec![text.to_owned(); parts.len()]
+        }
+    }
+
+    #[Object]
+    impl Query {
+        async fn holder<'a>(
+            &self,
+            #[graphql(validator(min_length = 1))] text: &'a str,
+        ) -> Holder<'a> {
+            tokio::task::yield_now().await;
+            Holder(text)
+        }
+
+        async fn holders<'a>(&self, text: Cow<'a, str>) -> Vec<Holder<'a>> {
+            let Cow::Borrowed(text) = text else {
+                panic!("a copy");
+            };
+            text.split(' ').map(Holder).collect()
+        }
+
+        async fn parts(&self) -> Vec<Part> {
+            vec![Part { id: 1 }, Part { id: 2 }]
+        }
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn numbered(
+            &self,
+            text: &str,
+            of: Option<Cow<'_, str>>,
+        ) -> impl Stream<Item = String> {
+            stream::iter(0..3).then(move |number| {
+                let of = of.clone();
+                async move {
+                    tokio::task::yield_now().await;
+                    format!("{text}{number}{of:?}")
+                }
+            })
+        }
+
+        async fn held<'a>(&self, text: &'a str) -> impl Stream<Item = Holder<'a>> {
+            stream::iter([Holder(text), Holder(&text[1..])])
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
+    let query = "query($a: String!, $b: String = \"x y\") {
+        holder(text: $a) { inner { text } }
+        holders(text: $b) { text inner { text } }
+        parts { a: together(text: $a) b: together(text: $b) c: together(text: \"c\") }
+    }";
+    let runs = (0..20).map(|n| {
+        let (schema, a) = (schema.clone(), format!("text {n}"));
+        async move {
+            let variables = value!({ "a": a.clone() });
+            let request = Request::new(query).variables(Variables::from_value(variables));
+            let response = schema.execute(request).await.into_result().unwrap();
+            let part = value!({ "a": a.clone(), "b": "x y", "c": "c" });
+            assert_eq!(
+                response.data,
+                value!({
+                    "holder": { "inner": { "text": a } },
+                    "holders": [
+                        { "text": "x", "inner": { "text": "x" } },
+                        { "text": "y", "inner": { "text": "y" } },
+                    ],
+                    "parts": [part.clone(), part],
+                })
+            );
+        }
+    });
+    futures_util::future::join_all(runs).await;
+
+    let streams: Vec<_> = (0..3)
+        .map(|n| {
+            let query = "subscription($a: String!) { numbered(text: $a, of: \"of\") }";
+            let variables = Variables::from_value(value!({ "a": format!("{n}-") }));
+            schema.execute_stream(Request::new(query).variables(variables))
+        })
+        .collect();
+    let held = schema.execute_stream("subscription { held(text: \"ab\") { inner { text } } }");
+    drop(schema);
+    for (n, stream) in streams.into_iter().enumerate() {
+        let all: Vec<_> = stream
+            .map(|it| it.into_result().unwrap().data)
+            .collect()
+            .await;
+        let expected = (0..3).map(|at| value!({ "numbered": format!("{n}-{at}Some(\"of\")") }));
+        assert_eq!(all, expected.collect::<Vec<_>>());
+    }
+    let all: Vec<_> = held
+        .map(|it| it.into_result().unwrap().data)
+        .collect()
+        .await;
+    let expected = ["ab", "b"].map(|text| value!({ "held": { "inner": { "text": text } } }));
+    assert_eq!(all, expected);
+}
+
+/// Every check says the same of borrowed text.
+#[tokio::test]
+async fn all_validators_see_the_same_text() {
+    macro_rules! query {
+        ($name:ident, $text:ty) => {
+            struct $name;
+
+            #[Object(name = "Query")]
+            impl $name {
+                async fn it(
+                    &self,
+                    #[graphql(validator(min_length = 3, max_length = 6))] bytes: Option<$text>,
+                    #[graphql(validator(chars_min_length = 3, chars_max_length = 6))] chars: Option<
+                        $text,
+                    >,
+                    #[graphql(validator(custom = "no_digits"))] custom: Option<$text>,
+                    #[graphql(secret, validator(min_length = 3, max_length = 6))]
+                    secret_bytes: Option<$text>,
+                    #[graphql(secret, validator(chars_min_length = 3, chars_max_length = 6))]
+                    secret_chars: Option<$text>,
+                    #[graphql(secret, validator(custom = "no_digits"))] secret_custom: Option<
+                        $text,
+                    >,
+                ) -> bool {
+                    let all = [
+                        bytes,
+                        chars,
+                        custom,
+                        secret_bytes,
+                        secret_chars,
+                        secret_custom,
+                    ];
+                    all.iter().any(Option::is_some)
+                }
+            }
+        };
+    }
+    query!(Owned, String);
+    query!(Borrowed, &str);
+    query!(Either, Cow<'_, str>);
+
+    #[cfg(feature = "regex")]
+    struct Patterns;
+
+    #[cfg(feature = "regex")]
+    #[Object]
+    impl Patterns {
+        async fn owned(&self, #[graphql(validator(regex = "^[a-z]+$"))] text: String) -> usize {
+            text.len()
+        }
+
+        async fn borrowed(&self, #[graphql(validator(regex = "^[a-z]+$"))] text: &str) -> usize {
+            text.len()
+        }
+    }
+
+    let names = [
+        "bytes",
+        "chars",
+        "custom",
+        "secretBytes",
+        "secretChars",
+        "secretCustom",
+    ];
+    let (mut failed, mut passed) = (0, 0);
+    for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+        for name in names {
+            for text in [
+                "\"\"",
+                "\"é\"",
+                "\"éé\"",
+                "\"abc\"",
+                "\"éééé\"",
+                "\"abcdefg\"",
+                "\"abc1\"",
+                "null",
+                "7",
+                "A",
+            ] {
+                let query = format!("{{ it({name}: {text}) }}");
+                macro_rules! ask {
+                    ($query:ident) => {{
+                        let schema = Schema::build($query, EmptyMutation, EmptySubscription)
+                            .validation_mode(mode)
+                            .finish()
+                            .unwrap();
+                        let response = schema.execute(&query).await;
+                        serde_json::to_value(&response).unwrap()
+                    }};
+                }
+                let owned = ask!(Owned);
+                assert_eq!(ask!(Borrowed), owned, "{query}");
+                assert_eq!(ask!(Either), owned, "{query}");
+                match owned.get("errors") {
+                    Some(_) => failed += 1,
+                    None => passed += 1,
+                }
+            }
+        }
+    }
+    assert_eq!((failed, passed), (60, 60));
+
+    #[cfg(feature = "regex")]
+    {
+        let schema = Schema::new(Patterns, EmptyMutation, EmptySubscription).unwrap();
+        for text in ["", "abc", "Abc"] {
+            let [owned, borrowed] = ["   owned", "borrowed"]
+                .map(|field| schema.execute(format!("{{ it: {field}(text: \"{text}\") }}")));
+            let (owned, borrowed) = (owned.await, borrowed.await);
+            let as_json = |response: &Response| serde_json::to_string(response).unwrap();
+            let owned = as_json(&owned);
+            assert_eq!(as_json(&borrowed), owned);
+            assert_eq!(owned.contains("errors"), text != "abc");
+        }
+    }
+}
