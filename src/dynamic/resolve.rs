@@ -1,11 +1,15 @@
 use std::{borrow::Cow, pin::Pin, sync::atomic::AtomicU64};
 
-use futures_util::{Future, FutureExt, future::BoxFuture};
+use futures_util::{
+    Future, FutureExt,
+    future::{BoxFuture, ready, try_join_all},
+};
 use graphql_turbo_parser::{Positioned, types::Field};
 
 use crate::{
     Context, ContextSelectionSet, Error, ErrorCode, IntrospectionMode, Name, SDLExportOptions,
     ServerError, ServerResult, SimpleObject, Value,
+    apart::{apart, boxed},
     dynamic::{
         FieldFuture, FieldValue, Object, ObjectAccessor, ResolverContext, Schema, Type, TypeRef,
         field::FieldValueInner,
@@ -35,25 +39,10 @@ pub(crate) async fn resolve_container(
     parent_value: &FieldValue<'_>,
     serial: bool,
 ) -> ServerResult<Option<Value>> {
-    let mut grouped_fields = IndexMap::default();
-    collect_fields(
-        &mut grouped_fields,
-        &object.name,
-        ctx,
-        &mut HashSet::default(),
-    )?;
-    let mut fields = Vec::new();
-    collect_field_futures(
-        &mut fields,
-        schema,
-        object,
-        ctx,
-        parent_value,
-        &grouped_fields,
-    );
-
+    let grouped_fields = group_fields(object, ctx)?;
+    let fields = field_futures(schema, object, ctx, parent_value, &grouped_fields);
     let res = if !serial {
-        futures_util::future::try_join_all(fields).await?
+        apart(|| try_join_all(fields)).await?
     } else {
         let mut results = Vec::with_capacity(fields.len());
         for field in fields {
@@ -61,8 +50,17 @@ pub(crate) async fn resolve_container(
         }
         results
     };
-
     Ok(Some(create_value_object(res)))
+}
+
+#[cfg_attr(unoptimized, inline(never))]
+fn group_fields(
+    object: &Object,
+    ctx: &ContextSelectionSet<'_>,
+) -> ServerResult<IndexMap<Name, Positioned<Field>>> {
+    let mut fields = IndexMap::default();
+    collect_fields(&mut fields, &object.name, ctx, &mut HashSet::default())?;
+    Ok(fields)
 }
 
 fn collect_typename_field<'a>(
@@ -224,110 +222,121 @@ fn collect_field<'a>(
     field: &'a Positioned<Field>,
 ) {
     let ctx = ctx.clone();
-    fields.push(
-        async move {
-            let ctx_field = ctx.with_field(field);
-            let known = AtomicU64::new(0);
-            let unwanted = ctx_field.query_env.extensions.unwanted(
-                &known,
-                &object.name,
-                &field_def.name,
-                ctx_field.is_for_introspection,
-            );
-
-            let resolve_fut =
-                async {
-                    field_def.guards.check(&ctx_field).await.map_err(|err| {
-                        ctx_field.set_error_path(err.into_server_error(field.pos))
-                    })?;
-                    let arguments = coerce_arguments(schema, &ctx_field, &field_def.arguments)?;
-                    let field_future = (field_def.resolver_fn)(ResolverContext {
-                        ctx: &ctx_field,
-                        args: arguments,
-                        parent_value,
-                    });
-
-                    let field_value = match field_future {
-                        FieldFuture::Value(field_value) => field_value,
-                        FieldFuture::Future(future) => future.await.map_err(|err| {
-                            ctx_field.set_error_path(err.into_server_error(field.pos))
-                        })?,
-                    };
-
-                    let value = resolve(
-                        schema,
-                        &ctx_field,
-                        &field_def.ty,
-                        field_value.as_ref(),
-                        unwanted,
-                    )
-                    .await?;
-
-                    Ok(value)
-                };
-            futures_util::pin_mut!(resolve_fut);
-
-            let type_name = Cow::Borrowed(object.name.as_ref());
-            let res_value =
-                match resolve_field_with_hooks(&ctx_field, type_name, &known, &mut resolve_fut)
-                    .await
-                    .map_err(|err| {
-                        if err.path().is_empty() {
-                            ctx_field.set_error_path(err)
-                        } else {
-                            err
-                        }
-                    }) {
-                    Ok(value) => {
-                        let len = field.node.response_key().node.len() + 4;
-                        WriteScope::new(&ctx_field)
-                            .add_bytes(len)
-                            .map_err(|err| *err)?;
-                        value.unwrap_or_default()
-                    }
-                    Err(err) if field_def.ty.is_nullable() => {
-                        ctx_field.add_error_for_null(err)?;
-                        Value::Null
-                    }
-                    Err(err) => return Err(err),
-                };
-            Ok((field.node.response_key().node.clone(), res_value))
-        }
-        .boxed(),
-    );
+    fields.push(boxed(|| async move {
+        let ctx = &ctx.with_field(field);
+        let known = &AtomicU64::new(0);
+        let resolve_fut = apart(|| run_field(schema, object, ctx, parent_value, field_def, known));
+        futures_util::pin_mut!(resolve_fut);
+        let type_name = Cow::Borrowed(object.name.as_ref());
+        let result =
+            apart(|| resolve_field_with_hooks(ctx, type_name, known, &mut resolve_fut)).await;
+        finish_field(result, ctx, field_def)
+    }));
 }
 
-fn collect_field_futures<'a>(
-    fields: &mut Vec<BoxFieldFuture<'a>>,
+/// Calls the resolver of a field, and resolves what it returns.
+async fn run_field<'a>(
+    schema: &'a Schema,
+    object: &'a Object,
+    ctx: &'a Context<'a>,
+    parent_value: &'a FieldValue<'a>,
+    field_def: &'a crate::dynamic::Field,
+    known: &'a AtomicU64,
+) -> ServerResult<Option<Value>> {
+    let value = apart(|| call_field(schema, ctx, parent_value, field_def)).await?;
+    let unwanted = ctx.query_env.extensions.unwanted(
+        known,
+        &object.name,
+        &field_def.name,
+        ctx.is_for_introspection,
+    );
+    resolve(schema, ctx, &field_def.ty, value.as_ref(), unwanted).await
+}
+
+async fn call_field<'a>(
+    schema: &'a Schema,
+    ctx: &'a Context<'a>,
+    parent_value: &'a FieldValue<'a>,
+    field_def: &'a crate::dynamic::Field,
+) -> ServerResult<Option<FieldValue<'a>>> {
+    let located = |err: Error| ctx.set_error_path(err.into_server_error(ctx.item.pos));
+    apart(|| field_def.guards.check(ctx))
+        .await
+        .map_err(located)?;
+    let args = coerce_arguments(schema, ctx, &field_def.arguments)?;
+    match (field_def.resolver_fn)(ResolverContext {
+        ctx,
+        args,
+        parent_value,
+    }) {
+        FieldFuture::Value(value) => Ok(value),
+        FieldFuture::Future(future) => future.await.map_err(located),
+    }
+}
+
+/// What a field is in the response.
+#[cfg_attr(unoptimized, inline(never))]
+fn finish_field(
+    result: ServerResult<Option<Value>>,
+    ctx: &Context<'_>,
+    field_def: &crate::dynamic::Field,
+) -> ServerResult<(Name, Value)> {
+    let name = &ctx.item.node.response_key().node;
+    let value = match result {
+        Ok(value) => {
+            WriteScope::new(ctx)
+                .add_bytes(name.len() + 4)
+                .map_err(|err| *err)?;
+            value.unwrap_or_default()
+        }
+        Err(err) => {
+            let err = if err.path().is_empty() {
+                ctx.set_error_path(err)
+            } else {
+                err
+            };
+            if !field_def.ty.is_nullable() {
+                return Err(err);
+            }
+            ctx.add_error_for_null(err)?;
+            Value::Null
+        }
+    };
+    Ok((name.clone(), value))
+}
+
+fn field_futures<'a>(
     schema: &'a Schema,
     object: &'a Object,
     ctx: &ContextSelectionSet<'a>,
     parent_value: &'a FieldValue,
     grouped_fields: &'a IndexMap<Name, Positioned<Field>>,
-) {
+) -> Vec<BoxFieldFuture<'a>> {
+    let mut fields = Vec::with_capacity(grouped_fields.len());
+    let into = &mut fields;
     for field in grouped_fields.values() {
         if field.node.name.node == "__typename" {
-            collect_typename_field(fields, object, field);
+            collect_typename_field(into, object, field);
             continue;
         }
 
         if object.name == schema.0.env.registry.query_type {
             // is query root
             if field.node.name.node == "__schema" {
-                collect_schema_field(fields, ctx, field);
+                collect_schema_field(into, ctx, field);
                 continue;
             } else if field.node.name.node == "__type" {
-                collect_type_field(fields, ctx, field);
+                collect_type_field(into, ctx, field);
                 continue;
             } else if ctx.schema_env.registry.enable_federation
                 && field.node.name.node == "_service"
             {
-                collect_service_field(fields, ctx, field);
+                collect_service_field(into, ctx, field);
                 continue;
             } else if ctx.schema_env.registry.enable_federation
                 && field.node.name.node == "_entities"
             {
-                collect_entities_field(fields, schema, ctx, parent_value, field);
+                collect_entities_field(into, schema, ctx, parent_value, field);
                 continue;
             }
         }
@@ -335,16 +344,17 @@ fn collect_field_futures<'a>(
         if ctx.schema_env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
             || ctx.query_env.introspection_mode == IntrospectionMode::IntrospectionOnly
         {
-            fields.push(
+            into.push(
                 async move { Ok((field.node.response_key().node.clone(), Value::Null)) }.boxed(),
             );
             continue;
         }
 
         if let Some(field_def) = object.fields.get(field.node.name.node.as_str()) {
-            collect_field(fields, schema, object, ctx, parent_value, field_def, field);
+            collect_field(into, schema, object, ctx, parent_value, field_def, field);
         }
     }
+    fields
 }
 
 pub(super) fn collect_fields(
@@ -438,129 +448,144 @@ pub(crate) fn resolve<'a>(
     value: Option<&'a FieldValue>,
     unwanted: u32,
 ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
-    async move {
-        match (type_ref, value) {
-            (TypeRef::NonNull(type_ref), value) => {
-                match resolve(schema, ctx, type_ref, value, unwanted).await? {
-                    None | Some(Value::Null) => Err(ctx.set_error_path(
-                        Error::coded(
-                            ErrorCode::InternalServerError,
-                            "internal: non-null types require a return value",
-                        )
-                        .into_server_error(ctx.item.pos),
-                    )),
-                    value => Ok(value),
+    match (type_ref, value) {
+        (TypeRef::NonNull(type_ref), value) => boxed(|| async move {
+            let value = resolve(schema, ctx, type_ref, value, unwanted).await?;
+            not_null(value, ctx)
+        }),
+        (_, None | Some(FieldValue(FieldValueInner::Value(Value::Null)))) => {
+            Box::pin(ready(Ok(None)))
+        }
+        (TypeRef::Named(type_name), Some(value)) => boxed(|| async move {
+            match complete(schema, ctx, &schema.0.types[type_name.as_ref()], value)? {
+                Completed::Leaf(value) => Ok(Some(value)),
+                Completed::Object(object, value) => {
+                    let ctx = &ctx.with_selection_set(&ctx.item.node.selection_set);
+                    apart(|| resolve_container(schema, object, ctx, value, false)).await
                 }
             }
-
-            (_, None | Some(FieldValue(FieldValueInner::Value(Value::Null)))) => Ok(None),
-
-            (TypeRef::Named(type_name), Some(value)) => {
-                resolve_value(schema, ctx, &schema.0.types[type_name.as_ref()], value).await
-            }
-            (TypeRef::List(type_ref), Some(FieldValue(FieldValueInner::List(values)))) => {
-                resolve_list(schema, ctx, type_ref, values, unwanted).await
-            }
-            (
-                TypeRef::List(type_ref),
-                Some(FieldValue(FieldValueInner::Value(Value::List(values)))),
-            ) => {
-                let values = values
-                    .iter()
-                    .cloned()
-                    .map(FieldValue::value)
-                    .collect::<Vec<_>>();
-                resolve_list(schema, ctx, type_ref, &values, unwanted).await
-            }
-            (TypeRef::List(_), Some(_)) => Err(ctx.set_error_path(
-                Error::coded(ErrorCode::InternalServerError, "internal: expects an array")
-                    .into_server_error(ctx.item.pos),
-            )),
+        }),
+        (TypeRef::List(type_ref), Some(FieldValue(FieldValueInner::List(values)))) => {
+            boxed(|| resolve_list(schema, ctx, type_ref, values, unwanted))
+        }
+        (
+            TypeRef::List(type_ref),
+            Some(FieldValue(FieldValueInner::Value(Value::List(values)))),
+        ) => boxed(|| async move {
+            let values: Vec<_> = values.iter().cloned().map(FieldValue::value).collect();
+            apart(|| resolve_list(schema, ctx, type_ref, &values, unwanted)).await
+        }),
+        (TypeRef::List(_), Some(_)) => {
+            boxed(|| async move { Err(internal(ctx, "internal: expects an array")) })
         }
     }
-    .boxed()
+}
+
+#[cfg_attr(unoptimized, inline(never))]
+fn not_null(value: Option<Value>, ctx: &Context<'_>) -> ServerResult<Option<Value>> {
+    match value {
+        None | Some(Value::Null) => Err(internal(
+            ctx,
+            "internal: non-null types require a return value",
+        )),
+        value => Ok(value),
+    }
+}
+
+/// The error for a value that does not go with the type of the field.
+#[cold]
+fn internal(ctx: &Context<'_>, message: impl Into<String>) -> ServerError {
+    let err = Error::coded(ErrorCode::InternalServerError, message);
+    ctx.set_error_path(err.into_server_error(ctx.item.pos))
 }
 
 async fn resolve_list<'a>(
     schema: &'a Schema,
     ctx: &'a Context<'a>,
     type_ref: &'a TypeRef,
-    values: &[FieldValue<'_>],
+    values: &'a [FieldValue<'a>],
     unwanted: u32,
 ) -> ServerResult<Option<Value>> {
-    let mut futures = Vec::with_capacity(values.len());
-    for (idx, value) in values.iter().enumerate() {
+    let item = |(idx, value)| {
         let ctx_item = ctx.with_index(idx);
-
-        futures.push(async move {
-            let extensions = &ctx_item.query_env.extensions;
-            let resolve = resolve(schema, &ctx_item, type_ref, Some(value), unwanted);
-            let tell = async |mut resolve: BoxFuture<'_, _>| {
-                let parent_type = format!("[{}]", type_ref);
-                let return_type = type_ref.to_string();
-                let resolve_info = ResolveInfo {
-                    path_node: ctx_item.path_node.as_ref().unwrap(),
-                    parent_type: &parent_type,
-                    return_type: &return_type,
-                    name: ctx.item.node.name.node.as_str(),
-                    alias: ctx
-                        .item
-                        .node
-                        .alias
-                        .as_ref()
-                        .map(|alias| alias.node.as_str()),
-                    is_for_introspection: ctx_item.is_for_introspection,
-                    field: &ctx_item.item.node,
-                };
-
-                extensions
-                    .resolve(unwanted, resolve_info, &mut resolve)
-                    .await
-            };
-            let result = if extensions.tells(unwanted) {
-                tell(resolve).await
-            } else {
-                resolve.await
-            };
-            match result {
-                Ok(value) => Ok(value.unwrap_or_default()),
-                Err(err) if type_ref.is_nullable() => {
-                    ctx_item.add_error_for_null(ctx_item.complete_error_path(err))?;
-                    Ok(Value::Null)
-                }
-                Err(err) => Err(err),
-            }
-        });
-    }
-    let values = futures_util::future::try_join_all(futures).await?;
+        apart(|| resolve_item(schema, ctx_item, type_ref, value, unwanted))
+    };
+    let values = apart(|| try_join_all(values.iter().enumerate().map(item))).await?;
     Ok(Some(Value::List(values)))
 }
 
-async fn resolve_value(
-    schema: &Schema,
+async fn resolve_item<'a>(
+    schema: &'a Schema,
+    ctx: Context<'a>,
+    type_ref: &'a TypeRef,
+    value: &'a FieldValue<'a>,
+    unwanted: u32,
+) -> ServerResult<Value> {
+    let resolve = resolve(schema, &ctx, type_ref, Some(value), unwanted);
+    let result = if ctx.query_env.extensions.tells(unwanted) {
+        apart(|| tell_item(&ctx, type_ref, resolve, unwanted)).await
+    } else {
+        resolve.await
+    };
+    match result {
+        Ok(value) => Ok(value.unwrap_or_default()),
+        Err(err) if type_ref.is_nullable() => {
+            ctx.add_error_for_null(ctx.complete_error_path(err))?;
+            Ok(Value::Null)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Resolves an item, and tells the extensions of it.
+async fn tell_item(
     ctx: &Context<'_>,
-    field_type: &Type,
-    value: &FieldValue<'_>,
+    type_ref: &TypeRef,
+    mut resolve: BoxFuture<'_, ServerResult<Option<Value>>>,
+    unwanted: u32,
 ) -> ServerResult<Option<Value>> {
+    let parent_type = format!("[{}]", type_ref);
+    let return_type = type_ref.to_string();
+    let field = &ctx.item.node;
+    let resolve_info = ResolveInfo {
+        path_node: ctx.path_node.as_ref().unwrap(),
+        parent_type: &parent_type,
+        return_type: &return_type,
+        name: field.name.node.as_str(),
+        alias: field.alias.as_ref().map(|alias| alias.node.as_str()),
+        is_for_introspection: ctx.is_for_introspection,
+        field,
+    };
+    let extensions = &ctx.query_env.extensions;
+    apart(|| extensions.resolve(unwanted, resolve_info, &mut resolve)).await
+}
+
+/// What a value is, once it is known to go with the type of the field.
+enum Completed<'a> {
+    Leaf(Value),
+    Object(&'a Object, &'a FieldValue<'a>),
+}
+
+fn complete<'a>(
+    schema: &'a Schema,
+    ctx: &Context<'_>,
+    field_type: &'a Type,
+    value: &'a FieldValue<'a>,
+) -> ServerResult<Completed<'a>> {
     match (field_type, &value.0) {
         (Type::Scalar(scalar), FieldValueInner::Value(Value::Number(number)))
             if scalar.name == TypeRef::INT
                 && !number.is_f64()
                 && !schema.0.env.registry.int_width.fits(number) =>
         {
-            Err(ctx.set_error_path(ServerError::coded(
-                ErrorCode::InternalServerError,
-                INT_TOO_WIDE,
-                Some(ctx.item.pos),
-            )))
+            Err(internal(ctx, INT_TOO_WIDE))
         }
-
         (Type::Scalar(scalar), FieldValueInner::Value(value))
             if InputRules::UNLIMITED.apply(|| scalar.validate(value)) =>
         {
             let len = value.json_len();
             WriteScope::new(ctx).add_bytes(len).map_err(|err| *err)?;
-            Ok(Some(match value {
+            Ok(Completed::Leaf(match value {
                 // An ID is always text in a response.
                 Value::Number(number) if scalar.name == TypeRef::ID => {
                     Value::String(number.to_string())
@@ -568,169 +593,95 @@ async fn resolve_value(
                 value => value.clone(),
             }))
         }
-        (Type::Scalar(scalar), _) => Err(ctx.set_error_path(
-            Error::coded(ErrorCode::InternalServerError, format!(
+        (Type::Scalar(scalar), _) => Err(internal(
+            ctx,
+            format!(
                 "internal: invalid value for scalar \"{}\", expected \"FieldValue::Value\"",
                 scalar.name
-            ))
-            .into_server_error(ctx.item.pos),
+            ),
         )),
-
-        (Type::Object(object), _) => {
-            resolve_container(
-                schema,
-                object,
-                &ctx.with_selection_set(&ctx.item.node.selection_set),
-                value,
-                false,
-            )
-            .await
-        }
-
-        (Type::InputObject(obj), _) => Err(ctx.set_error_path(
-            Error::coded(ErrorCode::InternalServerError, format!(
+        (Type::Object(object), _) => Ok(Completed::Object(object, value)),
+        (Type::InputObject(obj), _) => Err(internal(
+            ctx,
+            format!(
                 "internal: cannot use input object \"{}\" as output value",
                 obj.name
-            ))
-            .into_server_error(ctx.item.pos),
+            ),
         )),
-
-        (Type::Enum(e), FieldValueInner::Value(Value::Enum(name))) => {
-            if !e.enum_values.contains_key(name.as_ref()) {
-                return Err(ctx.set_error_path(
-                    Error::coded(ErrorCode::InternalServerError, format!("internal: invalid item for enum \"{}\"", e.name))
-                        .into_server_error(ctx.item.pos),
-                ));
+        (Type::Enum(e), value) => {
+            let name = match value {
+                FieldValueInner::Value(Value::Enum(name)) => Some(name.clone()),
+                FieldValueInner::Value(Value::String(name)) => Some(Name::new(name)),
+                _ => None,
+            };
+            match name.filter(|name| e.enum_values.contains_key(name.as_str())) {
+                Some(name) => Ok(Completed::Leaf(Value::Enum(name))),
+                None => Err(internal(
+                    ctx,
+                    format!("internal: invalid item for enum \"{}\"", e.name),
+                )),
             }
-            Ok(Some(Value::Enum(name.clone())))
         }
-        (Type::Enum(e), FieldValueInner::Value(Value::String(name))) => {
-            if !e.enum_values.contains_key(name.as_str()) {
-                return Err(ctx.set_error_path(
-                    Error::coded(ErrorCode::InternalServerError, format!("internal: invalid item for enum \"{}\"", e.name))
-                        .into_server_error(ctx.item.pos),
-                ));
-            }
-            Ok(Some(Value::Enum(Name::new(name))))
-        }
-        (Type::Enum(e), _) => Err(ctx.set_error_path(
-            Error::coded(ErrorCode::InternalServerError, format!("internal: invalid item for enum \"{}\"", e.name))
-                .into_server_error(ctx.item.pos),
-        )),
-
         (Type::Interface(interface), FieldValueInner::WithType { value, ty }) => {
-            let is_contains_obj = schema
-                .0
-                .env
-                .registry
-                .types
+            let types = &schema.0.env.registry.types;
+            let possible = types
                 .get(&interface.name)
-                .and_then(|meta_type| {
-                    meta_type
-                        .possible_types()
-                        .map(|possible_types| possible_types.contains(ty.as_ref()))
-                })
-                .unwrap_or_default();
-            if !is_contains_obj {
-                return Err(ctx.set_error_path(
-                    Error::coded(ErrorCode::InternalServerError, format!(
+                .and_then(|meta_type| meta_type.possible_types());
+            if !possible.is_some_and(|types| types.contains(ty.as_ref())) {
+                return Err(internal(
+                    ctx,
+                    format!(
                         "internal: object \"{}\" does not implement interface \"{}\"",
                         ty, interface.name,
-                    ))
-                    .into_server_error(ctx.item.pos),
+                    ),
                 ));
             }
-
-            let object_type = schema
-                .0
-                .types
-                .get(ty.as_ref())
-                .ok_or_else(|| {
-                    ctx.set_error_path(
-                        Error::coded(ErrorCode::InternalServerError, format!("internal: object \"{}\" does not registered", ty))
-                            .into_server_error(ctx.item.pos),
-                    )
-                })?
-                .as_object()
-                .ok_or_else(|| {
-                    ctx.set_error_path(
-                        Error::coded(ErrorCode::InternalServerError, format!("internal: type \"{}\" is not object", ty))
-                            .into_server_error(ctx.item.pos),
-                    )
-                })?;
-
-            resolve_container(
-                schema,
-                object_type,
-                &ctx.with_selection_set(&ctx.item.node.selection_set),
-                value,
-                false,
-            )
-            .await
+            Ok(Completed::Object(object_named(schema, ctx, ty)?, value))
         }
-        (Type::Interface(interface), _) => Err(ctx.set_error_path(
-            Error::coded(ErrorCode::InternalServerError, format!(
+        (Type::Interface(interface), _) => Err(internal(
+            ctx,
+            format!(
                 "internal: invalid value for interface \"{}\", expected \"FieldValue::WithType\"",
                 interface.name
-            ))
-            .into_server_error(ctx.item.pos),
+            ),
         )),
-
         (Type::Union(union), FieldValueInner::WithType { value, ty }) => {
             if !union.possible_types.contains(ty.as_ref()) {
-                return Err(ctx.set_error_path(
-                    Error::coded(ErrorCode::InternalServerError, format!(
+                return Err(internal(
+                    ctx,
+                    format!(
                         "internal: union \"{}\" does not contain object \"{}\"",
                         union.name, ty,
-                    ))
-                    .into_server_error(ctx.item.pos),
+                    ),
                 ));
             }
-
-            let object_type = schema
-                .0
-                .types
-                .get(ty.as_ref())
-                .ok_or_else(|| {
-                    ctx.set_error_path(
-                        Error::coded(ErrorCode::InternalServerError, format!("internal: object \"{}\" does not registered", ty))
-                            .into_server_error(ctx.item.pos),
-                    )
-                })?
-                .as_object()
-                .ok_or_else(|| {
-                    ctx.set_error_path(
-                        Error::coded(ErrorCode::InternalServerError, format!("internal: type \"{}\" is not object", ty))
-                            .into_server_error(ctx.item.pos),
-                    )
-                })?;
-
-            resolve_container(
-                schema,
-                object_type,
-                &ctx.with_selection_set(&ctx.item.node.selection_set),
-                value,
-                false,
-            )
-            .await
+            Ok(Completed::Object(object_named(schema, ctx, ty)?, value))
         }
-        (Type::Union(union), _) => Err(ctx.set_error_path(
-            Error::coded(ErrorCode::InternalServerError, format!(
+        (Type::Union(union), _) => Err(internal(
+            ctx,
+            format!(
                 "internal: invalid value for union \"{}\", expected \"FieldValue::WithType\"",
                 union.name
-            ))
-            .into_server_error(ctx.item.pos),
+            ),
         )),
-        (Type::Subscription(subscription), _) => Err(ctx.set_error_path(
-            Error::coded(ErrorCode::InternalServerError, format!(
+        (Type::Subscription(subscription), _) => Err(internal(
+            ctx,
+            format!(
                 "internal: cannot use subscription \"{}\" as output value",
                 subscription.name
-            ))
-            .into_server_error(ctx.item.pos),
+            ),
         )),
-        (Type::Upload, _) => Err(ctx.set_error_path(
-            Error::coded(ErrorCode::InternalServerError, "internal: cannot use upload as output value")
-                .into_server_error(ctx.item.pos),
-        )),
+        (Type::Upload, _) => Err(internal(ctx, "internal: cannot use upload as output value")),
     }
+}
+
+/// The object that a value of an interface or a union says that it is.
+fn object_named<'a>(schema: &'a Schema, ctx: &Context<'_>, ty: &str) -> ServerResult<&'a Object> {
+    let Some(object_type) = schema.0.types.get(ty) else {
+        let message = format!("internal: object \"{}\" does not registered", ty);
+        return Err(internal(ctx, message));
+    };
+    object_type
+        .as_object()
+        .ok_or_else(|| internal(ctx, format!("internal: type \"{}\" is not object", ty)))
 }

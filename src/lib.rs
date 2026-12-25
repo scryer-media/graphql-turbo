@@ -296,6 +296,8 @@ compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has t
 
 #[cfg(feature = "dataloader")]
 mod after_poll;
+#[cfg(feature = "dynamic-schema")]
+mod apart;
 #[doc(hidden)]
 pub mod assertions;
 mod base;

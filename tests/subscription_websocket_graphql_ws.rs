@@ -1488,6 +1488,13 @@ async fn operations_take_turns() {
 
 #[tokio::test]
 async fn a_client_that_never_pauses_gets_its_answers() {
+    // Of the second one each message has an answer.
+    for message in [r#"{"type":"pong"}"#, r#"{"type":"ping"}"#] {
+        never_pauses(message).await;
+    }
+}
+
+async fn never_pauses(message: &'static str) {
     struct Query;
 
     #[Object]
@@ -1506,14 +1513,13 @@ async fn a_client_that_never_pauses_gets_its_answers() {
     ];
     let messages = first
         .into_iter()
-        .chain(std::iter::repeat_n(r#"{"type":"pong"}"#, 10_000))
+        .chain(std::iter::repeat_n(message, 10_000))
         .inspect(move |_| *counted.lock().unwrap() += 1);
     let messages = futures_util::stream::iter(messages);
     let mut stream = http::WebSocket::new(schema, messages, WebSocketProtocols::GraphQLWS);
 
     for (kind, most) in [("connection_ack", 1), ("next", 200), ("complete", 400)] {
-        let text = stream.next().await.unwrap().unwrap_text();
-        assert!(text.contains(kind), "{text}");
+        while !stream.next().await.unwrap().unwrap_text().contains(kind) {}
         let sent = *sent.lock().unwrap();
         assert!(sent <= most, "{kind} after {sent} messages");
     }

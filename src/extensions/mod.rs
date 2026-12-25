@@ -960,6 +960,20 @@ impl Extensions {
         info: ResolveInfo<'_>,
         resolve_fut: ResolveFut<'_>,
     ) -> ServerResult<Option<Value>> {
+        let ctx = self.create_context();
+        self.start_resolve(&ctx, unwanted, info, resolve_fut).await
+    }
+
+    /// Calls the first extension. This is no part of the above so that what it makes is
+    /// not on the stack below the resolver.
+    #[cfg_attr(unoptimized, inline(never))]
+    fn start_resolve<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        unwanted: u32,
+        info: ResolveInfo<'a>,
+        resolve_fut: ResolveFut<'a>,
+    ) -> NextFuture<'a, ServerResult<Option<Value>>> {
         let next = NextResolve {
             chain: &self.extensions,
             resolve_fut,
@@ -968,6 +982,6 @@ impl Extensions {
             pass_through: &self.pass_through_resolve,
             unwanted,
         };
-        next.run(&self.create_context(), info).await
+        next.run(ctx, info)
     }
 }
