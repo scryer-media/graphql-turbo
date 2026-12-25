@@ -47,6 +47,8 @@ pub struct Plan {
     pub size: AtomicUsize,
     /// The same for the futures of its resolvers, if more than one had to wait.
     pub futures: AtomicUsize,
+    /// The same for the text of the fields that are there before one that waits.
+    pub beside: AtomicUsize,
     /// How many fields need more than writing what the object holds.
     pub slots: usize,
     /// How many fields are [plain](PlannedField::is_plain).
@@ -364,6 +366,7 @@ mod tests {
             is_checked: false,
             size: AtomicUsize::new(0),
             futures: AtomicUsize::new(0),
+            beside: AtomicUsize::new(0),
             slots: 0,
             plain: 0,
             batches: false,

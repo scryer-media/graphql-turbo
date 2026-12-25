@@ -89,7 +89,6 @@ enum Item<'a> {
 /// A list being resolved: its text up to the first item that waits, and what
 /// comes after. Not generic, so it is compiled once instead of once per item
 /// type.
-#[derive(Default)]
 struct ItemTexts<'a> {
     out: JsonWriter,
     /// Every item from the first one that had to wait.
@@ -161,7 +160,7 @@ impl<'a> ItemTexts<'a> {
         task: &Waker,
         started: bool,
         scope: &WriteScope<'_>,
-    ) -> Poll<ServerResult<Value>> {
+    ) -> Poll<ServerResult<()>> {
         if !started {
             self.turns.begin(task);
             let mut turns = std::mem::take(&mut self.turns);
@@ -186,7 +185,7 @@ impl<'a> ItemTexts<'a> {
         self.write_done(scope)?;
         if self.is_open() {
             self.out.raw("]");
-            Poll::Ready(scope.finish(std::mem::take(&mut self.out)))
+            Poll::Ready(Ok(()))
         } else {
             Poll::Pending
         }
@@ -312,11 +311,13 @@ pub(super) async fn resolve_items<'a>(
     let mut started = false;
     let mut texts = ItemTexts {
         out: begun.out,
+        items: Vec::new(),
+        written: 0,
         in_text: begun.items,
         room: Room::new(1, items.len()),
-        ..ItemTexts::default()
+        turns: Turns::default(),
     };
-    poll_fn(move |cx| {
+    poll_fn(|cx| {
         if started {
             return texts.poll(cx.waker(), false, &scope);
         }
@@ -354,7 +355,9 @@ pub(super) async fn resolve_items<'a>(
                             Wrote::Waits => texts.out.rollback(mark),
                         }
                     } else {
-                        let mut out = beside.take().unwrap_or_default();
+                        let mut out = beside
+                            .take()
+                            .unwrap_or_else(|| JsonWriter::with_capacity(0));
                         match write_view(&item, &scope, Some(&at), field, &mut out) {
                             Wrote::Done => {
                                 texts.items.push(Item::Done(scope.finish(out)?));
@@ -382,7 +385,8 @@ pub(super) async fn resolve_items<'a>(
         })?;
         texts.poll(cx.waker(), true, &scope)
     })
-    .await
+    .await?;
+    scope.finish(texts.out)
 }
 
 /// Whether these are objects with the same table.

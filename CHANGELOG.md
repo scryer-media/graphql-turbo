@@ -518,8 +518,8 @@ What a crate that implements the traits of the library itself has to change:
 - The memory of a list of up to 1 KiB in an argument is asked for once, and does not
   double from four items on.
 - The futures of resolvers no longer take an allocation each. A thread keeps the
-  memory of those that are gone for the next ones of about the same size, 4 KiB at
-  most, until it ends. A field whose resolver waits takes a third fewer instructions.
+  memory of those that are gone for the next ones of about the same size, 128 KiB
+  at most, until it ends. A field whose resolver waits takes a third fewer instructions.
 - The memory that the futures of one object share is freed with the last of them. Its
   size follows what those of earlier objects of the same selection needed, and is never
   over 4 KiB, besides what the fields themselves need. A request holds at most that for
@@ -531,6 +531,13 @@ What a crate that implements the traits of the library itself has to change:
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
+- The buffers that the text of objects and lists is written to are used again also
+  when the object waited, or was kept beside the text around it. A thread keeps 256
+  of them at most, with 512 KiB in all. A string of less than 16 bytes with nothing
+  to escape asks for no more room than it takes, and the fields that are written
+  before one that waits get as much as those of the last such object took. A query of
+  80 fields over nested lists with resolvers that wait takes 19% fewer instructions
+  with this, and half the allocations.
 - The registry borrows the names, types, descriptions and default values that a
   program holds as `&'static str` and no longer copies them. Its fields, maps and
   sets are `registry::Text`, which is `Cow<'static, str>`, and so are the results

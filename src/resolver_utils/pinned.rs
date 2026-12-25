@@ -31,7 +31,7 @@ use super::{
 use crate::{Error, OutputType};
 
 /// The most bytes that a thread keeps for the next futures.
-const KEPT: usize = 4 * 1024;
+const KEPT: usize = 128 * 1024;
 
 /// Sizes are rounded up to a multiple of this.
 const STEP: usize = 32;
@@ -40,7 +40,7 @@ const STEP: usize = 32;
 const ALIGN: usize = 16;
 
 /// How many sizes there are of blocks.
-const SIZES: usize = 32;
+const SIZES: usize = 128;
 
 /// Whatever is larger goes to the allocator, and back there.
 const LARGEST: usize = SIZES * STEP;

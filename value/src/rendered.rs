@@ -50,6 +50,11 @@ struct Hole {
 }
 
 impl Parts {
+    /// How much memory there is for text and holes.
+    fn memory(&self) -> usize {
+        self.text.capacity() + self.holes.capacity() * size_of::<Hole>()
+    }
+
     fn len(&self) -> usize {
         self.text.len() + self.beside
     }
@@ -177,6 +182,7 @@ impl Rendered {
         let mut out = if !rendered.0.holes.is_empty() {
             before.reserve_exact(rendered.len() + after_len);
             rendered.write_to(&mut before);
+            keep_spare(rendered.0);
             before
         } else {
             let mut out = rendered.take_text();
@@ -507,9 +513,12 @@ impl Output for JsonPieces<'_> {
 /// Text longer than this is not copied into the text around it.
 const COPY_MAX: usize = 16 * 1024;
 
-/// How many buffers a thread keeps: more than objects are inside each other in
-/// most queries.
-const SPARE_MAX: usize = 16;
+/// How many buffers a thread keeps: about as many as there are objects in most
+/// responses that wait at the same time.
+const SPARE_MAX: usize = 256;
+
+/// The most memory there is in all of them.
+const SPARE_ALL: usize = 512 * 1024;
 
 /// The most memory a kept buffer has for its text. Text that is copied is at
 /// most [`COPY_MAX`] long, and growing to that can take twice as much.
@@ -522,9 +531,29 @@ thread_local! {
     /// Buffers whose text was copied to where it belongs, for the next object.
     /// A response writes thousands of objects one after the other, and this way
     /// they share a few buffers. A thread keeps at most [`SPARE_MAX`] of them,
-    /// with [`SPARE_TEXT`] and [`SPARE_HOLES`] bytes in each: 640 KiB.
+    /// with [`SPARE_TEXT`] and [`SPARE_HOLES`] bytes in each, and [`SPARE_ALL`] in
+    /// all of them.
+    static SPARE: RefCell<Spare> = const {
+        RefCell::new(Spare {
+            parts: Vec::new(),
+            bytes: 0,
+        })
+    };
+}
+
+struct Spare {
     #[allow(clippy::vec_box)] // The boxes are what is used again.
-    static SPARE: RefCell<Vec<Box<Parts>>> = const { RefCell::new(Vec::new()) };
+    parts: Vec<Box<Parts>>,
+    /// How much memory they have.
+    bytes: usize,
+}
+
+impl Spare {
+    fn take(&mut self) -> Option<Box<Parts>> {
+        let parts = self.parts.pop()?;
+        self.bytes -= parts.memory();
+        Some(parts)
+    }
 }
 
 /// Where a [`JsonWriter`] was, to go back to.
@@ -568,9 +597,12 @@ impl JsonWriter {
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         let mut parts = SPARE
-            .with(|spare| spare.borrow_mut().pop())
+            .with(|spare| spare.borrow_mut().take())
             .unwrap_or_default();
-        parts.text.reserve_exact(capacity);
+        if parts.text.capacity() < capacity {
+            // There is nothing in it that would have to be moved.
+            parts.text = Vec::with_capacity(capacity);
+        }
         Self(Rendered(parts))
     }
 
@@ -870,22 +902,34 @@ impl JsonWriter {
 }
 
 /// Keeps a buffer that nothing needs any more for [`JsonWriter::with_capacity`].
+/// Those of the values beside its text are kept as well.
 fn keep_spare(mut parts: Box<Parts>) {
-    if parts.text.capacity() > SPARE_TEXT
-        || parts.holes.capacity() * size_of::<Hole>() > SPARE_HOLES
-    {
+    if !parts.holes.is_empty() {
+        keep_holes(&mut parts.holes);
+    }
+    let memory = parts.memory();
+    if parts.text.capacity() > SPARE_TEXT || memory - parts.text.capacity() > SPARE_HOLES {
         return;
     }
     parts.text.clear();
-    parts.holes.clear();
     parts.beside = 0;
     parts.charged = 0;
     SPARE.with(|spare| {
         let mut spare = spare.borrow_mut();
-        if spare.len() < SPARE_MAX {
-            spare.push(parts);
+        if spare.parts.len() < SPARE_MAX && spare.bytes + memory <= SPARE_ALL {
+            spare.bytes += memory;
+            spare.parts.push(parts);
         }
     });
+}
+
+#[inline(never)]
+fn keep_holes(holes: &mut Vec<Hole>) {
+    for hole in holes.drain(..) {
+        if let ConstValue::Rendered(rendered) = hole.value {
+            keep_spare(rendered.0);
+        }
+    }
 }
 
 impl ConstValue {
@@ -1291,7 +1335,8 @@ mod tests {
 
     #[test]
     fn a_thread_keeps_a_bounded_amount_of_memory() {
-        let kept = || SPARE.with(|spare| spare.borrow().len());
+        let kept = || SPARE.with(|spare| spare.borrow().parts.len());
+        let bytes = || SPARE.with(|spare| spare.borrow().bytes);
         let put = |make: &dyn Fn() -> JsonWriter| {
             let mut inner = make();
             inner.raw("1");
@@ -1318,6 +1363,35 @@ mod tests {
                     put(&JsonWriter::default);
                 }
                 assert_eq!(kept(), SPARE_MAX);
+
+                // Many that are large are too much together.
+                let large: Vec<_> = (0..SPARE_MAX)
+                    .map(|_| JsonWriter::with_capacity(SPARE_TEXT))
+                    .collect();
+                assert_eq!((kept(), bytes()), (0, 0));
+                large.into_iter().for_each(JsonWriter::keep_memory);
+                assert_eq!(kept(), SPARE_ALL / SPARE_TEXT);
+                assert_eq!(bytes(), SPARE_ALL);
+            });
+        });
+    }
+
+    #[test]
+    fn what_is_beside_a_text_is_kept_with_it() {
+        let kept = || SPARE.with(|spare| spare.borrow().parts.len());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut outer = JsonWriter::default();
+                for _ in 0..3 {
+                    let mut inner = JsonWriter::default();
+                    inner.raw(&"1".repeat(COPY_MAX + 1));
+                    outer.put(inner.finish());
+                }
+                assert_eq!((outer.len(), kept()), (0, 0));
+                outer.keep_memory();
+                assert_eq!(kept(), 4);
+                assert!(JsonWriter::with_capacity(0).is_empty());
+                assert_eq!(kept(), 3);
             });
         });
     }

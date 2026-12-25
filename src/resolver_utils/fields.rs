@@ -573,6 +573,9 @@ impl<'a> Fields<'a> {
                 Lender::with(|lender| self.start(lender, cx, set, contexts))?;
                 // The next object may begin before this one is there.
                 note(&set.plan.futures, self.together.wanted());
+                if let Some(beside) = &self.beside {
+                    note(&set.plan.beside, beside.len());
+                }
             }
             Step::Wait => self.poll_woken(cx, set)?,
             Step::WaitLate => self.poll_late(cx, &set.scope)?,
@@ -591,6 +594,10 @@ impl<'a> Fields<'a> {
         }
         if self.late_left == 0 {
             let out = self.out.take().unwrap_or_default();
+            // All of it was copied.
+            if let Some(beside) = self.beside.take() {
+                beside.keep_memory();
+            }
             Poll::Ready(set.scope.finish(out))
         } else {
             Poll::Pending
@@ -872,7 +879,7 @@ impl<'a> Fields<'a> {
         let left = if self.write_until(at, set) {
             self.write_came(came, cx, set)?
         } else if came.is_leaf() {
-            let out = beside(&mut self.beside);
+            let out = beside(&mut self.beside, set.plan);
             let from = out.mark();
             let left = came.write(cx, &set.scope, out)?;
             if left.is_none() {
@@ -1047,7 +1054,7 @@ impl<'a> Fields<'a> {
                 }
                 Source::Quick(slot) if !set.apart(planned) && !set.is_meta(planned) => {
                     let ctx = set.context(planned);
-                    let out = beside(&mut self.beside);
+                    let out = beside(&mut self.beside, set.plan);
                     let from = out.mark();
                     write_quick(&set.object, planned, slot, &set.scope, &ctx, out)
                         .map_err(|err| *err)?;
@@ -1124,7 +1131,7 @@ impl<'a> Fields<'a> {
     /// Writes a field the object holds beside the text, or starts its resolver
     /// if it has to wait.
     fn held_slot(&mut self, set: &Set<'a>, planned: &'a PlannedField, slot: u16) -> Slot<'a> {
-        let out = beside(&mut self.beside);
+        let out = beside(&mut self.beside, set.plan);
         let from = out.mark();
         if set.write_held(planned, slot, out) {
             Slot::Beside(from, out.mark())
@@ -1416,8 +1423,10 @@ fn text_of(plan: &Plan) -> JsonWriter {
 }
 
 /// The text beside that of an object.
-fn beside(text: &mut Option<JsonWriter>) -> &mut JsonWriter {
-    text.get_or_insert_with(|| JsonWriter::with_capacity(0))
+fn beside<'t>(text: &'t mut Option<JsonWriter>, plan: &Plan) -> &'t mut JsonWriter {
+    text.get_or_insert_with(|| {
+        JsonWriter::with_capacity(plan.beside.load(Ordering::Relaxed) + Key::ROOM)
+    })
 }
 
 /// Notes how long the text of an object is, for the room the next one gets.
