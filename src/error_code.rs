@@ -2,7 +2,7 @@ use std::fmt::{self, Display, Formatter};
 
 use http::StatusCode;
 
-use crate::Value;
+use crate::{Value, http::ResponseFormat};
 
 macro_rules! error_codes {
     ($($(#[$doc:meta])* $variant:ident = $wire:literal,)*) => {
@@ -136,17 +136,48 @@ error_codes! {
     PersistedQueryNotFound = "PERSISTED_QUERY_NOT_FOUND",
     /// The server has no persisted queries.
     PersistedQueryNotSupported = "PERSISTED_QUERY_NOT_SUPPORTED",
+    /// The hash that came with a query is not the one of that query.
+    PersistedQueryHashMismatch = "PERSISTED_QUERY_HASH_MISMATCH",
+    /// The server only executes the queries of its list, and this is none of them.
+    PersistedQueryNotInList = "PERSISTED_QUERY_NOT_IN_LIST",
+    /// What the request says about its persisted query is malformed, or of a
+    /// version that the server does not know.
+    PersistedQueryInvalid = "PERSISTED_QUERY_INVALID",
+}
+
+/// The status of the HTTP response to a GraphQL request that was read, but is
+/// refused before it is executed. `code` is that of the first error. An extension
+/// may refuse a request without one.
+///
+/// It is 400 for a document that cannot be parsed, and 422 for one that can but is
+/// not to be executed with this schema and these variables.
+pub(crate) const fn status_for(code: Option<ErrorCode>, negotiated: ResponseFormat) -> StatusCode {
+    match (negotiated, code) {
+        (ResponseFormat::LegacyJson, _) => StatusCode::OK,
+        (_, Some(code)) => code.refusal_status(),
+        (_, None) => StatusCode::BAD_REQUEST,
+    }
 }
 
 impl ErrorCode {
-    /// The status of the HTTP response to a GraphQL request that was read, but is
-    /// refused for this before it is executed.
+    /// Whether this tells the client to send the request again with its query,
+    /// which it does by itself, and so is no failure.
     ///
-    /// It is 400 for a document that cannot be parsed, and 422 for one that can
-    /// but is not to be executed with this schema and these variables.
-    pub(crate) const fn refusal_status(self) -> StatusCode {
+    /// These have the status 200, whatever content type was negotiated. Another
+    /// one makes proxies and some clients drop the body that says what to do.
+    pub(crate) const fn is_protocol_reply(self) -> bool {
+        matches!(
+            self,
+            Self::PersistedQueryNotFound | Self::PersistedQueryNotSupported
+        )
+    }
+
+    const fn refusal_status(self) -> StatusCode {
         match self {
-            Self::ParseFailed => StatusCode::BAD_REQUEST,
+            Self::PersistedQueryNotFound | Self::PersistedQueryNotSupported => StatusCode::OK,
+            Self::ParseFailed
+            | Self::PersistedQueryHashMismatch
+            | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
             Self::ValidationFailed
             | Self::BadUserInput
             | Self::OperationResolutionFailure
@@ -160,8 +191,7 @@ impl ErrorCode {
             | Self::BatchTooLarge
             | Self::BatchNotSupported
             | Self::IntrospectionDisabled
-            | Self::PersistedQueryNotFound
-            | Self::PersistedQueryNotSupported => StatusCode::UNPROCESSABLE_ENTITY,
+            | Self::PersistedQueryNotInList => StatusCode::UNPROCESSABLE_ENTITY,
             Self::InternalServerError | Self::DataNotLoaded => StatusCode::INTERNAL_SERVER_ERROR,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,

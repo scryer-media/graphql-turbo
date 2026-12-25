@@ -33,15 +33,16 @@ impl IntoResponse for GraphQLResponse {
             http::header::CONTENT_TYPE,
             HeaderValue::from_static(self.0.content_type()),
         );
-        if self.0.is_ok()
-            && let Some(cache_control) = self.0.cache_control().value()
+        if let Some(cache_control) = self.0.cache_control_header()
             && let Ok(value) = HeaderValue::from_str(&cache_control)
         {
             resp.headers_mut()
                 .insert(http::header::CACHE_CONTROL, value);
-            // A cache is not to give it to a client that wants another type.
-            resp.headers_mut()
-                .insert(http::header::VARY, HeaderValue::from_static("accept"));
+            if self.0.is_ok() {
+                // A cache is not to give it to a client that wants another type.
+                resp.headers_mut()
+                    .insert(http::header::VARY, HeaderValue::from_static("accept"));
+            }
         }
 
         resp.headers_mut().extend(self.0.http_headers());

@@ -201,12 +201,12 @@ impl Responder for GraphQLResponse {
 fn respond(response: &graphql_turbo::BatchResponse) -> HttpResponse {
     let mut builder = HttpResponse::build(status(response.http_status().as_u16()));
 
-    if response.is_ok()
-        && let Some(cache_control) = response.cache_control().value()
-    {
-        builder.append_header((http::header::CACHE_CONTROL, cache_control));
-        // A cache is not to give it to a client that wants another type.
-        builder.append_header((http::header::VARY, "accept"));
+    if let Some(cache_control) = response.cache_control_header() {
+        builder.append_header((http::header::CACHE_CONTROL, cache_control.as_ref()));
+        if response.is_ok() {
+            // A cache is not to give it to a client that wants another type.
+            builder.append_header((http::header::VARY, "accept"));
+        }
     }
 
     let mut resp = builder

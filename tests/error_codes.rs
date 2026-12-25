@@ -115,7 +115,6 @@ async fn a_refused_request_tells_whose_fault_it_is() {
     for (code, expected) in [
         (ErrorCode::ParseFailed, 400),
         (ErrorCode::QueryTooDeep, 422),
-        (ErrorCode::PersistedQueryNotFound, 422),
         (ErrorCode::InternalServerError, 500),
     ] {
         assert_eq!(status(coded(code)), expected, "{code}");
@@ -128,6 +127,96 @@ async fn a_refused_request_tells_whose_fault_it_is() {
     let response = build().finish().execute(request.unwrap()).await;
     assert_eq!(response.errors[0].code, Some(ErrorCode::BadRequest));
     assert_eq!(response.http_status(), 422);
+}
+
+/// The first two are answers of the protocol, which clients act on: a status that
+/// is not 200 makes some of them drop the body.
+#[test]
+fn persisted_queries_have_these_statuses() {
+    const ASK: &str = "private, no-cache, must-revalidate";
+    for (code, wire, expected, cache_control) in [
+        (
+            ErrorCode::PersistedQueryNotFound,
+            "PERSISTED_QUERY_NOT_FOUND",
+            200,
+            ASK,
+        ),
+        (
+            ErrorCode::PersistedQueryNotSupported,
+            "PERSISTED_QUERY_NOT_SUPPORTED",
+            200,
+            ASK,
+        ),
+        (
+            ErrorCode::PersistedQueryHashMismatch,
+            "PERSISTED_QUERY_HASH_MISMATCH",
+            400,
+            "no-store",
+        ),
+        (
+            ErrorCode::PersistedQueryInvalid,
+            "PERSISTED_QUERY_INVALID",
+            400,
+            "no-store",
+        ),
+        (
+            ErrorCode::PersistedQueryNotInList,
+            "PERSISTED_QUERY_NOT_IN_LIST",
+            422,
+            "no-store",
+        ),
+    ] {
+        assert_eq!(code.as_str(), wire);
+        for format in [
+            ResponseFormat::GraphqlResponse,
+            ResponseFormat::Json,
+            ResponseFormat::JsonOnly,
+        ] {
+            let errors = vec![ServerError::coded(code, "", None)];
+            let response = Response::from_request_errors(errors).format(format);
+            assert_eq!(response.http_status(), expected, "{wire}");
+            let batch = BatchResponse::from(response);
+            assert_eq!(batch.http_status(), expected, "{wire}");
+            assert_eq!(batch.cache_control_header().unwrap(), cache_control);
+        }
+    }
+}
+
+/// Clients compare the message, and not the code, to find out that they have to
+/// send the query. So neither may change.
+#[tokio::test]
+async fn persisted_queries_have_these_messages() {
+    let request = || {
+        let request = json!({"extensions": {
+            "persistedQuery": {"version": 1, "sha256Hash": "00"}
+        }});
+        serde_json::from_value::<Request>(request).unwrap()
+    };
+    let check = |response: Response, message, code| {
+        assert_eq!(response.http_status(), 200);
+        let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+        assert_eq!(
+            json,
+            json!({"errors": [{"message": message, "extensions": {"code": code}}]})
+        );
+    };
+    check(
+        build().finish().execute(request()).await,
+        "PersistedQueryNotSupported",
+        "PERSISTED_QUERY_NOT_SUPPORTED",
+    );
+    #[cfg(feature = "apollo_persisted_queries")]
+    {
+        use extensions::apollo_persisted_queries::{ApolloPersistedQueries, LruCacheStorage};
+
+        let storage = LruCacheStorage::new(8);
+        let schema = build().extension(ApolloPersistedQueries::new(storage));
+        check(
+            schema.finish().execute(request()).await,
+            "PersistedQueryNotFound",
+            "PERSISTED_QUERY_NOT_FOUND",
+        );
+    }
 }
 
 #[tokio::test]

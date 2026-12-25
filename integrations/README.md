@@ -29,11 +29,10 @@ they must all internally use the below functions.
 - Conversion from `graphql_turbo::BatchResponse` to HTTP library's response:
 	1. Create a response with the status of `BatchResponse::http_status`, and the headers of
 	   `BatchResponse::http_headers`.
-	1. If the GraphQL response is ok, set the response's `Cache-Control` header to the response's
-	   cache control value.
+	1. Set the header `Cache-Control` to `BatchResponse::cache_control_header`, if there is one. If
+	   the GraphQL response is ok, `Vary: Accept` goes with it.
 	1. Set the response's body to the GraphQL response serialized as JSON, also setting the
-	   `Content-Type` header to `BatchResponse::content_type`. A response with a `Cache-Control`
-	   header has `Vary: Accept` as well.
+	   `Content-Type` header to `BatchResponse::content_type`.
 - GraphQL over websocket support:
 	1. Create an `graphql_turbo::http::WebSocket` using `graphql_turbo::http::WebSocket::new`.
 	1. Set a `connection_init_timeout`, by default `DEFAULT_CONNECTION_INIT_TIMEOUT`.

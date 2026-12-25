@@ -56,6 +56,8 @@ A request that was executed has status 200, also if some of its fields failed. O
 The response is always a GraphQL response, and `extensions.code` says which error it is. A batch has status 200 with a result for each of its requests, unless all of it is refused.
 
 The header `Accept` decides on the content type. A client that names `application/graphql-response+json` gets that type if it does not prefer `application/json`, which is what every other client gets for a response with status 200. An error is sent as `application/graphql-response+json` to every client that accepts it, also with `*/*` or without the header, and as `application/json` only to the others.
+`PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` have status 200 as well: they are no failure, but tell the client to send the query.
+
 
 Status 200 for a response with both `data` and `errors` is deliberate: the draft of GraphQL over HTTP also names 294 for these, but that status is not registered, and the draft itself has examples with 200.
 

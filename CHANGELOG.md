@@ -194,6 +194,11 @@ Changes made to that work since are listed in the sections below.
   does not parse, and 422 if the document, the variables or the name of the
   operation do not fit. It was 200. `RequestOptions::legacy_status` brings that
   back for responses of the type `application/json`.
+- `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` have status 200
+  for every client, with `Cache-Control: private, no-cache, must-revalidate`, as
+  they ask the client to send the query. Any other request that is refused has
+  `Cache-Control: no-store`. `Response::cache_control_header` and
+  `BatchResponse::cache_control_header` have the value.
 - A client that accepts neither type is refused with status 406, before anything
   is executed. `RequestOptions::accept_check` turns this off.
 - Each variable of a request is checked against the type that the operation
