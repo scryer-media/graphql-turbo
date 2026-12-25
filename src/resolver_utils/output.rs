@@ -141,7 +141,8 @@ pub(super) enum Kind<'a> {
     Error(Box<Error>),
 }
 
-const _: () = assert!(size_of::<View<'_>>() == 40);
+// Where a pointer has 32 bits it is smaller.
+const _: () = assert!(size_of::<View<'_>>() <= 40);
 
 /// A scalar that knows its JSON.
 #[doc(hidden)]
