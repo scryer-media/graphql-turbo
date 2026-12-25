@@ -106,7 +106,7 @@ pub enum Expected {
     ExecutableDefinition,
     /// A definition or an extension of the type system.
     TypeSystemDefinition,
-    /// The definition of a type or a directive, which is what a description is
+    /// The definition of a type, a directive or the schema, which is what a description is
     /// for.
     DescribedDefinition,
     /// The name of a kind of type or `schema`, after `extend`.
@@ -210,7 +210,7 @@ impl Display for Expected {
         f.write_str(match self {
             Self::ExecutableDefinition => "an operation or a fragment",
             Self::TypeSystemDefinition => "a definition",
-            Self::DescribedDefinition => "the definition of a type or a directive",
+            Self::DescribedDefinition => "the definition of a type, a directive or the schema",
             Self::ExtendedDefinition => "`schema` or a kind of type",
             Self::Extension => "something to extend with",
             Self::Selection => "a selection",

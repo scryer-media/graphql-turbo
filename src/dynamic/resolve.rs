@@ -435,11 +435,6 @@ pub(crate) fn resolve<'a>(
 ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
     async move {
         match (type_ref, value) {
-            (TypeRef::Named(type_name), Some(value)) => {
-                resolve_value(schema, ctx, &schema.0.types[type_name.as_ref()], value).await
-            }
-            (TypeRef::Named(_), None) => Ok(None),
-
             (TypeRef::NonNull(type_ref), value) => {
                 match resolve(schema, ctx, type_ref, value).await? {
                     None | Some(Value::Null) => Err(ctx.set_error_path(
@@ -450,6 +445,11 @@ pub(crate) fn resolve<'a>(
                 }
             }
 
+            (_, None | Some(FieldValue(FieldValueInner::Value(Value::Null)))) => Ok(None),
+
+            (TypeRef::Named(type_name), Some(value)) => {
+                resolve_value(schema, ctx, &schema.0.types[type_name.as_ref()], value).await
+            }
             (TypeRef::List(type_ref), Some(FieldValue(FieldValueInner::List(values)))) => {
                 resolve_list(schema, ctx, type_ref, values).await
             }
@@ -467,7 +467,6 @@ pub(crate) fn resolve<'a>(
             (TypeRef::List(_), Some(_)) => Err(ctx.set_error_path(
                 Error::new("internal: expects an array").into_server_error(ctx.item.pos),
             )),
-            (TypeRef::List(_), None) => Ok(None),
         }
     }
     .boxed()
@@ -535,7 +534,13 @@ async fn resolve_value(
 ) -> ServerResult<Option<Value>> {
     match (field_type, &value.0) {
         (Type::Scalar(scalar), FieldValueInner::Value(value)) if scalar.validate(value) => {
-            Ok(Some(value.clone()))
+            Ok(Some(match value {
+                // An ID is always text in a response.
+                Value::Number(number) if scalar.name == TypeRef::ID => {
+                    Value::String(number.to_string())
+                }
+                value => value.clone(),
+            }))
         }
         (Type::Scalar(scalar), _) => Err(ctx.set_error_path(
             Error::new(format!(

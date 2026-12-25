@@ -26,10 +26,10 @@ impl Cursor<'_> {
         let description = self.description()?;
         let extend = description.is_none() && self.eat_keyword("extend");
         Ok(match self.peek_word() {
-            "schema" if description.is_none() => {
+            "schema" => {
                 self.word()?;
                 TypeSystemDefinition::Schema(Positioned::new(
-                    self.schema_definition(pos, extend)?,
+                    self.schema_definition(pos, extend, description)?,
                     pos,
                 ))
             }
@@ -68,9 +68,15 @@ impl Cursor<'_> {
         Ok(directives)
     }
 
-    fn schema_definition(&mut self, pos: Pos, extend: bool) -> Result<SchemaDefinition> {
+    fn schema_definition(
+        &mut self,
+        pos: Pos,
+        extend: bool,
+        description: Option<Positioned<String>>,
+    ) -> Result<SchemaDefinition> {
         let mut schema = SchemaDefinition {
             extend,
+            description,
             directives: self.const_directives()?,
             query: None,
             mutation: None,

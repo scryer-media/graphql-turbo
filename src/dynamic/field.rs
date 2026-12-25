@@ -83,6 +83,9 @@ impl<'a, T: Into<FieldValue<'a>>> From<Vec<T>> for FieldValue<'a> {
 
 impl<'a> FieldValue<'a> {
     /// A null value equivalent to `FieldValue::Value(Value::Null)`
+    ///
+    /// It is null for a field of any type. For an object that has no data, whose
+    /// fields do not need any, use `FieldValue::owned_any(())`.
     pub const NULL: FieldValue<'a> = Self(FieldValueInner::Value(Value::Null));
 
     /// A none value equivalent to `None::<FieldValue>`

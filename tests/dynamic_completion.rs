@@ -43,7 +43,7 @@ async fn duplicate_object_field_completes_once_before_nullable_bubbling() {
         let query_type =
             Object::new("Query").field(Field::new("parent", TypeRef::named("Parent"), move |_| {
                 parent_calls.fetch_add(1, Ordering::SeqCst);
-                FieldFuture::Value(Some(FieldValue::NULL))
+                FieldFuture::Value(Some(FieldValue::owned_any(())))
             }));
         let schema = Schema::build("Query", None, None)
             .register(query_type)
@@ -80,7 +80,7 @@ async fn empty_non_null_object_is_not_a_missing_resolver_value() {
     ));
     let query =
         Object::new("Query").field(Field::new("parent", TypeRef::named_nn("Parent"), |_| {
-            FieldFuture::Value(Some(FieldValue::NULL))
+            FieldFuture::Value(Some(FieldValue::owned_any(())))
         }));
     let schema = Schema::build("Query", None, None)
         .register(query)
@@ -124,7 +124,7 @@ async fn duplicate_list_field_completes_combined_item_selection_once() {
                 ));
             let query_type = Object::new("Query").field(Field::new("parents", ty, move |_| {
                 parent_calls.fetch_add(1, Ordering::SeqCst);
-                FieldFuture::Value(Some(FieldValue::list([FieldValue::NULL])))
+                FieldFuture::Value(Some(FieldValue::list([FieldValue::owned_any(())])))
             }));
             let schema = Schema::build("Query", None, None)
                 .register(query_type)
@@ -289,7 +289,7 @@ async fn empty_objects_and_non_null_list_items_preserve_placeholders_but_not_abs
     ));
     let query_type = Object::new("Query")
         .field(Field::new("parent", TypeRef::named_nn("Parent"), |_| {
-            FieldFuture::Value(Some(FieldValue::NULL))
+            FieldFuture::Value(Some(FieldValue::owned_any(())))
         }))
         .field(Field::new(
             "nullableParent",
@@ -299,7 +299,12 @@ async fn empty_objects_and_non_null_list_items_preserve_placeholders_but_not_abs
         .field(Field::new(
             "parents",
             TypeRef::named_nn_list_nn("Parent"),
-            |_| FieldFuture::Value(Some(FieldValue::list([FieldValue::NULL, FieldValue::NULL]))),
+            |_| {
+                FieldFuture::Value(Some(FieldValue::list([
+                    FieldValue::owned_any(()),
+                    FieldValue::owned_any(()),
+                ])))
+            },
         ))
         .field(Field::new("missing", TypeRef::named_nn("Parent"), |_| {
             FieldFuture::Value(None)
@@ -322,7 +327,7 @@ async fn empty_objects_and_non_null_list_items_preserve_placeholders_but_not_abs
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
         response.data,
-        value!({"parent": {}, "nullableParent": {}, "parents": [{}, {}]})
+        value!({"parent": {}, "nullableParent": null, "parents": [{}, {}]})
     );
     let response = schema.execute("{ parent @skip(if: true) { good } }").await;
     assert!(response.errors.is_empty());

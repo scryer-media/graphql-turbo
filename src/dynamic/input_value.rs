@@ -72,7 +72,8 @@ impl InputValue {
     }
 }
 
-/// The arguments of a field, with the defaults of what the request leaves out.
+/// The arguments of a field, with the defaults of what the request leaves out, a
+/// list for each single value that stands for one, and text for each ID.
 pub(crate) fn coerce_arguments(
     schema: &Schema,
     ctx: &Context<'_>,
@@ -121,12 +122,20 @@ fn complete_value<'a>(
 ) {
     match (ty, value) {
         (TypeRef::NonNull(ty), value) => complete_value(schema, ty, value, within),
+        (_, Value::Null) => {}
         (TypeRef::List(ty), Value::List(items)) => {
             for item in items {
                 complete_value(schema, ty, item, within);
             }
         }
-        (TypeRef::List(ty), value) => complete_value(schema, ty, value, within),
+        (TypeRef::List(ty), value) => {
+            // A single value is a list with that value.
+            complete_value(schema, ty, value, within);
+            *value = Value::List(vec![std::mem::take(value)]);
+        }
+        (TypeRef::Named(name), value @ Value::Number(_)) if name == TypeRef::ID => {
+            *value = Value::String(value.to_string());
+        }
         (TypeRef::Named(name), Value::Object(values)) => {
             if let Some(Type::InputObject(object)) = schema.0.types.get(name.as_ref()) {
                 add_defaults(schema, &object.fields, values, within);

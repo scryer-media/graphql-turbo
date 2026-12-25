@@ -1,7 +1,8 @@
 //! What is refused, why, and where.
 
 use graphql_turbo_parser::{
-    Error, Expected, Pos, SyntaxError, parse_query, parse_schema, types::OperationType,
+    Error, Expected, Pos, SyntaxError, parse_query, parse_schema,
+    types::{OperationType, TypeSystemDefinition},
 };
 use graphql_turbo_value::Name;
 
@@ -124,7 +125,6 @@ fn unexpected_in_documents_of_the_type_system() {
         ("extendtype A @b", 1, TypeSystemDefinition, Some('e')),
         ("\"a\"", 4, DescribedDefinition, None),
         ("\"a\" \"b\" type A", 5, DescribedDefinition, Some('"')),
-        ("\"a\" schema {query: A}", 5, DescribedDefinition, Some('s')),
         ("\"a\" extend type A @b", 5, DescribedDefinition, Some('e')),
         ("extend", 7, ExtendedDefinition, None),
         ("extend extend type A", 8, ExtendedDefinition, Some('e')),
@@ -475,4 +475,14 @@ fn a_value_by_itself() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn the_schema_has_a_description() {
+    let document = parse_schema("\"\"\"all\"\"\" schema { query: A }").unwrap();
+    let [TypeSystemDefinition::Schema(schema)] = &document.definitions[..] else {
+        panic!("{document:?}");
+    };
+    let description = schema.node.description.as_ref().unwrap();
+    assert_eq!((description.node.as_str(), schema.pos.column), ("all", 1));
 }

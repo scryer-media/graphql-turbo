@@ -273,6 +273,15 @@ follows the specification now:
   that is deprecated. A field may return a member of the union, or a type that
   implements the interface, that the field of its interface returns, which was
   refused before.
+- A field of a dynamic schema for which `FieldValue::NULL` is returned is null
+  also if its type is an object or a list. It was an object whose fields were
+  resolved, or an error. Return `FieldValue::owned_any(())` for an object without
+  data.
+- The values of the scalars `Int`, `Float`, `String`, `Boolean` and `ID` in a
+  dynamic schema are checked: a text for an `Int` is an error of the field, and
+  was in the response before. A number for an `ID` is written as text.
+- The resolvers of a dynamic schema get a list for a single value that is given
+  for one, and text for an `ID` that is given as a number.
 - `SchemaError` is an enum with a variant for each cause, whose fields say where in
   the schema it is. It was a text.
 - `Schema::check` checks a schema of Rust types in the same way. Nothing calls it
@@ -329,6 +338,7 @@ What a crate that uses the library has to change:
 - `Error::Syntax` has a `kind`, a `SyntaxError`, and a `pos` in place of a
   message and two positions. `Error::RecursionLimitExceeded` has a `pos`. The
   messages of syntax errors are different.
+- `SchemaDefinition` has a `description`, which was a syntax error before.
 - `parse_const_value` reads a single value without variables.
 - The first error in the document is the one returned. A duplicate operation, for
   example, is reported before a syntax error after it.

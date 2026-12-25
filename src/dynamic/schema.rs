@@ -5,8 +5,8 @@ use graphql_turbo_parser::types::OperationType;
 use indexmap::IndexMap;
 
 use crate::{
-    Data, Executor, IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions, SchemaEnv,
-    ServerError, ServerResult, ValidationMode,
+    Data, Executor, ID, IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions,
+    ScalarType, SchemaEnv, ServerError, ServerResult, ValidationMode, Value,
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
         Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
@@ -196,9 +196,19 @@ impl SchemaBuilder {
         update_interface_possible_types(&mut self.types, &mut registry);
 
         // create system scalars
-        for ty in ["Int", "Float", "Boolean", "String", "ID"] {
-            self.types
-                .insert(ty.to_string(), Type::Scalar(Scalar::new(ty)));
+        let scalars: [(&str, fn(&Value) -> bool); 5] = [
+            (
+                TypeRef::INT,
+                |value| matches!(value, Value::Number(n) if n.is_i64() || n.is_u64()),
+            ),
+            (TypeRef::FLOAT, <f64 as ScalarType>::is_valid),
+            (TypeRef::BOOLEAN, <bool as ScalarType>::is_valid),
+            (TypeRef::STRING, <String as ScalarType>::is_valid),
+            (TypeRef::ID, <ID as ScalarType>::is_valid),
+        ];
+        for (name, is_valid) in scalars {
+            let scalar = Scalar::new(name).validator(is_valid);
+            self.types.insert(name.to_string(), Type::Scalar(scalar));
         }
 
         // create introspection types
@@ -595,7 +605,7 @@ mod tests {
             .field(Field::new(
                 "valueObj",
                 TypeRef::named_nn(myobj.type_name()),
-                |_| FieldFuture::new(async { Ok(Some(FieldValue::NULL)) }),
+                |_| FieldFuture::new(async { Ok(Some(FieldValue::owned_any(()))) }),
             ));
         let schema = Schema::build("Query", None, None)
             .register(query)
@@ -683,7 +693,7 @@ mod tests {
         let query = Object::new("Query").field(Field::new(
             "valueObj",
             TypeRef::named_nn(myobj.type_name()),
-            |_| FieldFuture::new(async { Ok(Some(Value::Null)) }),
+            |_| FieldFuture::new(async { Ok(Some(FieldValue::owned_any(()))) }),
         ));
         let schema = Schema::build("Query", None, None)
             .register(query)
@@ -723,7 +733,7 @@ mod tests {
         let query = Object::new("Query").field(Field::new(
             "valueObj",
             TypeRef::named_nn(myobj.type_name()),
-            |_| FieldFuture::new(async { Ok(Some(FieldValue::NULL)) }),
+            |_| FieldFuture::new(async { Ok(Some(FieldValue::owned_any(()))) }),
         ));
         let schema = Schema::build("Query", None, None)
             .register(query)
