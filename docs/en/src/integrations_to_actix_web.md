@@ -25,6 +25,13 @@ async fn index(
 
 ## Subscription example
 
+Subscriptions over WebSockets need the `ws` feature:
+
+```toml
+[dependencies]
+graphql-turbo-actix-web = { version = "8.0.0", features = ["ws"] }
+```
+
 ```rust
 # extern crate graphql_turbo_actix_web;
 # extern crate graphql_turbo;

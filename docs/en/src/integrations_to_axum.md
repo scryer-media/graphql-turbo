@@ -19,6 +19,13 @@ let app: Router = Router::new()
 
 ## Subscription example
 
+Subscriptions over WebSockets need the `ws` feature:
+
+```toml
+[dependencies]
+graphql-turbo-axum = { version = "8.0.0", features = ["ws"] }
+```
+
 ```rust
 # extern crate graphql_turbo_axum;
 # extern crate graphql_turbo;
