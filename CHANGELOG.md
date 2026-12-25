@@ -1009,6 +1009,12 @@ follows the specification now:
 - A description that a block string cannot hold, such as one that begins with
   spaces or has control characters, is a string with escapes in the SDL. Reading
   the SDL gives the same descriptions.
+- `SchemaBuilder::finish` refuses a oneof input object of which every field leads
+  back to it, `input A @oneOf { a: A }` for example, with
+  `SchemaError::EndlessInputObject`: no value of it ends.
+- A fragment that spreads itself, in the operation that is executed, has the error
+  `Cannot spread fragment "A"`, with the code `VALIDATION_FAILED` and the position
+  of the spread. The error was that of the limit of the recursion depth.
 
 ### Cache control
 

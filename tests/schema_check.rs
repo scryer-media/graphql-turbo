@@ -500,6 +500,52 @@ fn input_objects_that_have_themselves_in_them() {
     }
 }
 
+/// All fields of a oneof input object are nullable, but one of them is given.
+#[test]
+fn oneof_input_objects_that_have_themselves_in_them() {
+    let one = |name: &str| InputObject::new(name).oneof();
+    let all = |name: &str| InputObject::new(name);
+    invalid!(
+        types![one("A").field(input("to", "A"))],
+        EndlessInputObject { at: "A.to" }
+    );
+    // Neither field ends.
+    invalid!(
+        types![
+            one("A").field(input("b", "B")).field(input("c", "C")),
+            one("B").field(input("a", "A")),
+            all("C").field(input("a", "A!")),
+        ],
+        EndlessInputObject { at: "B.a" }
+    );
+    invalid!(
+        types![
+            all("A").field(input("n", "Int")).field(input("b", "B!")),
+            one("B").field(input("a", "A")),
+        ],
+        EndlessInputObject { at: "B.a" }
+    );
+    // One field that ends is enough: a scalar, a list, or an object with neither.
+    let cases: [Vec<Type>; 4] = [
+        types![one("A").field(input("to", "A")).field(input("n", "Int"))].into(),
+        types![one("A").field(input("to", "[A!]"))].into(),
+        types![
+            one("A").field(input("b", "B")).field(input("c", "C")),
+            one("B").field(input("a", "A")),
+            all("C").field(input("a", "A")),
+        ]
+        .into(),
+        types![
+            all("A").field(input("b", "B!")),
+            one("B").field(input("a", "A")).field(input("n", "Int")),
+        ]
+        .into(),
+    ];
+    for types in cases {
+        assert_eq!(builder(types).finish().err(), None);
+    }
+}
+
 #[test]
 fn a_field_that_only_the_object_deprecates() {
     let types = |object: Field, interface: InterfaceField| {

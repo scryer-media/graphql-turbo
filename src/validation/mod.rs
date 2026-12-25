@@ -103,7 +103,10 @@ pub(crate) fn check_rules(
     let (costs, is_exact, cost_errors) = match (costs_known, operation) {
         (Some(costs), _) => (costs, true, Vec::new()),
         (None, Some(operation)) => {
-            let costs = costs::calculate(&ctx, operation, limits).map_err(|err| vec![err])?;
+            let costs = match costs::calculate(&ctx, operation, limits) {
+                Ok(costs) => costs,
+                Err(err) => return Err(refused(ctx, doc, err)),
+            };
             if let Some(known) = known
                 && variables.is_some()
                 && !costs.computed
@@ -159,12 +162,30 @@ pub(crate) fn check_document(
     ctx.max_errors = limits.errors;
     ctx.max_comparisons = limits.comparisons;
     for (_, operation) in doc.operations.iter() {
-        costs::calculate(&ctx, operation, &limits)
-            .and_then(|costs| limits.check(&costs.result, false))
-            .map_err(|err| vec![err])?;
+        let costs = costs::calculate(&ctx, operation, &limits);
+        if let Err(err) = costs.and_then(|costs| limits.check(&costs.result, false)) {
+            return Err(refused(ctx, doc, err));
+        }
     }
     visit_all_rules(&mut ctx, doc);
     outcome(ctx, &limits)
+}
+
+/// The errors for an operation that does not keep a limit: a fragment that spreads
+/// itself is too deep for any limit, and that is not what is wrong with it.
+#[cold]
+fn refused<'a>(
+    mut ctx: VisitorContext<'a>,
+    doc: &'a ExecutableDocument,
+    err: ServerError,
+) -> Vec<ServerError> {
+    if err.code == Some(ErrorCode::RecursionLimitExceeded) {
+        visit(&mut VisitorNil.with(rules::NoFragmentCycles), &mut ctx, doc);
+    }
+    match ctx.errors.is_empty() {
+        true => vec![err],
+        false => ctx.errors.into_iter().map(Into::into).collect(),
+    }
 }
 
 fn visit_all_rules<'a>(ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
