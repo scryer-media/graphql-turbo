@@ -30,3 +30,18 @@ gain more or less, so measure your program.
 
 `cargo xtask run-bench` in the repository counts the instructions of some 30 requests with and without
 `codegen-units = 1`.
+
+## Building the schema
+
+A schema is built once, when the server starts, and a clone of it shares everything. `finish` does more there than that of
+`async-graphql`, which takes the types as they are:
+
+- It checks the schema, and returns a [`SchemaError`](migrating_from_async_graphql.md#the-schema-is-checked) for what a
+  client could not use: a type that is missing or of the wrong kind, a name that is not valid or is there twice, an object
+  without fields, an interface that is not implemented as it says, a default value that does not fit, or types and
+  directives that need themselves without an end.
+- It sorts the types by name, and notes for each field and argument where its type is, so that no request looks it up.
+
+For the schema of `benches/versus` in the repository that is about a fifth of the instructions that building it takes. All
+of it together takes 0.54 million instructions, and 0.91 million with `async-graphql`. No request pays for it, so there is
+nothing to turn off. A test that builds the schema finds the same errors before a server starts.
