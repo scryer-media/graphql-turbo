@@ -96,26 +96,28 @@ impl<'a> WriteScope<'a> {
         type_name: &str,
         object: &dyn ContainerType,
     ) -> ServerResult<Plan> {
-        let mut selected = IndexMap::default();
-        self.select(
-            selection_set,
-            type_name,
-            &mut selected,
-            &mut HashSet::default(),
-        )?;
-
         let ty = self.schema_env.registry.types.get(type_name);
-        let mut fields: Vec<_> = selected
-            .into_iter()
-            .map(|(key, field)| {
-                let mut planned = plan_field(object, Key::new(&key), field);
-                let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
-                planned.nullable = field.is_some_and(|field| !field.ty.ends_with('!'));
-                planned.types = field.map_or(0, |field| self.types_in(field));
-                planned
-            })
-            .collect();
-        // It may be in the memory of the map, which has room for more.
+        let mut fields = Vec::with_capacity(selection_set.items.len());
+        let mut add = |field: Positioned<Field>| {
+            let key = Key::new(&field.node.response_key().node);
+            let mut planned = plan_field(object, key, field);
+            let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
+            planned.nullable = field.is_some_and(|field| !field.ty.ends_with('!'));
+            planned.types = field.map_or(0, |field| self.types_in(field));
+            fields.push(planned);
+        };
+        if only_fields(selection_set) {
+            fields_of(selection_set).cloned().for_each(&mut add);
+        } else {
+            let mut selected = IndexMap::default();
+            self.select(
+                selection_set,
+                type_name,
+                &mut selected,
+                &mut HashSet::default(),
+            )?;
+            selected.into_values().for_each(&mut add);
+        }
         fields.shrink_to_fit();
         let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
         self.query_env
@@ -254,6 +256,29 @@ impl<'a> WriteScope<'a> {
                 .get(condition)
                 .is_some_and(|ty| ty.is_possible_type(type_name))
     }
+}
+
+fn fields_of(selection_set: &SelectionSet) -> impl Iterator<Item = &Positioned<Field>> {
+    let items = selection_set.items.iter();
+    items.filter_map(|selection| match &selection.node {
+        Selection::Field(field) => Some(field),
+        _ => None,
+    })
+}
+
+/// Whether a selection set has nothing but a few fields, each once: then these
+/// are the fields of the object.
+fn only_fields(selection_set: &SelectionSet) -> bool {
+    const FEW: usize = 16;
+    let len = selection_set.items.len();
+    len <= FEW
+        && fields_of(selection_set).count() == len
+        && fields_of(selection_set).enumerate().all(|(at, field)| {
+            let key = &field.node.response_key().node;
+            fields_of(selection_set)
+                .take(at)
+                .all(|other| other.node.response_key().node != *key)
+        })
 }
 
 /// The path of a field of the object at `parent`.

@@ -214,6 +214,12 @@ What a crate that implements the traits of the library itself has to change:
 - `registry::MetaField` has a new hidden field, `sure`, which says whether that is
   known of a field, and `registry::TypeRefKind` the variants `Library` and `OneOf`.
 - What a resolver returns after it waited is written in place.
+- The fields of an object that are there at once, or before others in front of
+  them, share one text until the object is written. Each had a text of its own.
+- An `ID` that a resolver returns is no longer copied, and a selection set of up
+  to 16 different fields without fragments is planned without a map. With these,
+  the query of a shop in `benches/versus` takes about 2,200 allocations in place
+  of 3,046 and a sixth fewer instructions, and the smallest query 27 in place of 32.
 - An object with several fields that wait has one piece of memory for the futures
   of all of them, of at most 4 KiB, and not one for each. What their resolvers
   return goes straight into the text of the object if the fields before it are

@@ -759,16 +759,27 @@ impl JsonWriter {
         let out = &mut *self.0.0;
         let at = out.text.len();
         out.text.extend_from_slice(&parts.text);
-        out.holes.extend(parts.holes.drain(..).map(|hole| Hole {
-            at: at + hole.at,
-            value: hole.value,
-        }));
+        if !parts.holes.is_empty() {
+            out.holes.extend(parts.holes.drain(..).map(|hole| Hole {
+                at: at + hole.at,
+                value: hole.value,
+            }));
+        }
+        Self(Rendered(parts)).keep_memory();
+    }
+
+    /// Ends a writer whose text is not needed any more, and keeps its memory for
+    /// the next one.
+    #[doc(hidden)]
+    pub fn keep_memory(self) {
+        let mut parts = self.0.0;
         if parts.text.capacity() > SPARE_TEXT
             || parts.holes.capacity() * size_of::<Hole>() > SPARE_HOLES
         {
             return;
         }
         parts.text.clear();
+        parts.holes.clear();
         SPARE.with(|spare| {
             let mut spare = spare.borrow_mut();
             if spare.len() < SPARE_MAX {

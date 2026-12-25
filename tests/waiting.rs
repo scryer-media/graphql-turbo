@@ -348,6 +348,16 @@ impl Turns {
     async fn now(&self) -> bool {
         true
     }
+
+    /// Fails at some items once it is there.
+    async fn floats(&self, turns: usize) -> Vec<Option<f64>> {
+        self::turns(turns).await;
+        vec![Some(0.5), Some(f64::NAN), None]
+    }
+
+    async fn id(&self) -> ID {
+        "\"7\"".into()
+    }
 }
 
 struct Fails;
@@ -396,13 +406,13 @@ async fn fields_of_one_object_are_done_in_any_order() {
         let query = format!(
             "{{ turns {{ __typename a: number(turns: {a}) now b: text(turns: {b})
                 c: more(turns: {c}) {{ now n: number(turns: 1) }}
-                d: fails(turns: {d}) {{ always }} last: __typename }} }}"
+                d: fails(turns: {d}) {{ always }} floats(turns: {a}) id last: __typename }} }}"
         );
         let response = schema.execute(&query).await;
         let text = "\\\"é\\n".repeat(b);
         let more = r#"{"now":true,"n":1}"#;
         let object = format!(
-            r#"{{"__typename":"Turns","a":{a},"now":true,"b":"{text}","c":[{more},{more}],"d":null,"last":"Turns"}}"#
+            r#"{{"__typename":"Turns","a":{a},"now":true,"b":"{text}","c":[{more},{more}],"d":null,"floats":[0.5,null,null],"id":"\"7\"","last":"Turns"}}"#
         );
         assert_eq!(
             data(&response),
@@ -417,7 +427,12 @@ async fn fields_of_one_object_are_done_in_any_order() {
         paths.sort();
         assert_eq!(
             paths,
-            [r#"["turns",0,"d","always"]"#, r#"["turns",1,"d","always"]"#],
+            [
+                r#"["turns",0,"d","always"]"#,
+                r#"["turns",0,"floats",1]"#,
+                r#"["turns",1,"d","always"]"#,
+                r#"["turns",1,"floats",1]"#,
+            ],
             "{query}"
         );
     }

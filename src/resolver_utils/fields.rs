@@ -221,6 +221,14 @@ impl<'a> Came<'a> {
         }
     }
 
+    /// Whether it was returned for a field without selections.
+    fn is_leaf(&self) -> bool {
+        match self {
+            Self::Returned(_, plain) => plain.ctx.item.node.selection_set.node.items.is_empty(),
+            Self::Value(_) => false,
+        }
+    }
+
     /// Its value, or what resolves it if something in it has to wait.
     fn keep(
         self,
@@ -383,6 +391,8 @@ enum Slot<'a> {
     Open(Resolver<'a>, Turn),
     /// Its value is there.
     Done(Value),
+    /// It is in the text beside, from one place to the other.
+    Beside(Mark, Mark),
     /// The object holds it, and it is written with the rest unless something in
     /// it has to wait.
     Held,
@@ -432,6 +442,8 @@ struct Fields<'a> {
     turns: Turns,
     /// The text, once there is something in it that had to be resolved.
     out: Option<JsonWriter>,
+    /// The fields that were there at once, next to some that have to wait.
+    beside: Option<JsonWriter>,
     /// The futures of the slots.
     together: Together,
     /// `None` for those that are in the text.
@@ -454,6 +466,7 @@ impl<'a> Fields<'a> {
             out: None,
             late: Vec::new(),
             late_left: 0,
+            beside: None,
             together: Together::new(0),
         }
     }
@@ -652,6 +665,17 @@ impl<'a> Fields<'a> {
         };
         let left = if self.write_until(at, set) {
             self.write_came(came, cx, set)?
+        } else if came.is_leaf() {
+            let out = beside(&mut self.beside);
+            let from = out.mark();
+            let left = came.write(cx, &set.scope, out)?;
+            if left.is_none() {
+                self.slots[at] = Slot::Beside(from, out.mark());
+                self.unresolved -= 1;
+                return Ok(true);
+            }
+            out.rollback(from);
+            left
         } else {
             match came.keep(cx, &set.scope)? {
                 Ok(value) => {
@@ -678,9 +702,7 @@ impl<'a> Fields<'a> {
     fn write_until(&mut self, at: usize, set: &Set<'a>) -> bool {
         // Without a value to write there must not be a text either: an object
         // that waits for all of its fields is no more than their futures.
-        if self.stopped
-            || (at != self.next && !matches!(self.slots[self.next], Slot::Done(_) | Slot::Held))
-        {
+        if self.stopped || (at != self.next && matches!(self.slots[self.next], Slot::Open(..))) {
             return false;
         }
         let mut out = self.out.take().unwrap_or_else(|| text_of(set.plan));
@@ -722,6 +744,12 @@ impl<'a> Fields<'a> {
             match slot {
                 Slot::Done(value) => {
                     out.put(std::mem::take(value));
+                    *slot = Slot::Written;
+                }
+                Slot::Beside(from, to) => {
+                    if let Some(beside) = &self.beside {
+                        out.copy(beside, *from, *to);
+                    }
                     *slot = Slot::Written;
                 }
                 Slot::Held => {
@@ -800,10 +828,11 @@ impl<'a> Fields<'a> {
                 }
                 Source::Quick(slot) if !set.each && !set.is_meta(planned) => {
                     let ctx = set.context(planned);
-                    let mut out = JsonWriter::default();
-                    write_quick(set.object, planned, slot, &set.scope, &ctx, &mut out)
+                    let out = beside(&mut self.beside);
+                    let from = out.mark();
+                    write_quick(set.object, planned, slot, &set.scope, &ctx, out)
                         .map_err(|err| *err)?;
-                    Slot::Done(out.finish())
+                    Slot::Beside(from, out.mark())
                 }
                 _ => {
                     self.unresolved += 1;
@@ -832,10 +861,12 @@ impl<'a> Fields<'a> {
     /// Writes a field the object holds beside the text, or starts its resolver
     /// if it has to wait.
     fn held_slot(&mut self, set: &Set<'a>, planned: &'a PlannedField, slot: u16) -> Slot<'a> {
-        let mut out = JsonWriter::default();
-        if set.write_held(planned, slot, &mut out) {
-            Slot::Done(out.finish())
+        let out = beside(&mut self.beside);
+        let from = out.mark();
+        if set.write_held(planned, slot, out) {
+            Slot::Beside(from, out.mark())
         } else {
+            out.rollback(from);
             self.unresolved += 1;
             Slot::Open(Resolver::Whole(set.resolve(planned)), Turn::First)
         }
@@ -1055,6 +1086,11 @@ fn no_value(ctx: &Context<'_>) -> ServerError {
 fn text_of(plan: &Plan) -> JsonWriter {
     // A key asks for more room than it takes.
     JsonWriter::with_capacity(plan.size.load(Ordering::Relaxed) + Key::ROOM)
+}
+
+/// The text beside that of an object.
+fn beside(text: &mut Option<JsonWriter>) -> &mut JsonWriter {
+    text.get_or_insert_with(|| JsonWriter::with_capacity(0))
 }
 
 /// Notes how long the text of an object is, for the room the next one gets.

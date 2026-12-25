@@ -7,7 +7,10 @@ use std::{
 use graphql_turbo_value::ConstValue;
 use serde::{Deserialize, Serialize};
 
-use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
+use crate::{
+    InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
+    resolver_utils::{Returned, View},
+};
 
 /// ID scalar
 ///
@@ -144,6 +147,11 @@ impl ScalarType for ID {
 
     fn write_json(&self, out: &mut JsonWriter) {
         out.string(&self.0);
+    }
+
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
+        // The text is not copied.
+        Returned::view(View::value(Value::String(self.0)))
     }
 }
 
