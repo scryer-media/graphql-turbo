@@ -332,8 +332,23 @@ fn write_items(
     field: &Positioned<Field>,
     out: &mut JsonWriter,
 ) -> Wrote {
-    out.raw("[");
     let len = items.len();
+    // Which kind of list it is does not have to be asked for each item.
+    match items {
+        Items::Slice(items) => write_each(len, |index| items.at(index), scope, field, out),
+        items => write_each(len, |index| items.at(index), scope, field, out),
+    }
+}
+
+#[inline]
+fn write_each<'a>(
+    len: usize,
+    at: impl Fn(usize) -> View<'a>,
+    scope: &WriteScope<'_>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> Wrote {
+    out.raw("[");
     let mut room = Room::new(out.len(), len);
     let is_long = len > FEW;
     for index in 0..len {
@@ -343,7 +358,7 @@ fn write_items(
         if index > 0 {
             out.raw(",");
         }
-        if !write_now(items.at(index), scope, field, out) {
+        if !write_now(at(index), scope, field, out) {
             return Wrote::Waits;
         }
     }

@@ -9,7 +9,7 @@ use crate::{
     assertion::{TypeKind, assert_kind},
     entry::{InputMap, InputObject, InputValue},
     static_desc,
-    table::{fields_impl, where_self},
+    table::{fields_impl, one_table, where_self},
     utils::{
         GeneratorResult, default_text, gen_directive_calls, generate_default, get_crate_path,
         get_rustdoc, some_text, texts, type_name_of, visible_fn,
@@ -271,7 +271,18 @@ fn expand(
         },
         None => read_object,
     };
-    let read = (mode == Mode::Full).then(|| {
+    let entries = {
+        let skipped = (!skipped.is_empty()).then(|| quote!(; #(#skipped),*));
+        quote!(#(#read_fields),* #skipped)
+    };
+    let in_one = tabled
+        && mode == Mode::Full
+        && !empty_description
+        && object_args.validator.is_none()
+        && object_args.concretes.is_empty()
+        && object_args.generics.params.is_empty()
+        && !static_desc::mentions_self(&entries);
+    let read = (mode == Mode::Full && !in_one).then(|| {
         quote! {
             #[inline]
             fn parse(mut value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
@@ -299,8 +310,7 @@ fn expand(
             )
         },
     };
-    let table = (mode == Mode::Full).then(|| {
-        let skipped = (!skipped.is_empty()).then(|| quote!(; #(#skipped),*));
+    let table = (mode == Mode::Full && !in_one).then(|| {
         let bound = (!object_args.concretes.is_empty()).then(|| quote!(#crate_name::InputType));
         fields_impl(
             &crate_name,
@@ -312,7 +322,7 @@ fn expand(
             ],
             &quote!(ReadFields),
             &quote!(ReadField),
-            quote!(#crate_name::__read_fields!(#(#read_fields),* #skipped)),
+            quote!(#crate_name::__read_fields!(#entries)),
         )
     });
     // They are described once, where it says how they are read.
@@ -364,7 +374,17 @@ fn expand(
     };
     let static_desc = fields.as_ref().filter(|_| tabled).and_then(|fields| {
         let names = [&*ident.to_string(), &type_name];
-        static_desc::input_object(&crate_name, names, &input, fields)
+        if !in_one {
+            return static_desc::input_object(&crate_name, names, &input, fields);
+        }
+        let desc = static_desc::input_object_desc(&crate_name, names, &input, fields)?.args()?;
+        Some(one_table(
+            &crate_name,
+            object_args.internal,
+            ["READS", "Reads", "ReadTable", "__read_fields"],
+            [ident, &desc, &entries],
+            read_fields.len() + skipped.len(),
+        ))
     });
     if tabled && static_desc.is_none() {
         return Ok(None);
@@ -384,6 +404,14 @@ fn expand(
         }
     });
 
+    let to_value = (!in_one).then(|| {
+        quote! {
+            #lazily
+            fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                #to_value_body
+            }
+        }
+    });
     let expanded = if object_args.concretes.is_empty() {
         quote! {
             #table
@@ -396,10 +424,7 @@ fn expand(
 
                 #read
 
-                #lazily
-                fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
-                    #to_value_body
-                }
+                #to_value
             }
 
             impl #impl_generics #crate_name::InputObjectType for #ident #ty_generics #where_clause {}

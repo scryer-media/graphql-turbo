@@ -30,7 +30,7 @@ pub fn read_enum<T: EnumType + InputType>(
     value: &mut Option<Value>,
 ) -> Result<T, Box<InputErrorParts>> {
     let mut index = 0;
-    match find_name(value, T::NAMES, T::VALUES.len(), T::type_name, &mut index) {
+    match find_name(value, T::NAMES, T::VALUES.len(), &T::type_name, &mut index) {
         // It is less than the number of values.
         None => Ok(T::VALUES[index]),
         Some(error) => Err(error),
@@ -39,18 +39,18 @@ pub fn read_enum<T: EnumType + InputType>(
 
 /// Finds the index of the name in `value`, of the first `len` of `names`. Not
 /// generic, so every enum shares it.
-fn find_name(
+pub(super) fn find_name(
     value: &mut Option<Value>,
     names: &[&str],
     len: usize,
-    type_name: fn() -> Cow<'static, str>,
+    type_name: &dyn Fn() -> Cow<'static, str>,
     index: &mut usize,
 ) -> Option<Box<InputErrorParts>> {
     let value = value.take().unwrap_or_default();
     let name = match &value {
         Value::Enum(name) => name.as_str(),
         Value::String(name) => name.as_str(),
-        _ => return Some(InputErrorParts::expected_type(type_name, value)),
+        _ => return Some(InputErrorParts::expected(type_name(), value)),
     };
     match names.iter().take(len).position(|other| *other == name) {
         Some(found) => {

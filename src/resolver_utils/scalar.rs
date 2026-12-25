@@ -310,6 +310,9 @@ macro_rules! scalar_internal {
 macro_rules! scalar_internal_output {
     ($ty:ty, $name:expr, $desc:expr, $specified_by_url:expr) => {
         impl $crate::OutputType for $ty {
+            const SHOWS: $crate::resolver_utils::Shows<Self> =
+                $crate::resolver_utils::Shows::coded();
+
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 ::std::borrow::Cow::Borrowed($name)
             }

@@ -449,7 +449,7 @@ fn a_schema_alone_has_no_resolvers() {
     let node = "#[graphql(field(name = \"id\", ty = \"i32\"))] pub enum Node { A(A) }";
     let getters = "#[graphql(getters)] pub struct Film { pub title: String }";
     for (kind, item, dropped) in [
-        (MacroKind::InputObject, input, "fn parse"),
+        (MacroKind::InputObject, input, "READS"),
         (MacroKind::InputObject, input, "__read_fields !"),
         (MacroKind::OneofObject, one, "fn parse"),
         (MacroKind::Union, whole, "From <"),
@@ -457,7 +457,7 @@ fn a_schema_alone_has_no_resolvers() {
         (MacroKind::Interface, node, "From <"),
         (MacroKind::Interface, node, "fn r#id"),
         (MacroKind::SimpleObject, getters, "fn title"),
-        (MacroKind::Enum, "pub enum Kind { A }", "fn parse"),
+        (MacroKind::Enum, "pub enum Kind { A }", "READS"),
         (
             MacroKind::NewType,
             "pub struct Name(String);",

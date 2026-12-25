@@ -2,10 +2,12 @@ use std::borrow::Cow;
 
 use crate::{
     InputType, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{InputErrorParts, Returned, View, from_read},
+    resolver_utils::{InputErrorParts, Reads, Returned, Shows, View, from_read, layout},
 };
 
 impl<T: InputType> InputType for Option<T> {
+    const READS: Reads<Self> = Reads::option();
+
     type RawValueType = T::RawValueType;
 
     const TYPE_REF: registry::TypeRef =
@@ -29,21 +31,14 @@ impl<T: InputType> InputType for Option<T> {
         from_read(Self::read_value(&mut value))
     }
 
+    #[inline]
     fn read_value(value: &mut Option<Value>) -> Result<Self, Box<InputErrorParts>> {
-        if is_null(value) {
-            return Ok(None);
-        }
-        match T::read_value(value) {
-            Ok(value) => Ok(Some(value)),
-            Err(error) => Err(error),
-        }
+        layout::read(value)
     }
 
+    #[inline]
     fn to_value(&self) -> crate::Result<Value> {
-        match self {
-            Some(value) => value.to_value(),
-            None => Ok(Value::Null),
-        }
+        layout::write(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -55,6 +50,8 @@ impl<T: InputType> InputType for Option<T> {
 }
 
 impl<T: OutputType> OutputType for Option<T> {
+    const SHOWS: Shows<Self> = Shows::option();
+
     const TYPE_REF: registry::TypeRef =
         registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
 
@@ -89,11 +86,6 @@ impl<T: Output> Output for Option<T> {
             None => Returned::view(View::null()),
         }
     }
-}
-
-#[inline(never)]
-fn is_null(value: &Option<Value>) -> bool {
-    matches!(value, None | Some(Value::Null))
 }
 
 #[cfg(test)]

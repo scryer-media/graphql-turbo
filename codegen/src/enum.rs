@@ -8,6 +8,7 @@ use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     entry::has_visible,
     static_desc,
+    table::table_name,
     utils::{
         GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, texts, type_name_of,
         visible_fn,
@@ -271,20 +272,36 @@ fn expand(
             }
             None => quote!(#crate_name::registry::EnumValues::Described(&[ #(#values),* ])),
         };
-        Some(static_desc::type_ref_const(
+        let desc = static_desc::Desc::new(
             &crate_name,
             [&ident.to_string(), &type_name],
             description.as_deref(),
             "Enum",
+            Some(&values),
             &[
-                ("values", values),
                 ("visible", quote!(#visible)),
                 ("inaccessible", quote!(#inaccessible)),
                 ("tags", quote!(#tags)),
                 ("requires_scopes", quote!(#requires_scopes)),
             ],
-        ))
+        );
+        let args = desc.args().filter(|_| mode == Mode::Full);
+        let Some(args) = args else {
+            return Some((desc.type_ref(&crate_name), false));
+        };
+        let this = table_name();
+        let table = quote! {
+            #[doc(hidden)]
+            const READS: #crate_name::resolver_utils::Reads<Self> = {
+                static #this: #crate_name::resolver_utils::EnumTable<#ident> =
+                    #crate_name::resolver_utils::EnumTable::new(&#this, #args, #values);
+                #crate_name::resolver_utils::Reads::values(&#this)
+            };
+        };
+        Some((table, true))
     });
+    let in_one = matches!(&static_desc, Some((_, true)));
+    let static_desc = static_desc.map(|(table, _)| table);
     if tabled && static_desc.is_none() {
         return Ok(None);
     }
@@ -343,12 +360,14 @@ fn expand(
         ))
     };
 
-    let to_value = quote! {
-        #lazily
-        fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
-            ::std::result::Result::Ok(#crate_name::resolver_utils::enum_value(*self))
+    let to_value = (mode == Mode::SchemaOnly).then(|| {
+        quote! {
+            #lazily
+            fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                ::std::result::Result::Ok(#crate_name::resolver_utils::enum_value(*self))
+            }
         }
-    };
+    });
     let (name, input, output, into_value) = match mode {
         // The name is only needed for a default, and is found in the tables.
         Mode::SchemaOnly => Default::default(),
@@ -358,28 +377,21 @@ fn expand(
                     #name
                 }
             },
+            // The table for the schema is the one for reading as well.
+            (!in_one).then(|| {
+                quote! {
+                    #[doc(hidden)]
+                    const READS: #crate_name::resolver_utils::Reads<Self> =
+                        #crate_name::resolver_utils::Reads::enumeration();
+                }
+            }),
             quote! {
-                #[inline]
-                fn parse(mut value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                    #crate_name::resolver_utils::from_read(Self::read_value(&mut value))
-                }
-
-                fn read_value(
-                    value: &mut ::std::option::Option<#crate_name::Value>,
-                ) -> ::std::result::Result<Self, ::std::boxed::Box<#crate_name::resolver_utils::InputErrorParts>> {
-                    #crate_name::resolver_utils::read_enum(value)
-                }
-
                 #lazily
-                fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
-                    ::std::option::Option::Some(self)
-                }
-            },
-            quote! {
                 fn view(&self) -> #crate_name::resolver_utils::View<'_> {
                     #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(*self))
                 }
 
+                #lazily
                 fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql> {
                     #crate_name::resolver_utils::Returned::view(
                         #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(self))

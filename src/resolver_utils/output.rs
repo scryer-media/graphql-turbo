@@ -261,6 +261,10 @@ impl<'a> View<'a> {
         Self::of(Kind::Slice(Slice::new(items)))
     }
 
+    pub(super) const fn items_at(items: Slice<'a>) -> Self {
+        Self::of(Kind::Slice(items))
+    }
+
     /// A list of what other views show.
     pub fn items(items: impl Iterator<Item = View<'a>>) -> Self {
         Self::of(Kind::Items(items.collect()))

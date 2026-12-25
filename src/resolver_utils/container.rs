@@ -30,31 +30,17 @@ use crate::{
 /// with an object is worked out from that table, and an object is only asked to
 /// do what needs its type.
 pub trait ContainerType: Send + Sync {
-    /// All there is to know of an object that only holds its fields, which
-    /// needs none of the others here.
-    #[doc(hidden)]
-    fn plain(&self) -> Option<HeldObject<'_>> {
-        None
-    }
-
     /// The object's fields.
     #[doc(hidden)]
     fn table(&self) -> &'static ObjectTable {
         const EMPTY: &ObjectTable = &ObjectTable::EMPTY;
-        match self.plain() {
-            Some(object) => object.table(),
-            None => EMPTY,
-        }
+        EMPTY
     }
 
     /// The value of a field that the object holds.
     #[doc(hidden)]
-    fn held(&self, slot: u16) -> View<'_> {
-        // Closures would be compiled for each type.
-        match self.plain() {
-            Some(object) => object.held(slot),
-            None => View::null(),
-        }
+    fn held(&self, _slot: u16) -> View<'_> {
+        View::null()
     }
 
     /// Calls a field's resolver. The executor asks the field's guard before.
@@ -112,10 +98,6 @@ pub trait ContainerType: Send + Sync {
 }
 
 impl<T: ContainerType + ?Sized> ContainerType for &T {
-    fn plain(&self) -> Option<HeldObject<'_>> {
-        T::plain(self)
-    }
-
     fn table(&self) -> &'static ObjectTable {
         T::table(self)
     }
@@ -299,7 +281,19 @@ pub struct ObjectTable {
 #[derive(Clone, Copy)]
 pub enum ObjectName {
     Static(&'static str),
+    /// The same with a `!` at the end, as the schema has it.
+    Qualified(&'static str),
     Code(fn() -> Cow<'static, str>),
+}
+
+impl ObjectName {
+    pub(super) fn get(self) -> Cow<'static, str> {
+        match self {
+            Self::Static(name) => Cow::Borrowed(name),
+            Self::Qualified(name) => Cow::Borrowed(name.strip_suffix('!').unwrap_or(name)),
+            Self::Code(name) => name(),
+        }
+    }
 }
 
 impl ObjectTable {
@@ -319,10 +313,7 @@ impl ObjectTable {
     };
 
     pub(crate) fn type_name(&self) -> Cow<'static, str> {
-        match self.name {
-            ObjectName::Static(name) => Cow::Borrowed(name),
-            ObjectName::Code(name) => name(),
-        }
+        self.name.get()
     }
 
     /// How many fields the object holds.

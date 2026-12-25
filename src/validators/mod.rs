@@ -82,7 +82,7 @@ fn refuse(
 ) -> Box<InputErrorParts> {
     let mut parts = match message {
         Message::Value(before, value, after) => {
-            InputErrorParts::about(type_name, before, value, after)
+            InputErrorParts::about(&type_name, before, value, after)
         }
         #[cfg(feature = "regex")]
         Message::Without(message) => InputErrorParts::custom(type_name, message),

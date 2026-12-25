@@ -517,7 +517,7 @@ pub struct InputErrorParts {
 }
 
 impl InputErrorParts {
-    fn new(message: String, reason: Option<usize>) -> Box<Self> {
+    pub(crate) fn new(message: String, reason: Option<usize>) -> Box<Self> {
         Box::new(Self {
             message,
             reason,
@@ -538,17 +538,21 @@ impl InputErrorParts {
     }
 
     pub(crate) fn expected_type(type_name: fn() -> Cow<'static, str>, actual: Value) -> Box<Self> {
-        expected_type(type_name, actual)
+        expected_type(&type_name(), actual)
+    }
+
+    pub(crate) fn expected(type_name: Cow<'static, str>, actual: Value) -> Box<Self> {
+        expected_type(&type_name, actual)
     }
 
     #[cfg(feature = "regex")]
     pub(crate) fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<Self> {
-        custom(type_name, msg)
+        custom(&type_name, msg)
     }
 
     /// Like [`custom`](Self::custom), for a message with `value` in the middle.
     pub(crate) fn about(
-        type_name: fn() -> Cow<'static, str>,
+        type_name: &dyn Fn() -> Cow<'static, str>,
         before: &dyn Display,
         value: &dyn Display,
         after: &dyn Display,
@@ -633,7 +637,7 @@ impl<T: InputType> InputValueError<T> {
     /// The expected input type did not match the actual input type.
     #[must_use]
     pub fn expected_type(actual: Value) -> Self {
-        Self::from_parts(expected_type(T::type_name, actual))
+        Self::from_parts(InputErrorParts::expected_type(T::type_name, actual))
     }
 
     /// A custom error message.
@@ -642,7 +646,7 @@ impl<T: InputType> InputValueError<T> {
     /// you use the `?` operator.
     #[must_use]
     pub fn custom(msg: impl Display) -> Self {
-        Self::from_parts(custom(T::type_name, &msg))
+        Self::from_parts(custom(&T::type_name, &msg))
     }
 
     /// Propagate the error message to a different type.
@@ -704,15 +708,15 @@ impl<T: InputType> InputValueError<T> {
 // they are compiled once rather than once per input type (and per message type).
 
 #[inline(never)]
-fn expected_type(type_name: fn() -> Cow<'static, str>, actual: Value) -> Box<InputErrorParts> {
-    let message = format!(r#"Expected input type "{}", found "#, type_name());
+fn expected_type(type_name: &str, actual: Value) -> Box<InputErrorParts> {
+    let message = format!(r#"Expected input type "{}", found "#, type_name);
     let mut parts = InputErrorParts::new(message, None);
     parts.show(&crate::echo(&actual), &".");
     parts
 }
 
 #[inline(never)]
-fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputErrorParts> {
+fn custom(type_name: &dyn Fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputErrorParts> {
     let mut message = format!(r#"Failed to parse "{}": "#, type_name());
     let reason = message.len();
     // A `Display` that fails leaves the message short.

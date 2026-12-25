@@ -6,7 +6,7 @@ mod field_return;
 mod fields;
 mod input;
 #[allow(unsafe_code)]
-mod layout;
+pub(crate) mod layout;
 mod list;
 mod object;
 mod output;
@@ -32,9 +32,9 @@ pub(crate) use fields::{Root, resolve_object};
 #[doc(hidden)]
 pub use input::{InputFieldValue, InputFields, input_field, input_object, input_object_value};
 pub use layout::{
-    Fields, HeldField, HeldFields, HeldObject, Options, Place, ReadField, ReadFields, Refusal,
-    from_read, held, held_field, plain, plain_coded, read_field, read_object, refusal, rejected,
-    skipped_field, write_object,
+    EnumTable, Fields, HeldField, HeldFields, HeldObject, HeldTable, Options, Place, ReadField,
+    ReadFields, ReadTable, Reads, Refusal, Shows, from_read, held, held_field, plain, plain_coded,
+    read_field, read_object, refusal, rejected, show, skipped_field, write_object,
 };
 pub(crate) use object::find_entity_params;
 #[doc(hidden)]
@@ -52,6 +52,12 @@ pub(crate) use value::INT_TOO_WIDE;
 #[cfg(feature = "resolvers")]
 pub(crate) use value::resolve_returned;
 
+/// What the macros need of `std`, whose name may be that of another crate where they
+/// are used.
+#[doc(hidden)]
+pub mod mem {
+    pub use std::mem::{MaybeUninit, align_of};
+}
 #[doc(hidden)]
 pub use crate::error::InputErrorParts;
 #[doc(hidden)]

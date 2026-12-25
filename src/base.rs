@@ -6,9 +6,10 @@ use std::{
 use graphql_turbo_value::ConstValue;
 
 use crate::{
-    Context, Error, InputValueError, InputValueResult, Value,
+    Context, Error, InputValueResult, Value,
+    error::InputErrorParts,
     registry::{self, Registry},
-    resolver_utils::{Call, ObjectTable, Output, Returned, View},
+    resolver_utils::{Call, ObjectTable, Output, Reads, Returned, Shows, View, from_read, layout},
 };
 
 #[doc(hidden)]
@@ -93,21 +94,55 @@ pub trait InputType: Send + Sync + Sized {
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.
     #[doc(hidden)]
-    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Code(
-        <Self as InputType>::create_type_info,
-    ));
+    const TYPE_REF: registry::TypeRef = match Self::READS.type_ref() {
+        Some(table) => table,
+        None => registry::TypeRef::new(&registry::TypeRefKind::Code(
+            <Self as InputType>::create_type_info,
+        )),
+    };
+
+    /// How the library reads a value of this type without code for it.
+    #[doc(hidden)]
+    const READS: Reads<Self> = Reads::UNKNOWN;
 
     /// Parse from `Value`. None represents undefined.
-    // The defaults of this method and others are for the macros, which write only
-    // what the schema needs without `resolvers`. Code by hand has to have them, or
-    // it does not compile with `resolvers`.
-    #[cfg(feature = "resolvers")]
-    fn parse(value: Option<Value>) -> InputValueResult<Self>;
-
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
-    fn parse(_value: Option<Value>) -> InputValueResult<Self> {
-        crate::resolver_utils::schema_only_input()
+    ///
+    /// This, [`to_value`](Self::to_value) and [`as_raw_value`](Self::as_raw_value)
+    /// have a default for the types of the derive macros. Another type does not
+    /// compile where it is used without them.
+    ///
+    /// ```compile_fail,E0080
+    /// use graphql_turbo::*;
+    ///
+    /// struct Number(i32);
+    ///
+    /// impl InputType for Number {
+    ///     type RawValueType = Self;
+    ///
+    ///     fn type_name() -> std::borrow::Cow<'static, str> {
+    ///         "Number".into()
+    ///     }
+    ///
+    ///     fn create_type_info(_: &mut registry::Registry) -> registry::Text {
+    ///         "Number!".into()
+    ///     }
+    /// }
+    ///
+    /// # fn main() {
+    /// Number::parse(None);
+    /// # }
+    /// ```
+    fn parse(value: Option<Value>) -> InputValueResult<Self> {
+        #[cfg(not(feature = "resolvers"))]
+        {
+            let _ = value;
+            crate::resolver_utils::schema_only_input()
+        }
+        #[cfg(feature = "resolvers")]
+        {
+            const { Self::READS.expect() }
+            from_read(layout::read(&mut { value }))
+        }
     }
 
     /// The same for a value that stays where it is, with the error that all types
@@ -127,16 +162,18 @@ pub trait InputType: Send + Sync + Sized {
     /// # Errors
     ///
     /// When there is no value for it, such as for a number that is not finite.
-    fn to_value(&self) -> crate::Result<Value>;
+    fn to_value(&self) -> crate::Result<Value> {
+        const { Self::READS.expect() }
+        layout::write(self)
+    }
 
     /// Returns a reference to the raw value.
-    #[cfg(feature = "resolvers")]
-    fn as_raw_value(&self) -> Option<&Self::RawValueType>;
-
-    #[cfg(not(feature = "resolvers"))]
-    #[allow(missing_docs)]
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
-        None
+        #[cfg(feature = "resolvers")]
+        const {
+            Self::READS.expect()
+        }
+        Self::READS.raw(self)
     }
 }
 
@@ -164,9 +201,16 @@ pub trait OutputType: Output {
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.
     #[doc(hidden)]
-    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Code(
-        <Self as OutputType>::create_type_info,
-    ));
+    const TYPE_REF: registry::TypeRef = match Self::SHOWS.type_ref() {
+        Some(table) => table,
+        None => registry::TypeRef::new(&registry::TypeRefKind::Code(
+            <Self as OutputType>::create_type_info,
+        )),
+    };
+
+    /// How the library gets to the view of a value without code for this type.
+    #[doc(hidden)]
+    const SHOWS: Shows<Self> = Shows::UNKNOWN;
 }
 
 impl<T: Output + ?Sized> Output for &T {
@@ -246,6 +290,8 @@ impl<T: OutputType, E: Into<Error> + Send + Sync + Clone> Output for Result<T, E
 }
 
 impl<T: OutputType + ?Sized> OutputType for &T {
+    const SHOWS: Shows<Self> = Shows::reference();
+
     const TYPE_REF: registry::TypeRef = T::TYPE_REF;
 
     fn type_name() -> Cow<'static, str> {
@@ -307,6 +353,8 @@ pub trait InputObjectType: InputType {}
 pub trait OneofObjectType: InputObjectType {}
 
 impl<T: OutputType + ?Sized> OutputType for Box<T> {
+    const SHOWS: Shows<Self> = Shows::boxed();
+
     const TYPE_REF: registry::TypeRef = T::TYPE_REF;
 
     fn type_name() -> Cow<'static, str> {
@@ -323,6 +371,8 @@ impl<T: OutputType + ?Sized> OutputType for Box<T> {
 }
 
 impl<T: InputType> InputType for Box<T> {
+    const READS: Reads<Self> = Reads::boxed();
+
     type RawValueType = T::RawValueType;
 
     const TYPE_REF: registry::TypeRef = T::TYPE_REF;
@@ -340,13 +390,15 @@ impl<T: InputType> InputType for Box<T> {
     }
 
     fn parse(value: Option<ConstValue>) -> InputValueResult<Self> {
-        T::parse(value)
-            .map(Box::new)
-            .map_err(InputValueError::propagate)
+        from_read(layout::read(&mut { value }))
+    }
+
+    fn read_value(value: &mut Option<Value>) -> Result<Self, Box<InputErrorParts>> {
+        layout::read(value)
     }
 
     fn to_value(&self) -> crate::Result<ConstValue> {
-        T::to_value(&self)
+        T::to_value(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -355,6 +407,8 @@ impl<T: InputType> InputType for Box<T> {
 }
 
 impl<T: OutputType + ?Sized> OutputType for Arc<T> {
+    const SHOWS: Shows<Self> = Shows::shared();
+
     const TYPE_REF: registry::TypeRef = T::TYPE_REF;
 
     fn type_name() -> Cow<'static, str> {
@@ -371,7 +425,11 @@ impl<T: OutputType + ?Sized> OutputType for Arc<T> {
 }
 
 impl<T: InputType> InputType for Arc<T> {
+    const READS: Reads<Self> = Reads::shared();
+
     type RawValueType = T::RawValueType;
+
+    const TYPE_REF: registry::TypeRef = T::TYPE_REF;
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
@@ -386,13 +444,15 @@ impl<T: InputType> InputType for Arc<T> {
     }
 
     fn parse(value: Option<ConstValue>) -> InputValueResult<Self> {
-        T::parse(value)
-            .map(Arc::new)
-            .map_err(InputValueError::propagate)
+        from_read(layout::read(&mut { value }))
+    }
+
+    fn read_value(value: &mut Option<Value>) -> Result<Self, Box<InputErrorParts>> {
+        layout::read(value)
     }
 
     fn to_value(&self) -> crate::Result<ConstValue> {
-        T::to_value(&self)
+        T::to_value(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {

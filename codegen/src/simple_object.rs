@@ -410,6 +410,30 @@ fn expand(
     if tabled && static_desc.is_none() {
         return Ok(None);
     }
+    let one_table = tabled
+        && table.is_plain()
+        && !empty_description
+        && !(object_args.complex || object_args.serial)
+        && object_args.concretes.is_empty()
+        && object_args.generics.params.is_empty();
+    let shows = if one_table {
+        static_desc::object_desc(
+            &crate_name,
+            [&ident.to_string(), &type_name],
+            static_desc::doc_literal(&object_args.attrs)
+                .unwrap_or_default()
+                .as_deref(),
+            &object,
+            &TokenStream::new(),
+            None,
+        )
+        .and_then(|desc| table.shows(object_args.internal, ident, &desc))
+    } else {
+        None
+    };
+    let shown = shows.is_some();
+    // The library finds the table for the schema in that one.
+    let static_desc = shows.or(static_desc);
     let type_ref = static_desc::object_ref(&crate_name);
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
         quote! {
@@ -433,17 +457,20 @@ fn expand(
         }
     });
 
-    let held_fields = table.fields(
-        object_args.internal,
-        [
-            quote!(#impl_generics),
-            quote!(#ident #ty_generics),
-            where_self(
-                where_clause,
-                (!object_args.concretes.is_empty()).then(|| quote!(#crate_name::OutputType)),
-            ),
-        ],
-    );
+    let held_fields = (!shown).then(|| {
+        table.fields(
+            object_args.internal,
+            [
+                quote!(#impl_generics),
+                quote!(#ident #ty_generics),
+                where_self(
+                    where_clause,
+                    (!object_args.concretes.is_empty()).then(|| quote!(#crate_name::OutputType)),
+                ),
+            ],
+        )
+    });
+    let held_fields = held_fields.flatten();
     let expanded = if object_args.concretes.is_empty() {
         let as_any = as_any(!object_args.generics.params.is_empty());
         let impls = ObjectImpl {
@@ -456,6 +483,7 @@ fn expand(
             complex: object_args.complex,
             is_dyn: false,
             tabled,
+            shown,
             methods: quote!(#as_any),
         }
         .generate(&table);
@@ -605,6 +633,7 @@ fn expand(
                 complex: object_args.complex,
                 is_dyn: false,
                 tabled: desc.is_some(),
+                shown: false,
                 methods: quote!(#as_any),
             }
             .generate(&table);

@@ -73,6 +73,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         complex: false,
         is_dyn: false,
         tabled: false,
+        shown: false,
         methods: TokenStream::new(),
     }
     .generate(&table);

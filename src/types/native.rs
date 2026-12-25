@@ -76,7 +76,7 @@ pub(crate) fn unreadable<N: NativeScalar, T: InputType>(
     value: &Value,
 ) -> InputValueError<T> {
     InputValueError::from_parts(InputErrorParts::about(
-        T::type_name,
+        &T::type_name,
         &format_args!("{why} in "),
         &crate::echo(value),
         &format_args!(", expected {}", N::EXPECTED),
@@ -121,6 +121,9 @@ macro_rules! native_scalar {
         }
 
         impl $crate::OutputType for $ty {
+            const SHOWS: $crate::resolver_utils::Shows<Self> =
+                $crate::resolver_utils::Shows::coded();
+
             fn type_name() -> ::std::borrow::Cow<'static, str> {
                 ::std::borrow::Cow::Borrowed(<$native as $crate::types::NativeScalar>::NAME)
             }

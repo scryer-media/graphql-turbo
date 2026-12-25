@@ -163,60 +163,112 @@ pub fn type_ref(crate_name: &syn::Path, ty: &TokenStream, input: bool) -> TokenS
     }
 }
 
-/// The constant pointing at a type's table: a static declared inside the
-/// constant, so it needs no name of its own in the module.
-///
-/// `kind` is the variant of `TypeDescKind`, and `parts` those of its struct. Most
-/// types have nothing but fields, and a call with them is much less for the compiler
-/// to look at than the nested structs.
-pub fn type_ref_const(
-    crate_name: &syn::Path,
-    [rust_name, name]: [&str; 2],
-    description: Option<&str>,
-    kind: &str,
-    parts: &[(&str, TokenStream)],
-) -> TokenStream {
-    let rust_name = quote!(::std::concat!(::std::module_path!(), "::", #rust_name));
-    let qualified = format!("{name}!");
-    let set: Vec<_> = parts
-        .iter()
-        .filter(|(_, value)| !is_default(value))
-        .collect();
-    let short = match kind {
-        "Object" => Some("object"),
-        "InputObject" => Some("input_object"),
-        "Enum" => Some("enum_type"),
-        _ => None,
-    };
-    let desc = match (short, &*set) {
-        (Some(short), [("fields" | "values", fields)]) if description != Some("") => {
-            let short = Ident::new(short, Span::call_site());
-            let description = description.unwrap_or_default();
-            quote! {
-                #crate_name::registry::TypeDesc::#short(#rust_name, #qualified, #description, #fields)
-            }
+/// What a table says of a type.
+pub struct Desc {
+    /// The variant of `TypeDescKind`.
+    kind: &'static str,
+    rust_name: TokenStream,
+    qualified: String,
+    description: Option<String>,
+    /// What the fields or the values are, if it has any.
+    fields: Option<TokenStream>,
+    /// What else there is. Most types have nothing but fields.
+    more: Option<TokenStream>,
+}
+
+impl Desc {
+    /// `parts` are those of the struct for this kind of type.
+    pub fn new(
+        crate_name: &syn::Path,
+        [rust_name, name]: [&str; 2],
+        description: Option<&str>,
+        kind: &'static str,
+        fields: Option<&TokenStream>,
+        parts: &[(&str, TokenStream)],
+    ) -> Self {
+        let all_default = parts.iter().all(|(_, value)| is_default(value));
+        let of = Ident::new(&format!("{kind}Desc"), Span::call_site());
+        let entry = entry(quote!(#crate_name::registry::#of), parts);
+        Self {
+            kind,
+            rust_name: quote!(::std::concat!(::std::module_path!(), "::", #rust_name)),
+            qualified: format!("{name}!"),
+            description: description.map(str::to_owned),
+            fields: fields.cloned(),
+            more: (fields.is_none() || !all_default).then_some(entry),
         }
-        _ => {
-            let description = opt_str(description);
-            let of = Ident::new(&format!("{kind}Desc"), Span::call_site());
-            let kind = Ident::new(kind, Span::call_site());
-            let entry = entry(quote!(#crate_name::registry::#of), parts);
-            quote! {
-                #crate_name::registry::TypeRefKind::Desc(#crate_name::registry::TypeDesc {
-                    rust_typename: #rust_name,
-                    qualified: #qualified,
-                    description: #description,
-                    kind: #crate_name::registry::TypeDescKind::#kind(#entry),
-                })
-            }
-        }
-    };
-    quote! {
-        #[doc(hidden)]
-        const TYPE_REF: #crate_name::registry::TypeRef = {
-            static DESC: #crate_name::registry::TypeRefKind = #desc;
-            #crate_name::registry::TypeRef::new(&DESC)
+    }
+
+    /// The first arguments of what makes a table, `None` if it is not for this.
+    pub fn args(&self) -> Option<TokenStream> {
+        let Self {
+            rust_name,
+            qualified,
+            more,
+            ..
+        } = self;
+        let description = self.description.as_deref();
+        let more = match more {
+            Some(more) => quote!(::std::option::Option::Some(const { &#more })),
+            None => opt_str(None),
         };
+        let is_there = description != Some("");
+        let description = description.unwrap_or_default();
+        is_there.then(|| quote!(#rust_name, #qualified, #description, #more))
+    }
+
+    /// The constant pointing at a type's table: a static declared inside the
+    /// constant, so it needs no name of its own in the module.
+    pub fn type_ref(&self, crate_name: &syn::Path) -> TokenStream {
+        let Self {
+            kind,
+            rust_name,
+            qualified,
+            description,
+            fields,
+            more,
+        } = self;
+        let short = match *kind {
+            "Object" => "object",
+            "InputObject" => "input_object",
+            _ => "enum_type",
+        };
+        let short = Ident::new(short, Span::call_site());
+        let kind = Ident::new(kind, Span::call_site());
+        let desc = match (fields, more, description.as_deref()) {
+            (Some(fields), None, description) if description != Some("") => {
+                let description = description.unwrap_or_default();
+                quote! {
+                    #crate_name::registry::TypeDesc::#short(#rust_name, #qualified, #description, #fields)
+                }
+            }
+            (fields, more, description) => {
+                let description = opt_str(description);
+                let of = Ident::new(&format!("{kind}Desc"), Span::call_site());
+                let kind = match (fields, more) {
+                    (Some(fields), Some(more)) => quote!(#kind(#fields, &#more)),
+                    (Some(fields), None) => {
+                        quote!(#kind(#fields, &#crate_name::registry::#of::DEFAULT))
+                    }
+                    (None, more) => quote!(#kind(#more)),
+                };
+                quote! {
+                    #crate_name::registry::TypeRefKind::Desc(#crate_name::registry::TypeDesc {
+                        rust_typename: #rust_name,
+                        qualified: #qualified,
+                        description: #description,
+                        kind: #crate_name::registry::TypeDescKind::#kind,
+                    })
+                }
+            }
+        };
+        quote! {
+            #[doc(hidden)]
+            const TYPE_REF: #crate_name::registry::TypeRef = {
+                static DESC: #crate_name::registry::TypeRefKind = #desc;
+                #crate_name::registry::TypeRef::new(&DESC)
+            };
+        }
     }
 }
 
@@ -456,6 +508,19 @@ pub fn object(
     fields: &TokenStream,
     complex: Option<TokenStream>,
 ) -> Option<TokenStream> {
+    let desc = object_desc(crate_name, names, description, object, fields, complex)?;
+    Some(desc.type_ref(crate_name))
+}
+
+/// What its table has.
+pub fn object_desc(
+    crate_name: &syn::Path,
+    names: [&str; 2],
+    description: Option<&str>,
+    object: &Object<'_>,
+    fields: &TokenStream,
+    complex: Option<TokenStream>,
+) -> Option<Desc> {
     let Object {
         cache_control: cc,
         extends,
@@ -479,13 +544,13 @@ pub fn object(
     let vis = visible(vis)?;
     let tags = str_slice(tags);
     let requires_scopes = str_slice(requires_scopes);
-    Some(type_ref_const(
+    Some(Desc::new(
         crate_name,
         names,
         description,
         "Object",
+        Some(fields),
         &[
-            ("fields", quote!(#fields)),
             ("complex", complex),
             ("cache_control", cc),
             ("extends", quote!(#extends)),
@@ -527,15 +592,26 @@ pub fn input_object(
     object: &InputObject<'_>,
     fields: &TokenStream,
 ) -> Option<TokenStream> {
+    let desc = input_object_desc(crate_name, names, object, fields)?;
+    Some(desc.type_ref(crate_name))
+}
+
+/// What its table has.
+pub fn input_object_desc(
+    crate_name: &syn::Path,
+    names: [&str; 2],
+    object: &InputObject<'_>,
+    fields: &TokenStream,
+) -> Option<Desc> {
     let description = doc_literal(object.attrs).ok()?;
     let (oneof, inaccessible) = (object.oneof, object.inaccessible);
-    Some(type_ref_const(
+    Some(Desc::new(
         crate_name,
         names,
         description.as_deref(),
         "InputObject",
+        Some(fields),
         &[
-            ("fields", quote!(#fields)),
             ("oneof", quote!(#oneof)),
             ("visible", visible(object.visible)?),
             ("inaccessible", quote!(#inaccessible)),

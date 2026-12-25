@@ -1,12 +1,14 @@
 use std::borrow::Cow;
 
-use super::{for_each_item, list_qualified_type_name, list_type_info, list_type_name, list_value};
+use super::{list_qualified_type_name, list_type_info, list_type_name};
 use crate::{
     InputType, InputValueResult, Output, OutputType, Value, registry,
-    resolver_utils::{InputErrorParts, View, from_read},
+    resolver_utils::{InputErrorParts, Reads, Shows, View, from_read, layout},
 };
 
 impl<T: InputType> InputType for Vec<T> {
+    const READS: Reads<Self> = Reads::vec();
+
     type RawValueType = Self;
 
     const TYPE_REF: registry::TypeRef =
@@ -29,23 +31,14 @@ impl<T: InputType> InputType for Vec<T> {
         from_read(Self::read_value(&mut value))
     }
 
+    #[inline]
     fn read_value(value: &mut Option<Value>) -> Result<Self, Box<InputErrorParts>> {
-        let mut items = Self::new();
-        let mut each = |value: &mut Option<Value>| match T::read_value(value) {
-            Ok(item) => {
-                items.push(item);
-                None
-            }
-            Err(error) => Some(error),
-        };
-        match for_each_item(value, Self::type_name, T::type_name, &mut each) {
-            None => Ok(items),
-            Some(error) => Err(error),
-        }
+        layout::read(value)
     }
 
+    #[inline]
     fn to_value(&self) -> crate::Result<Value> {
-        list_value(self)
+        layout::write(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -54,6 +47,8 @@ impl<T: InputType> InputType for Vec<T> {
 }
 
 impl<T: OutputType> OutputType for Vec<T> {
+    const SHOWS: Shows<Self> = Shows::vec();
+
     const TYPE_REF: registry::TypeRef =
         registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
 

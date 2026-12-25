@@ -10,7 +10,7 @@ use quote::{ToTokens, format_ident, quote};
 use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
 
 use crate::{
-    Mode,
+    Mode, static_desc,
     utils::{Text, mentions},
     validators::{Check, Validators},
 };
@@ -261,6 +261,36 @@ impl Table {
             && self.batches.is_empty()
             && self.parts.is_empty()
             && self.flattened.is_empty()
+    }
+
+    /// Whether the library can do all there is to do with such an object.
+    pub fn is_plain(&self) -> bool {
+        self.mode == Mode::Full
+            && !self.held.is_empty()
+            && self.only_holds()
+            && self.held.iter().all(|slot| slot.guard.is_none())
+    }
+
+    /// What `OutputType` has for an object that is described with its fields, in one
+    /// table. `None` if that cannot be a static.
+    pub fn shows(
+        &self,
+        internal: bool,
+        ident: &Ident,
+        desc: &static_desc::Desc,
+    ) -> Option<TokenStream> {
+        let desc = desc.args()?;
+        let entries = self.held.iter().map(|slot| &slot.body);
+        let entries = quote!(#(#entries),*);
+        (!static_desc::mentions_self(&entries)).then(|| {
+            one_table(
+                &self.crate_name,
+                internal,
+                ["SHOWS", "Shows", "HeldTable", "__held_fields"],
+                [ident, &desc, &entries],
+                self.held.len(),
+            )
+        })
     }
 
     /// The impl of `HeldFields` with their table, for an `impl` with this header.
@@ -712,6 +742,39 @@ pub fn fields_impl(
     }
 }
 
+/// How a table of fields that is for the schema as well is called where it is made.
+/// The user's code in there cannot mean it.
+pub fn table_name() -> Ident {
+    Ident::new("__GQL_TABLE", Span::call_site())
+}
+
+/// A constant with the one table of a type, whose fields and what the schema says of
+/// it are in the same static. The compiler checks and evaluates each constant and each
+/// function by itself, so this is less for it to do than several with a part each.
+pub fn one_table(
+    crate_name: &syn::Path,
+    internal: bool,
+    [constant, holder, table, make]: [&str; 4],
+    [ident, desc, entries]: [&dyn ToTokens; 3],
+    count: usize,
+) -> TokenStream {
+    let word = |word| Ident::new(word, Span::call_site());
+    let (constant, holder, table, make) = (word(constant), word(holder), word(table), word(make));
+    let this = table_name();
+    let count = Literal::usize_unsuffixed(count);
+    // Another crate is not asked about the `unsafe` in a macro of the library.
+    let allow = internal.then(|| quote!(#[allow(unsafe_code)]));
+    quote! {
+        #[doc(hidden)]
+        #allow
+        const #constant: #crate_name::resolver_utils::#holder<Self> = {
+            static #this: #crate_name::resolver_utils::#table<#ident, #count> =
+                #crate_name::#make!(@table #this #ident [#desc] #entries);
+            #crate_name::resolver_utils::#holder::object(&#this)
+        };
+    }
+}
+
 /// The where clause with a bound on `Self` more, for the types that have the trait
 /// only for some parameters.
 pub fn where_self(clause: Option<&syn::WhereClause>, bound: Option<TokenStream>) -> TokenStream {
@@ -788,6 +851,8 @@ pub struct ObjectImpl<'a> {
     pub is_dyn: bool,
     /// Whether the type has a table in its `TYPE_REF`.
     pub tabled: bool,
+    /// Whether that has its fields in it.
+    pub shown: bool,
     /// More methods of `ContainerType`.
     pub methods: TokenStream,
 }
@@ -805,6 +870,7 @@ impl ObjectImpl<'_> {
             complex,
             is_dyn,
             tabled,
+            shown,
             methods,
         } = self;
         if table.mode == Mode::SchemaOnly {
@@ -816,28 +882,21 @@ impl ObjectImpl<'_> {
             };
         }
         // Most objects only hold their fields, and the library knows all of that.
-        let plain = !(*serial || *complex || *is_dyn || !methods.is_empty())
-            && !table.held.is_empty()
-            && table.only_holds()
-            && table.held.iter().all(|slot| slot.guard.is_none());
+        let plain = !(*serial || *complex || *is_dyn || !methods.is_empty()) && table.is_plain();
         if plain {
-            let plain = if *tabled {
-                quote!(#crate_name::resolver_utils::plain(self))
+            let view = if *shown {
+                quote!(#crate_name::resolver_utils::show(self))
+            } else if *tabled {
+                quote!(#crate_name::resolver_utils::View::plain(#crate_name::resolver_utils::plain(self)))
             } else {
-                quote!(#crate_name::resolver_utils::plain_coded(self))
+                quote!(#crate_name::resolver_utils::View::plain(#crate_name::resolver_utils::plain_coded(self)))
             };
-            let lazily = crate::static_desc::lazily();
+            let lazily = static_desc::lazily();
             return quote! {
-                impl #generics #crate_name::resolver_utils::ContainerType for #ty #where_clause {
-                    #lazily
-                    fn plain(&self) -> ::std::option::Option<#crate_name::resolver_utils::HeldObject<'_>> {
-                        ::std::option::Option::Some(#plain)
-                    }
-                }
-
                 impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {
+                    #lazily
                     fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                        #crate_name::resolver_utils::View::plain(#plain)
+                        #view
                     }
                 }
 

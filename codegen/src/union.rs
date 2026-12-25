@@ -189,18 +189,22 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
         let description = static_desc::doc_literal(&union_args.attrs).ok()?;
         let visible = static_desc::visible(&union_args.visible)?;
         let tags = static_desc::str_slice(&union_args.tags);
-        Some(static_desc::type_ref_const(
-            &crate_name,
-            [&ident.to_string(), &type_name],
-            description.as_deref(),
-            "Union",
-            &[
-                ("possible_types", quote!(&[ #(#members),* ])),
-                ("visible", quote!(#visible)),
-                ("inaccessible", quote!(#inaccessible)),
-                ("tags", quote!(#tags)),
-            ],
-        ))
+        Some(
+            static_desc::Desc::new(
+                &crate_name,
+                [&ident.to_string(), &type_name],
+                description.as_deref(),
+                "Union",
+                None,
+                &[
+                    ("possible_types", quote!(&[ #(#members),* ])),
+                    ("visible", quote!(#visible)),
+                    ("inaccessible", quote!(#inaccessible)),
+                    ("tags", quote!(#tags)),
+                ],
+            )
+            .type_ref(&crate_name),
+        )
     })
     .flatten();
 
