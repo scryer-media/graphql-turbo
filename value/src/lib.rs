@@ -16,6 +16,8 @@ mod deserializer;
 #[allow(unsafe_code)]
 mod escape;
 mod extensions;
+#[cfg(feature = "json")]
+mod finite;
 pub mod hash;
 #[cfg(feature = "json")]
 pub mod json;

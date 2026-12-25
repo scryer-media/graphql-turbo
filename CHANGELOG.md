@@ -547,7 +547,9 @@ What a crate that uses the library has to change:
   `value!` fail for one, and `JsonWriter::float` returns a `Result`.
 - `CursorType::encode_cursor` and `write_cursor` return a `Result`, and a cursor
   that cannot be written, such as an `OpaqueCursor` of a value that has no JSON, is
-  an error at its field. It was an empty cursor.
+  an error at its field. It was an empty cursor. An `OpaqueCursor` with a float in
+  it that is infinite or not a number is such an error too. It had `null` for the
+  float, which failed when the cursor came back.
 - `InputType::to_value` returns a `Result`. A default that has no value is
   `SchemaError::InvalidDefault`, and an argument of a directive that has none is
   `SchemaError::InvalidDirectiveArgument`; both were `null`. The `apply` of a

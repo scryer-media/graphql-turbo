@@ -40,7 +40,7 @@ pub enum ErrorKind {
     /// missing, or a string is where a number should be.
     Structure,
     /// The value cannot be written as JSON: for example a map has keys that are
-    /// neither strings nor numbers.
+    /// neither strings nor numbers, or a cursor has a float that is not finite.
     Unwritable,
 }
 
@@ -251,9 +251,13 @@ pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     engine::to_vec(value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
-/// Appends the JSON of any value. After an error there may be a part of it.
+/// Appends the JSON of any value. A float that is not finite is an error, as in
+/// [`to_value`](crate::to_value). After an error there may be a part of the JSON.
 #[doc(hidden)]
-pub fn write<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> {
+pub fn write_finite<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> {
+    if !crate::finite::is_finite(value) {
+        return Err(Error::new(ErrorKind::Unwritable));
+    }
     engine::to_writer(out, value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 

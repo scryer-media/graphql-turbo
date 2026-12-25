@@ -219,7 +219,10 @@ impl CursorType for uuid::Uuid {
     }
 }
 
-/// A opaque cursor that encode/decode the value to base64
+/// An opaque cursor, which has the JSON of a value as base64.
+///
+/// A value without JSON is an error when the cursor is encoded: for example a
+/// float in it that is infinite or not a number, which would not be read back.
 pub struct OpaqueCursor<T>(pub T);
 
 impl<T> Deref for OpaqueCursor<T> {
@@ -268,7 +271,8 @@ where
     }
 
     fn encode_cursor(&self) -> Result<String> {
-        let json = json::to_vec(&self.0).map_err(|err| no_json("A cursor", err))?;
+        let mut json = Vec::new();
+        json::write_finite(&mut json, &self.0).map_err(|err| no_json("A cursor", err))?;
         Ok(URL_SAFE_NO_PAD.encode_to_string(json))
     }
 
@@ -278,7 +282,7 @@ where
         let start = out.len();
         // The JSON is made where the text goes, as both libraries are quickest at
         // writing to a `Vec`, and then moves out of its way.
-        if let Err(err) = json::write(out, &self.0) {
+        if let Err(err) = json::write_finite(out, &self.0) {
             out.truncate(start - 1);
             return Err(no_json("A cursor", err));
         }
@@ -448,5 +452,50 @@ mod tests {
         out.raw("[");
         assert!(cursor.write_cursor(&mut out).is_err());
         assert_eq!(out.finish().to_string(), "[");
+    }
+
+    #[test]
+    fn a_float_that_is_not_finite_is_no_cursor() {
+        #[derive(Serialize, Deserialize)]
+        struct Tuple(u8, f32);
+        #[derive(Serialize, Deserialize)]
+        enum Place {
+            Of(f64),
+            Between(f64, Option<f64>),
+            Named { at: Vec<f64> },
+        }
+
+        #[track_caller]
+        fn refused<T: Serialize + DeserializeOwned>(value: T) {
+            let cursor = OpaqueCursor(value);
+            let err = cursor.encode_cursor().unwrap_err();
+            assert_eq!(err.message, "A cursor cannot represent the value.");
+            let source = err.source::<json::Error>().unwrap();
+            assert_eq!(source.kind(), json::ErrorKind::Unwritable);
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            assert!(cursor.write_cursor(&mut out).is_err());
+            assert_eq!(out.finish().to_string(), "[");
+        }
+
+        for float in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            refused(float);
+            refused(Position {
+                id: 1,
+                score: float,
+                name: String::new(),
+            });
+            refused(Tuple(1, float as f32));
+            refused(Some((1, [0.0, float])));
+            refused(std::collections::BTreeMap::from(
+                [("a", float)].map(|(k, v)| (k.to_string(), v)),
+            ));
+            refused(Place::Of(float));
+            refused(Place::Between(0.0, Some(float)));
+            refused(Place::Named { at: vec![float] });
+        }
+        for place in [Place::Of(1.5), Place::Between(0.0, None)] {
+            assert!(OpaqueCursor(place).encode_cursor().is_ok());
+        }
     }
 }
