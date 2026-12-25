@@ -16,6 +16,7 @@ use super::{
     COUNTS, SCRATCH, Step, WRAPPER, at, cargo, clear,
     kinds::{self, KINDS},
     root, run,
+    wide::ALL,
 };
 
 const PACKAGE: &str = "compile-shapes";
@@ -231,6 +232,38 @@ pub fn report(only: Option<&str>) -> Step {
             difference(source, resolvers, &manifest, &scratch).map(|all| all / kinds::COUNT as f64)
         });
         println!("{name:<52} {:>7.2} {:>7.2}", full?, schema?);
+    }
+    println!(
+        "\nthe same by size: for each field or argument, and for each one more than in the size \
+         before\n"
+    );
+    for wide in ALL {
+        if only.is_some_and(|only| !wide.name().contains(only)) {
+            continue;
+        }
+        let mut before = None;
+        for size in wide.sizes().iter().copied() {
+            let source = |with| wide.source(size, with);
+            let [full, schema] = [true, false].map(|resolvers| {
+                difference(source, resolvers, &manifest, &scratch)
+                    .map(|all| all / wide.count() as f64)
+            });
+            let all = [full?, schema?];
+            let mut line = format!("{:<40} {size:>3}", wide.name());
+            for (at, all) in all.into_iter().enumerate() {
+                write!(line, "   {:>6.2}", all / size as f64).map_err(|it| it.to_string())?;
+                match before {
+                    Some((old, less)) => {
+                        let less: [f64; 2] = less;
+                        write!(line, " {:>6.2}", (all - less[at]) / (size - old) as f64)
+                    }
+                    None => write!(line, " {:>6}", ""),
+                }
+                .map_err(|it| it.to_string())?;
+            }
+            println!("{line}");
+            before = Some((size, all));
+        }
     }
     clear(&scratch)
 }

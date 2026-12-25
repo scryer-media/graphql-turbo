@@ -3,7 +3,7 @@
 //! directives, flattened fields, docs from `include_str!` and the like) keeps
 //! its generated `create_type_info`.
 
-use proc_macro2::{Group, Span, TokenStream, TokenTree};
+use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::Ident;
 
@@ -456,25 +456,22 @@ const DEFAULT: char = '\u{1}';
 /// How many types the tuples may have that the library has a list of types for.
 pub const MOST_IN_TUPLE: usize = 16;
 
-/// How many types all of the tuples may have that the library joins.
-const MOST_JOINED: usize = 64;
-
 /// `(A, B,)`, if the library has something for that many. For more than there are in a
-/// tuple it is `(Both<(A, B,), (C,)>)`, which is always in parentheses: the macros of the
-/// library take all that is in them.
+/// tuple it is `(Joined<3, (A,), (B, C,)>)`, which is always in parentheses: the macros of
+/// the library take all that is in them.
 fn tuple(crate_name: &syn::Path, items: &[impl ToTokens]) -> Option<TokenStream> {
-    if !(1..=MOST_JOINED).contains(&items.len()) {
-        return None;
-    }
     let mut groups = items.rchunks(MOST_IN_TUPLE);
-    let last = groups.next().map(|items| quote!(( #(#items,)* )))?;
+    let last = groups.next()?;
+    let mut count = last.len();
+    let last = quote!(( #(#last,)* ));
     if items.len() <= MOST_IN_TUPLE {
         return Some(last);
     }
-    let all = groups.fold(
-        last,
-        |rest, items| quote!(#crate_name::registry::Both<( #(#items,)* ), #rest>),
-    );
+    let all = groups.fold(last, |rest, items| {
+        count += items.len();
+        let count = Literal::usize_unsuffixed(count);
+        quote!(#crate_name::registry::Joined<#count, ( #(#items,)* ), #rest>)
+    });
     Some(quote!((#all)))
 }
 

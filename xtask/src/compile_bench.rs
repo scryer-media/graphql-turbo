@@ -8,6 +8,7 @@ mod kinds;
 mod profile;
 mod schema;
 mod shapes;
+mod wide;
 
 use std::{
     env,

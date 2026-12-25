@@ -16,6 +16,8 @@
 //! type's reference. Every other type keeps a function pointer to its own
 //! `create_type_info`.
 
+use std::marker::PhantomData;
+
 use crate::{
     InputType, OutputType,
     resolver_utils::{
@@ -530,40 +532,30 @@ macro_rules! types {
 // The macros know how many there are at most.
 types!(A B C D E F G H I J K L M N O P);
 
-/// More types, or values, than there are in the longest of these tuples: `A` is such a
-/// tuple.
+/// More values than there are in the longest of these tuples: `A` is such a tuple.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct Both<A, B>(pub A, pub B);
 
-impl<A: OutputTypes, B: OutputTypes> OutputTypes for Both<A, B> {
-    const LIST: &'static [TypeRef] = first_of(
-        const { &joined(A::LIST, B::LIST) },
-        A::LIST.len() + B::LIST.len(),
-    );
+/// The same for types, of which there are `N` in both.
+#[doc(hidden)]
+pub struct Joined<const N: usize, A, B>(PhantomData<(A, B)>);
+
+impl<const N: usize, A: OutputTypes, B: OutputTypes> OutputTypes for Joined<N, A, B> {
+    const LIST: &'static [TypeRef] = &joined::<N>(A::LIST, B::LIST);
 }
 
-impl<A: InputTypes, B: InputTypes> InputTypes for Both<A, B> {
-    const LIST: &'static [TypeRef] = first_of(
-        const { &joined(A::LIST, B::LIST) },
-        A::LIST.len() + B::LIST.len(),
-    );
+impl<const N: usize, A: InputTypes, B: InputTypes> InputTypes for Joined<N, A, B> {
+    const LIST: &'static [TypeRef] = &joined::<N>(A::LIST, B::LIST);
 }
 
-/// How many types there are at most. The macros know it too.
-const MOST_JOINED: usize = 64;
-
-/// These types, and after them what does not count.
-const fn joined(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef; MOST_JOINED] {
-    let mut all = [first[0]; MOST_JOINED];
+const fn joined<const N: usize>(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef; N] {
+    let mut all = [first[0]; N];
     let (start, rest) = all.split_at_mut(first.len());
     start.copy_from_slice(first);
-    rest.split_at_mut(then.len()).0.copy_from_slice(then);
+    // It is an error of the compiler if there are not as many.
+    rest.copy_from_slice(then);
     all
-}
-
-const fn first_of(all: &'static [TypeRef; MOST_JOINED], count: usize) -> &'static [TypeRef] {
-    all.split_at(count).0
 }
 
 /// Fields or arguments, with the parts that all of them have next to each other: the
