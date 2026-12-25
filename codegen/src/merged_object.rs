@@ -1,8 +1,7 @@
 use crate::attrs::Data;
-use proc_macro2::Span;
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, LitInt};
+use syn::Error;
 
 use crate::{
     Mode,
@@ -12,8 +11,8 @@ use crate::{
     static_desc,
     table::{ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
-        visible_fn,
+        GeneratorResult, description, gen_directive_calls, get_crate_path, member, texts,
+        type_name_of, visible_fn,
     },
 };
 
@@ -59,9 +58,9 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     // The members are parts of the object, the last one first: of two fields with
     // one name the later one counts, as in the schema.
     let mut table = Table::new(&crate_name, mode);
-    for number in (0..types.len()).rev() {
-        let number = LitInt::new(&number.to_string(), Span::call_site());
-        table.part(quote!(&self.#number));
+    for (number, field) in s.fields.iter().enumerate().rev() {
+        let member = member(&field.ident, number);
+        table.part(quote!(&self.#member));
     }
     let name = object_name(&crate_name, object_args.name_type, &type_name);
     let impls = ObjectImpl {

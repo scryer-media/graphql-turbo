@@ -455,6 +455,14 @@ pub fn visible_fn(visible: &Option<Visible>) -> TokenStream {
     }
 }
 
+/// What a field is called after a `.`.
+pub fn member(ident: &Option<Ident>, number: usize) -> TokenStream {
+    match ident {
+        Some(ident) => ident.to_token_stream(),
+        None => Literal::usize_unsuffixed(number).to_token_stream(),
+    }
+}
+
 /// Whether tokens mention a name.
 pub fn mentions(tokens: TokenStream, name: &Ident) -> bool {
     tokens.into_iter().any(|token| match token {

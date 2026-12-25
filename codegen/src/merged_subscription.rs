@@ -8,7 +8,7 @@ use crate::{
     code::code,
     entry::Object,
     static_desc,
-    utils::{GeneratorResult, description, get_crate_path, type_name_of, visible_fn},
+    utils::{GeneratorResult, description, get_crate_path, member, type_name_of, visible_fn},
 };
 
 pub fn generate(
@@ -41,11 +41,11 @@ pub fn generate(
     let types: Vec<_> = s.fields.iter().map(|field| &field.ty).collect();
 
     let members: Vec<_> = match mode {
-        Mode::Full => 0..types.len(),
-        Mode::SchemaOnly => 0..0,
-    }
-    .map(syn::Index::from)
-    .collect();
+        Mode::Full => (s.fields.iter().enumerate())
+            .map(|(number, field)| member(&field.ident, number))
+            .collect(),
+        Mode::SchemaOnly => Vec::new(),
+    };
 
     let visible = visible_fn(&object_args.visible);
     let table = (object_args.generics.params.is_empty() && !object_args.name_type)

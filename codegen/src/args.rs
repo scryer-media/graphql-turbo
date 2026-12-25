@@ -705,6 +705,7 @@ attributes! {
 
 attributes! {
     pub struct MergedObjectField from field: item::Field {
+        ident: Option<Ident> = field.ident,
         ty: Ty = field.ty,
     }
 }
@@ -738,6 +739,7 @@ attributes! {
 
 attributes! {
     pub struct MergedSubscriptionField from field: item::Field {
+        ident: Option<Ident> = field.ident,
         ty: Ty = field.ty,
     }
 }

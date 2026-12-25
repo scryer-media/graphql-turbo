@@ -978,6 +978,10 @@ What a crate that uses the library has to change:
   field or the argument it is for.
 - The documentation of a type or a field that another macro puts in, such as
   `#[doc = $doc]` with an expression, is in the schema. It was left out.
+- `MergedObject` and `MergedSubscription` can be on a struct whose fields have names,
+  so on one that is a `SimpleObject` or an `InputObject` as well.
+- `Description` can be on a type without documentation, whose description is empty
+  then. The code it made did not compile.
 
 ### GraphQL specification
 
