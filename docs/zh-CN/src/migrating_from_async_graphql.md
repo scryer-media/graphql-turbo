@@ -1067,6 +1067,41 @@ let users: std::collections::HashMap<u64, User> = loader.load_many(ids).await?;
 let users: graphql_turbo::hash::HashMap<u64, User> = loader.load_many(ids).await?;
 ```
 
+### DataLoader 的延迟
+
+在请求中，加载器不再等待一毫秒。所有已有字段的解析器请求键之后，它就立即加载，因此三层的查询会少用三毫秒。如果解析器在加载之前等待了其它内容，即使不到一毫秒，它的键现在也在后面的批次中；碰巧同时运行的请求各有自己的批次。如果批次因此变多，可以设置以前的默认延迟：
+
+以前：
+
+```rust,ignore
+let loader = DataLoader::new(UserLoader, tokio::spawn);
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use std::convert::Infallible;
+# use graphql_turbo::{dataloader::*, runtime::{TokioSpawner, TokioTimer}};
+# struct UserLoader;
+# impl Loader<u64> for UserLoader {
+#     type Value = String;
+#     type Error = Infallible;
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, Infallible> { Ok(vec![None; ids.len()]) }
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+use std::time::Duration;
+
+let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::default())
+    .delay(Duration::from_millis(1));
+# assert_eq!(loader.load_one(1).await, Ok(None));
+# }
+```
+
+在请求之外，例如单独的任务中，默认值仍然是一毫秒。
+
 ### DataLoader 的键
 
 `Loader::load` 得到的每个键只出现一次，按首次请求的顺序排列。以前的顺序是随机的。加载器发生 panic 时，所有等待它的调用都得到 `LoadError::NotLoaded`，panic 不会传到解析函数中。

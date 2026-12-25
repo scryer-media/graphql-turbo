@@ -123,11 +123,16 @@ SELECT name FROM user WHERE id IN (1, 2, 3, 4)
 
 ## 何时加载
 
-加载器在收到第一个键之后等待一毫秒，并收集这段时间内的键。`DataLoader::delay` 可以设置其它时间。使用 `without_delay` 时，加载器不等待时间，而是等待请求：执行器在等待之前会调用所有已有字段的解析器，然后立即加载它们需要的键。这适用于首先使用加载器的解析器；如果解析器在此之前等待了其它内容，它的键会在另一个批次中。
+执行器在等待之前会调用所有已有字段的解析器，然后立即加载它们需要的键：查询的每一层是一个批次，并且不需要等待时间。同一个批量请求中的各个请求也共享批次。
+
+如果解析器在使用加载器之前等待了其它内容，它就赶不上这个批次。它的键会与同一时刻继续执行的所有解析器的键一起进入下一个批次，并在请求再次等待时立即加载。如果需要收集这样的键，或者多个请求的键，可以设置延迟。每个批次会在收到第一个键之后等待这段时间：
 
 ```rust,ignore
-DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default()).without_delay()
+DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default())
+    .delay(Duration::from_millis(1))
 ```
+
+在请求之外（例如单独的任务中）使用时，如果没有设置延迟，则等待一毫秒；使用 `without_delay()` 时不等待。
 
 ## 错误
 

@@ -6,7 +6,10 @@ use futures_util::{
     stream::{BoxStream, FuturesOrdered, StreamExt},
 };
 
-use crate::{BatchRequest, BatchResponse, Data, Request, Response, request::share_limits};
+use crate::{
+    BatchRequest, BatchResponse, Data, Request, Response, int_width::OwnRules,
+    request::share_limits,
+};
 
 /// Represents a GraphQL executor
 pub trait Executor: Unpin + Clone + Send + Sync + 'static {
@@ -22,10 +25,13 @@ pub trait Executor: Unpin + Clone + Send + Sync + 'static {
             match batch_request {
                 BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
                 BatchRequest::Batch(requests) => BatchResponse::Batch(
-                    FuturesOrdered::from_iter(
-                        share_limits(requests).map(|request| self.execute(request)),
-                    )
-                    .collect()
+                    // Of one poll, so that they share the batches of a loader.
+                    OwnRules {
+                        future: FuturesOrdered::from_iter(
+                            share_limits(requests).map(|request| self.execute(request)),
+                        )
+                        .collect(),
+                    }
                     .await,
                 ),
             }

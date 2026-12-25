@@ -340,9 +340,8 @@ What a crate that implements the traits of the library itself has to change:
 - The values of a `Loader` are not hashed: each is at the place of its key. A
   `load_each` of 100 keys takes 114,159 instructions, and a `load_many` 123,773;
   it was 147,266 and 176,527.
-- `DataLoader::without_delay` loads once the resolvers of all fields that are there
-  have asked, and waits for no time. `delay` works as before, and the default is
-  still one millisecond.
+- A `DataLoader` loads once the resolvers of all fields that are there have asked,
+  and waits for no time. It waited for a millisecond at every level of a query.
 - `Response::into_json_text` puts a short answer into memory of its exact size, and
   the buffer of the answer is used for the next one.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
@@ -998,6 +997,12 @@ What a crate that uses the library has to change:
   function `dataloader::in_order` makes the one from the other, or from the rows
   of a database with their keys. With more or fewer values than keys the load ends
   with `LoadError::NotLoaded`.
+- A `DataLoader` no longer waits for a millisecond in a request. A resolver that
+  waits for something else before it loads is in a later batch, with all others that
+  go on at the same moment, and requests that run at the same time do not share a
+  batch by chance. Those of one batch request do. `DataLoader::delay` puts all of
+  these into one batch again, and `without_delay` is for loads outside of a request,
+  which have a millisecond as before.
 - `DataLoader::load_many` and `get_cached_values` return a `hash::HashMap`, which
   has the hash function of this library.
 - `Loader::load` gets each key once, in the order they were first asked for. The

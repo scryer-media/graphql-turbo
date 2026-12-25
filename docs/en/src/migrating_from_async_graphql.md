@@ -1067,6 +1067,41 @@ Now:
 let users: graphql_turbo::hash::HashMap<u64, User> = loader.load_many(ids).await?;
 ```
 
+### DataLoader delay
+
+In a request, a loader no longer waits for a millisecond. It loads once the resolvers of all fields that are there have asked, so a query of three levels takes three milliseconds less. A resolver that waits for something else before it loads is now in a later batch, also if that takes less than a millisecond, and requests that happen to run at the same time have batches of their own. If that makes more batches than before, set the delay that was the default:
+
+Before:
+
+```rust,ignore
+let loader = DataLoader::new(UserLoader, tokio::spawn);
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use std::convert::Infallible;
+# use graphql_turbo::{dataloader::*, runtime::{TokioSpawner, TokioTimer}};
+# struct UserLoader;
+# impl Loader<u64> for UserLoader {
+#     type Value = String;
+#     type Error = Infallible;
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, Infallible> { Ok(vec![None; ids.len()]) }
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+use std::time::Duration;
+
+let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::default())
+    .delay(Duration::from_millis(1));
+# assert_eq!(loader.load_one(1).await, Ok(None));
+# }
+```
+
+Outside of a request, as in a task of its own, the default is still a millisecond.
+
 ### DataLoader keys
 
 `Loader::load` gets each key once, in the order in which they were asked for. The order was random. A loader that panics gives `LoadError::NotLoaded` to all who wait for it, and the panic does not go on into the resolvers.

@@ -707,8 +707,10 @@ impl Slots {
 /// When a loader loads, whatever it loads.
 struct Schedule {
     slots: Slots,
-    /// `None` to load when the request has been polled.
-    delay: Option<Duration>,
+    /// Whether what a request asks for is loaded once that has been polled.
+    after_poll: bool,
+    /// How long everything else waits for more keys.
+    delay: Duration,
     max_batch_size: usize,
     disable_cache: AtomicBool,
     spawner: Arc<dyn Spawn + Send + Sync>,
@@ -719,7 +721,8 @@ impl Schedule {
     fn new(spawner: Arc<dyn Spawn + Send + Sync>, timer: Arc<dyn Timer>) -> Self {
         Self {
             slots: Slots::default(),
-            delay: Some(Duration::from_millis(1)),
+            after_poll: true,
+            delay: Duration::from_millis(1),
             max_batch_size: 1000,
             disable_cache: false.into(),
             spawner,
@@ -750,15 +753,15 @@ impl Schedule {
                 disable_cache,
             };
             drop(state);
-            if self.delay.is_none() && after_poll::is_polling() {
+            if self.after_poll && after_poll::is_polling() {
                 after_poll::add(Box::new(AfterPoll {
                     scheduled,
                     spawner: self.spawner.clone(),
                 }));
                 return;
             }
-            let delay = self.delay.unwrap_or_default();
-            let task: BoxFuture<'static, ()> = Box::pin(scheduled.run(self.timer.clone(), delay));
+            let task: BoxFuture<'static, ()> =
+                Box::pin(scheduled.run(self.timer.clone(), self.delay));
             #[cfg(feature = "tracing")]
             let task = traced(task, info_span!("start_fetch"));
             self.spawn(task);
@@ -843,6 +846,19 @@ impl Asked {
 /// Data loader.
 ///
 /// Reference: <https://github.com/facebook/dataloader>
+///
+/// # When it loads
+///
+/// The executor calls the resolvers of all fields that are there before it waits.
+/// So when it waits, the keys that these have asked for are together, and are loaded
+/// at once: each level of a query is one batch, and no time passes for it.
+///
+/// A resolver that waits for something else before it asks the loader is in a later
+/// batch: that of all resolvers that go on in the same poll of the request. To
+/// collect such keys for a time, set a [`delay`](DataLoader::delay).
+///
+/// What is asked for outside of the resolvers of a schema, as in a task of its own,
+/// waits a millisecond for more keys, or for the `delay`.
 pub struct DataLoader<T, C = NoCache> {
     loader: Arc<T>,
     cache_factory: C,
@@ -878,28 +894,24 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         }
     }
 
-    /// Specify the delay time for loading data, the default is `1ms`.
+    /// Loads this long after the first key was asked for, also in a request.
+    ///
+    /// This puts keys into one batch that are asked for at different moments, as
+    /// by resolvers that wait for something else before, or by several requests.
+    /// Every load of every level of a query then takes as much longer.
     #[must_use]
     pub fn delay(mut self, delay: Duration) -> Self {
-        self.schedule.delay = Some(delay);
+        self.schedule.after_poll = false;
+        self.schedule.delay = delay;
         self
     }
 
-    /// Loads as soon as the request has nothing else to do, in place of after a
-    /// time.
-    ///
-    /// The executor calls the resolvers of all fields that are there before it
-    /// waits, so when it waits, the keys of these fields are together. What a
-    /// resolver asks for after it has waited for something else is in another
-    /// batch, also if that took less than the default delay: this is for
-    /// resolvers that load first. Several requests that share a loader no longer
-    /// share its batches.
-    ///
-    /// For a load outside of the resolvers of a schema, as in a task of its own,
-    /// this is a [`delay`](Self::delay) of zero.
+    /// Waits for no time either where no schema asks, as in a task of its own: the
+    /// timer is given a delay of zero.
     #[must_use]
     pub fn without_delay(mut self) -> Self {
-        self.schedule.delay = None;
+        self.schedule.after_poll = true;
+        self.schedule.delay = Duration::ZERO;
         self
     }
 

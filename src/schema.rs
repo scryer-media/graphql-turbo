@@ -1105,13 +1105,12 @@ impl SchemaInner {
         Box::pin(async move {
             match batch_request {
                 BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
-                BatchRequest::Batch(requests) => BatchResponse::Batch(
-                    FuturesOrdered::from_iter(
-                        share_limits(requests).map(|request| self.execute(request)),
-                    )
-                    .collect()
-                    .await,
-                ),
+                BatchRequest::Batch(requests) => {
+                    let requests = share_limits(requests).map(|request| self.execute(request));
+                    // Of one poll, so that they share the batches of a loader.
+                    let future = FuturesOrdered::from_iter(requests).collect();
+                    BatchResponse::Batch(OwnRules { future }.await)
+                }
             }
         })
     }

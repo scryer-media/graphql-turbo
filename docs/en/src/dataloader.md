@@ -133,11 +133,16 @@ SELECT name FROM user WHERE id IN (1, 2, 3, 4)
 
 ## When it loads
 
-A loader waits for a millisecond after the first key, and collects the keys that come in the meantime. `DataLoader::delay` sets another time. With `without_delay`, a loader waits for no time but for the request: the executor calls the resolvers of all fields that are there before it waits, and then the keys that these have asked for are loaded at once. This is for resolvers that ask the loader first. One that waits for something else before that is in a batch of its own, however short that was.
+The executor calls the resolvers of all fields that are there before it waits. Then the keys that these have asked for are loaded at once: each level of a query is one batch, and no time passes for it. The requests of a batch request share their batches as well.
+
+A resolver that waits for something else before it asks the loader is too late for that batch. Its key is in the next one, with those of all resolvers that go on at the same moment, which is loaded as soon as the request waits again. To collect such keys, or those of several requests, set a delay. Each batch then waits that long after its first key:
 
 ```rust,ignore
-DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default()).without_delay()
+DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default())
+    .delay(Duration::from_millis(1))
 ```
+
+What is asked for outside of a request, as in a task of its own, waits for a millisecond if no delay is set, and for no time after `without_delay()`.
 
 ## Errors
 

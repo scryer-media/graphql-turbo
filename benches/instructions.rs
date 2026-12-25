@@ -358,9 +358,9 @@ mod loads {
             .data(loader(&here, HashMapCache::default()))
             .finish()
             .unwrap();
-        let at_once = Schema::build(Objects, EmptyMutation, EmptySubscription)
+        let delayed = Schema::build(Objects, EmptyMutation, EmptySubscription)
             .document_cache(super::cache())
-            .data(loader(&here, NoCache).without_delay())
+            .data(loader(&here, NoCache).delay(Duration::from_millis(1)))
             .finish()
             .unwrap();
         let run_with = |schema: &Schema<_, _, _>, query: &str| {
@@ -370,8 +370,8 @@ mod loads {
         let run = |query: &str| run_with(&schema, query);
         super::measure("load-none", 1000, || run("{ objects { waits } }"));
         super::measure("load", 1000, || run("{ objects { name } }"));
-        super::measure("load-at-once", 1000, || {
-            run_with(&at_once, "{ objects { name } }");
+        super::measure("load-delayed", 1000, || {
+            run_with(&delayed, "{ objects { name } }");
         });
         super::measure("load-own", 1000, || run("{ objects { own } }"));
         super::measure("load-many", 1000, || run("{ one { many } }"));
