@@ -1127,6 +1127,51 @@ impl Given {
     }
 }
 
+macro_rules! given_one {
+    ($($name:ident $([$kind:ident])? ($($arg:ident: $ty:ty),*) $([$($bounds:tt)+])?;)*) => {
+        /// Each with one of the calls on [`Options`], see [`__given!`].
+        impl Given {$(
+            #[must_use]
+            pub const fn $name<T $(, $kind)?>(slot: &*mut T $(, $arg: $ty)*) -> Self
+            $(where $($bounds)+)?
+            {
+                Self::new(slot, Options::NONE.$name($($arg),*))
+            }
+        )*}
+    };
+}
+
+given_one! {
+    flattened();
+    or(text: Option<DefaultValue>, default: fn() -> T);
+    is(text: &'static str, default: &'static T) [T: Copy + Send + Sync];
+    check(check: fn(&mut T, bool) -> Option<Refusal>);
+    text[Kind](limits: &'static [Limit])
+        [T: InputType, T::RawValueType: crate::validators::Text<Kind>];
+    number(limits: &'static [Limit])
+        [T: InputType, T::RawValueType: crate::validators::Number + InputType];
+    items[E](limits: &'static [Limit])
+        [T: InputType, T::RawValueType: std::ops::Deref<Target = [E]> + InputType];
+    secret();
+    extra(extra: &'static InputValueExtra);
+}
+
+/// A [`Given`] of the calls on [`Options`]. Most fields that have any have one, and then
+/// the compiler has one function to look at and not three.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __given {
+    ($slot:expr, .$name:ident($($of:tt)*)) => {
+        $crate::resolver_utils::Given::$name($slot, $($of)*)
+    };
+    ($slot:expr, $($options:tt)+) => {
+        $crate::resolver_utils::Given::new(
+            $slot,
+            $crate::resolver_utils::Options::NONE $($options)+,
+        )
+    };
+}
+
 /// The fields at `places` of the struct at `object`, and after these the ones at
 /// `skipped`, which are not in the schema.
 ///
@@ -3414,10 +3459,7 @@ macro_rules! __read_fields {
                 $crate::__places!(__gql_object $($places $($field)*);+)
             };
             // What comes from outside is not in the `unsafe` block.
-            let __gql_given = [$($crate::resolver_utils::Given::new(
-                &__gql_places.$($slot)+,
-                $crate::resolver_utils::Options::NONE $($options)+,
-            )),*];
+            let __gql_given = [$($crate::__given!(&__gql_places.$($slot)+, $($options)+)),*];
             // SAFETY: as above.
             unsafe {
                 $crate::resolver_utils::read_fields(
@@ -3495,10 +3537,7 @@ macro_rules! __read_object {
                         $crate::__places!(__gql_object $($places $($field)*);+)
                     };
                     // What comes from outside is not in the `unsafe` block.
-                    let __gql_given = [$($crate::resolver_utils::Given::new(
-                        &__gql_places.$($slot)+,
-                        $crate::resolver_utils::Options::NONE $($options)+,
-                    )),*];
+                    let __gql_given = [$($crate::__given!(&__gql_places.$($slot)+, $($options)+)),*];
                     let __gql_more = [$(const { &$more })?];
                     // SAFETY: as above, so the places are those of the fields of an object
                     // of this type, and there is one for each of these. The options are for

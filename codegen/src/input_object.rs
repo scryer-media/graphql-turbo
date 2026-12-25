@@ -268,6 +268,8 @@ fn expand(
             if let Some(value) = plain_default(&field.default, ty.parsed()) {
                 let text = value.to_string();
                 quote!(.is(#text, &#value))
+            } else if matches!(field.default, Some(args::DefaultValue::Default)) {
+                quote!(.or(#text, ::std::default::Default::default))
             } else if named && !static_desc::mentions_self(default) {
                 code!([text, ty, default] .or(#text, {
                     fn __gql_default() -> #ty { #default }
