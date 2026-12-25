@@ -99,7 +99,7 @@ impl<'a> WriteScope<'a> {
         let ty = self.schema_env.registry.types.get(type_name);
         let mut fields = Vec::with_capacity(selection_set.items.len());
         let mut add = |field: Positioned<Field>| {
-            let key = Key::new(&field.node.response_key().node);
+            let key = Key::new(&field.node.response_key().node, fields.is_empty());
             let mut planned = plan_field(object, key, field);
             let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
             planned.nullable = field.is_some_and(|field| !field.ty.ends_with('!'));

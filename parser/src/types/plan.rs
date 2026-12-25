@@ -308,7 +308,7 @@ mod tests {
             panic!("it is a field");
         };
         PlannedField {
-            key: Key::new("a"),
+            key: Key::new("a", true),
             source,
             parts: Box::default(),
             table: 0,

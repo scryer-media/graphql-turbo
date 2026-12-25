@@ -4,7 +4,8 @@ use crate::escape;
 /// Bytes a [`Key`] keeps in itself.
 const SHORT: usize = 30;
 
-/// The JSON before the value of a field: a comma, the key and a colon.
+/// The JSON before the value of a field: a comma, the key and a colon. The first
+/// field of an object has the brace that opens the object in place of the comma.
 ///
 /// Every field of every object writes one, so most of them are kept where the
 /// copy has a length the compiler knows.
@@ -19,9 +20,11 @@ impl Key {
     /// The most room that [`Key::write`] asks for beyond the length of the JSON.
     pub const ROOM: usize = SHORT;
 
-    /// The JSON for a name, which has nothing in it that JSON escapes.
+    /// The JSON for a name, which has nothing in it that JSON escapes. `first`
+    /// tells whether the field is the first one of its object.
     #[must_use]
-    pub fn new(name: &str) -> Self {
+    pub fn new(name: &str, first: bool) -> Self {
+        let before = if first { b'{' } else { b',' };
         const AROUND: usize = r#","":"#.len();
         let mut text = [0; SHORT];
         if let Some((start, rest)) = text.split_first_chunk_mut::<2>()
@@ -29,13 +32,13 @@ impl Key {
             && let Some((end, _)) = rest.split_first_chunk_mut::<2>()
             && let Ok(len) = u8::try_from(name.len() + AROUND)
         {
-            *start = *b",\"";
+            *start = [before, b'"'];
             middle.copy_from_slice(name.as_bytes());
             *end = *b"\":";
             return Self(Text::Short { len, text });
         }
         let mut json = Vec::with_capacity(name.len() + AROUND);
-        json.extend_from_slice(b",\"");
+        json.extend_from_slice(&[before, b'"']);
         json.extend_from_slice(name.as_bytes());
         json.extend_from_slice(b"\":");
         Self(Text::Long(json.into()))
@@ -50,7 +53,7 @@ impl Key {
         }
     }
 
-    /// The JSON, with the comma first.
+    /// The JSON, with the comma or the brace first.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         match &self.0 {
@@ -59,18 +62,13 @@ impl Key {
         }
     }
 
-    /// Appends the JSON. The first field of an object has the brace that opens
-    /// the object in place of the comma.
+    /// Appends the JSON.
     #[cfg(feature = "json")]
     #[inline]
-    pub fn write(&self, out: &mut Vec<u8>, first: bool) {
-        let start = out.len();
+    pub fn write(&self, out: &mut Vec<u8>) {
         match &self.0 {
             Text::Short { len, text } => escape::append_start(out, text, usize::from(*len)),
             Text::Long(json) => out.extend_from_slice(json),
-        }
-        if first && let Some(comma) = out.get_mut(start) {
-            *comma = b'{';
         }
     }
 }
@@ -84,9 +82,9 @@ mod tests {
         for len in 1..70 {
             let name = "n".repeat(len);
             let mut out = Vec::new();
-            Key::new(&name).write(&mut out, true);
+            Key::new(&name, true).write(&mut out);
             out.push(b'1');
-            Key::new(&name).write(&mut out, false);
+            Key::new(&name, false).write(&mut out);
             assert_eq!(
                 String::from_utf8(out).unwrap(),
                 format!(r#"{{"{name}":1,"{name}":"#)

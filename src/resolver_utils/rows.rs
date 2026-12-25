@@ -762,8 +762,8 @@ fn write_object<'r>(
     wait: &mut dyn FnMut(&'r PlannedField, usize),
 ) -> Result<(), Box<(&'r PlannedField, ServerError)>> {
     let mut columns = columns.iter();
-    for (number, planned) in plan.fields.iter().enumerate() {
-        begin_field(planned, number, out);
+    for planned in &plan.fields {
+        begin_field(planned, out);
         match planned.source {
             Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) => {

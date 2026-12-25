@@ -538,8 +538,8 @@ impl<'a> Fields<'a> {
         let (plan, scope) = (set.plan, &set.scope);
         let mut contexts = contexts.iter();
         let mut out = text_of(plan);
-        for (number, planned) in plan.fields.iter().enumerate() {
-            begin_field(planned, number, &mut out);
+        for planned in &plan.fields {
+            begin_field(planned, &mut out);
             let resolver = match planned.source {
                 Source::Typename => {
                     out.string(&plan.type_name);
@@ -694,7 +694,7 @@ impl<'a> Fields<'a> {
                 && Self::has_slot(set, planned)
             {
                 let mark = out.mark();
-                begin_field(planned, self.written, out);
+                begin_field(planned, out);
                 if write_leaf(&returned.0, &set.scope, out) {
                     // There is nothing in it to drop, see `write_now`.
                     std::mem::forget(result);
@@ -776,7 +776,7 @@ impl<'a> Fields<'a> {
                 return true;
             }
             let mark = out.mark();
-            begin_field(planned, self.written, &mut out);
+            begin_field(planned, &mut out);
             match self.write_field(set, planned, &mut out) {
                 Some(true) => {}
                 Some(false) => {
@@ -847,7 +847,7 @@ impl<'a> Fields<'a> {
             return Ok(None);
         };
         let mark = out.mark();
-        begin_field(planned, self.written, &mut out);
+        begin_field(planned, &mut out);
         let left = came.write(cx, &set.scope, &mut out)?;
         if left.is_none() {
             self.out = Some(out);
@@ -985,7 +985,7 @@ impl<'a> Fields<'a> {
         let plan = set.plan;
         let mut out = self.out.take().unwrap_or_else(|| text_of(plan));
         while let Some(planned) = plan.fields.get(self.written) {
-            begin_field(planned, self.written, &mut out);
+            begin_field(planned, &mut out);
             let mark = out.mark();
             if self.write_field(set, planned, &mut out) == Some(true) {
                 continue;
@@ -1225,11 +1225,11 @@ fn note(size: &AtomicUsize, len: usize) {
     size.store(next, Ordering::Relaxed);
 }
 
-/// Writes the key of the field with this number in the object, and what is
-/// before it: a comma, or the brace that opens the object.
+/// Writes the key of a field, and what is before it: a comma, or the brace that
+/// opens the object.
 #[inline]
-pub(super) fn begin_field(planned: &PlannedField, number: usize, out: &mut JsonWriter) {
-    out.key(&planned.key, number == 0);
+pub(super) fn begin_field(planned: &PlannedField, out: &mut JsonWriter) {
+    out.key(&planned.key);
 }
 
 /// Closes the object once its fields are there.
@@ -1264,8 +1264,8 @@ pub(super) fn write_object_now(
             _ => Wrote::Waits,
         };
     }
-    for (number, planned) in plan.fields.iter().enumerate() {
-        begin_field(planned, number, out);
+    for planned in &plan.fields {
+        begin_field(planned, out);
         match planned.source {
             Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) | Source::Nested(slot)
@@ -1296,8 +1296,8 @@ fn write_calls(
     // One for all of the fields without selections. Only the field is another
     // one each time.
     let mut ctx = scope.context(Some(at), first);
-    for (number, planned) in plan.fields.iter().enumerate() {
-        begin_field(planned, number, out);
+    for planned in &plan.fields {
+        begin_field(planned, out);
         match planned.source {
             Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) | Source::Nested(slot) => {

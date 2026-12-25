@@ -632,11 +632,11 @@ impl JsonWriter {
         &mut self.0.0.text
     }
 
-    /// Writes the key of a field. The first one opens the object.
+    /// Writes the key of a field. That of the first one opens the object.
     #[doc(hidden)]
     #[inline]
-    pub fn key(&mut self, key: &Key, first: bool) {
-        key.write(&mut self.0.0.text, first);
+    pub fn key(&mut self, key: &Key) {
+        key.write(&mut self.0.0.text);
     }
 
     #[doc(hidden)]

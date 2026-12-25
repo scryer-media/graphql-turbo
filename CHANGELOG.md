@@ -242,6 +242,9 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Speed
 
+- The brace that opens an object is part of the key of its first field when a query
+  is planned, so no field asks whether it is the first. Lists of objects take 2% to
+  3% fewer instructions.
 - An argument takes a third less: 270 instructions for an `i32` in place of 380. Its
   value is copied out of the document once, where a list or an object was copied and
   then taken apart. 100 objects with six arguments each take 376,000 instructions in
