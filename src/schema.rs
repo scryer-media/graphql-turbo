@@ -1333,8 +1333,12 @@ impl Request {
     fn count_values<T>(&self, checks: &Checks, step: impl FnOnce(Values<'_>) -> T) -> T {
         let own = Spent::default();
         let spent = self.batch.as_deref().unwrap_or(&own);
-        spent.add_own_values(self.query_bytes, &self.variables);
-        step(Values::new(spent, checks.limits.input_values))
+        let (batched, single) = match self.batch {
+            Some(_) => (Some(&self.variables), None),
+            None => (None, Some(&self.variables)),
+        };
+        spent.add_own_values(self.query_bytes, batched);
+        step(Values::new(spent, checks.limits.input_values, single))
     }
 }
 
@@ -1512,7 +1516,8 @@ pub(crate) fn prepare_request<'a>(
 
         let answer = Answer::default();
         let spent = request.batch.as_deref().unwrap_or(&answer.spent);
-        spent.add_own_values(request.query_bytes, &request.variables);
+        let batched = request.batch.is_some().then_some(&request.variables);
+        spent.add_own_values(request.query_bytes, batched);
         let env = QueryEnvInner {
             extensions,
             variables: std::mem::take(&mut request.variables),

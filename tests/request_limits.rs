@@ -283,6 +283,21 @@ async fn a_request_can_always_read_its_own_values() {
 }
 
 #[tokio::test]
+async fn the_variables_of_a_request_are_beyond_the_limit_once() {
+    let schema = build().limit_input_values(1000).finish().unwrap();
+    let request = |uses| {
+        let uses = (0..uses)
+            .map(|n| format!("a{n}: item {{ sum(numbers: $n) }} "))
+            .collect::<String>();
+        Request::new(format!("query($n: [Int!]!) {{ {uses} }}")).variables(numbers(100_000))
+    };
+    assert_eq!(schema.execute(request(1)).await.errors, []);
+    assert_too_many_values(&schema.execute(request(2)).await, 1000);
+    let batch = BatchRequest::Batch(vec![request(1), request(1)]);
+    assert!(schema.execute_batch(batch).await.is_ok());
+}
+
+#[tokio::test]
 async fn the_requests_of_a_batch_read_so_many_values_only() {
     let schema = build().limit_input_values(100_000).finish().unwrap();
     let request = |_| {

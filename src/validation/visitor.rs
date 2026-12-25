@@ -325,8 +325,10 @@ impl<'a> VisitorContext<'a> {
                 .variables
                 .and_then(|variables| variables.get(&def.node.name.node))
                 .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
-            if let Some(value) = value {
-                self.values.read(value, pos)?;
+            if let Some(value) = value
+                && !self.values.spend(value)
+            {
+                return Err(self.values.error(Some(pos)));
             }
             Ok(value.cloned())
         };

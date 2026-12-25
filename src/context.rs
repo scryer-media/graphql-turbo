@@ -766,7 +766,15 @@ impl Argument {
         rules: InputRules,
     ) -> Self {
         let mut argument = match value {
-            Some(value) => Self::new(value.pos, read_input_value(value, values, variable), rules),
+            Some(value) => {
+                // As in `read_input_value`, which would be one more call.
+                let read = if values.spend_literal(&value.node) {
+                    resolve_input_value(value.node.clone(), value.pos, variable)
+                } else {
+                    Err(values.error(Some(value.pos)))
+                };
+                Self::new(value.pos, read, rules)
+            }
             None => Self::new(Pos::default(), Ok(None), rules),
         };
         argument.is_absent = argument.value.is_none() && argument.err.is_none();
@@ -831,13 +839,19 @@ impl QueryEnv {
             .get(&def.node.name.node)
             .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
         if let Some(value) = value {
-            self.values().read(value, pos)?;
+            let values = self.values();
+            if !values.spend(value) {
+                return Err(values.error(Some(pos)));
+            }
         }
         Ok(value.cloned())
     }
 
+    #[inline]
     fn values(&self) -> Values<'_> {
-        Values::new(self.spent(), self.0.max_values)
+        // Those of a batch are counted when it starts.
+        let variables = (self.1.is_some() || self.0.batch.is_none()).then_some(&self.variables);
+        Values::new(self.spent(), self.0.max_values, variables)
     }
 
     fn resolve_input_value(&self, value: &Positioned<InputValue>) -> ServerResult<Option<Value>> {
@@ -853,7 +867,9 @@ fn read_input_value(
     values: Values<'_>,
     variable: &FindVariable<'_>,
 ) -> ServerResult<Option<Value>> {
-    values.read_literal(&value.node, value.pos)?;
+    if !values.spend_literal(&value.node) {
+        return Err(values.error(Some(value.pos)));
+    }
     resolve_input_value(value.node.clone(), value.pos, variable)
 }
 
