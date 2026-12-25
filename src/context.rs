@@ -458,12 +458,20 @@ impl<'a, T> ContextBase<'a, T> {
     /// Gets the global data defined in the `Context` or `Schema` or `None` if
     /// the specified type data does not exist.
     pub fn data_opt<D: Any + Send + Sync>(&self) -> Option<&'a D> {
-        self.execute_data
-            .as_ref()
-            .and_then(|execute_data| execute_data.get(&TypeId::of::<D>()))
-            .or_else(|| self.query_env.extensions.data(&TypeId::of::<D>()))
-            .or_else(|| self.schema_env.data.0.get(&TypeId::of::<D>()))
-            .and_then(|d| d.downcast_ref::<D>())
+        // Matches, as each closure would be one more function per type.
+        let ty = TypeId::of::<D>();
+        let of_field = match self.execute_data {
+            Some(data) => data.get(&ty),
+            None => None,
+        };
+        let data = match of_field {
+            Some(data) => data,
+            None => match self.query_env.extensions.data(&ty) {
+                Some(data) => data,
+                None => self.schema_env.data.0.get(&ty)?,
+            },
+        };
+        data.downcast_ref()
     }
 
     /// Returns whether the HTTP header `key` is currently set on the response

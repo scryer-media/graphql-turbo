@@ -73,6 +73,9 @@ Changes made to that work since are listed in the sections below.
 
 ### Compile time
 
+- A list that is read from a request, a `Vec` that a resolver returns and
+  `Context::data_opt` are fewer functions for each type. rustc takes 1.5% fewer
+  instructions for a crate with a large schema.
 - The code generator is a library crate, `graphql-turbo-codegen`, wrapped by
   `graphql-turbo-derive`.
 - `registry::TypeRef::new` takes a `&'static TypeRefKind` instead of a raw
