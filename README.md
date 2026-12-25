@@ -14,13 +14,7 @@
 
 graphql-turbo is a GraphQL server library for Rust. You define a schema with Rust types and macros, or build one at run time, and serve it with axum or actix-web.
 
-It is a maintained fork of [async-graphql](https://github.com/async-graphql/async-graphql), and it exists for three reasons:
-
-- **Faster builds.** Crates that use the library compile much faster.
-- **Fixes that wait upstream.** The fork takes in fixes that are waiting to be merged into async-graphql.
-- **A choice of JSON library.** [sonic-rs](https://github.com/cloudwego/sonic-rs) can be used in place of `serde_json`.
-
-Everything that has changed so far is in the [changelog](CHANGELOG.md). The fork includes the compile-time and runtime work of the [yaaytravel fork](https://github.com/yaaytravel/async-graphql), with thanks to its authors.
+It is a hard fork of [async-graphql](https://github.com/async-graphql/async-graphql). A schema is written the same way, and what is underneath takes a different approach: the macros describe each type as data, with one small function for each field, and a request is planned once and its response written straight to JSON. The fork is developed on its own. It is not rebased onto async-graphql, and it does not stay compatible with it.
 
 ## Goals
 
@@ -28,9 +22,11 @@ Everything that has changed so far is in the [changelog](CHANGELOG.md). The fork
 - **Ultra fast codegen and compile times.** The macros generate little code, so a crate that defines a schema builds quickly, also on a small CI machine.
 - **Fast at run time, with minimal memory overhead.** A request is answered with as little work and as little memory as it needs.
 
+The fork also takes in fixes that are waiting to be merged into async-graphql, and it can read and write JSON with [sonic-rs](https://github.com/cloudwego/sonic-rs) in place of `serde_json`. It includes the compile-time and runtime work of the [yaaytravel fork](https://github.com/yaaytravel/async-graphql), with thanks to its authors.
+
 ## Coming from async-graphql
 
-The [migration guide](docs/src/content/docs/migrating_from_async_graphql.md) goes through what to change to move an application over.
+The [migration guide](docs/src/content/docs/migrating_from_async_graphql.md) goes through what to change to move an application over, and the [changelog](CHANGELOG.md) has everything that differs.
 
 The fork supports axum and actix-web. It does not carry the poem, rocket and warp integrations.
 
@@ -131,7 +127,6 @@ More examples: async-graphql keeps [a repository of examples](https://github.com
 - Procedural macros that rustfmt can format
 - Scalars for dates, durations, UUIDs, bytes, 64-bit and exact numbers, and your own
 - Validators for arguments and input fields
-- Minimal overhead
 - Integrations for [axum](https://crates.io/crates/axum) and [actix-web](https://crates.io/crates/actix-web)
 - File uploads (multipart requests), with the `multipart` feature
 - Subscriptions over WebSockets, with the `ws` feature of the integration
