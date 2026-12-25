@@ -1,3 +1,6 @@
+// Only the resolvers read the fields.
+#![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
+
 use graphql_turbo::*;
 
 /// Two Rust types of one name are an error of the schema, which names both.

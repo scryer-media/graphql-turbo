@@ -1,5 +1,6 @@
 use std::{
     future::poll_fn,
+    pin::Pin,
     task::{Poll, Waker},
 };
 
@@ -18,7 +19,8 @@ use crate::{
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
         value::{
-            BoxValue, FEW, Room, Wrote, resolve_view, write_in, write_inner, write_leaf, write_view,
+            BoxValue, FEW, Room, Wrote, resolve_inside, write_in, write_inner, write_leaf,
+            write_view,
         },
     },
 };
@@ -89,7 +91,6 @@ enum Item<'a> {
 /// A list being resolved: its text up to the first item that waits, and what
 /// comes after. Not generic, so it is compiled once instead of once per item
 /// type.
-#[derive(Default)]
 struct ItemTexts<'a> {
     out: JsonWriter,
     /// Every item from the first one that had to wait.
@@ -141,17 +142,69 @@ impl<'a> ItemTexts<'a> {
         let waker = self.turns.waker(at, task);
         let mut cx = std::task::Context::from_waker(waker);
         match batch.poll(lender, &mut future, &mut cx)? {
-            Poll::Ready(value) if self.is_open() => self.write(value, scope)?,
-            Poll::Ready(value) => self.items.push(Item::Done(value)),
+            Poll::Ready(value) => self.add(value, scope),
             Poll::Pending => {
                 if at == 0 {
                     // Items of one type usually all wait, or none do.
                     self.items.reserve_exact(left.min(MAX_RESERVED));
                 }
                 self.items.push(Item::Waiting(future));
+                Ok(())
             }
         }
+    }
+
+    /// Adds an item that is there.
+    fn add(&mut self, value: Value, scope: &WriteScope<'_>) -> ServerResult<()> {
+        if self.is_open() {
+            return self.write(value, scope);
+        }
+        self.items.push(Item::Done(value));
         Ok(())
+    }
+
+    /// Writes an item, unless something in it has to wait: then it says `false`.
+    /// `beside` is for the text of one that has to go beside, until there is some.
+    #[inline(never)]
+    fn write_now(
+        &mut self,
+        item: &View<'_>,
+        at: &QueryPathNode<'_>,
+        field: &Positioned<Field>,
+        scope: &WriteScope<'_>,
+        beside: &mut Option<JsonWriter>,
+    ) -> Result<bool, Box<ServerError>> {
+        if self.is_open() {
+            self.room.make(&mut self.out, self.in_text, scope)?;
+            let mark = self.out.mark();
+            self.separate();
+            return match write_view(item, scope, Some(at), field, &mut self.out) {
+                Wrote::Done => {
+                    self.in_text += 1;
+                    Ok(true)
+                }
+                Wrote::Failed(err) => Err(err),
+                Wrote::Waits => {
+                    self.out.rollback(mark);
+                    Ok(false)
+                }
+            };
+        }
+        let mut out = beside
+            .take()
+            .unwrap_or_else(|| JsonWriter::with_capacity(0));
+        match write_view(item, scope, Some(at), field, &mut out) {
+            Wrote::Done => {
+                self.items.push(Item::Done(scope.finish(out)?));
+                Ok(true)
+            }
+            Wrote::Failed(err) => Err(err),
+            Wrote::Waits => {
+                out.rollback(Mark::default());
+                *beside = Some(out);
+                Ok(false)
+            }
+        }
     }
 
     /// Polls the items that may go on, and writes those whose turn has come.
@@ -161,7 +214,7 @@ impl<'a> ItemTexts<'a> {
         task: &Waker,
         started: bool,
         scope: &WriteScope<'_>,
-    ) -> Poll<ServerResult<Value>> {
+    ) -> Poll<ServerResult<()>> {
         if !started {
             self.turns.begin(task);
             let mut turns = std::mem::take(&mut self.turns);
@@ -186,7 +239,7 @@ impl<'a> ItemTexts<'a> {
         self.write_done(scope)?;
         if self.is_open() {
             self.out.raw("]");
-            Poll::Ready(scope.finish(std::mem::take(&mut self.out)))
+            Poll::Ready(Ok(()))
         } else {
             Poll::Pending
         }
@@ -312,11 +365,13 @@ pub(super) async fn resolve_items<'a>(
     let mut started = false;
     let mut texts = ItemTexts {
         out: begun.out,
+        items: Vec::new(),
+        written: 0,
         in_text: begun.items,
         room: Room::new(1, items.len()),
-        ..ItemTexts::default()
+        turns: Turns::default(),
     };
-    poll_fn(move |cx| {
+    poll_fn(|cx| {
         if started {
             return texts.poll(cx.waker(), false, &scope);
         }
@@ -324,9 +379,10 @@ pub(super) async fn resolve_items<'a>(
         let len = items.len();
         Lender::with(|lender| {
             let mut batch = Batch::default();
-            // For the text of one that has to go beside, until there is some.
             let mut beside = None;
-            for index in begun.items..len {
+            // The future of an item, unless the item was written. This is apart so that
+            // nothing it makes is on the stack below the item.
+            let mut future_of = |texts: &mut ItemTexts<'a>, batch: &mut Batch, index| {
                 let item = items.at(index);
                 // The first of these is known to wait. If the item before one waits, an
                 // object of the same type is not done at once either.
@@ -338,51 +394,27 @@ pub(super) async fn resolve_items<'a>(
                         parent: ctx.path_node.as_ref(),
                         segment: QueryPathSegment::Index(index),
                     };
-                    if texts.is_open() {
-                        texts
-                            .room
-                            .make(&mut texts.out, texts.in_text, &scope)
-                            .map_err(|err| *err)?;
-                        let mark = texts.out.mark();
-                        texts.separate();
-                        match write_view(&item, &scope, Some(&at), field, &mut texts.out) {
-                            Wrote::Done => {
-                                texts.in_text += 1;
-                                continue;
-                            }
-                            Wrote::Failed(err) => return Err(*err),
-                            Wrote::Waits => texts.out.rollback(mark),
-                        }
-                    } else {
-                        let mut out = beside.take().unwrap_or_default();
-                        match write_view(&item, &scope, Some(&at), field, &mut out) {
-                            Wrote::Done => {
-                                texts.items.push(Item::Done(scope.finish(out)?));
-                                continue;
-                            }
-                            Wrote::Failed(err) => return Err(*err),
-                            Wrote::Waits => {
-                                out.rollback(Mark::default());
-                                beside = Some(out);
-                            }
-                        }
+                    if texts.write_now(&item, &at, field, &scope, &mut beside)? {
+                        return Ok(None);
                     }
                 }
                 let ctx = ctx.with_index(index);
-                let future = box_item(item, ctx, field, told, &mut batch, len - index);
-                texts.start(
-                    future,
-                    len - index,
-                    (&mut batch, lender),
-                    cx.waker(),
-                    &scope,
-                )?;
+                let future = box_item(item, ctx, field, told, batch, len - index);
+                Ok::<_, Box<ServerError>>(Some(future))
+            };
+            for index in begun.items..len {
+                let future = future_of(&mut texts, &mut batch, index).map_err(|err| *err)?;
+                if let Some(future) = future {
+                    let batch = (&mut batch, lender);
+                    texts.start(future, len - index, batch, cx.waker(), &scope)?;
+                }
             }
-            Ok(())
+            Ok::<_, ServerError>(())
         })?;
         texts.poll(cx.waker(), true, &scope)
     })
-    .await
+    .await?;
+    scope.finish(texts.out)
 }
 
 /// Whether these are objects with the same table.
@@ -415,9 +447,22 @@ async fn resolve_item<'a>(
     field: &'a Positioned<Field>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Value> {
-    resolve_view(&item, &ctx, field, told)
-        .await
-        .map_err(|err| ctx.complete_error_path(err))
+    resolve_inside!(&item, &ctx, field, told).map_err(|err| ctx.complete_error_path(err))
+}
+
+/// What extensions resolve an item with. This is apart so that nothing it makes is on
+/// the stack below the item.
+fn item_in_hooks<'a>(
+    item: View<'a>,
+    ctx: &'a ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    told: &'a Told<'a>,
+) -> Pin<Box<impl Future<Output = ServerResult<Option<Value>>> + Send + 'a>> {
+    Box::pin(async move {
+        resolve_inside!(&item, ctx, field, Some(told))
+            .map(Some)
+            .map_err(|err| ctx.complete_error_path(err))
+    })
 }
 
 /// Runs a list item through the request's extensions.
@@ -428,17 +473,10 @@ async fn resolve_item_with_hooks<'a>(
     told: &'a Told<'a>,
 ) -> ServerResult<Value> {
     let of_item = &told.of_item();
+    let mut future = item_in_hooks(item, &ctx, field, of_item);
     let Some(path_node) = &ctx.path_node else {
-        return resolve_item(item, ctx, field, Some(of_item)).await;
+        return future.await.map(Option::unwrap_or_default);
     };
-    let mut future = Box::pin({
-        let ctx = ctx.clone();
-        async move {
-            resolve_item(item, ctx, field, Some(of_item))
-                .await
-                .map(Some)
-        }
-    });
     let resolve_info = ResolveInfo {
         path_node,
         parent_type: told.ty.strip_suffix('!').unwrap_or(told.ty),
@@ -448,9 +486,8 @@ async fn resolve_item_with_hooks<'a>(
         is_for_introspection: ctx.is_for_introspection,
         field: &field.node,
     };
-    ctx.query_env
-        .extensions
-        .resolve(told.unwanted, resolve_info, &mut future)
+    let extensions = &ctx.query_env.extensions;
+    std::pin::pin!(extensions.resolve(told.unwanted, resolve_info, &mut future))
         .await
         .map(Option::unwrap_or_default)
 }

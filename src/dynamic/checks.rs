@@ -36,6 +36,7 @@ impl Guards {
     }
 }
 
+#[expect(clippy::type_complexity, reason = "the type is used in this one place")]
 enum Step {
     Process(Box<dyn Fn(&mut Value) + Send + Sync>),
     Validate(Box<dyn Fn(&Value) -> Result<(), InputValueError<Any>> + Send + Sync>),
@@ -68,6 +69,10 @@ impl Steps {
             });
             checked.map_err(InputValueError::retyped)
         })));
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 
     /// Takes the steps for a value that is not null.

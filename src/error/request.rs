@@ -263,7 +263,7 @@ pub enum ParseRequestError {
     UnsupportedMethod,
 
     /// Any web page could have made a browser send this request, and none of
-    /// the [`RequestOptions::preflight_headers`](crate::http::RequestOptions::preflight_headers)
+    /// the [`RequestOptions::preflight_headers`](crate::http::RequestOptions#structfield.preflight_headers)
     /// shows that it was not so.
     MissingPreflightHeader,
 

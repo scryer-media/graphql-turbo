@@ -487,7 +487,7 @@ async fn test_options() {
 
     let options = http::RequestOptions::default()
         .max_batch_size(2)
-        .preflight_headers(["x-own"]);
+        .only_preflight_headers(["x-own"]);
     let srv = test::init_service(App::new().app_data(options).route("/", web::to(count))).await;
     let post = |body: &'static str| {
         test::TestRequest::post()

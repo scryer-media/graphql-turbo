@@ -171,6 +171,7 @@ impl SchemaBuilder {
     ///
     /// A field can have no more custom directives than
     /// [`limit_nested_directives`](Self::limit_nested_directives) allows either.
+    #[must_use]
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.checks.limits.directives = max_directives;
         self
@@ -193,6 +194,7 @@ impl SchemaBuilder {
 
     /// Set the maximum number of aliases on a single query. (default: no
     /// limit)
+    #[must_use]
     pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
         self.checks.limits.aliases = Some(max_aliases);
         self
@@ -754,6 +756,10 @@ impl Schema {
         }
     }
 
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "the bound says once that the future is `Send`"
+    )]
     fn answer_with_hooks(&self, request: DynamicRequest) -> impl Future<Output = Response> + Send {
         async move {
             let extensions = self.create_extensions(Default::default());

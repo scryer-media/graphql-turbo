@@ -32,6 +32,7 @@ candidates of 8.0.0 had removed. The
   and its feature `apollo_persisted_queries`.
 - `Schema::default`, `SDLExportOptions::include_specified_by`, `async_trait` and
   `static_assertions_next`.
+- `FieldError` and `FieldResult`, which were other names for `Error` and `Result`.
 
 ### Taken from upstream pull requests
 
@@ -400,11 +401,11 @@ What a crate that implements the traits of the library itself has to change:
   compared for fields that cannot be merged, and does not count towards
   `limit_field_comparisons`. A document without `@skip` and `@include` is not
   copied. The smallest query takes a fifth fewer instructions.
-- The smallest query takes 26,100 instructions with the axum service in place of
+- The smallest query takes 25,900 instructions with the axum service in place of
   50,000, and 16 allocations in place of 51. A body that came in one piece is read where it is, in one future
   for the whole request, and the headers of a response are moved. actix-web reads
   its bodies in the same way.
-- A `GET` request that names a query by its hash and has no variables takes 21,700
+- A `GET` request that names a query by its hash and has no variables takes 20,200
   instructions and 11 allocations with the axum service, for an answer with one
   number.
 - A subscription that waits for a message no longer holds the request it came from,
@@ -513,8 +514,13 @@ What a crate that implements the traits of the library itself has to change:
   named a variable used to get a copy of its whole value, and each flattened input
   object one of the object that it is in. A list or an object that is written in the
   query is read there too, with the variables in it: an input object of numbers and
-  variables allocates nothing. Only a scalar of your own that takes one, and the
-  schemas of `dynamic`, get a copy.
+  variables allocates nothing. Only a scalar of your own that takes one gets a copy.
+- A resolver of a schema of `dynamic` gets the value of a variable, or a default, where
+  it is, unless a missing field, a single value for a list, a number for an `ID`, a
+  validator or `process_with` makes another one of it. Ten fields that read a list of
+  100 strings take 38% of the instructions, and 100 allocations in place of 1,110.
+  `ObjectAccessor::to_index_map` takes the place of `as_index_map`, and copies the
+  arguments of a field into a map of their own: `get`, `iter` and `values` do not.
 - `ScalarType::parse_ref` parses a value that stays where it is. A scalar of your own
   does not have to have it: it copies the value for `parse` then, as before. The
   scalars of this library only look at the value. `check`, unless you write it, calls
@@ -522,8 +528,8 @@ What a crate that implements the traits of the library itself has to change:
 - The memory of a list of up to 1 KiB in an argument is asked for once, and does not
   double from four items on.
 - The futures of resolvers no longer take an allocation each. A thread keeps the
-  memory of those that are gone for the next ones of about the same size, 4 KiB at
-  most, until it ends. A field whose resolver waits takes a third fewer instructions.
+  memory of those that are gone for the next ones of about the same size, 128 KiB
+  at most, until it ends. A field whose resolver waits takes a third fewer instructions.
 - The memory that the futures of one object share is freed with the last of them. Its
   size follows what those of earlier objects of the same selection needed, and is never
   over 4 KiB, besides what the fields themselves need. A request holds at most that for
@@ -534,7 +540,25 @@ What a crate that implements the traits of the library itself has to change:
   one when a resolver returns them, and none in a field without a resolver.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
-- One huge object no longer makes the small ones after it reserve as much.
+- What a cached document remembers of the objects before is a hint for how much memory
+  the next one gets, and has a limit: 16 KiB for a text and 4 KiB for the futures of an
+  object. Of many objects that wait, each that begins leaves the next one half of it,
+  down to 512 bytes. A query for large objects made the same query for 1,000 small ones
+  reserve gigabytes; those take 1.8 MB now, 1.3 MB of it their own. All objects of a
+  request together get 1 MiB for this reason, besides what the response has so far.
+- A deep query takes about a third of the stack in a build without optimizations. With
+  32 objects in one another, lists of lists of them and an extension with `resolve`,
+  that was 2,500 KiB, more than the 2 MiB that a thread most often has, and is 860 KiB.
+  Without an extension it was 1,240 KiB, and is 510 KiB.
+- The buffers that the text of objects and lists is written to are used again also
+  when the object waited, or was kept beside the text around it. A thread keeps 256
+  of them at most, with 512 KiB in all. A string of less than 16 bytes with nothing
+  to escape asks for no more room than it takes, and the fields that are written
+  before one that waits get as much as those of the last such object took. A query of
+  80 fields over nested lists with resolvers that wait takes 19% fewer instructions
+  with this, and half the allocations.
+- The document cache does not copy the name of an operation for each way to run it. A
+  long name took more than the limit of the cache allows.
 - The registry borrows the names, types, descriptions and default values that a
   program holds as `&'static str` and no longer copies them. Its fields, maps and
   sets are `registry::Text`, which is `Cow<'static, str>`, and so are the results
@@ -551,8 +575,8 @@ What a crate that implements the traits of the library itself has to change:
   28 in all; it was 1,189. The text of a cursor goes straight into the response,
   which `CursorType::write_cursor` does for a cursor type of your own.
 - The text of a long list is not made by doubling a short one: the items that are
-  written tell how much room the others need, at most 1 MiB at a time unless there
-  is more already. A query whose answer is 242 KB peaks at 392 KB; it was 508 KB.
+  written tell how much room the others need, at most 4 KiB at first and then three
+  times what there is, as the first item may be the only long one.
 - A number, boolean or string of a scalar made with `scalar!` is written into the
   response without a `Value` in between, through the new `JsonWriter::serialize`.
 - A concrete type of a generic `SimpleObject` with `complex` no longer copies the
@@ -683,7 +707,8 @@ What a crate that implements the traits of the library itself has to change:
   an escape or which number a literal in it stands for is not looked at.
 - A request with the HTTP method `GET` only executes queries. A mutation or a
   subscription is answered with status 405 and `Allow: POST`.
-  `parse_query_string` sets the new `Request::queries_only` for this, and
+  `parse_query_string` sets the new `Request::queries_only` for this, as the method of
+  that name does, and
   `Response::http_status` and `BatchResponse::http_status` have the status.
 - A body is only read as a request if its content type is `application/json`,
   `application/graphql-response+json` or, with the feature `multipart`,
@@ -692,8 +717,9 @@ What a crate that implements the traits of the library itself has to change:
 - A multipart request and a `GET` request need the header
   `x-graphql-turbo-preflight` or `apollo-require-preflight`, or are refused with
   status 400, as a web page of anybody could have sent them. For a `GET` request a
-  JSON content type does as well. `RequestOptions` has other names for the
-  headers, and turns the check off.
+  JSON content type does as well. `RequestOptions::also_preflight_headers` adds
+  other headers to these two, `only_preflight_headers` replaces them, and
+  `preflight_check(false)` turns the check off.
 - `http::check_request` decides this for an integration from the method and all
   headers, and `ParseRequestError::http_status` has the status of each refusal.
   `RequestSource` tells a body of JSON from one with parts, as `Json` and `Multipart`
@@ -846,7 +872,9 @@ What a crate that implements the traits of the library itself has to change:
 - The hash of a persisted query is in `Request::persisted_query`, a `QueryHash`,
   and not in `Request::extensions`. It is read where it is in the text of the
   request, also in a query string, which has no text of its own for each parameter
-  any more. The extension stays in `extensions` if it does not have the right form.
+  any more. A program that builds a request sets it with the method of that name. The extension stays in `extensions` if it does not have the right form.
+- `Request::only_introspection` is `Request::introspection_only`, the name that it has
+  on `BatchRequest` and `SchemaBuilder`.
 - `Extensions` of a request is a `BTreeMap` that takes no memory until something is
   in it. It was a `HashMap` in a public field; `From` makes one from the other.
 - `PersistedQueryManifest::to_json` and `write_json` write a manifest, sorted by the
@@ -890,6 +918,8 @@ And with both protocols:
   older protocol.
 - The operations of a connection take turns. One that always had a response could
   be the only one that got any.
+- A connection takes at most 128 messages before its operations get a turn. A client
+  that sent without a pause kept them from running.
 - A connection asks only those of its operations that were woken. Each response was
   looked for in all of them, so 1,000 quiet subscriptions slowed down one busy one.
 - A connection has at most 10,000 operations at once, and `max_operations` changes
@@ -1080,7 +1110,7 @@ What a crate that uses the library has to change:
   `ConnectionNameType::description` and `EdgeNameType::description` set those of
   the connection and the edge, or leave them out.
 - Look-ahead can ask about one type. `Lookahead::for_type("Movie")`,
-  `Lookahead::on::<Movie>()` and `SelectionField::for_type` leave out the
+  `Lookahead::on::<Movie>()` and the same two of `SelectionField` leave out the
   selections in fragments on other types. Without a type a field that is selected
   for one implementer of an interface is selected, as before.
 - `Lookahead::type_conditions` has the types that the fragments of a selection are on.
@@ -1344,8 +1374,8 @@ What a crate that uses the library has to change:
 - What is in a public signature has a name in the crate with the signature.
   `parser::Value` is a value with variables, which `Field::get_argument` and
   `Directive::get_argument` of the parser return, and `parser::ConstValue`, also
-  `ConstValue`, is `Value`. New are `And` and `Or` of `GuardExt`, `BoxStream`,
-  `ParseNumberError`, `http::{Bytes, HeaderMap, HeaderName, HeaderValue,
+  `ConstValue`, is `Value`. New are `guard::And` and `guard::Or`, which `GuardExt`
+  returns, `BoxStream`, `ParseNumberError`, `http::{Bytes, HeaderMap, HeaderName, HeaderValue,
   HttpResponse, StatusCode}` and `runtime::{FutureObj, Spawn, SpawnError}`. The
   integrations export the crates that they are for: `graphql_turbo_axum::axum` and
   `graphql_turbo_actix_web::actix_web`.

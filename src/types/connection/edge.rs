@@ -139,7 +139,7 @@ fn create_type_info(
             .add_field(&mut fields, "cursor", <String as OutputType>::TYPE_REF)
             .description = Some("A cursor for use in pagination".into());
         ObjectBuilder::new(name.clone(), fields)
-            .description(description().map(Into::into))
+            .description(description())
             .shareable(true)
             .rust_typename(rust_typename)
             .build()

@@ -22,7 +22,7 @@ use crate::{
 /// Parse a GraphQL request from the query string of a `GET` request.
 ///
 /// Such a request can only have a query, never a mutation or a subscription. See
-/// [`Request::queries_only`].
+/// [`Request::queries_only`](Request#structfield.queries_only).
 pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
     let invalid = |err: ParameterError| match err {
         ParameterError::Invalid(_, json) if json.kind() != json::ErrorKind::Structure => {
@@ -55,7 +55,7 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
         None => return Err(invalid(ParameterError::Missing("query"))),
     };
 
-    let mut request = Request::new(query).only_queries();
+    let mut request = Request::new(query).queries_only();
     request.operation_name = parameters
         .operation_name
         .map(|text| decode(text, &mut buffer).into_owned());
@@ -205,6 +205,13 @@ impl JsonBody {
     }
 
     /// The request, or the list of them, once every piece is there.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseRequestError::InvalidRequest`] if the body is not JSON,
+    /// [`ParseRequestError::NotARequest`] if it is something else than a request,
+    /// [`ParseRequestError::UnsupportedBatch`] or [`ParseRequestError::BatchTooLarge`]
+    /// for a list that `opts` do not allow.
     pub fn parse(&self, opts: &RequestOptions) -> Result<BatchRequest, ParseRequestError> {
         parse_batch(self.data(), opts)
     }

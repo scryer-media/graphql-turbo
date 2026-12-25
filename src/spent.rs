@@ -34,7 +34,15 @@ pub(crate) struct Spent {
     own_values: AtomicUsize,
     /// Those of its variables, once it matters how many these are. 0 until then.
     variables: AtomicUsize,
+    /// How much memory it asked for because others like it took so much, see
+    /// [`Self::takes_ahead`].
+    ahead: AtomicUsize,
 }
+
+/// The most memory that a request takes for no other reason than that others like it took
+/// as much, beyond what it has in its response so far. There is no more than a little
+/// for each object of a query, but a short query can have thousands of them.
+const AHEAD: usize = 1024 * 1024;
 
 impl Batch {
     /// Counts the selections of a request of a batch, which keeps the limit itself.
@@ -69,6 +77,17 @@ impl Spent {
     /// How many errors of fields there were.
     pub(crate) fn errors(&self) -> u32 {
         self.errors.load(Ordering::Relaxed)
+    }
+
+    /// Whether the request may take so much memory before it has a use for it.
+    pub(crate) fn takes_ahead(&self, size: usize) -> bool {
+        let ahead = self.ahead.load(Ordering::Relaxed);
+        let most = AHEAD.saturating_add(self.bytes.load(Ordering::Relaxed));
+        let takes = ahead.saturating_add(size) <= most;
+        if takes {
+            self.ahead.fetch_add(size, Ordering::Relaxed);
+        }
+        takes
     }
 
     pub(crate) fn bytes_left(&self, limits: &Limits) -> usize {
@@ -299,6 +318,7 @@ impl Answer {
         self.spent.bytes.store(0, Ordering::Relaxed);
         self.spent.errors.store(0, Ordering::Relaxed);
         self.spent.values.store(0, Ordering::Relaxed);
+        self.spent.ahead.store(0, Ordering::Relaxed);
     }
 
     /// `spent` may be that of a batch.

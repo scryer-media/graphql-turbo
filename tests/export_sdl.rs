@@ -1,3 +1,6 @@
+// Only the resolvers read the fields.
+#![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
+
 use graphql_turbo::*;
 
 #[tokio::test]
