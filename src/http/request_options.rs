@@ -250,6 +250,31 @@ impl RequestOptions {
     /// Set whether the response to a `GET` request has an `ETag`, and is
     /// `304 Not Modified` for a client that has it already. See
     /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    ///
+    /// The integrations do what this example does with the request and the response.
+    ///
+    /// ```
+    /// use graphql_turbo::{http::RequestOptions, *};
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let options = RequestOptions::default().conditional_get(true);
+    ///
+    /// let request = Request::new("{ value }").conditional([], &options);
+    /// let response = BatchResponse::from(schema.execute(request).await).into_http();
+    /// let tag = response.headers()["etag"].as_bytes();
+    ///
+    /// let headers = [("if-none-match", tag)];
+    /// let request = Request::new("{ value }").conditional(headers, &options);
+    /// let response = BatchResponse::from(schema.execute(request).await).into_http();
+    /// assert_eq!(response.status(), 304);
+    /// # });
+    /// ```
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
@@ -263,6 +288,18 @@ impl RequestOptions {
     /// Add headers that say who the client is to the
     /// [`credential_headers`](RequestOptions#structfield.credential_headers), which
     /// are `authorization` and `cookie` by default.
+    ///
+    /// ```
+    /// use graphql_turbo::http::RequestOptions;
+    ///
+    /// let options = RequestOptions::default()
+    ///     .conditional_get(true)
+    ///     .also_credential_headers(["x-api-key"]);
+    /// assert_eq!(
+    ///     options.credential_headers.as_ref(),
+    ///     ["authorization", "cookie", "x-api-key"]
+    /// );
+    /// ```
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
@@ -280,6 +317,16 @@ impl RequestOptions {
     /// `authorization` and `cookie` no longer make a response `private` unless they
     /// are named here again. A cache in front of the server can then give one client
     /// the response of another, if a resolver reads them.
+    ///
+    /// ```
+    /// use graphql_turbo::http::RequestOptions;
+    ///
+    /// // The proxy in front of the server takes the other two out.
+    /// let options = RequestOptions::default()
+    ///     .conditional_get(true)
+    ///     .only_credential_headers(["x-api-key"]);
+    /// assert_eq!(options.credential_headers.as_ref(), ["x-api-key"]);
+    /// ```
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]

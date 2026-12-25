@@ -3,7 +3,7 @@
 //! # Examples
 //!
 //! The spawner and the timer here are those of the feature `tokio`. Without it, any
-//! [`Spawn`] and any [`Timer`](crate::runtime::Timer) do.
+//! [`Spawn`] and any [`Timer`] do.
 //!
 #![cfg_attr(feature = "tokio", doc = "```rust")]
 #![cfg_attr(not(feature = "tokio"), doc = "```rust,ignore")]

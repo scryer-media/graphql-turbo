@@ -1120,6 +1120,40 @@ impl<'a> SelectionField<'a> {
     /// [`selection_set`](Self::selection_set) goes into the fragments instead and has
     /// the fields only. After [`for_type`](Self::for_type) the fragments that are not
     /// about that type are left out here too.
+    ///
+    /// ```
+    /// use graphql_turbo::{context::Selected, *};
+    ///
+    /// #[derive(SimpleObject)]
+    /// struct Movie {
+    ///     title: String,
+    ///     minutes: i32,
+    /// }
+    ///
+    /// struct Query;
+    ///
+    /// #[Object]
+    /// impl Query {
+    ///     async fn movies(&self, ctx: &Context<'_>) -> Vec<Movie> {
+    ///         for selected in ctx.field().selections() {
+    ///             match selected {
+    ///                 Selected::Field(field) => assert_eq!(field.name(), "title"),
+    ///                 Selected::Fragment(fragment) => {
+    ///                     assert_eq!(fragment.type_condition(), Some("Movie"));
+    ///                     assert_eq!(fragment.selections().count(), 1);
+    ///                 }
+    ///             }
+    ///         }
+    ///         vec![]
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let query = "{ movies { title ... on Movie { minutes } } }";
+    /// assert!(schema.execute(query).await.is_ok());
+    /// # });
+    /// ```
     pub fn selections(&self) -> impl Iterator<Item = Selected<'a>> + use<'a> {
         self.in_fragment(None, &self.field.selection_set.node.items)
             .selections()
@@ -1173,7 +1207,8 @@ impl Debug for SelectionField<'_> {
     }
 }
 
-/// One of the [`selections`](SelectionField::selections) of a field.
+/// One of the [`selections`](SelectionField::selections) of a field, which has an
+/// example.
 #[derive(Clone, Copy, Debug)]
 pub enum Selected<'a> {
     /// A field.
@@ -1182,7 +1217,8 @@ pub enum Selected<'a> {
     Fragment(SelectedFragment<'a>),
 }
 
-/// A fragment in the [`selections`](SelectionField::selections) of a field.
+/// A fragment in the [`selections`](SelectionField::selections) of a field, which has
+/// an example.
 #[derive(Clone, Copy)]
 pub struct SelectedFragment<'a> {
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,

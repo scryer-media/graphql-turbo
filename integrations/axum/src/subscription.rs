@@ -136,6 +136,30 @@ impl GraphQLSubscription {
     ///
     /// The data of [`on_connection_init`](Self::on_connection_init) is added to it, and
     /// takes the place of what has the same type.
+    ///
+    /// ```
+    /// use axum::{Router, http::request::Parts, routing::get_service};
+    /// use graphql_turbo::*;
+    /// use graphql_turbo_axum::GraphQLSubscription;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// struct Token(String);
+    ///
+    /// fn token(parts: &Parts, data: &mut Data) {
+    ///     let token = parts.headers.get("authorization");
+    ///     if let Some(Ok(token)) = token.map(|value| value.to_str()) {
+    ///         data.insert(Token(token.to_owned()));
+    ///     }
+    /// }
+    ///
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let subscriptions = GraphQLSubscription::new(schema).request_data(token);
+    /// let app: Router = Router::new().route("/ws", get_service(subscriptions));
+    /// ```
     #[must_use]
     pub fn request_data(mut self, set: impl Fn(&Parts, &mut Data) + Send + Sync + 'static) -> Self {
         self.settings().request_data = Some(Arc::new(set));

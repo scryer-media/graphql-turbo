@@ -116,6 +116,30 @@ impl GraphQLSubscription {
     ///
     /// The data of [`on_connection_init`](Self::on_connection_init) is added to it, and
     /// takes the place of what has the same type.
+    ///
+    /// ```
+    /// use actix_web::{App, HttpRequest, web};
+    /// use graphql_turbo::*;
+    /// use graphql_turbo_actix_web::GraphQLSubscription;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// struct Token(String);
+    ///
+    /// fn token(request: &HttpRequest, data: &mut Data) {
+    ///     let token = request.headers().get("authorization");
+    ///     if let Some(Ok(token)) = token.map(|value| value.to_str()) {
+    ///         data.insert(Token(token.to_owned()));
+    ///     }
+    /// }
+    ///
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let subscriptions = GraphQLSubscription::new(schema).request_data(token);
+    /// let app = App::new().route("/ws", web::get().to(subscriptions));
+    /// ```
     #[must_use]
     pub fn request_data(
         mut self,
@@ -206,6 +230,24 @@ impl GraphQLSubscription {
 
     /// Starts a connection with data that the handler has, like that of a session
     /// it waited for. That of [`request_data`](Self::request_data) is added to it.
+    ///
+    /// ```
+    /// use actix_web::{HttpRequest, HttpResponse, web};
+    /// use graphql_turbo::Data;
+    /// use graphql_turbo_actix_web::GraphQLSubscription;
+    /// # struct Session;
+    /// # async fn session(_: &HttpRequest) -> actix_web::Result<Session> { Ok(Session) }
+    ///
+    /// async fn index_ws(
+    ///     subscriptions: web::Data<GraphQLSubscription>,
+    ///     request: HttpRequest,
+    ///     payload: web::Payload,
+    /// ) -> actix_web::Result<HttpResponse> {
+    ///     let mut data = Data::default();
+    ///     data.insert(session(&request).await?);
+    ///     subscriptions.start_with_data(&request, payload, data)
+    /// }
+    /// ```
     pub fn start_with_data(
         &self,
         request: &HttpRequest,
