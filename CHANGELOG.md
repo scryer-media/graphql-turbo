@@ -199,8 +199,8 @@ Documents that are read differently:
 
 - Multipart requests are read by the library itself, and `multer` is no
   dependency any more, so the `multipart` feature adds no package to a build with
-  `axum`. The end of a part is looked for 64 bytes at a time with NEON, SSE2,
-  AVX2 or AVX-512.
+  `axum`. The end of a part is looked for 64 bytes at a time with NEON or
+  SSE2.
 - `ParseRequestError::InvalidMultipart` carries a `MultipartError`, which has a
   variant for each cause, and says which one it is when it is displayed. A read
   that fails in the middle of a multipart body is `ParseRequestError::Io`.
