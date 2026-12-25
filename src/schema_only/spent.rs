@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Without the feature `resolvers` there is no request whose values are counted.
 
 use crate::Value;

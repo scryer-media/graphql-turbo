@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Names the types of `axum` and `actix-web` that are in the public signatures of the
 //! integrations, through these: this crate depends on neither, so that it compiles is
 //! the test.

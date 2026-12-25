@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! How many instructions a request takes, which is the same every time, also on a
 //! machine that has other work.
 //!

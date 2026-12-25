@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 macro_rules! make {
     ($vis:vis mod $module:ident, $object:ident { $($field:ident: $ty:ty = $default:literal),* }, $input:ident, $kind:ident [$($item:ident),*], $method:ident($arg:ident: $arg_ty:ty) -> $out:ty, $name:literal, $limit:expr) => {
         /// Is made by a macro.

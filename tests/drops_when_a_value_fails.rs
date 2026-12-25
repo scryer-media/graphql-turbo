@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Lists and wrappers that fail at every place there is, and by a panic. Each value that
 //! was read is dropped once, and Miri says if memory stays or is given back in a wrong way.
 #![cfg(feature = "resolvers")]

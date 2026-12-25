@@ -1,12 +1,14 @@
 [package]
-authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
+authors = ["sunli <scott_s829@163.com>", "Koxiaet", "The graphql-turbo authors"]
 categories = ["network-programming", "asynchronous"]
 description = "Macros for graphql-turbo"
-documentation = "https://docs.rs/graphql-turbo/"
+documentation = "https://docs.rs/graphql-turbo-derive/"
 edition = "2024"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo-derive"
+readme = "../README.md"
+exclude = ["/tests/", "/benches/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0"
 

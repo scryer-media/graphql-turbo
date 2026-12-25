@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The ways to get a response as JSON all give the same text.
 
 #![cfg(feature = "resolvers")]

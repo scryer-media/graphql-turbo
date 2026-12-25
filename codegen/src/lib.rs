@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The code generator behind the macros of graphql-turbo, as a library.
 //!
 //! The macros in `graphql-turbo-derive` only call [`expand`].

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The rules for documents, section 5 of the specification, in its order.
 
 #![cfg(feature = "resolvers")]

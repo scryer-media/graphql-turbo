@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Reads the arguments of `#[graphql(...)]` and of the attribute macros.
 //!
 //! `args` declares what each macro accepts with [`attributes!`]. The work that

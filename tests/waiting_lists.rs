@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Lists whose items wait, with their futures in memory that several of them share: what
 //! they give, and that each future is dropped once, wherever and whenever that happens.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #![no_main]
 //! The whole way of a request: its body, the rules, the resolvers and the response.
 //! See `shapes::body` for what the data is.

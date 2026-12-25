@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! `cargo xtask release`: the steps of a release. `.github/workflows/release.yml`
 //! runs them through this task, and is what publishes to crates.io; the first
 //! upload of a crate, which crates.io does not take from a workflow, is made
@@ -54,7 +57,7 @@ cargo xtask release <step>...
 
   version  prints the version that the manifests have
   check    the manifests agree on the version, the crates are listed in an order
-           they can be uploaded in, and CHANGELOG.md has a dated section for it
+           they can be uploaded in, and CHANGELOG.md has a section for it
   api      every crate has been uploaded before, and none changed its public API
            by more than its version says, for which cargo-semver-checks has to be
            installed
@@ -132,9 +135,6 @@ fn check() -> Step {
     }
     match section(&read(CHANGELOG)?, &version) {
         None => problems.push(format!("{CHANGELOG} has no '## {version}' section")),
-        Some((heading, _)) if !is_dated(heading) => problems.push(format!(
-            "{CHANGELOG} gives no date for {version}: '{heading}'"
-        )),
         Some((_, "")) => {
             problems.push(format!("{CHANGELOG} says nothing about {version}"));
         }
@@ -334,8 +334,8 @@ fn quoted(text: &str) -> Option<&str> {
 }
 
 /// The heading of a version and what stands below it. Headings of releases are
-/// `## 9.0.0 - 2027-01-31`. Those of graphql-turbo's own releases, which come
-/// after them, have a single number sign.
+/// `## 9.0.0` or `## [9.0.0]`, without a date. Those of async-graphql's releases,
+/// which come after them, have a single number sign.
 fn section<'a>(changelog: &'a str, version: &str) -> Option<(&'a str, &'a str)> {
     let mut at = 0;
     let mut found = None;
@@ -357,16 +357,6 @@ fn names_version(heading: &str, version: &str) -> bool {
         .strip_prefix("## ")
         .and_then(|title| title.split_whitespace().next())
         .is_some_and(|name| name.trim_matches(['[', ']']) == version)
-}
-
-fn is_dated(heading: &str) -> bool {
-    heading.split_whitespace().any(|word| {
-        word.len() == 10
-            && word.bytes().enumerate().all(|(place, byte)| match place {
-                4 | 7 => byte == b'-',
-                _ => byte.is_ascii_digit(),
-            })
-    })
 }
 
 /// What crates.io has of a crate.
@@ -463,19 +453,19 @@ How it differs.
 
 ## 9.1.0
 
-- Not dated
+- Later
 
-## 9.0.0 - 2027-01-31
+## 9.0.0
 
 ### Fixed
 
 - A bug
 
-## 9.0.0-rc.1 - 2027-01-01
+## 9.0.0-rc.1
 
 - First
 
-# [8.0.0-rc.5] 2026-04-22
+# [8.0.0-rc.5]
 
 - Not ours
 ";
@@ -484,11 +474,11 @@ How it differs.
     fn a_section_ends_at_the_next_release() {
         assert_eq!(
             section(CHANGES, "9.0.0"),
-            Some(("## 9.0.0 - 2027-01-31", "### Fixed\n\n- A bug"))
+            Some(("## 9.0.0", "### Fixed\n\n- A bug"))
         );
         assert_eq!(
             section(CHANGES, "9.0.0-rc.1"),
-            Some(("## 9.0.0-rc.1 - 2027-01-01", "- First"))
+            Some(("## 9.0.0-rc.1", "- First"))
         );
         assert_eq!(section(CHANGES, "9.0"), None);
         assert_eq!(section(CHANGES, "8.0.0-rc.5"), None);
@@ -496,13 +486,6 @@ How it differs.
             section("## [1.0.0]\nLast", "1.0.0"),
             Some(("## [1.0.0]", "Last"))
         );
-    }
-
-    #[test]
-    fn a_release_is_dated() {
-        assert!(is_dated("## 9.0.0 - 2027-01-31"));
-        assert!(!is_dated("## 9.1.0"));
-        assert!(!is_dated("## 9.1.0 - unreleased"));
     }
 
     fn manifest(version: &str, dependencies: &str) -> String {

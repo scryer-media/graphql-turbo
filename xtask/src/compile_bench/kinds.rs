@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! `compile-bench shapes`, for what is not a resolver of an object: what one more part of
 //! an interface, a union, an input object and so on takes to compile.
 //!

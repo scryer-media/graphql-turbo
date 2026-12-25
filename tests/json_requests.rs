@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! JSON from the bytes of a request to the text of its response, which must be
 //! the same whichever library reads and writes it.
 

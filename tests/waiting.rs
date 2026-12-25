@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What waits, in every order it can come back: nothing may end up in the
 //! wrong place, and nothing may start later than it could.
 #![cfg(all(feature = "resolvers", feature = "dataloader", feature = "tokio"))]

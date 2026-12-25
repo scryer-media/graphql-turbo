@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A request through an `AnyExecutor` does what it does through the schema.
 #![cfg(all(feature = "resolvers", feature = "dynamic-schema"))]
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Prints documents on one line, every node with its position after an `@`, as
 //! in `a@1:2`.
 #![allow(dead_code)]

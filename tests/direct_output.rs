@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Answers are written straight to JSON, with holes for the fields that wait.
 //! These check that nobody can tell.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What the operation of a request costs, and whether that is within the limits.
 //!
 //! One walk of the operation finds all of it. A fragment is gone into once for

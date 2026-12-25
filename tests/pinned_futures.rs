@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What happens while an object has its memory for futures lent to a resolver.
 
 #![cfg(all(feature = "resolvers", feature = "serde_json"))]

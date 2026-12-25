@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #[cfg(any(feature = "resolvers", feature = "chrono-local"))]
 use chrono::Local;
 use chrono::{FixedOffset, Offset, TimeZone, Utc};

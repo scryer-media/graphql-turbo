@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Memory for the futures of a request, and for what resolvers returned.
 //!
 //! A request makes a future for every resolver that may wait, and most of them

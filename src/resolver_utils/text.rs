@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Arguments that a resolver borrows from the request.
 //!
 //! The text of an argument is in the document or in the variables, and both are

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! How many instructions and allocations a request takes on its way through the
 //! service, and an event through a WebSocket, beside what the schema alone takes
 //! for the same request. There is no server: that part is not this library's.

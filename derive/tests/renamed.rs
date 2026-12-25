@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The macros in a crate that has another name for graphql-turbo.
 
 /// What a crate can add for a language server, which only knows this name.

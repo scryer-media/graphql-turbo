@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The cases that the names of a schema are converted to.
 //!
 //! A word ends where a character is not alphanumeric, where an upper case

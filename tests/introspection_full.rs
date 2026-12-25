@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The query that tools send, over a schema with everything a schema can have.
 
 #![cfg(feature = "resolvers")]

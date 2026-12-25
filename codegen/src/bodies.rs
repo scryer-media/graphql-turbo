@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Reads an `impl` without a look into the bodies of its methods.
 //!
 //! The macros only want what is around them, and most of an `impl` with resolvers is

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! `cargo xtask ci`: the checks `.github/workflows/ci.yml` runs. The workflow
 //! runs them through this task, so what passes here is what passes there.
 
@@ -151,7 +154,8 @@ pub fn ci(args: impl Iterator<Item = String>) -> ExitCode {
 
 fn fmt() -> bool {
     // The fuzz target is a workspace of its own.
-    cargo(&[&["fmt", "--all", "--check"]])
+    files_have_headers()
+        & cargo(&[&["fmt", "--all", "--check"]])
         & cargo(&[&[
             "fmt",
             "--manifest-path",
@@ -454,6 +458,34 @@ fn features_are_declared() -> bool {
                     }
                 }
             }
+        }
+    }
+    passed
+}
+
+/// The two lines that every Rust file of the repository begins with.
+const HEADER: &str = "// SPDX-License-Identifier: MIT OR Apache-2.0\n\
+                      // Copyright (C) The graphql-turbo authors and the async-graphql authors.\n";
+
+/// The cases of the test of the messages are left out: what is expected of them names
+/// their lines.
+const WITHOUT_HEADER: &str = "tests/messages/cases/";
+
+/// Whether every Rust file that git knows begins with [`HEADER`].
+fn files_have_headers() -> bool {
+    let listed = Command::new("git")
+        .args(["ls-files", "*.rs"])
+        .output()
+        .expect("run git");
+    let mut passed = listed.status.success();
+    for file in String::from_utf8_lossy(&listed.stdout).lines() {
+        if file.starts_with(WITHOUT_HEADER) {
+            continue;
+        }
+        let source = fs::read_to_string(file).expect("read a source file");
+        if !source.starts_with(HEADER) {
+            eprintln!("ci: {file} does not begin with the licence and copyright lines");
+            passed = false;
         }
     }
     passed

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Uses every macro in the way a crate with strict lints does: `unsafe` is
 //! forbidden, and so is each warning of rustc. The library has another
 //! name here. What the macros expand to has to compile, and be silent, with and

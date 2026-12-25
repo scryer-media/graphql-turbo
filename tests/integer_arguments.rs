@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! `Int` has 32 bits in an argument too, whatever type it is read as.
 
 #![cfg(feature = "resolvers")]

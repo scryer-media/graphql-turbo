@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The scalar `Duration`: ISO 8601 text for a length of time.
 
 #![cfg(feature = "resolvers")]

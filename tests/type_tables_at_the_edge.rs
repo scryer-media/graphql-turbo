@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What the macros write into the tables of types, where there is little or much of it.
 #![cfg(all(feature = "resolvers", feature = "serde_json"))]
 

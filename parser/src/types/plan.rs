@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What the executor worked out about a selection set, kept with it so that a
 //! query run again does not have to be worked out again.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! An error in a field, or in an item of a list, makes `null` the nearest place
 //! around it that may be `null`, and nothing else.
 

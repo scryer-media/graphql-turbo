@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The fields of a struct are a table that says where they are. A crate that has no
 //! `unsafe` code can use the macros that make one, and a type with parameters, which
 //! has no table for the schema, answers as one without.

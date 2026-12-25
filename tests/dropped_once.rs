@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What resolvers return, and what their futures hold, is dropped once: when the
 //! response is there, when something fails, and when nobody waits any more.
 

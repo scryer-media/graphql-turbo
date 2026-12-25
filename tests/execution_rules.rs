@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The rules of section 6 of the specification, for how a request is run, and of
 //! section 3 for what is made of values. Each holds for a schema of Rust types and
 //! for the same one made at run time.

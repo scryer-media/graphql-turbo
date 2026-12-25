@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::fmt::{self, Display, Formatter, Write};
 
 /// How many characters of a name from a request a message has.

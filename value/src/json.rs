@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! JSON as this crate reads and writes it.
 //!
 //! It is read with `sonic-rs` when that feature is enabled, and with

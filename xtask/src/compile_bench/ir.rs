@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Says which code a file of LLVM IR is made of: its functions, grouped by the
 //! item they are copies of.
 

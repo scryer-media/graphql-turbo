@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #![no_main]
 //! A message of a websocket: the type, the identifier and the payload as JSON, a
 //! line each. It means the same in any order.

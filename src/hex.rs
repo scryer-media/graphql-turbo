@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Hexadecimal digits of either case.
 
 /// Stands for what is no digit. No value of a digit has a bit of it.

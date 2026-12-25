@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A build without the feature `resolvers` writes the same schema as one with it.
 //!
 //! The files `schemas/schema_only*.graphql` are what both have to write.

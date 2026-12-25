@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! About how many bytes a document takes.
 //!
 //! What the system adds to an allocation is not counted, and a name that is

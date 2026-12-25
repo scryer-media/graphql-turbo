@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The resolvers of an `impl` with `#[Object]` or `#[ComplexObject]`, which
 //! are the same but for what the two macros put around them.
 

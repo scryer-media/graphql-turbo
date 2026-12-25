@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Large pieces of the generated code.
 //!
 //! `quote!` is a call per token, all of which are compiled wherever the macros are.

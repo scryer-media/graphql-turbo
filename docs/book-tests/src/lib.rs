@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 // This crate exists solely to test code examples in the book's markdown files.
 // It uses #[doc = include_str!(...)] so that `cargo test --doc` compiles and
 // runs the embedded code blocks.

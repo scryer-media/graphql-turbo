@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The scalar `Bytes`: base64 text for any bytes.
 
 #![cfg(feature = "resolvers")]

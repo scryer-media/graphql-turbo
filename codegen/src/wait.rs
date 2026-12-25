@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Resolvers that are `async fn`s but have nothing to wait for.
 //!
 //! Most resolvers only return a field. As a future such a one has to be boxed

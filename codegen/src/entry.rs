@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Fields and arguments as the macros read them, and the code that puts them
 //! in the registry while the schema is built. It is for what a static table
 //! ([`static_desc`]) cannot describe, and sets only what is

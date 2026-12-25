@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Validation of selections that overlap.
 //! https://spec.graphql.org/September2025/#sec-Field-Selection-Merging
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Cross-crate Object types for testing MergedObject recursion depth.
 //!
 //! Each "chain" defines 3 levels of async resolver nesting:

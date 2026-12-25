@@ -3,7 +3,7 @@
 > take in fixes that wait upstream, to make crates that use the library compile
 > much faster, and to offer [sonic-rs](https://github.com/cloudwego/sonic-rs) as
 > an optional JSON library. What has changed so far is in the
-> [changelog](CHANGELOG.md#fork). This file began as async-graphql's README.
+> [changelog](CHANGELOG.md). This file began as async-graphql's README.
 >
 > To move an application over, see the [migration guide](docs/src/content/docs/migrating_from_async_graphql.md).
 >

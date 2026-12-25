@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The answer to the last query for the schema is kept. The next one has to be what it
 //! would have been without that.
 

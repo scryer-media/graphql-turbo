@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Variables in a list or an object that is written in the query.
 
 #![cfg(feature = "resolvers")]

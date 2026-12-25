@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! How much stack a query takes that is as deep as is allowed by default, with as many
 //! directives and with an extension that is told of every field. Mostly of interest
 //! without optimizations.

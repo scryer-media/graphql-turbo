@@ -1,5 +1,5 @@
 [package]
-authors = ["sunli <scott_s829@163.com>"]
+authors = ["sunli <scott_s829@163.com>", "The graphql-turbo authors"]
 categories = ["network-programming", "asynchronous"]
 description = "graphql-turbo for axum"
 documentation = "https://docs.rs/graphql-turbo-axum/"
@@ -7,6 +7,8 @@ edition = "2024"
 keywords = ["futures", "async", "graphql", "axum"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo-axum"
+readme = "README.md"
+exclude = ["/tests/", "/benches/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0"
 

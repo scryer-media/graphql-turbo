@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! One proof that all the futures of an object may go to another thread.
 //!
 //! A future is `Send` if all that it holds while it waits is, and the compiler

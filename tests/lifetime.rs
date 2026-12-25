@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #![allow(clippy::diverging_sub_expression)]
 #![allow(dead_code)]
 

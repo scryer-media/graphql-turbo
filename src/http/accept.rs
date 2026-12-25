@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::fmt;
 
 use super::{RequestOptions, ResponseFormat, is_accept_multipart_mixed};

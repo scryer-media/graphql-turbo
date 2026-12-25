@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #![recursion_limit = "64"]
 //! Merges 13 cross-crate Object types into a single MergedObject.
 //!

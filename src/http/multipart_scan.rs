@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Finds the line that ends a part of a multipart body.
 //!
 //! Every byte of an upload is looked at here, so this is what an upload costs

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A function that checks or changes a value may have the name of what it is for.
 #![cfg(feature = "resolvers")]
 

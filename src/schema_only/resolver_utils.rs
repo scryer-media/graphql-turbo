@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What stands for `resolver_utils` without the feature `resolvers`: the same names
 //! for the code that the macros and the programs have, and nothing behind them. A
 //! [`View`] does not know what it shows, as nobody asks.

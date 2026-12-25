@@ -1,5 +1,5 @@
 [package]
-authors = ["sunli <scott_s829@163.com>", "Koxiaet"]
+authors = ["sunli <scott_s829@163.com>", "Koxiaet", "The graphql-turbo authors"]
 categories = ["network-programming", "asynchronous"]
 description = "graphql-turbo for actix-web"
 documentation = "https://docs.rs/graphql-turbo-actix-web/"
@@ -7,6 +7,8 @@ edition = "2024"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo-actix-web"
+readme = "../../README.md"
+exclude = ["/tests/", "/benches/"]
 repository = "https://github.com/scryer-media/graphql-turbo"
 version = "8.0.0"
 

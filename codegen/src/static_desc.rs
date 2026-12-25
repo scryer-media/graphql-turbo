@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Helpers for the static type tables (`registry::TypeTable`) the derives emit
 //! for non-generic types. A type the tables cannot describe (generic, with
 //! directives, flattened fields, docs from `include_str!` and the like) keeps

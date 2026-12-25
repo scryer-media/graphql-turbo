@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! `compile-bench shapes`, by the size of a type: whether a field of a large type takes as
 //! long to compile as one of a small type.
 //!

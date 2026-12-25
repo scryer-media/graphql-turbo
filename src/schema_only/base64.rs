@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Base64 for the `Bytes` that are the default of an argument, which the schema
 //! has as text. There are few and short ones.
 

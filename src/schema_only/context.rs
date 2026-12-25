@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What stands for `context` without the feature `resolvers`. Nothing makes a
 //! context there, so none of what it can do has any code.
 

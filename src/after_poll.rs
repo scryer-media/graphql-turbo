@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What has to happen once a request has been polled, and so once the resolvers of
 //! all fields that are there have been called. And what has to happen before that, so
 //! that all of them go on together.

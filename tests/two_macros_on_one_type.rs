@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Two macros on one type, for every two that one type can have: neither may make what
 //! the other one makes as well, with the feature `resolvers` and without it.
 #![allow(dead_code, unused_imports)]

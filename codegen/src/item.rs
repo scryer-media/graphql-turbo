@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What a derive macro is put on, read from its tokens.
 //!
 //! The compiler has parsed the item before a macro sees it, so what is needed is

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! JSON text as a value, so a resolver can write its answer straight to the
 //! bytes that are sent instead of building a tree of values first.
 

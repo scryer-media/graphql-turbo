@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Repository tasks, run as `cargo xtask <task>`. Plain Rust with no
 //! dependencies, so every task runs wherever `cargo` does.
 

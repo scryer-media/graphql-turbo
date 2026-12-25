@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The scalars `BigInt` and `BigDecimal`: exact, as text.
 #![cfg(all(feature = "resolvers", feature = "big-numbers"))]
 

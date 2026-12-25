@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A schema with data, limits and an extension, behind the routes that a server
 //! has: a service for requests and one for subscriptions, each also with what it
 //! needs of the HTTP request or of the client.

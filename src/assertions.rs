@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What the macros require of the types they are used with.
 //!
 //! The generated code names one of these functions with a type and never calls

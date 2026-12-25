@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::{collections::HashMap, fmt, fmt::Write};
 
 use crate::by_name::sort_by_name;

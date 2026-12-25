@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use crate::hash::IndexMap;
 use crate::{
     Context, ErrorCode, InputType, Name, ServerError, ServerResult, Value,

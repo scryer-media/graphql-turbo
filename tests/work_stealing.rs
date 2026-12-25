@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Requests with resolvers that wait, on a runtime that moves tasks between its
 //! threads: what one thread began, another one goes on with, and drops.
 

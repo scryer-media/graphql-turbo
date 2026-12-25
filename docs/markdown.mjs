@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 // What the pages have that is not in Markdown as Astro knows it.
 
 import { posix } from 'node:path';

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use email_address::{Error, Options};
 use graphql_turbo::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 

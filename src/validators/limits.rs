@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The limits of the fields of an input object, as data in its table. So the compiler
 //! looks at the code here once for each type that has some, and not for each field.
 

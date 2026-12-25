@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A request that nobody waits for any more, and one in which something panics,
 //! leave nothing behind that a later one could notice.
 

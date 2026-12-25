@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! How fast documents are read. Run it with
 //! `cargo nextest run --release -p graphql-turbo-parser --run-ignored only --no-capture speed`.
 
