@@ -12,6 +12,8 @@ use graphql_turbo_value::{Value as InputValue, Variables};
 
 mod data;
 mod path;
+#[allow(unsafe_code)]
+mod shared;
 
 pub use data::{Data, DataContext, SharedData};
 pub use path::{Parents, QueryPathNode, QueryPathSegment};

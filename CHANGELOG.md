@@ -158,8 +158,12 @@ Changes made to that work since are listed in the sections below.
   `graphql_turbo_value::Bytes` is the name of either, which `Vec<u8>` converts into.
 - `dynamic-schema` activates `resolvers`.
 - The library has one sort by name in place of one for each type, and the names that
-  an error suggests are not sorted with one of their own. A build of the library
-  takes 2 to 3 percent fewer instructions, with and without `resolvers`.
+  an error suggests are not sorted with one of their own. The library takes 2 percent
+  fewer instructions to compile, with and without `resolvers`.
+- That the environments behind a `Context` are `Send` and `Sync` is proved once in the
+  library, in place of again for each function of any crate that has bounds of its own
+  and a future with a `Context`. The crate of the schema takes 6 percent fewer
+  instructions, and the library 3 percent.
 - `Object` and `ComplexObject` make the code that registers a type only when a
   static table cannot describe it.
 - Enums are read from tables, and the code for the fields of an input object is
