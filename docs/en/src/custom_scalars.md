@@ -181,6 +181,8 @@ assert_eq!(response.data, value!({ "price": "19.90", "isBig": true }));
 
 An argument is text too. An integer that fits in 64 bits may also be a number: `42`, but not `1.5` or `1e3`, which have to be `"1.5"` and `"1e3"`. A number with a point is a float before a scalar sees it, and is refused rather than rounded.
 
+A zero in a variable is the exception. JSON libraries read the integer `-0` as a float, the same one as `0.0`, so an integer scalar, also `Int`, `Long` and `ID`, takes `-0`, `-0.0` and `0.0` in a variable as 0. In a query it takes `-0`, and no zero with a point.
+
 `BigDecimal` keeps the zeros at the end: `1.50` stays `1.50`, and equals `1.5`. An exponent is written out, so `"1.50e3"` becomes `1500`.
 
 An argument may have 4,096 digits, or as many as `limit_big_number_digits` says. An exponent counts for the digits it stands for.

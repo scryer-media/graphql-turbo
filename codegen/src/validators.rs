@@ -7,13 +7,13 @@ use crate::attrs::{self, Error, FromMeta, attributes};
 #[derive(Clone)]
 pub enum Number {
     F64(f64),
-    I64(i64),
+    Int(i128),
 }
 
 impl FromMeta for Number {
     fn from_value(value: &Lit) -> attrs::Result<Self> {
         match value {
-            Lit::Int(n) => Ok(Number::I64(n.base10_parse::<i64>()?)),
+            Lit::Int(n) => Ok(Number::Int(n.base10_parse::<i128>()?)),
             Lit::Float(n) => Ok(Number::F64(n.base10_parse::<f64>()?)),
             _ => Err(Error::unexpected_type("number")),
         }
@@ -24,7 +24,11 @@ impl ToTokens for Number {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         match self {
             Number::F64(n) => tokens.extend(quote!(#n as f64)),
-            Number::I64(n) => tokens.extend(quote!(#n as i64)),
+            // The check of an `i64` is compiled once for most of them.
+            Number::Int(n) => tokens.extend(match i64::try_from(*n) {
+                Ok(n) => quote!(#n as i64),
+                Err(_) => quote!(#n as i128),
+            }),
         }
     }
 }
@@ -33,24 +37,24 @@ impl Number {
     fn is_finite(&self) -> bool {
         match self {
             Number::F64(n) => n.is_finite(),
-            Number::I64(_) => true,
+            Number::Int(_) => true,
         }
     }
 
     fn is_zero(&self) -> bool {
         match self {
             Number::F64(n) => *n == 0.0,
-            Number::I64(n) => *n == 0,
+            Number::Int(n) => *n == 0,
         }
     }
 
     fn is_above(&self, other: &Self) -> bool {
         let float = |number: &Self| match number {
             Number::F64(n) => *n,
-            Number::I64(n) => *n as f64,
+            Number::Int(n) => *n as f64,
         };
         match (self, other) {
-            (Number::I64(a), Number::I64(b)) => a > b,
+            (Number::Int(a), Number::Int(b)) => a > b,
             _ => float(self) > float(other),
         }
     }
@@ -132,21 +136,43 @@ impl Args {
     }
 }
 
+/// The code of one check.
+pub struct Check {
+    /// A `Result` with the error of the check.
+    pub result: TokenStream,
+    /// What is called on that error for all that is known of the value.
+    pub complete: TokenStream,
+}
+
 impl Validators {
-    /// The code that checks `value`. `on_check` gets each check, which is a
-    /// `Result`, and makes a statement of it.
+    /// The code that checks `value`. `on_check` gets each check and makes a
+    /// statement of it.
     pub fn create_validators(
         &self,
         crate_name: &syn::Path,
         value: TokenStream,
-        on_check: &dyn Fn(TokenStream) -> TokenStream,
+        secret: bool,
+        on_check: &dyn Fn(Check) -> TokenStream,
     ) -> TokenStream {
         let this = &self.0;
-        let checks = |checks: &[(&str, Option<TokenStream>)]| -> TokenStream {
+        let hide = if secret {
+            quote!(.hide_value())
+        } else {
+            quote!(.hide_if_secret(#value))
+        };
+        let on_check = |result: TokenStream, is_item: bool| {
+            let item = is_item.then(|| quote!(.at_item(__list, __index)));
+            on_check(Check {
+                result,
+                complete: quote!(#item #hide),
+            })
+        };
+        let checks = |is_item: bool, checks: &[(&str, Option<TokenStream>)]| -> TokenStream {
             let present = checks.iter().filter_map(|(name, limit)| {
                 let name = Ident::new(name, Span::call_site());
                 limit.as_ref().map(|limit| {
-                    on_check(quote!(#crate_name::validators::#name(__raw_value, #limit)))
+                    let check = quote!(#crate_name::validators::#name(__raw_value, #limit));
+                    on_check(check, is_item)
                 })
             });
             present.collect()
@@ -154,29 +180,35 @@ impl Validators {
         let number = |value: &Option<Number>| value.as_ref().map(ToTokens::to_token_stream);
         let size = |value: Option<usize>| value.map(ToTokens::into_token_stream);
 
-        let of_list = checks(&[
-            ("max_items", size(this.max_items)),
-            ("min_items", size(this.min_items)),
-        ]);
-        let of_elem = checks(&[
-            ("multiple_of", number(&this.multiple_of)),
-            ("maximum", number(&this.maximum)),
-            ("minimum", number(&this.minimum)),
-            ("max_length", size(this.max_length)),
-            ("min_length", size(this.min_length)),
-            ("chars_max_length", size(this.chars_max_length)),
-            ("chars_min_length", size(this.chars_min_length)),
-            (
-                "regex",
-                this.regex.as_ref().map(|pattern| {
-                    quote!({
-                        static PATTERN: #crate_name::validators::Pattern =
-                            #crate_name::validators::Pattern::new(#pattern);
-                        &PATTERN
-                    })
-                }),
-            ),
-        ]);
+        let of_list = checks(
+            false,
+            &[
+                ("max_items", size(this.max_items)),
+                ("min_items", size(this.min_items)),
+            ],
+        );
+        let of_elem = checks(
+            this.list,
+            &[
+                ("multiple_of", number(&this.multiple_of)),
+                ("maximum", number(&this.maximum)),
+                ("minimum", number(&this.minimum)),
+                ("max_length", size(this.max_length)),
+                ("min_length", size(this.min_length)),
+                ("chars_max_length", size(this.chars_max_length)),
+                ("chars_min_length", size(this.chars_min_length)),
+                (
+                    "regex",
+                    this.regex.as_ref().map(|pattern| {
+                        quote!({
+                            static PATTERN: #crate_name::validators::Pattern =
+                                #crate_name::validators::Pattern::new(#pattern);
+                            &PATTERN
+                        })
+                    }),
+                ),
+            ],
+        );
 
         // Runs the checks of a list or a value that is not `null`.
         let of_value = |checks: &TokenStream| {
@@ -191,8 +223,10 @@ impl Validators {
                 return of_value(checks);
             }
             quote! {
-                if let ::std::option::Option::Some(value) = #crate_name::InputType::as_raw_value(#value) {
-                    for __item in value {
+                if let ::std::option::Option::Some(__list) = #crate_name::InputType::as_raw_value(#value) {
+                    for (__index, __item) in ::std::iter::Iterator::enumerate(
+                        ::std::iter::IntoIterator::into_iter(__list),
+                    ) {
                         if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(__item) {
                             #checks
                         }
@@ -208,9 +242,8 @@ impl Validators {
             codes.extend(of_elems(&of_elem));
         }
         for expr in &this.custom {
-            codes.extend(of_elems(&on_check(quote! {
-                #crate_name::CustomValidator::check(&(#expr), __raw_value)
-            })));
+            let check = quote!(#crate_name::CustomValidator::check(&(#expr), __raw_value));
+            codes.extend(of_elems(&on_check(check, this.list)));
         }
         codes
     }

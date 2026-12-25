@@ -8,6 +8,11 @@ use crate::{
 impl<T: InputType + Hash + Eq> InputType for HashSet<T> {
     type RawValueType = Self;
 
+    const HAS_ORDER: bool = false;
+
+    const TYPE_REF: registry::TypeRef =
+        registry::TypeRef::new(&registry::TypeRefKind::List(T::TYPE_REF));
+
     fn type_name() -> Cow<'static, str> {
         list_type_name(T::qualified_type_name)
     }

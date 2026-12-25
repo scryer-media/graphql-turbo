@@ -15,6 +15,7 @@ use crate::{
         Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
         scalar::NATIVE, r#type::Type,
     },
+    error_order::sort_errors,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, IndexMap},
     int_width::InputRules,
@@ -524,6 +525,7 @@ impl Schema {
 
         resp.errors
             .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
+        sort_errors(&mut resp.errors, &env.prepared);
         resp
     }
 

@@ -115,7 +115,17 @@ fn expand(
             .clone()
             .filter(|_| mode == Mode::Full)
             .unwrap_or_default()
-            .create_validators(&crate_name, quote!(&#ident), &refuse);
+            .create_validators(&crate_name, quote!(&#ident), field.secret, &|check| {
+                refuse(check, (!field.flatten).then_some(&*name))
+            });
+        let fail = if field.secret {
+            quote! {
+                __fields.hide_value();
+                #fail
+            }
+        } else {
+            fail.clone()
+        };
 
         if tabled && field.flatten {
             return Ok(None);

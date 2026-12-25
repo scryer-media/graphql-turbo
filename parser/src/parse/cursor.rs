@@ -490,16 +490,37 @@ impl<'a> Cursor<'a> {
             b'n' => '\n',
             b'r' => '\r',
             b't' => '\t',
-            b'u' => {
-                let mut code = 0;
-                for at in 2..6 {
-                    code = code * 16 + char::from(self.byte(self.at + at)?).to_digit(16)?;
-                }
-                return Some((char::from_u32(code)?, 6));
-            }
+            b'u' => return self.unicode_escape(),
             _ => return None,
         };
         Some((escaped, 2))
+    }
+
+    /// The same for `\u0041`, for `\u{1F600}`, and for the two halves of a
+    /// character in `\uD83D\uDE00`.
+    fn unicode_escape(&self) -> Option<(char, usize)> {
+        let digit = |at: usize| char::from(self.byte(self.at + at)?).to_digit(16);
+        let four =
+            |from: usize| (from..from + 4).try_fold(0, |code, at| Some(code << 4 | digit(at)?));
+        if self.byte(self.at + 2)? == b'{' {
+            let mut code: u32 = digit(3)?;
+            let mut at = 4;
+            while self.byte(self.at + at)? != b'}' {
+                code = code.checked_mul(16)? | digit(at)?;
+                at += 1;
+            }
+            return Some((char::from_u32(code)?, at + 1));
+        }
+        let first = four(2)?;
+        if let Some(value) = char::from_u32(first) {
+            return Some((value, 6));
+        }
+        if self.byte(self.at + 6)? != b'\\' || self.byte(self.at + 7)? != b'u' {
+            return None;
+        }
+        let halves = [u16::try_from(first).ok()?, u16::try_from(four(8)?).ok()?];
+        let value = char::decode_utf16(halves).next()?.ok()?;
+        Some((value, 12))
     }
 
     fn block_string(&mut self) -> Result<String> {

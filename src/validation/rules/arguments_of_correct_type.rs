@@ -37,7 +37,7 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
         if let Some(arg) = ctx.argument {
             // The variables are for the operation that is selected.
             let variables = ctx.variables.filter(|_| !self.in_unselected_operation);
-            if let Some(reason) = is_valid_input_value(
+            if let Some(mut invalid) = is_valid_input_value(
                 ctx.registry,
                 variables,
                 &arg.ty,
@@ -47,7 +47,10 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
                     segment: QueryPathSegment::Name(&arg.name),
                 },
             ) {
-                ctx.report_value(name.pos, "Invalid value for argument", reason);
+                if arg.is_secret {
+                    invalid.hide_value();
+                }
+                ctx.report_value(name.pos, "Invalid value for argument", invalid);
             }
         }
     }

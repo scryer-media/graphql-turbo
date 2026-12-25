@@ -46,12 +46,11 @@ fn find_name(
         .take(len)
         .position(|other| *other == name)
         .ok_or_else(|| {
-            InputErrorParts::custom(
+            InputErrorParts::about(
                 type_name,
-                &format_args!(
-                    r#"Enumeration type does not contain value "{}"."#,
-                    crate::echo(&name)
-                ),
+                &"Enumeration type does not contain value \"",
+                &crate::echo(&name),
+                &"\".",
             )
         })
 }

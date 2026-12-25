@@ -1768,7 +1768,7 @@ async fn test_introspection_builtin_scalars() {
         int: __type(name: "Int") { name }
     }"#;
     let data = schema.execute(query).await.into_result().unwrap().data;
-    let data = data.into_json().unwrap();
+    let data = serde_json::to_value(&data).unwrap();
     let names: Vec<_> = data["__schema"]["types"]
         .as_array()
         .unwrap()

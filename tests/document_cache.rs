@@ -384,3 +384,62 @@ async fn a_hash_alone_needs_the_feature() {
         Some(ErrorCode::PersistedQueryNotSupported)
     );
 }
+
+/// A variable that may be null fits a condition if it has a default, but the null
+/// that a request gives for it is no condition.
+#[tokio::test]
+async fn a_condition_that_is_null_is_an_error() {
+    let schema = schema().finish().unwrap();
+    let query = "query A($on: Boolean = true) { name @include(if: $on) ...F } \
+                 query B($on: Boolean = true) { name @skip(if: $on) } \
+                 fragment F on Query { again: name @skip(if: $on) }";
+    let request = |name: &str, variables: &str| {
+        let variables: Variables = serde_json::from_str(variables).unwrap();
+        Request::new(query)
+            .operation_name(name)
+            .variables(variables)
+    };
+    // The second time the document is known.
+    for _ in 0..2 {
+        for (name, variables, data) in [
+            ("A", "{}", value!({ "name": "query" })),
+            ("A", r#"{ "on": false }"#, value!({ "again": "query" })),
+            ("B", r#"{ "on": true }"#, value!({})),
+            ("B", r#"{ "on": false }"#, value!({ "name": "query" })),
+        ] {
+            let response = schema.execute(request(name, variables)).await;
+            assert_eq!(response.into_result().unwrap().data, data, "{name}");
+        }
+        for (name, directive) in [("A", "include"), ("B", "skip")] {
+            let response = schema.execute(request(name, r#"{ "on": null }"#)).await;
+            let message = format!("The argument \"if\" of \"@{directive}\" must not be null.");
+            assert_eq!(response.errors[0].message, message);
+            assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+        }
+    }
+}
+
+/// Each name is looked up. With a search for each, this took minutes.
+#[tokio::test]
+async fn many_variables() {
+    use std::fmt::Write;
+
+    let schema = schema().finish().unwrap();
+    let count = 100_000;
+    let mut query = String::from("query(");
+    for at in 0..count {
+        write!(query, "$n{at}: Int = {at} $c{at}: Boolean = true ").unwrap();
+    }
+    query.push_str(") {");
+    for at in 0..count {
+        write!(query, "a{at}: double(n: $n{at}) @skip(if: $c{at}) ").unwrap();
+    }
+    for at in 0..count {
+        write!(query, "b{at}: double(n: $n{at}) ").unwrap();
+    }
+    query.push('}');
+    let data = schema.execute(query).await.into_result().unwrap().data;
+    let data = data.to_string();
+    assert!(data.contains("b700: 1400"));
+    assert!(!data.contains("a700:"));
+}

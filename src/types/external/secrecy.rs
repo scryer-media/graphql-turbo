@@ -2,10 +2,13 @@ use std::borrow::Cow;
 
 use secrecy::{ExposeSecret, SecretBox, SecretString, zeroize::Zeroize};
 
-use crate::{InputType, InputValueError, InputValueResult, Value, registry};
+use crate::{InputType, InputValueResult, Value, registry};
 
 impl<T: InputType + Zeroize> InputType for SecretBox<T> {
     type RawValueType = T::RawValueType;
+
+    const TYPE_REF: registry::TypeRef =
+        registry::TypeRef::new(&registry::TypeRefKind::Secret(T::TYPE_REF));
 
     fn type_name() -> Cow<'static, str> {
         T::type_name()
@@ -22,7 +25,7 @@ impl<T: InputType + Zeroize> InputType for SecretBox<T> {
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
         T::parse(value)
             .map(|value| SecretBox::new(Box::new(value)))
-            .map_err(InputValueError::propagate)
+            .map_err(|err| err.hide_value().propagate())
     }
 
     fn to_value(&self) -> crate::Result<Value> {
@@ -36,6 +39,10 @@ impl<T: InputType + Zeroize> InputType for SecretBox<T> {
 
 impl InputType for SecretString {
     type RawValueType = str;
+
+    const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Secret(
+        <String as InputType>::TYPE_REF,
+    ));
 
     fn type_name() -> Cow<'static, str> {
         String::type_name()
@@ -52,7 +59,7 @@ impl InputType for SecretString {
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
         String::parse(value)
             .map(SecretString::from)
-            .map_err(InputValueError::propagate)
+            .map_err(|err| err.hide_value().propagate())
     }
 
     fn to_value(&self) -> crate::Result<Value> {

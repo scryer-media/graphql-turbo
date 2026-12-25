@@ -72,7 +72,7 @@ axum = "0.8"
 | `http::GraphiQLSource` | 启用 `graphiql` |
 | 上传 | 启用 `tempfile` 把文件放在磁盘上，或只启用 `multipart` 把文件放在内存中。**两者都不启用时仍能编译，但每次上传都会得到状态码 415** |
 | 通过 WebSocket 的订阅 | 启用 `graphql-turbo-axum` 或 `graphql-turbo-actix-web` 的 `ws` |
-| 校验器 `regex` | 启用 `regex` |
+| 校验器 `regex` | 启用 `regex`。与以前一样，表达式会在值的任意位置中查找：[针对整个值的规则写成 `^…$`](input_value_validators.md#正则表达式) |
 | `apollo_persisted_queries` | 启用 `persisted-queries`，参见[相应章节](../../en/src/persisted_queries.md)（英文） |
 | axum 的 `serve`、`axum::Json` | 启用 `axum` 的 `http1`、`tokio` 和 `json`，或保留 `axum` 的默认特性。集成不再启用它们 |
 
@@ -736,7 +736,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 - 方括号中的时区：`2024-02-29T12:30:00+01:00[Europe/Vienna]`。`jiff::Zoned`仍然接受。
 - 小数点后超过九位，以及不是四位数的年份。
 
-输出没有变化。SDL 中该标量的`@specifiedBy`和描述与以前不同。
+输出没有变化，但标量无法表示的日期会在其字段上报错：公元 0 年之前或 9999 年之后的年份，以及闰秒。SDL 中该标量的`@specifiedBy`和描述与以前不同。
 
 单独的日期和时间也各有一个名称和一种格式。如果客户端在变量中写了它们的名称，则需要修改：
 

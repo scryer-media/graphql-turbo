@@ -124,7 +124,7 @@ impl PartialEq<&str> for ID {
 impl ScalarType for ID {
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
-            Value::Number(n) if n.is_i64() => Ok(ID(n.to_string())),
+            Value::Number(n) if let Some(n) = n.as_i64() => Ok(ID(n.to_string())),
             Value::String(s) => Ok(ID(s)),
             _ => Err(InputValueError::expected_type(value)),
         }

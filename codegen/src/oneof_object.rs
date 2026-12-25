@@ -155,13 +155,17 @@ fn expand(
                 .clone()
                 .filter(|_| mode == Mode::Full)
                 .unwrap_or_default()
-                .create_validators(&crate_name, quote!(&value), &refuse);
+                .create_validators(&crate_name, quote!(&value), variant.secret, &|check| {
+                    refuse(check, Some(&field_name))
+                });
+            let hide = variant.secret.then(|| quote!(__fields.hide_value();));
 
             parse_item.push(quote! {
                 if __fields.only(#field_name) {
                     let ::std::option::Option::Some(value): ::std::option::Option<#ty> =
                         #crate_name::resolver_utils::input_field(__fields, #field_name)
                     else {
+                        #hide
                         return ::std::option::Option::None;
                     };
                     #validators

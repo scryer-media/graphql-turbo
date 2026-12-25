@@ -72,7 +72,7 @@ Only `resolvers` and `serde_json` are on by default. async-graphql also had `dyn
 | `http::GraphiQLSource` | Turn on `graphiql` |
 | Uploads | Turn on `tempfile` for files on the disk, or only `multipart` for files in memory. **Without either, everything compiles and each upload gets status 415** |
 | Subscriptions over WebSockets | Turn on `ws` of `graphql-turbo-axum` or `graphql-turbo-actix-web` |
-| The validator `regex` | Turn on `regex` |
+| The validator `regex` | Turn on `regex`. As before, the pattern is searched for anywhere in the value: [a rule for all of it is `^…$`](input_value_validators.md#regular-expressions) |
 | `apollo_persisted_queries` | Turn on `persisted-queries` and see [its chapter](persisted_queries.md) |
 | `serve` of axum, `axum::Json` | Turn on `http1`, `tokio` and `json` of `axum`, or keep the default features of `axum`. The integration does not turn them on any more |
 
@@ -736,7 +736,7 @@ The `DateTime` of `chrono`, `time` and `jiff` is one scalar, which the library h
 - A time zone in brackets: `2024-02-29T12:30:00+01:00[Europe/Vienna]`. `jiff::Zoned` still takes one.
 - More than nine digits after the point, and a year that has not four digits.
 
-What is written has not changed. In the SDL, `@specifiedBy` and the description of the scalar are others.
+What is written has not changed, except that a date the scalar has no text for is an error at its field: one in a year before 0 or after 9999, and a leap second. In the SDL, `@specifiedBy` and the description of the scalar are others.
 
 A date and a time on their own have one name and one format each, too. For clients that name them in their variables, that is a change:
 

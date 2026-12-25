@@ -4,6 +4,7 @@ use std::{any::type_name, borrow::Cow, fmt::Display};
 
 use crate::{
     InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
+    error::InputErrorParts,
     registry::{MetaType, MetaTypeId, Registry, Text, scalar_check},
     resolver_utils::Leaf,
 };
@@ -74,10 +75,11 @@ pub(crate) fn unreadable<N: NativeScalar, T: InputType>(
     why: &dyn Display,
     value: &Value,
 ) -> InputValueError<T> {
-    InputValueError::custom(format_args!(
-        "{why} in {}, expected {}",
-        crate::echo(value),
-        N::EXPECTED,
+    InputValueError::from_parts(InputErrorParts::about(
+        T::type_name,
+        &format_args!("{why} in "),
+        &crate::echo(value),
+        &format_args!(", expected {}", N::EXPECTED),
     ))
 }
 
@@ -236,6 +238,67 @@ pub(crate) enum ShortScalar {
     JiffTime(jiff::civil::Time),
     #[cfg(feature = "jiff")]
     JiffTimestamp(jiff::Timestamp),
+    #[cfg(feature = "jiff")]
+    Text(InlineText),
+}
+
+/// The text of a scalar that is larger than a view, if it is as short as most
+/// are.
+#[cfg(feature = "jiff")]
+#[derive(Clone, Copy)]
+pub(crate) struct InlineText {
+    len: u8,
+    text: [u8; 22],
+}
+
+#[cfg(feature = "jiff")]
+impl InlineText {
+    /// `None` if the text is too long.
+    pub(crate) fn of(value: &dyn Display) -> Option<Self> {
+        let mut text = Self {
+            len: 0,
+            text: [0; 22],
+        };
+        std::fmt::Write::write_fmt(&mut text, format_args!("{value}")).ok()?;
+        Some(text)
+    }
+
+    /// It is there whenever `of` made it.
+    fn as_str(&self) -> Option<&str> {
+        let text = self.text.get(..usize::from(self.len))?;
+        std::str::from_utf8(text).ok()
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl std::fmt::Write for InlineText {
+    fn write_str(&mut self, more: &str) -> std::fmt::Result {
+        let from = usize::from(self.len);
+        let to = from + more.len();
+        let place = self.text.get_mut(from..to).ok_or(std::fmt::Error)?;
+        place.copy_from_slice(more.as_bytes());
+        self.len = u8::try_from(to).map_err(|_| std::fmt::Error)?;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "jiff")]
+impl Leaf for InlineText {
+    fn write(&self, out: &mut crate::JsonWriter) -> bool {
+        match self.as_str() {
+            Some(text) => {
+                out.string(text);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn value(&self) -> crate::Result<Value> {
+        self.as_str()
+            .map(Value::from)
+            .ok_or_else(|| crate::resolver_utils::no_json("String", std::fmt::Error))
+    }
 }
 
 impl ShortScalar {
@@ -264,6 +327,8 @@ impl ShortScalar {
             Self::JiffTime(value) => value,
             #[cfg(feature = "jiff")]
             Self::JiffTimestamp(value) => value,
+            #[cfg(feature = "jiff")]
+            Self::Text(text) => text,
         }
     }
 }
@@ -284,6 +349,49 @@ macro_rules! returned_short {
     };
 }
 pub(crate) use returned_short;
+
+/// The same for a type with values that the scalar does not have, which are an
+/// error at their field. The function makes what the `ShortScalar` holds, or
+/// says why not. `text` is what is written for all others.
+#[cfg(any(feature = "chrono", feature = "jiff"))]
+macro_rules! checked_short {
+    ($kind:ident($value:ty), $err:ty, $checked:expr, $text:expr) => {
+        fn to_value(&self) -> $crate::Value {
+            self.try_to_value(None).unwrap_or_default()
+        }
+
+        fn try_to_value(&self, _name: Option<&str>) -> $crate::Result<$crate::Value> {
+            let checked: fn(Self) -> Result<$value, $err> = $checked;
+            let text: fn(&$value) -> String = $text;
+            Ok($crate::Value::String(text(&checked(*self)?)))
+        }
+
+        fn scalar_view(&self) -> $crate::resolver_utils::View<'_> {
+            let checked: fn(Self) -> Result<$value, $err> = $checked;
+            match checked(*self) {
+                Ok(value) => $crate::resolver_utils::View::short(
+                    $crate::types::native::ShortScalar::$kind(value),
+                ),
+                Err(err) => $crate::resolver_utils::View::error($crate::Error::from(err)),
+            }
+        }
+
+        fn into_scalar_returned<'a>(
+            self,
+            _name: Option<&str>,
+        ) -> $crate::resolver_utils::Returned<'a> {
+            let checked: fn(Self) -> Result<$value, $err> = $checked;
+            $crate::resolver_utils::Returned::view(match checked(self) {
+                Ok(value) => $crate::resolver_utils::View::short(
+                    $crate::types::native::ShortScalar::$kind(value),
+                ),
+                Err(err) => $crate::resolver_utils::View::error($crate::Error::from(err)),
+            })
+        }
+    };
+}
+#[cfg(any(feature = "chrono", feature = "jiff"))]
+pub(crate) use checked_short;
 
 /// All of a scalar with a `parse`, and with a `text` that makes a `ShortText`.
 macro_rules! short_scalar {

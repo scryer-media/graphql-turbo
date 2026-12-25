@@ -183,7 +183,9 @@ What a crate that implements the traits of the library itself has to change:
 - `tempfile` needs no `blocking` any more, which brought ten other crates. Files are
   written and read on the threads that tokio has for this. Outside of a tokio
   runtime, `UploadValue::into_async_read` reads in the task that polls it.
-- The `regex` validator needs the `regex` feature, which is off by default.
+- The `regex` validator needs the `regex` feature, which is off by default. It
+  builds the crate `regex` without its feature `perf-onepass`, which is for
+  capture groups only.
 - `num-traits` is only built with the feature `string_number`.
 - `dynamic-schema` and `graphiql` are off by default.
 - Uploads need the new `multipart` feature, which is off by default. `tempfile`
@@ -272,8 +274,8 @@ What a crate that implements the traits of the library itself has to change:
   field whose resolver waits takes a third fewer instructions.
 - The dates and times of `time` and `jiff` that a resolver returns are written
   into the response without a `String` for each, as those of `chrono` are. A
-  `jiff::Zoned` and a `jiff::Span` still take one when a resolver returns them,
-  and none in a field without a resolver.
+  `jiff::Zoned`, and a `jiff::Span` whose text is longer than 22 bytes, still take
+  one when a resolver returns them, and none in a field without a resolver.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
@@ -465,6 +467,21 @@ What a crate that implements the traits of the library itself has to change:
   `TOO_FEW_ITEMS` or `VALUE_PATTERN_MISMATCH`. Its extensions have the `limit` and
   the `actual` value, the `unit` of a length, or the `pattern`. That of a `custom`
   validator keeps `BAD_USER_INPUT`.
+- An error about a value inside of an argument has the `path` to it in its
+  extensions, and that of a `list` validator the `index` of the item.
+- The value of a `secret` argument or input field is not in the error of a
+  validator, nor in one about reading it or about a variable that is used there:
+  the message has `<secret>` in its place, and there is no `actual`.
+- `SecretString` and `SecretBox` are secret without the `secret` attribute, also in
+  what the extensions `Logger` and `Tracing` write of a document. The validators of
+  strings check a `SecretString`.
+- `validator`, `default`, `default_with`, `process_with` or `secret` on a field of a
+  `SimpleObject` that is no input type is an error. Nothing read them there.
+- The validators `minimum`, `maximum` and `multiple_of` check a `BigInt` and a
+  `BigDecimal`, with nothing rounded. A limit with a fraction is the decimal number
+  that is written, and one without may have 128 bits. `validators::Num` has a
+  lifetime and the variant `Digits` for them, and `Large` for `u128`. It may get
+  more variants.
 - A response has at most 100 validation errors, which
   `SchemaBuilder::limit_validation_errors` changes, also for dynamic schemas. The
   validation stops at the next one, and the last error is then
@@ -599,6 +616,9 @@ And with both protocols:
   (`json::MAX_DEPTH`), at most 4 GiB of text, integers beyond 64 bits as the
   nearest float, a negative zero in a GraphQL value as `0.0`, and a number that
   no float can hold as an error.
+- `-0` in a variable is accepted by `Int`, `Long`, `BigInt`, `BigDecimal` and `ID`,
+  like `-0` in a query. A JSON library hands it over as the float `0.0`, so `-0.0`
+  and `0.0` in a variable are accepted as 0 too.
 - JSON in a field that nothing reads is refused with `sonic-rs` as well when a
   `\u` in it has something else than four digits after it.
 - A body that is not UTF-8 is refused with `serde_json` as well when that is in a
@@ -665,6 +685,14 @@ What a crate that uses the library has to change:
   `NaiveTime`, and `jiff::civil::Time`, which was `Time`, are `LocalTime`. An
   argument with a year of more than four digits, with a leap second or without two
   digits for each part is refused.
+- A date or time of `chrono`, `time` or `jiff` that these scalars have no text for is
+  an error at its field: one in a year before 0 or after 9999, or in a leap second.
+  Text such as `+10000-01-01`, `-0044-03-15` and `23:59:60.500` was written, which
+  the pages that the scalars cite do not have.
+- A `chrono` date whose offset has seconds, as those before there were time zones
+  do, is written with the offset without its seconds and the local time that
+  belongs to it. The offset was rounded to the minute beside the same local time,
+  which is another instant.
 - `Uuid` is the scalar `UUID`, with no feature, and the type of the `uuid` crate is
   it too. An argument has 36 characters with hyphens, as
   <https://scalars.graphql.org/chillicream/uuid.html> has it: one in braces, after
@@ -724,6 +752,10 @@ What a crate that uses the library has to change:
   an error at its field. It was an empty cursor. An `OpaqueCursor` with a float in
   it that is infinite or not a number is such an error too. It had `null` for the
   float, which failed when the cursor came back.
+- A cursor of a `chrono::DateTime<Utc>` has its nanoseconds if there are any. It was
+  cut to microseconds, so items within one microsecond had one cursor. One of six
+  digits is written and read as before. A year before 0 or after 9999 is read too,
+  as it is written.
 - An `f32` or `f64` cursor that is `NaN` or infinite is refused both ways. The
   `Error` of these cursors is `connection::FloatCursorError`, and was
   `ParseFloatError`.
@@ -766,9 +798,11 @@ What a crate that uses the library has to change:
 - A `NewType` can be made of another `NewType`.
 - `View::int` takes an `i32`. `View::wide_int` and `View::wide_uint` check that a
   number fits, and `View::long` and `View::ulong` are for scalars of 64 bits.
-- `EmailAddress` of `graphql-turbo-extras` is specified by RFC 5322, section 3.4,
-  in place of an article, and has a description. An error of it has a `reason` in
-  its extensions, such as `MISSING_SEPARATOR` or `LOCAL_PART_TOO_LONG`.
+- `EmailAddress` of `graphql-turbo-extras` refuses a name in front of the address,
+  as in `Joe <joe@example.com>`.
+- `EmailAddress` is specified by RFC 5322, section 3.4.1, in place of an article,
+  and has a description. An error of it has a `reason` in its extensions, such as
+  `MISSING_SEPARATOR` or `LOCAL_PART_TOO_LONG`.
 - The `@specifiedBy` of `Url` is an `https` address.
 - A value of the `time` crate that has no text, such as a year before 0 as
   RFC3339, is an error at its field. It used to panic.
@@ -835,20 +869,35 @@ What a crate that uses the library has to change:
 - The GraphiQL page writes its values as the script reads them: an endpoint with
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
+- The errors of a response are in the order of their fields in the query, and
+  those in a list in the order of its items. It was the order in which the fields
+  were done, which could be another one the second time a cached document ran.
+- A `@skip` or `@include` whose variable the request sets to null is an error of the
+  request. Such a variable has a default, or it would not be allowed there. The
+  null counted as `false`.
+- The time that a request takes grows with the number of its variables, and no
+  longer with the number of variables times that of their uses.
 - `minimum`, `maximum` and `multiple_of` compare a number as it is. It was
   converted to the type of the limit first, so `maximum = 1` let 1.9 and
   `maximum = 10` let 18446744073709551615 pass, and `multiple_of = 2` let 4.5 pass.
   A number that is not finite is refused as well.
-- `multiple_of = 0` is an error of the macro. A request made it panic. The message
-  of `multiple_of` says that 0 is refused too, which has not changed.
+- `multiple_of` is exact for an integer beyond 2^53 with a float, and an `f32` is
+  compared with a limit that is rounded to one: `maximum = 0.1` refused 0.1, as the
+  `f32` of it is above the `f64`.
+- A number that is too large for an `f32` argument is refused. It was infinite.
+- `multiple_of` accepts 0, which is a multiple of every other number. It was
+  refused. `multiple_of = 0` is an error of the macro. A request made it panic.
 - A `validator` that can refuse nothing or everything is an error of the macro: an
   empty one, `list` without a validator for the items, and a minimum that is
   greater than its maximum.
+- `validator` and `process_with` on an argument of an entity resolver, and
+  `process_with` on an argument of a directive, do what they say. They were ignored,
+  and any value got to the resolver.
 - The pattern of a `regex` validator that is not valid is an error of `finish`,
   `SchemaError::InvalidPattern`, which says where in the pattern it is wrong. Such
   a pattern refused every value.
-- The `regex` validator compiles a pattern once for each place it is written in,
-  and takes no lock for a value. `validators::regex` takes a `validators::Pattern`
+- The `regex` validator compiles a pattern once, in the check of the schema, and
+  takes no lock for a value. `validators::regex` takes a `validators::Pattern`
   in place of a `&'static str`. `Pattern::compile` makes one for a scalar of a
   dynamic schema.
 - `validators::minimum`, `maximum` and `multiple_of` take types that implement
@@ -1033,6 +1082,12 @@ follows the specification now:
 - A description that a block string cannot hold, such as one that begins with
   spaces or has control characters, is a string with escapes in the SDL. Reading
   the SDL gives the same descriptions.
+- `SchemaBuilder::finish` refuses a oneof input object of which every field leads
+  back to it, `input A @oneOf { a: A }` for example, with
+  `SchemaError::EndlessInputObject`: no value of it ends.
+- A fragment that spreads itself, in the operation that is executed, has the error
+  `Cannot spread fragment "A"`, with the code `VALIDATION_FAILED` and the position
+  of the spread. The error was that of the limit of the recursion depth.
 
 ### Cache control
 
@@ -1108,6 +1163,8 @@ Documents that are read differently:
 - A fragment cannot be named `on`.
 - A number in a list cannot begin with a zero that has other digits after it.
   `[01]` was read as `[0, 1]`.
+- `\u{1F600}` in a string is a character by its number, and `\uD83D\uDE00` one by
+  its two halves. Both were a syntax error, as one half alone still is.
 - `"""` always begins a block string.
 - `\"""` in a block string stands for `"""`, without the backslash. A blank line
   that is shorter than the common indent is empty.

@@ -9,7 +9,11 @@ use proc_macro2::{Literal, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
 
-use crate::{Mode, utils::mentions, validators::Validators};
+use crate::{
+    Mode,
+    utils::mentions,
+    validators::{Check, Validators},
+};
 
 /// An argument of a resolver.
 pub struct Arg<'a> {
@@ -19,20 +23,34 @@ pub struct Arg<'a> {
     pub default: Option<TokenStream>,
     pub process_with: &'a Option<Expr>,
     pub validator: &'a Option<Validators>,
+    pub secret: bool,
 }
 
 impl Arg<'_> {
     /// The value of an argument, or a return from the function around it.
     /// `turbofish` is its type, where nothing else says it.
     fn value(
+        &self,
         crate_name: &syn::Path,
         outcome: &Ident,
         turbofish: &TokenStream,
-        name: &str,
-        default: Option<&TokenStream>,
     ) -> TokenStream {
-        let fail = quote! {
-            ::std::result::Result::Err(err) => return #crate_name::resolver_utils::#outcome::stop(err),
+        let Self {
+            name,
+            default,
+            secret,
+            ..
+        } = self;
+        let stop = quote!(return #crate_name::resolver_utils::#outcome::stop(err));
+        let fail = if *secret {
+            quote! {
+                ::std::result::Result::Err(mut err) => {
+                    err.hide_value();
+                    #stop
+                }
+            }
+        } else {
+            quote!(::std::result::Result::Err(err) => #stop,)
         };
         match default {
             Some(default) => quote! {
@@ -58,28 +76,24 @@ impl Arg<'_> {
             ident,
             ty,
             name,
-            default,
             process_with,
             validator,
+            secret,
+            ..
         } = self;
         let ident = &ident.ident;
-        let read = Self::value(
-            crate_name,
-            outcome,
-            &TokenStream::new(),
-            name,
-            default.as_ref(),
-        );
+        let read = self.value(crate_name, outcome, &TokenStream::new());
         let mutable = process_with.is_some().then(|| quote!(mut));
         let process = process_with
             .as_ref()
             .map(|process| quote!(#process(&mut #ident);));
         let validators = match validator {
             Some(validators) => {
-                validators.create_validators(crate_name, quote!(&#ident), &|check| {
+                validators.create_validators(crate_name, quote!(&#ident), *secret, &|check| {
+                    let Check { result, complete } = check;
                     quote! {
-                        if let ::std::result::Result::Err(err) = #check {
-                            return #crate_name::resolver_utils::#outcome::fail(ctx.arg_error(#name, err));
+                        if let ::std::result::Result::Err(err) = #result {
+                            return #crate_name::resolver_utils::#outcome::fail(ctx.arg_error(#name, err #complete));
                         }
                     }
                 })
@@ -250,18 +264,15 @@ impl Table {
                 // A variable for it would be code to drop it, for a call that
                 // it is moved into at once.
                 [
-                    Arg {
+                    arg @ Arg {
                         ty,
-                        name,
-                        default,
                         process_with: None,
                         validator: None,
                         ..
                     },
                 ] => {
                     let call = Ident::new("Call", Span::call_site());
-                    let value =
-                        Arg::value(crate_name, &call, &quote!(::<#ty>), name, default.as_ref());
+                    let value = arg.value(crate_name, &call, &quote!(::<#ty>));
                     (TokenStream::new(), value)
                 }
                 args => {

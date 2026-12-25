@@ -332,14 +332,25 @@ pub(crate) fn add_field<'a>(
 
 /// Inserts an argument or input field into its map and returns it for further
 /// setup. See [`Registry::add_field`].
-#[doc(hidden)]
-pub fn add_input_value<'a>(
+pub(crate) fn add_input_value<'a>(
     values: &'a mut IndexMap<Text, MetaInputValue>,
     name: &'static str,
     ty: Text,
 ) -> &'a mut MetaInputValue {
     let (index, _) = values.insert_full(Text::Borrowed(name), MetaInputValue::new(name, ty));
     &mut values[index]
+}
+
+/// The same for a type that is not in a static table.
+#[doc(hidden)]
+pub fn add_input<'a, T: InputType>(
+    values: &'a mut IndexMap<Text, MetaInputValue>,
+    registry: &mut Registry,
+    name: &'static str,
+) -> &'a mut MetaInputValue {
+    let value = add_input_value(values, name, T::create_type_info(registry));
+    value.is_secret = T::TYPE_REF.is_secret();
+    value
 }
 
 impl MetaField {
@@ -1900,6 +1911,25 @@ impl Registry {
             self.write_key(&mut keys, name, arg_ty, &mut Vec::new());
         }
         self.add_keys(ty, keys);
+    }
+
+    /// Checks the pattern of an argument that is not in the schema: that of a
+    /// resolver for an entity.
+    #[doc(hidden)]
+    pub fn check_entity_pattern(&mut self, ty: &str, method: &str, name: &str, pattern: &str) {
+        #[cfg(feature = "regex")]
+        if self.error.is_none()
+            && let Err(error) = crate::validators::check_pattern(pattern)
+        {
+            self.error = Some(SchemaError::InvalidPattern {
+                at: format!("{ty}: {method}({name}:)"),
+                pattern: pattern.to_owned(),
+                error,
+            });
+        }
+        // The macro names `Pattern` as well, which is not there either.
+        #[cfg(not(feature = "regex"))]
+        let _ = (ty, method, name, pattern);
     }
 
     /// `within` holds the input objects around the key, so that one that

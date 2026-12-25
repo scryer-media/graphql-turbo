@@ -73,6 +73,7 @@ impl<'a> Arguments<'a> {
                 default,
                 process_with: &arg.process_with,
                 validator: &arg.validator,
+                secret: arg.secret,
             });
         }
         Ok(all)

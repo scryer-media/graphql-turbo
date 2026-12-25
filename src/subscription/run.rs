@@ -7,6 +7,7 @@ use super::{BoxFieldStream, Messages, RootSubscription, Start, Subscribed};
 use crate::{
     Context, ContextSelectionSet, Data, ErrorCode, Name, Positioned, QueryPathNode,
     QueryPathSegment, Response, ServerError, ServerResult, Value,
+    error_order::sort_errors,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     parser::types::{Field, Selection, SelectionSet},
@@ -187,6 +188,7 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
             Err(err) => Response::from_errors(vec![err]),
         };
         response.errors.append(&mut env.errors().lock().unwrap());
+        sort_errors(&mut response.errors, &env.prepared);
         response
     };
     query_env

@@ -24,13 +24,14 @@ use crate::{
         DocumentCache, DocumentCacheOptions, Passed, Prepared, PreparedOperation,
         selected_operation,
     },
+    error_order::sort_errors,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet},
     http::ResponseFormat,
     int_width::InputRules,
     parser::{
         Positioned, parse_query,
-        types::{BaseType, OperationType, VariableDefinition},
+        types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
     },
     persisted_queries::{Lookup, Origin, Persisted, PersistedQueryError},
     registry::{MetaTypeName, Registry, SDLExportOptions, SchemaError},
@@ -904,6 +905,7 @@ impl SchemaInner {
 
         resp.errors
             .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
+        sort_errors(&mut resp.errors, &env.prepared);
         resp
     }
 
@@ -1125,6 +1127,7 @@ impl From<ServerError> for Refusal {
 /// its value again.
 fn check_variables(
     registry: &Registry,
+    document: &ExecutableDocument,
     definitions: &[Positioned<VariableDefinition>],
     variables: &Variables,
 ) -> ServerResult<()> {
@@ -1181,12 +1184,17 @@ fn check_variables(
                 };
                 let input = Input::Variable(value);
                 match is_valid_input_value(registry, None, ty, input, root) {
-                    Some(invalid) => (
-                        format!("Invalid value for variable {invalid}"),
-                        // Without the variable itself.
-                        invalid.path.into_iter().skip(1).collect(),
-                        invalid.extensions,
-                    ),
+                    Some(mut invalid) => {
+                        if registry.is_secret_variable(document, name) {
+                            invalid.hide_value();
+                        }
+                        (
+                            format!("Invalid value for variable {invalid}"),
+                            // Without the variable itself.
+                            invalid.path.into_iter().skip(1).collect(),
+                            invalid.extensions,
+                        )
+                    }
                     None => continue,
                 }
             }
@@ -1283,7 +1291,7 @@ pub(crate) fn prepare_request<'a>(
             let operation = selected_operation(&document, request.operation_name.as_deref());
             let definitions =
                 operation.map_or(&[][..], |operation| &operation.node.variable_definitions);
-            check_variables(registry, definitions, &request.variables).map_err(Box::new)
+            check_variables(registry, &document, definitions, &request.variables).map_err(Box::new)
         });
 
         // check rules

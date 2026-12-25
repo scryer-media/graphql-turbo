@@ -11,6 +11,7 @@ use crate::{
         GeneratorResult, description, get_crate_path, parse_graphql_attrs, remove_graphql_attrs,
         visible_fn,
     },
+    validators::Check,
 };
 
 pub fn generate(
@@ -78,7 +79,10 @@ pub fn generate(
             .create_validators(
                 &crate_name,
                 quote!(&#arg_ident),
-                &|check| quote!(#check.map_err(|err| err.into_server_error(__pos))?;),
+                marks.secret,
+                &|Check { result, complete }| {
+                    quote!(#result.map_err(|err| err #complete .into_server_error(__pos))?;)
+                },
             );
 
         let default = match value.default {
@@ -87,8 +91,23 @@ pub fn generate(
             }
             None => quote! { ::std::option::Option::None },
         };
+        let hide = marks.secret.then(|| {
+            quote! {
+                .map_err(|mut err| {
+                    err.hide_value();
+                    err
+                })
+            }
+        });
+        let mutable = marks.process_with.is_some().then(|| quote!(mut));
+        let process = marks
+            .process_with
+            .as_ref()
+            .map(|process| quote!(#process(&mut #arg_ident);));
         get_params.push(quote! {
-            let (__pos, #arg_ident) = ctx.param_value::<#arg_ty>(#name, #default)?;
+            let (__pos, #mutable #arg_ident) =
+                ctx.param_value::<#arg_ty>(#name, #default)#hide?;
+            #process
             #validators
         });
 
