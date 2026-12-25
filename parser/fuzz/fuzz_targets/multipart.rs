@@ -96,13 +96,12 @@ fuzz_target!(|data: &[u8]| {
     let end = (0..file.len())
         .find(|at| file[*at..].starts_with(DELIMITER))
         .unwrap();
-    // Behind a delimiter in the content there may be anything, such as another map.
-    if end == content.len() {
+    // Behind a delimiter in the content there may be anything. Whatever is there, it
+    // neither takes the place of this file nor adds another one.
+    if end == content.len() || whole.is_ok() {
         let files = whole.unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].2, &file[..end]);
-    } else if let Some((_, _, content)) = whole.iter().flatten().next() {
-        assert_eq!(content, &file[..end]);
     }
 
     // Without its end it is never taken for a whole one.

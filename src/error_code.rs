@@ -132,8 +132,15 @@ error_codes! {
     PayloadTooLarge = "PAYLOAD_TOO_LARGE",
     /// The multipart body, or the map of its files, is malformed.
     UploadMalformed = "UPLOAD_MALFORMED",
-    /// The multipart body lacks a file that its map names.
+    /// The multipart body lacks a file that its map names. The extensions have the
+    /// name of the `part`.
     UploadMissingFile = "UPLOAD_MISSING_FILE",
+    /// The multipart body has a file that its map does not name. The extensions
+    /// have the name of the `part`, if it has one.
+    UploadUnmappedFile = "UPLOAD_UNMAPPED_FILE",
+    /// The multipart body has a part twice, or its map names one twice. The
+    /// extensions have the name of the `part`.
+    UploadDuplicatePart = "UPLOAD_DUPLICATE_PART",
     /// The multipart body has more files, parts or headers than the server
     /// allows. The extensions have the `limit`.
     UploadLimitExceeded = "UPLOAD_LIMIT_EXCEEDED",
@@ -220,6 +227,8 @@ impl ErrorCode {
             Self::PreflightRequired
             | Self::UploadMalformed
             | Self::UploadMissingFile
+            | Self::UploadUnmappedFile
+            | Self::UploadDuplicatePart
             | Self::UploadLimitExceeded
             | Self::UploadEncodingNotSupported => StatusCode::BAD_REQUEST,
         }

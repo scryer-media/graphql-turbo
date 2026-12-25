@@ -154,6 +154,16 @@ Changes made to that work since are listed in the sections below.
   500 and the code `UPLOAD_STORAGE_FAILED`, and is
   `ParseRequestError::UploadStorage`. It had status 400 and the message of the
   operating system, which is now only the source of the error.
+- A multipart request is refused with status 400 if it has a second `operations`, a
+  second `map` or two files with the same name, or if its `map` names a file twice,
+  with the code `UPLOAD_DUPLICATE_PART`; and if it has a file that the `map` does
+  not name, with `UPLOAD_UNMAPPED_FILE`. The last `operations` and the last `map`
+  used to win, and such files were dropped. The extensions have the name of the
+  `part`, and so do those of `UPLOAD_MISSING_FILE`.
+- `MultipartOptions::max_file_size` is for files only. The `operations` and the
+  `map` were refused as well if they were larger.
+- `ParseRequestError::MissingFile` has the name of the part, in place of
+  `MissingFiles`, and `MultipartError::part` is new.
 - `Request::uploads` holds `Arc<UploadValue>`, and `Request::set_upload` accepts
   one as well as an `UploadValue`.
 - `MultipartOptions` limits the number of files that the `map` part names, and the
