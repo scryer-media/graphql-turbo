@@ -144,6 +144,8 @@ Changes made to that work since are listed in the sections below.
   and no longer again for every use of the trait that the library calls it through.
   rustc takes 3.3% fewer instructions for the crate of `benches/compile-schema`, and
   1.6% fewer for one whose resolvers wait for several layers of other functions.
+- The error for a resolver whose future is not `Send` is at the resolver, in place of
+  at `#[Object]`, and each such resolver has one.
 - The book has a chapter on compile time.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,

@@ -6,7 +6,7 @@
 //! the library, which reads the table.
 
 use proc_macro2::{Literal, Span, TokenStream};
-use quote::{ToTokens, format_ident, quote};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
 
 use crate::{
@@ -159,7 +159,14 @@ impl Method<'_> {
             (false, true) => "try_now",
             (false, false) => "now",
         };
-        Ident::new(name, Span::call_site().located_at(self.ident.span()))
+        Ident::new(name, self.span())
+    }
+
+    /// Where the method is, for what is generated. An error about the future of
+    /// a resolver, such as that it is not `Send`, is at the expression that makes
+    /// it, so that has this span too.
+    fn span(&self) -> Span {
+        Span::call_site().located_at(self.ident.span())
     }
 
     /// Makes a `Call` of a call of the method, which only happens if the guard
@@ -181,7 +188,7 @@ impl Method<'_> {
         } else {
             quote!(#crate_name::Result::Ok(#call #wait))
         };
-        quote! {
+        quote_spanned! {self.span()=>
             #crate_name::resolver_utils::try_later(async move {
                 #check
                 let result: #crate_name::Result<_> = #result;
@@ -287,7 +294,8 @@ impl Table {
         let guard = self.guard(guard, &method.args);
         let (ident, constructor) = (method.ident, method.constructor());
         let body = if method.args.is_empty() {
-            quote!(#crate_name::resolver_utils::#constructor(self.#ident(ctx)))
+            let call = quote_spanned!(method.span()=> self.#ident(ctx));
+            quote!(#crate_name::resolver_utils::#constructor(#call))
         } else {
             let shim = method.shim();
             let cfg = &method.cfg;
@@ -312,11 +320,12 @@ impl Table {
                     (read, quote!(#(#args),*))
                 }
             };
+            let call = quote_spanned!(method.span()=> self.#ident(ctx, #args));
             self.shims.push(quote! {
                 #(#cfg)*
                 fn #shim<'__gql>(&'__gql self, ctx: &'__gql #crate_name::Context<'__gql>) -> #crate_name::resolver_utils::Call<'__gql> {
                     #read
-                    #crate_name::resolver_utils::#constructor(self.#ident(ctx, #args))
+                    #crate_name::resolver_utils::#constructor(#call)
                 }
             });
             quote!(self.#shim(ctx))
@@ -340,6 +349,11 @@ impl Table {
         let (ident, constructor, shim) = (method.ident, method.constructor(), method.shim());
         let read = read_args(crate_name, "Call", method.args.iter());
         let args = method.args.iter().map(|arg| &arg.ident.ident);
+        let future = quote_spanned! {method.span()=>
+            async move {
+                Self::#ident(&objects, ctx, #(#args),*).await
+            }
+        };
         self.shims.push(quote! {
             fn #shim<'__gql>(
                 &'__gql self,
@@ -348,9 +362,7 @@ impl Table {
             ) -> #crate_name::resolver_utils::Call<'__gql> {
                 #read
                 let objects = #crate_name::resolver_utils::batch_objects(self, objects);
-                #crate_name::resolver_utils::#constructor(async move {
-                    Self::#ident(&objects, ctx, #(#args),*).await
-                })
+                #crate_name::resolver_utils::#constructor(#future)
             }
         });
         self.batches.push(Slot {
@@ -387,7 +399,8 @@ impl Table {
     /// Adds a resolver that returns such an object.
     pub fn flatten(&mut self, method: Method<'_>, guard: Option<&Expr>) {
         let ident = method.ident;
-        let call = method.guarded_call(&self.crate_name, quote!(self.#ident(ctx)), guard);
+        let call = quote_spanned!(method.span()=> self.#ident(ctx));
+        let call = method.guarded_call(&self.crate_name, call, guard);
         self.flattened.push((method.cfg, call));
     }
 
