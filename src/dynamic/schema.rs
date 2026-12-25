@@ -169,10 +169,25 @@ impl SchemaBuilder {
     /// It is checked before the rules of the validation, so a request with too many
     /// has the error of the limit only, and none about each that is repeated.
     ///
-    /// If the value is too large, a field with as many custom directives can overflow
-    /// the stack, as its resolver runs inside of each of them.
+    /// A field can have no more custom directives than
+    /// [`limit_nested_directives`](Self::limit_nested_directives) allows either.
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.checks.limits.directives = max_directives;
+        self
+    }
+
+    /// Set how many custom directives of fields can run inside of each other: those of a
+    /// field, of the field that it is in, and so on. `@include` and `@skip` do not
+    /// count. (default: 64)
+    ///
+    /// The resolver of a field, with all that is in it, runs inside of each of its
+    /// directives, so these are on the stack together. If the value is too large, or a
+    /// directive has much on the stack itself, that overflows, first in a build without
+    /// optimizations. An operation with more is refused with the code
+    /// [`ErrorCode::TooManyNestedDirectives`](crate::ErrorCode::TooManyNestedDirectives).
+    #[must_use]
+    pub fn limit_nested_directives(mut self, max_directives: usize) -> Self {
+        self.checks.limits.nested_directives = max_directives;
         self
     }
 

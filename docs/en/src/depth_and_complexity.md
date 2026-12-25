@@ -104,7 +104,8 @@ Some limits have a default, because a short query can ask for a lot without them
 | Method | Default | Error code | Counts |
 |---|---|---|---|
 | `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation, or of those of a batch together. A fragment counts each time it is spread. |
-| `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | The directives in one place: on a field, a fragment, a spread of one, a variable or the operation. The resolver of a field runs inside of each of its custom directives, which takes stack. |
+| `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | The directives in one place: on a field, a fragment, a spread of one, a variable or the operation. |
+| `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | The custom directives of a field, of the field that it is in, and so on, without `@include` and `@skip`. The resolver of a field, with all that is in it, runs inside of each of its directives, which takes stack, and much more of it in a debug build. |
 | `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | The lists `fields`, `interfaces`, `possibleTypes` and `inputFields` of an introspection query that are in each other. The queries of tools need one, and graphql-js allows two as well. |
 | `limit_response_bytes` | 256 MiB | `RESPONSE_TOO_LARGE` | The length of the response with its errors, or of the responses of a batch together. Each event of a subscription counts for itself. |
 | `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch. Each event of a subscription counts for itself. |

@@ -5,7 +5,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use futures_util::stream::{self, Stream, StreamExt};
+use futures_util::{
+    FutureExt,
+    stream::{self, Stream, StreamExt},
+};
 use graphql_turbo::{http::ResponseFormat, *};
 use serde_json::json;
 
@@ -294,6 +297,11 @@ async fn limits_tell_what_they_are() {
             build().limit_directives(1),
             "{ value @include(if: true) @skip(if: false) }",
             json!({"code": "DIRECTIVE_LIMIT_EXCEEDED", "limit": 1, "actual": 2}),
+        ),
+        (
+            build().directive(around).limit_nested_directives(1),
+            "{ nested @around { value @around } }",
+            json!({"code": "TOO_MANY_NESTED_DIRECTIVES", "limit": 1}),
         ),
     ] {
         assert_eq!(
@@ -587,48 +595,86 @@ async fn too_many_directives_are_refused_by_the_limit() {
     );
 }
 
-struct Nested;
-
-#[Object]
-impl Nested {
-    async fn value(&self) -> i32 {
-        1
-    }
-
-    async fn nested(&self) -> Nested {
-        Nested
-    }
-}
-
 struct Around;
 
-impl CustomDirective for Around {}
+impl CustomDirective for Around {
+    fn resolve_field<'a>(
+        &'a self,
+        _ctx: &'a Context<'_>,
+        resolve: ResolveFut<'a>,
+    ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+        Box::pin(async move { resolve.await })
+    }
+}
 
 #[Directive(location = "Field", repeatable)]
 fn around() -> impl CustomDirective {
     Around
 }
 
-/// Each directive is a resolver around the one of the field. The deepest query with as
-/// many of them as are allowed has to fit into the stack of a thread.
-#[tokio::test]
-async fn directives_that_repeat_have_a_limit_by_default() {
-    let schema = Schema::build(Nested, EmptyMutation, EmptySubscription)
-        .directive(around)
-        .finish()
-        .unwrap();
-    let many = "@around ".repeat(32);
-    let mut query = format!("value {many}");
-    for _ in 0..32 {
-        query = format!("nested {many} {{ {query} }}");
+/// 32 objects in each other, and a number, with as many directives on each as `count`
+/// says for how many it is inside.
+fn deepest(count: impl Fn(usize) -> usize) -> String {
+    let many = |level| "@around ".repeat(count(level));
+    let mut query = format!("{{ value {} }}", many(32));
+    for level in (0..32).rev() {
+        query = format!("{{ nested {} {query} }}", many(level));
     }
-    let response = schema.execute(format!("{{ {query} }}")).await;
-    assert!(response.is_ok(), "{:?}", response.errors);
+    query
+}
+
+/// The deepest query with as many directives as are allowed runs in the stack that a
+/// thread has, also without optimizations.
+#[test]
+fn as_many_directives_as_are_allowed_fit_into_the_stack() {
+    let run = || {
+        let schema = build().directive(around).finish().unwrap();
+        for query in [
+            deepest(|level| if level == 0 { 0 } else { 2 }),
+            deepest(|level| if level < 31 { 0 } else { 32 }),
+            deepest(|level| if level < 2 { 32 } else { 0 }),
+        ] {
+            assert_eq!(query.matches('@').count(), 64);
+            let response = schema.execute(query).now_or_never().unwrap();
+            assert!(response.is_ok(), "{:?}", response.errors);
+        }
+    };
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn directives_have_a_limit_by_default() {
+    let schema = build().directive(around).finish().unwrap();
+    let too_many = json!({"code": "TOO_MANY_NESTED_DIRECTIVES", "limit": 64});
+    for query in [
+        deepest(|_| 32),
+        deepest(|_| 2),
+        // They are counted through fragments, wherever these are spread.
+        format!(
+            "{{ ...F nested {many} {{ ...F }} }} fragment F on Query {{ nested {many} {{ value @around }} }}",
+            many = "@around ".repeat(32)
+        ),
+    ] {
+        assert_eq!(extensions(&schema, &query).await, too_many, "{query}");
+    }
+    // Beside each other there can be any number, and these two are never run.
+    let many = "@around ".repeat(32);
+    for query in [
+        format!("{{ a: value {many} b: value {many} c: value {many} }}"),
+        deepest(|_| 1).replace("@around", "@around @include(if: true) @skip(if: false)"),
+    ] {
+        let response = schema.execute(query).await;
+        assert!(response.is_ok(), "{:?}", response.errors);
+    }
 
     let query = format!("{{ value {} }}", "@around ".repeat(100_000));
-    let response = schema.execute(query).await;
     assert_eq!(
-        serde_json::to_value(&response.errors[0]).unwrap()["extensions"],
+        extensions(&schema, &query).await,
         json!({"code": "DIRECTIVE_LIMIT_EXCEEDED", "limit": 32, "actual": 100_000})
     );
 }

@@ -2450,7 +2450,7 @@ subscription Tick { tick { __typename } }
 
 ### 查询的限制
 
-`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其它操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其它操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
 
 有些限制现在带有默认值，见[查询的深度和复杂度](depth_and_complexity.md#始终存在的限制)。
 

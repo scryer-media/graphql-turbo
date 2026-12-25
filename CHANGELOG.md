@@ -598,8 +598,11 @@ What a crate that implements the traits of the library itself has to change:
 - `limit_directives` is for each place that has directives: a field, a fragment, a
   spread of one, a variable and the operation. It was for fields only, so elsewhere
   a request with too many had the error of a rule about each repeated one. It is 32
-  by default. The resolver of a field runs inside of each of its custom directives, and
-  there was no limit on what stack that takes.
+  by default.
+- `limit_nested_directives` is new: at most 64 custom directives of fields run inside of
+  each other, unless the schema says otherwise. The resolver of a field runs inside of
+  each of its custom directives, and there was no limit on what stack that takes. The
+  code is `ErrorCode::TooManyNestedDirectives`.
 - The complexity and cache control of the fields of an object are its own in a
   named fragment that is spread on an interface or a union, and under the type
   condition of an interface or a union. Those of the interface, or none, were
