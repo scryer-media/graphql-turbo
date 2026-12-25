@@ -441,6 +441,43 @@ async fn test_accept() {
     }
 }
 
+/// The options for multipart requests are used where there are no others.
+#[actix_rt::test]
+async fn test_multipart_options() {
+    async fn count(request: graphql_turbo_actix_web::GraphQLBatchRequest) -> String {
+        request.into_inner().iter().count().to_string()
+    }
+
+    const BODY: &str = "--b\r\nContent-Disposition: form-data; name=\"operations\"\r\n\r\n{}\r\n\
+        --b\r\nContent-Disposition: form-data; name=\"map\"\r\n\r\n{}\r\n--b--\r\n";
+    let request = || {
+        test::TestRequest::post()
+            .insert_header(("content-type", "multipart/form-data; boundary=b"))
+            .insert_header(("x-graphql-turbo-preflight", "1"))
+            .set_payload(BODY)
+            .to_request()
+    };
+    let limits = http::MultipartOptions::default().max_num_parts(1);
+
+    let app = App::new().app_data(limits).route("/", web::to(count));
+    let srv = test::init_service(app).await;
+    let response = srv.call(request()).await.unwrap();
+    assert_eq!(response.status(), 400);
+    let body = actix_web::body::to_bytes(response.into_body()).await;
+    let body: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
+    assert_eq!(
+        body["errors"][0]["extensions"],
+        json!({"code": "UPLOAD_LIMIT_EXCEEDED", "limit": 1})
+    );
+
+    let app = App::new()
+        .app_data(limits)
+        .app_data(http::RequestOptions::default())
+        .route("/", web::to(count));
+    let srv = test::init_service(app).await;
+    assert_eq!(srv.call(request()).await.unwrap().status(), 200);
+}
+
 #[actix_rt::test]
 async fn test_options() {
     async fn count(request: graphql_turbo_actix_web::GraphQLBatchRequest) -> String {

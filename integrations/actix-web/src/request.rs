@@ -16,7 +16,7 @@ use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture};
 use graphql_turbo::{
     BatchRequest,
     http::{
-        RequestOptions, RequestRefusal, RequestSource, check_request,
+        MultipartOptions, RequestOptions, RequestRefusal, RequestSource, check_request,
         parse_query_string, receive_batch_body, response_format,
     },
 };
@@ -24,7 +24,8 @@ use graphql_turbo::{
 /// Extractor for GraphQL request.
 ///
 /// The [`RequestOptions`] come from the `app_data` of the application, the scope
-/// or the resource.
+/// or the resource. Where there are none, [`MultipartOptions`] in the `app_data`
+/// are used for the limits of a multipart request.
 pub struct GraphQLRequest(pub graphql_turbo::Request);
 
 impl GraphQLRequest {
@@ -52,7 +53,8 @@ impl FromRequest for GraphQLRequest {
 /// Extractor for GraphQL batch request.
 ///
 /// The [`RequestOptions`] come from the `app_data` of the application, the scope
-/// or the resource.
+/// or the resource. Where there are none, [`MultipartOptions`] in the `app_data`
+/// are used for the limits of a multipart request.
 pub struct GraphQLBatchRequest(pub graphql_turbo::BatchRequest);
 
 impl GraphQLBatchRequest {
@@ -77,7 +79,11 @@ fn options(req: &HttpRequest) -> RequestOptions {
     if let Some(options) = req.app_data::<RequestOptions>() {
         return options.clone();
     }
-    RequestOptions::default()
+    let options = RequestOptions::default();
+    match req.app_data::<MultipartOptions>() {
+        Some(multipart) => options.multipart(*multipart),
+        None => options,
+    }
 }
 
 fn read(

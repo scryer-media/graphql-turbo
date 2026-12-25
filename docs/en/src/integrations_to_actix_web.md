@@ -29,7 +29,7 @@ A `POST` request needs the content type `application/json` or `application/graph
 
 A multipart request and a `GET` request are refused with status 400 unless they have the header `x-graphql-turbo-preflight` or `apollo-require-preflight`, which a web page can only send after the browser asked your server. A `GET` request can have a JSON content type instead. It only executes queries, and a mutation is answered with status 405.
 
-`http::RequestOptions` changes these headers or turns the check off, limits the number of requests in a batch, which is 1,000 by default, and has the limits of uploads. Register it with `app_data`, without a `web::Data` around it.
+`http::RequestOptions` changes these headers or turns the check off, limits the number of requests in a batch, which is 1,000 by default, and has the limits of uploads. Register it with `app_data`, without a `web::Data` around it. Where there is none, `MultipartOptions` in the `app_data` are used for the limits of uploads.
 
 ```rust
 # extern crate graphql_turbo;
