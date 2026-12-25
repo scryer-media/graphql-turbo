@@ -24,6 +24,22 @@ It is a hard fork of [async-graphql](https://github.com/async-graphql/async-grap
 
 The fork also takes in fixes that are waiting to be merged into async-graphql, and it can read and write JSON with [sonic-rs](https://github.com/cloudwego/sonic-rs) in place of `serde_json`.
 
+## Compile time
+
+The time to build a crate that defines a schema, after the library itself is built. The same schema is built with both libraries, each with its default features, in the `dev` profile:
+
+| Types in the schema | graphql-turbo | async-graphql 8.0.0-rc.5 | Times as long |
+| ---: | ---: | ---: | ---: |
+| 24 | 0.4 s | 1.5 s | 3.7 |
+| 112 | 0.9 s | 5.9 s | 6.3 |
+| 442 | 3.0 s | 26.2 s | 8.7 |
+| 1,102 | 7.4 s | 73.3 s | 10.0 |
+| 2,752 | 18.6 s | 220.2 s | 11.8 |
+
+At the largest size rustc held 2.4 GiB with graphql-turbo and 13.6 GiB with async-graphql. The library and what it depends on build from nothing in 8.0 s, against 15.0 s. With every feature of each library turned on, the largest schema takes 20.7 s and 387.4 s.
+
+These are from an Apple M1 Max with Rust 1.97.1, the better of two builds. `cargo xtask compile-bench versus` measures them again on a Mac; the schema is that of a shop, with customers, orders, inputs, a union, queries and mutations.
+
 ## Coming from async-graphql
 
 The [migration guide](docs/src/content/docs/migrating_from_async_graphql.md) goes through what to change to move an application over, and the [changelog](CHANGELOG.md) has everything that differs. graphql-turbo numbers its own versions from 1.0.0; they do not continue those of async-graphql.
