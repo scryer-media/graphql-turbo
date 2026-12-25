@@ -11,7 +11,7 @@ mod visitor;
 
 pub(crate) use costs::Limits;
 pub use visitor::VisitorContext;
-use visitor::{VisitorNil, visit};
+use visitor::{RuleError, VisitorNil, visit};
 
 use crate::{
     CacheControl, ServerError, Variables,
@@ -108,7 +108,7 @@ pub(crate) fn check_rules(
                 .with(rules::ScalarLeafs)
                 .with(rules::PossibleFragmentSpreads)
                 .with(rules::ProvidedNonNullArguments)
-                .with(rules::KnownDirectives::default())
+                .with(rules::KnownDirectives)
                 .with(rules::DirectivesUnique)
                 .with(rules::OverlappingFieldsCanBeMerged::default())
                 .with(rules::SingleRootField)
@@ -124,8 +124,19 @@ pub(crate) fn check_rules(
         }
     }
 
+    if ctx.reached.is_exhausted {
+        ctx.errors = vec![RuleError::new(
+            Vec::new(),
+            "Too many operations use the same fragments.",
+        )];
+        ctx.has_more_errors = false;
+    }
     ctx.append_errors(cost_errors);
     if !ctx.errors.is_empty() {
+        if ctx.has_more_errors {
+            let message = "There are more errors than these.";
+            ctx.errors.push(RuleError::new(Vec::new(), message));
+        }
         return Err(ctx.errors.into_iter().map(Into::into).collect());
     }
     Ok(costs)

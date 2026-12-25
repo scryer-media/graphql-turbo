@@ -4,7 +4,7 @@ use indexmap::map::IndexMap;
 use crate::{
     Name, Positioned,
     parser::types::{Directive, Field},
-    registry::MetaInputValue,
+    registry::{MetaInputValue, Registry},
     validation::{
         suggestion::make_suggestion,
         visitor::{Visitor, VisitorContext},
@@ -26,7 +26,14 @@ enum Of<'a> {
     },
 }
 
-fn get_suggestion(arguments: &IndexMap<String, MetaInputValue>, name: &str) -> String {
+fn get_suggestion(
+    registry: &Registry,
+    arguments: &IndexMap<String, MetaInputValue>,
+    name: &str,
+) -> String {
+    if !registry.enable_suggestions {
+        return String::new();
+    }
     let names = arguments.keys().map(String::as_str);
     make_suggestion(" Did you mean", names, name).unwrap_or_default()
 }
@@ -46,7 +53,8 @@ impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
         name: &'a Positioned<Name>,
         _value: &'a Positioned<Value>,
     ) {
-        if ctx.argument.is_none()
+        if !ctx.has_more_errors
+            && ctx.argument.is_none()
             && let Some(arguments) = ctx.arguments
             && let Some(of) = self.of
         {
@@ -59,17 +67,13 @@ impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
                     name,
                     field_name,
                     type_name,
-                    if ctx.registry.enable_suggestions {
-                        get_suggestion(arguments, name.node.as_str())
-                    } else {
-                        String::new()
-                    }
+                    get_suggestion(ctx.registry, arguments, &name.node)
                 ),
                 Of::Directive(directive_name) => format!(
                     "Unknown argument \"{}\" on directive \"{}\".{}",
                     name,
                     directive_name,
-                    get_suggestion(arguments, name.node.as_str())
+                    get_suggestion(ctx.registry, arguments, &name.node)
                 ),
             };
             ctx.report_error(vec![name.pos], message);

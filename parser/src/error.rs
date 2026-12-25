@@ -55,6 +55,13 @@ pub enum Error {
         /// The position of the second definition.
         second: Pos,
     },
+    /// An input object has a field more than once.
+    InputFieldDuplicated {
+        /// The name of the field.
+        field: Name,
+        /// The position of the second one.
+        pos: Pos,
+    },
     /// The document does not contain any operation.
     MissingOperation,
     /// Selection sets, values or types are nested too deep.
@@ -135,6 +142,7 @@ impl Error {
         let (first, second) = match *self {
             Self::Syntax { pos, .. }
             | Self::MissingQueryRoot { pos }
+            | Self::InputFieldDuplicated { pos, .. }
             | Self::RecursionLimitExceeded { pos } => (Some(pos), None),
             Self::MultipleRoots { schema, pos, .. } => (Some(pos), Some(schema)),
             Self::MultipleOperations {
@@ -163,6 +171,9 @@ impl Display for Error {
             }
             Self::FragmentDuplicated { fragment, .. } => {
                 write!(f, "fragment {} is defined twice", fragment)
+            }
+            Self::InputFieldDuplicated { field, .. } => {
+                write!(f, "input field {} is given twice", field)
             }
             Self::MissingOperation => f.write_str("document does not contain an operation"),
             Self::RecursionLimitExceeded { .. } => f.write_str("recursion limit exceeded."),

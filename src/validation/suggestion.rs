@@ -1,5 +1,7 @@
 use std::{collections::HashMap, fmt::Write};
 
+const MAX_SUGGESTIONS: usize = 5;
+
 fn levenshtein_distance(s1: &str, s2: &str) -> usize {
     let mut column: Vec<_> = (0..=s1.len()).collect();
     for (x, rx) in s2.bytes().enumerate() {
@@ -27,8 +29,12 @@ where
 
     for opt in options {
         let opt = opt.as_ref().to_string();
-        let distance = levenshtein_distance(input, &opt);
         let threshold = (input.len() / 2).max((opt.len() / 2).max(1));
+        // They differ by this much at least. A name in a query can be very long.
+        if input.len().abs_diff(opt.len()) >= threshold {
+            continue;
+        }
+        let distance = levenshtein_distance(input, &opt);
         if distance < threshold {
             selected.push(opt.clone());
             distances.insert(opt, distance);
@@ -39,6 +45,7 @@ where
         return None;
     }
     selected.sort_by(|a, b| distances[a].cmp(&distances[b]));
+    selected.truncate(MAX_SUGGESTIONS);
 
     let mut suggestion =
         String::with_capacity(prefix.len() + selected.iter().map(|s| s.len() + 5).sum::<usize>());

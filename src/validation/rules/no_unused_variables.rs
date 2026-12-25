@@ -2,7 +2,7 @@ use crate::{
     parser::types::ExecutableDocument,
     validation::{
         usage::Variables,
-        visitor::{RuleError, Visitor, VisitorContext},
+        visitor::{MAX_ERRORS, RuleError, Visitor, VisitorContext},
     },
 };
 
@@ -14,6 +14,9 @@ impl<'a> Visitor<'a> for NoUnusedVariables {
         let usage = &ctx.usage;
         let mut errors = Vec::new();
         for index in usage.operations() {
+            if errors.len() > MAX_ERRORS {
+                break;
+            }
             let (name, operation) = usage.operation(index);
             let definitions = &operation.node.variable_definitions;
             if definitions.is_empty() {

@@ -57,14 +57,6 @@ impl Cursor<'_> {
         })
     }
 
-    fn description(&mut self) -> Result<Option<Positioned<String>>> {
-        if self.peek() != Some(b'"') {
-            return Ok(None);
-        }
-        let pos = self.pos();
-        Ok(Some(Positioned::new(self.string()?, pos)))
-    }
-
     fn const_directives(&mut self) -> Result<Vec<Positioned<ConstDirective>>> {
         let mut directives = Vec::new();
         for directive in self.directives(Variables::Refused)? {

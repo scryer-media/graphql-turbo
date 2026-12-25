@@ -47,11 +47,35 @@ impl<'a> UniqueNames<'a> {
     }
 }
 
-/// A value from a document or from the variables of a request.
+/// A value, and where it is from.
 #[derive(Copy, Clone)]
 pub enum Input<'a> {
+    /// Written in a document.
     Literal(&'a Value),
+    /// Written in a document where there can be no variables.
     Const(&'a ConstValue),
+    /// The value of a variable. It has no enum values, these are strings.
+    Variable(&'a ConstValue),
+}
+
+impl<'a> Input<'a> {
+    fn is_null(self) -> bool {
+        match self {
+            Input::Literal(value) => matches!(value, Value::Null),
+            Input::Const(value) | Input::Variable(value) => matches!(value, ConstValue::Null),
+        }
+    }
+
+    /// The name of an enum value.
+    fn enum_name(self) -> Option<&'a str> {
+        match self {
+            Input::Literal(Value::Enum(name))
+            | Input::Const(ConstValue::Enum(name))
+            | Input::Variable(ConstValue::Enum(name)) => Some(name),
+            Input::Variable(ConstValue::String(name)) => Some(name),
+            _ => None,
+        }
+    }
 }
 
 /// The fields of an input object. A variable that is not known is among them.
@@ -59,6 +83,7 @@ pub enum Input<'a> {
 enum Fields<'a> {
     Literal(&'a IndexMap<Name, Value>),
     Const(&'a IndexMap<Name, ConstValue>),
+    Variable(&'a IndexMap<Name, ConstValue>),
 }
 
 impl<'a> Fields<'a> {
@@ -66,6 +91,7 @@ impl<'a> Fields<'a> {
         match self {
             Fields::Literal(fields) => fields.get(name).map(Input::Literal),
             Fields::Const(fields) => fields.get(name).map(Input::Const),
+            Fields::Variable(fields) => fields.get(name).map(Input::Variable),
         }
     }
 
@@ -74,6 +100,7 @@ impl<'a> Fields<'a> {
         match self {
             Fields::Literal(fields) if fields.len() == 1 => Some(Input::Literal(&fields[0])),
             Fields::Const(fields) if fields.len() == 1 => Some(Input::Const(&fields[0])),
+            Fields::Variable(fields) if fields.len() == 1 => Some(Input::Variable(&fields[0])),
             _ => None,
         }
     }
@@ -83,14 +110,15 @@ impl<'a> Fields<'a> {
         let is_unknown = |name: &&Name| !known.contains_key(name.as_str());
         match self {
             Fields::Literal(fields) => fields.keys().find(is_unknown),
-            Fields::Const(fields) => fields.keys().find(is_unknown),
+            Fields::Const(fields) | Fields::Variable(fields) => fields.keys().find(is_unknown),
         }
     }
 }
 
 /// Says what is wrong with a value for a type, if anything is.
 ///
-/// Nothing is said about the place of a variable that `variables` does not have.
+/// Nothing is said about the place of a variable that `variables` does not have,
+/// nor about a type that the schema does not have.
 pub fn is_valid_input_value(
     registry: &Registry,
     variables: Option<&Variables>,
@@ -99,19 +127,19 @@ pub fn is_valid_input_value(
     path_node: QueryPathNode,
 ) -> Option<String> {
     let value = match value {
-        Input::Literal(Value::Variable(name)) => Input::Const(variables?.get(name)?),
+        Input::Literal(Value::Variable(name)) => Input::Variable(variables?.get(name)?),
         value => value,
     };
-    let is_null = matches!(
-        value,
-        Input::Literal(Value::Null) | Input::Const(ConstValue::Null)
-    );
+    let is_null = value.is_null();
+    let expected = |type_name: &str| {
+        Some(valid_error(
+            &path_node,
+            format!("expected type \"{type_name}\""),
+        ))
+    };
 
     match MetaTypeName::create(type_name) {
-        MetaTypeName::NonNull(type_name) if is_null => Some(valid_error(
-            &path_node,
-            format!("expected type \"{}\"", type_name),
-        )),
+        MetaTypeName::NonNull(type_name) if is_null => expected(type_name),
         _ if is_null => None,
         MetaTypeName::NonNull(type_name) => {
             is_valid_input_value(registry, variables, type_name, value, path_node)
@@ -131,21 +159,22 @@ pub fn is_valid_input_value(
                 Input::Const(ConstValue::List(elems)) => {
                     elems.iter().map(Input::Const).enumerate().find_map(check)
                 }
+                Input::Variable(ConstValue::List(elems)) => elems
+                    .iter()
+                    .map(Input::Variable)
+                    .enumerate()
+                    .find_map(check),
                 _ => is_valid_input_value(registry, variables, type_name, value, path_node),
             }
         }
         MetaTypeName::Named(type_name) => {
-            match registry
-                .types
-                .get(type_name)
-                .unwrap_or_else(|| panic!("Type `{}` not defined", type_name))
-            {
+            match registry.types.get(type_name)? {
                 MetaType::Scalar {
                     is_valid: Some(is_valid_fn),
                     ..
                 } => {
                     let is_valid = match value {
-                        Input::Const(value) => is_valid_fn(value),
+                        Input::Const(value) | Input::Variable(value) => is_valid_fn(value),
                         Input::Literal(value) => {
                             // A scalar may be an object with variables in it.
                             let value = value.clone().into_const_with(|name| {
@@ -157,26 +186,15 @@ pub fn is_valid_input_value(
                             is_valid_fn(&value.ok()?)
                         }
                     };
-                    (!is_valid).then(|| {
-                        valid_error(&path_node, format!("expected type \"{}\"", type_name))
-                    })
+                    if is_valid { None } else { expected(type_name) }
                 }
                 MetaType::Enum {
                     enum_values,
                     name: enum_name,
                     ..
                 } => {
-                    let name = match value {
-                        Input::Literal(Value::Enum(name))
-                        | Input::Const(ConstValue::Enum(name)) => name.as_str(),
-                        Input::Literal(Value::String(name))
-                        | Input::Const(ConstValue::String(name)) => name.as_str(),
-                        _ => {
-                            return Some(valid_error(
-                                &path_node,
-                                format!("expected type \"{}\"", type_name),
-                            ));
-                        }
+                    let Some(name) = value.enum_name() else {
+                        return expected(type_name);
                     };
                     (!enum_values.contains_key(name)).then(|| {
                         valid_error(
@@ -197,7 +215,8 @@ pub fn is_valid_input_value(
                     let fields = match value {
                         Input::Literal(Value::Object(fields)) => Fields::Literal(fields),
                         Input::Const(ConstValue::Object(fields)) => Fields::Const(fields),
-                        _ => return None,
+                        Input::Variable(ConstValue::Object(fields)) => Fields::Variable(fields),
+                        _ => return expected(type_name),
                     };
                     if *oneof && let Some(reason) = one_of_error(variables, fields) {
                         return Some(valid_error(&path_node, reason.to_string()));
@@ -251,8 +270,7 @@ fn one_of_error(variables: Option<&Variables>, fields: Fields<'_>) -> Option<&'s
         Input::Literal(Value::Variable(name)) => {
             matches!(variables?.get(name)?, ConstValue::Null)
         }
-        Input::Literal(value) => matches!(value, Value::Null),
-        Input::Const(value) => matches!(value, ConstValue::Null),
+        value => value.is_null(),
     };
     is_null.then_some(
         "Oneof Input Objects require that exactly one field must be supplied and that field must not be null",

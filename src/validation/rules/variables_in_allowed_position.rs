@@ -5,7 +5,7 @@ use crate::{
     registry::MetaTypeName,
     validation::{
         usage::Variables,
-        visitor::{RuleError, Visitor, VisitorContext},
+        visitor::{MAX_ERRORS, RuleError, Visitor, VisitorContext},
     },
 };
 
@@ -14,9 +14,12 @@ pub struct VariableInAllowedPosition;
 impl<'a> Visitor<'a> for VariableInAllowedPosition {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
         let mut reached = std::mem::take(&mut ctx.reached);
-        let usage = &ctx.usage;
+        let (usage, registry) = (&ctx.usage, ctx.registry);
         let mut errors = Vec::new();
         for index in usage.operations() {
+            if errors.len() > MAX_ERRORS {
+                break;
+            }
             let definitions = &usage.operation(index).1.node.variable_definitions;
             if definitions.is_empty() {
                 continue;
@@ -37,7 +40,10 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
                         MetaTypeName::NonNull(ty) if has_value => MetaTypeName::create(ty),
                         ty => ty,
                     };
-                    let message = if !accepts(position, ty) {
+                    let message = if registry.concrete_type_by_parsed_type(ty).is_none() {
+                        // Reported for the definition.
+                        continue;
+                    } else if !accepts(position, ty) {
                         format!(
                             "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
                             used.name, ty, used.ty

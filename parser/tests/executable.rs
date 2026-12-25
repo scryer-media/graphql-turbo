@@ -61,12 +61,6 @@ fn variable_definitions() {
         "query@1:1 (variable@1:8 a@1:9:Int@1:12 =1@1:18 directive@1:20 c@1:21 \
          directive@1:23 d@1:24(e@1:26:2@1:29)) {@1:33 field@1:34 a@1:34}",
     );
-    check(
-        "query ($a: Int @c = 1) {a}",
-        "query@1:1 (variable@1:8 a@1:9:Int@1:12 =1@1:21 directive@1:16 c@1:17) \
-         {@1:24 field@1:25 a@1:25}",
-    );
-    check("query () {a}", "query@1:1 {@1:10 field@1:11 a@1:11}");
 }
 
 #[test]
@@ -209,8 +203,6 @@ fn lists_and_objects() {
         value("{a: 1 b: {c: [$d]}, true: E}").to_string(),
         "{a: 1, b: {c: [$d]}, true: E}"
     );
-    // The last one of a name counts, in the place of the first.
-    assert_eq!(value("{a: 1, b: 2, a: 3}").to_string(), "{a: 3, b: 2}");
 }
 
 #[test]

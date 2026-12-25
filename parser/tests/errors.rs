@@ -44,7 +44,9 @@ fn unexpected_in_executable_documents() {
         ("{a}}", 4, ExecutableDefinition, Some('}')),
         ("{a} \u{e6}", 5, ExecutableDefinition, Some('\u{e6}')),
         ("type A", 1, ExecutableDefinition, Some('t')),
-        ("\"a\" {a}", 1, ExecutableDefinition, Some('"')),
+        ("\"a\" {a}", 5, ExecutableDefinition, Some('{')),
+        ("\"a\"", 4, ExecutableDefinition, None),
+        ("\"a\" \"b\" query {a}", 5, ExecutableDefinition, Some('"')),
         // A keyword is a whole name.
         ("queryA{a}", 1, ExecutableDefinition, Some('q')),
         ("fragmentA on B{c}", 1, ExecutableDefinition, Some('f')),
@@ -95,12 +97,10 @@ fn unexpected_in_executable_documents() {
         ("query ($a: Int = ) {a}", 18, Value, Some(')')),
         ("query ($a: Int = $b) {a}", 18, ConstValue, Some('$')),
         ("query ($a: Int = [{b: $c}]) {a}", 23, ConstValue, Some('$')),
-        (
-            "query ($a: Int @b = 1 @c) {a}",
-            23,
-            Punctuator('$'),
-            Some('@'),
-        ),
+        ("query ($a: Int @b = 1) {a}", 19, Punctuator('$'), Some('=')),
+        ("query () {a}", 8, Punctuator('$'), Some(')')),
+        ("query ($a: Int @b(c: $a)) {a}", 22, ConstValue, Some('$')),
+        ("query ($a: Int \"b\") {a}", 19, Punctuator('$'), Some(')')),
         ("query ($a: Int", 15, Punctuator('$'), None),
     ] {
         assert_eq!(
@@ -412,4 +412,55 @@ fn texts_and_positions() {
     assert_eq!(positions.rev().collect::<Vec<_>>(), [pos(1, 1), pos(2, 1)]);
 
     assert_eq!(Error::MissingOperation.positions().len(), 0);
+}
+
+#[test]
+fn a_field_of_an_input_object_is_given_once() {
+    for (text, column) in [
+        ("{a(b: {c: 1, c: 1})}", 14),
+        ("{a(b: [{c: {d: 1, e: 2, d: 3}}])}", 25),
+        ("query ($a: B = {c: 1, c: 2}) {a}", 23),
+        ("{a @b(c: {d: 1, d: 2})}", 17),
+    ] {
+        let err = parse_query(text).unwrap_err();
+        assert!(
+            matches!(err, Error::InputFieldDuplicated { .. }),
+            "{text}: {err:?}"
+        );
+        assert_eq!(
+            err.positions().collect::<Vec<_>>(),
+            [pos(1, column)],
+            "{text}"
+        );
+    }
+    let err = parse_schema("input A {b: C = {d: 1, d: 2}}").unwrap_err();
+    assert_eq!(
+        err,
+        Error::InputFieldDuplicated {
+            field: Name::new("d"),
+            pos: pos(1, 24)
+        }
+    );
+    assert_eq!(err.to_string(), "input field d is given twice");
+    // Objects in one another have their own fields.
+    parse_query("{a(b: {c: {c: 1}, d: {c: 1}})}").unwrap();
+}
+
+#[test]
+fn descriptions_in_executable_documents() {
+    let document = parse_query(
+        "\"An operation\" query A(\"A variable\" $a: Int \"\"\"Another\"\"\" $b: Int = 1 @c) {a}\n\
+         \"\"\"A fragment\"\"\" fragment B on C {d}",
+    )
+    .unwrap();
+    let (_, operation) = document.operations.iter().next().unwrap();
+    assert_eq!(operation.pos, pos(1, 16));
+    let names: Vec<_> = operation
+        .node
+        .variable_definitions
+        .iter()
+        .map(|definition| (definition.node.name.node.as_str(), definition.pos))
+        .collect();
+    assert_eq!(names, [("a", pos(1, 37)), ("b", pos(1, 59))]);
+    assert_eq!(document.fragments["B"].pos, pos(2, 18));
 }

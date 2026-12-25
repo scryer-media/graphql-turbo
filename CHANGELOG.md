@@ -223,6 +223,15 @@ follows the specification now:
 - A variable in the field of a oneof input object has to be of a non-null type,
   even if it has a default or a value: `$id: Int!` and not `$id: Int` for
   `{ id: $id }`.
+- A string is refused for an enum in a document: `SIT` and not `"SIT"`. In the
+  JSON of the variables an enum is a string as before.
+- A value that is not an object is refused for an input object by validation. It
+  was an error of the field before, and null for an argument that may be null.
+- `__typename` is checked like other fields. Arguments, unknown directives and a
+  selection passed before, and a variable that only its directives use was
+  reported as not used.
+- The directives of variables are checked.
+- A field with a directive `@ifdef` that its type does not have is refused.
 - What is written in an argument is checked also if it has a variable that the
   request leaves out. Two fields in a oneof input object, a field that its type
   does not have, or a value of the wrong type passed validation then. Of several
@@ -232,7 +241,12 @@ follows the specification now:
   if only one of the two is under a type condition, or if they are in the
   selections of two fields that are merged; and fields of different objects that
   return other scalars, enums, lists or nullabilities, such as `Int` and `Int!`.
-  A document whose selections are merged in millions of combinations is refused.
+  A document whose selections are merged in millions of combinations is refused,
+  and so is one with thousands of operations that all use thousands of fragments.
+- A response to a document that is not valid has at most 100 errors, and one more
+  that says so if there are others.
+- Suggestions for the arguments of directives are not made with
+  `SchemaBuilder::disable_suggestions`. There are at most five for a name.
 - A subscription has exactly one field at its root, counted after fragments. Two
   were run side by side before; send two operations instead. `@skip` and
   `@include` are refused at the root. Both hold in `ValidationMode::Fast` too.
@@ -313,8 +327,12 @@ Documents that are read differently:
   that is shorter than the common indent is empty.
 - White space, commas and comments may be anywhere in a type, and a comment
   directly after the `on` of a type condition.
-- The directives of a variable may be after its default value, where the
-  specification has them. Before it, they are still read.
+- The directives of a variable are after its default value. Before it, they are
+  refused, and so are variables in their arguments.
+- An empty list of variables, as in `query () { a }`, is refused.
+- A field that an input object has twice is refused, with
+  `Error::InputFieldDuplicated`. The last one counted before.
+- Operations, fragments and variables may have a description. It is read past.
 - `extend interface A implements B` needs nothing else after it.
 - `DirectiveDefinition::is_repeatable` is only true for directives that are
   `repeatable`.

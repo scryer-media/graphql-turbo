@@ -2,6 +2,7 @@ use std::{
     cell::Cell,
     collections::HashMap,
     fmt::{self, Display, Formatter},
+    sync::LazyLock,
 };
 
 use graphql_turbo_value::Value;
@@ -10,6 +11,7 @@ use indexmap::IndexMap;
 use crate::{
     InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
     context::Argument,
+    model::__DirectiveLocation,
     parser::types::{
         Directive, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, InlineFragment,
         OperationDefinition, OperationType, Selection, SelectionSet, TypeCondition,
@@ -19,12 +21,22 @@ use crate::{
     validation::usage::{Definition, Reached, Usage, VariablePosition},
 };
 
+/// The field that every object, interface and union has without a definition.
+static TYPENAME: LazyLock<MetaField> = LazyLock::new(|| MetaField::new("__typename", "String!"));
+
+/// How many errors there are at most in a response to a document that is not
+/// valid. Without a limit there can be one for each pair of an operation and a
+/// fragment.
+pub(crate) const MAX_ERRORS: usize = 100;
+
 #[doc(hidden)]
 pub struct VisitorContext<'a> {
     pub(crate) registry: &'a registry::Registry,
     pub(crate) variables: Option<&'a Variables>,
     pub(crate) operation_name: Option<&'a str>,
     pub(crate) errors: Vec<RuleError>,
+    /// Whether there were more errors than are kept.
+    pub(crate) has_more_errors: bool,
     /// What the definitions that were visited use.
     pub(crate) usage: Usage<'a>,
     /// The fragments that the operation looked at last leads to.
@@ -33,6 +45,8 @@ pub struct VisitorContext<'a> {
     pub(crate) field: Option<&'a MetaField>,
     /// What the schema has for the directive that was entered last.
     pub(crate) directive: Option<&'a MetaDirective>,
+    /// Where the directive is that was entered last.
+    pub(crate) location: __DirectiveLocation,
     /// The arguments that the schema has for the field or directive whose
     /// arguments are visited.
     pub(crate) arguments: Option<&'a IndexMap<String, MetaInputValue>>,
@@ -103,10 +117,12 @@ impl<'a> VisitorContext<'a> {
             variables,
             operation_name,
             errors: Default::default(),
+            has_more_errors: false,
             usage: Default::default(),
             reached: Default::default(),
             field: None,
             directive: None,
+            location: __DirectiveLocation::QUERY,
             arguments: None,
             argument: None,
             spread: None,
@@ -119,11 +135,13 @@ impl<'a> VisitorContext<'a> {
     }
 
     pub(crate) fn report_error<T: Into<String>>(&mut self, locations: Vec<Pos>, msg: T) {
-        self.errors.push(RuleError::new(locations, msg));
+        self.append_errors(vec![RuleError::new(locations, msg)]);
     }
 
     pub(crate) fn append_errors(&mut self, errors: Vec<RuleError>) {
-        self.errors.extend(errors);
+        let room = MAX_ERRORS - self.errors.len();
+        self.has_more_errors |= errors.len() > room;
+        self.errors.extend(errors.into_iter().take(room));
     }
 
     pub(crate) fn with_type<F: FnMut(&mut VisitorContext<'a>)>(
@@ -504,7 +522,12 @@ fn visit_operation_definition<'a, V: Visitor<'a>>(
     if let Some(root_type) = ctx.root_type(operation.node.ty) {
         ctx.with_type(Some(root_type), |ctx| {
             visit_variable_definitions(v, ctx, &operation.node.variable_definitions);
-            visit_directives(v, ctx, &operation.node.directives);
+            let location = match operation.node.ty {
+                OperationType::Query => __DirectiveLocation::QUERY,
+                OperationType::Mutation => __DirectiveLocation::MUTATION,
+                OperationType::Subscription => __DirectiveLocation::SUBSCRIPTION,
+            };
+            visit_directives(v, ctx, location, &operation.node.directives);
             visit_selection_set(v, ctx, &operation.node.selection_set);
         });
     } else {
@@ -537,29 +560,32 @@ fn visit_selection<'a, V: Visitor<'a>>(
 ) {
     match &selection.node {
         Selection::Field(field) => {
-            if field.node.name.node != "__typename" {
-                let schema_field = ctx
-                    .current_type()
-                    .and_then(|ty| ctx.field_by_name(ty, &field.node.name.node));
-                ctx.with_type(
-                    schema_field.and_then(|field| ctx.concrete_type_by_name(&field.ty)),
-                    |ctx| {
-                        ctx.field = schema_field;
-                        visit_field(v, ctx, field);
-                    },
-                );
-            } else if ctx.current_type().map(|ty| match ty {
-                MetaType::Object {
-                    is_subscription, ..
-                } => *is_subscription,
-                _ => false,
-            }) == Some(true)
-            {
-                ctx.report_error(
-                    vec![field.pos],
-                    "Unknown field \"__typename\" on type \"Subscription\".",
-                );
-            }
+            let name = field.node.name.node.as_str();
+            let ty = ctx.current_type();
+            let schema_field = if name != "__typename" {
+                ty.and_then(|ty| ctx.field_by_name(ty, name))
+            } else {
+                if let Some(MetaType::Object {
+                    name,
+                    is_subscription: true,
+                    ..
+                }) = ty
+                {
+                    ctx.report_error(
+                        vec![field.pos],
+                        format!("Unknown field \"__typename\" on type \"{name}\"."),
+                    );
+                    return;
+                }
+                ty.filter(|ty| ty.is_composite()).map(|_| &*TYPENAME)
+            };
+            ctx.with_type(
+                schema_field.and_then(|field| ctx.concrete_type_by_name(&field.ty)),
+                |ctx| {
+                    ctx.field = schema_field;
+                    visit_field(v, ctx, field);
+                },
+            );
         }
         Selection::FragmentSpread(fragment_spread) => {
             visit_fragment_spread(v, ctx, fragment_spread)
@@ -589,7 +615,7 @@ fn visit_field<'a, V: Visitor<'a>>(
     v.enter_field(ctx, field);
     ctx.arguments = ctx.field.map(|field| &field.args);
     visit_arguments(v, ctx, field.pos, &field.node.arguments);
-    visit_directives(v, ctx, &field.node.directives);
+    visit_directives(v, ctx, __DirectiveLocation::FIELD, &field.node.directives);
     visit_selection_set(v, ctx, &field.node.selection_set);
     v.exit_field(ctx, field);
 }
@@ -670,15 +696,19 @@ fn visit_variable_definitions<'a, V: Visitor<'a>>(
 ) {
     for d in variable_definitions {
         v.enter_variable_definition(ctx, d);
+        let location = __DirectiveLocation::VARIABLE_DEFINITION;
+        visit_directives(v, ctx, location, &d.node.directives);
     }
 }
 
 fn visit_directives<'a, V: Visitor<'a>>(
     v: &mut V,
     ctx: &mut VisitorContext<'a>,
+    location: __DirectiveLocation,
     directives: &'a [Positioned<Directive>],
 ) {
     for d in directives {
+        ctx.location = location;
         ctx.directive = ctx.registry.directives.get(d.node.name.node.as_str());
         v.enter_directive(ctx, d);
         ctx.arguments = ctx.directive.map(|directive| &directive.args);
@@ -693,7 +723,8 @@ fn visit_fragment_definition<'a, V: Visitor<'a>>(
     fragment: &'a Positioned<FragmentDefinition>,
 ) {
     v.enter_fragment_definition(ctx, name, fragment);
-    visit_directives(v, ctx, &fragment.node.directives);
+    let location = __DirectiveLocation::FRAGMENT_DEFINITION;
+    visit_directives(v, ctx, location, &fragment.node.directives);
     visit_selection_set(v, ctx, &fragment.node.selection_set);
     v.exit_fragment_definition(ctx, name, fragment);
 }
@@ -706,7 +737,8 @@ fn visit_fragment_spread<'a, V: Visitor<'a>>(
     ctx.usage.note_spread(fragment_spread);
     ctx.spread = ctx.fragment(&fragment_spread.node.fragment_name.node);
     v.enter_fragment_spread(ctx, fragment_spread);
-    visit_directives(v, ctx, &fragment_spread.node.directives);
+    let location = __DirectiveLocation::FRAGMENT_SPREAD;
+    visit_directives(v, ctx, location, &fragment_spread.node.directives);
     v.exit_fragment_spread(ctx, fragment_spread);
 }
 
@@ -716,7 +748,8 @@ fn visit_inline_fragment<'a, V: Visitor<'a>>(
     inline_fragment: &'a Positioned<InlineFragment>,
 ) {
     v.enter_inline_fragment(ctx, inline_fragment);
-    visit_directives(v, ctx, &inline_fragment.node.directives);
+    let location = __DirectiveLocation::INLINE_FRAGMENT;
+    visit_directives(v, ctx, location, &inline_fragment.node.directives);
     visit_selection_set(v, ctx, &inline_fragment.node.selection_set);
     v.exit_inline_fragment(ctx, inline_fragment);
 }

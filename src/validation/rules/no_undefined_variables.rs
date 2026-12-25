@@ -4,7 +4,7 @@ use crate::{
     parser::types::ExecutableDocument,
     validation::{
         usage::Variables,
-        visitor::{RuleError, Visitor, VisitorContext},
+        visitor::{MAX_ERRORS, RuleError, Visitor, VisitorContext},
     },
 };
 
@@ -16,6 +16,9 @@ impl<'a> Visitor<'a> for NoUndefinedVariables {
         let usage = &ctx.usage;
         let mut errors = Vec::new();
         for index in usage.operations() {
+            if errors.len() > MAX_ERRORS {
+                break;
+            }
             let (name, operation) = usage.operation(index);
             let variables = Variables::new(&operation.node.variable_definitions);
             for index in reached.only_from(usage, index) {

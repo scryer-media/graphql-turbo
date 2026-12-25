@@ -1,7 +1,6 @@
 use crate::{
     Positioned,
     parser::types::Field,
-    registry,
     validation::{
         suggestion::make_suggestion,
         visitor::{Visitor, VisitorContext},
@@ -14,20 +13,7 @@ pub struct FieldsOnCorrectType;
 impl<'a> Visitor<'a> for FieldsOnCorrectType {
     fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
         if let Some(parent_type) = ctx.parent_type() {
-            if let Some(registry::MetaType::Union { .. })
-            | Some(registry::MetaType::Interface { .. }) = ctx.parent_type()
-                && field.node.name.node == "__typename"
-            {
-                return;
-            }
-
-            if ctx.field.is_none()
-                && !field
-                    .node
-                    .directives
-                    .iter()
-                    .any(|directive| directive.node.name.node == "ifdef")
-            {
+            if !ctx.has_more_errors && ctx.field.is_none() {
                 ctx.report_error(
                     vec![field.pos],
                     format!(

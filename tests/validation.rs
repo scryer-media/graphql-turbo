@@ -47,14 +47,69 @@ async fn a_long_chain_of_unused_fragments() {
 
     let query = "{ value }\n".to_string() + &chain(LONG, "");
     let errors = messages(schema.execute(&query).await);
-    assert_eq!(errors.len(), LONG);
+    assert_eq!(errors.len(), 101);
     assert_eq!(errors[0], "2:1 Fragment \"F0\" is never used");
     assert_eq!(errors[1], "3:1 Fragment \"F1\" is never used");
+    assert_eq!(errors[100], "There are more errors than these.");
+}
 
-    let query = "{ value }\n".to_string() + &chain(LONG, "...F0");
-    let errors = messages(schema.execute(&query).await);
-    assert_eq!(errors.len(), LONG + 1);
-    assert_eq!(errors[LONG], "2:30 Cannot spread fragment \"F0\"");
+#[tokio::test]
+async fn a_long_chain_of_fragments_that_ends_where_it_began() {
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .limit_recursive_depth(LONG)
+        .finish();
+    let query = "query A { value } query B { ...F0 }\n".to_string() + &chain(LONG, "...F0");
+    let response = schema.execute(Request::new(&query).operation_name("A"));
+    assert_eq!(
+        messages(response.await),
+        ["2:30 Cannot spread fragment \"F0\""]
+    );
+}
+
+#[tokio::test]
+async fn as_many_errors_as_there_may_be() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    for (fields, errors) in [(100, 100), (101, 101)] {
+        let query: String = (0..fields).map(|n| format!("a{n} ")).collect();
+        let found = messages(schema.execute(format!("{{ {query} }}")).await);
+        assert_eq!(found.len(), errors);
+        assert_eq!(found[99], "1:389 Unknown field \"a99\" on type \"Query\".");
+        assert_eq!(
+            found.get(100).map(String::as_str),
+            (fields > 100).then_some("There are more errors than these.")
+        );
+    }
+}
+
+/// Every operation leads to every fragment, and each of these uses a variable.
+/// All of them for each operation is more than there may be steps.
+#[tokio::test]
+async fn many_operations_that_use_the_same_fragments() {
+    const COUNT: usize = 3_000;
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let build = |count: usize| {
+        let mut query = String::new();
+        for n in 0..count {
+            writeln!(query, "query Q{n}($a: Boolean!) {{ value ...F0 }}").unwrap();
+        }
+        let spreads: String = (1..count).map(|n| format!("...F{n} ")).collect();
+        writeln!(query, "fragment F0 on Query {{ {spreads} }}").unwrap();
+        for n in 1..count {
+            let field = "value @include(if: $a)";
+            writeln!(query, "fragment F{n} on Query {{ {field} }}").unwrap();
+        }
+        query
+    };
+    let request = |query| Request::new(query).operation_name("Q0");
+
+    let response = schema.execute(request(build(COUNT))).await;
+    assert_eq!(
+        messages(response),
+        ["Too many operations use the same fragments."]
+    );
+    let mut request = request(build(20));
+    request.variables = Variables::from_value(value!({ "a": true }));
+    assert_eq!(messages(schema.execute(request).await), [""; 0]);
 }
 
 #[tokio::test]

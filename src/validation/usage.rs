@@ -44,6 +44,12 @@ struct Starts {
     positions: usize,
 }
 
+impl Starts {
+    fn total(&self) -> usize {
+        self.spreads + self.variables + self.positions
+    }
+}
+
 pub(crate) struct Spread<'a> {
     pub(crate) name: &'a str,
     pub(crate) pos: Pos,
@@ -193,6 +199,16 @@ impl<'a> Usage<'a> {
         )
     }
 
+    /// How many entries a definition has.
+    fn len(&self, index: usize) -> usize {
+        let (start, end) = self.bounds(index);
+        1 + end.total() - start.total()
+    }
+
+    fn total(&self) -> usize {
+        self.definitions.len() + self.ends().total()
+    }
+
     pub(crate) fn spreads(&self, index: usize) -> &[Spread<'a>] {
         let (start, end) = self.bounds(index);
         &self.spreads[start.spreads..end.spreads]
@@ -209,6 +225,12 @@ impl<'a> Usage<'a> {
     }
 }
 
+/// How much may be gone through for the operations of a document, which can all
+/// lead to the same fragments. A document with one operation needs one step for
+/// each thing in it.
+const MIN_STEPS: usize = 1_000_000;
+const STEPS_PER_ENTRY: usize = 8;
+
 /// Finds the fragments that definitions lead to.
 #[derive(Default)]
 pub(crate) struct Reached {
@@ -218,6 +240,9 @@ pub(crate) struct Reached {
     pending: Vec<usize>,
     /// The definition that all of them are reached from, if it is one.
     from: Option<usize>,
+    /// How much the definitions that were reached use.
+    steps: usize,
+    pub(crate) is_exhausted: bool,
 }
 
 impl Reached {
@@ -231,16 +256,22 @@ impl Reached {
                 continue;
             }
             self.order.push(index);
+            self.steps += usage.len(index);
             let spreads = usage.spreads(index).iter().rev();
             self.pending
                 .extend(spreads.filter_map(|spread| spread.fragment));
         }
     }
 
-    /// The definition itself and all that it leads to.
+    /// The definition itself and all that it leads to. Nothing any more once too
+    /// much was gone through.
     pub(crate) fn only_from(&mut self, usage: &Usage<'_>, from: usize) -> &[usize] {
         // Most documents have one operation, which several rules ask for.
         if self.from != Some(from) {
+            self.is_exhausted |= self.steps > MIN_STEPS + STEPS_PER_ENTRY * usage.total();
+            if self.is_exhausted {
+                return &[];
+            }
             for index in self.order.drain(..) {
                 self.seen[index] = false;
             }

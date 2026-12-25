@@ -1,7 +1,6 @@
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, hash_map};
 
 use super::*;
-use crate::Error;
 
 /// Parse a GraphQL query document.
 ///
@@ -18,6 +17,8 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
     let mut fragments: HashMap<Name, Positioned<FragmentDefinition>> = HashMap::new();
 
     loop {
+        // Descriptions are for whoever reads the document.
+        let is_described = cursor.description()?.is_some();
         let pos = cursor.pos();
         let ty = match cursor.peek_word() {
             "query" => OperationType::Query,
@@ -27,14 +28,14 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
                 cursor.word()?;
                 let (name, fragment) = cursor.fragment_definition()?;
                 match fragments.entry(name) {
-                    Entry::Occupied(first) => {
+                    hash_map::Entry::Occupied(first) => {
                         return Err(Error::FragmentDuplicated {
                             fragment: first.key().clone(),
                             first: first.get().pos,
                             second: pos,
                         });
                     }
-                    Entry::Vacant(entry) => {
+                    hash_map::Entry::Vacant(entry) => {
                         entry.insert(Positioned::new(fragment, pos));
                     }
                 }
@@ -43,7 +44,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
                 }
                 continue;
             }
-            _ if cursor.peek() == Some(b'{') => OperationType::Query,
+            _ if !is_described && cursor.peek() == Some(b'{') => OperationType::Query,
             _ => return Err(cursor.unexpected(Expected::ExecutableDefinition)),
         };
 
@@ -70,14 +71,14 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
         }
         match name.map(|name| named.entry(name)) {
             None => anonymous = Some(operation),
-            Some(Entry::Occupied(first)) => {
+            Some(hash_map::Entry::Occupied(first)) => {
                 return Err(Error::OperationDuplicated {
                     operation: first.key().clone(),
                     first: first.get().pos,
                     second: pos,
                 });
             }
-            Some(Entry::Vacant(entry)) => {
+            Some(hash_map::Entry::Vacant(entry)) => {
                 entry.insert(operation);
             }
         }
@@ -140,30 +141,20 @@ impl Cursor<'_> {
     }
 
     fn variable_definitions(&mut self) -> Result<Vec<Positioned<VariableDefinition>>> {
-        let mut definitions = Vec::new();
-        if self.eat(b'(') {
-            while !self.eat(b')') {
-                definitions.push(self.variable_definition()?);
-            }
-        }
-        Ok(definitions)
+        self.many(b'(', b')', Self::variable_definition)
     }
 
     fn variable_definition(&mut self) -> Result<Positioned<VariableDefinition>> {
+        self.description()?;
         let pos = self.pos();
         let name = self.variable()?;
         self.expect(b':')?;
         let var_type = self.ty()?;
-        // Directives belong after the default value, but may also be before it.
-        let mut directives = self.directives(Variables::Allowed)?;
         let default_value = self.default_value()?;
-        if directives.is_empty() {
-            directives = self.directives(Variables::Allowed)?;
-        }
         let definition = VariableDefinition {
             name,
             var_type,
-            directives: directives.into(),
+            directives: self.directives(Variables::Refused)?.into(),
             default_value,
         };
         Ok(Positioned::new(definition, pos))

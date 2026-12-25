@@ -8,10 +8,13 @@ mod service;
 
 use cursor::Cursor;
 pub use executable::parse_query;
-use graphql_turbo_value::{ConstValue, Name, Value};
+use graphql_turbo_value::{
+    ConstValue, Name, Value,
+    indexmap::{IndexMap, map::Entry},
+};
 pub use service::parse_schema;
 
-use crate::{Expected, Result, pos::Positioned, types::*};
+use crate::{Error, Expected, Result, pos::Positioned, types::*};
 
 /// How deep selection sets nest in that of an operation, and lists and objects
 /// in a value.
@@ -47,6 +50,14 @@ impl Cursor<'_> {
             }
         }
         Ok(items)
+    }
+
+    fn description(&mut self) -> Result<Option<Positioned<String>>> {
+        if self.peek() != Some(b'"') {
+            return Ok(None);
+        }
+        let pos = self.pos();
+        Ok(Some(Positioned::new(self.string()?, pos)))
     }
 
     /// Reads a `$name`. The position is that of the name.
@@ -146,13 +157,22 @@ impl Cursor<'_> {
             }
             Some(b'{') => {
                 self.eat(b'{');
-                let mut fields = Vec::new();
+                let mut fields = IndexMap::new();
                 while !self.eat(b'}') {
-                    let name = self.name()?.node;
+                    let Positioned { pos, node: name } = self.name()?;
                     self.expect(b':')?;
-                    fields.push((name, deeper(self)?));
+                    let value = deeper(self)?;
+                    match fields.entry(name) {
+                        Entry::Vacant(entry) => entry.insert(value),
+                        Entry::Occupied(entry) => {
+                            return Err(Error::InputFieldDuplicated {
+                                field: entry.key().clone(),
+                                pos,
+                            });
+                        }
+                    };
                 }
-                Value::Object(fields.into_iter().collect())
+                Value::Object(fields)
             }
             _ if self.at_name() => match self.word()? {
                 "true" => Value::Boolean(true),
