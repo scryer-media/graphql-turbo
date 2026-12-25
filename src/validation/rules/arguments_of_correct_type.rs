@@ -42,6 +42,7 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
                 variables,
                 ctx.values,
                 &arg.ty,
+                arg.concrete_type(ctx.registry),
                 Input::Literal(&value.node),
                 QueryPathNode {
                     parent: None,

@@ -5,6 +5,7 @@ mod export_sdl;
 #[allow(unsafe_code)]
 mod static_desc;
 mod stringify_exec_doc;
+mod type_index;
 
 use std::{
     borrow::Cow,
@@ -19,6 +20,8 @@ pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
 #[doc(hidden)]
 pub use static_desc::*;
+#[doc(hidden)]
+pub use type_index::TypeIndex;
 
 pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::{
@@ -216,6 +219,8 @@ pub struct MetaInputValue {
     pub description: Option<Text>,
     /// The type of the input value
     pub ty: Text,
+    #[doc(hidden)]
+    pub type_index: TypeIndex,
     /// Field deprecation
     pub deprecation: Deprecation,
     /// The default value of the input value
@@ -243,6 +248,7 @@ impl MetaInputValue {
             name: name.into(),
             description: None,
             ty: ty.into(),
+            type_index: TypeIndex::default(),
             deprecation: Deprecation::NoDeprecated,
             default_value: None,
             visible: None,
@@ -314,6 +320,8 @@ pub struct MetaField {
     pub args: IndexMap<Text, MetaInputValue>,
     /// The type of the field
     pub ty: Text,
+    #[doc(hidden)]
+    pub type_index: TypeIndex,
     /// Field deprecation
     pub deprecation: Deprecation,
     /// Used to create HTTP `Cache-Control` header
@@ -403,6 +411,7 @@ impl MetaField {
             description: None,
             args: IndexMap::default(),
             ty: ty.into(),
+            type_index: TypeIndex::default(),
             deprecation: Deprecation::NoDeprecated,
             cache_control: Default::default(),
             external: false,
@@ -1408,7 +1417,8 @@ pub struct Registry {
     pub(crate) input: InputRules,
     /// Whether anything in the schema says how long it may be cached.
     pub(crate) uses_cache_control: bool,
-    pub types: BTreeMap<Text, MetaType>,
+    /// The types, in the order of their names once the schema is finished.
+    pub types: IndexMap<Text, MetaType>,
     pub directives: BTreeMap<Text, MetaDirective>,
     pub implements: HashMap<Text, IndexSet<Text>>,
     pub query_type: Text,
@@ -1483,6 +1493,7 @@ impl Registry {
                     name: Text::Borrowed("if"),
                     description: Some(Text::Borrowed("Skipped when true.")),
                     ty: Text::Borrowed("Boolean!"),
+                    type_index: Default::default(),
                     deprecation: Deprecation::NoDeprecated,
                     default_value: None,
                     visible: None,
@@ -1514,6 +1525,7 @@ impl Registry {
                     name: Text::Borrowed("if"),
                     description: Some(Text::Borrowed("Included when true.")),
                     ty: Text::Borrowed("Boolean!"),
+                    type_index: Default::default(),
                     deprecation: Deprecation::NoDeprecated,
                     default_value: None,
                     visible: None,
@@ -1554,6 +1566,7 @@ impl Registry {
                                 .into(),
                         ),
                         ty: Text::Borrowed("String!"),
+                        type_index: Default::default(),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: Some(r#""No longer supported""#.into()),
                         visible: None,
@@ -1584,6 +1597,7 @@ impl Registry {
                         name: Text::Borrowed("url"),
                         description: Some(Text::Borrowed("URL that specifies the behavior of this scalar.")),
                         ty: Text::Borrowed("String!"),
+                        type_index: Default::default(),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: None,
                         visible: None,
@@ -1989,6 +2003,8 @@ impl Registry {
     /// one implements. A schema has to name them all, and the objects that an
     /// interface can be do not include other interfaces.
     pub(crate) fn inherit_interfaces(&mut self) {
+        // The objects that an interface can be are in the order of this.
+        self.sort_types();
         let mut objects = Vec::new();
         for (name, ty) in &self.types {
             let Some(own) = self.implements.get(name) else {
@@ -2220,6 +2236,7 @@ impl Registry {
                     description: None,
                     args: Default::default(),
                     ty: Text::Borrowed("_Service!"),
+                    type_index: Default::default(),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -2269,6 +2286,7 @@ impl Registry {
                                     name: Text::Borrowed("representations"),
                                     description: None,
                                     ty: Text::Borrowed("[_Any!]!"),
+                                    type_index: Default::default(),
                                     deprecation: Deprecation::NoDeprecated,
                                     default_value: None,
                                     visible: None,
@@ -2282,6 +2300,7 @@ impl Registry {
                             args
                         },
                         ty: Text::Borrowed("[_Entity]!"),
+                        type_index: Default::default(),
                         deprecation: Default::default(),
                         cache_control: Default::default(),
                         external: false,
@@ -2317,6 +2336,7 @@ impl Registry {
                     )),
                     args: Default::default(),
                     ty: Text::Borrowed("__Schema!"),
+                    type_index: Default::default(),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -2351,6 +2371,7 @@ impl Registry {
                                 name: Text::Borrowed("name"),
                                 description: None,
                                 ty: Text::Borrowed("String!"),
+                                type_index: Default::default(),
                                 deprecation: Deprecation::NoDeprecated,
                                 default_value: None,
                                 visible: None,
@@ -2364,6 +2385,7 @@ impl Registry {
                         args
                     },
                     ty: Text::Borrowed("__Type"),
+                    type_index: Default::default(),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -2402,6 +2424,7 @@ impl Registry {
                             description: None,
                             args: Default::default(),
                             ty: Text::Borrowed("String!"),
+                            type_index: Default::default(),
                             deprecation: Default::default(),
                             cache_control: Default::default(),
                             external: false,
@@ -2617,15 +2640,12 @@ impl Registry {
             traverse_type(self, &mut used_types, ty.name());
         }
 
-        let unused_types: Vec<Text> = self
-            .types
-            .keys()
-            .filter(|name| !is_system_type(name) && !used_types.contains(name.as_ref()))
-            .cloned()
+        let names = self.types.keys();
+        let used: Vec<bool> = names
+            .map(|name| is_system_type(name) || used_types.contains(name.as_ref()))
             .collect();
-        for type_name in unused_types {
-            self.types.remove(&type_name);
-        }
+        let mut used = used.into_iter();
+        self.types.retain(|_, _| used.next().unwrap_or(true));
         // What was asked for may be gone, and nothing is any more.
         self.recent = Recent::default();
     }

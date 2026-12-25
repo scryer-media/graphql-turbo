@@ -2701,6 +2701,32 @@ fn query(registry: &Registry) -> &str {
 }
 ```
 
+**注册表的类型。** `Registry::types` 是 `graphql_turbo::hash::IndexMap`。读取方式与以前相同，在已完成的 schema 中仍按名称排序。只有它的类型写法不同，并且没有 `range`：
+
+以前：
+
+```rust,ignore
+fn connections(types: &BTreeMap<String, MetaType>) -> usize {
+    let types = types.range("A".to_string().."N".to_string());
+    types.filter(|(name, _)| name.ends_with("Connection")).count()
+}
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    hash::IndexMap,
+    registry::{MetaType, Text},
+};
+
+fn connections(types: &IndexMap<Text, MetaType>) -> usize {
+    let types = types.iter().filter(|(name, _)| ("A".."N").contains(&&***name));
+    types.filter(|(name, _)| name.ends_with("Connection")).count()
+}
+```
+
 **以字节读取上传的文件。** 文件现在可能在磁盘上，所以读取 `UploadValue::content` 会阻塞线程。`into_async_read` 不会：
 
 ```rust

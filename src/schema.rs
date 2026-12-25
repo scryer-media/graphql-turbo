@@ -37,8 +37,8 @@ use crate::{
     },
     persisted_queries::{Lookup, Origin, Persisted, PersistedQueryError},
     registry::{
-        MetaTypeName, Registry, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError,
-        SchemaElement, SchemaError,
+        Registry, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
+        SchemaError,
     },
     request::share_limits,
     resolver_utils::{Output, Root, resolve_object},
@@ -611,9 +611,7 @@ impl Parts {
         if self.registry.enable_federation || self.registry.has_entities() {
             self.registry.create_federation_types();
         }
-        self.registry.recent = Default::default();
-        self.registry.check()?;
-        self.registry.find_cache_control();
+        self.registry.finish()?;
 
         Ok(Arc::new(SchemaInner {
             query: self.query,
@@ -1295,18 +1293,15 @@ fn check_variables(
                 };
                 // Without all rules of validation the type may not be there. Then
                 // no argument can take the variable.
-                if !registry
-                    .types
-                    .contains_key(MetaTypeName::concrete_typename(ty))
-                {
+                let Some(named) = registry.concrete_type_by_name(ty) else {
                     continue;
-                }
+                };
                 let root = QueryPathNode {
                     parent: None,
                     segment: QueryPathSegment::Name(name),
                 };
                 let input = Input::Variable(value);
-                match is_valid_input_value(registry, None, values, ty, input, root) {
+                match is_valid_input_value(registry, None, values, ty, Some(named), input, root) {
                     Some(mut invalid) => {
                         if registry.is_secret_variable(document, name) {
                             invalid.hide_value();

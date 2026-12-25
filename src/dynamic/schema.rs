@@ -476,6 +476,8 @@ impl SchemaBuilder {
         // create entity types
         if self.enable_federation || registry.has_entities() {
             registry.enable_federation = true;
+            // The entities are in the order of this.
+            registry.sort_types();
             registry.create_federation_types();
 
             let entity = Union::new("_Entity");
@@ -493,9 +495,7 @@ impl SchemaBuilder {
                 .insert(Text::Borrowed("_Entity"), Type::Union(entity));
         }
 
-        registry.recent = Default::default();
-        registry.check()?;
-        registry.find_cache_control();
+        registry.finish()?;
 
         let inner = SchemaInner {
             env: SchemaEnv(Arc::new(SchemaEnvInner {

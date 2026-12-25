@@ -385,7 +385,7 @@ impl<'a> Walk<'a, '_> {
         let uses_cache_control = self.ctx.registry.uses_cache_control;
         let ty = meta_field
             .filter(|_| has_selections || uses_cache_control)
-            .and_then(|field| self.ctx.concrete_type_by_name(&field.ty));
+            .and_then(|field| field.concrete_type(self.ctx.registry));
         if uses_cache_control
             && let Some(parent) = place.ty
             && let Some(meta_field) = meta_field

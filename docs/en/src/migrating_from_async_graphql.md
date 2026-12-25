@@ -2701,6 +2701,32 @@ fn query(registry: &Registry) -> &str {
 }
 ```
 
+**The types of a registry.** `Registry::types` is a `graphql_turbo::hash::IndexMap`. It is read as before, and in a finished schema it is still in the order of the names. Only its type has to be written in another way, and it has no `range`:
+
+Before:
+
+```rust,ignore
+fn connections(types: &BTreeMap<String, MetaType>) -> usize {
+    let types = types.range("A".to_string().."N".to_string());
+    types.filter(|(name, _)| name.ends_with("Connection")).count()
+}
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{
+    hash::IndexMap,
+    registry::{MetaType, Text},
+};
+
+fn connections(types: &IndexMap<Text, MetaType>) -> usize {
+    let types = types.iter().filter(|(name, _)| ("A".."N").contains(&&***name));
+    types.filter(|(name, _)| name.ends_with("Connection")).count()
+}
+```
+
 **Uploads as bytes.** A file may be on disk now, so reading `UploadValue::content` blocks the thread. `into_async_read` does not:
 
 ```rust

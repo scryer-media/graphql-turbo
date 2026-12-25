@@ -420,6 +420,11 @@ What a crate that implements the traits of the library itself has to change:
 - One walk of the operation finds all of these, and goes into each fragment once
   for each type it is spread on, however many spreads lead to it. The document
   cache keeps what it found for each operation.
+- A field, an argument and an input field know where their type is in the schema once
+  that is finished, so that validation does not look for it by its name. The values
+  of 100 input objects in variables take a fifth fewer instructions.
+  `registry::Registry::types` is an `IndexMap` and not a `BTreeMap`. It is in the
+  order of the names of the types as before, and has no `range`.
 - Validation takes about a quarter of the time. What a rule needs to know about a
   field, an argument or a directive is looked up once for all of them.
 - An argument of a field that does not exist is no longer reported as an unknown

@@ -560,6 +560,7 @@ impl<'a> Call<'a> {
     }
 
     /// The future of the resolver, if there is one.
+    #[inline]
     pub(super) fn waiting(&mut self) -> Option<&mut Waiting<'a>> {
         if let Called::Later(_) = &self.0
             && let Called::Later(future) = std::mem::replace(self, Self::none()).0

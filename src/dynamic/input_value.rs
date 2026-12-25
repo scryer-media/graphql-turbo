@@ -119,6 +119,7 @@ impl InputValue {
             name: self.name.clone(),
             description: self.description.clone(),
             ty: Text::Owned(self.ty.to_string()),
+            type_index: Default::default(),
             deprecation: self.deprecation.clone(),
             default_value: self
                 .default_value

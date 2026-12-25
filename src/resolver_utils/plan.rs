@@ -228,7 +228,7 @@ impl<'a> WriteScope<'a> {
         if !field.sure || shared.contains(name) {
             return 0;
         }
-        match registry.types.get(name) {
+        match field.concrete_type(registry) {
             Some(MetaType::Object { .. }) => 1,
             Some(ty) => ty
                 .possible_types()

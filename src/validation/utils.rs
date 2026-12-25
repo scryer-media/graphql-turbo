@@ -199,6 +199,7 @@ pub(crate) fn invalid_default(
         None,
         Values::UNCOUNTED,
         &definition.ty,
+        definition.concrete_type(registry),
         Input::Const(default),
         path_node,
     )
@@ -206,6 +207,8 @@ pub(crate) fn invalid_default(
 }
 
 /// Says what is wrong with a value for a type, if anything is.
+///
+/// `ty` is what the type is without the lists and non-nulls around it.
 ///
 /// Nothing is said about the place of a variable. Its value is checked against the
 /// type of the variable, and that one fits the place. Only null may still not, which
@@ -219,6 +222,7 @@ pub(crate) fn is_valid_input_value(
     variables: Option<&Variables>,
     values: Values<'_>,
     type_name: &str,
+    ty: Option<&MetaType>,
     value: Input<'_>,
     path_node: QueryPathNode,
 ) -> Option<InvalidValue> {
@@ -237,7 +241,7 @@ pub(crate) fn is_valid_input_value(
         MetaTypeName::NonNull(type_name) if is_null => expected(type_name),
         _ if is_null => None,
         MetaTypeName::NonNull(type_name) => {
-            is_valid_input_value(registry, variables, values, type_name, value, path_node)
+            is_valid_input_value(registry, variables, values, type_name, ty, value, path_node)
         }
         MetaTypeName::List(type_name) => {
             let check = |(idx, elem)| {
@@ -245,7 +249,7 @@ pub(crate) fn is_valid_input_value(
                     parent: Some(&path_node),
                     segment: QueryPathSegment::Index(idx),
                 };
-                is_valid_input_value(registry, variables, values, type_name, elem, path_node)
+                is_valid_input_value(registry, variables, values, type_name, ty, elem, path_node)
             };
             match value {
                 Input::Literal(Value::List(elems)) => {
@@ -259,11 +263,13 @@ pub(crate) fn is_valid_input_value(
                     .map(Input::Variable)
                     .enumerate()
                     .find_map(check),
-                _ => is_valid_input_value(registry, variables, values, type_name, value, path_node),
+                _ => is_valid_input_value(
+                    registry, variables, values, type_name, ty, value, path_node,
+                ),
             }
         }
         MetaTypeName::Named(type_name) => {
-            match registry.types.get(type_name)? {
+            match ty? {
                 // Whichever Rust type is behind it.
                 MetaType::Scalar { .. } if type_name == "Int" => {
                     let number = value.number();
@@ -369,7 +375,13 @@ pub(crate) fn is_valid_input_value(
                             segment: QueryPathSegment::Name(&field.name),
                         };
                         let reason = is_valid_input_value(
-                            registry, variables, values, &field.ty, value, path_node,
+                            registry,
+                            variables,
+                            values,
+                            &field.ty,
+                            field.concrete_type(registry),
+                            value,
+                            path_node,
                         );
                         if reason.is_some() {
                             return reason;

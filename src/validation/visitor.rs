@@ -71,7 +71,6 @@ pub struct VisitorContext<'a> {
     /// The fragment that is spread where one was entered last.
     pub(crate) spread: Option<&'a Positioned<FragmentDefinition>>,
     type_stack: Vec<Option<&'a registry::MetaType>>,
-    known_types: Memo<'a, MetaType, 32>,
     known_fields: Memo<'a, MetaField, 64>,
     /// Whether the argument or input field that is visited has a default.
     pub(crate) has_default: bool,
@@ -172,7 +171,6 @@ impl<'a> VisitorContext<'a> {
             argument: None,
             spread: None,
             type_stack: Default::default(),
-            known_types: Memo::new(),
             known_fields: Memo::new(),
             has_default: false,
             fragments: &doc.fragments,
@@ -257,13 +255,7 @@ impl<'a> VisitorContext<'a> {
     }
 
     pub(crate) fn type_by_name(&self, name: &'a str) -> Option<&'a MetaType> {
-        self.known_types
-            .get(0, name, || self.registry.types.get(name))
-    }
-
-    /// The type that is left without the lists and non-nulls around it.
-    pub(crate) fn concrete_type_by_name(&self, name: &'a str) -> Option<&'a MetaType> {
-        self.type_by_name(MetaTypeName::concrete_typename(name))
+        self.registry.types.get(name)
     }
 
     pub(crate) fn field_by_name(&self, ty: &'a MetaType, name: &'a str) -> Option<&'a MetaField> {
@@ -702,7 +694,7 @@ fn visit_selection<'a, V: Visitor<'a>>(
                 ty.filter(|ty| ty.is_composite()).map(|_| &*TYPENAME)
             };
             ctx.with_type(
-                schema_field.and_then(|field| ctx.concrete_type_by_name(&field.ty)),
+                schema_field.and_then(|field| field.concrete_type(ctx.registry)),
                 |ctx| {
                     ctx.field = schema_field;
                     visit_field(v, ctx, field);
@@ -760,16 +752,19 @@ fn visit_arguments<'a, V: Visitor<'a>>(
         if let Some(argument) = ctx.argument {
             ctx.has_default = argument.default_value.is_some();
             let ty = MetaTypeName::create(&argument.ty);
-            visit_input_value(ctx, pos, ty, None, &value.node);
+            let named = argument.concrete_type(ctx.registry);
+            visit_input_value(ctx, pos, ty, named, None, &value.node);
         }
     }
 }
 
-/// `one_of` is the OneOf input object that has the value in a field.
+/// `named` is the type without the lists and non-nulls around it, and `one_of` the
+/// OneOf input object that has the value in a field.
 fn visit_input_value<'a>(
     ctx: &mut VisitorContext<'a>,
     pos: Pos,
     ty: MetaTypeName<'a>,
+    named: Option<&'a MetaType>,
     one_of: Option<&'a str>,
     value: &'a Value,
 ) {
@@ -786,26 +781,26 @@ fn visit_input_value<'a>(
                 let ty = MetaTypeName::create(ty);
                 for value in values {
                     ctx.has_default = false;
-                    visit_input_value(ctx, pos, ty, None, value);
+                    visit_input_value(ctx, pos, ty, named, None, value);
                 }
             }
         }
         Value::Object(values) => {
             // One object may stand for a list of them.
-            let (MetaTypeName::List(ty) | MetaTypeName::NonNull(ty) | MetaTypeName::Named(ty)) = ty;
             if let Some(MetaType::InputObject {
                 name,
                 input_fields,
                 oneof,
                 ..
-            }) = ctx.concrete_type_by_name(ty)
+            }) = named
             {
                 let one_of = oneof.then_some(name.as_ref());
                 for (name, value) in values {
                     if let Some(field) = input_fields.get(name.as_str()) {
                         ctx.has_default = field.default_value.is_some();
                         let ty = MetaTypeName::create(&field.ty);
-                        visit_input_value(ctx, pos, ty, one_of, value);
+                        let named = field.concrete_type(ctx.registry);
+                        visit_input_value(ctx, pos, ty, named, one_of, value);
                     }
                 }
             }
