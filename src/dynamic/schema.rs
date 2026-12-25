@@ -13,7 +13,7 @@ use crate::{
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
         Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
-        r#type::Type,
+        scalar::NATIVE, r#type::Type,
     },
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, IndexMap},
@@ -287,6 +287,13 @@ impl SchemaBuilder {
 
         for ty in self.types.values() {
             ty.register(&mut registry)?;
+        }
+        for (name, scalar) in NATIVE {
+            if !self.types.contains_key(*name) && registry.refers_to(name) {
+                let scalar = Type::Scalar(scalar());
+                scalar.register(&mut registry)?;
+                self.types.insert(Text::Borrowed(name), scalar);
+            }
         }
         update_interface_possible_types(&mut self.types, &mut registry);
 

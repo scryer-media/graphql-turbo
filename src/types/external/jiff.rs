@@ -1,9 +1,13 @@
 use jiff::{
     Span, Timestamp, Zoned,
     civil::{Date, Time},
+    tz::{Offset, TimeZone},
 };
 
-use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
+use crate::{
+    DateTimeError, InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
+    types::{date_time::parse_date_time, native::native_scalar},
+};
 
 /// The `printf`-style format string for serializing/deserializing [`Date`].
 const DATE_FORMAT: &str = "%Y-%m-%d";
@@ -47,17 +51,52 @@ impl ScalarType for Time {
     }
 }
 
-#[Scalar(
-    internal,
-    name = "DateTime",
-    specified_by_url = "https://datatracker.ietf.org/doc/html/rfc3339"
-)]
+impl TryFrom<Timestamp> for crate::DateTime {
+    type Error = DateTimeError;
+
+    fn try_from(value: Timestamp) -> Result<Self, Self::Error> {
+        // Before 1970 the nanoseconds are negative too.
+        let nanos = value.subsec_nanosecond();
+        let seconds = value.as_second() - i64::from(nanos < 0);
+        Self::from_unix(seconds, nanos.rem_euclid(1_000_000_000).unsigned_abs())
+    }
+}
+
+impl TryFrom<&Zoned> for crate::DateTime {
+    type Error = DateTimeError;
+
+    fn try_from(value: &Zoned) -> Result<Self, Self::Error> {
+        Self::try_from(value.timestamp())?.with_offset(value.offset().seconds())
+    }
+}
+
+impl TryFrom<crate::DateTime> for Timestamp {
+    type Error = DateTimeError;
+
+    fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
+        i32::try_from(value.subsec_nanos())
+            .ok()
+            .and_then(|nanos| Self::new(value.unix_seconds(), nanos).ok())
+            .ok_or(DateTimeError::OutOfRange)
+    }
+}
+
+/// In a time zone that has the offset at all times.
+impl TryFrom<crate::DateTime> for Zoned {
+    type Error = DateTimeError;
+
+    fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
+        let offset =
+            Offset::from_seconds(value.offset_seconds()).map_err(|_| DateTimeError::Offset)?;
+        Ok(Timestamp::try_from(value)?.to_zoned(TimeZone::fixed(offset)))
+    }
+}
+
+native_scalar!(Timestamp as crate::DateTime);
+
 impl ScalarType for Timestamp {
     fn parse(value: Value) -> InputValueResult<Self> {
-        match value {
-            Value::String(s) => Ok(s.parse()?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
+        parse_date_time(value)
     }
 
     fn to_value(&self) -> Value {

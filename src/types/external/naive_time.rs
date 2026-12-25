@@ -1,6 +1,6 @@
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 
-use super::date_text::DateText;
+use super::DateText;
 use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 #[Scalar(internal)]

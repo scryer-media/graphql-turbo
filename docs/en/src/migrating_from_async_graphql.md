@@ -598,6 +598,19 @@ Clients cannot see the setting, as the type is still called `Int` in introspecti
 
 JavaScript holds integers exactly only up to 9,007,199,254,740,991, whatever the type is called.
 
+### Dates have one format
+
+The `DateTime` of `chrono`, `time` and `jiff` is one scalar, which the library has [without any of them](custom_scalars.md#dates-and-times). An argument is a date and time in the format of RFC 3339, with a `T` or a `t` in the middle and an offset. These were accepted by some of the crates and are refused now:
+
+- A space in place of the `T`: `2024-02-29 12:30:00Z`.
+- A leap second: `2016-12-31T23:59:60Z`.
+- A time zone in brackets: `2024-02-29T12:30:00+01:00[Europe/Vienna]`. `jiff::Zoned` still takes one.
+- More than nine digits after the point, and a year that has not four digits.
+
+What is written has not changed. In the SDL, `@specifiedBy` and the description of the scalar are others.
+
+`use graphql_turbo::*` now has a `DateTime`. One that is imported by its name, as in `use chrono::DateTime`, takes its place. Two glob imports do not decide which is meant, and the compiler says so.
+
 ### Variables are checked
 
 Each variable of a request is checked against the type that the operation declares, before anything runs and whether or not the variable is used. The declared type also has to fit the place where the variable is used.

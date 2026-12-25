@@ -538,6 +538,25 @@ What a crate that uses the library has to change:
   enables the others it needs, such as `http1`, `tokio` and `json`, itself.
 - `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
 
+### Scalars
+
+- `DateTime` is a scalar of the library, with no feature and no other crate: an
+  instant and the offset from UTC that it is written with, in the format of
+  RFC 3339 both ways. It follows
+  <https://scalars.graphql.org/chillicream/date-time.html>, which is now the
+  `@specifiedBy` of the scalar, in place of the text of RFC 3339. `DateTimeError`
+  says why a text is none. It is converted from and to `SystemTime` and the types
+  of `chrono`, `time` and `jiff` with `TryFrom`.
+- The `DateTime` types of `chrono`, `time` and `jiff` are that scalar too: a schema
+  can have all of them, also `DateTime<Utc>` beside `DateTime<FixedOffset>`, which
+  were an error together. All read the same text. A space in place of the `T`, a
+  leap second, a time zone in brackets and a year of more than four digits, of
+  which each crate took some, are refused. The description in the schema is
+  another, and the same for all.
+- A dynamic schema has the scalar if it refers to it as `TypeRef::DATE_TIME`,
+  without registering it. One of that name that is registered is used in place of
+  it.
+
 ### Behaviour
 
 - An error in a field that may be `null` makes that field `null`, and nothing

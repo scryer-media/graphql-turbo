@@ -2217,6 +2217,21 @@ impl Registry {
         }
     }
 
+    /// Whether a field, an argument or an input value has the type.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn refers_to(&self, name: &str) -> bool {
+        let is = |ty: &str| MetaTypeName::concrete_typename(ty) == name;
+        self.types.values().any(|ty| match ty {
+            MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => fields
+                .values()
+                .any(|field| is(&field.ty) || field.args.values().any(|arg| is(&arg.ty))),
+            MetaType::InputObject { input_fields, .. } => {
+                input_fields.values().any(|field| is(&field.ty))
+            }
+            MetaType::Scalar { .. } | MetaType::Union { .. } | MetaType::Enum { .. } => false,
+        })
+    }
+
     pub fn remove_unused_types(&mut self) {
         let mut used_types = BTreeSet::new();
         let mut unused_types = BTreeSet::new();

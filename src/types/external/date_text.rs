@@ -1,3 +1,4 @@
+#[cfg(feature = "chrono")]
 use chrono::{Datelike, FixedOffset, NaiveDate, NaiveTime, Timelike};
 
 /// The longest text there is, with its quotes:
@@ -6,7 +7,7 @@ const MAX: usize = 37;
 
 /// Writes dates as a JSON string. Responses have many, and `chrono` takes
 /// several times as long, since it can write them in any format.
-pub(super) struct DateText {
+pub(crate) struct DateText {
     text: [u8; MAX],
     len: usize,
     /// Whether all of it could be written.
@@ -14,7 +15,7 @@ pub(super) struct DateText {
 }
 
 impl DateText {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut text = Self {
             text: [0; MAX],
             len: 0,
@@ -26,36 +27,57 @@ impl DateText {
 
     /// The text, unless it has a year of more than four digits or a leap
     /// second.
-    pub(super) fn as_str(&mut self) -> Option<&str> {
+    pub(crate) fn as_str(&mut self) -> Option<&str> {
         self.separator(b'"');
         let text = self.text.get(..self.len).filter(|_| self.ok)?;
         std::str::from_utf8(text).ok()
     }
 
-    pub(super) fn separator(&mut self, separator: u8) {
+    pub(crate) fn separator(&mut self, separator: u8) {
         self.put([separator]);
     }
 
-    pub(super) fn date(&mut self, date: NaiveDate) {
+    /// The same without its quotes.
+    pub(crate) fn bare(&mut self) -> Option<&str> {
+        self.as_str()?.strip_prefix('"')?.strip_suffix('"')
+    }
+
+    #[cfg(feature = "chrono")]
+    pub(crate) fn date(&mut self, date: NaiveDate) {
         match u32::try_from(date.year()) {
-            Ok(year) if year < 10_000 => {
-                let ([a, b], [c, d]) = (digits(year / 100), digits(year % 100));
-                let ([e, f], [g, h]) = (digits(date.month()), digits(date.day()));
-                self.put([a, b, c, d, b'-', e, f, b'-', g, h]);
-            }
-            _ => self.ok = false,
+            Ok(year) => self.year_month_day(year, date.month(), date.day()),
+            Err(_) => self.ok = false,
         }
     }
 
-    pub(super) fn time(&mut self, time: NaiveTime) {
-        let nanos = time.nanosecond();
+    pub(crate) fn year_month_day(&mut self, year: u32, month: u32, day: u32) {
+        if year >= 10_000 {
+            self.ok = false;
+            return;
+        }
+        let ([a, b], [c, d]) = (digits(year / 100), digits(year % 100));
+        let ([e, f], [g, h]) = (digits(month), digits(day));
+        self.put([a, b, c, d, b'-', e, f, b'-', g, h]);
+    }
+
+    #[cfg(feature = "chrono")]
+    pub(crate) fn time(&mut self, time: NaiveTime) {
+        self.hour_minute_second(time.hour(), time.minute(), time.second(), time.nanosecond());
+    }
+
+    pub(crate) fn hour_minute_second(&mut self, hour: u32, minute: u32, second: u32, nanos: u32) {
         if nanos >= 1_000_000_000 {
             self.ok = false;
             return;
         }
-        let ([a, b], [c, d]) = (digits(time.hour()), digits(time.minute()));
-        let [e, f] = digits(time.second());
+        let ([a, b], [c, d]) = (digits(hour), digits(minute));
+        let [e, f] = digits(second);
         self.put([a, b, b':', c, d, b':', e, f]);
+        self.fraction(nanos);
+    }
+
+    /// A point and three, six or nine digits, unless there is no fraction.
+    pub(crate) fn fraction(&mut self, nanos: u32) {
         if nanos == 0 {
             return;
         }
@@ -70,9 +92,13 @@ impl DateText {
         }
     }
 
+    #[cfg(feature = "chrono")]
+    pub(crate) fn offset(&mut self, offset: FixedOffset) {
+        self.offset_seconds(offset.local_minus_utc());
+    }
+
     /// The offset from UTC, to the nearest minute.
-    pub(super) fn offset(&mut self, offset: FixedOffset) {
-        let seconds = offset.local_minus_utc();
+    pub(crate) fn offset_seconds(&mut self, seconds: i32) {
         let minutes = (seconds.unsigned_abs() + 30) / 60;
         let sign = if seconds < 0 { b'-' } else { b'+' };
         let ([a, b], [c, d]) = (digits(minutes / 60), digits(minutes % 60));

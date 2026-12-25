@@ -1,0 +1,167 @@
+//! What the scalars that several Rust types stand for have in common.
+
+use std::{borrow::Cow, fmt::Display, sync::Arc};
+
+use crate::{
+    InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
+    registry::{MetaType, MetaTypeId, Registry, Text},
+};
+
+/// A scalar of the library. A type of another crate that is the same scalar is
+/// registered as this one, so that a schema can have both.
+pub(crate) trait NativeScalar: ScalarType + InputType + OutputType + 'static {
+    const NAME: &'static str;
+    const QUALIFIED_NAME: &'static str;
+    const DESCRIPTION: &'static str;
+    const SPECIFIED_BY_URL: Option<&'static str>;
+    /// What is said to be expected, for a value that cannot be read.
+    const EXPECTED: &'static str;
+}
+
+pub(crate) fn meta_type<N: NativeScalar>() -> MetaType {
+    MetaType::Scalar {
+        name: Cow::Borrowed(N::NAME),
+        description: Some(Cow::Borrowed(N::DESCRIPTION)),
+        is_valid: Some(Arc::new(<N as ScalarType>::is_valid)),
+        visible: None,
+        inaccessible: false,
+        tags: Vec::new(),
+        specified_by_url: N::SPECIFIED_BY_URL.map(Cow::Borrowed),
+        directive_invocations: Vec::new(),
+        requires_scopes: Vec::new(),
+    }
+}
+
+pub(crate) fn create_input<N: NativeScalar>(registry: &mut Registry) -> Text {
+    registry.create_input_type::<N, _>(MetaTypeId::Scalar, |_| meta_type::<N>())
+}
+
+pub(crate) fn create_output<N: NativeScalar>(registry: &mut Registry) -> Text {
+    registry.create_output_type::<N, _>(MetaTypeId::Scalar, |_| meta_type::<N>())
+}
+
+/// Reads a scalar that is text, as `N` does, and makes a `T` of it.
+pub(crate) fn parse_text<N, T, E>(
+    value: Value,
+    parse: impl FnOnce(&str) -> Result<T, E>,
+) -> InputValueResult<T>
+where
+    N: NativeScalar,
+    T: InputType,
+    E: Display,
+{
+    match &value {
+        Value::String(text) => parse(text).map_err(|err| unreadable::<N, T>(&err, &value)),
+        _ => Err(InputValueError::expected_type(value)),
+    }
+}
+
+/// The error for a value of the right kind that cannot be read.
+pub(crate) fn unreadable<N: NativeScalar, T: InputType>(
+    why: &dyn Display,
+    value: &Value,
+) -> InputValueError<T> {
+    InputValueError::custom(format_args!(
+        "{why} in {}, expected {}",
+        crate::echo(value),
+        N::EXPECTED,
+    ))
+}
+
+/// Makes a type with an implementation of `ScalarType` the scalar `$native`.
+macro_rules! native_scalar {
+    ($ty:ty as $native:ty) => {
+        impl $crate::InputType for $ty {
+            type RawValueType = Self;
+
+            fn type_name() -> ::std::borrow::Cow<'static, str> {
+                ::std::borrow::Cow::Borrowed(<$native as $crate::types::NativeScalar>::NAME)
+            }
+
+            fn qualified_type_name() -> $crate::registry::Text {
+                ::std::borrow::Cow::Borrowed(
+                    <$native as $crate::types::NativeScalar>::QUALIFIED_NAME,
+                )
+            }
+
+            fn create_type_info(
+                registry: &mut $crate::registry::Registry,
+            ) -> $crate::registry::Text {
+                $crate::types::native::create_input::<$native>(registry)
+            }
+
+            fn parse(value: Option<$crate::Value>) -> $crate::InputValueResult<Self> {
+                <$ty as $crate::ScalarType>::parse(value.unwrap_or_default())
+            }
+
+            fn to_value(&self) -> $crate::Result<$crate::Value> {
+                $crate::ScalarType::try_to_value(self, None)
+            }
+
+            fn as_raw_value(&self) -> Option<&Self::RawValueType> {
+                Some(self)
+            }
+        }
+
+        impl $crate::OutputType for $ty {
+            fn type_name() -> ::std::borrow::Cow<'static, str> {
+                ::std::borrow::Cow::Borrowed(<$native as $crate::types::NativeScalar>::NAME)
+            }
+
+            fn qualified_type_name() -> $crate::registry::Text {
+                ::std::borrow::Cow::Borrowed(
+                    <$native as $crate::types::NativeScalar>::QUALIFIED_NAME,
+                )
+            }
+
+            fn create_type_info(
+                registry: &mut $crate::registry::Registry,
+            ) -> $crate::registry::Text {
+                $crate::types::native::create_output::<$native>(registry)
+            }
+        }
+
+        impl $crate::Output for $ty {
+            fn view(&self) -> $crate::resolver_utils::View<'_> {
+                $crate::ScalarType::scalar_view(self)
+            }
+
+            fn into_returned<'a>(self) -> $crate::resolver_utils::Returned<'a>
+            where
+                Self: 'a,
+            {
+                $crate::ScalarType::into_scalar_returned(self, None)
+            }
+        }
+    };
+}
+pub(crate) use native_scalar;
+
+/// Declares why there is no value of a scalar: one variant for each cause, with
+/// the text of it.
+macro_rules! native_error {
+    (
+        $(#[$doc:meta])*
+        pub enum $name:ident {
+            $($(#[$variant_doc:meta])* $variant:ident => $text:literal,)*
+        }
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
+        pub enum $name {
+            $($(#[$variant_doc])* $variant,)*
+        }
+
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(match self {
+                    $(Self::$variant => $text,)*
+                })
+            }
+        }
+
+        impl ::std::error::Error for $name {}
+    };
+}
+pub(crate) use native_error;

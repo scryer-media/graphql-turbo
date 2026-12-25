@@ -3,12 +3,14 @@
 pub mod connection;
 
 mod any;
+mod date_time;
 mod empty_mutation;
 mod empty_subscription;
 mod id;
 mod json;
 mod made_late;
 mod maybe_undefined;
+pub(crate) mod native;
 mod query_root;
 #[cfg(feature = "string_number")]
 mod string_number;
@@ -17,12 +19,14 @@ mod upload;
 mod external;
 
 pub use any::Any;
+pub use date_time::{DateTime, DateTimeError};
 pub use empty_mutation::EmptyMutation;
 pub use empty_subscription::EmptySubscription;
 pub use id::ID;
 pub use json::Json;
 pub use made_late::{MadeLate, MakeOutput};
 pub use maybe_undefined::MaybeUndefined;
+pub(crate) use native::NativeScalar;
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use query_root::check_introspection;
 pub(crate) use query_root::{introspection_only, resolve_meta_field};

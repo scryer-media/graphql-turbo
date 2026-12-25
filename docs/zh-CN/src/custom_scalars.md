@@ -32,6 +32,42 @@ impl ScalarType for StringNumber {
 
 ```
 
+## 日期和时间
+
+`DateTime`是带有 UTC 偏移量的时间点，输入输出都是 RFC 3339 格式的字符串。使用它不需要启用任何特性：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+use std::time::SystemTime;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn now(&self) -> Result<DateTime> {
+        Ok(DateTime::try_from(SystemTime::now())?)
+    }
+
+    async fn in_utc(&self, at: DateTime) -> Result<DateTime> {
+        Ok(at.with_offset(0)?)
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute(r#"{ inUtc(at: "2024-02-29T12:30:00.5+01:00") }"#).await;
+assert_eq!(response.data, value!({ "inUtc": "2024-02-29T11:30:00.500Z" }));
+# }
+```
+
+参数必须带有偏移量，即`Z`或`+01:00`这样的形式，小数点后最多九位。响应中小数部分为零、三、六或九位，偏移量为零时写作`Z`。两个日期表示同一时间点时相等。
+
+启用特性`chrono`、`time`和`jiff`后，`DateTime<Utc>`、`OffsetDateTime`和`Timestamp`是同一个标量，可以在一个模式中同时使用，并通过`TryFrom`与`DateTime`互相转换。
+
+在动态模式中使用`TypeRef::DATE_TIME`，无需注册标量。
+
 ## 使用`scalar!`宏定义标量
 
 如果你的类型实现了`serde :: Serialize`和`serde :: Deserialize`，那么可以使用此宏更简单地定义标量。

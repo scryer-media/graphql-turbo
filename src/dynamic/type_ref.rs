@@ -43,6 +43,10 @@ impl TypeRef {
     /// A Upload type
     pub const UPLOAD: &'static str = "Upload";
 
+    /// The scalar of [`DateTime`](crate::DateTime). A field, an argument or an
+    /// input value of it needs no scalar to be registered.
+    pub const DATE_TIME: &'static str = "DateTime";
+
     /// Returns the nullable type reference
     ///
     /// GraphQL Type: `T`

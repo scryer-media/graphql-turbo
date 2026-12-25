@@ -5,11 +5,16 @@ use std::{
 
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
-    Value,
-    dynamic::SchemaError,
-    registry::Text,
-    registry::{MetaType, Registry, ScalarValidatorFn},
+    DateTime, ScalarType, Value,
+    dynamic::{SchemaError, TypeRef},
+    registry::{MetaType, Registry, ScalarValidatorFn, Text},
+    types::NativeScalar,
 };
+
+/// The scalars of the library that a schema has without registering them, if it
+/// refers to them.
+pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] =
+    &[(TypeRef::DATE_TIME, Scalar::native::<DateTime>)];
 
 /// A GraphQL scalar type
 ///
@@ -81,6 +86,20 @@ impl Scalar {
             tags: Vec::new(),
             directives: Vec::new(),
             requires_scopes: Vec::new(),
+        }
+    }
+
+    /// A scalar of the library. All of a value is checked, since nothing else
+    /// reads it.
+    fn native<N: NativeScalar>() -> Self {
+        Self {
+            name: Text::Borrowed(N::NAME),
+            description: Some(Text::Borrowed(N::DESCRIPTION)),
+            specified_by_url: N::SPECIFIED_BY_URL.map(Text::Borrowed),
+            validator: Some(Arc::new(|value| {
+                <N as ScalarType>::parse(value.clone()).is_ok()
+            })),
+            ..Self::new(N::NAME)
         }
     }
 

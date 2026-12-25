@@ -4,6 +4,7 @@ mod bool;
 mod bytes;
 mod char;
 mod cow;
+mod date_text;
 mod floats;
 mod integers;
 mod ip;
@@ -15,8 +16,6 @@ mod string;
 
 #[cfg(feature = "chrono-tz")]
 mod chrono_tz;
-#[cfg(feature = "chrono")]
-mod date_text;
 #[cfg(feature = "chrono")]
 mod datetime;
 #[cfg(feature = "decimal")]
@@ -39,6 +38,8 @@ mod time_primitive_date_time;
 mod url;
 #[cfg(feature = "uuid")]
 mod uuid;
+
+pub(crate) use date_text::DateText;
 
 /// Text that a format may have failed to make, which is an error at the field.
 #[cfg(feature = "time")]
