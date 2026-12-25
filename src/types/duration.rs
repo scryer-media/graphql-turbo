@@ -1,7 +1,7 @@
 use super::{
     LocalTimeError,
     local_time::read_fraction,
-    native::{NativeScalar, native_error, native_scalar, parse_text, short_scalar},
+    native::{NativeScalar, native_error, native_scalar, parse_text, returned_short, short_scalar},
     short_text::ShortText,
 };
 use crate::{InputValueError, InputValueResult, JsonWriter, ScalarType, Value};
@@ -244,4 +244,6 @@ impl ScalarType for std::time::Duration {
     fn write_json(&self, out: &mut JsonWriter) {
         Duration(*self).write_json(out);
     }
+
+    returned_short!(Duration, Duration);
 }

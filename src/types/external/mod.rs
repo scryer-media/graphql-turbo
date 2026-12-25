@@ -41,7 +41,7 @@ mod uuid;
 pub(crate) use integers::{As, Bounds, check_whole, parse_whole};
 
 /// Text that a format may have failed to make, which is an error at the field.
-#[cfg(any(feature = "time", feature = "chrono-duration"))]
+#[cfg(feature = "time")]
 fn text_view<E: Into<crate::Error>>(
     text: Result<String, E>,
 ) -> crate::resolver_utils::View<'static> {

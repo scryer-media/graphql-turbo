@@ -42,6 +42,10 @@ pub(super) async fn resolve_view<'a>(
         Kind::Leaf(leaf) => leaf
             .value()
             .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
+        Kind::Short(scalar) => scalar
+            .leaf()
+            .value()
+            .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
         kind if let Some(err) = out_of_range(kind, ctx.schema_env.registry.int_width) => {
             let code = ErrorCode::InternalServerError;
             Err(ctx.set_error_path(ServerError::coded(code, err, Some(field.pos))))
@@ -143,6 +147,7 @@ fn write_inner(
 ) -> Wrote {
     match &view.kind {
         Kind::Text(value) => out.string(value),
+        Kind::Short(scalar) if scalar.leaf().write(out) => {}
         Kind::Number(value) => out.value(&Value::Number(*value)),
         Kind::Value(value) => out.value(value),
         Kind::Object(object) => return write_in(*object, view.nullable, scope, at, field, out),

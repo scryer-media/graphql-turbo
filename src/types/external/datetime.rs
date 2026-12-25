@@ -4,7 +4,7 @@ use crate::{
     DateTimeError, InputValueResult, JsonWriter, ScalarType, Value,
     types::{
         ShortText,
-        native::{native_scalar, parse_as},
+        native::{native_scalar, parse_as, returned_short},
     },
 };
 
@@ -22,6 +22,8 @@ impl ScalarType for chrono::DateTime<FixedOffset> {
     fn write_json(&self, out: &mut JsonWriter) {
         write_date_time(self, out);
     }
+
+    returned_short!(ChronoDateTime, |value| value);
 }
 
 native_scalar!(chrono::DateTime<Local> as crate::DateTime);
@@ -38,6 +40,8 @@ impl ScalarType for chrono::DateTime<Local> {
     fn write_json(&self, out: &mut JsonWriter) {
         write_date_time(self, out);
     }
+
+    returned_short!(ChronoDateTime, |value| value.fixed_offset());
 }
 
 native_scalar!(chrono::DateTime<Utc> as crate::DateTime);
@@ -54,6 +58,8 @@ impl ScalarType for chrono::DateTime<Utc> {
     fn write_json(&self, out: &mut JsonWriter) {
         write_date_time(self, out);
     }
+
+    returned_short!(ChronoDateTime, |value| value.fixed_offset());
 }
 
 impl<Tz: TimeZone> TryFrom<chrono::DateTime<Tz>> for crate::DateTime {

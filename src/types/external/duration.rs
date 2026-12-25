@@ -1,10 +1,9 @@
 use chrono::Duration;
 
-use super::text_view;
 use crate::{
     DurationError, InputValueResult, ScalarType, Value,
     resolver_utils::{Returned, View},
-    types::native::{native_scalar, parse_text},
+    types::native::{ShortScalar, native_scalar, parse_text},
 };
 
 /// If it is not negative.
@@ -44,11 +43,16 @@ impl ScalarType for Duration {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        text_view(crate::Duration::try_from(*self).map(|value| value.to_string()))
+        match crate::Duration::try_from(*self) {
+            Ok(value) => View::short(ShortScalar::Duration(value)),
+            Err(err) => View::error(crate::Error::from(err)),
+        }
     }
 
     fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
-        let text = crate::Duration::try_from(self).map(|value| value.to_string());
-        Returned::view(text_view(text))
+        Returned::view(match crate::Duration::try_from(self) {
+            Ok(value) => View::short(ShortScalar::Duration(value)),
+            Err(err) => View::error(crate::Error::from(err)),
+        })
     }
 }

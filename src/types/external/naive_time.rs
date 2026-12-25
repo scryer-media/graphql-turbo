@@ -5,7 +5,7 @@ use crate::{
     Scalar, ScalarType, Value,
     types::{
         ShortText,
-        native::{native_scalar, parse_as},
+        native::{native_scalar, parse_as, returned_short},
     },
 };
 
@@ -76,6 +76,8 @@ impl ScalarType for NaiveDate {
             None => out.display(self.format("%Y-%m-%d")),
         }
     }
+
+    returned_short!(NaiveDate, |value| value);
 }
 
 native_scalar!(NaiveTime as LocalTime);
@@ -97,6 +99,8 @@ impl ScalarType for NaiveTime {
             None => out.display(self.format("%H:%M:%S%.f")),
         }
     }
+
+    returned_short!(NaiveTime, |value| value);
 }
 
 #[Scalar(internal)]
@@ -127,6 +131,8 @@ impl ScalarType for NaiveDateTime {
             None => out.display(self.format("%Y-%m-%dT%H:%M:%S%.f")),
         }
     }
+
+    returned_short!(NaiveDateTime, |value| value);
 }
 
 #[cfg(test)]

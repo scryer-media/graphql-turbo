@@ -222,6 +222,9 @@ What a crate that implements the traits of the library itself has to change:
   allocations; it was 9,005.
 - `qualified_type_name` of `&Option<T>`, `Box<Option<T>>` and other wrappers no
   longer calls the type non-null.
+- A `DateTime`, `Date`, `LocalTime`, `Uuid` or `Duration` that a resolver returns
+  is written without a `String` made for it, and so are the types of `std`, `uuid`
+  and `chrono` that are these scalars.
 - An edge of a connection takes no allocation of its own. A page of 100 edges takes
   28 in all; it was 1,189. The text of a cursor goes straight into the response,
   which `CursorType::write_cursor` does for a cursor type of your own.

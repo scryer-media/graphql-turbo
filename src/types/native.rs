@@ -5,6 +5,7 @@ use std::{any::type_name, borrow::Cow, fmt::Display};
 use crate::{
     InputType, InputValueError, InputValueResult, OutputType, ScalarType, Value,
     registry::{MetaType, MetaTypeId, Registry, Text, scalar_check},
+    resolver_utils::Leaf,
 };
 
 /// A scalar of the library. A type of another crate that is the same scalar is
@@ -204,6 +205,62 @@ macro_rules! native_text {
 }
 pub(crate) use native_text;
 
+/// A scalar that is short text, itself. A view holds it as it is, where the text
+/// would have to be allocated.
+#[derive(Clone, Copy)]
+pub(crate) enum ShortScalar {
+    DateTime(crate::DateTime),
+    Date(crate::Date),
+    LocalTime(crate::LocalTime),
+    Uuid(crate::Uuid),
+    Duration(crate::Duration),
+    #[cfg(feature = "chrono")]
+    ChronoDateTime(chrono::DateTime<chrono::FixedOffset>),
+    #[cfg(feature = "chrono")]
+    NaiveDate(chrono::NaiveDate),
+    #[cfg(feature = "chrono")]
+    NaiveTime(chrono::NaiveTime),
+    #[cfg(feature = "chrono")]
+    NaiveDateTime(chrono::NaiveDateTime),
+}
+
+impl ShortScalar {
+    pub(crate) fn leaf(&self) -> &dyn Leaf {
+        match self {
+            Self::DateTime(value) => value,
+            Self::Date(value) => value,
+            Self::LocalTime(value) => value,
+            Self::Uuid(value) => value,
+            Self::Duration(value) => value,
+            #[cfg(feature = "chrono")]
+            Self::ChronoDateTime(value) => value,
+            #[cfg(feature = "chrono")]
+            Self::NaiveDate(value) => value,
+            #[cfg(feature = "chrono")]
+            Self::NaiveTime(value) => value,
+            #[cfg(feature = "chrono")]
+            Self::NaiveDateTime(value) => value,
+        }
+    }
+}
+
+/// How a scalar that is not needed any more goes into a response: as the
+/// [`ShortScalar`] made of it.
+macro_rules! returned_short {
+    ($kind:ident, $value:expr) => {
+        fn into_scalar_returned<'a>(
+            self,
+            _name: Option<&str>,
+        ) -> $crate::resolver_utils::Returned<'a> {
+            let make: fn(Self) -> _ = $value;
+            $crate::resolver_utils::Returned::view($crate::resolver_utils::View::short(
+                $crate::types::native::ShortScalar::$kind(make(self)),
+            ))
+        }
+    };
+}
+pub(crate) use returned_short;
+
 /// All of a scalar with a `parse`, and with a `text` that makes a `ShortText`.
 macro_rules! short_scalar {
     ($ty:ident, $err:ident) => {
@@ -232,6 +289,8 @@ macro_rules! short_scalar {
                     None => out.display(self),
                 }
             }
+
+            $crate::types::native::returned_short!($ty, |value| value);
         }
 
         $crate::types::native::native_scalar!($ty as $ty);

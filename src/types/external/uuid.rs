@@ -2,7 +2,7 @@ use uuid::Uuid;
 
 use crate::{
     InputValueResult, JsonWriter, ScalarType, Value,
-    types::native::{native_scalar, parse_text},
+    types::native::{native_scalar, parse_text, returned_short},
 };
 
 impl From<Uuid> for crate::Uuid {
@@ -31,4 +31,6 @@ impl ScalarType for Uuid {
     fn write_json(&self, out: &mut JsonWriter) {
         ScalarType::write_json(&crate::Uuid::from(*self), out);
     }
+
+    returned_short!(Uuid, crate::Uuid::from);
 }

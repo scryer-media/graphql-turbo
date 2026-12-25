@@ -10,6 +10,7 @@ use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
     resolver_utils::{ContainerType, list::Items, not_finite},
+    types::ShortScalar,
 };
 
 /// A value that can go into a response. The derive macros implement it.
@@ -60,6 +61,8 @@ pub(super) enum Kind<'a> {
     Number(Number),
     Value(Box<Value>),
     Leaf(&'a dyn Leaf),
+    /// A scalar that is in the view itself.
+    Short(ShortScalar),
     Object(&'a dyn ContainerType),
     OwnedObject(Box<dyn ContainerType + 'a>),
     List(&'a dyn List),
@@ -70,6 +73,8 @@ pub(super) enum Kind<'a> {
     Borrowed(&'a View<'a>),
     Error(Box<Error>),
 }
+
+const _: () = assert!(size_of::<View<'_>>() == 40);
 
 /// A scalar that knows its JSON.
 #[doc(hidden)]
@@ -198,6 +203,11 @@ impl<'a> View<'a> {
     #[must_use]
     pub fn scalar(value: &'a dyn Leaf) -> Self {
         Self::of(Kind::Leaf(value))
+    }
+
+    /// A scalar that is short text, and is kept in the view.
+    pub(crate) const fn short(value: ShortScalar) -> Self {
+        Self::of(Kind::Short(value))
     }
 
     /// An object.
@@ -363,6 +373,7 @@ impl<'a> Returned<'a> {
             Kind::Number(value) => Value::Number(value),
             Kind::Value(value) => *value,
             Kind::Leaf(leaf) if let Ok(value) = leaf.value() => value,
+            Kind::Short(scalar) if let Ok(value) = scalar.leaf().value() => value,
             kind => return Err(Self(View { kind, nullable })),
         })
     }
