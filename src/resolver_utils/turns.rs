@@ -66,10 +66,16 @@ impl Turns {
     }
 
     /// The waker for the future at `at`. Futures are asked for in order.
+    #[inline]
     pub(crate) fn waker<'w>(&'w mut self, at: usize, task: &'w Waker) -> &'w Waker {
-        let Some(block) = (at / BLOCK).checked_sub(1) else {
-            return task;
-        };
+        match (at / BLOCK).checked_sub(1) {
+            None => task,
+            Some(block) => self.waker_of(block, task),
+        }
+    }
+
+    #[inline(never)]
+    fn waker_of<'w>(&'w mut self, block: usize, task: &'w Waker) -> &'w Waker {
         let blocks = self.0.get_or_insert_with(|| {
             Box::new(Blocks {
                 task: Arc::new(Mutex::new(task.clone())),

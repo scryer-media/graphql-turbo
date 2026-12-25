@@ -204,6 +204,10 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Memory
 
+- The futures of resolvers no longer take an allocation each. A thread that runs
+  requests keeps 16 KiB for them, which one that waits long holds until it is gone;
+  a future of more than 2 KiB has memory of its own. A field whose resolver waits
+  takes 300 instructions less.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.

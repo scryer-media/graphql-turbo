@@ -11,6 +11,7 @@ use crate::{
     resolver_utils::{
         WriteScope,
         output::{List, View},
+        pinned::pin,
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
         value::{BoxValue, Room, Wrote, resolve_view, write_view},
@@ -308,14 +309,14 @@ fn box_item<'a>(
     hooks: bool,
 ) -> BoxValue<'a> {
     if hooks {
-        Box::pin(resolve_item_with_hooks(
+        pin(resolve_item_with_hooks(
             item,
             ctx,
             field,
             ty.unwrap_or_default(),
         ))
     } else {
-        Box::pin(resolve_item(item, ctx, field, None))
+        pin(resolve_item(item, ctx, field, None))
     }
 }
 

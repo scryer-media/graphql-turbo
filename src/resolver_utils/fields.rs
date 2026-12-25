@@ -17,7 +17,7 @@ use crate::{
     resolver_utils::{
         WriteScope,
         container::{
-            BoxFieldResult, ContainerType, Way, failed, finish, finish_field, finish_list, part_of,
+            ContainerType, FieldFuture, Way, failed, finish, finish_field, finish_list, part_of,
             resolve_field,
         },
         list::{Begun, begin_items},
@@ -122,7 +122,7 @@ enum Resolver<'a> {
     /// It was called, and has not returned.
     Called(Waiting<'a>, Plain<'a>),
     /// All there is to do for the field.
-    Whole(BoxFieldResult<'a>),
+    Whole(FieldFuture<'a>),
 }
 
 impl<'a> Resolver<'a> {
@@ -684,7 +684,7 @@ impl<'a> Set<'a> {
     }
 
     /// The future that does all there is to do for a field.
-    fn resolve(&self, planned: &'a PlannedField) -> BoxFieldResult<'a> {
+    fn resolve(&self, planned: &'a PlannedField) -> FieldFuture<'a> {
         resolve_field(self.object, planned, self.way, self.context(planned))
     }
 

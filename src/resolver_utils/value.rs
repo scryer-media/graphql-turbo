@@ -1,4 +1,4 @@
-use std::{future::Future, pin::Pin};
+use std::future::Future;
 
 use crate::{
     ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,
@@ -10,10 +10,11 @@ use crate::{
         fields::{resolve_object, write_object_now},
         list::{Items, resolve_items},
         output::{Kind, Returned, View, signed_fits, unsigned_fits},
+        pinned::Pinned,
     },
 };
 
-pub(super) type BoxValue<'a> = Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>>;
+pub(super) type BoxValue<'a> = Pinned<dyn Future<Output = ServerResult<Value>> + Send + 'a>;
 
 /// Resolves a value with the selection set of its field. `ty` is the type it has
 /// in the schema, when extensions are to be told.
