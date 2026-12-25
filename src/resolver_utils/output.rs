@@ -545,6 +545,15 @@ impl<'a> Call<'a> {
         }
     }
 
+    /// The same, taken out of it.
+    #[inline]
+    pub(super) fn into_waiting(self) -> Option<Waiting<'a>> {
+        match self.0 {
+            Called::Later(future) => Some(future),
+            _ => None,
+        }
+    }
+
     /// What there is to wait for.
     pub(super) fn start(self, ctx: &Context<'_>) -> ServerResult<Started<'a>> {
         match self.0 {

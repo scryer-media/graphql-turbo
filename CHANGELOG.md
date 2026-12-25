@@ -291,11 +291,11 @@ What a crate that implements the traits of the library itself has to change:
   to 16 different fields without fragments is planned without a map. With these,
   the query of a shop in `benches/versus` takes about 2,200 allocations in place
   of 3,046 and a sixth fewer instructions, and the smallest query 27 in place of 32.
-- An object with several fields that wait has one piece of memory for the futures
-  of all of them, of at most 4 KiB, and not one for each. What their resolvers
-  return goes straight into the text of the object if the fields before it are
-  there, without a `Value` in between. 100 objects with ten such fields each take
-  509 allocations in place of 1,786, and a fifth fewer instructions.
+- An object with several fields that wait has one piece of memory for what they
+  borrow, where each is up to, and their futures, of which it has room for 4 KiB at
+  most. What their resolvers return goes straight into the text of the object if the
+  fields before it are there, without a `Value` in between. 100 objects with ten such
+  fields each take 276 allocations in place of 1,786.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
 - `View::value` and `Returned::value` are no longer `const fn`.
@@ -344,10 +344,11 @@ What a crate that implements the traits of the library itself has to change:
   data is in, the errors and headers of a request take a lock once there is one,
   and the rules of validation keep no lists of fragments for a query without any.
   The parser needs no memory of its own for up to six names.
-- A field whose resolver waits takes a fifth fewer instructions: 100 objects with ten
-  such fields each take 1,140,000 in place of 1,470,000. The future of a resolver
-  goes straight to the memory that those of its object share, and what it gives goes
-  straight into the text if every field before it is there.
+- A field whose resolver waits takes a third fewer instructions: 100 objects with ten
+  such fields each take 1,030,000 in place of 1,470,000. The future of a resolver
+  goes straight to the memory that those of its object share, is polled there, and
+  moves only if it waits. What it gives goes straight into the text if every field
+  before it is there.
 - A resolver can take a text argument as `&str`, `Cow<'_, str>` or an `Option` of
   one, and borrows it from the document or the variables: it is not copied. To
   clients it is a `String`, with the same schema, errors, defaults and validators.
@@ -356,10 +357,10 @@ What a crate that implements the traits of the library itself has to change:
   memory of those that are gone for the next ones of about the same size, 4 KiB at
   most, until it ends. A future that waits alone in its object holds nothing but
   its own memory. A field whose resolver waits takes a third fewer instructions.
-- The memory that the futures of one object share is freed with the last of them.
-  Its size follows what those of earlier objects of the same selection needed, and
-  is never over 4 KiB. A request holds at most that for each object with fields that
-  wait, besides the futures that have memory of their own.
+- The memory that the futures of one object share is freed with the last of them. Its
+  size follows what those of earlier objects of the same selection needed, and is never
+  over 4 KiB, besides what the fields themselves need. A request holds at most that for
+  each object with fields that wait, besides the futures that have memory of their own.
 - The dates and times of `time` and `jiff` that a resolver returns are written
   into the response without a `String` for each, as those of `chrono` are. A
   `jiff::Zoned`, and a `jiff::Span` whose text is longer than 22 bytes, still take

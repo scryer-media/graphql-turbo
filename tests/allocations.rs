@@ -439,19 +439,20 @@ fn the_text_of_a_list_is_made_once() {
     );
 }
 
-/// An object that waits takes two, its own future and the contexts its fields
-/// borrow, and each field that waits takes one.
+/// An object that waits takes its own future, and one piece of memory for all else:
+/// what its fields borrow, where they are up to, and their futures. The future of a
+/// single one that waits is alone.
 #[test]
-fn a_field_that_waits_allocates_its_future_only() {
+fn fields_that_wait_share_their_memory() {
     let schema = schema();
-    for (waiting, fields) in [
-        (1, "shown(first: $first) { late title }"),
-        (3, "shown(first: $first) { late l2: late title l3: late }"),
+    for (each, fields) in [
+        (3, "shown(first: $first) { late title }"),
+        (2, "shown(first: $first) { late l2: late title l3: late }"),
     ] {
         let (few, _) = run(&schema, fields, 100);
         let (many, _) = run(&schema, fields, 400);
         assert!(
-            many <= few + (2 + waiting) * 300 + GROWTH,
+            many <= few + each * 300 + GROWTH,
             "{fields}: {few} for 100, {many} for 400"
         );
     }

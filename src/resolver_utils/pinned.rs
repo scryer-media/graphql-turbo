@@ -15,8 +15,10 @@ use std::{
     future::Future,
     marker::PhantomData,
     mem::ManuallyDrop,
+    ops::{Deref, DerefMut},
     pin::Pin,
     ptr::NonNull,
+    slice,
     sync::atomic::{AtomicUsize, Ordering, fence},
     task::{Context, Poll},
 };
@@ -263,10 +265,10 @@ const fn filled(layout: Layout) -> Layout {
 pub(super) struct Together {
     shared: Option<NonNull<Shared>>,
     /// How much there is, or will be.
-    room: usize,
-    used: usize,
+    room: u32,
+    used: u32,
     /// How much the futures need that wait, and how many these are.
-    wanted: (usize, usize),
+    wanted: (u32, u32),
 }
 
 /// What comes first in that memory.
@@ -303,16 +305,64 @@ unsafe impl Sync for Together {}
 impl Together {
     /// `room` is what [`Together::wanted`] said for another object. It takes no
     /// memory yet.
-    pub(super) const fn new(room: usize) -> Self {
+    #[cfg(test)]
+    const fn new(room: usize) -> Self {
+        Self::beside(0, room)
+    }
+
+    /// The same with room for `rows` bytes of [`Together::row`] before the futures.
+    pub(super) const fn beside(rows: usize, room: usize) -> Self {
+        let room = if room < TOGETHER_ALL {
+            room
+        } else {
+            TOGETHER_ALL
+        };
         Self {
             shared: None,
-            room: if room < TOGETHER_ALL {
-                room
+            // Nobody asks for so much, and then the lists have memory of their own.
+            room: if rows < (u32::MAX / 2) as usize {
+                (rows + room) as u32
             } else {
-                TOGETHER_ALL
+                room as u32
             },
             used: 0,
             wanted: (0, 0),
+        }
+    }
+
+    /// An empty list with room for this many values. It is in the memory of this one
+    /// if that was made with the room for it, and has its own if not.
+    pub(super) fn row<T>(&mut self, room: usize) -> Row<T> {
+        const { assert!(align_of::<T>() <= ALIGN) };
+        let size = Row::<T>::bytes(room);
+        if room >= Row::<T>::MOST || size > (self.room - self.used) as usize {
+            return Row::alone(room);
+        }
+        let shared = self.shared();
+        // SAFETY: the memory is there for as long as this is a user of it. After
+        // `Shared` it has `room` bytes, and `used` and `size` are within them. Nobody
+        // else was given this part, since `used` only grows and `self` is unique. It is
+        // aligned, as the size of `Shared`, `used` and `size` are multiples of `ALIGN`.
+        // One more user needs no order, see `place`.
+        let at = unsafe {
+            shared.as_ref().users.fetch_add(1, Ordering::Relaxed);
+            shared.add(1).byte_add(self.used as usize).cast()
+        };
+        self.used += size as u32;
+        Row {
+            at,
+            len: 0,
+            room: room as u32,
+            shared: Some(shared),
+            owns: PhantomData,
+        }
+    }
+
+    #[inline]
+    fn shared(&mut self) -> NonNull<Shared> {
+        match self.shared {
+            Some(shared) => shared,
+            None => *self.shared.insert(Shared::new(self.room as usize)),
         }
     }
 
@@ -321,44 +371,46 @@ impl Together {
     pub(super) const fn wanted(&self) -> usize {
         match self.wanted {
             (_, 0 | 1) => 0,
-            (size, _) => size,
+            (size, _) => size as usize,
         }
     }
 
     /// Calls a resolver. The future it returns goes here, if there is room.
-    pub(super) fn lend<T>(&mut self, call: impl FnOnce() -> T) -> T {
+    #[inline]
+    pub(super) fn lend<T>(&mut self, lender: Lender<'_>, call: impl FnOnce() -> T) -> T {
         /// Puts back what was there before, also when the resolver panics.
-        struct Lent(Option<NonNull<Together>>);
+        struct Lent<'t>(&'t Kept, Option<NonNull<Together>>);
 
-        impl Drop for Lent {
+        impl Drop for Lent<'_> {
+            #[inline]
             fn drop(&mut self) {
-                // Without the memory of the thread nothing was lent.
-                let _ = BLOCKS.try_with(|blocks| blocks.lent.set(self.0));
+                self.0.lent.set(self.1);
             }
         }
 
+        // A thread that ends has no memory of its own, and nothing is lent on it.
+        let Some(blocks) = lender.0 else {
+            return call();
+        };
         // `self` is not used from here on but through this, and is borrowed until
         // `_lent` took this back. Whatever the resolver calls does so before it
         // returns, so nested ones put back what they found.
-        let own = NonNull::from(self);
-        let before = BLOCKS.try_with(|blocks| blocks.lent.replace(Some(own)));
-        let _lent = Lent(before.unwrap_or_default());
+        let before = blocks.lent.replace(Some(NonNull::from(self)));
+        let _lent = Lent(blocks, before);
         call()
     }
 
-    /// Room for a value of this size, with one more user.
+    /// Room for a value of this size, which is not more than [`TOGETHER_EACH`], with
+    /// one more user.
     #[inline]
     fn place(&mut self, size: usize) -> Option<NonNull<u8>> {
-        let size = (size_of::<Before>() + size).next_multiple_of(ALIGN);
-        self.wanted.0 += size;
-        self.wanted.1 += 1;
-        if self.used + size > self.room {
+        let size = (size_of::<Before>() + size).next_multiple_of(ALIGN) as u32;
+        self.wanted.0 = self.wanted.0.saturating_add(size);
+        self.wanted.1 = self.wanted.1.saturating_add(1);
+        if size > self.room - self.used {
             return None;
         }
-        let shared = match self.shared {
-            Some(shared) => shared,
-            None => *self.shared.insert(Shared::new(self.room)),
-        };
+        let shared = self.shared();
         // SAFETY: the memory is there for as long as this is a user of it, which it
         // is until it is dropped. After `Shared` it has `room` bytes, and `used` and
         // `size` are within them, so what is written here is in it. It is aligned, as
@@ -371,12 +423,154 @@ impl Together {
         // from here, by some means that has one.
         let at = unsafe {
             shared.as_ref().users.fetch_add(1, Ordering::Relaxed);
-            let before = shared.add(1).byte_add(self.used).cast::<Before>();
+            let before = shared.add(1).byte_add(self.used as usize).cast::<Before>();
             before.write(shared);
             before.add(1).cast()
         };
         self.used += size;
         Some(at)
+    }
+}
+
+/// The memory of the thread, to lend a [`Together`] with.
+#[derive(Clone, Copy)]
+pub(super) struct Lender<'t>(Option<&'t Kept>);
+
+impl Lender<'_> {
+    /// Asks for it once, for as many resolvers as are called in there.
+    #[inline]
+    pub(super) fn with<T>(mut call: impl FnMut(Lender<'_>) -> T) -> T {
+        match BLOCKS.try_with(|blocks| call(Lender(Some(blocks)))) {
+            Ok(value) => value,
+            // The thread ends, and nothing was called yet.
+            Err(_) => call(Lender(None)),
+        }
+    }
+}
+
+/// A list of an object, in the memory of its futures, or in one of its own.
+pub(super) struct Row<T> {
+    at: NonNull<T>,
+    len: u32,
+    room: u32,
+    /// `None` if there is no room, and so no memory.
+    shared: Option<NonNull<Shared>>,
+    owns: PhantomData<T>,
+}
+
+// SAFETY: it owns its values, and its memory can be given back anywhere. The users of
+// that are counted by an atomic.
+unsafe impl<T: Send> Send for Row<T> {}
+// SAFETY: a shared one gives nothing but shared access to the values.
+unsafe impl<T: Sync> Sync for Row<T> {}
+
+impl<T> Row<T> {
+    /// How many values may be asked for. Neither they nor their bytes are more than a
+    /// `u32` counts, or a `Layout` has.
+    const MOST: usize = match size_of::<T>() {
+        0 => u32::MAX as usize,
+        size => (u32::MAX / 4) as usize / size,
+    };
+
+    /// Without memory.
+    pub(super) const fn new() -> Self {
+        Self {
+            at: NonNull::dangling(),
+            len: 0,
+            room: 0,
+            shared: None,
+            owns: PhantomData,
+        }
+    }
+
+    /// In memory of its own.
+    #[cold]
+    #[inline(never)]
+    fn alone(room: usize) -> Self {
+        let shared = Shared::new(Self::bytes(room));
+        let room = if room < Self::MOST { room } else { Self::MOST };
+        Self {
+            // SAFETY: after `Shared` there is room for that many bytes, and it is
+            // aligned to `ALIGN`, which `T` is not aligned more than.
+            at: unsafe { shared.add(1).cast() },
+            len: 0,
+            room: room as u32,
+            shared: Some(shared),
+            owns: PhantomData,
+        }
+    }
+
+    /// How many bytes it takes: a multiple of [`ALIGN`].
+    pub(super) const fn bytes(room: usize) -> usize {
+        let room = if room < Self::MOST { room } else { Self::MOST };
+        (room * size_of::<T>()).next_multiple_of(ALIGN)
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, value: T) {
+        if self.len == self.room {
+            self.grow();
+        }
+        // SAFETY: there is room for `room` values, of which `len` are there, and that is
+        // less now.
+        unsafe { self.at.add(self.len as usize).write(value) };
+        self.len += 1;
+    }
+
+    /// Goes to memory of its own, with more room.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self) {
+        const { assert!(align_of::<T>() <= ALIGN) };
+        let mut more = Self::alone((self.room as usize).saturating_mul(2).max(4));
+        assert!(more.room > self.len, "capacity overflow");
+        // SAFETY: `len` values are at `at`, and there is room for more than that in the
+        // new memory, which nobody else has. They are those of the new list from here on:
+        // the old one has none that it could drop.
+        unsafe { more.at.copy_from_nonoverlapping(self.at, self.len as usize) };
+        more.len = std::mem::take(&mut self.len);
+        *self = more;
+    }
+}
+
+impl<T> Deref for Row<T> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        // SAFETY: there are `len` values at `at`, which only change through a unique
+        // reference to this.
+        unsafe { slice::from_raw_parts(self.at.as_ptr(), self.len as usize) }
+    }
+}
+
+impl<T> DerefMut for Row<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [T] {
+        // SAFETY: as in `deref`, and nobody else has a reference to them.
+        unsafe { slice::from_raw_parts_mut(self.at.as_ptr(), self.len as usize) }
+    }
+}
+
+impl<T> Drop for Row<T> {
+    #[inline]
+    fn drop(&mut self) {
+        /// Leaves the memory, also when dropping a value panics.
+        struct Memory(Option<NonNull<Shared>>);
+
+        impl Drop for Memory {
+            #[inline]
+            fn drop(&mut self) {
+                if let Some(shared) = self.0 {
+                    // SAFETY: the list was a user until now, and its values are gone.
+                    unsafe { Shared::leave(shared) };
+                }
+            }
+        }
+
+        let _memory = Memory(self.shared.take());
+        // SAFETY: the values are there, and are not used after this.
+        unsafe { NonNull::slice_from_raw_parts(self.at, self.len as usize).drop_in_place() };
     }
 }
 
@@ -804,6 +998,14 @@ mod tests {
         })
     }
 
+    impl Together {
+        /// Lends it for a single call.
+        fn lend_to<T>(&mut self, call: impl FnOnce() -> T) -> T {
+            let mut call = Some(call);
+            Lender::with(|lender| self.lend(lender, call.take().unwrap()))
+        }
+    }
+
     #[test]
     fn what_is_kept_is_there_until_it_is_dropped() {
         struct Text<const SIZE: usize>(Arc<str>, [u8; SIZE]);
@@ -1118,7 +1320,7 @@ mod tests {
     fn side_by_side(together: &mut Together) -> Vec<Number> {
         (0..12)
             .map(|at| {
-                together.lend(|| match at % 4 {
+                together.lend_to(|| match at % 4 {
                     0 => call(count::<0>(at)),
                     1 => call(count::<20>(at)),
                     2 => call(count::<100>(at)),
@@ -1142,14 +1344,14 @@ mod tests {
 
         let mut together = Together::new(first.wanted());
         let mut futures = side_by_side(&mut together);
-        assert_eq!(together.used, first.wanted());
+        assert_eq!(together.used as usize, first.wanted());
         for (at, future) in futures.iter_mut().enumerate() {
             // All but the large ones.
             assert_eq!(is_beside(future), at % 4 != 3, "{at}");
             assert_eq!(poll(future), at);
         }
         // There is no more room, and what was made stays where it is.
-        let mut late = together.lend(|| call(count::<0>(5)));
+        let mut late = together.lend_to(|| call(count::<0>(5)));
         assert!(!is_beside(&late));
         assert_eq!(poll(&mut late), 5);
     }
@@ -1162,7 +1364,7 @@ mod tests {
             let mut futures: Vec<Number> = (0..6)
                 .map(|at| {
                     let shared = shared.clone();
-                    together.lend(|| {
+                    together.lend_to(|| {
                         call(async move {
                             ready(()).await;
                             drop(shared);
@@ -1200,7 +1402,7 @@ mod tests {
         let shared = Arc::new(());
         let make = |together: &mut Together, at: usize| {
             let shared = shared.clone();
-            let future = together.lend(|| {
+            let future = together.lend_to(|| {
                 call(async move {
                     ready(()).await;
                     drop(shared);
@@ -1247,14 +1449,14 @@ mod tests {
         let shared = Arc::new(());
         let mut together = Together::new(1024);
         let panics = Panics(shared.clone());
-        let panics = together.lend(|| {
+        let panics = together.lend_to(|| {
             call(async move {
                 pending::<()>().await;
                 drop(panics.0.clone());
                 0
             })
         });
-        let mut other = together.lend(|| call(count::<20>(1)));
+        let mut other = together.lend_to(|| call(count::<20>(1)));
         assert!(is_beside(&panics) && is_beside(&other));
         drop(together);
         let dropped = thread::spawn(move || drop(panics)).join();
@@ -1271,18 +1473,18 @@ mod tests {
         }
 
         let mut together = Together::new(usize::MAX);
-        assert_eq!(together.room, TOGETHER_ALL);
-        let mut future = together.lend(|| call(count_aligned(Sixteen { _byte: 1 }, 1)));
+        assert_eq!(together.room as usize, TOGETHER_ALL);
+        let mut future = together.lend_to(|| call(count_aligned(Sixteen { _byte: 1 }, 1)));
         assert!(!is_beside(&future));
         assert_eq!(poll(&mut future), 1);
-        let mut empty: Number = together.lend(|| call(poll_once(())));
+        let mut empty: Number = together.lend_to(|| call(poll_once(())));
         assert_eq!(poll(&mut empty), 0);
         // One alone is no reason to have room for more.
         assert_eq!(together.wanted(), 0);
         let mut all: Vec<Number> = (0..100)
-            .map(|at| together.lend(|| call(count::<100>(at))))
+            .map(|at| together.lend_to(|| call(count::<100>(at))))
             .collect();
-        assert!(together.used <= TOGETHER_ALL && together.wanted() > TOGETHER_ALL);
+        assert!(together.used as usize <= TOGETHER_ALL && together.wanted() > TOGETHER_ALL);
         for (at, future) in all.iter_mut().enumerate() {
             assert_eq!(poll(future), at);
         }
@@ -1291,8 +1493,8 @@ mod tests {
     #[test]
     fn it_is_lent_for_one_future_and_one_call() {
         let (mut first, mut second) = (Together::new(1024), Together::new(1024));
-        let mut made = first.lend(|| {
-            let inner = second.lend(|| [call(count::<20>(0)), call(count::<20>(1))]);
+        let mut made = first.lend_to(|| {
+            let inner = second.lend_to(|| [call(count::<20>(0)), call(count::<20>(1))]);
             assert!(is_beside(&inner[0]) && !is_beside(&inner[1]));
             let mut made = Vec::from(inner);
             made.extend((2..4).map(|at| call(count::<20>(at))));
@@ -1308,7 +1510,7 @@ mod tests {
         // Nor is it after a resolver panicked.
         let mut together = Together::new(1024);
         let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            together.lend(|| panic!("on purpose"));
+            together.lend_to(|| panic!("on purpose"));
         }));
         assert!(called.is_err());
         assert!(!is_beside(&call(count::<20>(5))));
@@ -1326,11 +1528,11 @@ mod tests {
                 at
             })
         };
-        let mut first = together.lend(|| make(0));
+        let mut first = together.lend_to(|| make(0));
         let mut stays = None;
         for keeps in [false, true] {
             let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                together.lend(|| {
+                together.lend_to(|| {
                     let made = make(1);
                     assert!(is_beside(&made));
                     if keeps {
@@ -1343,7 +1545,7 @@ mod tests {
         }
         assert_eq!(Arc::strong_count(&shared), 3);
         // The memory is lent again, and what was in it is as it was.
-        let mut last = together.lend(|| make(2));
+        let mut last = together.lend_to(|| make(2));
         drop(together);
         assert!(is_beside(&first) && is_beside(&last));
         assert_eq!(poll(&mut last), 2);
@@ -1369,9 +1571,9 @@ mod tests {
                     drop(future);
                     done.send(()).unwrap();
                 });
-                let first = together.lend(|| call(owns(shared.clone(), at)));
+                let first = together.lend_to(|| call(owns(shared.clone(), at)));
                 assert!(is_beside(&first));
-                made.push(together.lend(|| {
+                made.push(together.lend_to(|| {
                     // It is gone before the next one is made, or at the same time.
                     tell.send(first).unwrap();
                     if at < 2 {
@@ -1385,7 +1587,7 @@ mod tests {
             // the memory of another object.
             let mut other = Together::new(1024);
             drop(together);
-            let last = other.lend(|| {
+            let last = other.lend_to(|| {
                 let made = std::mem::take(&mut made);
                 scope
                     .spawn(move || {
@@ -1440,5 +1642,108 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// Counts how many are gone.
+    struct Gone(Arc<AtomicUsize>, usize);
+
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn lists_are_in_the_memory_of_the_futures() {
+        let gone = Arc::new(AtomicUsize::new(0));
+        let rows = Row::<Gone>::bytes(3) + Row::<u8>::bytes(5);
+        let mut together = Together::beside(rows, 64);
+        let mut first = together.row::<Gone>(3);
+        let mut second = together.row::<u8>(5);
+        let mut future = together.lend_to(|| call(count::<20>(1)));
+        for number in 0..3 {
+            first.push(Gone(gone.clone(), number));
+            second.push(number as u8);
+        }
+        assert_eq!(first.shared, together.shared);
+        assert_eq!(second.shared, together.shared);
+        assert!(!future.at.addr().get().is_multiple_of(ALIGN));
+        assert!(first.at.addr().get().is_multiple_of(ALIGN));
+        assert!(second.at.addr().get().is_multiple_of(ALIGN));
+        first[1].1 = 7;
+        assert_eq!(first.iter().map(|at| at.1).collect::<Vec<_>>(), [0, 7, 2]);
+        assert_eq!(*second, [0, 1, 2]);
+
+        // Each may be the last one that needs the memory.
+        drop(together);
+        drop(first);
+        assert_eq!(gone.load(Ordering::Relaxed), 3);
+        assert_eq!(poll(&mut future), 1);
+        drop(future);
+        second.push(3);
+        assert_eq!(*second, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_list_without_room_has_memory_of_its_own() {
+        let gone = Arc::new(AtomicUsize::new(0));
+        let mut together = Together::new(0);
+        let mut list = together.row::<Gone>(2);
+        assert!(together.shared.is_none());
+        for number in 0..40 {
+            list.push(Gone(gone.clone(), number));
+        }
+        assert!(list.iter().map(|at| at.1).eq(0..40));
+        assert_eq!(gone.load(Ordering::Relaxed), 0);
+        let list = thread::spawn(move || list).join().unwrap();
+        drop(list);
+        assert_eq!(gone.load(Ordering::Relaxed), 40);
+
+        let mut none = Row::<Gone>::new();
+        assert!(none.is_empty() && none.shared.is_none());
+        none.push(Gone(gone.clone(), 0));
+        assert_eq!(none.len(), 1);
+        let mut empty = Row::<()>::new();
+        (0..9).for_each(|_| empty.push(()));
+        assert_eq!(empty.len(), 9);
+        assert!(Row::<u64>::bytes(usize::MAX) <= u32::MAX as usize / 2);
+    }
+
+    #[test]
+    fn a_list_that_grows_leaves_the_memory_to_the_others() {
+        let mut together = Together::beside(Row::<u32>::bytes(4) * 2, 0);
+        let mut first = together.row::<u32>(4);
+        let mut second = together.row::<u32>(4);
+        second.push(9);
+        (0..5).for_each(|at| first.push(at));
+        assert_ne!(first.shared, together.shared);
+        assert_eq!(second.shared, together.shared);
+        assert_eq!(*first, [0, 1, 2, 3, 4]);
+        assert_eq!(*second, [9]);
+    }
+
+    #[test]
+    fn a_panic_of_a_value_leaves_the_memory() {
+        struct Panics;
+
+        impl Drop for Panics {
+            fn drop(&mut self) {
+                panic!("on purpose");
+            }
+        }
+
+        let mut together = Together::beside(Row::<Box<u8>>::bytes(2), 0);
+        let mut list = together.row::<Option<Panics>>(1);
+        list.push(Some(Panics));
+        let users = |together: &Together| {
+            // SAFETY: `together` is a user of it.
+            unsafe { together.shared.unwrap().as_ref() }
+                .users
+                .load(Ordering::Relaxed)
+        };
+        assert_eq!(users(&together), 2);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(list)));
+        assert!(result.is_err());
+        assert_eq!(users(&together), 1);
     }
 }

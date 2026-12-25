@@ -7,7 +7,7 @@ use std::{
 };
 
 /// How many futures share one waker.
-const BLOCK: usize = 64;
+pub(crate) const BLOCK: usize = 64;
 
 /// Which of many futures have to be polled again.
 ///
