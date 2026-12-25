@@ -183,3 +183,28 @@ pub async fn test_array_type() {
         ],
     );
 }
+
+/// "If the value passed as an input to a list type is not a list and not the null
+/// value, then the result of input coercion is a list of size one".
+#[test]
+fn a_single_value_is_a_list_and_null_is_none() {
+    use std::collections::{LinkedList, VecDeque};
+
+    fn check<T: InputType + PartialEq + std::fmt::Debug>(one: T) {
+        assert_eq!(T::parse(Some(value!(1))).ok(), Some(one));
+        assert!(T::parse(Some(Value::Null)).is_err());
+        assert!(T::parse(None).is_err());
+    }
+    check::<Vec<Option<i32>>>(vec![Some(1)]);
+    check::<VecDeque<Option<i32>>>([Some(1)].into());
+    check::<LinkedList<Option<i32>>>([Some(1)].into());
+    check::<BTreeSet<Option<i32>>>([Some(1)].into());
+    check::<HashSet<Option<i32>>>([Some(1)].into());
+    check::<Box<[Option<i32>]>>([Some(1)].into());
+    check::<[Option<i32>; 1]>([Some(1)]);
+    assert!(<[i32; 2]>::parse(Some(value!(1))).is_err());
+    assert_eq!(
+        Option::<Vec<Option<i32>>>::parse(Some(Value::Null)).ok(),
+        Some(None)
+    );
+}

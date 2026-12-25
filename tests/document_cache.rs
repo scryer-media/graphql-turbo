@@ -360,10 +360,9 @@ async fn test_repeated_query_with_a_value_that_does_not_fit() {
             assert_eq!(ask(&good).await.errors, [], "{query}");
             let errors = ask(&bad).await.errors;
             assert_eq!(errors.len(), 1, "{query}");
-            assert!(
-                errors[0].message.starts_with("Invalid value for argument"),
-                "{query}: {errors:?}"
-            );
+            assert_eq!(errors[0].code, Some(ErrorCode::BadUserInput), "{query}");
+            // Null where it does not fit is an error of the field.
+            assert_eq!(errors[0].path().is_empty(), bad != Value::Null, "{query}");
         }
     }
 }

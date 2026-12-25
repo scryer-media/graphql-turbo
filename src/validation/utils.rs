@@ -172,8 +172,12 @@ pub(crate) fn invalid_default(
 
 /// Says what is wrong with a value for a type, if anything is.
 ///
-/// Nothing is said about the place of a variable that `variables` does not have,
-/// nor about a type that the schema does not have.
+/// Nothing is said about the place of a variable. Its value is checked against the
+/// type of the variable, and that one fits the place. Only null may still not, which
+/// is an error of the field. `variables` is for those in the literal of a scalar,
+/// which have no type there.
+///
+/// Nothing is said about a type that the schema does not have either.
 pub fn is_valid_input_value(
     registry: &Registry,
     variables: Option<&Variables>,
@@ -181,10 +185,9 @@ pub fn is_valid_input_value(
     value: Input<'_>,
     path_node: QueryPathNode,
 ) -> Option<InvalidValue> {
-    let value = match value {
-        Input::Literal(Value::Variable(name)) => Input::Variable(variables?.get(name)?),
-        value => value,
-    };
+    if let Input::Literal(Value::Variable(_)) = value {
+        return None;
+    }
     let is_null = value.is_null();
     let expected = |type_name: &str| {
         Some(valid_error(

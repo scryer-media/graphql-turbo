@@ -791,7 +791,17 @@ follows the specification now:
   combinations of selections. The error has the code
   `ErrorCode::TooManyFieldComparisons` and the `limit`.
 - The arguments of a document in the cache are only checked again if a variable is
-  null where that may not fit, or is part of the literal of a scalar.
+  part of the literal of a scalar.
+- Null for a nullable variable is an error of the field if it does not fit the
+  argument or input field that the variable is used for, which may be where one of
+  the two has a default. The whole request was refused.
+- Null is refused for an argument or input field that is a list of values which may
+  be null, such as `Vec<Option<i32>>`. It was a list with one null, where validation
+  let it through. For an array `[T; 1]`, a single value stands for a list of one, as
+  for the other lists.
+- A dynamic schema refuses null for an argument or input field that is not
+  nullable, and one that is left out, in `ValidationMode::Fast` too. The resolver
+  was called with it.
 - Suggestions for the arguments of directives are not made with
   `SchemaBuilder::disable_suggestions`. There are at most five for a name.
 - A subscription has exactly one field at its root, counted after fragments. Two

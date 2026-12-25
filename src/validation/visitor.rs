@@ -4,7 +4,7 @@ use std::{
     sync::LazyLock,
 };
 
-use graphql_turbo_value::{ConstValue, Value};
+use graphql_turbo_value::Value;
 
 use crate::hash::IndexMap;
 use crate::{
@@ -28,22 +28,8 @@ static TYPENAME: LazyLock<MetaField> = LazyLock::new(|| MetaField::new("__typena
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Misfits {
     None,
-    /// Null, for a variable that is nullable where its position is not. There is a
-    /// default for one of them.
-    Null,
     /// Any, for a variable in a scalar, which has no type there.
     Any,
-}
-
-impl Misfits {
-    /// Whether one of these may be among the variables.
-    pub(super) fn may_include(self, variables: &Variables) -> bool {
-        match self {
-            Misfits::None => false,
-            Misfits::Null => variables.values().any(|value| *value == ConstValue::Null),
-            Misfits::Any => true,
-        }
-    }
 }
 
 #[doc(hidden)]

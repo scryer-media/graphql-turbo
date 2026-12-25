@@ -22,22 +22,18 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        if let Some(Value::List(_)) = value {
-            let mut items = Vec::new();
-            parse_list(value, |item: T| items.push(item))?;
-            let len = items.len();
-            items.try_into().map_err(|_| {
-                InputValueError::custom(format!(
-                    "Expected input type \"[{}; {}]\", found [{}; {}].",
-                    T::type_name(),
-                    N,
-                    T::type_name(),
-                    len
-                ))
-            })
-        } else {
-            Err(InputValueError::expected_type(value.unwrap_or_default()))
-        }
+        let mut items = Vec::new();
+        parse_list(value, |item: T| items.push(item))?;
+        let len = items.len();
+        items.try_into().map_err(|_| {
+            InputValueError::custom(format!(
+                "Expected input type \"[{}; {}]\", found [{}; {}].",
+                T::type_name(),
+                N,
+                T::type_name(),
+                len
+            ))
+        })
     }
 
     fn to_value(&self) -> crate::Result<Value> {
