@@ -4,7 +4,7 @@
 
 - **maximum=N** the number cannot be greater than `N`.
 - **minimum=N** the number cannot be less than `N`.
-- **multiple_of=N** the number must be a multiple of `N`, and not 0.
+- **multiple_of=N** the number must be a multiple of `N`, as 0 is.
 - **max_items=N** the length of the list cannot be greater than `N`.
 - **min_items=N** the length of the list cannot be less than `N`.
 - **max_length=N** the length of the string, in bytes of UTF-8, cannot be greater than `N`.

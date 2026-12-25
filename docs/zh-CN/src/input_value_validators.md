@@ -4,7 +4,7 @@
 
 - **maximum=N** 指定数字不能大于`N`
 - **minimum=N** 指定数字不能小于`N`
-- **multiple_of=N** 指定数字必须是`N`的倍数，且不能是 0
+- **multiple_of=N** 指定数字必须是`N`的倍数，0 也算
 - **max_items=N** 指定列表的长度不能大于`N`
 - **min_items=N** 指定列表的长度不能小于`N`
 - **max_length=N** 字符串的长度（UTF-8 字节数）不能大于`N`

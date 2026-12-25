@@ -1,12 +1,13 @@
-use email_address::Error;
+use email_address::{Error, Options};
 use graphql_turbo::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
-/// An email address, read as [`email_address`] does with its default options.
+/// An email address, read as [`email_address`] does. A name in front of it, as in
+/// `Joe <joe@example.com>`, is refused.
 ///
 /// This is wider than what an `<input type="email">` accepts: letters that are not
-/// ASCII, a quoted name such as `"joe smith"@example.com`, an address in place of
-/// a domain such as `joe@[127.0.0.1]`, and a name in front such as
-/// `Joe <joe@example.com>`.
+/// ASCII, a quoted name such as `"joe smith"@example.com`, a domain without a dot
+/// such as `joe@localhost`, and an address in place of a domain such as
+/// `joe@[127.0.0.1]`.
 ///
 /// ```ignore
 /// async fn handler(&self, EmailAddress(email): EmailAddress) {
@@ -17,14 +18,17 @@ pub struct EmailAddress(pub email_address::EmailAddress);
 
 #[Scalar(
     name = "EmailAddress",
-    specified_by_url = "https://datatracker.ietf.org/doc/html/rfc5322#section-3.4"
+    specified_by_url = "https://datatracker.ietf.org/doc/html/rfc5322#section-3.4.1"
 )]
 /// An email address, as in RFC 5322, without comments and line breaks. It may have
 /// characters that are not ASCII.
 impl ScalarType for EmailAddress {
     fn parse(value: Value) -> InputValueResult<Self> {
         match &value {
-            Value::String(text) => match text.parse() {
+            Value::String(text) => match email_address::EmailAddress::parse_with_options(
+                text,
+                Options::default().without_display_text(),
+            ) {
                 Ok(address) => Ok(Self(address)),
                 Err(err) => {
                     Err(InputValueError::custom(&err).with_extension("reason", reason(&err)))
@@ -92,7 +96,6 @@ mod test {
             "j\u{f6}rg@b\u{fc}cher.example",
             r#""joe smith"@example.com"#,
             "joe@[127.0.0.1]",
-            "Joe <joe@example.com>",
             "joe@localhost",
         ] {
             let Ok(address) = email(text) else {
@@ -107,6 +110,8 @@ mod test {
             "joe(home)@example.com",
             "joe @example.com",
             "joe@example.com\n",
+            "Joe <joe@example.com>",
+            "<joe@example.com>",
         ] {
             assert!(email(text).is_err(), "{text}");
         }
@@ -120,6 +125,7 @@ mod test {
             ("@example.com", "LOCAL_PART_EMPTY"),
             (&long, "LOCAL_PART_TOO_LONG"),
             ("joe@example..com", "SUB_DOMAIN_EMPTY"),
+            ("Joe <joe@example.com>", "UNSUPPORTED_DISPLAY_NAME"),
         ] {
             let Err(err) = email(text) else {
                 panic!("{text} is accepted");

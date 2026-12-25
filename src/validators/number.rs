@@ -77,13 +77,6 @@ impl Num {
         }
     }
 
-    fn is_zero(self) -> bool {
-        match self {
-            Self::Int(value) => value == 0,
-            Self::Float(value) => value == 0.0,
-        }
-    }
-
     fn is_multiple_of(self, of: Self) -> bool {
         match (self, of) {
             (Self::Int(value), Self::Int(of)) => value.checked_rem(of) == Some(0),
@@ -166,13 +159,13 @@ fn check_multiple(
     type_name: super::TypeName,
 ) -> Result<(), Box<InputErrorParts>> {
     let (number, limit) = (value.number(), of.number());
-    if !number.is_zero() && number.is_multiple_of(limit) {
+    if number.is_multiple_of(limit) {
         return Ok(());
     }
     Err(refuse(
         type_name,
         ErrorCode::ValueNotMultiple,
-        &format_args!("the value is {value}, must be a multiple of {of} and not 0"),
+        &format_args!("the value is {value}, must be a multiple of {of}"),
         [("limit", limit.value()), ("actual", number.value())],
     ))
 }
@@ -195,7 +188,7 @@ pub fn minimum<T: Number + InputType>(value: &T, n: impl Number) -> Result<(), I
     check_side(value, Side::AtLeast, &n, T::type_name).map_err(InputValueError::from_parts)
 }
 
-/// Checks that a number is a multiple of `n`, and not 0.
+/// Checks that a number is a multiple of `n`, as 0 is.
 ///
 /// With a fraction in one of them it is the remainder of the two binary numbers
 /// that has to be 0, and 0.3 is no multiple of 0.1 then.
@@ -224,7 +217,8 @@ mod tests {
         assert!(multiple_of(&15, 5_i64).is_ok());
         assert!(multiple_of(&-15, 5_i64).is_ok());
         assert!(multiple_of(&14, 5_i64).is_err());
-        assert!(multiple_of(&0, 5_i64).is_err());
+        assert!(multiple_of(&0, 5_i64).is_ok());
+        assert!(multiple_of(&0.0_f64, 1.5_f64).is_ok());
     }
 
     #[test]
@@ -265,6 +259,7 @@ mod tests {
     #[test]
     fn nothing_is_a_multiple_of_zero() {
         assert!(multiple_of(&5, 0_i64).is_err());
+        assert!(multiple_of(&0, 0_i64).is_err());
         assert!(multiple_of(&5.0_f64, 0.0_f64).is_err());
         assert!(multiple_of(&5, 0.0_f64).is_err());
     }

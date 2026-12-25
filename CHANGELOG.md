@@ -724,9 +724,11 @@ What a crate that uses the library has to change:
 - A `NewType` can be made of another `NewType`.
 - `View::int` takes an `i32`. `View::wide_int` and `View::wide_uint` check that a
   number fits, and `View::long` and `View::ulong` are for scalars of 64 bits.
-- `EmailAddress` of `graphql-turbo-extras` is specified by RFC 5322, section 3.4,
-  in place of an article, and has a description. An error of it has a `reason` in
-  its extensions, such as `MISSING_SEPARATOR` or `LOCAL_PART_TOO_LONG`.
+- `EmailAddress` of `graphql-turbo-extras` refuses a name in front of the address,
+  as in `Joe <joe@example.com>`.
+- `EmailAddress` is specified by RFC 5322, section 3.4.1, in place of an article,
+  and has a description. An error of it has a `reason` in its extensions, such as
+  `MISSING_SEPARATOR` or `LOCAL_PART_TOO_LONG`.
 - The `@specifiedBy` of `Url` is an `https` address.
 - A value of the `time` crate that has no text, such as a year before 0 as
   RFC3339, is an error at its field. It used to panic.
@@ -797,8 +799,8 @@ What a crate that uses the library has to change:
   converted to the type of the limit first, so `maximum = 1` let 1.9 and
   `maximum = 10` let 18446744073709551615 pass, and `multiple_of = 2` let 4.5 pass.
   A number that is not finite is refused as well.
-- `multiple_of = 0` is an error of the macro. A request made it panic. The message
-  of `multiple_of` says that 0 is refused too, which has not changed.
+- `multiple_of` accepts 0, which is a multiple of every other number. It was
+  refused. `multiple_of = 0` is an error of the macro. A request made it panic.
 - A `validator` that can refuse nothing or everything is an error of the macro: an
   empty one, `list` without a validator for the items, and a minimum that is
   greater than its maximum.
