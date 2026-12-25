@@ -540,6 +540,10 @@ What a crate that implements the traits of the library itself has to change:
   object. Of many objects that wait, each that begins leaves the next one half of it,
   down to 512 bytes. A query for large objects made the same query for 1,000 small ones
   reserve gigabytes; those take 1.8 MB now, 1.3 MB of it their own.
+- A deep query takes about a third of the stack in a build without optimizations. With
+  32 objects in one another, lists of lists of them and an extension with `resolve`,
+  that was 2,500 KiB, more than the 2 MiB that a thread most often has, and is 860 KiB.
+  Without an extension it was 1,240 KiB, and is 510 KiB.
 - The buffers that the text of objects and lists is written to are used again also
   when the object waited, or was kept beside the text around it. A thread keeps 256
   of them at most, with 512 KiB in all. A string of less than 16 bytes with nothing
