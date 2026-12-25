@@ -1,8 +1,7 @@
 use darling::ast::Data;
-use proc_macro2::Span;
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, LitInt};
+use syn::Error;
 
 use crate::{
     args::{self, RenameTarget},
@@ -50,12 +49,7 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
 
     let types: Vec<_> = s.fields.iter().map(|field| &field.ty).collect();
 
-    let create_field_stream: TokenStream = (0..types.len())
-        .map(|i| {
-            let n = LitInt::new(&i.to_string(), Span::call_site());
-            quote!(.or_else(|| #crate_name::SubscriptionType::create_field_stream(&self.#n, ctx)))
-        })
-        .collect();
+    let members = (0..types.len()).map(syn::Index::from);
 
     let merged_type = {
         let type_tokens: Vec<_> = types.iter().map(|ty| quote!(#ty)).collect();
@@ -103,11 +97,17 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
                 })
             }
 
-            fn create_field_stream<'__life>(
-                &'__life self,
-                ctx: &'__life #crate_name::Context<'__life>
-            ) -> ::std::option::Option<::std::pin::Pin<::std::boxed::Box<dyn #crate_name::futures_util::stream::Stream<Item = #crate_name::Response> + ::std::marker::Send + '__life>>> {
-                ::std::option::Option::None #create_field_stream
+            fn subscribe<'__gql>(
+                &'__gql self,
+                ctx: &'__gql #crate_name::Context<'__gql>,
+            ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
+                #(
+                    let subscribed = #crate_name::SubscriptionType::subscribe(&self.#members, ctx);
+                    if !subscribed.is_none() {
+                        return subscribed;
+                    }
+                )*
+                #crate_name::resolver_utils::Subscribed::none()
             }
         }
     };

@@ -278,7 +278,6 @@ impl QueryEnv {
     }
 
     // Share request metadata/uploads, but never another event's completion errors.
-    #[cfg(feature = "dynamic-schema")]
     pub(crate) fn with_fresh_errors(&self) -> Self {
         Self(self.0.clone(), Some(Arc::default()))
     }

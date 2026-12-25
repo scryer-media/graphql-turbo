@@ -7,7 +7,7 @@ use crate::{
         WriteScope,
         fields::{ResolveObject, write_object_now},
         list::{Items, resolve_items},
-        output::{Kind, View},
+        output::{Kind, Returned, View},
     },
 };
 
@@ -32,6 +32,16 @@ pub(super) async fn resolve_view<'a>(
         }
         result => result,
     }
+}
+
+/// Resolves what a resolver returned, as [`resolve_view`] does.
+pub(crate) async fn resolve_returned(
+    returned: &Returned<'_>,
+    ctx: &ContextSelectionSet<'_>,
+    field: &Positioned<Field>,
+    ty: Option<&str>,
+) -> ServerResult<Value> {
+    resolve_view(&returned.as_view(), ctx, field, ty).await
 }
 
 enum Started<'a> {

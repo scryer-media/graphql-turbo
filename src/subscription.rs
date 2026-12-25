@@ -1,10 +1,16 @@
-use std::{borrow::Cow, pin::Pin};
+use std::{borrow::Cow, future::Future, pin::Pin};
 
 use futures_util::stream::{Stream, StreamExt};
+use indexmap::IndexMap;
 
 use crate::{
-    Context, ContextSelectionSet, PathSegment, Response, ServerError, parser::types::Selection,
-    registry, registry::Registry,
+    Context, ContextSelectionSet, Data, Error, OutputType, QueryPathNode, QueryPathSegment,
+    Response, ServerError, ServerResult, Value,
+    extensions::ResolveInfo,
+    parser::types::Selection,
+    registry,
+    registry::Registry,
+    resolver_utils::{Output, Returned, resolve_returned},
 };
 
 /// A GraphQL subscription object
@@ -26,11 +32,100 @@ pub trait SubscriptionType: Send + Sync {
         false
     }
 
+    /// Subscribes to a field.
     #[doc(hidden)]
-    fn create_field_stream<'a>(
-        &'a self,
-        ctx: &'a Context<'_>,
-    ) -> Option<Pin<Box<dyn Stream<Item = Response> + Send + 'a>>>;
+    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a>;
+}
+
+type Messages<'a> = Pin<Box<dyn Stream<Item = Returned<'a>> + Send + 'a>>;
+
+/// What became of subscribing to a field. The code the macros generate makes
+/// these.
+#[doc(hidden)]
+#[must_use]
+pub struct Subscribed<'a>(Start<'a>);
+
+enum Start<'a> {
+    /// There is no such field.
+    Unknown,
+    /// Something was wrong with an argument.
+    Failed(Box<ServerError>),
+    Later(Pin<Box<dyn Future<Output = Result<Messages<'a>, Error>> + Send + 'a>>),
+}
+
+impl<'a> Subscribed<'a> {
+    /// There is no such field.
+    pub const fn none() -> Self {
+        Self(Start::Unknown)
+    }
+
+    /// Whether there is no such field.
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        matches!(self.0, Start::Unknown)
+    }
+
+    /// An argument could not be read.
+    pub fn fail(err: ServerError) -> Self {
+        Self(Start::Failed(Box::new(err)))
+    }
+
+    /// Waits for the resolver to return its stream.
+    async fn messages(self, ctx: &Context<'_>, type_name: &str) -> ServerResult<Messages<'a>> {
+        let err = match self.0 {
+            Start::Unknown => ServerError::new(
+                format!(
+                    r#"Cannot query field "{}" on type "{type_name}"."#,
+                    ctx.item.node.name.node
+                ),
+                Some(ctx.item.pos),
+            ),
+            Start::Failed(err) => *err,
+            Start::Later(future) => match future.await {
+                Ok(messages) => return Ok(messages),
+                Err(err) => err.into_server_error(ctx.item.pos),
+            },
+        };
+        Err(ctx.set_error_path(err))
+    }
+}
+
+fn messages<'a, S>(stream: S) -> Messages<'a>
+where
+    S: Stream + Send + 'a,
+    S::Item: OutputType + 'a,
+{
+    Box::pin(stream.map(Output::into_returned))
+}
+
+/// The resolver returns a stream.
+#[doc(hidden)]
+pub fn subscribe<'a, F>(future: F) -> Subscribed<'a>
+where
+    F: Future + Send + 'a,
+    F::Output: Stream + Send + 'a,
+    <F::Output as Stream>::Item: OutputType + 'a,
+{
+    Subscribed(Start::Later(Box::pin(
+        async move { Ok(messages(future.await)) },
+    )))
+}
+
+/// The resolver returns a stream or an error.
+#[doc(hidden)]
+pub fn try_subscribe<'a, S, E, F>(future: F) -> Subscribed<'a>
+where
+    S: Stream + Send + 'a,
+    S::Item: OutputType + 'a,
+    E: Into<Error>,
+    F: Future<Output = Result<S, E>> + Send + 'a,
+{
+    Subscribed(Start::Later(Box::pin(async move {
+        match future.await {
+            Ok(stream) => Ok(messages(stream)),
+            Err(err) => Err(err.into()),
+        }
+    })))
 }
 
 pub(crate) type BoxFieldStream<'a> = Pin<Box<dyn Stream<Item = Response> + 'a + Send>>;
@@ -39,7 +134,9 @@ pub(crate) type BoxFieldStream<'a> = Pin<Box<dyn Stream<Item = Response> + 'a + 
 pub(crate) trait RootSubscription: Send + Sync {
     fn type_name(&self) -> Cow<'static, str>;
 
-    fn field_stream<'a>(&'a self, ctx: &'a Context<'_>) -> Option<BoxFieldStream<'a>>;
+    fn is_empty(&self) -> bool;
+
+    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a>;
 }
 
 impl<T: SubscriptionType> RootSubscription for T {
@@ -47,8 +144,12 @@ impl<T: SubscriptionType> RootSubscription for T {
         T::type_name()
     }
 
-    fn field_stream<'a>(&'a self, ctx: &'a Context<'_>) -> Option<BoxFieldStream<'a>> {
-        self.create_field_stream(ctx)
+    fn is_empty(&self) -> bool {
+        T::is_empty()
+    }
+
+    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a> {
+        SubscriptionType::subscribe(self, ctx)
     }
 }
 
@@ -62,30 +163,84 @@ pub(crate) fn collect_subscription_streams<'a>(
             streams.push(Box::pin({
                 let ctx = ctx.clone();
                 asynk_strim::stream_fn(move |mut yielder| async move {
-                    let ctx = ctx.with_field(field);
-                    let field_name = ctx.item.node.response_key().node.clone();
-                    let stream = root.field_stream(&ctx);
-                    if let Some(mut stream) = stream {
-                        while let Some(resp) = stream.next().await {
-                            yielder.yield_item(resp).await;
-                        }
-                    } else {
-                        let err = ServerError::new(
-                            format!(
-                                r#"Cannot query field "{}" on type "{}"."#,
-                                field_name,
-                                root.type_name()
-                            ),
-                            Some(ctx.item.pos),
-                        )
-                        .with_path(vec![PathSegment::Field(field_name.to_string())]);
+                    if root.is_empty() {
+                        let err =
+                            ServerError::new("Schema is not configured for subscription.", None);
                         yielder.yield_item(Response::from_errors(vec![err])).await;
+                        return;
+                    }
+                    let ctx = ctx.with_field(field);
+                    let type_name = root.type_name();
+                    match root.subscribe(&ctx).messages(&ctx, &type_name).await {
+                        Ok(mut messages) => {
+                            while let Some(message) = messages.next().await {
+                                let response = respond(&ctx, &type_name, message).await;
+                                yielder.yield_item(response).await;
+                            }
+                        }
+                        Err(err) => yielder.yield_item(Response::from_errors(vec![err])).await,
                     }
                 })
             }))
         }
     }
     streams
+}
+
+/// The response to a message, which is executed like a query of its own.
+async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) -> Response {
+    let (schema_env, query_env, field) = (ctx.schema_env, ctx.query_env, ctx.item);
+    let name = field.node.name.node.as_str();
+    let return_type = schema_env
+        .registry
+        .types
+        .get(parent_type)
+        .and_then(|ty| ty.field_by_name(name))
+        .map_or("", |field| &field.ty);
+
+    let run = |execute_data: Option<Data>| async move {
+        // Other fields go on at the same time, and their errors are not of this
+        // message.
+        let env = query_env.with_fresh_errors();
+        let key = &field.node.response_key().node;
+        let path_node = QueryPathNode {
+            parent: None,
+            segment: QueryPathSegment::Name(key),
+        };
+        let ctx = env.create_context(
+            schema_env,
+            Some(path_node),
+            &field.node.selection_set,
+            execute_data.as_ref(),
+        );
+        let info = ResolveInfo {
+            path_node: &path_node,
+            parent_type,
+            return_type,
+            name,
+            alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
+            is_for_introspection: false,
+            field: &field.node,
+        };
+        let mut resolve = std::pin::pin!(async {
+            resolve_returned(&message, &ctx, field, Some(return_type))
+                .await
+                .map(Some)
+        });
+        let mut response = match env.extensions.resolve(info, &mut resolve).await {
+            Ok(value) => Response::new(Value::Object(IndexMap::from_iter([(
+                key.clone(),
+                value.unwrap_or_default(),
+            )]))),
+            Err(err) => Response::from_errors(vec![err]),
+        };
+        response.errors.append(&mut env.errors().lock().unwrap());
+        response
+    };
+    query_env
+        .extensions
+        .execute(query_env.operation_name.as_deref(), run)
+        .await
 }
 
 impl<T: SubscriptionType> SubscriptionType for &T {
@@ -97,10 +252,7 @@ impl<T: SubscriptionType> SubscriptionType for &T {
         T::create_type_info(registry)
     }
 
-    fn create_field_stream<'a>(
-        &'a self,
-        ctx: &'a Context<'_>,
-    ) -> Option<Pin<Box<dyn Stream<Item = Response> + Send + 'a>>> {
-        T::create_field_stream(*self, ctx)
+    fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a> {
+        T::subscribe(self, ctx)
     }
 }

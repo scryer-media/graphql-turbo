@@ -115,7 +115,7 @@ fn expansions_stay_small() {
         (MacroKind::Interface, INTERFACE, 5_875),
         (MacroKind::Union, UNION, 2_446),
         (MacroKind::MergedObject, MERGED_OBJECT, 2_904),
-        (MacroKind::Subscription, SUBSCRIPTION, 6_891),
+        (MacroKind::Subscription, SUBSCRIPTION, 2_790),
     ] {
         let size = size(kind, item);
         println!("{kind:?}: {size} bytes, limit {limit}");

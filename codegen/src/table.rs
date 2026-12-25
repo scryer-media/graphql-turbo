@@ -23,8 +23,8 @@ pub struct Arg<'a> {
 
 impl Arg<'_> {
     /// Reads the argument into a variable of its name, or returns from a
-    /// function that gives a `Call`.
-    fn read(&self, crate_name: &syn::Path) -> GeneratorResult<TokenStream> {
+    /// function that gives an `outcome`: a `Call`, or a `Subscribed`.
+    fn read(&self, crate_name: &syn::Path, outcome: &Ident) -> GeneratorResult<TokenStream> {
         let Self {
             ident,
             ty,
@@ -35,7 +35,7 @@ impl Arg<'_> {
         } = self;
         let ident = &ident.ident;
         let fail = quote! {
-            ::std::result::Result::Err(err) => return #crate_name::resolver_utils::Call::fail(err),
+            ::std::result::Result::Err(err) => return #crate_name::resolver_utils::#outcome::fail(err),
         };
         let read = match default {
             Some(default) => quote! {
@@ -61,7 +61,7 @@ impl Arg<'_> {
                 validators.create_validators(crate_name, quote!(&#ident), |check| {
                     quote! {
                         if let ::std::result::Result::Err(err) = #check {
-                            return #crate_name::resolver_utils::Call::fail(ctx.arg_error(#name, err));
+                            return #crate_name::resolver_utils::#outcome::fail(ctx.arg_error(#name, err));
                         }
                     }
                 })?
@@ -232,7 +232,7 @@ impl Table {
         } else {
             let shim = method.shim();
             let cfg = &method.cfg;
-            let read = read_args(crate_name, method.args.iter())?;
+            let read = read_args(crate_name, "Call", method.args.iter())?;
             let args = method.args.iter().map(|arg| &arg.ident.ident);
             self.shims.push(quote! {
                 #(#cfg)*
@@ -262,7 +262,7 @@ impl Table {
         let crate_name = &self.crate_name;
         let guard = self.guard(guard, &method.args)?;
         let (ident, constructor, shim) = (method.ident, method.constructor(), method.shim());
-        let read = read_args(crate_name, method.args.iter())?;
+        let read = read_args(crate_name, "Call", method.args.iter())?;
         let args = method.args.iter().map(|arg| &arg.ident.ident);
         self.shims.push(quote! {
             fn #shim<'__gql>(
@@ -341,7 +341,7 @@ impl Table {
                 nullable,
             )));
         }
-        let read = read_args(crate_name, args.into_iter())?;
+        let read = read_args(crate_name, "Call", args.into_iter())?;
         let code = quote!({
             #read
             #crate_name::resolver_utils::Call::check(async move {
@@ -607,18 +607,20 @@ fn name_of(name: &str, cfg: &[Attribute]) -> TokenStream {
     }
 }
 
-fn read_args<'a, 'b: 'a>(
+pub fn read_args<'a, 'b: 'a>(
     crate_name: &syn::Path,
+    outcome: &str,
     args: impl Iterator<Item = &'a Arg<'b>>,
 ) -> GeneratorResult<TokenStream> {
+    let outcome = Ident::new(outcome, Span::call_site());
     let args = args
-        .map(|arg| arg.read(crate_name))
+        .map(|arg| arg.read(crate_name, &outcome))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(quote!(#(#args)*))
 }
 
 /// Asks a guard, in a future that returns a `Result`.
-fn check(crate_name: &syn::Path, guard: &Expr) -> TokenStream {
+pub fn check(crate_name: &syn::Path, guard: &Expr) -> TokenStream {
     quote! {
         #crate_name::Guard::check(&{
             use #crate_name::GuardExt as _;

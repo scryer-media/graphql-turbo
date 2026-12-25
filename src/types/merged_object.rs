@@ -1,13 +1,12 @@
-use std::{borrow::Cow, pin::Pin};
+use std::borrow::Cow;
 
 use indexmap::IndexMap;
 
 use crate::{
-    CacheControl, ContainerType, Context, Output, OutputType, Response, SimpleObject,
-    SubscriptionType,
-    futures_util::stream::Stream,
+    CacheControl, ContainerType, Context, Output, OutputType, SimpleObject, SubscriptionType,
     registry::{MetaType, MetaTypeId, Registry},
     resolver_utils::{ObjectTable, View},
+    subscription::Subscribed,
 };
 
 #[doc(hidden)]
@@ -153,11 +152,8 @@ where
         })
     }
 
-    fn create_field_stream<'a>(
-        &'a self,
-        _ctx: &'a Context<'_>,
-    ) -> Option<Pin<Box<dyn Stream<Item = Response> + Send + 'a>>> {
-        unreachable!()
+    fn subscribe<'a>(&'a self, _ctx: &'a Context<'a>) -> Subscribed<'a> {
+        Subscribed::none()
     }
 }
 
@@ -192,10 +188,7 @@ impl SubscriptionType for MergedObjectTail {
         })
     }
 
-    fn create_field_stream<'a>(
-        &'a self,
-        _ctx: &'a Context<'_>,
-    ) -> Option<Pin<Box<dyn Stream<Item = Response> + Send + 'a>>> {
-        unreachable!()
+    fn subscribe<'a>(&'a self, _ctx: &'a Context<'a>) -> Subscribed<'a> {
+        Subscribed::none()
     }
 }

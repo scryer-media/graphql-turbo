@@ -424,3 +424,66 @@ pub async fn test_subscription_fieldresult() {
 
     assert!(stream.next().await.is_none());
 }
+
+#[tokio::test]
+pub async fn test_errors_stay_with_their_message() {
+    use std::sync::Arc;
+
+    use tokio::sync::Notify;
+
+    struct Waiting(Arc<Notify>);
+
+    #[Object]
+    impl Waiting {
+        async fn fails(&self) -> Option<Result<i32>> {
+            Some(Err("failed".into()))
+        }
+
+        async fn waits(&self) -> i32 {
+            self.0.notified().await;
+            1
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            1
+        }
+    }
+
+    struct Subscription(Arc<Notify>);
+
+    #[Subscription]
+    impl Subscription {
+        async fn waiting(&self) -> impl Stream<Item = Waiting> + '_ {
+            futures_util::stream::once(async { Waiting(self.0.clone()) })
+        }
+
+        async fn quick(&self) -> impl Stream<Item = i32> + '_ {
+            futures_util::stream::once(async {
+                self.0.notify_one();
+                2
+            })
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, Subscription(Arc::default()));
+    let responses: Vec<_> = schema
+        .execute_stream("subscription { waiting { fails waits } quick }")
+        .collect()
+        .await;
+    let quick = responses
+        .iter()
+        .find(|response| response.data == value!({ "quick": 2 }))
+        .unwrap();
+    assert!(quick.errors.is_empty(), "{:?}", quick.errors);
+    let waiting = responses
+        .iter()
+        .find(|response| response.data == value!({ "waiting": { "fails": null, "waits": 1 } }))
+        .unwrap();
+    assert_eq!(waiting.errors.len(), 1);
+    assert_eq!(waiting.errors[0].message, "failed");
+}

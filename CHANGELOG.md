@@ -60,7 +60,8 @@ Changes made to that work since are listed in the sections below.
   field, a few lines that hand out what the object holds or call the resolver.
   Guards, arguments, `null`, errors, lists and nested objects are left to the
   library, which is compiled once. Input objects and enums are read by the library
-  too, with a few lines for each field. A crate with a large schema compiles about 40%
+  too, with a few lines for each field, and the messages of a subscription are
+  answered there. A crate with a large schema compiles about 40%
   less LLVM IR than before.
 
 What a crate that implements the traits of the library itself has to change:
@@ -76,6 +77,8 @@ What a crate that implements the traits of the library itself has to change:
   `OutputType::introspection_type_name` are removed.
 - `InputType::federation_fields` is removed. The key of an entity is made from the
   registered input objects.
+- `SubscriptionType::create_field_stream` is replaced by `subscribe`, which only
+  calls the resolver. The library makes the responses.
 - `resolver_utils::EnumType` has a `name`, and `enum_name_of` is removed.
 
 ### Memory
@@ -177,6 +180,10 @@ What a crate that uses the library has to change:
   puts in the place of the parsed one is checked in full.
 - The key of an entity that is found by an input object names the fields of a
   flattened input object, and those of one in a `Box`.
+- An error in a message of one subscription field no longer ends up in the
+  response to another field of the same request.
+- For a field of a merged subscription, extensions are told the name of the merged
+  type as the parent, which is the one in the schema.
 - An extension that wraps another one keeps getting its `resolve` calls.
 - The parser counts open brackets itself, on every target, and answers more than
   130 of them with `RecursionLimitExceeded`. List types count too.
