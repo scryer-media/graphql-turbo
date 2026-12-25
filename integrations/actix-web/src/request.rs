@@ -10,13 +10,13 @@ use actix_http::{
 };
 use actix_web::{
     Error, FromRequest, HttpRequest, HttpResponse, Responder, Result, dev::Payload,
-    error::InternalError, http, http::StatusCode,
+    error::InternalError, http, http::StatusCode, web::Bytes,
 };
 use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture, stream};
 use graphql_turbo::{
     BatchRequest, ParseRequestError,
     http::{
-        MultipartOptions, RequestOptions, RequestRefusal, RequestSource, check_request,
+        JsonBody, MultipartOptions, RequestOptions, RequestRefusal, RequestSource, check_request,
         parse_query_string, receive_batch_body, response_format,
     },
 };
@@ -108,7 +108,8 @@ fn read(
         .map(|(name, value)| (name.as_str(), value.as_bytes()));
     let source = check_request(req.method().as_str(), all, &options);
     let content_type = match source {
-        Ok(RequestSource::Body) => content_type.map(ToString::to_string),
+        Ok(RequestSource::Json) => None,
+        Ok(RequestSource::Multipart) => content_type.map(ToString::to_string),
         Ok(RequestSource::QueryString) => {
             let request = parse_query_string(req.query_string());
             return Box::pin(async move {
@@ -121,7 +122,7 @@ fn read(
         Err(err) => return Box::pin(async move { Err(reject(err)) }),
     };
 
-    let (tx, mut rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(16);
 
     // Payload is !Send so we create indirection with a channel
     let mut payload = payload.take();
@@ -134,13 +135,30 @@ fn read(
     });
 
     Box::pin(async move {
-        let body = stream::poll_fn(move |cx| rx.poll_recv(cx));
-        let body = body.map_err(body_error).into_async_read();
-        match receive_batch_body(content_type, body, options).await {
+        let request = if content_type.is_some() {
+            let mut rx = rx;
+            let body = stream::poll_fn(move |cx| rx.poll_recv(cx));
+            let body = body.map_err(body_error).into_async_read();
+            receive_batch_body(content_type, body, options).await
+        } else {
+            read_json(rx, options).await
+        };
+        match request {
             Ok(request) => Ok(request.response_format(format)),
             Err(err) => Err(reject(err)),
         }
     })
+}
+
+async fn read_json(
+    mut pieces: mpsc::Receiver<Result<Bytes, PayloadError>>,
+    options: RequestOptions,
+) -> Result<BatchRequest, ParseRequestError> {
+    let mut json = JsonBody::default();
+    while let Some(piece) = pieces.recv().await {
+        json.push(piece.map_err(body_error)?, &options)?;
+    }
+    json.parse(&options)
 }
 
 fn body_error(err: PayloadError) -> io::Error {

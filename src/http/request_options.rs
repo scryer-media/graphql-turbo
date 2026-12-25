@@ -162,8 +162,12 @@ pub enum RequestSource {
     /// In the query of the URL, for
     /// [`parse_query_string`](super::parse_query_string).
     QueryString,
-    /// In the body, for [`receive_batch_body`](super::receive_batch_body).
-    Body,
+    /// In the body, which is JSON, for [`JsonBody`](super::JsonBody) or
+    /// [`receive_batch_body`](super::receive_batch_body).
+    Json,
+    /// In the body, which has parts, for
+    /// [`receive_batch_body`](super::receive_batch_body).
+    Multipart,
 }
 
 /// Decides from what comes before the body whether an HTTP request is one that a
@@ -212,14 +216,11 @@ fn check(
             RequestSource::QueryString,
             matches!(BodyType::parse(content_type), Ok(BodyType::Json)),
         ),
-        "POST" => (
-            RequestSource::Body,
-            match BodyType::parse(content_type)? {
-                _ if encoded => return Err(ParseRequestError::UnsupportedContentEncoding),
-                BodyType::Json => true,
-                BodyType::Multipart(_) => false,
-            },
-        ),
+        "POST" => match BodyType::parse(content_type)? {
+            _ if encoded => return Err(ParseRequestError::UnsupportedContentEncoding),
+            BodyType::Json => (RequestSource::Json, true),
+            BodyType::Multipart(_) => (RequestSource::Multipart, false),
+        },
         _ => return Err(ParseRequestError::UnsupportedMethod),
     };
     if preflighted || preflight_header || !opts.preflight_check {
@@ -247,6 +248,10 @@ pub(super) enum BodyType {
 
 impl BodyType {
     pub(super) fn parse(content_type: Option<&str>) -> Result<Self, ParseRequestError> {
+        // What nearly every client sends.
+        if content_type.is_some_and(|it| it.eq_ignore_ascii_case("application/json")) {
+            return Ok(Self::Json);
+        }
         let mime = content_type
             .and_then(|content_type| content_type.parse::<Mime>().ok())
             .ok_or(ParseRequestError::UnsupportedContentType)?;
@@ -312,7 +317,8 @@ mod tests {
             }
             for encodings in [&[][..], &[""], &["identity"], &["Identity , identity"]] {
                 let source = check("POST", content_type, encodings).unwrap();
-                assert_eq!(source, RequestSource::Body, "{encodings:?}");
+                let json = content_type == "application/json";
+                assert_eq!(source == RequestSource::Json, json, "{encodings:?}");
             }
         }
         // It has no body that is read.
@@ -347,7 +353,7 @@ mod tests {
         ] {
             assert_eq!(
                 check("POST", Some(content_type), "", &opts),
-                Ok(RequestSource::Body)
+                Ok(RequestSource::Json)
             );
         }
     }
@@ -387,7 +393,11 @@ mod tests {
         let opts = RequestOptions::default();
         let off = RequestOptions::default().preflight_check(false);
         let expected = if cfg!(feature = "multipart") {
-            [Err(400), Ok(RequestSource::Body), Ok(RequestSource::Body)]
+            [
+                Err(400),
+                Ok(RequestSource::Multipart),
+                Ok(RequestSource::Multipart),
+            ]
         } else {
             [Err(415); 3]
         };

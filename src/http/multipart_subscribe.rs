@@ -89,6 +89,12 @@ fn parse_accept(accept: &str) -> Vec<Mime> {
 ///
 /// Reference: <https://www.apollographql.com/docs/router/executing-operations/subscription-multipart-protocol/>
 pub fn is_accept_multipart_mixed(accept: &str) -> bool {
+    // It has parameters. Most clients name types without any, and then nothing
+    // needs to be read.
+    if !accept.bytes().any(|byte| byte == b';') {
+        return false;
+    }
+
     for mime in parse_accept(accept) {
         if mime.type_() == mime::APPLICATION && mime.subtype() == mime::JSON {
             return false;

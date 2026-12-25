@@ -18,8 +18,11 @@ they must all internally use the below functions.
 	   GraphQL request is, and refuses what browsers send without asking the server first, and a
 	   body that is still compressed.
 	1. If it is in the query string, return what `graphql_turbo::http::parse_query_string` makes of it.
-	1. If it is in the body, call `graphql_turbo::http::receive_batch_body` with the `Content-Type`
-	   header, the body and the options. An error of the body that is not one of the connection is
+	1. If it is a JSON body, give each piece of it to a `graphql_turbo::http::JsonBody` and return what
+	   `JsonBody::parse` makes of it.
+	1. If it is a multipart body, call `graphql_turbo::http::receive_batch_body` with the `Content-Type`
+	   header, the body and the options.
+	1. An error of the body that is not one of the connection is
 	   an `io::Error::other` of `ParseRequestError::BodyTooLarge`, if a layer in front has a limit,
 	   or of `ParseRequestError::InvalidBodyEncoding`, if it cannot be decompressed.
 	1. Set the content type of the response with `BatchRequest::response_format`.

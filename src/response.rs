@@ -206,7 +206,7 @@ impl Response {
     #[must_use]
     pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
         if self.is_ok() {
-            return self.cache_control.value().map(Cow::Owned);
+            return self.cache_control.header();
         }
         match self.outcome {
             _ if !self.is_request_error() => None,
@@ -279,7 +279,15 @@ impl Response {
     /// the answer is long, this does not copy it.
     #[must_use]
     pub fn into_json_text(self) -> Vec<u8> {
-        self.into_json_between(Vec::with_capacity(64), &[])
+        // Often exactly as long as the text, and then a server that shares the
+        // memory needs nothing beside it.
+        let around = r#"{"data":}"#.len();
+        let len = match self.json_size_hint() + around {
+            // The answer keeps the memory that it is in already.
+            1024.. => 64,
+            len => len,
+        };
+        self.into_json_between(Vec::with_capacity(len), &[])
     }
 
     /// The same between `before` and `end`.
@@ -289,11 +297,18 @@ impl Response {
             before.extend_from_slice(end);
             return before;
         }
-        let mut after = Vec::new();
         self.start_json(&mut before);
-        self.end_json(&mut after);
-        after.extend_from_slice(end);
-        std::mem::take(&mut self.data).into_json_between(before, &after)
+        let mut after = Vec::new();
+        let after = match (self.extensions.is_empty(), end) {
+            (true, b"") => &b"}"[..],
+            (true, b"}") => b"}}",
+            _ => {
+                self.end_json(&mut after);
+                after.extend_from_slice(end);
+                &after
+            }
+        };
+        std::mem::take(&mut self.data).into_json_between(before, after)
     }
 
     /// Writes the response as JSON, the same text as [`Response::to_json`]
@@ -485,7 +500,7 @@ impl BatchResponse {
     pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
         match self {
             BatchResponse::Single(response) => response.cache_control_header(),
-            batch if batch.is_ok() => batch.cache_control().value().map(Cow::Owned),
+            batch if batch.is_ok() => batch.cache_control().header(),
             BatchResponse::Batch(responses) => responses
                 .iter()
                 .any(Response::is_request_error)

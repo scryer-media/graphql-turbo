@@ -290,8 +290,16 @@ What a crate that implements the traits of the library itself has to change:
   `limit_field_comparisons`. A document without `@skip` and `@include` is not
   copied. The smallest query takes a fifth fewer instructions and 32 allocations
   in place of 45.
+- What the axum service does around a schema takes a quarter of the instructions:
+  the smallest query takes 33,000 with it in place of 50,000, and 26 allocations in
+  place of 51. A body that came in one piece is read where it is, in one future
+  for the whole request, and the headers of a response are moved. actix-web reads
+  its bodies in the same way.
+- `Response::into_json_text` puts a short answer into memory of its exact size, and
+  the buffer of the answer is used for the next one.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
-  and `request_stages` those of each stage.
+  `request_stages` those of each stage, and the bench `service` of
+  `graphql-turbo-axum` those of its service.
 
 ### Memory
 
@@ -451,6 +459,8 @@ What a crate that implements the traits of the library itself has to change:
   headers, and turns the check off.
 - `http::check_request` decides this for an integration from the method and all
   headers, and `ParseRequestError::http_status` has the status of each refusal.
+  `RequestSource` tells a body of JSON from one with parts, and `http::JsonBody`
+  takes the pieces of the former as the server has them.
 - The JSON of a request has at most 16 MiB, and so do the `operations` and the `map`
   of a multipart request, each. It had no limit, and that of `axum` or `actix-web`
   did not apply. `RequestOptions::max_json_size` changes it. Reading stops where

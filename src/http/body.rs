@@ -1,5 +1,6 @@
 use std::pin::{Pin, pin};
 
+use bytes::Bytes;
 use futures_util::{
     future::BoxFuture,
     io::{AsyncRead, AsyncReadExt},
@@ -145,6 +146,69 @@ pub async fn receive_batch_json(
     parse_batch(&data, opts)
 }
 
+/// The JSON of a request whose body comes in pieces, for a server that has them
+/// in memory.
+///
+/// A body that is one piece is read where it is. [`receive_batch_json`] is for a
+/// body that is read from.
+///
+/// ```
+/// use graphql_turbo::http::{JsonBody, RequestOptions};
+///
+/// let options = RequestOptions::default();
+/// let mut body = JsonBody::default();
+/// body.push(r#"{"query":"#.into(), &options)?;
+/// body.push(r#""{ value }"}"#.into(), &options)?;
+/// let request = body.parse(&options)?.into_single()?;
+/// assert_eq!(request.query, "{ value }");
+/// # Ok::<_, graphql_turbo::ParseRequestError>(())
+/// ```
+#[derive(Debug, Default)]
+pub struct JsonBody {
+    first: Bytes,
+    /// All of it, once there is a second piece.
+    all: Vec<u8>,
+}
+
+impl JsonBody {
+    /// Takes the next piece.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseRequestError::PayloadTooLarge`] if it is more than
+    /// [`RequestOptions::max_json_size`] with it.
+    pub fn push(&mut self, piece: Bytes, opts: &RequestOptions) -> Result<(), ParseRequestError> {
+        let max = opts.max_json_size;
+        if piece.len() > max.saturating_sub(self.data().len()) {
+            return Err(ParseRequestError::PayloadTooLarge(max));
+        }
+        if self.data().is_empty() {
+            self.first = piece;
+        } else {
+            if self.all.is_empty() {
+                self.all.reserve(self.first.len() + piece.len());
+                self.all.extend_from_slice(&self.first);
+                self.first = Bytes::new();
+            }
+            self.all.extend_from_slice(&piece);
+        }
+        Ok(())
+    }
+
+    /// The request, or the list of them, once every piece is there.
+    pub fn parse(&self, opts: &RequestOptions) -> Result<BatchRequest, ParseRequestError> {
+        parse_batch(self.data(), opts)
+    }
+
+    fn data(&self) -> &[u8] {
+        if self.all.is_empty() {
+            &self.first
+        } else {
+            &self.all
+        }
+    }
+}
+
 pub(crate) fn parse_batch(
     data: &[u8],
     opts: &RequestOptions,
@@ -193,6 +257,30 @@ mod tests {
             err.to_string(),
             "This server does not take uploads: it is built without the feature `multipart`"
         );
+    }
+
+    #[test]
+    fn a_json_body_of_any_pieces() {
+        let text = r#"{"query":"{ value }"}"#;
+        for size in 1..=text.len() {
+            let opts = RequestOptions::default().max_json_size(text.len());
+            let mut body = JsonBody::default();
+            for piece in text.as_bytes().chunks(size) {
+                body.push(Bytes::copy_from_slice(piece), &opts).unwrap();
+                body.push(Bytes::new(), &opts).unwrap();
+            }
+            let request = body.parse(&opts).unwrap().into_single().unwrap();
+            assert_eq!(request.query, "{ value }");
+
+            let opts = opts.max_json_size(text.len() - 1);
+            let mut body = JsonBody::default();
+            let mut pieces = text.as_bytes().chunks(size);
+            let err =
+                pieces.find_map(|piece| body.push(Bytes::copy_from_slice(piece), &opts).err());
+            assert!(matches!(err, Some(ParseRequestError::PayloadTooLarge(20))));
+        }
+        let opts = RequestOptions::default();
+        assert!(JsonBody::default().parse(&opts).is_err());
     }
 
     #[test]

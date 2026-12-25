@@ -315,8 +315,13 @@ impl BatchRequest {
     /// [`Request::response_format`](Request#structfield.response_format).
     #[must_use]
     pub fn response_format(mut self, response_format: ResponseFormat) -> Self {
-        for request in self.iter_mut() {
-            request.response_format = response_format;
+        match &mut self {
+            BatchRequest::Single(request) => request.response_format = response_format,
+            BatchRequest::Batch(requests) => {
+                for request in requests {
+                    request.response_format = response_format;
+                }
+            }
         }
         self
     }

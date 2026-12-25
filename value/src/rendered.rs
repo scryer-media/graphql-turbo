@@ -119,6 +119,14 @@ impl Rendered {
     /// Copying that once more takes as much memory again, and for that much the
     /// system hands out fresh pages each time, which is slower than the copy.
     fn into_text(self, mut before: Vec<u8>, after: &[u8]) -> Vec<u8> {
+        let len = self.len();
+        if len <= COPY_MAX {
+            before.reserve_exact(len + after.len());
+            self.write_to(&mut before);
+            before.extend_from_slice(after);
+            keep_spare(self.0);
+            return before;
+        }
         let mut rendered = self;
         // What comes after, from the outside in.
         let mut afters = vec![after.to_vec()];
@@ -772,21 +780,25 @@ impl JsonWriter {
     /// the next one.
     #[doc(hidden)]
     pub fn keep_memory(self) {
-        let mut parts = self.0.0;
-        if parts.text.capacity() > SPARE_TEXT
-            || parts.holes.capacity() * size_of::<Hole>() > SPARE_HOLES
-        {
-            return;
-        }
-        parts.text.clear();
-        parts.holes.clear();
-        SPARE.with(|spare| {
-            let mut spare = spare.borrow_mut();
-            if spare.len() < SPARE_MAX {
-                spare.push(parts);
-            }
-        });
+        keep_spare(self.0.0);
     }
+}
+
+/// Keeps a buffer that nothing needs any more for [`JsonWriter::with_capacity`].
+fn keep_spare(mut parts: Box<Parts>) {
+    if parts.text.capacity() > SPARE_TEXT
+        || parts.holes.capacity() * size_of::<Hole>() > SPARE_HOLES
+    {
+        return;
+    }
+    parts.text.clear();
+    parts.holes.clear();
+    SPARE.with(|spare| {
+        let mut spare = spare.borrow_mut();
+        if spare.len() < SPARE_MAX {
+            spare.push(parts);
+        }
+    });
 }
 
 impl ConstValue {

@@ -1,5 +1,6 @@
 use std::{
     convert::Infallible,
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
@@ -17,7 +18,7 @@ use futures_util::{
     stream::{self, BoxStream},
 };
 use graphql_turbo::{
-    AnyExecutor, BatchRequest, Executor, Request, Response,
+    AnyExecutor, BatchRequest, Executor, Response,
     http::{
         RequestOptions, RequestRefusal, create_multipart_mixed_stream, is_accept_multipart_mixed,
     },
@@ -27,14 +28,23 @@ use tower_service::Service;
 
 use crate::{
     GraphQLResponse,
-    extract::{self, read_batch, rejection::GraphQLRejection},
+    extract::{self, Incoming, rejection::GraphQLRejection},
 };
 
 /// A GraphQL service.
-#[derive(Clone)]
 pub struct GraphQL {
     executor: AnyExecutor,
-    options: Option<RequestOptions>,
+    options: Option<Arc<RequestOptions>>,
+}
+
+// A derived one is compiled again in every program that serves a schema.
+impl Clone for GraphQL {
+    fn clone(&self) -> Self {
+        Self {
+            executor: self.executor.clone(),
+            options: self.options.clone(),
+        }
+    }
 }
 
 impl GraphQL {
@@ -51,9 +61,36 @@ impl GraphQL {
     #[must_use]
     pub fn options(self, options: RequestOptions) -> Self {
         Self {
-            options: Some(options),
+            options: Some(Arc::new(options)),
             ..self
         }
+    }
+
+    fn serve(
+        &self,
+        req: HttpRequest<Body>,
+    ) -> BoxFuture<'static, Result<HttpResponse<Body>, Infallible>> {
+        // If the client takes the responses as the parts of a `multipart/mixed`
+        // body.
+        let mixed = req
+            .headers()
+            .get_all("accept")
+            .into_iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(is_accept_multipart_mixed);
+        let mut options = match &self.options {
+            Some(options) => RequestOptions::clone(options),
+            None => extract::options(&req),
+        };
+        options.allow_batch &= !mixed;
+        let incoming = Incoming::new(req, options);
+        let executor = self.executor.clone();
+        Box::pin(async move {
+            Ok(match respond(incoming, mixed, executor).await {
+                Ok(response) => response,
+                Err(refusal) => GraphQLRejection(refusal).into_response(),
+            })
+        })
     }
 }
 
@@ -72,70 +109,29 @@ where
     }
 
     fn call(&mut self, req: HttpRequest<B>) -> Self::Future {
-        serve(
-            req.map(Body::new),
-            self.executor.clone(),
-            self.options.clone(),
-        )
+        self.serve(req.map(Body::new))
     }
 }
 
-fn serve(
-    req: HttpRequest<Body>,
+async fn respond(
+    incoming: Result<Incoming, RequestRefusal>,
+    mixed: bool,
     executor: AnyExecutor,
-    options: Option<RequestOptions>,
-) -> BoxFuture<'static, Result<HttpResponse<Body>, Infallible>> {
-    Box::pin(async move {
-        Ok(match read(req, options).await {
-            Ok(Operation::Batch(request)) => {
-                GraphQLResponse(executor.execute_batch(request).await).into_response()
-            }
-            Ok(Operation::QueryMultipartMixed(request)) => {
-                query_multipart_mixed(executor.execute(request).await)
-            }
-            Ok(Operation::MultipartMixed(request)) => {
-                multipart_mixed(executor.execute_stream(request, None))
-            }
-            Err(refusal) => GraphQLRejection(refusal).into_response(),
-        })
-    })
-}
-
-enum Operation {
-    Batch(BatchRequest),
-    /// The client takes the responses as the parts of a `multipart/mixed` body.
-    MultipartMixed(Request),
-    /// The same, for a request that can only be a query.
-    QueryMultipartMixed(Request),
-}
-
-fn read(
-    req: HttpRequest<Body>,
-    options: Option<RequestOptions>,
-) -> BoxFuture<'static, Result<Operation, RequestRefusal>> {
-    Box::pin(async move {
-        let is_accept_multipart_mixed = req
-            .headers()
-            .get_all("accept")
-            .into_iter()
-            .filter_map(|value| value.to_str().ok())
-            .any(is_accept_multipart_mixed);
-
-        let mut options = options.unwrap_or_else(|| extract::options(&req));
-        options.allow_batch &= !is_accept_multipart_mixed;
-        read_batch(req, options).await.and_then(|request| {
-            Ok(if is_accept_multipart_mixed {
-                let request = extract::single(request)?;
-                if request.queries_only {
-                    Operation::QueryMultipartMixed(request)
-                } else {
-                    Operation::MultipartMixed(request)
-                }
-            } else {
-                Operation::Batch(request)
-            })
-        })
-    })
+) -> Result<HttpResponse<Body>, RequestRefusal> {
+    let request = incoming?.read().await?;
+    if mixed {
+        let request = extract::single(request)?;
+        return Ok(if request.queries_only {
+            query_multipart_mixed(executor.execute(request).await)
+        } else {
+            multipart_mixed(executor.execute_stream(request, None))
+        });
+    }
+    let response = match request {
+        BatchRequest::Single(request) => executor.execute(request).await.into(),
+        batch => executor.execute_batch(batch).await,
+    };
+    Ok(GraphQLResponse(response).into_response())
 }
 
 fn query_multipart_mixed(response: Response) -> HttpResponse<Body> {

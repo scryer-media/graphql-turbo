@@ -33,7 +33,8 @@ pub use accept::{RequestRefusal, response_format};
 pub(crate) use body::{DynBody, parse_batch};
 #[cfg(feature = "resolvers")]
 pub use body::{
-    parse_query_string, receive_batch_body, receive_batch_json, receive_body, receive_json,
+    JsonBody, parse_query_string, receive_batch_body, receive_batch_json, receive_body,
+    receive_json,
 };
 pub use format::ResponseFormat;
 #[cfg(all(feature = "resolvers", feature = "graphiql"))]
