@@ -23,6 +23,7 @@ mod kept;
 mod size;
 
 pub(crate) use kept::DocumentCache;
+pub(crate) use size::request as size_of_request;
 
 /// How many ways to run one document are kept. A client picks between a few
 /// with the variables of its `@skip` and `@include`.

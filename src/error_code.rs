@@ -145,10 +145,12 @@ error_codes! {
     /// the `limit`.
     ResponseTooLarge = "RESPONSE_TOO_LARGE",
     /// The arguments of a request take more values than `limit_input_values`
-    /// allows. The extensions have the `limit`.
+    /// allows, or its JSON has more than `max_json_values` does. The extensions have
+    /// the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
     /// A client opens more operations over one connection than `max_operations` of
-    /// a WebSocket allows. The extensions have the `limit`.
+    /// a WebSocket allows, or larger ones than `max_operations_size` does. The
+    /// extensions have the `limit`, and for the size the `unit`, `BYTES`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.

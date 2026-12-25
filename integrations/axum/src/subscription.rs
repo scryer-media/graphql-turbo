@@ -23,7 +23,7 @@ use graphql_turbo::{
     futures_util::task::{Context, Poll},
     http::{
         ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS,
-        WebSocket as Connection, WebSocketProtocols, WsMessage,
+        DEFAULT_MAX_OPERATIONS_SIZE, WebSocket as Connection, WebSocketProtocols, WsMessage,
     },
     runtime::TokioTimer,
 };
@@ -88,6 +88,7 @@ struct Settings {
     keepalive_timeout: Option<Duration>,
     connection_init_timeout: Option<Duration>,
     max_operations: usize,
+    max_operations_size: usize,
 }
 
 type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
@@ -122,6 +123,7 @@ impl GraphQLSubscription {
                 keepalive_timeout: None,
                 connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
                 max_operations: DEFAULT_MAX_OPERATIONS,
+                max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
             }),
         }
     }
@@ -196,6 +198,15 @@ impl GraphQLSubscription {
         self
     }
 
+    /// Sets about how many bytes the requests of the operations of a connection hold
+    /// together. The default is [`DEFAULT_MAX_OPERATIONS_SIZE`], and one more is
+    /// answered with an `error` message.
+    #[must_use]
+    pub fn max_operations_size(mut self, max: usize) -> Self {
+        self.settings().max_operations_size = max;
+        self
+    }
+
     /// Sets how a connection that is no longer used is noticed.
     ///
     /// With the `graphql-transport-ws` protocol the connection is closed if no
@@ -237,7 +248,8 @@ fn upgrade(
             Err(err) => return Ok(err.into_response()),
         };
 
-        let max_size = extract::options(&parts.extensions).max_json_size;
+        let options = extract::options(&parts.extensions);
+        let max_values = options.max_json_values;
         let mut data = Data::default();
         if let Some(set) = &service.settings.request_data {
             set(&parts, &mut data);
@@ -248,9 +260,10 @@ fn upgrade(
 
         let resp = upgrade
             .protocols(ALL_WEBSOCKET_PROTOCOLS)
-            .max_message_size(max_size)
+            .max_message_size(options.max_json_size)
             .on_upgrade(move |stream| {
-                let task = service.connection(stream, protocol).with_data(data).serve();
+                let connection = service.connection(stream, protocol).with_data(data);
+                let task = connection.max_json_values(max_values).serve();
                 #[cfg(feature = "tracing")]
                 let task = task.instrument(span);
                 task
@@ -266,6 +279,7 @@ impl GraphQLSubscription {
         socket.keepalive_timeout = settings.keepalive_timeout;
         socket.connection_init_timeout = settings.connection_init_timeout;
         socket.max_operations = settings.max_operations;
+        socket = socket.max_operations_size(settings.max_operations_size);
         if let Some(callback) = settings.on_connection_init.clone() {
             socket = socket.on_connection_init(move |payload| callback(payload));
         }
@@ -386,6 +400,29 @@ impl GraphQLWebSocket {
     pub fn max_operations(self, max: usize) -> Self {
         Self {
             max_operations: max,
+            ..self
+        }
+    }
+
+    /// Sets about how many bytes the requests of the operations of a connection hold
+    /// together. The default is [`DEFAULT_MAX_OPERATIONS_SIZE`], and one more is
+    /// answered with an `error` message.
+    #[must_use]
+    pub fn max_operations_size(self, max: usize) -> Self {
+        Self {
+            connection: self.connection.max_operations_size(max),
+            ..self
+        }
+    }
+
+    /// Sets how many values a message of the client has. The default is that of
+    /// [`RequestOptions::max_json_values`](graphql_turbo::http::RequestOptions::max_json_values),
+    /// and the connection is closed when one has more. A [`GraphQLSubscription`] takes it
+    /// from the options of the request.
+    #[must_use]
+    pub fn max_json_values(self, max: usize) -> Self {
+        Self {
+            connection: self.connection.max_json_values(max),
             ..self
         }
     }

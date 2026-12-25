@@ -1342,6 +1342,83 @@ async fn a_connection_has_so_many_operations_at_once() {
     }
 }
 
+/// What a client sends stays as long as the operation it is for.
+#[tokio::test]
+async fn the_operations_of_a_connection_have_a_size_together() {
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn never(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::pending()
+        }
+    }
+
+    let connect = || {
+        let schema = Schema::new(AnyQuery, EmptyMutation, Subscription).unwrap();
+        let (tx, rx) = mpsc::unbounded();
+        let send = move |message: Value| {
+            tx.unbounded_send(serde_json::to_string(&message).unwrap())
+                .unwrap();
+        };
+        send(value!({ "type": "connection_init" }));
+        let stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS);
+        (send, stream)
+    };
+    let subscribe = |id: i32, values: usize| {
+        let payload = value!({
+            "query": "subscription { never }",
+            // Nothing uses them, and they are there all the same.
+            "variables": { "v": vec![Value::List(Vec::new()); values] },
+        });
+        value!({ "type": "subscribe", "id": id.to_string(), "payload": payload })
+    };
+
+    let (send, stream) = connect();
+    // About 8 MB each.
+    let mut stream = stream.max_operations_size(20 << 20);
+    stream.next().await.unwrap();
+    for id in 0..5 {
+        send(subscribe(id, 100_000));
+    }
+    send(value!({ "type": "ping" }));
+    let mut refused = Vec::new();
+    loop {
+        let message = stream.next().await.unwrap().unwrap_text();
+        let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+        if message["type"] == "pong" {
+            break;
+        }
+        assert_eq!(message["type"], "error", "{message}");
+        assert_eq!(
+            message["payload"][0]["extensions"],
+            serde_json::json!({ "code": "TOO_MANY_OPERATIONS", "limit": 20 << 20, "unit": "BYTES" })
+        );
+        refused.push(message["id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(refused, ["2", "3", "4"]);
+
+    // One alone may have any size that a message can have.
+    let (send, stream) = connect();
+    let mut stream = stream.max_operations_size(1);
+    stream.next().await.unwrap();
+    send(subscribe(0, 1_000));
+    send(subscribe(1, 1_000));
+    let message = stream.next().await.unwrap().unwrap_text();
+    assert!(message.contains(r#""id":"1""#), "{message}");
+
+    // Nor is there any end to what one message has.
+    let (send, mut stream) = connect();
+    stream.next().await.unwrap();
+    send(subscribe(0, 1_000_000));
+    let message = stream.next().await.unwrap();
+    assert!(
+        matches!(&message, http::WsMessage::Close(1009, _)),
+        "{message:?}"
+    );
+    assert!(stream.next().await.is_none());
+}
+
 /// Only those that run at the same time count.
 #[tokio::test]
 async fn a_connection_can_have_any_number_of_operations_one_after_the_other() {

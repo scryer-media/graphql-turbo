@@ -179,4 +179,4 @@ let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
 
-A client has 3 seconds to initialise the connection; `connection_init_timeout` changes this. `on_connection_init`, `on_ping`, `keepalive_timeout` and `max_operations` are there as well.
+A client has 3 seconds to initialise the connection; `connection_init_timeout` changes this. `on_connection_init`, `on_ping`, `keepalive_timeout`, `max_operations` and `max_operations_size` are there as well.

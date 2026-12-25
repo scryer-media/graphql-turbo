@@ -2941,9 +2941,11 @@ curl https://example.com/graphql \
 | 限制 | 默认值 | 设置方法 |
 | --- | --- | --- |
 | 请求的 JSON，以及上传的 `operations` 和 `map` | 16 MiB | `RequestOptions::max_json_size` |
+| 该 JSON 中的值的数量 | 1,000,000 | `RequestOptions::max_json_values` |
 | 一个批次中的请求数 | 1,000 | `RequestOptions::max_batch_size`、`RequestOptions::allow_batch` |
 | 一个上传的文件 | 256 MiB | `MultipartOptions::max_file_size` |
 | 一个请求的文件数 | 64 | `MultipartOptions::max_num_files` |
+| 一个请求的所有文件 | 1 GiB | `MultipartOptions::max_upload_size` |
 | 没有 `tempfile` 时一个请求的所有文件，它们保存在内存中 | 64 MiB | `MultipartOptions::max_upload_memory` |
 
 ```rust
@@ -2969,6 +2971,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 
 | 关闭码 | 情况 | 以前 |
 | --- | --- | --- |
+| 1009 | 一条消息中的值超过 `max_json_values` | |
 | 3008 | 客户端在 `keepalive_timeout` 的时间内没有发送任何内容 | 可能保持连接 |
 | 4400 | 不属于该协议、没有 `query`，或 id 超过 1,024 字节的消息 | 1002 |
 | 4401 | 连接被接受之前的 `subscribe` | 1011 |
@@ -2980,6 +2983,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 - 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `GraphQLSubscription` 的 `connection_init_timeout` 更改，在 axum 中也可以用 `GraphQLWebSocket` 的。
 - 被拒绝的操作以一条 `error` 消息结束，不再是一条 `next` 和一条 `complete`。
 - 一个连接最多同时有 10,000 个操作，用 `max_operations` 更改。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
+- 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，其错误的 `unit` 为 `BYTES`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
 - 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。
 - 使用较旧的协议 `graphql-ws` 时，`keepalive_timeout` 是两条 `ka` 消息之间的时间。以前它会关闭客户端没有发送任何内容的连接。
 

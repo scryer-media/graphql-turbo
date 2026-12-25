@@ -2941,9 +2941,11 @@ These had no limit unless you set one:
 | Limit | Default | Setter |
 | --- | --- | --- |
 | JSON of a request, and the `operations` and the `map` of an upload | 16 MiB | `RequestOptions::max_json_size` |
+| Values in that JSON | 1,000,000 | `RequestOptions::max_json_values` |
 | Requests in a batch | 1,000 | `RequestOptions::max_batch_size`, `RequestOptions::allow_batch` |
 | One uploaded file | 256 MiB | `MultipartOptions::max_file_size` |
 | Files of a request | 64 | `MultipartOptions::max_num_files` |
+| All files of a request | 1 GiB | `MultipartOptions::max_upload_size` |
 | All files of a request without `tempfile`, which are in memory | 64 MiB | `MultipartOptions::max_upload_memory` |
 
 ```rust
@@ -2969,6 +2971,7 @@ With the protocol `graphql-transport-ws`:
 
 | Close code | When | Before |
 | --- | --- | --- |
+| 1009 | A message with more than `max_json_values` values | |
 | 3008 | Nothing from the client in the time of `keepalive_timeout` | It could stay connected |
 | 4400 | A message that is not of the protocol, has no `query`, or has an id of more than 1,024 bytes | 1002 |
 | 4401 | `subscribe` before the connection is accepted | 1011 |
@@ -2980,6 +2983,7 @@ With the protocol `graphql-transport-ws`:
 - The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLSubscription`, or of `GraphQLWebSocket` in axum, changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
 - A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
+- The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, and its error has the `unit` `BYTES`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB.
 - With the older protocol `graphql-ws`, `keepalive_timeout` is the time between two `ka` messages. It closed the connection of a client that sent nothing.
 

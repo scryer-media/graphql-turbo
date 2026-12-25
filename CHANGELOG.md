@@ -629,6 +629,8 @@ What a crate that implements the traits of the library itself has to change:
   they have at most 64 MiB together, which is the new
   `MultipartOptions::max_upload_memory`. A request that passes one of them has
   status 413 and the `limit`. The setters take a number, or `None` for no limit.
+- All files of a request have at most 1 GiB together, also with `tempfile`, where 64
+  of them could take 16 GiB on the disk. `MultipartOptions::max_upload_size` changes it.
 - With `tempfile`, all files of a request are in one temporary file, which is open
   once however many files there are and however many variables name them. Each
   file used to be opened once, and once more for each variable.
@@ -692,6 +694,9 @@ What a crate that implements the traits of the library itself has to change:
   of a multipart request, each. It had no limit, and that of `axum` or `actix-web`
   did not apply. `RequestOptions::max_json_size` changes it. Reading stops where
   the limit is passed, and the status is 413.
+- The JSON of a request has at most 1,000,000 values, and so does the `map` of a
+  multipart request. 16 MiB of `[]` took 822 MB to read. The status is 413 and the code
+  `TOO_MANY_INPUT_VALUES`, and `RequestOptions::max_json_values` changes the number.
 - A body with a `Content-Encoding` that nothing in front of the handler decoded is
   refused with status 415 and the code `UNSUPPORTED_CONTENT_ENCODING`. It was read
   as if it were JSON.
@@ -881,6 +886,14 @@ And with both protocols:
 - A connection has at most 10,000 operations at once, and `max_operations` changes
   this. One more is answered with an `error` message, which has the code
   `ErrorCode::TooManyOperations`, and the connection stays. There was no limit.
+- The requests of the operations of a connection hold at most about 64 MiB together, and
+  `max_operations_size` changes this. A subscription keeps its variables and its document
+  as long as it runs: a message of 300 KB made 8 MB, and there could be 10,000 of them.
+  One more is answered as one too many, with the `unit` `BYTES`. An operation that is
+  the only one always runs.
+- A message has at most 1,000,000 values, or as many as `max_json_values` says. The
+  connection is closed with the code 1009 for more.
+- A connection gives back the memory of its operations when most of them have ended.
 - The id of an operation has at most 1,024 bytes. The connection is closed for a
   longer one, which would be in each message of its operation.
 - `ClientMessage::from_bytes` keeps no copy of a payload while it reads it, and
