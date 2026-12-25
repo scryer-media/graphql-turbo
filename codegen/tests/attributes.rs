@@ -164,3 +164,51 @@ fn items_of_the_wrong_kind() {
         ["Name-value arguments are not supported. Use #[graphql(...)]"]
     );
 }
+
+#[test]
+fn validators_that_make_no_sense() {
+    for (args, expected) in [
+        ("minimum = 1, maximum = 1, multiple_of = -2", None),
+        ("minimum = -1.5, maximum = 3", None),
+        ("min_length = 2, max_length = 2, regex = \"a\"", None),
+        ("max_items = 3, list, max_length = 2", None),
+        ("list, custom = \"check\"", None),
+        ("", Some("There is no validator here")),
+        ("list", Some("`list` needs a validator for the items")),
+        (
+            "list, max_items = 3",
+            Some("`list` needs a validator for the items"),
+        ),
+        ("multiple_of = 0", Some("Nothing is a multiple of 0")),
+        ("multiple_of = 0.0", Some("Nothing is a multiple of 0")),
+        ("maximum = 1e999", Some("A limit is too large for a number")),
+        (
+            "minimum = 2, maximum = 1.5",
+            Some("`minimum` is greater than `maximum`"),
+        ),
+        (
+            "min_length = 3, max_length = 2",
+            Some("`min_length` is greater than `max_length`"),
+        ),
+        (
+            "chars_min_length = 3, chars_max_length = 2",
+            Some("`chars_min_length` is greater than `chars_max_length`"),
+        ),
+        (
+            "min_items = 3, max_items = 2",
+            Some("`min_items` is greater than `max_items`"),
+        ),
+    ] {
+        let expected: Vec<&str> = expected.into_iter().collect();
+        let argument = format!(
+            "impl A {{ async fn a(&self, #[graphql(validator({args}))] b: i32) -> i32 {{ b }} }}"
+        );
+        assert_eq!(errors(MacroKind::Object, "", &argument), expected, "{args}");
+        let field = format!("struct A {{ #[graphql(validator({args}))] b: i32 }}");
+        assert_eq!(
+            errors(MacroKind::InputObject, "", &field),
+            expected,
+            "{args}"
+        );
+    }
+}

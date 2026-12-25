@@ -101,6 +101,7 @@ pub fn generate(object_args: &args::OneofObject, mode: Mode) -> GeneratorResult<
                 inaccessible: variant.inaccessible,
                 tags: &variant.tags,
                 secret: variant.secret,
+                pattern: crate::validators::pattern(&variant.validator),
             };
             let option_ty: Type = syn::parse_quote!(::std::option::Option<#ty>);
             if !variant.directives.is_empty() {

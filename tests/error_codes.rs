@@ -66,7 +66,7 @@ async fn errors_of_the_library_have_a_code() {
         (Request::new("{"), "GRAPHQL_PARSE_FAILED"),
         (Request::new("{ missing }"), "GRAPHQL_VALIDATION_FAILED"),
         (Request::new("{ value(n: \"a\") }"), "BAD_USER_INPUT"),
-        (Request::new("{ value(n: 6) }"), "BAD_USER_INPUT"),
+        (Request::new("{ value(n: 6) }"), "VALUE_TOO_LARGE"),
         (
             Request::new("query($n: Int!) { value(n: $n) }"),
             "BAD_USER_INPUT",

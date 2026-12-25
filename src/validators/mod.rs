@@ -1,28 +1,43 @@
-mod chars_max_length;
-mod chars_min_length;
-mod max_items;
-mod max_length;
-mod maximum;
-mod min_items;
-mod min_length;
-mod minimum;
-mod multiple_of;
+//! The checks behind `#[graphql(validator(...))]`.
+
+use std::{borrow::Cow, fmt::Display};
+
+use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts};
+
+mod length;
+mod number;
 #[cfg(feature = "regex")]
+#[cfg_attr(docsrs, doc(cfg(feature = "regex")))]
 mod regex;
 
-pub use chars_max_length::chars_max_length;
-pub use chars_min_length::chars_min_length;
-pub use max_items::max_items;
-pub use max_length::max_length;
-pub use maximum::maximum;
-pub use min_items::min_items;
-pub use min_length::min_length;
-pub use minimum::minimum;
-pub use multiple_of::multiple_of;
+pub use length::{
+    chars_max_length, chars_min_length, max_items, max_length, min_items, min_length,
+};
+pub use number::{Num, Number, maximum, minimum, multiple_of};
 
 #[cfg(feature = "regex")]
-pub use self::regex::regex;
-use crate::{InputType, InputValueError};
+pub(crate) use self::regex::compile;
+#[cfg(feature = "regex")]
+#[cfg_attr(docsrs, doc(cfg(feature = "regex")))]
+pub use self::regex::{Pattern, PatternError, PatternErrorKind, regex};
+
+type TypeName = fn() -> Cow<'static, str>;
+
+/// The error of a validator. Compiled once, and not for each type.
+#[cold]
+fn refuse(
+    type_name: TypeName,
+    code: ErrorCode,
+    message: &dyn Display,
+    facts: impl IntoIterator<Item = (&'static str, Value)>,
+) -> Box<InputErrorParts> {
+    let mut parts = InputErrorParts::custom(type_name, message);
+    parts.set_code(code);
+    for (name, value) in facts {
+        parts.set_extension(name, value);
+    }
+    parts
+}
 
 /// Represents a custom input value validator.
 pub trait CustomValidator<T: InputType> {

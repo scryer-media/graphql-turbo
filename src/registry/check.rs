@@ -186,6 +186,18 @@ pub enum SchemaError {
         /// The default.
         value: String,
     },
+    /// The pattern of a `regex` validator is not a regular expression, or one that
+    /// is too large.
+    #[cfg(feature = "regex")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "regex")))]
+    InvalidPattern {
+        /// The argument or input field.
+        at: String,
+        /// The pattern.
+        pattern: String,
+        /// What is wrong with it, and where.
+        error: crate::validators::PatternError,
+    },
     /// An argument of a directive has no value where the directive is used.
     InvalidDirectiveArgument {
         /// The argument.
@@ -318,6 +330,10 @@ impl Display for SchemaError {
             }
             Self::InvalidDefault { at, value } => {
                 write!(f, "The default {value} of \"{at}\" is not of its type")
+            }
+            #[cfg(feature = "regex")]
+            Self::InvalidPattern { at, pattern, error } => {
+                write!(f, "The pattern '{pattern}' of \"{at}\" is not valid{error}")
             }
             Self::InvalidDirectiveArgument { at, message } => {
                 write!(f, "\"{at}\" has no value: {message}")
@@ -595,6 +611,16 @@ impl Registry {
             return Err(SchemaError::NotInputType {
                 at: at.to_string(),
                 ty: value.ty.to_string(),
+            });
+        }
+        #[cfg(feature = "regex")]
+        if let Some(pattern) = &value.pattern
+            && let Err(error) = crate::validators::compile(pattern)
+        {
+            return Err(SchemaError::InvalidPattern {
+                at: at.to_string(),
+                pattern: pattern.to_string(),
+                error,
             });
         }
         match &value.default_value {

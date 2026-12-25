@@ -226,6 +226,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
                 inaccessible: arg.inaccessible,
                 tags: &arg.tags,
                 secret: arg.secret,
+                pattern: None,
             };
             schema_args.push(value.register(
                 &crate_name,

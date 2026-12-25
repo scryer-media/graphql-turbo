@@ -109,6 +109,7 @@ impl<'a> InputValue<'a> {
             inaccessible: arg.inaccessible,
             tags: &arg.tags,
             secret: arg.secret,
+            pattern: crate::validators::pattern(&arg.validator),
         })
     }
 }
