@@ -1230,3 +1230,84 @@ async fn test_keep_alive_messages_of_the_older_protocol() {
         assert!(start.elapsed() >= interval * (n + 2));
     }
 }
+
+/// Everything that a client leaves open takes memory, so a connection has a
+/// number of operations at once.
+#[tokio::test]
+async fn a_connection_has_so_many_operations_at_once() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            10
+        }
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn never(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::pending()
+        }
+    }
+
+    for protocol in [
+        WebSocketProtocols::GraphQLWS,
+        WebSocketProtocols::SubscriptionsTransportWS,
+    ] {
+        for set in [None, Some(3)] {
+            let max = set.unwrap_or(1000);
+            let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
+            let (tx, rx) = mpsc::unbounded();
+            let mut stream = http::WebSocket::new(schema, rx, protocol);
+            if let Some(set) = set {
+                stream = stream.max_operations(set);
+            }
+            let (subscribe, stop) = match protocol {
+                WebSocketProtocols::GraphQLWS => ("subscribe", "complete"),
+                WebSocketProtocols::SubscriptionsTransportWS => ("start", "stop"),
+            };
+            let send = |message: Value| {
+                tx.unbounded_send(serde_json::to_string(&message).unwrap())
+                    .unwrap();
+            };
+            let open = |id: String, query: &str| {
+                send(value!({ "type": subscribe, "id": id, "payload": { "query": query } }));
+            };
+            send(value!({ "type": "connection_init" }));
+            stream.next().await.unwrap();
+            for id in 0..=max {
+                open(id.to_string(), "subscription { never }");
+            }
+            send(value!({ "type": stop, "id": "0" }));
+            open("again".to_string(), "{ value }");
+
+            let mut messages = Vec::new();
+            loop {
+                let message = stream.next().await.unwrap().unwrap_text();
+                let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+                messages.push(message);
+                let last = messages.last().unwrap();
+                if last["type"] == "complete" && last["id"] == "again" {
+                    break;
+                }
+            }
+            let mut errors = messages.iter().filter(|message| message["type"] == "error");
+            let error = errors.next().unwrap();
+            assert_eq!(errors.next(), None);
+            assert_eq!(error["id"], max.to_string());
+            let payload = match protocol {
+                WebSocketProtocols::GraphQLWS => &error["payload"][0],
+                WebSocketProtocols::SubscriptionsTransportWS => &error["payload"],
+            };
+            assert_eq!(payload["extensions"]["code"], "TOO_MANY_OPERATIONS");
+            assert_eq!(payload["extensions"]["limit"], max);
+            // One that ended makes room for another one.
+            assert!(messages.iter().any(|message| {
+                message["id"] == "again" && message["payload"]["data"]["value"] == 10
+            }));
+        }
+    }
+}

@@ -76,7 +76,7 @@ impl FromRequest for GraphQLBatchRequest {
     }
 }
 
-fn options(req: &HttpRequest) -> RequestOptions {
+pub(crate) fn options(req: &HttpRequest) -> RequestOptions {
     if let Some(options) = req.app_data::<RequestOptions>() {
         return options.clone();
     }

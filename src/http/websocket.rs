@@ -18,9 +18,12 @@ use pin_project_lite::pin_project;
 use serde::Deserialize;
 
 use crate::{
-    Data, Error, Executor, Request, Response, Result, ServerError, Value, hash::HashMap,
+    Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value, hash::HashMap,
     runtime::Timer as RtTimer,
 };
+
+/// How many operations a connection has at once if nothing else is set.
+pub const DEFAULT_MAX_OPERATIONS: usize = 1_000;
 
 /// How long a server should wait for the message that initialises a connection.
 /// The integrations do so by default.
@@ -135,6 +138,7 @@ struct Connection {
     connection_data: Option<Data>,
     data: Option<Arc<Data>>,
     streams: HashMap<String, BoxStream<'static, Response>>,
+    max_operations: usize,
     protocol: Protocols,
     keepalive_timer: Option<Timer>,
     /// Until the message that initialises the connection is there.
@@ -328,6 +332,18 @@ where
         self
     }
 
+    /// Sets how many operations the connection has at once,
+    /// [`DEFAULT_MAX_OPERATIONS`] by default.
+    ///
+    /// One more is answered with an `error` message, which has the code
+    /// [`ErrorCode::TooManyOperations`]. The connection and its other operations
+    /// stay.
+    #[must_use]
+    pub fn max_operations(mut self, max: usize) -> Self {
+        self.connection.max_operations = max;
+        self
+    }
+
     /// Sets how a connection that is no longer used is noticed.
     ///
     /// With the `graphql-transport-ws` protocol the connection is closed if no
@@ -377,6 +393,7 @@ impl Connection {
             connection_data: None,
             data: None,
             streams: HashMap::default(),
+            max_operations: DEFAULT_MAX_OPERATIONS,
             protocol,
             keepalive_timer: None,
             init_timer: None,
@@ -525,6 +542,9 @@ impl Connection {
                 if protocol == Protocols::GraphQLWS && self.streams.contains_key(&id) {
                     return Some(self.close(4409, "Subscriber for this id already exists"));
                 }
+                if self.streams.len() >= self.max_operations && !self.streams.contains_key(&id) {
+                    return Some(self.too_many_operations(&id));
+                }
                 self.streams.insert(id, host.start(payload, data));
             }
             (protocol, ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
@@ -543,6 +563,13 @@ impl Connection {
             (_, ClientMessage::Pong { .. }) => {}
         }
         None
+    }
+
+    fn too_many_operations(&self, id: &str) -> WsMessage {
+        let max = self.max_operations;
+        let message = format!("The connection has more than `{max}` operations at once");
+        let err = ServerError::coded(ErrorCode::TooManyOperations, message, None);
+        ServerMessage::Error(self.protocol, id, &[err.with_limit(max, None)]).into()
     }
 
     /// The answer to the message that initialises the connection.

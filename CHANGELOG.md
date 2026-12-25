@@ -583,6 +583,13 @@ And with both protocols:
   message. There used to be a response in a `next` or `data` message, and a
   `complete`. The payload is the list of the errors, and the first error with the
   older protocol.
+- A connection has at most 1,000 operations at once, and `max_operations` changes
+  this. One more is answered with an `error` message, which has the code
+  `ErrorCode::TooManyOperations`, and the connection stays. There was no limit.
+- A message has at most `max_json_size` bytes, 16 MiB, with `GraphQLSubscription`
+  of both integrations. It was 64 MiB with axum. With actix-web there was no limit
+  for a message in parts, which is now refused with the code 1009, and only 16
+  messages wait while a callback runs.
 - A `complete` of the client is not answered with another one. The older protocol
   still answers `stop`.
 - With the older protocol, `keepalive_timeout` sets how often a `ka` message is

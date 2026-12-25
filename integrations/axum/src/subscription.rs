@@ -26,9 +26,9 @@ use graphql_turbo::{
     Data, Executor, Result, Value,
     futures_util::task::{Context, Poll},
     http::{
-        ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, DefaultOnConnInitType,
-        DefaultOnPingType, WebSocketProtocols, WsMessage, default_on_connection_init,
-        default_on_ping,
+        ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS,
+        DefaultOnConnInitType, DefaultOnPingType, RequestOptions, WebSocketProtocols, WsMessage,
+        default_on_connection_init, default_on_ping,
     },
     runtime::TokioTimer,
 };
@@ -64,6 +64,9 @@ where
 }
 
 /// A GraphQL subscription service.
+///
+/// A message can have [`max_json_size`](RequestOptions::max_json_size) bytes, which
+/// comes from the layer [`GraphQLOptions`](crate::GraphQLOptions).
 pub struct GraphQLSubscription<E> {
     executor: E,
 }
@@ -129,11 +132,17 @@ fn upgrade(
             Err(err) => return Ok(err.into_response()),
         };
 
+        let options = parts.extensions.get::<RequestOptions>();
+        let max_size = options
+            .map_or_else(RequestOptions::default, Clone::clone)
+            .max_json_size;
+
         #[cfg(feature = "tracing")]
         let span = Span::current();
 
         let resp = upgrade
             .protocols(ALL_WEBSOCKET_PROTOCOLS)
+            .max_message_size(max_size)
             .on_upgrade(move |stream| {
                 let task = serve(stream, protocol);
                 #[cfg(feature = "tracing")]
@@ -155,6 +164,7 @@ pub struct GraphQLWebSocket<Sink, Stream, E, OnConnInit, OnPing> {
     protocol: GraphQLProtocol,
     keepalive_timeout: Option<Duration>,
     connection_init_timeout: Option<Duration>,
+    max_operations: usize,
 }
 
 impl<S, E>
@@ -199,6 +209,7 @@ where
             protocol,
             keepalive_timeout: None,
             connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
+            max_operations: DEFAULT_MAX_OPERATIONS,
         }
     }
 }
@@ -246,6 +257,7 @@ where
             protocol: self.protocol,
             keepalive_timeout: self.keepalive_timeout,
             connection_init_timeout: self.connection_init_timeout,
+            max_operations: self.max_operations,
         }
     }
 
@@ -273,6 +285,7 @@ where
             protocol: self.protocol,
             keepalive_timeout: self.keepalive_timeout,
             connection_init_timeout: self.connection_init_timeout,
+            max_operations: self.max_operations,
         }
     }
 
@@ -283,6 +296,17 @@ where
     pub fn connection_init_timeout(self, timeout: impl Into<Option<Duration>>) -> Self {
         Self {
             connection_init_timeout: timeout.into(),
+            ..self
+        }
+    }
+
+    /// Sets how many operations a connection has at once. The default is
+    /// [`DEFAULT_MAX_OPERATIONS`], and one more is answered with an `error`
+    /// message.
+    #[must_use]
+    pub fn max_operations(self, max: usize) -> Self {
+        Self {
+            max_operations: max,
             ..self
         }
     }
@@ -316,6 +340,7 @@ where
                 .on_ping(self.on_ping)
                 .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout)
                 .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout)
+                .max_operations(self.max_operations)
         );
         Forward {
             output,

@@ -899,6 +899,8 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 
 - 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `GraphQLWebSocket`（axum）或 `GraphQLSubscription`（actix-web）的 `connection_init_timeout` 更改。
 - 被拒绝的操作以一条 `error` 消息结束，不再是一条 `next` 和一条 `complete`。
+- 一个连接最多同时有 1,000 个操作，用 `max_operations` 更改。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
+- 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。
 - 使用较旧的协议 `graphql-ws` 时，`keepalive_timeout` 是两条 `ka` 消息之间的时间。以前它会关闭客户端没有发送任何内容的连接。
 
 ### 守卫
