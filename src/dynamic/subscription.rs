@@ -320,6 +320,10 @@ async fn run_together(
 /// Each field that waits for a message holds the state of this, so there is nothing in
 /// it that only a message needs.
 // Not an `async fn`, which has its arguments twice: as they came, and as variables.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "the bound says once that the future is `Send`"
+)]
 fn run_field<'a>(
     schema: &'a Schema,
     env: &'a QueryEnv,

@@ -743,7 +743,7 @@ fn read_input_value<'v>(
         InputValue::Variable(name) => {
             return Ok(variable(name, pos)?.map_or(Supplied::Absent, Supplied::Lent));
         }
-        InputValue::Number(number) => return Ok(Supplied::Owned(Value::Number(number.clone()))),
+        InputValue::Number(number) => return Ok(Supplied::Owned(Value::Number(*number))),
         InputValue::Boolean(value) => return Ok(Supplied::Owned(Value::Boolean(*value))),
         _ => {}
     }
@@ -799,7 +799,7 @@ fn resolve_input_value(
     Ok(Some(match value {
         InputValue::Variable(name) => return Ok(variable(name, pos)?.cloned()),
         InputValue::Null => Value::Null,
-        InputValue::Number(value) => Value::Number(value.clone()),
+        InputValue::Number(value) => Value::Number(*value),
         InputValue::String(value) => Value::String(value.clone()),
         InputValue::Boolean(value) => Value::Boolean(*value),
         InputValue::Binary(value) => Value::Binary(value.clone()),

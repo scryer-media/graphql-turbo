@@ -295,7 +295,7 @@ fn create_type_info(
         let more = registry.merged_fields(&[additional_fields]).0;
         registry.join_fields(&mut fields, more.into_iter().collect());
         ObjectBuilder::new(name.clone(), fields)
-            .description(description().map(Into::into))
+            .description(description())
             .shareable(true)
             .rust_typename(rust_typename)
             .build()

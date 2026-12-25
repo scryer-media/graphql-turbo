@@ -110,7 +110,7 @@ impl TypeRef {
 
     /// The type registers itself in code. A function, and not in the constant that has it
     /// in one of its branches, which the compiler would make for the others as well.
-    pub(crate) const fn input_code<T: InputType + ?Sized>() -> Self {
+    pub(crate) const fn input_code<T: InputType>() -> Self {
         Self::new(const { &TypeTable::code(T::create_type_info) })
     }
 

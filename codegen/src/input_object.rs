@@ -329,7 +329,7 @@ fn expand(
         };
         let members = value_fields.chunks(static_desc::MOST_IN_TUPLE);
         let members = Some(quote!([ #([ #(#members)* ])* ]));
-        if let Some(object) = desc.from_library(&crate_name, "__input_object", ident, members) {
+        if let Some(object) = desc.by_library(&crate_name, "__input_object", ident, members) {
             return Ok(Some(object));
         }
     }

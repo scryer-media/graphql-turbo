@@ -868,6 +868,7 @@ impl Asked {
 
     /// Waits for the answers, the last one first, and gives each of them to `take`
     /// with the places of its keys.
+    #[expect(clippy::type_complexity, reason = "the type is used in this one place")]
     fn poll<E>(
         &mut self,
         cx: &mut Context<'_>,

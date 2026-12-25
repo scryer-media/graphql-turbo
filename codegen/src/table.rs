@@ -197,14 +197,14 @@ impl Method<'_> {
             (false, true) => "try_now",
             (false, false) => "now",
         };
-        Ident::new(name, quiet(&self.ident))
+        Ident::new(name, quiet(self.ident))
     }
 
     /// Where the method is, for what is generated. An error about the future of
     /// a resolver, such as that it is not `Send`, is at the expression that makes
     /// it, so that has this span too.
     fn span(&self) -> Span {
-        quiet(&self.ident)
+        quiet(self.ident)
     }
 
     /// Makes a `Call` of a call of the method, which only happens if the guard
@@ -311,7 +311,7 @@ impl Method<'_> {
     }
 
     fn shim(&self) -> Ident {
-        format_ident!("__gql_{}", self.ident.unraw(), span = quiet(&self.ident))
+        format_ident!("__gql_{}", self.ident.unraw(), span = quiet(self.ident))
     }
 }
 

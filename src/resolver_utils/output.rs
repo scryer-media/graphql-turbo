@@ -680,10 +680,7 @@ pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
 #[doc(hidden)]
 pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> Result<Option<T>, Box<ServerError>> {
     let mut argument = Argument::default();
-    let mut value = match ctx.argument(name, &mut argument) {
-        Ok(value) => value,
-        Err(err) => return Err(err),
-    };
+    let mut value = ctx.argument(name, &mut argument)?;
     if argument.is_absent() {
         return Ok(None);
     }
