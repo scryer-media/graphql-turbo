@@ -467,7 +467,9 @@ What a crate that implements the traits of the library itself has to change:
   the message has `<secret>` in its place, and there is no `actual`.
 - `SecretString` and `SecretBox` are secret without the `secret` attribute, also in
   what the extensions `Logger` and `Tracing` write of a document. The validators of
-  strings check a `SecretString`.
+  strings check a `SecretString`, and a `custom` one gets it as a `SecretString`:
+  its `RawValueType` is not `str` any longer. `validators::Text` is an `InputType`
+  and has no `Input`.
 - `validator`, `default`, `default_with`, `process_with` or `secret` on a field of a
   `SimpleObject` that is no input type is an error. Nothing read them there.
 - The validators `minimum`, `maximum` and `multiple_of` check a `BigInt` and a

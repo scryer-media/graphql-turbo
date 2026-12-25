@@ -73,7 +73,7 @@ The `unit` is `BYTES` or `CHARACTERS`.
 
 If the value is inside of the argument, the extensions have the `path` to it, such as `["rows", 2, "name"]`. The error of a `list` validator also has the `index` of the item, unless the type is a set. The `path` beside the `message` is that of the field, as the specification says.
 
-The value of an argument or input field that is marked `secret` is not in the error: `<secret>` stands for it in the message, and there is no `actual`. This holds for all that is inside of it. A `SecretString` or `SecretBox` is secret without the mark. What a `custom` validator says is up to you.
+The value of an argument or input field that is marked `secret` is not in the error: `<secret>` stands for it in the message, and there is no `actual`. This holds for all that is inside of it. A `SecretString` or `SecretBox` is secret without the mark. What a `custom` validator says is up to you. It gets a `SecretString` as it is: `{:?}` of it has no text, and what you make of `expose_secret()` should not be in the error. For a `SecretBox<T>` it gets the `T`.
 
 ## Mistakes in a validator
 

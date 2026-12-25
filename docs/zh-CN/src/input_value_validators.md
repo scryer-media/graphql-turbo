@@ -73,7 +73,7 @@ impl Query {
 
 如果出错的值在参数的内部，扩展中会有指向它的 `path`，例如 `["rows", 2, "name"]`。`list` 校验器的错误还有该成员的 `index`，除非类型是集合。与 `message` 并列的 `path` 则按照规范是字段的路径。
 
-标记为 `secret` 的参数或输入字段，其值不会出现在错误中：消息里以 `<secret>` 代替，并且没有 `actual`。这也适用于它内部的所有值。`SecretString` 和 `SecretBox` 无需标记就是保密的。`custom` 校验器说什么由你决定。
+标记为 `secret` 的参数或输入字段，其值不会出现在错误中：消息里以 `<secret>` 代替，并且没有 `actual`。这也适用于它内部的所有值。`SecretString` 和 `SecretBox` 无需标记就是保密的。`custom` 校验器说什么由你决定。它得到的是 `SecretString` 本身：其 `{:?}` 不含文本，而由 `expose_secret()` 得到的内容不应出现在错误中。对于 `SecretBox<T>`，它得到的是 `T`。
 
 ## 校验器中的错误
 

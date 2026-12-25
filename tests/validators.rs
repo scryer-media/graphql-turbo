@@ -1921,9 +1921,29 @@ mod large_numbers {
 /// Types whose values are secret wherever they are.
 #[cfg(feature = "secrecy")]
 mod secret_types {
-    use secrecy::{SecretBox, SecretString};
+    use secrecy::{ExposeSecret, SecretBox, SecretString};
 
     use super::*;
+
+    /// Says what it can of the value without asking for it.
+    fn has_digit(text: &SecretString) -> Result<(), String> {
+        let is_valid = text.expose_secret().contains(|c: char| c.is_ascii_digit());
+        let refusal = || format!("no digit in {text:?}");
+        is_valid.then_some(()).ok_or_else(refusal)
+    }
+
+    struct NotIn(&'static [&'static str]);
+
+    impl CustomValidator<SecretString> for NotIn {
+        fn check(&self, value: &SecretString) -> Result<(), InputValueError<SecretString>> {
+            match self.0.contains(&value.expose_secret()) {
+                true => {
+                    Err(InputValueError::custom("too common").with_extension("reason", "COMMON"))
+                }
+                false => Ok(()),
+            }
+        }
+    }
 
     #[derive(InputObject)]
     #[allow(dead_code)]
@@ -1948,6 +1968,20 @@ mod secret_types {
             true
         }
 
+        #[allow(unused_variables)]
+        async fn custom(
+            &self,
+            #[graphql(validator(
+                min_length = 4,
+                custom = has_digit,
+                custom = NotIn(&["1234"])
+            ))]
+            text: Option<SecretString>,
+            #[graphql(validator(list, custom = has_digit))] texts: Option<Vec<SecretString>>,
+        ) -> bool {
+            true
+        }
+
         #[cfg(feature = "regex")]
         #[allow(unused_variables)]
         async fn pattern(
@@ -1965,6 +1999,7 @@ mod secret_types {
             r#"{ check(text: "abcde") }"#,
             "{ check(pin: 1234, pins: [1, 2]) }",
             r#"{ check(login: { password: "long enough" }) }"#,
+            r#"{ custom(text: "12345", texts: ["a1"]) }"#,
         ] {
             assert_eq!(schema.execute(query).await.errors, [], "{query}");
         }
@@ -1988,6 +2023,21 @@ mod secret_types {
                 r#"{ check(login: { password: "short" }) }"#,
                 r#"Failed to parse "String": the chars length is <secret>, must be greater than or equal to 8 (occurred while parsing "Login")"#,
                 value!({ "code": "VALUE_TOO_SHORT", "limit": 8, "unit": "CHARACTERS", "path": ["password"] }),
+            ),
+            (
+                r#"{ custom(text: "abcd") }"#,
+                r#"Failed to parse "String": no digit in SecretBox<str>([REDACTED])"#,
+                value!({ "code": "BAD_USER_INPUT" }),
+            ),
+            (
+                r#"{ custom(text: "1234") }"#,
+                r#"Failed to parse "String": too common"#,
+                value!({ "code": "BAD_USER_INPUT", "reason": "COMMON" }),
+            ),
+            (
+                r#"{ custom(texts: ["1", "b"]) }"#,
+                r#"Failed to parse "String": no digit in SecretBox<str>([REDACTED])"#,
+                value!({ "code": "BAD_USER_INPUT", "index": 1, "path": [1] }),
             ),
             #[cfg(feature = "regex")]
             (
