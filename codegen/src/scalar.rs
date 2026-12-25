@@ -79,7 +79,6 @@ pub fn generate(
     if mode == Mode::SchemaOnly {
         return Ok(
             code! {[generic, crate_name, self_ty, where_clause, gql_typename, desc, visible, inaccessible, specified_by_url, registered; tags, directives, requires_scopes]
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #generic #crate_name::InputType for #self_ty #where_clause {
                     type RawValueType = Self;
 
@@ -125,7 +124,6 @@ pub fn generate(
     }
 
     let expanded = code! {[generic, crate_name, self_ty, where_clause, gql_typename, qualified, registered, desc, visible, inaccessible, specified_by_url; tags, directives, requires_scopes]
-        #[allow(clippy::all, clippy::pedantic)]
         impl #generic #crate_name::InputType for #self_ty #where_clause {
             type RawValueType = Self;
 
@@ -163,7 +161,6 @@ pub fn generate(
             }
         }
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #generic #crate_name::OutputType for #self_ty #where_clause {
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #gql_typename
@@ -188,7 +185,6 @@ pub fn generate(
 
         }
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #generic #crate_name::resolver_utils::Output for #self_ty #where_clause {
             fn view(&self) -> #crate_name::resolver_utils::View<'_> {
                 #crate_name::ScalarType::scalar_view(self)

@@ -61,9 +61,6 @@ pub fn generate(
         && !subscription_args.use_type_description)
         .then(Vec::new);
 
-    if mode == Mode::SchemaOnly {
-        schema_only::allow_unused(&mut item_impl.attrs);
-    }
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: SubscriptionField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
@@ -299,7 +296,6 @@ pub fn generate(
         }
     });
     let expanded = code! {[generics, crate_name, self_ty, where_clause, type_info, subscribe]
-        #[allow(clippy::all, clippy::pedantic)]
         impl #generics #crate_name::SubscriptionType for #self_ty #where_clause {
             #type_info
 

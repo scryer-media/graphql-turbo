@@ -835,11 +835,8 @@ impl TypeTable {
 #[macro_export]
 macro_rules! __object {
     ($ty:ident $name:literal $description:literal $texts:literal $types:tt $($kind:expr)?) => {
-        #[allow(clippy::all, clippy::pedantic)]
         impl $crate::resolver_utils::Output for $ty {}
-        #[allow(clippy::all, clippy::pedantic)]
         impl $crate::ObjectType for $ty {}
-        #[allow(clippy::all, clippy::pedantic)]
         impl $crate::OutputType for $ty {
             const TYPE_REF: $crate::registry::TypeRef = {
                 static TABLE: $crate::registry::TypeTable = $crate::__table!(
@@ -859,7 +856,6 @@ macro_rules! __input_object {
         $ty:ident $name:literal $description:literal $texts:literal $types:tt
         [$($field:ident)*] $($kind:expr)?
     ) => {
-        #[allow(clippy::all, clippy::pedantic)]
         impl $crate::InputType for $ty {
             type RawValueType = Self;
 

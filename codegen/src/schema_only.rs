@@ -3,11 +3,11 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    Attribute, FnArg, GenericArgument, ImplItemFn, PathArguments, ReturnType, Type, TypeParamBound,
+    FnArg, GenericArgument, ImplItemFn, PathArguments, ReturnType, Type, TypeParamBound,
     parse_quote, punctuated::Punctuated,
 };
 
-use crate::utils::quiet_method;
+use crate::utils::quiet_signature;
 
 /// Attributes that say something about a method and do not look into it. Another one,
 /// such as `#[instrument]`, may need the body or the type that are gone.
@@ -52,7 +52,7 @@ pub fn empty(crate_name: &syn::Path, method: &mut ImplItemFn) {
     };
     method.block = parse_quote!({ #value });
     // It does not use what it is given, and nothing may call it.
-    quiet_method(method);
+    quiet_signature(method);
     for input in &mut method.sig.inputs {
         if let FnArg::Typed(input) = input {
             input.pat = parse_quote!(_);
@@ -63,12 +63,6 @@ pub fn empty(crate_name: &syn::Path, method: &mut ImplItemFn) {
             .iter()
             .any(|kept| attr.path().is_ident(kept))
     });
-}
-
-/// Keeps Clippy from saying something about what is left of the resolvers. Once for all
-/// of them, since there may be many.
-pub fn allow_unused(attrs: &mut Vec<Attribute>) {
-    attrs.push(parse_quote!(#[allow(clippy::all, clippy::pedantic)]));
 }
 
 /// The body of a function that cannot return an error.

@@ -112,7 +112,6 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
         // A default may be written as what is inside, and is shown in the schema.
         return Ok(
             code! {[impl_generics, crate_name, ident, ty_generics, where_clause, inner_ty, outermost, type_name, create_type_info]
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics #crate_name::ScalarType for #ident #ty_generics #where_clause {
                     fn parse(_: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
                         #crate_name::resolver_utils::schema_only_input()
@@ -136,7 +135,6 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                     }
                 }
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics #crate_name::InputType for #ident #ty_generics #where_clause {
                     type RawValueType = <#inner_ty as #crate_name::InputType>::RawValueType;
 
@@ -170,7 +168,6 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
     }
 
     let expanded = code! {[impl_generics, crate_name, ident, ty_generics, where_clause, inner_ty, parse, check, outermost, renamed, renamed_returned, type_name, create_type_info]
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::ScalarType for #ident #ty_generics #where_clause {
             fn parse(value: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
                 <#inner_ty as #crate_name::ScalarType>::#parse(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
@@ -221,14 +218,12 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
             }
         }
 
-        #[allow(clippy::from_over_into)]
         impl #impl_generics ::std::convert::Into<#inner_ty> for #ident #ty_generics #where_clause {
             fn into(self) -> #inner_ty {
                 self.0
             }
         }
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::InputType for #ident #ty_generics #where_clause {
             type RawValueType = <#inner_ty as #crate_name::InputType>::RawValueType;
 
@@ -253,7 +248,6 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
             }
         }
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #type_name
@@ -265,7 +259,6 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
 
         }
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
             fn view(&self) -> #crate_name::resolver_utils::View<'_> {
                 #crate_name::ScalarType::scalar_view(self)

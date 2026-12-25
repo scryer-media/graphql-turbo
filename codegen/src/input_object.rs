@@ -500,7 +500,6 @@ fn expand(
         code! {[table, impl_generics, crate_name, ident, ty_generics, where_clause, type_info, read, to_value]
             #table
 
-            #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::InputType for #ident #ty_generics #where_clause {
                 type RawValueType = Self;
 
@@ -556,7 +555,6 @@ fn expand(
         code.push(code! {[table, impl_generics, ident, ty_generics, where_clause, create, crate_name, to_value_body]
             #table
 
-            #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #ident #ty_generics #where_clause {
                 #create
 
@@ -591,7 +589,6 @@ fn expand(
             });
 
             let expanded = code! {[def_bounds, crate_name, concrete_type, type_info, read, lazily]
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::InputType for #concrete_type {
                     type RawValueType = Self;
 

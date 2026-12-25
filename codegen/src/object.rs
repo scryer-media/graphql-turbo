@@ -68,9 +68,6 @@ pub fn generate(
 
     add_derived(&crate_name, self_ty, &mut item_impl.items)?;
 
-    if mode == Mode::SchemaOnly {
-        schema_only::allow_unused(&mut item_impl.attrs);
-    }
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let method_args: args::ObjectField =
@@ -363,7 +360,6 @@ pub fn generate(
 
                 #impls
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics #crate_name::OutputType for #self_ty #where_clause {
                     #type_info
                 }

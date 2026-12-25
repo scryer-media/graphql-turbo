@@ -144,7 +144,6 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     let expanded = code! {[impls, impl_generics, crate_name, ident, ty_generics, where_clause, type_info]
         #impls
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
             #type_info
         }

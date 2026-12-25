@@ -3217,11 +3217,8 @@ macro_rules! __held_object {
         $ty:ident $count:literal $name:literal $description:literal $texts:literal
         [$($places:ident $($field:ident)*);+] $($more:expr)?
     ) => {
-        #[allow(clippy::all, clippy::pedantic)]
         impl $crate::ObjectType for $ty {}
-        #[allow(clippy::all, clippy::pedantic)]
         impl $crate::OutputType for $ty {}
-        #[allow(clippy::all, clippy::pedantic)]
         $(#[$allow])?
         impl $crate::resolver_utils::Output for $ty {
             const HELD: $crate::resolver_utils::Shows<Self> = {
@@ -3515,7 +3512,6 @@ macro_rules! __read_object {
         [$($places:ident $($field:ident)*);+] [$([$($slot:tt)+]($($options:tt)+))*]
         [$($more_places:ident $($skipped:ident)*);+] $($more:expr)?
     ) => {
-        #[allow(clippy::all, clippy::pedantic)]
         $(#[$allow])?
         impl $crate::InputType for $ty {
             type RawValueType = Self;
@@ -3560,7 +3556,6 @@ macro_rules! __read_object {
                 unsafe { $crate::resolver_utils::Reads::object(&__GQL_TABLE) }
             };
         }
-        #[allow(clippy::all, clippy::pedantic)]
         impl $crate::InputObjectType for $ty {}
     };
 }

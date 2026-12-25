@@ -45,9 +45,6 @@ pub fn generate(
 
     add_derived(&crate_name, self_ty, &mut item_impl.items)?;
 
-    if mode == Mode::SchemaOnly {
-        schema_only::allow_unused(&mut item_impl.attrs);
-    }
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: args::ObjectField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
@@ -97,7 +94,6 @@ pub fn generate(
     let expanded = code! {[shims, generics, crate_name, self_ty, where_clause, field_list, table_entries, slots]
         #shims
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #generics #crate_name::ComplexObject for #self_ty #where_clause {
             #field_list
 

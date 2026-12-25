@@ -315,7 +315,6 @@ fn expand(
     let own_getters = |getters: &[TokenStream]| {
         (!getters.is_empty()).then(|| {
             code! {[impl_generics, ident, ty_generics, where_clause; getters]
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics #ident #ty_generics #where_clause {
                     #(#getters)*
                 }
@@ -523,7 +522,6 @@ fn expand(
 
             #impls
 
-            #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
                 #type_info
             }
@@ -654,7 +652,6 @@ fn expand(
             let expanded = code! {[impls, def_bounds, crate_name, concrete_type, type_info]
                 #impls
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
                     #type_info
                 }

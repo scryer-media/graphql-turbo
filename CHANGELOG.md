@@ -156,8 +156,8 @@ Changes made to that work since are listed in the sections below.
   methods, which they do not change. Ten blocks of 30 methods with 15 lines each are
   expanded in about 0.09 s, and took 0.45 s.
 - What the macros generate compiles in a crate that forbids lints of rustc such as
-  `missing_docs`, `non_snake_case`, `unreachable_code` or `unused_variables`: it no
-  longer allows any of them.
+  `missing_docs`, `non_snake_case`, `unreachable_code` or `unused_variables`, or
+  `clippy::all`: it no longer allows any of them.
 - An attribute of a derive macro that had no effect is an error where it is:
   `rename_args` on a `SimpleObject`, `input_name` on a type that is no input object
   as well, `validator`, `default` and others on the field of an object, and `key` on a

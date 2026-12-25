@@ -356,7 +356,6 @@ fn expand(
     };
 
     let expanded = code! {[crate_name, ident, name, type_info, input, output_info, output, into_value, remote_conversion, display; enum_names, enum_items]
-        #[allow(clippy::all, clippy::pedantic)]
         impl #crate_name::resolver_utils::EnumType for #ident {
             const NAMES: &'static [&'static ::std::primitive::str] = &[ #(#enum_names),* ];
             const VALUES: &'static [Self] = &[ #(#ident::#enum_items),* ];
@@ -364,7 +363,6 @@ fn expand(
             #name
         }
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #crate_name::InputType for #ident {
             type RawValueType = Self;
 

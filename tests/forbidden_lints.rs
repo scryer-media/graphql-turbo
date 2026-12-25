@@ -15,6 +15,7 @@
     unused_qualifications,
     unused_variables
 )]
+#![forbid(clippy::all)]
 // What only resolvers use is not used without them.
 #![cfg_attr(feature = "resolvers", forbid(dead_code, unused_imports))]
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code, unused_imports))]

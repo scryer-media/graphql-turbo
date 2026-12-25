@@ -151,7 +151,6 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             type_into_impls.push(code! {[assertion, impl_generics, p, ident, ty_generics, where_clause, enum_name]
                 #assertion
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics ::std::convert::From<#p> for #ident #ty_generics #where_clause {
                     fn from(obj: #p) -> Self {
                         #ident::#enum_name(obj)
@@ -336,7 +335,6 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
     }
     let methods = (!methods.is_empty()).then(|| {
         code! {[impl_generics, ident, ty_generics, where_clause; methods]
-            #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #ident #ty_generics #where_clause {
                 #(#methods)*
             }
@@ -348,12 +346,10 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
 
         #methods
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
             #view
         }
 
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
             #type_ref
 

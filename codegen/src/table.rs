@@ -907,7 +907,6 @@ impl Table {
         let shims = (!shims.is_empty()).then(|| {
             code! {[header, where_clause; shims]
                 #[doc(hidden)]
-                #[allow(clippy::all, clippy::pedantic)]
                 #header #where_clause {
                     #(#shims)*
                 }
@@ -915,7 +914,6 @@ impl Table {
         });
         let outer = (!outer.is_empty()).then(|| {
             code! {[header, where_clause; outer]
-                #[allow(clippy::all, clippy::pedantic)]
                 #header #where_clause {
                     #(#outer)*
                 }
@@ -1136,7 +1134,6 @@ impl ObjectImpl<'_> {
         } = self;
         if table.mode == Mode::SchemaOnly {
             return code! {[generics, crate_name, ty, where_clause]
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {}
 
                 impl #generics #crate_name::ObjectType for #ty #where_clause {}
@@ -1171,7 +1168,6 @@ impl ObjectImpl<'_> {
             quote!(#crate_name::resolver_utils::object)
         };
         code! {[generics, crate_name, ty, where_clause, entries, slots, methods, view]
-            #[allow(clippy::all, clippy::pedantic)]
             impl #generics #crate_name::resolver_utils::ContainerType for #ty #where_clause {
                 fn table(&self) -> &'static #crate_name::resolver_utils::ObjectTable {
                     const { #entries }

@@ -94,7 +94,6 @@ pub fn generate(
         }
     });
     let expanded = code! {[impl_generics, crate_name, ident, ty_generics, where_clause, type_info; members]
-        #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::SubscriptionType for #ident #ty_generics #where_clause {
             #type_info
 

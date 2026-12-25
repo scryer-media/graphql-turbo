@@ -289,7 +289,6 @@ fn expand(
         let read = read(quote!(Self::__internal_parse(__gql_input)));
 
         code.push(code! {[impl_generics, ident, ty_generics, where_clause, crate_name, desc, visible, inaccessible, internal_parse; schema_fields, tags, directives, put_fields]
-            #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #ident #ty_generics #where_clause {
                 fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
@@ -333,7 +332,6 @@ fn expand(
             };
 
             let expanded = code! {[def_bounds, crate_name, concrete_type, gql_typename, read, lazily]
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::InputType for #concrete_type {
                     type RawValueType = Self;
 

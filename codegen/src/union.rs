@@ -118,7 +118,6 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
             type_into_impls.push(code! {[assertion, impl_generics, ty, ident, ty_generics, where_clause, enum_name]
                 #assertion
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics ::std::convert::From<#ty> for #ident #ty_generics #where_clause {
                     fn from(obj: #ty) -> Self {
                         #ident::#enum_name(obj)
@@ -271,12 +270,10 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
         code! {[impl_generics, crate_name, ident, ty_generics, where_clause, view, type_info; type_into_impls]
             #(#type_into_impls)*
 
-            #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
                 #view
             }
 
-            #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
                 #type_info
             }
@@ -365,12 +362,10 @@ fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> 
             let type_ref = type_ref(&lazy_types);
 
             let expanded = code! {[def_bounds, crate_name, concrete_type, view, type_ref, gql_typename, desc, visible, inaccessible; registry_types, possible_types, tags]
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::resolver_utils::Output for #concrete_type {
                     #view
                 }
 
-                #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
                     #type_ref
 
