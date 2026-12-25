@@ -1532,6 +1532,46 @@ mod secrets {
         }
     }
 
+    /// Here the fields of an object are secret, and not the argument. What is wrong
+    /// is found before the object is read.
+    #[tokio::test]
+    async fn an_invalid_value_of_a_field_is_not_in_the_error() {
+        #[derive(InputObject)]
+        #[allow(dead_code)]
+        struct Person {
+            #[graphql(secret)]
+            born: Option<Date>,
+            #[graphql(secret)]
+            color: Option<Color>,
+            seen: Option<Date>,
+        }
+
+        struct Query;
+
+        #[Object]
+        impl Query {
+            async fn add(&self, #[allow(unused_variables)] person: Person) -> bool {
+                true
+            }
+        }
+
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        for (field, is_secret) in [("born", true), ("color", true), ("seen", false)] {
+            let word = if field == "color" { "PINK" } else { "\"PINK\"" };
+            let literal = Request::new(format!("{{ add(person: {{ {field}: {word} }}) }}"));
+            let variable = Request::new("query($person: Person!) { add(person: $person) }")
+                .variables(Variables::from_value(
+                    value!({ "person": { (field): "PINK" } }),
+                ));
+            for request in [literal, variable] {
+                let errors = schema.execute(request).await.errors;
+                let message = &errors.first().expect("an error").message;
+                assert_eq!(message.contains("PINK"), !is_secret, "{message}");
+                assert_eq!(message.contains("<secret>"), is_secret, "{message}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn the_value_is_not_in_the_error() {
         let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();

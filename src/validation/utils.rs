@@ -372,8 +372,11 @@ pub(crate) fn is_valid_input_value(
                         let reason = is_valid_input_value(
                             registry, variables, values, &field.ty, value, path_node,
                         );
-                        if reason.is_some() {
-                            return reason;
+                        if let Some(mut invalid) = reason {
+                            if field.is_secret {
+                                invalid.hide_value();
+                            }
+                            return Some(invalid);
                         }
                     }
                     let missing = input_fields.values().find(|field| {
