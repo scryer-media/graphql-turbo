@@ -10,8 +10,8 @@ use crate::{
     entry::{InputMap, InputObject, InputValue},
     static_desc,
     utils::{
-        GeneratorResult, gen_directive_calls, generate_default, get_crate_path, get_rustdoc,
-        refuse, some_text, texts, type_name_of, visible_fn,
+        GeneratorResult, default_text, gen_directive_calls, generate_default, get_crate_path,
+        get_rustdoc, refuse, some_text, texts, type_name_of, visible_fn,
     },
 };
 
@@ -157,6 +157,7 @@ fn expand(
         let value = InputValue {
             name: &name,
             default: generate_default(&field.default, &field.default_with, ty)?,
+            default_text: default_text(&field.default, ty),
             deprecation: &field.deprecation,
             visible: &field.visible,
             inaccessible: field.inaccessible,

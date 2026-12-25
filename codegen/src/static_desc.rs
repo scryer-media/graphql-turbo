@@ -187,6 +187,7 @@ pub fn input_value(
     let InputValue {
         name,
         default,
+        default_text,
         deprecation: dep,
         visible: vis,
         inaccessible,
@@ -200,8 +201,7 @@ pub fn input_value(
             if mentions_self(value) {
                 return None;
             }
-            let text = value.to_string();
-            if text.parse::<i32>().is_ok() {
+            if let Some(text) = default_text {
                 quote!(::std::option::Option::Some(#crate_name::registry::DefaultValue::Text(#text)))
             } else {
                 quote! {

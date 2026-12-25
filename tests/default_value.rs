@@ -200,3 +200,91 @@ pub async fn test_default_value_of_omitted_variable() {
         .await;
     assert_eq!(response.errors[0].message, "Query is too complex.");
 }
+
+/// A default that is a literal goes into the schema as it is written. The
+/// library makes the text of one that is an expression.
+#[tokio::test]
+pub async fn test_literal_default_in_schema() {
+    struct Literal;
+
+    #[Object(name = "Query")]
+    impl Literal {
+        async fn plain(&self, #[graphql(default = "it's a_b, 1/2")] text: String) -> String {
+            text
+        }
+
+        async fn escaped(&self, #[graphql(default = "\"é\\\n\u{7f}")] text: String) -> String {
+            text
+        }
+
+        async fn empty(&self, #[graphql(default = "")] text: String) -> String {
+            text
+        }
+
+        async fn flag(&self, #[graphql(default = true)] flag: bool) -> bool {
+            flag
+        }
+
+        async fn number(&self, #[graphql(default = -3)] number: i64) -> i64 {
+            number
+        }
+
+        async fn float(&self, #[graphql(default = 3)] number: f64) -> f64 {
+            number
+        }
+    }
+
+    struct Expression;
+
+    #[Object(name = "Query")]
+    impl Expression {
+        async fn plain(
+            &self,
+            #[graphql(default_with = r#""it's a_b, 1/2".to_owned()"#)] text: String,
+        ) -> String {
+            text
+        }
+
+        async fn escaped(
+            &self,
+            #[graphql(default_with = r#""\"é\\\n\u{7f}".to_owned()"#)] text: String,
+        ) -> String {
+            text
+        }
+
+        async fn empty(&self, #[graphql(default_with = "String::new()")] text: String) -> String {
+            text
+        }
+
+        async fn flag(&self, #[graphql(default_with = "!false")] flag: bool) -> bool {
+            flag
+        }
+
+        async fn number(&self, #[graphql(default_with = "-(1 + 2)")] number: i64) -> i64 {
+            number
+        }
+
+        async fn float(&self, #[graphql(default_with = "1.0 + 2.0")] number: f64) -> f64 {
+            number
+        }
+    }
+
+    let literal = Schema::new(Literal, EmptyMutation, EmptySubscription).unwrap();
+    let expression = Schema::new(Expression, EmptyMutation, EmptySubscription).unwrap();
+    assert_eq!(literal.sdl(), expression.sdl());
+    assert!(
+        literal
+            .sdl()
+            .contains(r#"plain(text: String! = "it's a_b, 1/2")"#)
+    );
+
+    let query = "{ plain escaped empty flag number float }";
+    let expected = value!({
+        "plain": "it's a_b, 1/2", "escaped": "\"é\\\n\u{7f}", "empty": "",
+        "flag": true, "number": -3, "float": 3.0,
+    });
+    assert_eq!(
+        literal.execute(query).await.into_result().unwrap().data,
+        expected
+    );
+}

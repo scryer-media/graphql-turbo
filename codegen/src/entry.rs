@@ -83,6 +83,8 @@ pub enum InputMap {
 pub struct InputValue<'a> {
     pub name: &'a str,
     pub default: Option<TokenStream>,
+    /// The same as the schema has it, if that is known here.
+    pub default_text: Option<String>,
     pub deprecation: &'a Deprecation,
     pub visible: &'a Option<Visible>,
     pub inaccessible: bool,
