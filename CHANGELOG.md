@@ -181,6 +181,12 @@ follows the specification now:
 - A nullable variable may be used for a non-null argument or input field that has
   a default, and a `[T]!` for a `[T]`. A nullable variable whose default is null
   may not be used where null does not fit.
+- Fields with one name in a response are checked as `FieldsInSetCanBeMerged`
+  says. Refused now, where one was picked before: different fields or arguments
+  if only one of the two is under a type condition, or if they are in the
+  selections of two fields that are merged; and fields of different objects that
+  return other scalars, enums, lists or nullabilities, such as `Int` and `Int!`.
+  A document whose selections are merged in millions of combinations is refused.
 
 ### Parser
 

@@ -106,6 +106,15 @@ impl<'a> VisitorContext<'a> {
         self.type_stack.last().copied().flatten()
     }
 
+    pub(crate) fn root_type(&self, ty: OperationType) -> Option<&'a registry::MetaType> {
+        let name = match ty {
+            OperationType::Query => Some(&self.registry.query_type),
+            OperationType::Mutation => self.registry.mutation_type.as_ref(),
+            OperationType::Subscription => self.registry.subscription_type.as_ref(),
+        };
+        name.map(|name| &self.registry.types[name])
+    }
+
     pub(crate) fn is_known_fragment(&self, name: &str) -> bool {
         self.fragments.contains_key(name)
     }
@@ -587,13 +596,8 @@ fn visit_operation_definition<'a, V: Visitor<'a>>(
 ) {
     ctx.operations += 1;
     v.enter_operation_definition(ctx, name, operation);
-    let root_name = match &operation.node.ty {
-        OperationType::Query => Some(&*ctx.registry.query_type),
-        OperationType::Mutation => ctx.registry.mutation_type.as_deref(),
-        OperationType::Subscription => ctx.registry.subscription_type.as_deref(),
-    };
-    if let Some(root_name) = root_name {
-        ctx.with_type(Some(&ctx.registry.types[root_name]), |ctx| {
+    if let Some(root_type) = ctx.root_type(operation.node.ty) {
+        ctx.with_type(Some(root_type), |ctx| {
             visit_variable_definitions(v, ctx, &operation.node.variable_definitions);
             visit_directives(v, ctx, &operation.node.directives);
             visit_selection_set(v, ctx, &operation.node.selection_set);
