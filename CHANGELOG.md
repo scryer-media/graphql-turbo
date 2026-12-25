@@ -224,17 +224,14 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Memory
 
-<<<<<<< HEAD
 - The futures of resolvers no longer take an allocation each. A thread keeps the
   memory of those that are gone for the next ones of about the same size, 4 KiB at
   most, until it ends. A future that waits long holds nothing but its own memory. A
   field whose resolver waits takes a third fewer instructions.
-=======
 - The dates and times of `time` and `jiff` that a resolver returns are written
   into the response without a `String` for each, as those of `chrono` are. A
   `jiff::Zoned` and a `jiff::Span` still take one when a resolver returns them,
   and none in a field without a resolver.
->>>>>>> feature/scaffold
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
