@@ -25,9 +25,68 @@ env:
 # test of `xtask` fails if a part has no job here. There are 32 jobs at once, and
 # `ci-complete` after them.
 #
+# A pull request that changes only files that no check reads takes the quick
+# path: `changes` finds that out, `hygiene` runs, the other jobs are skipped, and
+# `ci-complete` passes.
+#
 # A cache is written by a run on `main` only, and read by every run: what a pull
 # request builds would be read by that pull request alone.
 jobs:
+  # Whether the checks have something to check. They do, unless the run is for a
+  # pull request and every file it changes is one of those named here: files that
+  # no crate compiles, no test reads and no check builds. The book under `docs/`,
+  # the Markdown under `src/docs` and `tests/`, `extras/README.md` and the
+  # workflows are not among them. A file that is renamed counts under both names.
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.files.outputs.full }}
+    steps:
+      # The commit of a pull request's run is the merge into its base, so its first
+      # parent is the base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: files
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+
+          UNCHECKED = {
+              "AGENTS.md",
+              "ARCHITECTURE.md",
+              "CHANGELOG.md",
+              "README.md",
+              "SECURITY.md",
+              "integrations/README.md",
+              "integrations/axum/README.md",
+              ".github/FUNDING.yml",
+          }
+          UNCHECKED_FOLDERS = (".github/ISSUE_TEMPLATE/",)
+
+          full = True
+          if os.environ["EVENT"] == "pull_request":
+              listed = subprocess.run(
+                  ["git", "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD"],
+                  check=True, capture_output=True, text=True,
+              ).stdout
+              files = [name for name in listed.split("\0") if name]
+              for name in files:
+                  print(name)
+              full = not files or any(
+                  name not in UNCHECKED and not name.startswith(UNCHECKED_FOLDERS)
+                  for name in files
+              )
+          print("full:", full)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("full=" + ("true" if full else "false") + "\n")
+          PY
+
   hygiene:
     name: hygiene
     runs-on: ubuntu-24.04
@@ -43,6 +102,8 @@ jobs:
 
   fmt:
     name: fmt
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -57,6 +118,8 @@ jobs:
 
   clippy:
     name: clippy
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -75,6 +138,8 @@ jobs:
 
   build:
     name: ${{ matrix.run }}
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -101,6 +166,8 @@ jobs:
 
   test:
     name: ${{ matrix.run }}
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -141,6 +208,8 @@ jobs:
   # Cargo.toml allows.
   msrv:
     name: msrv
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -166,6 +235,8 @@ jobs:
   # needs neither an SDK, a Mac nor a compiler for another machine.
   targets:
     name: ${{ matrix.run }}
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -194,6 +265,8 @@ jobs:
   # the names of the tests, and runs them side by side with cargo-nextest.
   miri:
     name: ${{ matrix.run }}
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -233,6 +306,8 @@ jobs:
 
   bench:
     name: bench
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -250,6 +325,8 @@ jobs:
 
   docs-examples:
     name: docs:examples
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -267,6 +344,8 @@ jobs:
 
   docs-site:
     name: docs:site
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -285,14 +364,26 @@ jobs:
 
   # The one check that `main` requires. It runs whatever became of the others, and
   # passes only when every one of them did: a job that failed, was cancelled or
-  # was skipped fails it.
+  # was skipped fails it. On the quick path, `changes` and `hygiene` have to pass
+  # and every other job has to be skipped, and nothing else passes it: not a
+  # job that was cancelled, nor `changes` without an answer.
   ci-complete:
     name: ci-complete
     if: always()
-    needs: [hygiene, fmt, clippy, build, test, msrv, targets, miri, bench, docs-examples, docs-site]
+    needs: [changes, hygiene, fmt, clippy, build, test, msrv, targets, miri, bench, docs-examples, docs-site]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
           RESULTS: ${{ toJSON(needs) }}
-        run: python3 -c 'import json, os; assert all(j["result"] == "success" for j in json.loads(os.environ["RESULTS"]).values()), os.environ["RESULTS"]'
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          jobs = json.loads(os.environ["RESULTS"])
+          full = (jobs["changes"].get("outputs") or {}).get("full")
+          assert full in ("true", "false"), os.environ["RESULTS"]
+          for name, job in jobs.items():
+              wanted = "success" if full == "true" or name in ("changes", "hygiene") else "skipped"
+              assert job["result"] == wanted, (name, os.environ["RESULTS"])
+          PY
