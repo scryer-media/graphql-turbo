@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What a static schema has with attributes, on the types of a dynamic one.
 
 #![cfg(feature = "dynamic-schema")]

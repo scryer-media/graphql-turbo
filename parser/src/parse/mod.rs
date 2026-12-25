@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A recursive-descent parser. It reads a document once, front to back.
 //!
 //! What both kinds of documents have is here, the rest in a module for each.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! An error in an item or a field that may be null stays there.
 #![cfg(feature = "resolvers")]
 use std::sync::Arc;

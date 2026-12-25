@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use super::{Directive, checks::Steps, directive::to_meta_directive_invocation, insert};
 use crate::hash::IndexMap;
 use crate::{

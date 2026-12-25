@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! `304 Not Modified` for a client that has the response already.
 
 #[cfg(not(feature = "persisted-queries"))]

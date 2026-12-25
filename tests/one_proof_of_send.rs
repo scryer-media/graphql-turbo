@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The futures of an object have one proof that they are `Send`. These are the shapes
 //! that methods come in, and what they return has to come out.
 #![cfg(feature = "resolvers")]

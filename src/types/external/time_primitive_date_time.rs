@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use time::PrimitiveDateTime;
 #[allow(deprecated, reason = "see `PRIMITIVE_DATE_TIME_FORMAT`")]
 use time::format_description::{Component, FormatItem, modifier};

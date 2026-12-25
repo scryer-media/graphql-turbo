@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A parser for GraphQL. Used in the [`graphql-turbo`](https://crates.io/crates/graphql-turbo)
 //! crate.
 //!

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Reads structs from the members of an object, and newtypes from what they hold.
 //!
 //! The derive macros of serde would do this too. They bring `syn`, which all of a

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The scalar `DateTime`: RFC 3339 both ways, as its specification has it.
 
 #![cfg(feature = "resolvers")]

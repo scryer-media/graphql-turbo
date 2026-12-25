@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! How much stack a query as deep as the default limit takes. A thread of a server has
 //! 2 MiB most often, and a build without optimizations takes several times what one with
 //! them does. A test in here that takes more than its thread has ends the process.

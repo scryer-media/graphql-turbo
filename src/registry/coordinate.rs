@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What names one element of a schema, section 2.14 of the specification.
 
 use std::fmt::{self, Display, Formatter, Write};

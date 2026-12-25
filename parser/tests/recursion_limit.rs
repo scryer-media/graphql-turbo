@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use graphql_turbo_parser::*;
 
 /// The error of the nesting that is one too deep, at a column of the only line.

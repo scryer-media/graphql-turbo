@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use super::{MetaField, MetaInputValue, MetaType, MetaTypeName, Registry, SchemaError, Text};
 use crate::{by_name::sort_map, hash::IndexMap};
 

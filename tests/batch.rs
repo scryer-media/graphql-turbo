@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Resolvers with `#[graphql(batch)]`, which answer a field for many objects at
 //! once. Most tests run a query against such a schema and against the same one
 //! with plain resolvers: nobody who asks can tell them apart.

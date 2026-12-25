@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What the compiler says of the mistakes that are easy to make.
 //!
 //! Each file in `cases` has one mistake, and a text next to it has what has to be said:

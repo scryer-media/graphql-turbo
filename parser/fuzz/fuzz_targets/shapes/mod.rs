@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A schema with each shape of an input, and resolvers that return, fail and wait.
 
 use std::{

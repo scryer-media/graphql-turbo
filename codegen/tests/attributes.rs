@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What the macros say about arguments that they cannot read.
 
 use graphql_turbo_codegen::{MacroKind, Mode, expand};

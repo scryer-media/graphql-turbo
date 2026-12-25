@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What waits comes back in every order, and the executor is only asked again when
 //! it was woken: nothing is forgotten, and no resolver is called twice.
 #![cfg(feature = "resolvers")]

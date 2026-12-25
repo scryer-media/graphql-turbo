@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! graphql-turbo integration with Actix-web
 //!
 //! Subscriptions over WebSockets need the `ws` feature.

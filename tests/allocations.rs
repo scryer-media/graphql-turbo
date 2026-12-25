@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! How often the library allocates while it builds a schema and while it
 //! answers a request. On its own, since it counts every allocation of a thread.
 

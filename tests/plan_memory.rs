@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What a schema keeps of the queries it has seen, for queries that are made to
 //! take a lot. On its own, since it counts every allocation of the process.
 

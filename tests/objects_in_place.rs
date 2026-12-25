@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Objects that resolvers return are written into the object around them when
 //! nothing in them has to wait. The answer is the same, and each resolver runs
 //! once.

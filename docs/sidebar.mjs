@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 // The order of the pages. Each has its name in English, its name in Chinese, and the name
 // of its file in `src/content/docs/`.
 

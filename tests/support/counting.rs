@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! An allocator that counts what each thread asks it for.
 //!
 //! A test or bench that includes this module has it as its allocator.

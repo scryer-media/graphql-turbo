@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 #![no_main]
 //! The first byte picks between a file with any content in a request that is
 //! right otherwise, and a body that is anything. The second one is how many bytes

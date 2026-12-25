@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use actix_http::Method;
 use actix_web::{App, dev::Service, guard, test, web, web::Data};
 use graphql_turbo::*;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! `Int` is a signed integer of 32 bits, whatever the Rust type is, unless the
 //! schema says that it is what the type is.
 

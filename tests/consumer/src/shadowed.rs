@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 /// Has types and modules with the names of those that code usually finds without a
 /// path, and nothing else.
 #[allow(non_camel_case_types)]

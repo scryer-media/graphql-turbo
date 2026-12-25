@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What the operations and fragments of a document use.
 //!
 //! Several rules follow the fragments from an operation, and have to know which

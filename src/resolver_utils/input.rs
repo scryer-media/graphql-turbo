@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What a `OneofObject` derive reads its one field with, and what writes the
 //! fields of an input object back. Of these functions, `input_object` is compiled
 //! per object, and `input_field`, `InputFields::refuse` and the methods of

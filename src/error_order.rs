@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The order of the errors of a response: that of their fields in the query.
 //!
 //! Fields are resolved side by side, and which of them comes to its error first

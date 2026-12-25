@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Names the types of other crates that are in the public signatures of
 //! `graphql-turbo`, through `graphql-turbo`: this crate has no other dependency, so
 //! that it compiles is the test.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use std::fmt::{Error, Result as FmtResult, Write};
 
 use graphql_turbo_value::{ConstValue, Value};

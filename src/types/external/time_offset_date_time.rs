@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::text_view;

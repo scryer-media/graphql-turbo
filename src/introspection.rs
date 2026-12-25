@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What a schema answered to the last query for the schema itself.
 //!
 //! Every tool sends the same one when it starts, it is the longest answer that many

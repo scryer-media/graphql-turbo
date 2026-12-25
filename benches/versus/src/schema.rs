@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 // The schema and how to run it. `main.rs` includes this file once for each of
 // the libraries, which are called `library` and `library_axum` here.
 

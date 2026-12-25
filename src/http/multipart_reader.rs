@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Reads a `multipart/form-data` body as it arrives.
 //!
 //! The format is that of [RFC 7578](https://www.rfc-editor.org/rfc/rfc7578) and

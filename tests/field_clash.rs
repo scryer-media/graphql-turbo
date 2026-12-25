@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Two fields of one name in one type, where no macro sees them both.
 
 // Only the resolvers read the fields and need all of the imports.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The table of an object's fields, and the code behind its slots.
 //!
 //! An object says which fields it has in a table, where each field has a

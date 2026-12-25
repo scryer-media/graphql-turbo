@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Tells the code whether it is compiled without optimizations, which `cfg` does not say:
 //! `debug_assertions` can be on or off either way.
 

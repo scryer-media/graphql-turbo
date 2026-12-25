@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The fields of a struct as data: where each one is, and what is done with its
 //! type. An object hands out a field and an input object is read without any code
 //! for the type itself, by the functions here that all types share.

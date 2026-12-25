@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The derive macros describe non-generic types as static tables
 //! (`registry::TypeDesc`), and the schema built from them is the same as the
 //! one built by the generated `create_type_info` functions they replace.

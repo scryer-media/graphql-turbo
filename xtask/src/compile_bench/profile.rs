@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Says what rustc does with its time: from its own profile of a build, from
 //! `-Ztime-passes` and from `-Zmacro-stats`.
 

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A guard that refuses keeps the resolver from running, whatever kind of field
 //! it is on. The resolvers here count their calls: an error in the response is
 //! not enough, since the resolver could have run before it.

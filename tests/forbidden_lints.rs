@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A crate may forbid any lint of rustc. Nothing that the macros write can allow one then, so
 //! nothing they write may need that.
 #![forbid(

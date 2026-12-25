@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Schema coordinates, section 2.14 of the specification.
 
 // Only the resolvers read the fields.

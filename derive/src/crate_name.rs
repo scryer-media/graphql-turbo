@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The name that the crate being compiled has for graphql-turbo.
 //!
 //! Cargo gives every dependency to the compiler as `--extern name=file`. The

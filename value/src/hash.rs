@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The hash tables of the library.
 //!
 //! All of them hash with [`HashState`], whatever the features are, so a type

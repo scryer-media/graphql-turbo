@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Items that only compile if a type is what the generated code needs.
 
 use proc_macro2::{Ident, TokenStream};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Keeps the stack small that a deep query takes, in builds without optimizations.
 
 /// The future that `make` gives, to be awaited where that is called.

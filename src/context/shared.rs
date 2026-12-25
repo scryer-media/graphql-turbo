@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! That the environments may go to another thread, proved once.
 //!
 //! A future that holds a [`Context`](super::Context) is `Send` if the environments

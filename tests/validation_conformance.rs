@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Section 5 of the specification, rule by rule, for the schema that its examples
 //! use: at least one document that is valid, and one for each way not to be. The
 //! texts and positions of the errors are in `validation_rules.rs`.

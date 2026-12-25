@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! `cargo xtask run-bench`: the instructions that requests take at run time, for two
 //! settings that a program may be built with.
 //!

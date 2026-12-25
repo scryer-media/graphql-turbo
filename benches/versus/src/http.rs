@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The schema behind axum, asked by clients in the same process.
 
 use std::{collections::BTreeMap, process::Command, time::Instant};

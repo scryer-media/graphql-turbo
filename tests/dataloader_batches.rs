@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! In a request, a `DataLoader` loads once all fields that are there have asked.
 #![cfg(all(feature = "dataloader", feature = "tokio"))]
 

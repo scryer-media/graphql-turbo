@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What the scalars that several Rust types stand for have in common.
 
 use std::{any::type_name, borrow::Cow, fmt::Display};

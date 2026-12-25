@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What sections 6 and 7 of the specification (September 2025) say of a request and
 //! of its response, in the order of the text. `execution_rules.rs` has the rules
 //! for collecting fields and for running them. Each holds for a schema of Rust

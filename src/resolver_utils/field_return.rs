@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Turns what an interface implementer's field method returns into a `Result`.
 //!
 //! A method in an `#[Object]` impl keeps the return type it was written with,

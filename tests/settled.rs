@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Objects of which only some have to wait. What is learnt from the first ones must not
 //! leave out a field of the others, nor resolve one twice.
 

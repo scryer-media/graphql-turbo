@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What a subscription takes while it waits for a message. A server has as many of
 //! them as clients that listen, for as long as they do.
 

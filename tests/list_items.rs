@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! The items of a list are written as far as they are there, and the rest waits.
 //! No resolver runs twice for it.
 

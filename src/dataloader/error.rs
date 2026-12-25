@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 use crate::{Error, ErrorCode};
 
 /// Why a [`DataLoader`](super::DataLoader) has no values.

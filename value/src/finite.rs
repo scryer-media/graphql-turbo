@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Finds a float that JSON has no text for in what a type serializes as.
 
 use std::fmt::{self, Display};

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What calls the methods of the user.
 //!
 //! The code for an object names the method and its arguments, and these do the rest: they

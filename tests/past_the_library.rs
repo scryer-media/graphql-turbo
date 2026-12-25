@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! More skipped fields, and more arguments, than the library has something for at once.
 
 #![cfg(feature = "resolvers")]

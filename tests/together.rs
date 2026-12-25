@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What a resolver may do while it is called: run other requests, leave the thread,
 //! or panic. And an object with more fields than share a waker.
 #![cfg(feature = "resolvers")]

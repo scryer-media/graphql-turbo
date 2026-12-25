@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! A stream of the responses that a future sends.
 //!
 //! A future that is polled can only say that it is done, or that it waits. So

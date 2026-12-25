@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! How many values the JSON of a request has.
 //!
 //! A value takes far more memory than its text: `[]` is two bytes of JSON, and a value

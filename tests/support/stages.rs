@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! One request, from the bytes of the body to those of the answer, and what each
 //! stage of it takes.
 //!

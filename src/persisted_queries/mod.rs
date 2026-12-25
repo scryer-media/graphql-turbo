@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Queries that a request names by their hash.
 //!
 //! A client sends `{"persistedQuery": {"version": 1, "sha256Hash": "<hex>"}}` in

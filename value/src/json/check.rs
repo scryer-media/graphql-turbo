@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Whether a text is JSON, and if not, what is wrong with it and where.
 //!
 //! This goes through the text a byte at a time, which is slower than what the

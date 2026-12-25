@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! Sorts by name. The sort of the standard library is a lot of code, which the
 //! compiler makes again for each type. This has it once.
 

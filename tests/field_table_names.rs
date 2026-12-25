@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) The graphql-turbo authors and the async-graphql authors.
+
 //! What a derive makes does not lean on the names that are in scope where it is.
 #![cfg(feature = "resolvers")]
 #![no_implicit_prelude]
