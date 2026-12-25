@@ -101,13 +101,30 @@ Changes made to that work since are listed in the sections below.
 - The future of a resolver that waits is boxed as it is, without another around it,
   and an argument that cannot be read gives a boxed error. Each such resolver
   compiles to less.
-- The feature `schema-only` is for a program that writes the SDL to a file. With it
-  the macros generate no resolvers, guards, validators or complexities, and give
+- The new feature `resolvers` is on by default. A build without it is for a program
+  that writes the SDL to a file: the macros generate no resolvers, guards,
+  validators or complexities, and give
   the methods of the program empty bodies. The SDL and introspection are the same.
-  The LLVM IR of the crate of `benches/compile-schema` goes from 284,299 to 22,026
-  lines, and the instructions that rustc 1.97.1 takes for it from 24.9 to 7.7
+  The LLVM IR of the crate of `benches/compile-schema` goes from 278,734 to 11,371
+  lines, and the instructions that rustc 1.97.1 takes for it from 23.4 to 6.0
   billion on an Apple M5. Everything but introspection is refused with the new
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
+  The integrations turn the feature on. A crate that uses `graphql-turbo` with
+  `default-features = false` and without them has to name it.
+  An enum with `remote` has no conversions then, and the type is not named. Nor
+  has a union, an interface or an enum its other `From` impls, an interface its
+  methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
+  enums, 100 input objects and 200 simple objects of 10 fields takes 8.7 billion
+  instructions of rustc 1.97.1 without `resolvers` and 21.2 billion with it.
+  The module `http` only has `ResponseFormat` then, no documents are kept, and
+  `asynk-strim`, `lru` and `mime` are not built.
+- `Object` and `ComplexObject` make the code that registers a type only when a
+  static table cannot describe it.
+- Enums are read from tables, and the code for the fields of an input object is
+  shorter. A crate of 100 enums and 100 input objects of 8 fields compiles to
+  369,408 bytes instead of 467,340 in a debug build with rustc 1.97.1. Requests
+  take as many instructions as before.
+- The book has a chapter on compile time.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
   are gone.
@@ -146,10 +163,19 @@ What a crate that implements the traits of the library itself has to change:
   `edges()` and `page_info()`. Read the fields of the structs.
 - `SubscriptionType::create_field_stream` is replaced by `subscribe`, which only
   calls the resolver. The library makes the responses.
-- `resolver_utils::EnumType` has a `name`, and `enum_name_of` is removed.
+- `resolver_utils::EnumType` has the tables `NAMES` and `VALUES` in place of
+  `items`, and a `name`. `EnumItem` and `enum_name_of` are removed.
 
 ### Features and dependencies
 
+- `bytes` is built without its feature `serde`, and `futures-util` without `sink`. A
+  crate that needs one of them has to activate it.
+- `graphql-turbo-value` does not wait for the derive macros of serde. The types of a
+  parsed query implement the traits of serde with the new feature `serde` of
+  `graphql-turbo-parser`; `Pos` always does.
+- `tempfile` needs no `blocking` any more, which brought ten other crates. Files are
+  written and read on the threads that tokio has for this. Outside of a tokio
+  runtime, `UploadValue::into_async_read` reads in the task that polls it.
 - The `regex` validator needs the `regex` feature, which is off by default. It
   builds the crate `regex` without its feature `perf-onepass`, which is for
   capture groups only.
@@ -210,17 +236,26 @@ What a crate that implements the traits of the library itself has to change:
   nothing in it can have to wait: its resolvers have no `.await` and no guard, and
   the same holds for all types of objects in it. Such an object took a future of
   its own. It takes a quarter of the instructions beside those of its fields. This
-  is for objects, unions and interfaces from the macros without type parameters,
-  lists and options of them, and connections. An object of a hand-written
+  is for objects, unions and interfaces from the macros, with type parameters
+  too, merged objects, lists and options of them, and connections, also when a
+  field has a complexity or a directive of its own. An object of a hand-written
   `OutputType` has a future of its own, as nothing says what it returns.
 - `registry::MetaField` has a new hidden field, `sure`, which says whether that is
-  known of a field, and `registry::TypeRefKind` the variants `Library` and `OneOf`.
+  known of a field, and `registry::TypeRefKind` the variants `Object` and `OneOf`.
 - What a resolver returns after it waited is written in place.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
 - `View::value` and `Returned::value` are no longer `const fn`.
 - Strings of less than 16 bytes and numbers of up to three digits are written with
   fewer instructions: a list of 1,000 numbers takes a tenth fewer.
+- An argument sets the width of integers and the limits of its schema for the
+  thread only where they are not the default ones, which takes 54 instructions
+  less for each argument.
+- A document in which no selection set has a fragment or a name twice is not
+  compared for fields that cannot be merged, and does not count towards
+  `limit_field_comparisons`. A document without `@skip` and `@include` is not
+  copied. The smallest query takes a fifth fewer instructions and 32 allocations
+  in place of 45.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   and `request_stages` those of each stage.
 
@@ -437,8 +472,9 @@ What a crate that implements the traits of the library itself has to change:
   `SimpleObject` that is no input type is an error. Nothing read them there.
 - The validators `minimum`, `maximum` and `multiple_of` check a `BigInt` and a
   `BigDecimal`, with nothing rounded. A limit with a fraction is the decimal number
-  that is written. `validators::Num` has a lifetime and the variant `Digits` for
-  them, and may get more variants.
+  that is written, and one without may have 128 bits. `validators::Num` has a
+  lifetime and the variant `Digits` for them, and `Large` for `u128`. It may get
+  more variants.
 - A response has at most 100 validation errors, which
   `SchemaBuilder::limit_validation_errors` changes, also for dynamic schemas. The
   validation stops at the next one, and the last error is then
@@ -1120,6 +1156,8 @@ Documents that are read differently:
 - Subscriptions over WebSockets need the new `ws` feature of the axum and
   actix-web integrations, which is off by default. The multipart subscriptions
   over HTTP do not.
+- The actix-web integration uses a channel of `tokio`, which `actix-web` needs
+  anyway, in place of `async-channel`.
 - The actix-web integration answers a `GET` request that it cannot read with
   status 400; it used to be 500.
 - The body of a rejected request is a GraphQL response with the error and its code
@@ -1166,6 +1204,9 @@ Documents that are read differently:
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
+- `benches/versus` runs one schema with this library and with async-graphql
+  8.0.0-rc.5, and compares instructions, allocations and time, also over HTTP. It
+  is a workspace of its own, which no other command builds.
 - `cargo bench --bench request_stages` measures what each stage of a request
   takes, and how much it allocates.
 

@@ -1,5 +1,7 @@
 //! The scalar `DateTime`: RFC 3339 both ways, as its specification has it.
 
+#![cfg(feature = "resolvers")]
+
 use std::{
     collections::HashSet,
     hash::{BuildHasher, RandomState},

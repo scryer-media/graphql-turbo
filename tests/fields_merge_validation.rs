@@ -1,6 +1,8 @@
 //! Validation of selections that overlap.
 //! https://spec.graphql.org/September2025/#sec-Field-Selection-Merging
 
+#![cfg(feature = "resolvers")]
+
 use std::time::{Duration, Instant};
 
 use graphql_turbo::*;
@@ -302,10 +304,35 @@ async fn many_sets_of_fields() {
     check(&response.errors[0], 1_000_000);
 
     let schema = build().limit_field_comparisons(20).finish().unwrap();
+    // No fields can meet here, so nothing is compared.
+    let query = (0..20).map(|k| format!("a{k}: name ")).collect::<String>();
+    let response = schema.execute(format!("{{ dog {{ {query} }} }}")).await;
+    assert_eq!(response.errors, []);
     assert_eq!(schema.execute("{ dog { name } }").await.errors, []);
     let response = schema
         .execute("{ dog { name size tags color } }".replace("tags", &"name ".repeat(20)))
         .await;
     assert_eq!(response.errors.len(), 1);
     check(&response.errors[0], 20);
+}
+
+/// A list of fields with names of their own is not compared, up to some length.
+#[tokio::test]
+async fn a_name_that_is_there_twice_is_found_in_a_list_of_any_length() {
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    for length in [2, 3, 23, 24, 25, 26, 100] {
+        let names = |last: &str| {
+            let mut names: Vec<_> = (1..length).map(|k| format!("a{k}: name")).collect();
+            names.push(last.to_owned());
+            format!("{{ dog {{ {} }} }}", names.join(" "))
+        };
+        let response = schema.execute(names("size")).await;
+        assert_eq!(response.errors, [], "{length}");
+        let response = schema.execute(names("a1: name")).await;
+        assert_eq!(response.errors, [], "{length}");
+        let response = schema.execute(names("a1: size")).await;
+        assert_eq!(response.errors.len(), 1, "{length}");
+        let response = schema.execute(names("... { a1: size }")).await;
+        assert_eq!(response.errors.len(), 1, "{length}");
+    }
 }

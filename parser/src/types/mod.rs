@@ -19,6 +19,7 @@ pub use executable::*;
 use graphql_turbo_value::{ConstValue, DeserializerError, Name, Value, hash::IndexMap};
 use indexmap::map;
 use plan::Plans;
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 pub use service::*;
 pub use shared::Shared;
@@ -28,7 +29,8 @@ use crate::pos::Positioned;
 /// The type of an operation; `query`, `mutation` or `subscription`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#OperationType).
-#[derive(Debug, PartialEq, Eq, Copy, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum OperationType {
     /// A query.
     Query,
@@ -51,7 +53,8 @@ impl Display for OperationType {
 /// A GraphQL type, for example `String` or `[String!]!`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#Type).
-#[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Type {
     /// The base type.
     pub base: BaseType,
@@ -92,7 +95,8 @@ impl Display for Type {
 
 /// A GraphQL base type, for example `String` or `[String!]`. This does not
 /// include whether the type is nullable; for that see [Type](struct.Type.html).
-#[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum BaseType {
     /// A named type, such as `String`.
     Named(Name),
@@ -156,7 +160,8 @@ impl ConstDirective {
 /// A GraphQL directive, such as `@deprecated(reason: "Use the other field")`.
 ///
 /// [Reference](https://spec.graphql.org/October2021/#Directive).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Directive {
     /// The name of the directive.
     pub name: Positioned<Name>,

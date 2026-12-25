@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use ::http::HeaderValue;
 use graphql_turbo::*;
 

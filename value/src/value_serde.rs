@@ -1,6 +1,6 @@
 use std::fmt::{self, Formatter};
 
-use serde::{
+use serde_core::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error as DeError, MapAccess, SeqAccess, Visitor},
     ser::SerializeMap,

@@ -5,7 +5,10 @@ use std::{
 };
 
 use actix_web::{Error, HttpRequest, HttpResponse, web};
-use futures_util::{StreamExt, stream::LocalBoxStream};
+use futures_util::{
+    StreamExt,
+    stream::{self, LocalBoxStream},
+};
 use graphql_turbo::{
     Data, Executor, Result, Value,
     http::{
@@ -14,6 +17,7 @@ use graphql_turbo::{
     },
     runtime::TokioTimer,
 };
+use tokio::sync::mpsc;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -142,7 +146,8 @@ where
     /// Start the WebSocket subscription handler.
     pub fn start(self, request: &HttpRequest, stream: web::Payload) -> Result<HttpResponse, Error> {
         let protocol = protocol(request)?;
-        let (tx, rx) = async_channel::unbounded();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let rx = stream::poll_fn(move |cx| rx.poll_recv(cx));
         let responses = WebSocket::new(self.executor, rx, protocol)
             .connection_data(self.data)
             .on_connection_init(self.on_connection_init)
@@ -172,7 +177,7 @@ fn serve(
     request: &HttpRequest,
     stream: web::Payload,
     protocol: WebSocketProtocols,
-    tx: async_channel::Sender<Vec<u8>>,
+    tx: mpsc::UnboundedSender<Vec<u8>>,
     mut gql_stream: LocalBoxStream<'static, WsMessage>,
 ) -> Result<HttpResponse, Error> {
     let (mut response, mut session, msg_stream) = actix_ws::handle(request, stream)?;
@@ -207,12 +212,12 @@ fn serve(
                             last_heartbeat = Instant::now();
                         }
                         Some(Ok(actix_ws::Message::Text(text))) => {
-                            if tx.send(text.into_bytes().to_vec()).await.is_err() {
+                            if tx.send(text.into_bytes().to_vec()).is_err() {
                                 break;
                             }
                         }
                         Some(Ok(actix_ws::Message::Binary(bytes))) => {
-                            if tx.send(bytes.to_vec()).await.is_err() {
+                            if tx.send(bytes.to_vec()).is_err() {
                                 break;
                             }
                         }
@@ -228,7 +233,7 @@ fn serve(
                                 actix_ws::Item::Last(bytes) => {
                                     continuation.extend_from_slice(&bytes);
                                     let message = std::mem::take(&mut continuation);
-                                    if tx.send(message).await.is_err() {
+                                    if tx.send(message).is_err() {
                                         break;
                                     }
                                 }

@@ -1,3 +1,4 @@
+#![cfg(feature = "resolvers")]
 #![allow(dead_code)]
 
 use futures_util::stream::Stream;

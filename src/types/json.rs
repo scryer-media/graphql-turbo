@@ -160,7 +160,7 @@ impl Output for serde_json::Value {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "resolvers"))]
 mod test {
     use std::collections::HashMap;
 

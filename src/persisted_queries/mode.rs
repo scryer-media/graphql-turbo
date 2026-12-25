@@ -290,7 +290,7 @@ async fn fetch(
     (fits && QueryHash::of(&query) == *hash).then_some(query)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "resolvers"))]
 mod tests {
     use super::*;
     use crate::{

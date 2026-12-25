@@ -1,6 +1,8 @@
 //! Answers are written straight to JSON, with holes for the fields that wait.
 //! These check that nobody can tell.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},

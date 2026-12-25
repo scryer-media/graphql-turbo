@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use std::collections::HashMap;
 
 use graphql_turbo::*;

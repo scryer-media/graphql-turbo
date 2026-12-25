@@ -1,5 +1,7 @@
 //! The scalar `Bytes`: base64 text for any bytes.
 
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::{BytesError as E, *};
 
 fn bytes(text: &str) -> Vec<u8> {

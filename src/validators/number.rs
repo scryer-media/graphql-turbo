@@ -10,6 +10,8 @@ use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts
 pub enum Num<'a> {
     /// An integer.
     Int(i128),
+    /// An integer that may be larger than `Int` has room for.
+    Large(u128),
     /// A number that may have a fraction.
     Float(f64),
     /// A number of any size, which is decimal.
@@ -48,7 +50,19 @@ macro_rules! numbers {
     };
 }
 
-numbers!(i8 i16 i32 i64 isize u8 u16 u32 u64 usize);
+numbers!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 usize);
+
+impl Number for u128 {
+    fn number(&self) -> Num<'_> {
+        Num::Large(*self)
+    }
+}
+
+impl Number for NonZero<u128> {
+    fn number(&self) -> Num<'_> {
+        Num::Large(self.get())
+    }
+}
 
 impl Number for crate::Long {
     fn number(&self) -> Num<'_> {
@@ -83,11 +97,24 @@ impl Number for crate::BigDecimal {
 }
 
 impl Num<'_> {
+    /// `Large` only if `Int` has no room for it.
+    fn reduced(self) -> Self {
+        match self {
+            Self::Large(value) => i128::try_from(value).map_or(self, Self::Int),
+            _ => self,
+        }
+    }
+
     /// How it compares with `other`. Nothing is rounded for it. `None` if one of
     /// them is not a number.
     fn compare(self, other: Self) -> Option<Ordering> {
-        match (self, other) {
+        match (self.reduced(), other.reduced()) {
             (Self::Int(a), Self::Int(b)) => Some(a.cmp(&b)),
+            (Self::Large(a), Self::Large(b)) => Some(a.cmp(&b)),
+            (Self::Int(_), Self::Large(_)) => Some(Ordering::Less),
+            (Self::Large(_), Self::Int(_)) => Some(Ordering::Greater),
+            (Self::Large(a), Self::Float(b)) => compare_large(a, b),
+            (Self::Float(a), Self::Large(b)) => compare_large(b, a).map(Ordering::reverse),
             (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b),
             (Self::Int(a), Self::Float(b)) => compare_int(a, b),
             (Self::Float(a), Self::Int(b)) => compare_int(b, a).map(Ordering::reverse),
@@ -96,10 +123,15 @@ impl Num<'_> {
     }
 
     fn is_multiple_of(self, of: Self) -> bool {
-        match (self, of) {
-            (Self::Int(value), Self::Int(of)) => value.checked_rem(of) == Some(0),
-            (Self::Int(value), Self::Float(of)) => value as f64 % of == 0.0,
-            (Self::Float(value), Self::Int(of)) => value % of as f64 == 0.0,
+        // The sign makes no difference.
+        let size = |number| match number {
+            Self::Int(value) => Self::Large(value.unsigned_abs()),
+            number => number,
+        };
+        match (size(self), size(of)) {
+            (Self::Large(value), Self::Large(of)) => value.checked_rem(of) == Some(0),
+            (Self::Large(value), Self::Float(of)) => value as f64 % of == 0.0,
+            (Self::Float(value), Self::Large(of)) => value % of as f64 == 0.0,
             (Self::Float(value), Self::Float(of)) => value % of == 0.0,
             (value, of) => {
                 with_digits(value, of, |value, of| value.is_multiple_of(&of)) == Some(true)
@@ -112,6 +144,7 @@ impl Num<'_> {
     fn text(self) -> String {
         match self {
             Self::Int(value) => value.to_string(),
+            Self::Large(value) => value.to_string(),
             Self::Float(value) => value.to_string(),
             Self::Digits(_) => String::new(),
         }
@@ -128,12 +161,14 @@ impl Num<'_> {
         }
     }
 
+    /// An integer that JSON readers have no number for is a text.
     fn value(self) -> Value {
-        match self {
+        match self.reduced() {
             Self::Int(value) => i64::try_from(value)
                 .map(Value::from)
                 .or_else(|_| u64::try_from(value).map(Value::from))
-                .unwrap_or_else(|_| float(value as f64)),
+                .unwrap_or_else(|_| value.to_string().into()),
+            Self::Large(value) => value.to_string().into(),
             Self::Float(value) => float(value),
             Self::Digits(digits) => digits.to_string().into(),
         }
@@ -168,6 +203,21 @@ fn compare_int(a: i128, b: f64) -> Option<Ordering> {
         let whole = b.trunc();
         let fraction = 0.0_f64.partial_cmp(&(b - whole))?;
         Some(a.cmp(&(whole as i128)).then(fraction))
+    }
+}
+
+/// `a` has no room in `i128`.
+fn compare_large(a: u128, b: f64) -> Option<Ordering> {
+    // 2^127 and 2^128. A float from there to here is an integer that `u128` has.
+    const START: f64 = -(i128::MIN as f64);
+    if b.is_nan() {
+        None
+    } else if b >= 2.0 * START {
+        Some(Ordering::Less)
+    } else if b < START {
+        Some(Ordering::Greater)
+    } else {
+        Some(a.cmp(&(b as u128)))
     }
 }
 
@@ -301,6 +351,46 @@ mod tests {
         assert!(maximum(&i64::MAX, 1e300_f64).is_ok());
         // 2^53 + 1, which `f64` does not have.
         assert!(maximum(&9_007_199_254_740_993_i64, 9_007_199_254_740_992.0_f64).is_err());
+    }
+
+    #[test]
+    fn integers_of_128_bits() {
+        const END: u128 = i128::MAX.unsigned_abs() + 1;
+        let compare = |a: &dyn Number, b: &dyn Number| {
+            let order = a.number().compare(b.number());
+            assert_eq!(b.number().compare(a.number()), order.map(Ordering::reverse));
+            order.expect("both are numbers")
+        };
+        assert_eq!(compare(&5_u128, &5_i64), Ordering::Equal);
+        assert_eq!(compare(&u128::MAX, &i128::MAX), Ordering::Greater);
+        assert_eq!(compare(&u128::MAX, &(u128::MAX - 1)), Ordering::Greater);
+        assert_eq!(compare(&i128::MIN, &u128::MAX), Ordering::Less);
+        assert_eq!(compare(&END, &(END as f64)), Ordering::Equal);
+        assert_eq!(compare(&(END + 1), &(END as f64)), Ordering::Greater);
+        assert_eq!(compare(&u128::MAX, &2.0_f64.powi(128)), Ordering::Less);
+        assert_eq!(compare(&END, &1e10_f64), Ordering::Greater);
+        assert!(u128::MAX.number().compare(f64::NAN.number()).is_none());
+
+        let is_multiple = |a: &dyn Number, of: &dyn Number| a.number().is_multiple_of(of.number());
+        assert!(is_multiple(&u128::MAX, &5));
+        assert!(is_multiple(&u128::MAX, &-5));
+        assert!(!is_multiple(&u128::MAX, &7));
+        assert!(is_multiple(&i128::MIN, &-1));
+        assert!(is_multiple(&i128::MIN, &END));
+        assert!(!is_multiple(&u128::MAX, &0));
+    }
+
+    #[cfg(feature = "big-numbers")]
+    #[test]
+    fn limits_of_128_bits_for_a_big_number() {
+        let number = crate::BigInt::from(u128::MAX);
+        assert!(maximum(&number, u128::MAX).is_ok());
+        assert!(maximum(&number, u128::MAX - 1).is_err());
+        assert!(minimum(&number, i128::MAX).is_ok());
+        assert!(multiple_of(&number, 5_u128).is_ok());
+        let number = crate::BigInt::from(i128::MIN);
+        assert!(minimum(&number, i128::MIN).is_ok());
+        assert!(minimum(&number, i128::MIN + 1).is_err());
     }
 
     #[test]

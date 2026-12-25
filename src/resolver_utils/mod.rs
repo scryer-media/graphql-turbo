@@ -28,8 +28,7 @@ pub use field_return::*;
 pub(crate) use fields::{Root, resolve_object};
 #[doc(hidden)]
 pub use input::{
-    InputFields, InputValues, input_field, input_fields, input_flatten, input_values, put_field,
-    put_flatten,
+    InputFieldValue, InputFields, input_field, input_flatten, input_object, input_object_value,
 };
 pub(crate) use object::find_entity_params;
 #[doc(hidden)]
@@ -41,6 +40,7 @@ pub(crate) use plan::WriteScope;
 pub use scalar::*;
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use value::INT_TOO_WIDE;
+#[cfg(feature = "resolvers")]
 pub(crate) use value::resolve_returned;
 
 #[doc(hidden)]

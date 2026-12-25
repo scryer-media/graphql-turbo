@@ -1,5 +1,7 @@
 //! `Int` has 32 bits in an argument too, whatever type it is read as.
 
+#![cfg(feature = "resolvers")]
+
 use std::{fmt::Display, num::*};
 
 use graphql_turbo::*;

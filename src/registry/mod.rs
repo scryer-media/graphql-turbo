@@ -321,11 +321,7 @@ pub struct MetaField {
 }
 
 /// Inserts a field into a type's field map and returns it for further setup.
-///
-/// The derive macros call this instead of building and moving a `MetaField`
-/// in generated code, which keeps the code generated per field small.
-#[doc(hidden)]
-pub fn add_field<'a>(
+pub(crate) fn add_field<'a>(
     fields: &'a mut IndexMap<Text, MetaField>,
     name: &'static str,
     ty: Text,
@@ -334,20 +330,8 @@ pub fn add_field<'a>(
     &mut fields[index]
 }
 
-/// Adds a field to the list of a `ComplexObject`. See [`add_field`].
-#[doc(hidden)]
-pub fn push_field<'a>(
-    fields: &'a mut Vec<(Text, MetaField)>,
-    name: &'static str,
-    ty: Text,
-) -> &'a mut MetaField {
-    let index = fields.len();
-    fields.push((Text::Borrowed(name), MetaField::new(name, ty)));
-    &mut fields[index].1
-}
-
 /// Inserts an argument or input field into its map and returns it for further
-/// setup. See [`add_field`].
+/// setup. See [`Registry::add_field`].
 pub(crate) fn add_input_value<'a>(
     values: &'a mut IndexMap<Text, MetaInputValue>,
     name: &'static str,
@@ -445,6 +429,16 @@ impl EnumValueDef {
         inaccessible: false,
         tags: &[],
     };
+}
+
+/// A value of an enum that has nothing but these.
+#[doc(hidden)]
+pub const fn enum_value(name: &'static str, description: &'static str) -> EnumValueDef {
+    EnumValueDef {
+        name,
+        description: static_desc::text(description),
+        ..EnumValueDef::DEFAULT
+    }
 }
 
 /// Builds an enum's values from their [`EnumValueDef`]s.
@@ -1161,6 +1155,33 @@ impl InputObjectBuilder {
 }
 
 impl MetaType {
+    /// A scalar whose values are never looked at, for a build without `resolvers`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scalar(
+        name: Text,
+        description: Option<Text>,
+        visible: Option<MetaVisibleFn>,
+        inaccessible: bool,
+        tags: Vec<Text>,
+        specified_by_url: Option<Text>,
+        directive_invocations: Vec<MetaDirectiveInvocation>,
+        requires_scopes: Vec<Text>,
+        rust_typename: &'static str,
+    ) -> Self {
+        MetaType::Scalar {
+            name,
+            description,
+            check: None,
+            visible,
+            inaccessible,
+            tags,
+            specified_by_url,
+            directive_invocations,
+            requires_scopes,
+            rust_typename: Some(rust_typename),
+        }
+    }
+
     #[inline]
     pub fn type_id(&self) -> MetaTypeId {
         match self {
@@ -1655,6 +1676,39 @@ impl Registry {
             Some(ty) if ty.is_composite() => 0,
             _ => max_age,
         };
+    }
+
+    /// Adds the type of a field and the field, and returns the latter for further
+    /// setup.
+    ///
+    /// The derive macros call this instead of building and moving a `MetaField`
+    /// in generated code, which keeps the code generated per field small.
+    #[doc(hidden)]
+    pub fn add_field<'a>(
+        &mut self,
+        fields: &'a mut IndexMap<Text, MetaField>,
+        name: &'static str,
+        ty: TypeRef,
+    ) -> &'a mut MetaField {
+        let field = add_field(fields, name, self.create_type_by_ref(ty));
+        field.sure = ty.is_sure();
+        field
+    }
+
+    /// Adds a field to the list of a `ComplexObject`. See
+    /// [`add_field`](Self::add_field).
+    #[doc(hidden)]
+    pub fn push_field<'a>(
+        &mut self,
+        fields: &'a mut Vec<(Text, MetaField)>,
+        name: &'static str,
+        ty: TypeRef,
+    ) -> &'a mut MetaField {
+        let mut field = MetaField::new(name, self.create_type_by_ref(ty));
+        field.sure = ty.is_sure();
+        let index = fields.len();
+        fields.push((Text::Borrowed(name), field));
+        &mut fields[index].1
     }
 
     pub fn create_fake_output_type<T: OutputType>(&mut self) -> MetaType {

@@ -1,6 +1,6 @@
 use std::{fmt, vec};
 
-use serde::{
+use serde_core::{
     de::{
         self, Deserialize, DeserializeOwned, DeserializeSeed, EnumAccess, Error as DeError,
         IntoDeserializer, MapAccess, SeqAccess, Unexpected, VariantAccess, Visitor,
@@ -181,7 +181,7 @@ impl<'de> de::Deserializer<'de> for ConstValue {
                 let (variant, value) = match iter.next() {
                     Some(v) => v,
                     None => {
-                        return Err(serde::de::Error::invalid_value(
+                        return Err(serde_core::de::Error::invalid_value(
                             Unexpected::Map,
                             &"map with a single key",
                         ));
@@ -189,7 +189,7 @@ impl<'de> de::Deserializer<'de> for ConstValue {
                 };
                 // enums are encoded in json as maps with a single key:value pair
                 if iter.next().is_some() {
-                    return Err(serde::de::Error::invalid_value(
+                    return Err(serde_core::de::Error::invalid_value(
                         Unexpected::Map,
                         &"map with a single key",
                     ));
@@ -278,9 +278,9 @@ impl<'de> VariantAccess<'de> for VariantDeserializer {
     {
         match self.value {
             Some(ConstValue::List(v)) => {
-                serde::Deserializer::deserialize_any(SeqDeserializer::new(v), visitor)
+                serde_core::Deserializer::deserialize_any(SeqDeserializer::new(v), visitor)
             }
-            Some(other) => Err(serde::de::Error::invalid_type(
+            Some(other) => Err(serde_core::de::Error::invalid_type(
                 other.unexpected(),
                 &"tuple variant",
             )),
@@ -301,7 +301,7 @@ impl<'de> VariantAccess<'de> for VariantDeserializer {
     {
         match self.value {
             Some(ConstValue::Object(v)) => {
-                serde::Deserializer::deserialize_any(MapDeserializer::new(v), visitor)
+                serde_core::Deserializer::deserialize_any(MapDeserializer::new(v), visitor)
             }
             Some(other) => Err(DeserializerError::invalid_type(
                 other.unexpected(),
@@ -327,7 +327,7 @@ impl SeqDeserializer {
     }
 }
 
-impl<'de> serde::Deserializer<'de> for SeqDeserializer {
+impl<'de> serde_core::Deserializer<'de> for SeqDeserializer {
     type Error = DeserializerError;
 
     #[inline]
@@ -420,7 +420,7 @@ impl<'de> MapAccess<'de> for MapDeserializer {
     {
         match self.value.take() {
             Some(value) => seed.deserialize(value),
-            None => Err(serde::de::Error::custom("value is missing")),
+            None => Err(serde_core::de::Error::custom("value is missing")),
         }
     }
 
@@ -433,7 +433,7 @@ impl<'de> MapAccess<'de> for MapDeserializer {
     }
 }
 
-impl<'de> serde::Deserializer<'de> for MapDeserializer {
+impl<'de> serde_core::Deserializer<'de> for MapDeserializer {
     type Error = DeserializerError;
 
     #[inline]
@@ -455,7 +455,7 @@ struct MapKeyDeserializer {
     key: Name,
 }
 
-impl<'de> serde::Deserializer<'de> for MapKeyDeserializer {
+impl<'de> serde_core::Deserializer<'de> for MapKeyDeserializer {
     type Error = DeserializerError;
 
     #[inline]

@@ -12,7 +12,7 @@ use actix_web::{
     Error, FromRequest, HttpRequest, HttpResponse, Responder, Result, dev::Payload,
     error::InternalError, http, http::StatusCode,
 };
-use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture};
+use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture, stream};
 use graphql_turbo::{
     BatchRequest, ParseRequestError,
     http::{
@@ -20,6 +20,7 @@ use graphql_turbo::{
         parse_query_string, receive_batch_body, response_format,
     },
 };
+use tokio::sync::mpsc;
 
 /// Extractor for GraphQL request.
 ///
@@ -120,7 +121,7 @@ fn read(
         Err(err) => return Box::pin(async move { Err(reject(err)) }),
     };
 
-    let (tx, rx) = async_channel::bounded(16);
+    let (tx, mut rx) = mpsc::channel(16);
 
     // Payload is !Send so we create indirection with a channel
     let mut payload = payload.take();
@@ -133,7 +134,8 @@ fn read(
     });
 
     Box::pin(async move {
-        let body = rx.map_err(body_error).into_async_read();
+        let body = stream::poll_fn(move |cx| rx.poll_recv(cx));
+        let body = body.map_err(body_error).into_async_read();
         match receive_batch_body(content_type, body, options).await {
             Ok(request) => Ok(request.response_format(format)),
             Err(err) => Err(reject(err)),

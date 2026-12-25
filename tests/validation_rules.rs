@@ -1,5 +1,7 @@
 //! The rules for documents, section 5 of the specification, in its order.
 
+#![cfg(feature = "resolvers")]
+
 use std::borrow::Cow;
 
 use futures_util::stream::{self, Stream};

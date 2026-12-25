@@ -39,7 +39,7 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "resolvers"))]
 mod test {
     use std::borrow::Cow;
 

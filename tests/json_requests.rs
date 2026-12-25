@@ -1,6 +1,8 @@
 //! JSON from the bytes of a request to the text of its response, which must be
 //! the same whichever library reads and writes it.
 
+#![cfg(feature = "resolvers")]
+
 #[cfg(feature = "multipart")]
 use graphql_turbo::http::{MultipartOptions, receive_body};
 use graphql_turbo::{

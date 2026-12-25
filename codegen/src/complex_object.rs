@@ -38,7 +38,7 @@ pub fn generate(
         guard: object_args.guard.as_ref(),
         complex: Some(&generics),
         table: Table::new(&crate_name, mode),
-        register: Vec::new(),
+        fields: Vec::new(),
         entries,
     };
 
@@ -51,25 +51,20 @@ pub fn generate(
         if let ImplItem::Fn(method) = item {
             let field: args::ObjectField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
             refuse_unknown(method, field.entity, "entity")?;
+            let skip = field.skip;
             if field.flatten && !field.skip {
                 resolvers.flatten(method, &field)?;
             } else if !field.skip {
-                resolvers.field(method, &field)?;
+                resolvers.field(method, field)?;
             }
-            if mode == Mode::SchemaOnly && !field.skip {
+            if mode == Mode::SchemaOnly && !skip {
                 schema_only::empty(&crate_name, method);
             }
             remove_graphql_attrs(&mut method.attrs);
         }
     }
 
-    let Resolvers {
-        table,
-        register: schema_fields,
-        entries: static_fields,
-        ..
-    } = resolvers;
-    let field_list = match static_fields {
+    let field_list = match &resolvers.entries {
         Some(fields) => quote! {
             const FIELD_LIST: #crate_name::registry::FieldList =
                 #crate_name::registry::FieldList::Static(&[ #(#fields),* ]);
@@ -78,14 +73,18 @@ pub fn generate(
                 <Self as #crate_name::ComplexObject>::FIELD_LIST.build(registry)
             }
         },
-        None => quote! {
-            fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
-                let mut fields = ::std::vec::Vec::new();
-                #(#schema_fields)*
-                fields
+        None => {
+            let schema_fields = resolvers.register()?;
+            quote! {
+                fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
+                    let mut fields = ::std::vec::Vec::new();
+                    #(#schema_fields)*
+                    fields
+                }
             }
-        },
+        }
     };
+    let table = resolvers.table;
 
     let (table_entries, slots) = match mode {
         Mode::Full => (table.table(None, false, None), table.methods(false)),

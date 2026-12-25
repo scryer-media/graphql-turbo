@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use core::marker::PhantomData;
 
 use graphql_turbo::*;

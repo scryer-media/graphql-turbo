@@ -1,5 +1,7 @@
 //! What serde cannot write is an error at its field, and never just `null`.
 
+#![cfg(feature = "resolvers")]
+
 use std::{
     collections::{BTreeMap, HashMap},
     error::Error as _,

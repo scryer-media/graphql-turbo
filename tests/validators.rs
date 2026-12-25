@@ -1,3 +1,4 @@
+#![cfg(feature = "resolvers")]
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::diverging_sub_expression)]
 #![allow(dead_code)]
@@ -1656,6 +1657,7 @@ mod large_numbers {
                 BigDecimal,
             >,
             #[graphql(validator(list, multiple_of = 7))] weeks: Option<Vec<BigInt>>,
+            #[graphql(validator(maximum = 100000000000000000000))] wei: Option<BigInt>,
         ) -> bool {
             true
         }
@@ -1674,6 +1676,7 @@ mod large_numbers {
             r#"price: "99.99""#,
             r#"price: "9.999e1""#,
             r#"weeks: [0, -7, "700000000000000000000000000000"]"#,
+            r#"wei: "100000000000000000000""#,
         ] {
             let response = schema.execute(format!("{{ check({args}) }}")).await;
             assert_eq!(response.errors, [], "{args}");
@@ -1713,6 +1716,11 @@ mod large_numbers {
                 r#"weeks: [7, "700000000000000000000000000001"]"#,
                 r#"Failed to parse "BigInt": the value is 700000000000000000000000000001, must be a multiple of 7"#,
                 value!({ "code": "VALUE_NOT_MULTIPLE", "limit": 7, "actual": "700000000000000000000000000001", "index": 1, "path": [1] }),
+            ),
+            (
+                r#"wei: "100000000000000000001""#,
+                r#"Failed to parse "BigInt": the value is 100000000000000000001, must be less than or equal to 100000000000000000000"#,
+                value!({ "code": "VALUE_TOO_LARGE", "limit": "100000000000000000000", "actual": "100000000000000000001" }),
             ),
         ] {
             assert_eq!(

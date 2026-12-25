@@ -7,13 +7,13 @@ use crate::attrs::{self, Error, FromMeta, attributes};
 #[derive(Clone)]
 pub enum Number {
     F64(f64),
-    I64(i64),
+    Int(i128),
 }
 
 impl FromMeta for Number {
     fn from_value(value: &Lit) -> attrs::Result<Self> {
         match value {
-            Lit::Int(n) => Ok(Number::I64(n.base10_parse::<i64>()?)),
+            Lit::Int(n) => Ok(Number::Int(n.base10_parse::<i128>()?)),
             Lit::Float(n) => Ok(Number::F64(n.base10_parse::<f64>()?)),
             _ => Err(Error::unexpected_type("number")),
         }
@@ -24,7 +24,11 @@ impl ToTokens for Number {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         match self {
             Number::F64(n) => tokens.extend(quote!(#n as f64)),
-            Number::I64(n) => tokens.extend(quote!(#n as i64)),
+            // The check of an `i64` is compiled once for most of them.
+            Number::Int(n) => tokens.extend(match i64::try_from(*n) {
+                Ok(n) => quote!(#n as i64),
+                Err(_) => quote!(#n as i128),
+            }),
         }
     }
 }
@@ -33,24 +37,24 @@ impl Number {
     fn is_finite(&self) -> bool {
         match self {
             Number::F64(n) => n.is_finite(),
-            Number::I64(_) => true,
+            Number::Int(_) => true,
         }
     }
 
     fn is_zero(&self) -> bool {
         match self {
             Number::F64(n) => *n == 0.0,
-            Number::I64(n) => *n == 0,
+            Number::Int(n) => *n == 0,
         }
     }
 
     fn is_above(&self, other: &Self) -> bool {
         let float = |number: &Self| match number {
             Number::F64(n) => *n,
-            Number::I64(n) => *n as f64,
+            Number::Int(n) => *n as f64,
         };
         match (self, other) {
-            (Number::I64(a), Number::I64(b)) => a > b,
+            (Number::Int(a), Number::Int(b)) => a > b,
             _ => float(self) > float(other),
         }
     }

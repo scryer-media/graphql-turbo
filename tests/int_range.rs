@@ -1,6 +1,8 @@
 //! `Int` is a signed integer of 32 bits, whatever the Rust type is, unless the
 //! schema says that it is what the type is.
 
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::*;
 
 /// The 64-bit scalar of an application.

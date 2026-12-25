@@ -1,4 +1,4 @@
-//! A build with the feature `schema-only` writes the same schema as one without it.
+//! A build without the feature `resolvers` writes the same schema as one with it.
 //!
 //! The files `schemas/schema_only*.graphql` are what both have to write.
 #![allow(unused)]
@@ -6,9 +6,9 @@
 use futures_util::stream::{self, Stream};
 use graphql_turbo::*;
 
-/// What only the bodies of resolvers use. It is not there with the feature, so that a
+/// What only the bodies of resolvers use. It is not there without the feature, so that a
 /// body which gets to the compiler is an error.
-#[cfg(not(feature = "schema-only"))]
+#[cfg(feature = "resolvers")]
 mod service {
     pub fn count() -> i32 {
         3
@@ -16,6 +16,19 @@ mod service {
 
     pub fn allowed() -> bool {
         true
+    }
+
+    pub enum Kind {
+        Colour,
+        BlackAndWhite,
+    }
+
+    pub fn trim(text: &mut String) {
+        text.truncate(text.trim_end().len());
+    }
+
+    pub fn title(text: String) -> super::Title {
+        super::Title(text)
     }
 }
 
@@ -40,6 +53,7 @@ fn loud(#[graphql(default = 2)] times: i32) -> impl CustomDirective {
 
 /// Which films.
 #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+#[graphql(remote = "service::Kind")]
 enum Kind {
     /// In colour.
     Colour,
@@ -64,12 +78,52 @@ impl ScalarType for Minutes {
 }
 
 /// The key of a film.
-#[derive(NewType)]
+#[derive(NewType, Default)]
 #[graphql(name)]
 struct FilmId(i32);
 
 #[derive(NewType)]
 struct Stars(i32);
+
+/// Where it was filmed.
+#[derive(NewType)]
+#[graphql(name = "Place", specified_by_url = "https://example.com/place")]
+struct Location(String);
+
+#[derive(Enum, Copy, Clone, Eq, PartialEq)]
+enum Order {
+    Up = 1,
+    Down = -1,
+}
+
+/// How films are sorted.
+#[derive(InputObject)]
+struct Sort {
+    order: Order,
+    #[graphql(default_with = "Location(\"somewhere\".to_owned())")]
+    near: Location,
+    #[graphql(default = 3)]
+    after: FilmId,
+    #[graphql(name = "then")]
+    second: Option<Box<Sort>>,
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        Self {
+            order: Order::Down,
+            near: Location("here".to_owned()),
+            after: FilmId(1),
+            second: None,
+        }
+    }
+}
+
+#[derive(OneofObject)]
+enum Limit {
+    First(i32),
+    Last(i32),
+}
 
 #[derive(InputObject)]
 struct Page {
@@ -83,7 +137,7 @@ struct Page {
 #[graphql(concrete(name = "FilmFilter", params(Kind)))]
 struct Filter<T: InputType> {
     of: Option<T>,
-    #[graphql(default = "a \"title\"")]
+    #[graphql(default = "a \"title\"", process_with = "service::trim")]
     title: String,
     #[graphql(flatten)]
     page: Page,
@@ -109,7 +163,7 @@ struct Film {
     #[graphql(
         owned,
         deprecation = "use `name`",
-        derived(name = "name", into = "Title")
+        derived(name = "name", into = "Title", with = "service::title")
     )]
     title: String,
     #[graphql(flatten)]
@@ -177,7 +231,7 @@ enum Found {
 
 struct Allowed;
 
-#[cfg(not(feature = "schema-only"))]
+#[cfg(feature = "resolvers")]
 impl Guard for Allowed {
     async fn check(&self, _ctx: &Context<'_>) -> Result<()> {
         if service::allowed() {
@@ -224,6 +278,17 @@ impl Films {
             items: vec![film()],
             length: Minutes(service::count()),
         })
+    }
+
+    // The defaults are in the schema, for which their types have to be written.
+    async fn sorted(
+        &self,
+        #[graphql(default)] sort: Sort,
+        #[graphql(default_with = "Limit::Last(5)")] limit: Limit,
+        #[graphql(default_with = "Order::Up")] order: Order,
+    ) -> Vec<Location> {
+        let _ = (sort, limit, order, service::count());
+        Vec::new()
     }
 
     fn stars(&self) -> Stars {
@@ -375,7 +440,7 @@ const EXECUTES: [&str; 7] = [
     "mutation { __typename }",
 ];
 
-#[cfg(not(feature = "schema-only"))]
+#[cfg(feature = "resolvers")]
 #[tokio::test]
 async fn queries_are_executed() {
     for query in EXECUTES {
@@ -384,7 +449,7 @@ async fn queries_are_executed() {
     }
 }
 
-#[cfg(feature = "schema-only")]
+#[cfg(not(feature = "resolvers"))]
 #[tokio::test]
 async fn everything_else_is_refused() {
     use futures_util::StreamExt;

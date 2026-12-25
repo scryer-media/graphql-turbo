@@ -6,7 +6,7 @@ use std::str::FromStr;
 use proc_macro2::{Ident, TokenStream};
 use quote::{ToTokens, quote};
 use syn::{
-    Error, Expr, FnArg, GenericArgument, Generics, ImplItem, ImplItemFn, Pat, PatIdent,
+    Attribute, Error, Expr, FnArg, GenericArgument, Generics, ImplItem, ImplItemFn, Pat, PatIdent,
     PathArguments, ReturnType, Type, ext::IdentExt, parse_quote,
 };
 
@@ -30,9 +30,8 @@ use crate::{
 
 /// The arguments of a field.
 pub struct Arguments<'a> {
-    /// The statements that put them in the registry.
-    pub register: Vec<TokenStream>,
-    /// Their table entries, or `None` when one cannot be static.
+    /// Their table entries, or `None` when one cannot be static or none are
+    /// needed.
     pub entries: Option<Vec<TokenStream>>,
     pub params: Vec<Arg<'a>>,
 }
@@ -43,26 +42,15 @@ impl<'a> Arguments<'a> {
         args: &'a [InputArg],
         rename_args: Option<RenameRule>,
         self_type: Option<&Type>,
+        tabled: bool,
     ) -> GeneratorResult<Self> {
         let mut all = Self {
-            register: Vec::new(),
-            entries: Some(Vec::new()),
+            entries: tabled.then(Vec::new),
             params: Vec::new(),
         };
         for (ident, ty, arg) in args {
             let name = arg_name(ident, arg, rename_args);
             let value = InputValue::argument(&name, ty, arg)?;
-            all.register.push(value.register(
-                crate_name,
-                InputMap::Field,
-                ty,
-                arg.desc.as_ref().map(|desc| desc as &dyn ToTokens),
-                &gen_directive_calls(
-                    crate_name,
-                    &arg.directives,
-                    TypeDirectiveLocation::ArgumentDefinition,
-                ),
-            ));
             if let Some(entries) = &mut all.entries {
                 let entry = arg
                     .directives
@@ -90,6 +78,29 @@ impl<'a> Arguments<'a> {
         }
         Ok(all)
     }
+}
+
+/// The statements that put arguments in the registry.
+pub fn register_args(
+    crate_name: &syn::Path,
+    args: &[InputArg],
+    rename_args: Option<RenameRule>,
+) -> GeneratorResult<Vec<TokenStream>> {
+    let register = |(ident, ty, arg): &InputArg| {
+        let name = arg_name(ident, arg, rename_args);
+        Ok(InputValue::argument(&name, ty, arg)?.register(
+            crate_name,
+            InputMap::Field,
+            ty,
+            arg.desc.as_ref().map(|desc| desc as &dyn ToTokens),
+            &gen_directive_calls(
+                crate_name,
+                &arg.directives,
+                TypeDirectiveLocation::ArgumentDefinition,
+            ),
+        ))
+    };
+    args.iter().map(register).collect()
 }
 
 /// The name of an argument in the schema.
@@ -137,13 +148,89 @@ pub struct Resolvers<'a> {
     /// list.
     pub complex: Option<&'a Generics>,
     pub table: Table,
-    /// The statements that put the fields in the registry.
-    pub register: Vec<TokenStream>,
+    /// What was read, for an object that needs code to register itself.
+    pub fields: Vec<Read>,
     /// The table entries of the fields, `None` once one cannot be static.
     pub entries: Option<Vec<TokenStream>>,
 }
 
+/// What a method adds to the fields.
+pub enum Read {
+    /// The fields of this type.
+    Flattened(Box<Type>),
+    Field(Box<ReadField>),
+}
+
+/// A field as it was read.
+pub struct ReadField {
+    name: String,
+    ty: Type,
+    description: Option<TokenStream>,
+    field: ObjectField,
+    args: Vec<InputArg>,
+    cfg: Vec<Attribute>,
+}
+
 impl Resolvers<'_> {
+    /// The statements that put the fields in the registry. Hardly any object
+    /// needs them, so they are not made before that is known.
+    pub fn register(&self) -> GeneratorResult<Vec<TokenStream>> {
+        self.fields
+            .iter()
+            .map(|read| match read {
+                Read::Flattened(ty) => {
+                    let assertion = self.complex.map(|generics| {
+                        assert_kind(
+                            self.crate_name,
+                            &generics.params.to_token_stream(),
+                            &quote!(#ty),
+                            TypeKind::Object,
+                        )
+                    });
+                    let register = register_flattened(self.crate_name, &quote!(#ty));
+                    Ok(quote!(#assertion #register))
+                }
+                Read::Field(field) => self.register_field(field),
+            })
+            .collect()
+    }
+
+    fn register_field(&self, read: &ReadField) -> GeneratorResult<TokenStream> {
+        let crate_name = self.crate_name;
+        let ReadField {
+            name,
+            ty,
+            description,
+            field,
+            args,
+            cfg,
+        } = read;
+        let register = field.entry(name).register(
+            crate_name,
+            ty,
+            FieldCode {
+                description: description.clone(),
+                args: &register_args(crate_name, args, self.rename_args)?,
+                complexity: gen_complexity(self.complexity(field), args, self.rename_args)?,
+                directives: &gen_directive_calls(
+                    crate_name,
+                    &field.directives,
+                    TypeDirectiveLocation::FieldDefinition,
+                ),
+                to_list: self.complex.is_some(),
+            },
+        );
+        Ok(quote!(#(#cfg)* #register))
+    }
+
+    /// What a field costs, which only matters to a query.
+    fn complexity<'a>(&self, field: &'a ObjectField) -> Option<&'a Expr> {
+        field
+            .complexity
+            .as_ref()
+            .filter(|_| self.mode == Mode::Full)
+    }
+
     /// Adds the fields of what a method returns.
     pub fn flatten(&mut self, method: &mut ImplItemFn, field: &ObjectField) -> GeneratorResult<()> {
         self.entries = None;
@@ -164,17 +251,7 @@ impl Resolvers<'_> {
             },
             field.guard.as_ref().or(self.guard),
         );
-        let ty = ty.value_type();
-        if let Some(generics) = self.complex {
-            self.register.push(assert_kind(
-                self.crate_name,
-                &generics.params.to_token_stream(),
-                &quote!(#ty),
-                TypeKind::Object,
-            ));
-        }
-        self.register
-            .push(register_flattened(self.crate_name, &quote!(#ty)));
+        self.fields.push(Read::Flattened(Box::new(ty.value_type())));
         Ok(())
     }
 
@@ -182,10 +259,9 @@ impl Resolvers<'_> {
     pub fn field(
         &mut self,
         method: &mut ImplItemFn,
-        field: &ObjectField,
+        field: ObjectField,
     ) -> GeneratorResult<String> {
         let crate_name = self.crate_name;
-        let mut is_async = method.sig.asyncness.is_some();
         let cfg = get_cfg_attrs(&method.attrs);
         let name = field.name.clone().unwrap_or_else(|| {
             self.rename_fields
@@ -202,7 +278,16 @@ impl Resolvers<'_> {
         if let Some(objects) = objects {
             method.sig.inputs[0] = objects;
         }
-        let arguments = Arguments::new(crate_name, &args, self.rename_args, self.self_type)?;
+        if !cfg.is_empty() || !field.directives.is_empty() || self.complexity(&field).is_some() {
+            self.entries = None;
+        }
+        let arguments = Arguments::new(
+            crate_name,
+            &args,
+            self.rename_args,
+            self.self_type,
+            self.entries.is_some(),
+        )?;
 
         let output = method.sig.output.clone();
         let ty = output_type(&output, "Resolver must have a return type")?;
@@ -211,47 +296,54 @@ impl Resolvers<'_> {
             false => ty.value_type(),
         };
 
-        // What a field costs only matters to a query.
-        let complexity = field
-            .complexity
-            .as_ref()
-            .filter(|_| self.mode == Mode::Full);
-
-        let entry = field.entry(&name);
-        if !cfg.is_empty() || !field.directives.is_empty() || complexity.is_some() {
-            self.entries = None;
-        }
+        let (literal, description) = match static_desc::doc_literal(&method.attrs) {
+            Ok(text) => {
+                let tokens = text.as_ref().map(ToTokens::to_token_stream);
+                (Some(text), tokens)
+            }
+            Err(()) => (None, get_rustdoc(&method.attrs)?),
+        };
         if let Some(entries) = &mut self.entries {
             let entry = arguments.entries.as_ref().and_then(|args| {
-                let description = static_desc::doc_literal(&method.attrs).ok()?;
                 let ty = static_desc::static_type(&schema_ty, self.self_type)?;
-                static_desc::field(crate_name, &entry, &ty, description.as_deref(), args)
+                static_desc::field(
+                    crate_name,
+                    &field.entry(&name),
+                    &ty,
+                    literal.as_ref()?.as_deref(),
+                    args,
+                )
             });
             match entry {
                 Some(entry) => entries.push(entry),
                 None => self.entries = None,
             }
         }
-        let register = entry.register(
-            crate_name,
-            &schema_ty,
-            FieldCode {
-                description: get_rustdoc(&method.attrs)?,
-                args: &arguments.register,
-                complexity: gen_complexity(complexity, &args, self.rename_args)?,
-                directives: &gen_directive_calls(
-                    crate_name,
-                    &field.directives,
-                    TypeDirectiveLocation::FieldDefinition,
-                ),
-                to_list: self.complex.is_some(),
-            },
-        );
-        self.register.push(quote!(#(#cfg)* #register));
-        if self.mode == Mode::SchemaOnly {
-            return Ok(name);
+        if self.mode == Mode::Full {
+            self.resolver(method, &field, &name, &ty, arguments.params, &cfg);
         }
+        self.fields.push(Read::Field(Box::new(ReadField {
+            name: name.clone(),
+            ty: schema_ty,
+            description,
+            field,
+            args,
+            cfg,
+        })));
+        Ok(name)
+    }
 
+    /// Adds the shim that calls the method.
+    fn resolver(
+        &mut self,
+        method: &mut ImplItemFn,
+        field: &ObjectField,
+        name: &str,
+        ty: &OutputType<'_>,
+        args: Vec<Arg<'_>>,
+        cfg: &[Attribute],
+    ) {
+        let mut is_async = method.sig.asyncness.is_some();
         if !field.batch
             && let Some(outer) = wait::split(method)
         {
@@ -262,15 +354,14 @@ impl Resolvers<'_> {
             ident: &method.sig.ident,
             is_async,
             fallible: matches!(ty, OutputType::Result(_)),
-            args: arguments.params,
-            cfg,
+            args,
+            cfg: cfg.to_vec(),
         };
         let guard = field.guard.as_ref().or(self.guard);
         match field.batch {
-            true => self.table.batch(name.clone(), resolver, guard),
-            false => self.table.call(name.clone(), resolver, guard),
+            true => self.table.batch(name.to_owned(), resolver, guard),
+            false => self.table.call(name.to_owned(), resolver, guard),
         }
-        Ok(name)
     }
 }
 
@@ -355,11 +446,17 @@ fn derive(
         }
     }
 
+    // The `self` of the method and not one of this macro: they are two names when a
+    // `macro_rules!` macro wrote the method.
+    let receiver = base
+        .sig
+        .receiver()
+        .map_or_else(Default::default, |it| it.self_token);
     // The base method returns a plain value or a `Result`, as written.
     let base = &base.sig.ident;
     let value = quote! {{
         use #crate_name::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};
-        let value = #self_ty::#base(&self, #(#params),*).await;
+        let value = #self_ty::#base(&#receiver, #(#params),*).await;
         (&value).field_return_kind().convert(value)?
     }};
     let value = match &derived.with {

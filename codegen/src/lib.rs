@@ -132,7 +132,7 @@ pub fn expand(
     match kind {
         MacroKind::ComplexObject => attribute_impl!(ComplexObject, complex_object, mode),
         MacroKind::Object => attribute_impl!(Object, object, mode),
-        MacroKind::Scalar => attribute_impl!(Scalar, scalar),
+        MacroKind::Scalar => attribute_impl!(Scalar, scalar, mode),
         MacroKind::Subscription => attribute_impl!(Subscription, subscription, mode),
         MacroKind::Directive => attribute_fn!(Directive, directive, mode),
         MacroKind::TypeDirective => attribute_fn!(TypeDirective, type_directive),
@@ -142,7 +142,7 @@ pub fn expand(
         MacroKind::Interface => derive!(Interface, interface, mode),
         MacroKind::MergedObject => derive!(MergedObject, merged_object, mode),
         MacroKind::MergedSubscription => derive!(MergedSubscription, merged_subscription, mode),
-        MacroKind::NewType => derive!(NewType, newtype),
+        MacroKind::NewType => derive!(NewType, newtype, mode),
         MacroKind::OneofObject => derive!(OneofObject, oneof_object, mode),
         MacroKind::SimpleObject => derive!(SimpleObject, simple_object, mode),
         MacroKind::Union => derive!(Union, union, mode),

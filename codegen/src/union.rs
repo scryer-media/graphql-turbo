@@ -165,6 +165,14 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
     })
     };
 
+    let type_ref = |lazy_types: &[LazyType]| {
+        let members: Vec<_> = lazy_types
+            .iter()
+            .map(|LazyType { ty, .. }| static_desc::type_ref(&crate_name, &quote!(#ty), false))
+            .collect();
+        static_desc::one_of_ref(&crate_name, &members)
+    };
+
     let static_desc = (union_args.generics.params.is_empty()
         && union_args.concretes.is_empty()
         && !union_args.name_type
@@ -205,59 +213,67 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
     })
     .flatten();
 
-    let view = match mode {
-        Mode::Full => quote!(match self { #(#views),* }),
-        Mode::SchemaOnly => quote!(#crate_name::resolver_utils::View::null()),
-    };
+    // Without resolvers no value is made or looked at.
+    let view = (mode == Mode::Full).then(|| {
+        quote! {
+            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                match self { #(#views),* }
+            }
+        }
+    });
+    if mode == Mode::SchemaOnly {
+        type_into_impls.clear();
+    }
 
     let expanded = if union_args.concretes.is_empty() {
         let registry_types = registry_types(lazy_types.clone());
         let possible_types = possible_types(lazy_types.clone());
-        let create_type_info = match &static_desc {
-            Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
-            None => quote! {
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
-                        #(#registry_types)*
+        let type_ref = type_ref(&lazy_types);
+        let type_info = static_desc::type_info(
+            &crate_name,
+            mode,
+            quote!(OutputType),
+            &gql_typename,
+            static_desc,
+            || {
+                quote! {
+                        #type_ref
 
-                        #crate_name::registry::MetaType::Union {
-                            name: #gql_typename,
-                            description: #desc,
-                            possible_types: {
-                                let mut possible_types = #crate_name::hash::set();
-                                #(#possible_types)*
-                                possible_types
-                            },
-                            visible: #visible,
-                            inaccessible: #inaccessible,
-                            tags: ::std::vec![ #(#tags),* ],
-                            rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
-                            directive_invocations: ::std::vec::Vec::new(),
+                        fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                            registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
+                                #(#registry_types)*
+
+                                #crate_name::registry::MetaType::Union {
+                                    name: #gql_typename,
+                                    description: #desc,
+                                    possible_types: {
+                                        let mut possible_types = #crate_name::hash::set();
+                                        #(#possible_types)*
+                                        possible_types
+                                    },
+                                    visible: #visible,
+                                    inaccessible: #inaccessible,
+                                    tags: ::std::vec![ #(#tags),* ],
+                                    rust_typename: ::std::option::Option::Some(::std::any::type_name::<Self>()),
+                                    directive_invocations: ::std::vec::Vec::new(),
+                                }
+                            })
                         }
-                    })
                 }
             },
-        };
+        );
 
         quote! {
             #(#type_into_impls)*
 
             #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
-                fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                    #view
-                }
+                #view
             }
 
             #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
-                fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                    #gql_typename
-                }
-
-                #static_desc
-
-                #create_type_info
+                #type_info
             }
 
             impl #impl_generics #crate_name::UnionType for #ident #ty_generics #where_clause {}
@@ -341,17 +357,18 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
 
             let registry_types = registry_types(lazy_types.clone());
             let possible_types = possible_types(lazy_types.clone());
+            let type_ref = type_ref(&lazy_types);
 
             let expanded = quote! {
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::resolver_utils::Output for #concrete_type {
-                    fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                        #view
-                    }
+                    #view
                 }
 
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
+                    #type_ref
+
                     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }

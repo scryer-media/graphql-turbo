@@ -1,5 +1,5 @@
 //! The scalars `BigInt` and `BigDecimal`: exact, as text.
-#![cfg(feature = "big-numbers")]
+#![cfg(all(feature = "resolvers", feature = "big-numbers"))]
 
 use std::{
     cmp::Ordering,

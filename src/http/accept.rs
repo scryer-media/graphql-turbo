@@ -1,48 +1,7 @@
 use std::fmt;
 
-use super::{RequestOptions, is_accept_multipart_mixed};
+use super::{RequestOptions, ResponseFormat, is_accept_multipart_mixed};
 use crate::{ParseRequestError, Response};
-
-const GRAPHQL_RESPONSE: &str = "application/graphql-response+json; charset=utf-8";
-const JSON: &str = "application/json; charset=utf-8";
-
-/// Which content type a GraphQL response has.
-///
-/// The one of a response with a status from 200 to 299 is what the client prefers.
-/// For any other status it is `application/graphql-response+json` if the client
-/// accepts that at all, as the
-/// [specification](https://graphql.github.io/graphql-over-http/draft/) wants it: with
-/// `application/json` such a response could be one of a proxy that knows nothing
-/// of GraphQL.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum ResponseFormat {
-    /// `application/graphql-response+json`, whatever the status is.
-    GraphqlResponse,
-    /// `application/json`, but `application/graphql-response+json` if the status
-    /// is that of an error. This is for a client that accepts both and does not
-    /// prefer the second one.
-    #[default]
-    Json,
-    /// `application/json`, whatever the status is, for a client that does not
-    /// accept the other type.
-    JsonOnly,
-    /// `application/json`, and status 200 for every GraphQL request that could be
-    /// read, also if it was refused. See
-    /// [`RequestOptions::legacy_status`](super::RequestOptions::legacy_status).
-    LegacyJson,
-}
-
-impl ResponseFormat {
-    /// The value of the header `Content-Type` for a response with this status.
-    #[must_use]
-    pub fn content_type(self, status: http::StatusCode) -> &'static str {
-        match self {
-            Self::Json if status.is_success() => JSON,
-            Self::Json | Self::GraphqlResponse => GRAPHQL_RESPONSE,
-            Self::JsonOnly | Self::LegacyJson => JSON,
-        }
-    }
-}
 
 /// Decides from the header `Accept` which content type the response has.
 ///
@@ -246,6 +205,7 @@ impl From<ParseRequestError> for RequestRefusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::format::{self, GRAPHQL_RESPONSE};
 
     const GRAPHQL: Option<ResponseFormat> = Some(ResponseFormat::GraphqlResponse);
     const JSON: Option<ResponseFormat> = Some(ResponseFormat::Json);
@@ -364,9 +324,9 @@ mod tests {
                 GRAPHQL_RESPONSE,
                 GRAPHQL_RESPONSE,
             ),
-            (ResponseFormat::Json, super::JSON, GRAPHQL_RESPONSE),
-            (ResponseFormat::JsonOnly, super::JSON, super::JSON),
-            (ResponseFormat::LegacyJson, super::JSON, super::JSON),
+            (ResponseFormat::Json, format::JSON, GRAPHQL_RESPONSE),
+            (ResponseFormat::JsonOnly, format::JSON, format::JSON),
+            (ResponseFormat::LegacyJson, format::JSON, format::JSON),
         ] {
             assert_eq!(format.content_type(http::StatusCode::OK), ok);
             for status in [

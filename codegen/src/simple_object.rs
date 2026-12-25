@@ -34,6 +34,16 @@ struct SimpleObjectFieldGenerator<'a> {
 }
 
 pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult<TokenStream> {
+    static_desc::table_or_code(|tabled| expand(object_args, mode, tabled))
+}
+
+/// With `tabled` the type describes itself in a table, and it is `None` if it
+/// cannot. Without, it does so in code.
+fn expand(
+    object_args: &args::SimpleObject,
+    mode: Mode,
+    tabled: bool,
+) -> GeneratorResult<Option<TokenStream>> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let ident = &object_args.ident;
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
@@ -66,11 +76,15 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
 
     // The static table's fields, `None` once something cannot be static.
     let self_type: Type = syn::parse_quote!(#ident);
-    let mut static_fields: Option<Vec<TokenStream>> = (object_args.generics.params.is_empty()
+    let mut static_fields: Option<Vec<TokenStream>> = (tabled
+        && object_args.generics.params.is_empty()
         && object_args.concretes.is_empty()
         && !object_args.name_type
         && object_args.directives.is_empty())
     .then(Vec::new);
+    if tabled && static_fields.is_none() {
+        return Ok(None);
+    }
 
     // Before processing the fields, we generate the derived fields
     for field in &s.fields {
@@ -159,8 +173,8 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
         };
         // What a field costs only matters to a query.
         let complexity = field.complexity.as_ref().filter(|_| mode == Mode::Full);
-        if field.flatten || !field.directives.is_empty() || complexity.is_some() {
-            static_fields = None;
+        if tabled && (field.flatten || !field.directives.is_empty() || complexity.is_some()) {
+            return Ok(None);
         }
         if let Some(fields) = &mut static_fields {
             let desc = static_desc::doc_literal(&field.attrs)
@@ -171,28 +185,30 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
                 });
             match desc {
                 Some(desc) => fields.push(desc),
-                None => static_fields = None,
+                None => return Ok(None),
             }
         }
 
-        schema_fields.push(if field.flatten {
-            register_flattened(&crate_name, &quote!(#ty))
-        } else {
-            entry.register(
-                &crate_name,
-                ty,
-                FieldCode {
-                    description: get_rustdoc(&field.attrs)?,
-                    complexity: gen_complexity(complexity, &[], None)?,
-                    directives: &gen_directive_calls(
-                        &crate_name,
-                        &field.directives,
-                        TypeDirectiveLocation::FieldDefinition,
-                    ),
-                    ..FieldCode::default()
-                },
-            )
-        });
+        if !tabled {
+            schema_fields.push(if field.flatten {
+                register_flattened(&crate_name, &quote!(#ty))
+            } else {
+                entry.register(
+                    &crate_name,
+                    ty,
+                    FieldCode {
+                        description: get_rustdoc(&field.attrs)?,
+                        complexity: gen_complexity(complexity, &[], None)?,
+                        directives: &gen_directive_calls(
+                            &crate_name,
+                            &field.directives,
+                            TypeDirectiveLocation::FieldDefinition,
+                        ),
+                        ..FieldCode::default()
+                    },
+                )
+            });
+        }
 
         let guard = field.guard.as_ref().or(object_args.guard.as_ref());
 
@@ -228,7 +244,7 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
             // function for the compiler to check. Interfaces call them on the
             // types implementing them. A plain function returning a ready
             // future, called the same way as an `async fn`.
-            if object_args.getters {
+            if object_args.getters && mode == Mode::Full {
                 getters.push(quote! {
                  #[inline]
                  #[allow(missing_docs)]
@@ -354,26 +370,38 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
             desc,
         ))
     });
-    let create_type_info = match &static_desc {
-        Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
-        None => quote! {
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                    #crate_name::registry::ObjectBuilder::new(
-                        #gql_typename,
-                        {
-                            let mut fields = #crate_name::hash::map_for(#field_count);
-                            #(#schema_fields)*
-                            #concat_complex_fields
-                            fields
-                        },
-                    )
-                    #object_builder
-                    .build()
-                })
+    if tabled && static_desc.is_none() {
+        return Ok(None);
+    }
+    let type_ref = static_desc::object_ref(&crate_name);
+    let type_info = static_desc::type_info(
+        &crate_name,
+        mode,
+        quote!(OutputType),
+        &gql_typename,
+        static_desc,
+        || {
+            quote! {
+                #type_ref
+
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                        #crate_name::registry::ObjectBuilder::new(
+                            #gql_typename,
+                            {
+                                let mut fields = #crate_name::hash::map_for(#field_count);
+                                #(#schema_fields)*
+                                #concat_complex_fields
+                                fields
+                            },
+                        )
+                        #object_builder
+                        .build()
+                    })
+                }
             }
         },
-    };
+    );
 
     let expanded = if object_args.concretes.is_empty() {
         let as_any = as_any(!object_args.generics.params.is_empty());
@@ -415,13 +443,7 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
 
             #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
-                fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                    #gql_typename
-                }
-
-                #static_desc
-
-                #create_type_info
+                #type_info
             }
         }
     } else {
@@ -506,6 +528,8 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
 
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
+                    #type_ref
+
                     fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
@@ -523,5 +547,5 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
         quote!(#(#code)*)
     };
 
-    Ok(expanded)
+    Ok(Some(expanded))
 }

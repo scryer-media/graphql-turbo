@@ -62,7 +62,7 @@ impl Extension for AnalyzerExtension {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "resolvers"))]
 mod tests {
     use crate::*;
 

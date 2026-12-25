@@ -1,6 +1,6 @@
 use std::{error::Error, fmt};
 
-use serde::{
+use serde_core::{
     Serialize,
     ser::{self, Impossible},
 };
@@ -462,7 +462,7 @@ fn key_must_be_a_string() -> SerializerError {
 
 struct MapKeySerializer;
 
-impl serde::Serializer for MapKeySerializer {
+impl serde_core::Serializer for MapKeySerializer {
     type Ok = Name;
     type Error = SerializerError;
     type SerializeSeq = Impossible<Name, SerializerError>;

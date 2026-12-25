@@ -2,6 +2,8 @@
 //! it is on. The resolvers here count their calls: an error in the response is
 //! not enough, since the resolver could have run before it.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
