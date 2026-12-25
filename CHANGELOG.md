@@ -638,6 +638,10 @@ What a crate that uses the library has to change:
   an error at its field: one in a year before 0 or after 9999, or in a leap second.
   Text such as `+10000-01-01`, `-0044-03-15` and `23:59:60.500` was written, which
   the pages that the scalars cite do not have.
+- A `chrono` date whose offset has seconds, as those before there were time zones
+  do, is written with the offset without its seconds and the local time that
+  belongs to it. The offset was rounded to the minute beside the same local time,
+  which is another instant.
 - `Uuid` is the scalar `UUID`, with no feature, and the type of the `uuid` crate is
   it too. An argument has 36 characters with hyphens, as
   <https://scalars.graphql.org/chillicream/uuid.html> has it: one in braces, after
