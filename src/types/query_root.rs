@@ -150,43 +150,51 @@ fn introspection_only(ctx: &Context<'_>) -> bool {
         || ctx.query_env.introspection_mode == IntrospectionMode::IntrospectionOnly
 }
 
+/// The error of a field that asks for the schema, if that is not allowed.
+pub(crate) fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
+    if ctx.schema_env.registry.introspection_mode == IntrospectionMode::Disabled
+        || ctx.query_env.introspection_mode == IntrospectionMode::Disabled
+    {
+        let error = ServerError::new("Introspection is disabled.", Some(ctx.item.pos));
+        return Err(ctx.set_error_path(error));
+    }
+    Ok(())
+}
+
 async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult<Option<Value>> {
-    if matches!(
-        ctx.schema_env.registry.introspection_mode,
-        IntrospectionMode::Enabled | IntrospectionMode::IntrospectionOnly
-    ) && matches!(
-        ctx.query_env.introspection_mode,
-        IntrospectionMode::Enabled | IntrospectionMode::IntrospectionOnly,
-    ) {
-        if ctx.item.node.name.node == "__schema" {
-            let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-            ctx_obj.is_for_introspection = true;
-            let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
-            return OutputType::resolve(
-                &__Schema::new(&ctx.schema_env.registry, &visible_types),
-                &ctx_obj,
-                ctx.item,
-            )
-            .await
-            .map(Some);
-        } else if ctx.item.node.name.node == "__type" {
-            let (_, type_name) = ctx.param_value::<String>("name", None)?;
-            let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-            ctx_obj.is_for_introspection = true;
-            let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
-            return OutputType::resolve(
-                &ctx.schema_env
-                    .registry
-                    .types
-                    .get(&type_name)
-                    .filter(|_| visible_types.contains(type_name.as_str()))
-                    .map(|ty| __Type::new_simple(&ctx.schema_env.registry, &visible_types, ty)),
-                &ctx_obj,
-                ctx.item,
-            )
-            .await
-            .map(Some);
+    if ctx.item.node.name.node == "__schema" {
+        check_introspection(ctx)?;
+        let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+        ctx_obj.is_for_introspection = true;
+        let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
+        return OutputType::resolve(
+            &__Schema::new(&ctx.schema_env.registry, &visible_types),
+            &ctx_obj,
+            ctx.item,
+        )
+        .await
+        .map(Some);
+    } else if ctx.item.node.name.node == "__type" {
+        if let Err(error) = check_introspection(ctx) {
+            ctx.add_error(error);
+            return Ok(Some(Value::Null));
         }
+        let (_, type_name) = ctx.param_value::<String>("name", None)?;
+        let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+        ctx_obj.is_for_introspection = true;
+        let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
+        return OutputType::resolve(
+            &ctx.schema_env
+                .registry
+                .types
+                .get(&type_name)
+                .filter(|_| visible_types.contains(type_name.as_str()))
+                .map(|ty| __Type::new_simple(&ctx.schema_env.registry, &visible_types, ty)),
+            &ctx_obj,
+            ctx.item,
+        )
+        .await
+        .map(Some);
     }
 
     if introspection_only(ctx) {

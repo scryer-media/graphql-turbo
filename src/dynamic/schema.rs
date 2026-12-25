@@ -19,6 +19,7 @@ use crate::{
 
 /// Dynamic schema builder
 pub struct SchemaBuilder {
+    description: Option<String>,
     query_type: String,
     mutation_type: Option<String>,
     subscription_type: Option<String>,
@@ -120,6 +121,13 @@ impl SchemaBuilder {
         self
     }
 
+    /// Set the description of the schema, which introspection and the SDL show.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
     /// Disable introspection queries.
     #[must_use]
     pub fn disable_introspection(mut self) -> Self {
@@ -157,6 +165,7 @@ impl SchemaBuilder {
     /// Consumes this builder and returns a schema.
     pub fn finish(mut self) -> Result<Schema, SchemaError> {
         let mut registry = Registry {
+            description: self.description,
             types: Default::default(),
             directives: Default::default(),
             implements: Default::default(),
@@ -261,6 +270,7 @@ impl Schema {
     /// Create a schema builder
     pub fn build(query: &str, mutation: Option<&str>, subscription: Option<&str>) -> SchemaBuilder {
         SchemaBuilder {
+            description: None,
             query_type: query.to_string(),
             mutation_type: mutation.map(ToString::to_string),
             subscription_type: subscription.map(ToString::to_string),
@@ -1145,6 +1155,66 @@ mod tests {
                     "name": "test",
                 }],
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn introspection_of_the_schema() {
+        let build = || {
+            let query = Object::new("Query").field(Field::new(
+                "value",
+                TypeRef::named(TypeRef::INT),
+                |_| FieldFuture::Value(Some(FieldValue::value(100))),
+            ));
+            Schema::build("Query", None, None).register(query)
+        };
+
+        let schema = build().description("All of it.").finish().unwrap();
+        let fields = schema.registry().types["Query"].fields().unwrap();
+        assert_eq!(fields["__schema"].ty, "__Schema!");
+        assert_eq!(fields["__type"].ty, "__Type");
+        let query = "{ __schema { description } }";
+        assert_eq!(
+            schema.execute(query).await.into_result().unwrap().data,
+            value!({ "__schema": { "description": "All of it." } })
+        );
+        assert!(
+            schema
+                .sdl()
+                .contains("\"\"\"\nAll of it.\n\"\"\"\nschema {")
+        );
+
+        let request = Request::new("{ value __type(name: \"Query\") { name } }");
+        let response = schema.execute(request.disable_introspection()).await;
+        assert_eq!(response.data, value!({ "value": 100, "__type": null }));
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(response.errors[0].message, "Introspection is disabled.");
+        assert_eq!(
+            response.errors[0].path,
+            [PathSegment::Field("__type".to_string())]
+        );
+        let response = schema
+            .execute(Request::new(query).disable_introspection())
+            .await;
+        assert_eq!(response.data, Value::Null);
+        assert_eq!(response.errors[0].message, "Introspection is disabled.");
+
+        // The query object has no such fields.
+        let schema = build()
+            .disable_introspection()
+            .enable_federation()
+            .finish()
+            .unwrap();
+        let response = schema.execute(query).await;
+        assert_eq!(response.data, Value::Null);
+        assert_eq!(response.errors.len(), 1);
+
+        // This is for the router, which asks for it in any case.
+        let response = schema.execute("{ _service { __typename } }").await;
+        assert_eq!(response.errors, []);
+        assert_eq!(
+            response.data,
+            value!({ "_service": { "__typename": "_Service" } })
         );
     }
 }

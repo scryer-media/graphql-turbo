@@ -1268,6 +1268,8 @@ impl MetaDirective {
 /// A type registry for build schemas
 #[derive(Default)]
 pub struct Registry {
+    /// The description of the schema.
+    pub description: Option<String>,
     pub types: BTreeMap<String, MetaType>,
     pub directives: BTreeMap<String, MetaDirective>,
     pub implements: HashMap<String, IndexSet<String>>,
@@ -1735,7 +1737,7 @@ impl Registry {
                     name: "__schema".to_string(),
                     description: Some("Access the current type schema of this server.".to_string()),
                     args: Default::default(),
-                    ty: "__Schema".to_string(),
+                    ty: "__Schema!".to_string(),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,

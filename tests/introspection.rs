@@ -1233,30 +1233,37 @@ pub async fn test_disable_introspection() {
         value: i32,
     }
 
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    #[track_caller]
+    fn assert_refused(resp: Response, field: &str, data: Value) {
+        assert_eq!(resp.data, data);
+        assert_eq!(resp.errors.len(), 1);
+        assert_eq!(resp.errors[0].message, "Introspection is disabled.");
+        assert_eq!(resp.errors[0].path, [PathSegment::Field(field.into())]);
+    }
+
+    let schema = Schema::build(Query { value: 10 }, EmptyMutation, EmptySubscription)
         .disable_introspection()
         .finish();
-    assert_eq!(
+    let query = "{ value t: __type(name: \"Query\") { name } }";
+    let without_type = || value!({ "value": 10, "t": null });
+    assert_refused(schema.execute(query).await, "t", without_type());
+    assert_refused(
         schema
-            .execute("{ __type(name: \"Query\") { name } }")
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "__type": null })
+            .execute(Request::new(query).disable_introspection())
+            .await,
+        "t",
+        without_type(),
+    );
+    // It is not nullable.
+    assert_refused(
+        schema
+            .execute("{ value __schema { types { name } } }")
+            .await,
+        "__schema",
+        Value::Null,
     );
 
-    assert_eq!(
-        schema
-            .execute(Request::new("{ __type(name: \"Query\") { name } }").disable_introspection())
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "__type": null })
-    );
-
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
+    let schema = Schema::build(Query { value: 10 }, EmptyMutation, EmptySubscription).finish();
     assert_eq!(
         schema
             .execute("{ __type(name: \"Query\") { name } }")
@@ -1267,14 +1274,89 @@ pub async fn test_disable_introspection() {
         value!({ "__type": { "name": "Query" } })
     );
 
-    assert_eq!(
+    assert_refused(
         schema
-            .execute(Request::new("{ __type(name: \"Query\") { name } }").disable_introspection())
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "__type": null })
+            .execute(Request::new(query).disable_introspection())
+            .await,
+        "t",
+        without_type(),
+    );
+}
+
+#[tokio::test]
+pub async fn test_schema_description() {
+    #[derive(SimpleObject)]
+    struct Query {
+        value: i32,
+    }
+
+    let query = "{ __schema { description } }";
+    let schema = Schema::new(Query { value: 1 }, EmptyMutation, EmptySubscription);
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "__schema": { "description": null } })
+    );
+
+    let schema = Schema::build(Query { value: 1 }, EmptyMutation, EmptySubscription)
+        .description("The \"best\" schema.")
+        .finish();
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "__schema": { "description": "The \"best\" schema." } })
+    );
+    let sdl = schema.sdl();
+    assert!(
+        sdl.ends_with("\"\"\"\nThe \"best\" schema.\n\"\"\"\nschema {\n\tquery: Query\n}\n"),
+        "{sdl}"
+    );
+}
+
+#[tokio::test]
+pub async fn test_interfaces_of_interface() {
+    #[derive(SimpleObject)]
+    #[graphql(getters)]
+    struct Thing {
+        id: i32,
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"))]
+    enum Node {
+        Thing(Thing),
+    }
+
+    #[derive(Interface)]
+    #[graphql(field(name = "id", ty = "&i32"))]
+    enum Entity {
+        Node(Node),
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn entity(&self) -> Entity {
+            Entity::Node(Node::Thing(Thing { id: 1 }))
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let interfaces = |name: &str| {
+        let query = format!("{{ __type(name: \"{name}\") {{ interfaces {{ name }} }} }}");
+        let schema = schema.clone();
+        async move { schema.execute(query).await.into_result().unwrap().data }
+    };
+    assert_eq!(
+        interfaces("Node").await,
+        value!({ "__type": { "interfaces": [{ "name": "Entity" }] } })
+    );
+    assert_eq!(
+        interfaces("Entity").await,
+        value!({ "__type": { "interfaces": [] } })
+    );
+    assert_eq!(
+        interfaces("Int").await,
+        value!({ "__type": { "interfaces": null } })
     );
 }
 

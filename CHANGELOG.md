@@ -193,6 +193,15 @@ follows the specification now:
 - Fragments at the root of a subscription are followed, and the selections of
   one field are merged. A subscription in a fragment ended without an event
   before.
+- `__type` and `__schema` answer with the error `Introspection is disabled.` if
+  introspection is disabled. They were null without an error before. `__schema` is
+  `__Schema!`, so its error leaves no data.
+- `__Schema.description` is the description of the schema, which the new
+  `SchemaBuilder::description` sets and the SDL has too, or null. It was a text
+  about schemas in general before.
+- `__Type.interfaces` is a list for interfaces, and not null.
+- `_service` and `_entities` of dynamic schemas answer if introspection is
+  disabled.
 
 ### Parser
 

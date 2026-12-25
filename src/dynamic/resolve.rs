@@ -14,6 +14,7 @@ use crate::{
     extensions::ResolveInfo,
     parser::types::Selection,
     resolver_utils::create_value_object,
+    types::check_introspection,
 };
 
 /// Federation service
@@ -82,6 +83,7 @@ fn collect_schema_field<'a>(
     fields.push(
         async move {
             let ctx_field = ctx.with_field(field);
+            check_introspection(&ctx_field)?;
             let mut ctx_obj = ctx.with_selection_set(&ctx_field.item.node.selection_set);
             ctx_obj.is_for_introspection = true;
             let visible_types = ctx.schema_env.registry.find_visible_types(&ctx_field);
@@ -106,6 +108,10 @@ fn collect_type_field<'a>(
     fields.push(
         async move {
             let ctx_field = ctx.with_field(field);
+            if let Err(error) = check_introspection(&ctx_field) {
+                ctx.add_error(error);
+                return Ok((field.node.response_key().node.clone(), Value::Null));
+            }
             let (_, type_name) = ctx_field.param_value::<String>("name", None)?;
             let mut ctx_obj = ctx.with_selection_set(&ctx_field.item.node.selection_set);
             ctx_obj.is_for_introspection = true;
@@ -306,16 +312,7 @@ fn collect_field_futures<'a>(
             continue;
         }
 
-        if object.name == schema.0.env.registry.query_type
-            && matches!(
-                ctx.schema_env.registry.introspection_mode,
-                IntrospectionMode::Enabled | IntrospectionMode::IntrospectionOnly
-            )
-            && matches!(
-                ctx.query_env.introspection_mode,
-                IntrospectionMode::Enabled | IntrospectionMode::IntrospectionOnly,
-            )
-        {
+        if object.name == schema.0.env.registry.query_type {
             // is query root
             if field.node.name.node == "__schema" {
                 collect_schema_field(fields, ctx, field);

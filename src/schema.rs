@@ -94,6 +94,13 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
         self
     }
 
+    /// Set the description of the schema, which introspection and the SDL show.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.parts.registry.description = Some(description.into());
+        self
+    }
+
     /// Disable introspection queries.
     #[must_use]
     pub fn disable_introspection(mut self) -> Self {
@@ -599,6 +606,7 @@ fn create_registry(
 ) -> Registry {
     let name = |root: &RootType| root.name.to_string();
     let mut registry = Registry {
+        description: None,
         types: Default::default(),
         directives: Default::default(),
         implements: Default::default(),
