@@ -65,12 +65,13 @@ pub(crate) struct Values<'a> {
     /// `None` if nothing is counted.
     spent: Option<&'a Spent>,
     limit: usize,
-    /// The variables of the request if [`Spent::add_own_values`] did not count them.
+    /// The variables of the request if it is not in a batch, for which
+    /// [`Spent::add_own_values`] did not count them.
     variables: Option<&'a Variables>,
 }
 
-/// What is not worth counting: a number for each field would make all threads that
-/// work on a response wait for each other.
+/// What is not worth counting: a number for each field would have the requests of a
+/// batch wait for each other.
 const FEW_VALUES: usize = 16;
 
 impl<'a> Values<'a> {
@@ -93,8 +94,15 @@ impl<'a> Values<'a> {
         let Some(spent) = self.spent else {
             return true;
         };
-        spent.values.fetch_add(count, Ordering::Relaxed);
-        !self.is_used_up()
+        let values = if self.variables.is_some() {
+            // One task reads all values of a request that is not in a batch.
+            let values = spent.values.load(Ordering::Relaxed).saturating_add(count);
+            spent.values.store(values, Ordering::Relaxed);
+            values
+        } else {
+            spent.values.fetch_add(count, Ordering::Relaxed) + count
+        };
+        values <= self.limit || !self.is_beyond_own(spent, values)
     }
 
     pub(crate) fn is_used_up(self) -> bool {
@@ -197,6 +205,8 @@ fn literal_weight_of_items(value: &InputValue) -> usize {
 #[derive(Debug, Default)]
 pub(crate) struct Answer {
     errors: Mutex<Vec<ServerError>>,
+    /// Whether there were any, as most answers have none and need no lock to know.
+    has_errors: AtomicBool,
     /// Whether there were more errors than are kept.
     is_cut: AtomicBool,
     pub(crate) spent: Spent,
@@ -213,14 +223,17 @@ impl Answer {
 
     /// Forgets the last event, also what is left of one that did not finish.
     pub(crate) fn restart(&self) {
-        self.errors.lock().unwrap().clear();
-        self.is_cut.store(false, Ordering::Relaxed);
+        if self.has_errors.swap(false, Ordering::Relaxed) {
+            self.errors.lock().unwrap().clear();
+            self.is_cut.store(false, Ordering::Relaxed);
+        }
         self.spent.errors.store(0, Ordering::Relaxed);
         self.spent.values.store(0, Ordering::Relaxed);
     }
 
     /// `spent` may be that of a batch.
     pub(crate) fn add_error(&self, spent: &Spent, limit: usize, error: ServerError) {
+        self.has_errors.store(true, Ordering::Relaxed);
         if spent.errors.fetch_add(1, Ordering::Relaxed) < limit {
             self.errors.lock().unwrap().push(error);
         } else {
@@ -235,6 +248,10 @@ impl Answer {
         limit: usize,
         operation: &PreparedOperation,
     ) {
+        // The fields are done, by this task.
+        if !self.has_errors.load(Ordering::Relaxed) {
+            return;
+        }
         response.errors.append(&mut self.errors.lock().unwrap());
         error_order::sort_errors(&mut response.errors, operation);
         if self.is_cut.load(Ordering::Relaxed) {

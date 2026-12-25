@@ -335,7 +335,7 @@ impl<'a> VisitorContext<'a> {
         Argument::find(
             field.get_argument(name),
             &variable,
-            self.values,
+            || self.values,
             self.registry.input,
         )
     }

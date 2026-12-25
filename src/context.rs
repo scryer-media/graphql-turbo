@@ -759,19 +759,24 @@ impl Argument {
     }
 
     /// The value that a query gives for an argument, if it names the argument.
-    pub(crate) fn find(
+    pub(crate) fn find<'v>(
         value: Option<&Positioned<InputValue>>,
         variable: &FindVariable<'_>,
-        values: Values<'_>,
+        values: impl FnOnce() -> Values<'v>,
         rules: InputRules,
     ) -> Self {
         let mut argument = match value {
             Some(value) => {
                 // As in `read_input_value`, which would be one more call.
-                let read = if values.spend_literal(&value.node) {
+                let read = if is_one_value(&value.node) {
                     resolve_input_value(value.node.clone(), value.pos, variable)
                 } else {
-                    Err(values.error(Some(value.pos)))
+                    let values = values();
+                    if values.spend_literal(&value.node) {
+                        resolve_input_value(value.node.clone(), value.pos, variable)
+                    } else {
+                        Err(values.error(Some(value.pos)))
+                    }
                 };
                 Self::new(value.pos, read, rules)
             }
@@ -807,7 +812,7 @@ impl QueryEnv {
             .find(|(it, _)| it.node.as_str() == name)
             .map(|(_, value)| value);
         let variable = |name: &str, pos| self.var_value(name, pos);
-        Argument::find(value, &variable, self.values(), rules)
+        Argument::find(value, &variable, || self.values(), rules)
     }
 
     /// All arguments as one object.
@@ -861,6 +866,14 @@ impl QueryEnv {
 
 /// Gives the value of a variable, `None` if the request leaves it out.
 type FindVariable<'a> = dyn Fn(&str, Pos) -> ServerResult<Option<Value>> + 'a;
+
+/// Whether it is not worth counting whatever it is, without its variables.
+fn is_one_value(value: &InputValue) -> bool {
+    !matches!(
+        value,
+        InputValue::String(_) | InputValue::List(_) | InputValue::Object(_)
+    )
+}
 
 fn read_input_value(
     value: &Positioned<InputValue>,

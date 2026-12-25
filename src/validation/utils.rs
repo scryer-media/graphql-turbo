@@ -7,7 +7,7 @@ use crate::{
     context::QueryPathNode,
     error::{Reason, Shown, hide_value},
     hash::{HashSet, IndexMap},
-    registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text},
+    registry::{MetaInputValue, MetaType, MetaTypeName, Registry},
     spent::{Values, literal_weight, weight},
 };
 
@@ -178,15 +178,10 @@ impl<'a> Fields<'a> {
             _ => None,
         }
     }
+}
 
-    /// The first field that is not one of the type.
-    fn unknown(self, known: &IndexMap<Text, MetaInputValue>) -> Option<&'a Name> {
-        let is_unknown = |name: &&Name| !known.contains_key(name.as_str());
-        match self {
-            Fields::Literal(fields) => fields.keys().find(is_unknown),
-            Fields::Const(fields) | Fields::Variable(fields) => fields.keys().find(is_unknown),
-        }
-    }
+fn is_required(field: &MetaInputValue) -> bool {
+    field.default_value.is_none() && field.ty.ends_with('!')
 }
 
 /// Says what is wrong with the default of an argument or input field.
@@ -360,11 +355,15 @@ pub(crate) fn is_valid_input_value(
                         return None;
                     }
 
-                    // A type may have a lot more fields than are written.
+                    // A type may have a lot more fields than are written. Each is
+                    // looked up once, as long as there is nothing wrong.
+                    let (mut required, mut unknown) = (0, None);
                     for (name, value) in fields.iter() {
                         let Some(field) = input_fields.get(name.as_str()) else {
+                            unknown = unknown.or(Some(name));
                             continue;
                         };
+                        required += usize::from(is_required(field));
                         let path_node = QueryPathNode {
                             parent: Some(&path_node),
                             segment: QueryPathSegment::Name(&field.name),
@@ -376,12 +375,12 @@ pub(crate) fn is_valid_input_value(
                             return reason;
                         }
                     }
-                    let missing = input_fields.values().find(|field| {
-                        field.ty.ends_with('!')
-                            && field.default_value.is_none()
-                            && fields.get(&field.name).is_none()
-                    });
-                    if let Some(field) = missing {
+                    let all_required = input_fields.values().filter(|field| is_required(field));
+                    if all_required.clone().count() != required
+                        && let Some(field) = all_required
+                            .into_iter()
+                            .find(|field| fields.get(&field.name).is_none())
+                    {
                         return Some(valid_error(
                             &path_node,
                             format!(
@@ -391,7 +390,7 @@ pub(crate) fn is_valid_input_value(
                         ));
                     }
 
-                    fields.unknown(input_fields).map(|name| {
+                    unknown.map(|name| {
                         valid_error(
                             &path_node,
                             format!(

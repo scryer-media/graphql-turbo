@@ -413,11 +413,20 @@ impl Connection {
             return Poll::Ready(Some(self.refuse(4408, "Connection initialisation timeout")));
         }
 
-        let first = self.turn.min(self.streams.len());
-        let places = [(first, usize::MAX), (0, first)];
-        for (skipped, taken) in places {
-            let streams = self.streams.iter_mut().enumerate();
-            for (place, (id, stream)) in streams.skip(skipped).take(taken) {
+        // Those from its turn on, and then the ones before it.
+        let first = if self.turn < self.streams.len() {
+            self.turn
+        } else {
+            0
+        };
+        for is_before in [false, true] {
+            if is_before && first == 0 {
+                break;
+            }
+            for (place, (id, stream)) in self.streams.iter_mut().enumerate() {
+                if (place < first) != is_before {
+                    continue;
+                }
                 let message = match stream.poll_next_unpin(cx) {
                     Poll::Pending => continue,
                     Poll::Ready(Some(response)) if !response.is_request_error() => {
