@@ -864,7 +864,10 @@ What a crate that uses the library has to change:
   `NotLoaded`. A load whose task the runtime refuses or drops ends with
   `NotLoaded`; it used to wait forever, along with every later load of the same
   key type. A load whose loader panicked ends with it as well, where it used to
-  panic. `?` in a resolver works as before.
+  panic. `?` in a resolver works for each loader whose error it works for: the
+  source of the GraphQL error is the error of the loader, and `NotLoaded` has the
+  code `DATA_NOT_LOADED`. `LoadError` implements neither `Display` nor
+  `std::error::Error`: match on it for the error of the loader.
 - `Loader::load` gets each key once, in the order they were first asked for. The
   order was random.
 - `qualified_type_name` of a reference, `Box`, `Arc`, `Weak` or `Result` is that of

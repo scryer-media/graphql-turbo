@@ -1,6 +1,9 @@
-use std::fmt::{self, Display, Formatter};
+use crate::{Error, ErrorCode};
 
 /// Why a [`DataLoader`](super::DataLoader) has no values.
+///
+/// It is no [`std::error::Error`], so that `?` in a resolver can keep the error of
+/// the loader, or the code of a load that has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadError<E> {
     /// The [`Loader`](super::Loader) returned this error.
@@ -20,33 +23,14 @@ impl<E> LoadError<E> {
     }
 }
 
-const NOT_LOADED: &str = "The data was not loaded";
-
-impl<E: Display> Display for LoadError<E> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            LoadError::Loader(err) => err.fmt(f),
-            LoadError::NotLoaded => f.write_str(NOT_LOADED),
-        }
-    }
-}
-
-impl<E: std::error::Error> std::error::Error for LoadError<E> {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            LoadError::Loader(err) => err.source(),
-            LoadError::NotLoaded => None,
-        }
-    }
-}
-
-/// An [`Error`](crate::Error) of a loader is passed on with its extensions.
-impl From<LoadError<crate::Error>> for crate::Error {
-    fn from(err: LoadError<crate::Error>) -> Self {
+/// An error of a loader is what `?` makes of it. If the load ended without a result,
+/// the code is [`ErrorCode::DataNotLoaded`].
+impl<E: Into<Error>> From<LoadError<E>> for Error {
+    fn from(err: LoadError<E>) -> Self {
         match err {
-            LoadError::Loader(err) => err,
+            LoadError::Loader(err) => err.into(),
             LoadError::NotLoaded => {
-                crate::Error::coded(crate::ErrorCode::DataNotLoaded, NOT_LOADED)
+                Error::coded(ErrorCode::DataNotLoaded, "The data was not loaded")
             }
         }
     }
