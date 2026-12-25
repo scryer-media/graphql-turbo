@@ -22,7 +22,10 @@ impl<'a> Visitor<'a> for KnownDirectives {
                     ctx.location
                 ),
             ),
-            None => ctx.report_error(vec![directive.pos], format!("Unknown directive \"{name}\"")),
+            None => ctx.report_error(
+                vec![directive.pos],
+                format!("Unknown directive \"{}\"", crate::echo(name)),
+            ),
         }
     }
 }

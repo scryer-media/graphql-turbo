@@ -30,4 +30,8 @@ pub(crate) use query_root::check_introspection;
 pub(crate) use query_root::{MutationRoot, QueryRoot, RootObject};
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
+#[cfg(feature = "tempfile")]
+pub(crate) use upload::FILE_BUFFER;
+#[cfg(feature = "tempfile")]
+pub use upload::UploadFile;
 pub use upload::{Upload, UploadValue};

@@ -10,7 +10,7 @@ use indexmap::IndexMap;
 
 use super::{Directive, insert};
 use crate::{
-    Context, Error, Result, Value,
+    Context, Error, ErrorCode, Result, Value,
     dynamic::{InputValue, ObjectAccessor, TypeRef},
     registry::Deprecation,
 };
@@ -221,8 +221,12 @@ impl<'a> FieldValue<'a> {
     /// Like `as_value`, but returns `Result`.
     #[inline]
     pub fn try_to_value(&self) -> Result<&Value> {
-        self.as_value()
-            .ok_or_else(|| Error::new(format!("internal: \"{:?}\" not a Value", self)))
+        self.as_value().ok_or_else(|| {
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("internal: \"{:?}\" not a Value", self),
+            )
+        })
     }
 
     /// If the FieldValue is a list, returns the associated
@@ -239,8 +243,12 @@ impl<'a> FieldValue<'a> {
     /// Like `as_list`, but returns `Result`.
     #[inline]
     pub fn try_to_list(&self) -> Result<&[FieldValue<'_>]> {
-        self.as_list()
-            .ok_or_else(|| Error::new(format!("internal: \"{:?}\" not a List", self)))
+        self.as_list().ok_or_else(|| {
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("internal: \"{:?}\" not a List", self),
+            )
+        })
     }
 
     /// If the FieldValue is a any, returns the associated
@@ -258,11 +266,14 @@ impl<'a> FieldValue<'a> {
     #[inline]
     pub fn try_downcast_ref<T: Any>(&self) -> Result<&T> {
         self.downcast_ref().ok_or_else(|| {
-            Error::new(format!(
-                "internal: \"{:?}\" is not of the expected type \"{}\"",
-                self,
-                std::any::type_name::<T>()
-            ))
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!(
+                    "internal: \"{:?}\" is not of the expected type \"{}\"",
+                    self,
+                    std::any::type_name::<T>()
+                ),
+            )
         })
     }
 }

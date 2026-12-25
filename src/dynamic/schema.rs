@@ -5,8 +5,8 @@ use graphql_turbo_parser::types::OperationType;
 use indexmap::IndexMap;
 
 use crate::{
-    Data, Executor, ID, IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions,
-    ScalarType, SchemaEnv, ServerError, ServerResult, ValidationMode, Value,
+    Data, ErrorCode, Executor, ID, IntrospectionMode, QueryEnv, Request, Response,
+    SDLExportOptions, ScalarType, SchemaEnv, ServerError, ServerResult, ValidationMode, Value,
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
         Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
@@ -14,7 +14,8 @@ use crate::{
     },
     extensions::{ExtensionFactory, Extensions},
     registry::{MetaType, Registry},
-    schema::{SchemaEnvInner, prepare_request},
+    schema::{ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
+    validation::MAX_ERRORS,
 };
 
 /// Dynamic schema builder
@@ -32,8 +33,10 @@ pub struct SchemaBuilder {
     recursive_depth: usize,
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
+    max_errors: usize,
     complexity: Option<usize>,
     depth: Option<usize>,
+    error_mapper: Option<ErrorMapper>,
     enable_suggestions: bool,
     introspection_mode: IntrospectionMode,
     enable_federation: bool,
@@ -73,6 +76,18 @@ impl SchemaBuilder {
         self
     }
 
+    /// Change the errors of a response before it is sent. The function is called
+    /// once for each of them, after the extensions, and what it returns takes
+    /// the place of the error.
+    #[must_use]
+    pub fn map_errors(
+        mut self,
+        f: impl Fn(ServerError) -> ServerError + Send + Sync + 'static,
+    ) -> Self {
+        self.error_mapper = Some(Box::new(f));
+        self
+    }
+
     /// Set the maximum complexity a query can have. By default, there is no
     /// limit.
     #[must_use]
@@ -109,6 +124,17 @@ impl SchemaBuilder {
     /// limit)
     pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
         self.max_aliases = Some(max_aliases);
+        self
+    }
+
+    /// Set the maximum number of validation errors in a response. (default: 100)
+    ///
+    /// The validation stops at the next one, and an error with the code
+    /// [`ErrorCode::TooManyValidationErrors`](crate::ErrorCode::TooManyValidationErrors)
+    /// comes after the others.
+    #[must_use]
+    pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
+        self.max_errors = max_errors;
         self
     }
 
@@ -256,8 +282,10 @@ impl SchemaBuilder {
             recursive_depth: self.recursive_depth,
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
+            max_errors: self.max_errors,
             complexity: self.complexity,
             depth: self.depth,
+            error_mapper: self.error_mapper,
             validation_mode: self.validation_mode,
             entity_resolver: self.entity_resolver,
         };
@@ -284,8 +312,10 @@ pub struct SchemaInner {
     recursive_depth: usize,
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
+    max_errors: usize,
     complexity: Option<usize>,
     depth: Option<usize>,
+    error_mapper: Option<ErrorMapper>,
     validation_mode: ValidationMode,
     pub(crate) entity_resolver: Option<BoxResolverFn>,
 }
@@ -306,8 +336,10 @@ impl Schema {
             recursive_depth: 32,
             max_directives: None,
             max_aliases: None,
+            max_errors: MAX_ERRORS,
             complexity: None,
             depth: None,
+            error_mapper: None,
             enable_suggestions: true,
             introspection_mode: IntrospectionMode::Enabled,
             entity_resolver: None,
@@ -328,7 +360,9 @@ impl Schema {
             .types
             .get(&self.0.env.registry.query_type)
             .and_then(Type::as_object)
-            .ok_or_else(|| ServerError::new("Query root not found", None))
+            .ok_or_else(|| {
+                ServerError::coded(ErrorCode::InternalServerError, "Query root not found", None)
+            })
     }
 
     fn mutation_root(&self) -> ServerResult<&Object> {
@@ -339,7 +373,13 @@ impl Schema {
             .as_ref()
             .and_then(|mutation_name| self.0.types.get(mutation_name))
             .and_then(Type::as_object)
-            .ok_or_else(|| ServerError::new("Mutation root not found", None))
+            .ok_or_else(|| {
+                ServerError::coded(
+                    ErrorCode::OperationNotSupported,
+                    "Mutation root not found",
+                    None,
+                )
+            })
     }
 
     fn subscription_root(&self) -> ServerResult<&Subscription> {
@@ -350,7 +390,13 @@ impl Schema {
             .as_ref()
             .and_then(|subscription_name| self.0.types.get(subscription_name))
             .and_then(Type::as_subscription)
-            .ok_or_else(|| ServerError::new("Subscription root not found", None))
+            .ok_or_else(|| {
+                ServerError::coded(
+                    ErrorCode::OperationNotSupported,
+                    "Subscription root not found",
+                    None,
+                )
+            })
     }
 
     /// Returns SDL(Schema Definition Language) of this schema.
@@ -391,10 +437,7 @@ impl Schema {
                     })
                     .await
             }
-            OperationType::Subscription => Err(ServerError::new(
-                "Subscriptions are not supported on this transport.",
-                None,
-            )),
+            OperationType::Subscription => return no_stream(),
         };
 
         let mut resp = match res {
@@ -411,6 +454,7 @@ impl Schema {
     /// Execute a GraphQL query.
     pub async fn execute(&self, request: impl Into<DynamicRequest>) -> Response {
         let request = request.into();
+        let format = request.inner.response_format;
         let extensions = self.create_extensions(Default::default());
         let request_fut = {
             let extensions = extensions.clone();
@@ -426,6 +470,7 @@ impl Schema {
                     self.0.max_aliases,
                     self.0.complexity,
                     self.0.depth,
+                    self.0.max_errors,
                     None,
                 )
                 .await
@@ -445,12 +490,13 @@ impl Schema {
                             .execute(env.operation_name.as_deref(), f)
                             .await
                     }
-                    Err(errors) => Response::from_errors(errors),
+                    Err(refusal) => refusal.into_response(),
                 }
             }
         };
         futures_util::pin_mut!(request_fut);
-        extensions.request(&mut request_fut).await
+        let response = extensions.request(&mut request_fut).await;
+        complete(response, format, self.0.error_mapper.as_ref())
     }
 
     /// Execute a GraphQL subscription with session data.
@@ -461,16 +507,20 @@ impl Schema {
     ) -> BoxStream<'static, Response> {
         let schema = self.clone();
         let request = request.into();
+        let format = request.inner.response_format;
         let extensions = self.create_extensions(session_data.clone());
 
         let stream = {
+            let schema = schema.clone();
             let extensions = extensions.clone();
 
             asynk_strim::stream_fn(|mut yielder| async move {
                 let subscription = match schema.subscription_root() {
                     Ok(subscription) => subscription,
                     Err(err) => {
-                        yielder.yield_item(Response::from_errors(vec![err])).await;
+                        yielder
+                            .yield_item(Response::from_request_errors(vec![err]))
+                            .await;
                         return;
                     }
                 };
@@ -486,13 +536,14 @@ impl Schema {
                     schema.0.max_aliases,
                     schema.0.complexity,
                     schema.0.depth,
+                    schema.0.max_errors,
                     None,
                 )
                 .await
                 {
                     Ok(res) => res,
-                    Err(errors) => {
-                        yielder.yield_item(Response::from_errors(errors)).await;
+                    Err(refusal) => {
+                        yielder.yield_item(refusal.into_response()).await;
                         return;
                     }
                 };
@@ -519,7 +570,10 @@ impl Schema {
                 }
             })
         };
-        extensions.subscribe(stream.boxed())
+        extensions
+            .subscribe(stream.boxed())
+            .map(move |response| complete(response, format, schema.0.error_mapper.as_ref()))
+            .boxed()
     }
 
     /// Execute a GraphQL subscription.
@@ -797,6 +851,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError {
                 message: "internal: non-null types require a return value".to_owned(),
+                code: Some(crate::ErrorCode::InternalServerError),
                 source: None,
                 locations: vec![Pos { column: 3, line: 1 }],
                 path: vec![PathSegment::Field("valueA".to_owned())],

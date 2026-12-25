@@ -52,7 +52,7 @@ fn find_cycles(usage: &Usage<'_>) -> Vec<RuleError> {
                 let (index, followed) = path[at];
                 errors.push(RuleError::new(
                     vec![usage.spreads(index)[followed - 1].pos],
-                    format!("Cannot spread fragment \"{}\"", spread.name),
+                    format!("Cannot spread fragment \"{}\"", crate::echo(&spread.name)),
                 ));
             } else if !visited[fragment] {
                 visited[fragment] = true;

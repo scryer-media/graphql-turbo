@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 
 use crate::{
-    Context, ContextSelectionSet, ObjectType, OutputType, Positioned, ServerError, ServerResult,
-    Value, parser::types::Field, registry, registry::MetaTypeId, resolver_utils::ContainerType,
+    Context, ContextSelectionSet, ErrorCode, ObjectType, OutputType, Positioned, ServerError,
+    ServerResult, Value, parser::types::Field, registry, registry::MetaTypeId,
+    resolver_utils::ContainerType,
 };
 
 /// Empty mutation
@@ -71,7 +72,8 @@ impl OutputType for EmptyMutation {
         _ctx: &ContextSelectionSet<'_>,
         _field: &Positioned<Field>,
     ) -> ServerResult<Value> {
-        Err(ServerError::new(
+        Err(ServerError::coded(
+            ErrorCode::OperationNotSupported,
             "Schema is not configured for mutations.",
             None,
         ))

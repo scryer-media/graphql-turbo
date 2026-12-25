@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use darling::FromMeta;
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::{
@@ -9,24 +8,37 @@ use syn::{
     visit::Visit,
     visit_mut::{self, VisitMut},
 };
-use thiserror::Error;
 
-use crate::args::{self, Deprecation, TypeDirectiveLocation, Visible};
+use crate::{
+    args::{self, Deprecation, TypeDirectiveLocation, Visible},
+    attrs::{self, FromMeta},
+};
 
-#[derive(Error, Debug)]
+#[derive(Debug)]
 pub enum GeneratorError {
-    #[error("{0}")]
-    Syn(#[from] syn::Error),
+    /// What a macro is put on is wrong.
+    Item(syn::Error),
+    /// The arguments of a macro are wrong.
+    Arguments(attrs::Error),
+}
 
-    #[error("{0}")]
-    Darling(#[from] darling::Error),
+impl From<syn::Error> for GeneratorError {
+    fn from(err: syn::Error) -> Self {
+        GeneratorError::Item(err)
+    }
+}
+
+impl From<attrs::Error> for GeneratorError {
+    fn from(err: attrs::Error) -> Self {
+        GeneratorError::Arguments(err)
+    }
 }
 
 impl GeneratorError {
     pub fn write_errors(self) -> TokenStream {
         match self {
-            GeneratorError::Syn(err) => err.to_compile_error(),
-            GeneratorError::Darling(err) => err.write_errors(),
+            GeneratorError::Item(err) => err.to_compile_error(),
+            GeneratorError::Arguments(err) => err.write_errors(),
         }
     }
 }
@@ -150,7 +162,7 @@ fn generate_default_with(lit: &LitStr) -> GeneratorResult<TokenStream> {
     let str = lit.value();
     let tokens: TokenStream = str
         .parse()
-        .map_err(|err| GeneratorError::Syn(syn::Error::from(err)))?;
+        .map_err(|err| GeneratorError::Item(syn::Error::from(err)))?;
     Ok(quote! { (#tokens) })
 }
 
@@ -381,7 +393,7 @@ fn extract_directive_call_path(directive: &Expr) -> Option<syn::Path> {
         && let Expr::Path(ref expr) = *expr.func
     {
         let mut path = expr.path.clone();
-        if path.segments.pop()?.value().ident != "apply" {
+        if path.segments.pop()?.ident != "apply" {
             return None;
         }
 

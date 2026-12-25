@@ -25,17 +25,14 @@ pub trait CacheStorage: Send + Sync + Clone + 'static {
 }
 ```
 
+A query is saved once it passed the validation. A hash without a saved query is answered with an error that has the code `PERSISTED_QUERY_NOT_FOUND` in its extensions, and the client sends the query again. A server without this extension answers with `PERSISTED_QUERY_NOT_SUPPORTED`.
+
 References: [Apollo doc - Persisted Queries](https://www.apollographql.com/docs/react/api/link/persisted-queries/)
 
 ## Apollo Tracing
 *Available in the repository*
 
-Apollo Tracing is an extension which includes analytics data for your queries. This extension works to follow the old and now deprecated [Apollo Tracing Spec](https://github.com/apollographql/apollo-tracing). If you want to check the newer Apollo Reporting Protocol, it's implemented by [graphql-turbo Apollo studio extension](https://github.com/async-graphql/async_graphql_apollo_studio_extension) for Apollo Studio.
-
-## Apollo Studio
-*Available at [graphql-turbo/async_graphql_apollo_studio_extension](https://github.com/async-graphql/async_graphql_apollo_studio_extension)*
-
-Apollo Studio is a cloud platform that helps you build, validate, and secure your organization's graph (description from the official documentation). It's a service allowing you to monitor & work with your team around your GraphQL Schema. `graphql-turbo` provides an extension implementing the official [Apollo Specification](https://www.apollographql.com/docs/studio/setup-analytics/#third-party-support) available at [async-graphql-extension-apollo-tracing](https://github.com/async-graphql/async_graphql_apollo_studio_extension) and [Crates.io](https://crates.io/crates/async-graphql-extension-apollo-tracing).
+Apollo Tracing is an extension which includes analytics data for your queries. This extension works to follow the old and now deprecated [Apollo Tracing Spec](https://github.com/apollographql/apollo-tracing).
 
 ## Logger
 *Available in the repository*

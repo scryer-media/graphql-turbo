@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
 use graphql_turbo::*;
 
@@ -179,7 +180,7 @@ pub async fn test_required_variable_with_default() {
         let resp = schema.execute(query).await;
         assert_eq!(
             resp.errors.first().map(|v| v.message.as_str()),
-            Some("Invalid value for argument \"value\", expected type \"Int\"")
+            Some("Variable \"$intVal\" of the type \"Int!\" must not be null.")
         );
     }
 }
@@ -476,4 +477,337 @@ async fn test_variable_of_another_type_than_its_position() {
         let columns = response.errors[0].locations.iter().map(|pos| pos.column);
         assert_eq!(columns.collect::<Vec<_>>(), positions);
     }
+}
+
+/// Every declared variable is checked against its own type, also one that is not
+/// used, and wherever it is used.
+#[tokio::test]
+pub async fn test_variables_are_checked_against_their_types() {
+    #[derive(InputObject)]
+    struct Point {
+        x: i32,
+        tags: Option<Vec<String>>,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self, points: Option<Vec<Point>>, #[graphql(default = 7)] n: i32) -> i32 {
+            points
+                .into_iter()
+                .flatten()
+                .map(|point| point.x + point.tags.map_or(0, |tags| tags.len() as i32))
+                .sum::<i32>()
+                + n
+        }
+
+        async fn text(&self, text: Option<String>) -> Option<String> {
+            text
+        }
+    }
+
+    const UNUSED: &str = "query($p: [Point!], $n: Int = 1, $s: String) { \
+        value ... @skip(if: true) { text(text: $s) other: value(points: $p, n: $n) } }";
+    const USED: &str = "query($p: [Point!], $n: Int = 1) { value(points: $p, n: $n) }";
+    const NESTED: &str = "query($n: Int! = 1) { value(points: [{ x: $n }]) }";
+    for mode in [ValidationMode::Strict, ValidationMode::Fast] {
+        for cached in [false, true] {
+            let mut schema =
+                Schema::build(Query, EmptyMutation, EmptySubscription).validation_mode(mode);
+            if cached {
+                schema = schema.document_cache(NonZeroUsize::MIN.saturating_add(7));
+            }
+            let schema = schema.finish().unwrap();
+            let execute = |query: &str, variables| {
+                let variables = Variables::from_value(variables);
+                schema.execute(Request::new(query).variables(variables))
+            };
+            for (query, variables, expected) in [
+                (UNUSED, value!({}), 7),
+                (UNUSED, value!({"p": null, "s": null, "more": 1}), 7),
+                (USED, value!({}), 1),
+                (USED, value!({"p": {"x": 1}, "n": 2}), 3),
+                (USED, value!({"p": [{"x": 1, "tags": "a"}, {"x": 2}]}), 5),
+                (NESTED, value!({"n": 3}), 10),
+            ] {
+                let data = execute(query, variables).await.into_result().unwrap().data;
+                assert_eq!(data, value!({ "value": expected }), "{query}");
+            }
+            for (query, variables, name, path) in [
+                (UNUSED, value!({"n": "a"}), "n", value!([])),
+                (UNUSED, value!({"s": 1}), "s", value!([])),
+                (UNUSED, value!({"p": 1}), "p", value!([])),
+                (USED, value!({"n": "a"}), "n", value!([])),
+                (USED, value!({"p": [{"x": 1}, null]}), "p", value!([1])),
+                (USED, value!({"p": [{}]}), "p", value!([0])),
+                (USED, value!({"p": [{"x": 1, "y": 1}]}), "p", value!([0])),
+                (USED, value!({"p": {"x": "a"}}), "p", value!(["x"])),
+                (
+                    USED,
+                    value!({"p": [{"x": 1, "tags": ["a", 1]}]}),
+                    "p",
+                    value!([0, "tags", 1]),
+                ),
+                (NESTED, value!({"n": null}), "n", value!([])),
+                (NESTED, value!({"n": "a"}), "n", value!([])),
+            ] {
+                let response = execute(query, variables.clone()).await;
+                assert_eq!(response.http_status(), 422, "{query} {variables}");
+                assert!(response.is_request_error());
+                assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
+                let err = &response.errors[0];
+                assert_eq!(err.code, Some(ErrorCode::BadUserInput));
+                assert_eq!(err.locations.len(), 1);
+                let extensions = err.extensions.as_ref().unwrap();
+                assert_eq!(extensions.get("variable"), Some(&value!(name)));
+                assert_eq!(extensions.get("path"), Some(&path), "{variables}");
+            }
+        }
+    }
+}
+
+/// The same for a schema that is made at run time.
+#[cfg(feature = "dynamic-schema")]
+#[tokio::test]
+pub async fn test_variables_of_a_dynamic_schema_are_checked() {
+    use graphql_turbo::dynamic::{
+        Field, FieldFuture, InputObject, InputValue, Object, Schema, TypeRef,
+    };
+
+    let point = InputObject::new("Point")
+        .field(InputValue::new("x", TypeRef::named_nn(TypeRef::INT)))
+        .field(InputValue::new(
+            "tags",
+            TypeRef::named_nn_list(TypeRef::STRING),
+        ));
+    let query = Object::new("Query").field(
+        Field::new("value", TypeRef::named_nn(TypeRef::INT), |ctx| {
+            FieldFuture::new(async move {
+                let n = ctx.args.try_get("n")?.i64()?;
+                Ok(Some(Value::from(n)))
+            })
+        })
+        .argument(InputValue::new("n", TypeRef::named(TypeRef::INT)).default_value(7))
+        .argument(InputValue::new("points", TypeRef::named_nn_list("Point"))),
+    );
+    let schema = Schema::build("Query", None, None)
+        .register(point)
+        .register(query)
+        .finish()
+        .unwrap();
+    // They are only used by a field that is skipped.
+    const QUERY: &str = "query($p: [Point!], $n: Int = 1) { \
+        value ... @skip(if: true) { other: value(points: $p, n: $n) } }";
+    let execute = |query: &str, variables| {
+        let variables = Variables::from_value(variables);
+        schema.execute(Request::new(query).variables(variables))
+    };
+    const USED: &str = "query($n: Int = 1) { value(n: $n) }";
+    let response = execute(USED, value!({ "n": 3 })).await;
+    assert_eq!(response.into_result().unwrap().data, value!({"value": 3}));
+    for (query, variables, name, path) in [
+        (USED, value!({"n": "a"}), "n", value!([])),
+        (QUERY, value!({"n": "a"}), "n", value!([])),
+        (QUERY, value!({"p": 1}), "p", value!([])),
+        (QUERY, value!({"p": [{"x": 1}, null]}), "p", value!([1])),
+        (QUERY, value!({"p": [{}]}), "p", value!([0])),
+        (QUERY, value!({"p": [{"x": 1, "y": 1}]}), "p", value!([0])),
+        (
+            QUERY,
+            value!({"p": [{"x": 1, "tags": ["a", 1]}]}),
+            "p",
+            value!([0, "tags", 1]),
+        ),
+    ] {
+        let response = execute(query, variables.clone()).await;
+        assert_eq!(response.http_status(), 422, "{variables}");
+        assert!(response.is_request_error());
+        let err = &response.errors[0];
+        assert_eq!(err.code, Some(ErrorCode::BadUserInput), "{err:?}");
+        let extensions = err.extensions.as_ref().unwrap();
+        assert_eq!(extensions.get("variable"), Some(&value!(name)));
+        assert_eq!(extensions.get("path"), Some(&path), "{variables}");
+    }
+}
+
+/// The type of the variable is one that takes `null`, and that of the argument is
+/// not.
+#[tokio::test]
+pub async fn test_null_for_a_variable_with_a_default() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self, n: i32) -> i32 {
+            n
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let execute = |variables| {
+        let request = Request::new("query($n: Int = 1) { value(n: $n) }");
+        schema.execute(request.variables(Variables::from_value(variables)))
+    };
+    let data = execute(value!({})).await.into_result().unwrap().data;
+    assert_eq!(data, value!({ "value": 1 }));
+    let response = execute(value!({ "n": null })).await;
+    assert!(response.is_request_error());
+    assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+}
+
+/// The errors of the document go before those of the variables, and these before
+/// those of what depends on them.
+#[tokio::test]
+pub async fn test_order_of_the_errors_of_variables() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(complexity = "n as usize * child_complexity")]
+        async fn value(&self, n: i32) -> i32 {
+            n
+        }
+    }
+
+    for cached in [false, true] {
+        let mut schema = Schema::build(Query, EmptyMutation, EmptySubscription).limit_depth(1);
+        if cached {
+            schema = schema.document_cache(NonZeroUsize::MIN);
+        }
+        let schema = schema.finish().unwrap();
+        let execute = |query: &str, variables| {
+            let variables = Variables::from_value(variables);
+            schema.execute(Request::new(query).variables(variables))
+        };
+        for (fields, variables, code, variable) in [
+            (
+                "value(n: $n) no",
+                value!({"n": "a"}),
+                Some(ErrorCode::ValidationFailed),
+                None,
+            ),
+            // The second time, the document may be known.
+            (
+                "value(n: $n)",
+                value!({}),
+                Some(ErrorCode::BadUserInput),
+                Some(value!("n")),
+            ),
+            (
+                "value(n: $n)",
+                value!({"n": "a"}),
+                Some(ErrorCode::BadUserInput),
+                Some(value!("n")),
+            ),
+            ("value(n: $n)", value!({"n": 1}), None, None),
+            (
+                "value(n: $n)",
+                value!({"n": "a"}),
+                Some(ErrorCode::BadUserInput),
+                Some(value!("n")),
+            ),
+        ] {
+            let query = format!("query($n: Int!) {{ {fields} }}");
+            let response = execute(&query, variables).await;
+            assert_eq!(response.errors.len(), usize::from(code.is_some()));
+            let err = response.errors.first();
+            assert_eq!(err.and_then(|err| err.code), code);
+            let extensions = err.and_then(|err| err.extensions.as_ref());
+            let sent = extensions.and_then(|extensions| extensions.get("variable"));
+            assert_eq!(sent, variable.as_ref());
+        }
+    }
+}
+
+/// With all rules of validation running together, each use of a variable is seen by
+/// the one that checks its type.
+#[tokio::test]
+async fn test_every_position_of_a_variable_is_checked() {
+    #[derive(InputObject)]
+    struct Point {
+        x: Option<i32>,
+        next: Option<Box<Point>>,
+    }
+
+    #[derive(Enum, Copy, Clone, Eq, PartialEq)]
+    enum Color {
+        Red,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[allow(unused_variables)]
+        async fn value(
+            &self,
+            n: Option<i32>,
+            list: Option<Vec<i32>>,
+            lists: Option<Vec<Vec<Option<i32>>>>,
+            point: Option<Point>,
+            points: Option<Vec<Point>>,
+        ) -> i32 {
+            1
+        }
+
+        async fn colors(&self, colors: Vec<Color>) -> usize {
+            colors.len()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    for (arguments, expected) in [
+        ("n: $v", "Int"),
+        ("list: $v", "[Int!]"),
+        ("list: [1, $v]", "Int!"),
+        ("lists: [[1], [2, $v]]", "Int"),
+        ("point: { x: $v }", "Int"),
+        ("point: { next: { next: { x: $v } } }", "Int"),
+        ("points: [{ x: 1 }, { next: { x: $v } }]", "Int"),
+        ("points: { x: $v }", "Int"),
+    ] {
+        for (query, line) in [
+            (
+                format!("query($v: String! = \"a\") {{ value({arguments}) }}"),
+                1,
+            ),
+            (
+                format!(
+                    "query($v: String! = \"a\") {{ ...F }}\nfragment F on Query {{ value({arguments}) }}"
+                ),
+                2,
+            ),
+        ] {
+            let response = schema.execute(&query).await;
+            assert_eq!(response.errors.len(), 1, "{query}: {:?}", response.errors);
+            let err = &response.errors[0];
+            assert_eq!(
+                err.message,
+                format!(
+                    "Variable \"v\" of type \"String!\" used in position expecting type \"{expected}\""
+                ),
+                "{query}"
+            );
+            assert_eq!(err.code, Some(ErrorCode::ValidationFailed));
+            assert_eq!(err.locations.last().unwrap().line, line, "{query}");
+            assert!(response.is_request_error());
+        }
+    }
+
+    // One that is not there is an error of the request and not of the field.
+    let response = schema
+        .execute("query($c: [Color!]!) { colors(colors: $c) }")
+        .await;
+    assert!(response.is_request_error());
+    assert_eq!(response.errors.len(), 1);
+    let err = &response.errors[0];
+    assert_eq!(
+        err.message,
+        "Variable \"$c\" of the required type \"[Color!]!\" was not provided."
+    );
+    assert_eq!(err.code, Some(ErrorCode::BadUserInput));
+    let extensions = err.extensions.as_ref().unwrap();
+    assert_eq!(extensions.get("variable"), Some(&value!("c")));
+    assert_eq!(extensions.get("path"), Some(&value!([])));
 }

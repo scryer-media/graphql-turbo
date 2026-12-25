@@ -2,7 +2,7 @@ use crate::{
     parser::types::ExecutableDocument,
     validation::{
         usage::Variables,
-        visitor::{MAX_ERRORS, RuleError, Visitor, VisitorContext},
+        visitor::{RuleError, Visitor, VisitorContext},
     },
 };
 
@@ -14,7 +14,7 @@ impl<'a> Visitor<'a> for NoUnusedVariables {
         let usage = &ctx.usage;
         let mut errors = Vec::new();
         for index in usage.operations() {
-            if errors.len() > MAX_ERRORS {
+            if errors.len() > ctx.max_errors {
                 break;
             }
             let (name, operation) = usage.operation(index);
@@ -41,9 +41,13 @@ impl<'a> Visitor<'a> for NoUnusedVariables {
                     vec![definition.pos],
                     match name {
                         Some(name) => {
-                            format!(r#"Variable "${variable}" is not used by operation "{name}""#)
+                            format!(
+                                r#"Variable "${}" is not used by operation "{}""#,
+                                crate::echo(&variable),
+                                crate::echo(name)
+                            )
                         }
-                        None => format!(r#"Variable "${variable}" is not used"#),
+                        None => format!(r#"Variable "${}" is not used"#, crate::echo(&variable)),
                     },
                 ));
             }

@@ -9,7 +9,7 @@ use graphql_turbo_value::Value;
 use indexmap::IndexMap;
 
 use crate::{
-    InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
+    ErrorCode, InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
     context::Argument,
     model::__DirectiveLocation,
     parser::types::{
@@ -24,19 +24,16 @@ use crate::{
 /// The field that every object, interface and union has without a definition.
 static TYPENAME: LazyLock<MetaField> = LazyLock::new(|| MetaField::new("__typename", "String!"));
 
-/// How many errors there are at most in a response to a document that is not
-/// valid. Without a limit there can be one for each pair of an operation and a
-/// fragment.
-pub(crate) const MAX_ERRORS: usize = 100;
-
 #[doc(hidden)]
 pub struct VisitorContext<'a> {
     pub(crate) registry: &'a registry::Registry,
     pub(crate) variables: Option<&'a Variables>,
     pub(crate) operation_name: Option<&'a str>,
     pub(crate) errors: Vec<RuleError>,
-    /// Whether there were more errors than are kept.
-    pub(crate) has_more_errors: bool,
+    /// How many errors are kept. One more stops the visit.
+    pub(crate) max_errors: usize,
+    /// Whether there was one more.
+    stopped: bool,
     /// What the definitions that were visited use.
     pub(crate) usage: Usage<'a>,
     /// The fragments that the operation looked at last leads to.
@@ -117,7 +114,8 @@ impl<'a> VisitorContext<'a> {
             variables,
             operation_name,
             errors: Default::default(),
-            has_more_errors: false,
+            max_errors: super::MAX_ERRORS,
+            stopped: false,
             usage: Default::default(),
             reached: Default::default(),
             field: None,
@@ -135,13 +133,35 @@ impl<'a> VisitorContext<'a> {
     }
 
     pub(crate) fn report_error<T: Into<String>>(&mut self, locations: Vec<Pos>, msg: T) {
-        self.append_errors(vec![RuleError::new(locations, msg)]);
+        self.append_errors([RuleError::new(locations, msg)]);
     }
 
-    pub(crate) fn append_errors(&mut self, errors: Vec<RuleError>) {
-        let room = MAX_ERRORS - self.errors.len();
-        self.has_more_errors |= errors.len() > room;
-        self.errors.extend(errors.into_iter().take(room));
+    pub(crate) fn report_coded_error<T: Into<String>>(
+        &mut self,
+        code: ErrorCode,
+        locations: Vec<Pos>,
+        msg: T,
+    ) {
+        self.append_errors([RuleError {
+            code,
+            ..RuleError::new(locations, msg)
+        }]);
+    }
+
+    pub(crate) fn append_errors(&mut self, errors: impl IntoIterator<Item = RuleError>) {
+        for error in errors {
+            if self.errors.len() >= self.max_errors {
+                self.stopped = true;
+                return;
+            }
+            self.errors.push(error);
+        }
+    }
+
+    /// Whether there are more errors than are kept, so that nothing else has to be
+    /// looked at.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped
     }
 
     pub(crate) fn with_type<F: FnMut(&mut VisitorContext<'a>)>(
@@ -221,7 +241,11 @@ impl<'a> VisitorContext<'a> {
                 .iter()
                 .find(|def| def.node.name.node == name)
                 .ok_or_else(|| {
-                    ServerError::new(format!("Variable {} is not defined.", name), Some(pos))
+                    ServerError::coded(
+                        ErrorCode::BadUserInput,
+                        format!("Variable {} is not defined.", crate::echo(&name)),
+                        Some(pos),
+                    )
                 })?;
             Ok(self
                 .variables
@@ -351,7 +375,10 @@ where
 
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
         self.0.exit_document(ctx, doc);
-        self.1.exit_document(ctx, doc);
+        // Some rules do all of their work here.
+        if !ctx.is_stopped() {
+            self.1.exit_document(ctx, doc);
+        }
     }
 
     fn enter_operation_definition(
@@ -486,6 +513,8 @@ where
     }
 }
 
+/// Visits the document. The visit ends in the middle, without the rest of what
+/// would be entered and exited, once [`VisitorContext::is_stopped`].
 pub(crate) fn visit<'a, V: Visitor<'a>>(
     v: &mut V,
     ctx: &mut VisitorContext<'a>,
@@ -495,6 +524,9 @@ pub(crate) fn visit<'a, V: Visitor<'a>>(
     v.enter_document(ctx, doc);
 
     for index in ctx.usage.definitions() {
+        if ctx.is_stopped() {
+            return;
+        }
         ctx.usage.enter(index);
         match ctx.usage.definition(index) {
             Definition::Fragment(name, fragment) => {
@@ -509,7 +541,9 @@ pub(crate) fn visit<'a, V: Visitor<'a>>(
         }
     }
 
-    v.exit_document(ctx, doc);
+    if !ctx.is_stopped() {
+        v.exit_document(ctx, doc);
+    }
 }
 
 fn visit_operation_definition<'a, V: Visitor<'a>>(
@@ -548,6 +582,9 @@ fn visit_selection_set<'a, V: Visitor<'a>>(
     if !selection_set.node.items.is_empty() {
         v.enter_selection_set(ctx, selection_set);
         for selection in &selection_set.node.items {
+            if ctx.is_stopped() {
+                return;
+            }
             visit_selection(v, ctx, selection);
         }
     }
@@ -627,6 +664,9 @@ fn visit_arguments<'a, V: Visitor<'a>>(
     arguments: &'a [(Positioned<Name>, Positioned<Value>)],
 ) {
     for (name, value) in arguments {
+        if ctx.is_stopped() {
+            return;
+        }
         ctx.argument = ctx
             .arguments
             .and_then(|arguments| arguments.get(name.node.as_str()));
@@ -695,6 +735,9 @@ fn visit_variable_definitions<'a, V: Visitor<'a>>(
     variable_definitions: &'a [Positioned<VariableDefinition>],
 ) {
     for d in variable_definitions {
+        if ctx.is_stopped() {
+            return;
+        }
         v.enter_variable_definition(ctx, d);
         let location = __DirectiveLocation::VARIABLE_DEFINITION;
         visit_directives(v, ctx, location, &d.node.directives);
@@ -708,6 +751,9 @@ fn visit_directives<'a, V: Visitor<'a>>(
     directives: &'a [Positioned<Directive>],
 ) {
     for d in directives {
+        if ctx.is_stopped() {
+            return;
+        }
         ctx.location = location;
         ctx.directive = ctx.registry.directives.get(d.node.name.node.as_str());
         v.enter_directive(ctx, d);
@@ -756,6 +802,7 @@ fn visit_inline_fragment<'a, V: Visitor<'a>>(
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct RuleError {
+    pub(crate) code: ErrorCode,
     pub(crate) locations: Vec<Pos>,
     pub(crate) message: String,
 }
@@ -763,6 +810,7 @@ pub(crate) struct RuleError {
 impl RuleError {
     pub(crate) fn new(locations: Vec<Pos>, msg: impl Into<String>) -> Self {
         Self {
+            code: ErrorCode::ValidationFailed,
             locations,
             message: msg.into(),
         }
@@ -793,6 +841,7 @@ impl Display for RuleError {
 impl From<RuleError> for ServerError {
     fn from(e: RuleError) -> Self {
         Self {
+            code: Some(e.code),
             message: e.message,
             source: None,
             locations: e.locations,

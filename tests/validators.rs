@@ -128,6 +128,7 @@ pub async fn test_validator_on_object_field_args() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -189,6 +190,7 @@ pub async fn test_validator_on_input_object_field() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10 (occurred while parsing "MyInput")"#
                 .to_string(),
             source: None,
@@ -208,6 +210,7 @@ pub async fn test_validator_on_input_object_field() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10 (occurred while parsing "MyInput")"#
                 .to_string(),
             source: None,
@@ -254,6 +257,7 @@ pub async fn test_validator_on_complex_object_field_args() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -312,6 +316,7 @@ pub async fn test_validator_on_subscription_field_args() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -416,6 +421,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -443,6 +449,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message:
                 r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "MyInput")"#
                     .to_string(),
@@ -477,6 +484,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -495,6 +503,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 77"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -513,6 +522,7 @@ pub async fn test_custom_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 77"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -574,6 +584,7 @@ pub async fn test_custom_validator_with_fn() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -643,6 +654,7 @@ pub async fn test_custom_validator_with_extensions() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": expect 100, actual 11"#.to_string(),
             source: None,
             locations: vec![Pos {
@@ -684,6 +696,7 @@ pub async fn test_list_validator() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 4, must be less than or equal to 3"#
                 .to_string(),
             source: None,
@@ -773,6 +786,7 @@ pub async fn test_validate_wrapper_types() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -789,6 +803,7 @@ pub async fn test_validate_wrapper_types() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -805,6 +820,7 @@ pub async fn test_validate_wrapper_types() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#
                 .to_string(),
             source: None,
@@ -844,6 +860,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#.to_string(),
             source: None,
             locations: vec![Pos { column: 17, line: 1}],
@@ -859,6 +876,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#.to_string(),
             source: None,
             locations: vec![Pos { column: 17, line: 1}],
@@ -886,6 +904,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#.to_string(),
             source: None,
             locations: vec![Pos { column: 18, line: 1}],
@@ -901,6 +920,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#.to_string(),
             source: None,
             locations: vec![Pos { column: 18, line: 1}],
@@ -916,6 +936,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#.to_string(),
             source: None,
             locations: vec![Pos { column: 18, line: 1}],
@@ -994,6 +1015,7 @@ pub async fn test_issue_1164() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": the string length is 3, must be greater than or equal to 6"#.to_string(),
             source: None,
             locations: vec![Pos { column: 12, line: 1}],
@@ -1009,6 +1031,7 @@ pub async fn test_issue_1164() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": the string length is 18, must be less than or equal to 16"#.to_string(),
             source: None,
             locations: vec![Pos { column: 12, line: 1}],
@@ -1024,6 +1047,7 @@ pub async fn test_issue_1164() {
             .into_result()
             .unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: r#"Failed to parse "String": illegal char in password: `abcdef`"#.to_string(),
             source: None,
             locations: vec![Pos {

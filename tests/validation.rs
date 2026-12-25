@@ -50,7 +50,10 @@ async fn a_long_chain_of_unused_fragments() {
     assert_eq!(errors.len(), 101);
     assert_eq!(errors[0], "2:1 Fragment \"F0\" is never used");
     assert_eq!(errors[1], "3:1 Fragment \"F1\" is never used");
-    assert_eq!(errors[100], "There are more errors than these.");
+    assert_eq!(
+        errors[100],
+        "Too many validation errors. The rest of the document was not checked."
+    );
 }
 
 #[tokio::test]
@@ -77,7 +80,8 @@ async fn as_many_errors_as_there_may_be() {
         assert_eq!(found[99], "1:389 Unknown field \"a99\" on type \"Query\".");
         assert_eq!(
             found.get(100).map(String::as_str),
-            (fields > 100).then_some("There are more errors than these.")
+            (fields > 100)
+                .then_some("Too many validation errors. The rest of the document was not checked.")
         );
     }
 }
@@ -445,7 +449,7 @@ async fn literals_are_checked_around_variables() {
     assert_eq!(
         search(query, value!({ "by": { "id": 1, "name": "a" } })).await,
         [
-            "1:26 Invalid value for argument \"filters.by\", Oneof input objects requires have exactly one field"
+            "1:7 Invalid value for variable \"by\", Oneof input objects requires have exactly one field"
         ]
     );
 }

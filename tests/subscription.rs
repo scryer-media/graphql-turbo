@@ -354,6 +354,7 @@ pub async fn test_subscription_error() {
     assert_eq!(
         stream.next().await,
         Some(Err(vec![ServerError {
+            code: None,
             message: "TestError".to_string(),
             source: None,
             locations: vec![Pos {
@@ -408,6 +409,7 @@ pub async fn test_subscription_fieldresult() {
     assert_eq!(
         resp.errors,
         vec![ServerError {
+            code: None,
             message: "StreamErr".to_string(),
             source: None,
             locations: vec![Pos {

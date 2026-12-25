@@ -1,4 +1,7 @@
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    fmt::{self, Display, Formatter},
+};
 
 use graphql_turbo_value::{ConstValue, Name, Value, Variables, indexmap::IndexMap};
 
@@ -8,8 +11,33 @@ use crate::{
     registry::{MetaInputValue, MetaType, MetaTypeName, Registry},
 };
 
-fn valid_error(path_node: &QueryPathNode, msg: String) -> String {
-    format!("\"{}\", {}", path_node, msg)
+/// What is wrong with a value for a type.
+#[derive(Debug)]
+pub struct InvalidValue {
+    /// The names and indexes on the way to the wrong part of the value, after the
+    /// name of what has the value.
+    pub path: Vec<ConstValue>,
+    message: String,
+}
+
+impl Display for InvalidValue {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+fn valid_error(path_node: &QueryPathNode, msg: String) -> InvalidValue {
+    let mut path = Vec::new();
+    path_node.for_each(|segment| {
+        path.push(match segment {
+            QueryPathSegment::Name(name) => ConstValue::from(*name),
+            QueryPathSegment::Index(idx) => ConstValue::from(*idx),
+        });
+    });
+    InvalidValue {
+        path,
+        message: format!("\"{}\", {}", crate::echo::echo_path(path_node), msg),
+    }
 }
 
 /// Names that have to differ.
@@ -132,6 +160,7 @@ pub(crate) fn invalid_default(
         Input::Const(default),
         path_node,
     )
+    .map(|reason| reason.to_string())
 }
 
 /// Says what is wrong with a value for a type, if anything is.
@@ -144,7 +173,7 @@ pub fn is_valid_input_value(
     type_name: &str,
     value: Input<'_>,
     path_node: QueryPathNode,
-) -> Option<String> {
+) -> Option<InvalidValue> {
     let value = match value {
         Input::Literal(Value::Variable(name)) => Input::Variable(variables?.get(name)?),
         value => value,
@@ -220,7 +249,8 @@ pub fn is_valid_input_value(
                             &path_node,
                             format!(
                                 "enumeration type \"{}\" does not contain the value \"{}\"",
-                                enum_name, name
+                                enum_name,
+                                crate::echo(&name)
                             ),
                         )
                     })
@@ -269,7 +299,11 @@ pub fn is_valid_input_value(
                     fields.unknown(input_fields).map(|name| {
                         valid_error(
                             &path_node,
-                            format!("unknown field \"{}\" of type \"{}\"", name, object_name),
+                            format!(
+                                "unknown field \"{}\" of type \"{}\"",
+                                crate::echo(name),
+                                object_name
+                            ),
                         )
                     })
                 }

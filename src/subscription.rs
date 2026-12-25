@@ -4,7 +4,7 @@ use futures_util::stream::{Stream, StreamExt};
 use indexmap::{IndexMap, map::Entry};
 
 use crate::{
-    Context, ContextSelectionSet, Name, PathSegment, Positioned, Response, ServerError,
+    Context, ContextSelectionSet, ErrorCode, Name, PathSegment, Positioned, Response, ServerError,
     parser::types::{Field, Selection, SelectionSet},
     registry,
     registry::Registry,
@@ -80,16 +80,19 @@ pub(crate) fn collect_subscription_streams<'a>(
                         yielder.yield_item(resp).await;
                     }
                 } else {
-                    let err = ServerError::new(
+                    let err = ServerError::coded(
+                        ErrorCode::ValidationFailed,
                         format!(
                             r#"Cannot query field "{}" on type "{}"."#,
-                            field_name,
+                            crate::echo(&field_name),
                             root.type_name()
                         ),
                         Some(ctx.item.pos),
                     )
                     .with_path(vec![PathSegment::Field(field_name.to_string())]);
-                    yielder.yield_item(Response::from_errors(vec![err])).await;
+                    yielder
+                        .yield_item(Response::from_request_errors(vec![err]))
+                        .await;
                 }
             }))
         })

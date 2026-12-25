@@ -13,8 +13,8 @@ use indexmap::{IndexMap, map::Entry};
 #[cfg(feature = "dynamic-schema")]
 use crate::Name;
 use crate::{
-    Context, ContextBase, ContextSelectionSet, Error, JsonWriter, OutputType, Positioned,
-    QueryPathNode, QueryPathSegment, ServerError, ServerResult, Value,
+    Context, ContextBase, ContextSelectionSet, Error, ErrorCode, JsonWriter, OutputType,
+    Positioned, QueryPathNode, QueryPathSegment, ServerError, ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
     parser::types::{
         Field,
@@ -98,7 +98,8 @@ pub trait ContainerType: OutputType {
         ctx: Context<'a>,
         _paths: &'a [QueryPathNode<'a>],
     ) -> BoxColumn<'a> {
-        Box::pin(std::future::ready(Err(ServerError::new(
+        Box::pin(std::future::ready(Err(ServerError::coded(
+            ErrorCode::InternalServerError,
             "There is no such batch resolver.",
             Some(ctx.item.pos),
         ))))
@@ -560,7 +561,8 @@ pub async fn resolve_field_with_hooks(
         {
             Some(ty) => &ty,
             None => {
-                return Err(ServerError::new(
+                return Err(ServerError::coded(
+                    ErrorCode::ValidationFailed,
                     format!(
                         r#"Cannot query field "{}" on type "{}"."#,
                         field_name, type_name

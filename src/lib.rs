@@ -170,10 +170,14 @@
 #[cfg(not(any(feature = "serde_json", feature = "sonic-rs")))]
 compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
 
+#[doc(hidden)]
+pub mod assertions;
 mod base;
 mod custom_directive;
 mod document_cache;
+mod echo;
 mod error;
+mod error_code;
 mod executor;
 mod guard;
 mod look_ahead;
@@ -211,6 +215,7 @@ pub use base::{
 pub use context::ContextSelectionSet;
 pub use context::*;
 pub use custom_directive::{CustomDirective, CustomDirectiveFactory, TypeDirective};
+pub(crate) use echo::echo;
 #[cfg(feature = "multipart")]
 #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
 pub use error::MultipartError;
@@ -218,6 +223,7 @@ pub use error::{
     Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult,
     ParseRequestError, PathSegment, Result, ResultExt, ServerError, ServerResult,
 };
+pub use error_code::ErrorCode;
 pub use executor::Executor;
 pub use extensions::{BoxFuture, ResolveFut};
 #[doc(hidden)]

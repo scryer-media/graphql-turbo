@@ -18,8 +18,8 @@ use serde::{
 };
 
 use crate::{
-    Error, InputType, Lookahead, Name, OneofObjectType, PathSegment, Pos, Positioned, Result,
-    ServerError, ServerResult, UploadValue, Value,
+    Error, ErrorCode, InputType, Lookahead, Name, OneofObjectType, PathSegment, Pos, Positioned,
+    Result, ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
     error::input_server_error,
     extensions::Extensions,
@@ -252,7 +252,7 @@ pub struct QueryEnvInner {
     pub variables: Variables,
     pub operation_name: Option<String>,
     pub prepared: Prepared,
-    pub uploads: Vec<UploadValue>,
+    pub uploads: Vec<Arc<UploadValue>>,
     pub session_data: Arc<Data>,
     pub query_data: Arc<Data>,
     pub http_headers: Mutex<http::HeaderMap>,
@@ -406,10 +406,10 @@ impl<'a, T> ContextBase<'a, T> {
     /// Returns a `Error` if the specified type data does not exist.
     pub fn data<D: Any + Send + Sync>(&self) -> Result<&'a D> {
         self.data_opt::<D>().ok_or_else(|| {
-            Error::new(format!(
-                "Data `{}` does not exist.",
-                std::any::type_name::<D>()
-            ))
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("Data `{}` does not exist.", std::any::type_name::<D>()),
+            )
         })
     }
 
@@ -698,7 +698,11 @@ impl QueryEnv {
             .iter()
             .find(|def| def.node.name.node == name)
             .ok_or_else(|| {
-                ServerError::new(format!("Variable {} is not defined.", name), Some(pos))
+                ServerError::coded(
+                    ErrorCode::BadUserInput,
+                    format!("Variable {} is not defined.", crate::echo(&name)),
+                    Some(pos),
+                )
             })?;
 
         // Preserve omitted variables as `None`; only explicit variable defaults become

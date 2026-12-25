@@ -890,17 +890,13 @@ async fn events_of_a_subscription() {
         // There is no stream of events: one response with the error.
         (
             "subscription { fails }",
-            vec![failed("null", (1, 16), json!(["fails"]))],
+            vec![failed("null", (1, 16), json!(["fails"])).replace(r#","data":null"#, "")],
         ),
     ] {
         let of_types = schemas.of_types.execute_stream(query);
         let of_types: Vec<_> = of_types.collect().await;
         let dynamic: Vec<_> = schemas.dynamic.execute_stream(query).collect().await;
         for (kind, responses) in [("types", of_types), ("dynamic", dynamic)] {
-            // The stream itself fails in a dynamic schema, and only a value of it
-            // in the other.
-            let ends = kind == "dynamic" && query.contains("numbers");
-            let expected = &expected[..if ends { 2 } else { expected.len() }];
             let texts: Vec<_> = responses
                 .iter()
                 .map(|response| serde_json::to_string(response).unwrap())

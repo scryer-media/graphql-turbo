@@ -45,7 +45,9 @@ impl From<LoadError<crate::Error>> for crate::Error {
     fn from(err: LoadError<crate::Error>) -> Self {
         match err {
             LoadError::Loader(err) => err,
-            LoadError::NotLoaded => crate::Error::new(NOT_LOADED),
+            LoadError::NotLoaded => {
+                crate::Error::coded(crate::ErrorCode::DataNotLoaded, NOT_LOADED)
+            }
         }
     }
 }

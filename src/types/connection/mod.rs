@@ -12,7 +12,7 @@ pub use cursor::{CursorType, OpaqueCursor};
 pub use edge::Edge;
 pub use page_info::PageInfo;
 
-use crate::{Error, ObjectType, OutputType, Result, SimpleObject};
+use crate::{Error, ErrorCode, ObjectType, OutputType, Result, SimpleObject};
 
 /// Empty additional fields
 #[derive(Default, Copy, Clone, SimpleObject)]
@@ -366,7 +366,10 @@ where
         cursor
             .map(|cursor| Cursor::decode_cursor(&cursor))
             .transpose()
-            .map_err(Error::new_with_source)
+            .map_err(|err| Error {
+                code: Some(ErrorCode::BadUserInput),
+                ..Error::new_with_source(err)
+            })
     };
     let first = limit("first", first)?;
     let last = limit("last", last)?;
@@ -379,9 +382,10 @@ fn limit(name: &str, limit: Option<i32>) -> Result<Option<usize>> {
     limit
         .map(|limit| {
             usize::try_from(limit).map_err(|_| {
-                Error::new(format!(
-                    "The \"{name}\" parameter must be a non-negative number"
-                ))
+                Error::coded(
+                    ErrorCode::BadUserInput,
+                    format!("The \"{name}\" parameter must be a non-negative number"),
+                )
             })
         })
         .transpose()

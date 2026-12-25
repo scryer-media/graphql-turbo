@@ -15,18 +15,22 @@ use futures_util::{
 
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, EmptySubscription,
-    Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response, ServerError,
-    SubscriptionType,
-    context::{Data, QueryEnvInner},
+    ErrorCode, Executor, InputType, ObjectType, OutputType, QueryEnv, QueryPathSegment, Request,
+    Response, ServerError, ServerResult, SubscriptionType, Value, Variables,
+    context::{Data, QueryEnvInner, QueryPathNode},
     custom_directive::CustomDirectiveFactory,
-    document_cache::{DocumentCache, Prepared, PreparedOperation},
+    document_cache::{DocumentCache, Prepared, PreparedOperation, selected_operation},
     extensions::{ExtensionFactory, Extensions},
-    parser::{parse_query, types::OperationType},
-    registry::{Registry, SDLExportOptions, SchemaError},
+    http::ResponseFormat,
+    parser::{
+        Positioned, parse_query,
+        types::{OperationType, VariableDefinition},
+    },
+    registry::{MetaTypeName, Registry, SDLExportOptions, SchemaError},
     resolver_utils::resolve_container_dyn,
     subscription::{RootSubscription, collect_subscription_streams},
     types::{MutationRoot, QueryRoot, RootObject},
-    validation::{Limits, ValidationMode, check_rules},
+    validation::{Input, Limits, MAX_ERRORS, ValidationMode, check_rules, is_valid_input_value},
 };
 
 /// Introspection mode
@@ -50,6 +54,9 @@ pub struct SchemaBuilder<Query, Mutation, Subscription> {
 /// The types of the roots, which nothing is held of.
 type Roots<Query, Mutation, Subscription> = fn() -> (Query, Mutation, Subscription);
 
+/// What a schema does with each error before it is sent.
+pub(crate) type ErrorMapper = Box<dyn Fn(ServerError) -> ServerError + Send + Sync>;
+
 /// What a [`SchemaBuilder`] holds. It does not name the types of the roots, so
 /// neither does what is done with it.
 struct Parts {
@@ -64,7 +71,9 @@ struct Parts {
     recursive_depth: usize,
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
+    max_errors: usize,
     document_cache: Option<DocumentCache>,
+    error_mapper: Option<ErrorMapper>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
 }
@@ -174,6 +183,63 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// limit)
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.parts.max_directives = Some(max_directives);
+        self
+    }
+
+    /// Set the maximum number of validation errors in a response. (default: 100)
+    ///
+    /// The validation stops at the next one, and an error with the code
+    /// [`ErrorCode::TooManyValidationErrors`](crate::ErrorCode::TooManyValidationErrors)
+    /// comes after the others.
+    #[must_use]
+    pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
+        self.parts.max_errors = max_errors;
+        self
+    }
+
+    /// Change the errors of a response before it is sent. The function is called
+    /// once for each of them, after the extensions, and what it returns takes
+    /// the place of the error.
+    ///
+    /// This is the place to log an error or to hide what a client is not to
+    /// see. An HTTP request that is refused before it gets to the schema has no
+    /// such call.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use graphql_turbo::*;
+    ///
+    /// struct Query;
+    ///
+    /// #[Object]
+    /// impl Query {
+    ///     async fn value(&self) -> Result<i32> {
+    ///         Err(Error::new("cannot connect to 10.0.0.1"))
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .map_errors(|mut err| {
+    ///         if err.sent_code().is_none() {
+    ///             err.message = "Something went wrong.".to_string();
+    ///             err.code = Some(ErrorCode::InternalServerError);
+    ///         }
+    ///         err
+    ///     })
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ value }").await;
+    /// assert_eq!(response.errors[0].message, "Something went wrong.");
+    /// # });
+    /// ```
+    #[must_use]
+    pub fn map_errors(
+        mut self,
+        f: impl Fn(ServerError) -> ServerError + Send + Sync + 'static,
+    ) -> Self {
+        self.parts.error_mapper = Some(Box::new(f));
         self
     }
 
@@ -352,7 +418,9 @@ impl Parts {
             recursive_depth: 32,
             max_directives: None,
             max_aliases: None,
+            max_errors: MAX_ERRORS,
             document_cache: None,
+            error_mapper: None,
             extensions: Default::default(),
             custom_directives: Default::default(),
         })
@@ -378,7 +446,9 @@ impl Parts {
             recursive_depth: self.recursive_depth,
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
+            max_errors: self.max_errors,
             document_cache: self.document_cache,
+            error_mapper: self.error_mapper,
             extensions: self.extensions,
             env: SchemaEnv(Arc::new(SchemaEnvInner {
                 registry: self.registry,
@@ -420,7 +490,9 @@ pub(crate) struct SchemaInner {
     pub(crate) recursive_depth: usize,
     pub(crate) max_directives: Option<usize>,
     pub(crate) max_aliases: Option<usize>,
+    max_errors: usize,
     pub(crate) document_cache: Option<DocumentCache>,
+    error_mapper: Option<ErrorMapper>,
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
     pub(crate) env: SchemaEnv,
 }
@@ -661,7 +733,7 @@ impl SchemaInner {
         extensions: Extensions,
         request: Request,
         session_data: Arc<Data>,
-    ) -> Result<(QueryEnv, CacheControl), Vec<ServerError>> {
+    ) -> Result<(QueryEnv, CacheControl), Refusal> {
         prepare_request(
             extensions,
             request,
@@ -673,6 +745,7 @@ impl SchemaInner {
             self.max_aliases,
             self.complexity,
             self.depth,
+            self.max_errors,
             self.document_cache.as_ref(),
         )
         .await
@@ -706,10 +779,7 @@ impl SchemaInner {
                 };
                 resolve_container_dyn(&ctx, &MutationRoot(root), false).await
             }
-            OperationType::Subscription => Err(ServerError::new(
-                "Subscriptions are not supported on this transport.",
-                None,
-            )),
+            OperationType::Subscription => return no_stream(),
         };
 
         let mut resp = match res {
@@ -727,6 +797,7 @@ impl SchemaInner {
     // that turns a future into a `dyn Future` is the one that compiles it.
 
     fn execute(&self, request: Request) -> BoxFuture<'_, Response> {
+        let format = request.response_format;
         Box::pin(async move {
             let extensions = self.create_extensions(Default::default());
             let request_fut = {
@@ -746,12 +817,13 @@ impl SchemaInner {
                                 .execute(env.operation_name.as_deref(), f)
                                 .await
                         }
-                        Err(errors) => Response::from_errors(errors),
+                        Err(refusal) => refusal.into_response(),
                     }
                 }
             };
             futures_util::pin_mut!(request_fut);
-            extensions.request(&mut request_fut).await
+            let response = extensions.request(&mut request_fut).await;
+            complete(response, format, self.error_mapper.as_ref())
         })
     }
 
@@ -776,6 +848,7 @@ impl SchemaInner {
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
         let schema = self.clone();
+        let format = request.response_format;
         let extensions = self.create_extensions(session_data.clone());
 
         let stream = futures_util::stream::StreamExt::boxed({
@@ -784,8 +857,8 @@ impl SchemaInner {
                 let (env, cache_control) =
                     match schema.prepare(extensions, request, session_data).await {
                         Ok(res) => res,
-                        Err(errors) => {
-                            yielder.yield_item(Response::from_errors(errors)).await;
+                        Err(refusal) => {
+                            yielder.yield_item(refusal.into_response()).await;
                             return;
                         }
                     };
@@ -830,8 +903,130 @@ impl SchemaInner {
                 }
             })
         });
-        extensions.subscribe(stream)
+        let schema = self.clone();
+        extensions
+            .subscribe(stream)
+            .map(move |response| complete(response, format, schema.error_mapper.as_ref()))
+            .boxed()
     }
+}
+
+/// The response to a subscription where there can only be one response.
+pub(crate) fn no_stream() -> Response {
+    Response::from_request_errors(vec![ServerError::coded(
+        ErrorCode::OperationNotSupported,
+        "Subscriptions are not supported on this transport.",
+        None,
+    )])
+}
+
+/// The last thing that is done with a response before a transport gets it.
+pub(crate) fn complete(
+    mut response: Response,
+    format: ResponseFormat,
+    error_mapper: Option<&ErrorMapper>,
+) -> Response {
+    if let Some(error_mapper) = error_mapper {
+        response.errors = response.errors.into_iter().map(error_mapper).collect();
+    }
+    response.format(format)
+}
+
+/// Why a request is not executed.
+pub(crate) enum Refusal {
+    Errors(Vec<ServerError>),
+    /// It is no query, and came with `GET`.
+    NeedsPost,
+}
+
+impl Refusal {
+    pub(crate) fn into_response(self) -> Response {
+        match self {
+            Self::Errors(errors) => Response::from_request_errors(errors),
+            Self::NeedsPost => Response::needs_post(),
+        }
+    }
+}
+
+impl From<Vec<ServerError>> for Refusal {
+    fn from(errors: Vec<ServerError>) -> Self {
+        Self::Errors(errors)
+    }
+}
+
+impl From<ServerError> for Refusal {
+    fn from(error: ServerError) -> Self {
+        Self::Errors(vec![error])
+    }
+}
+
+/// Checks the variables of a request against the types that the operation declares
+/// for them, whether or not it uses them.
+///
+/// This is the only place that does, so what uses a variable does not have to check
+/// its value again.
+fn check_variables(
+    registry: &Registry,
+    definitions: &[Positioned<VariableDefinition>],
+    variables: &Variables,
+) -> ServerResult<()> {
+    for definition in definitions {
+        let VariableDefinition {
+            name,
+            var_type,
+            default_value,
+            ..
+        } = &definition.node;
+        let (name, ty) = (&name.node, &var_type.node);
+        let (message, path) = match variables.get(name) {
+            None if ty.nullable || default_value.is_some() => continue,
+            None => (
+                format!(
+                    "Variable \"${}\" of the required type \"{}\" was not provided.",
+                    crate::echo(name),
+                    crate::echo(ty)
+                ),
+                Vec::new(),
+            ),
+            Some(Value::Null) if ty.nullable => continue,
+            Some(Value::Null) => (
+                format!(
+                    "Variable \"${}\" of the type \"{}\" must not be null.",
+                    crate::echo(name),
+                    crate::echo(ty)
+                ),
+                Vec::new(),
+            ),
+            Some(value) => {
+                let ty = ty.to_string();
+                // Without all rules of validation the type may not be there. Then
+                // no argument can take the variable.
+                if !registry
+                    .types
+                    .contains_key(MetaTypeName::concrete_typename(&ty))
+                {
+                    continue;
+                }
+                let root = QueryPathNode {
+                    parent: None,
+                    segment: QueryPathSegment::Name(name),
+                };
+                match is_valid_input_value(registry, None, &ty, Input::Variable(value), root) {
+                    Some(invalid) => (
+                        format!("Invalid value for variable {invalid}"),
+                        // Without the variable itself.
+                        invalid.path.into_iter().skip(1).collect(),
+                    ),
+                    None => continue,
+                }
+            }
+        };
+        let err = ServerError::coded(ErrorCode::BadUserInput, message, Some(definition.pos))
+            .with_extension("variable", name.to_string())
+            .with_extension("path", Value::List(path));
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -846,9 +1041,24 @@ pub(crate) async fn prepare_request(
     max_aliases: Option<usize>,
     complexity: Option<usize>,
     depth: Option<usize>,
+    max_errors: usize,
     documents: Option<&DocumentCache>,
-) -> Result<(QueryEnv, CacheControl), Vec<ServerError>> {
+) -> Result<(QueryEnv, CacheControl), Refusal> {
     let mut request = extensions.prepare_request(request).await?;
+    // An extension that knows such queries has taken this out, or has put a
+    // query there.
+    if request.query.is_empty() && request.parsed_query.is_none() && !request.extensions.is_empty()
+    {
+        let (code, message) = if request.extensions.contains_key("persistedQuery") {
+            (
+                ErrorCode::PersistedQueryNotSupported,
+                "PersistedQueryNotSupported",
+            )
+        } else {
+            (ErrorCode::BadRequest, "The request has no query.")
+        };
+        return Err(ServerError::coded(code, message, None).into());
+    }
     let query_data = Arc::new(std::mem::take(&mut request.data));
     extensions.attach_query_data(query_data.clone());
 
@@ -888,8 +1098,14 @@ pub(crate) async fn prepare_request(
     let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
     let parsed = parsed.filter(|parsed| Arc::ptr_eq(parsed, &document));
 
+    let operation_name = request.operation_name.as_deref();
+    let definitions = selected_operation(&document, operation_name)
+        .map_or(&[][..], |operation| &operation.node.variable_definitions);
+    let variables_checked = check_variables(registry, definitions, &request.variables);
+
     // check rules
     let limits = Limits {
+        errors: max_errors,
         recursive_depth,
         directives: max_directives,
         aliases: max_aliases,
@@ -902,13 +1118,17 @@ pub(crate) async fn prepare_request(
             let result = check_rules(
                 registry,
                 &document,
-                Some(&request.variables),
-                request.operation_name.as_deref(),
+                // Wrong ones say nothing about the document, whose errors go first.
+                variables_checked.is_ok().then_some(&request.variables),
+                operation_name,
                 validation_mode,
                 &limits,
                 known.as_deref(),
             );
             passed = result.is_ok();
+            if passed && let Err(err) = &variables_checked {
+                return Err(vec![err.clone()]);
+            }
             result
         };
         futures_util::pin_mut!(validation_fut);
@@ -918,7 +1138,7 @@ pub(crate) async fn prepare_request(
     let parsed = parsed.filter(|_| passed);
     let known = known.or_else(|| Some(documents?.insert(&request.query, parsed?)));
 
-    let operation_name = request.operation_name.as_deref();
+    variables_checked?;
     let prepared = match known {
         Some(known) => known.prepare(operation_name, &request.variables),
         None => PreparedOperation::new(
@@ -927,8 +1147,10 @@ pub(crate) async fn prepare_request(
             Some(&request.variables),
         )
         .map(Prepared::once),
+    }?;
+    if request.queries_only && prepared.operation.node.ty != OperationType::Query {
+        return Err(Refusal::NeedsPost);
     }
-    .map_err(|err| vec![err])?;
 
     let env = QueryEnvInner {
         extensions,

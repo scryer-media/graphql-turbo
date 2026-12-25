@@ -30,7 +30,7 @@ impl<'a> Visitor<'a> for NoUnusedFragments {
             {
                 errors.push(RuleError::new(
                     vec![fragment.pos],
-                    format!(r#"Fragment "{}" is never used"#, name),
+                    format!(r#"Fragment "{}" is never used"#, crate::echo(name)),
                 ));
             }
         }

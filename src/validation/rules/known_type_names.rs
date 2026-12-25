@@ -57,7 +57,10 @@ fn concrete_name(ty: &Type) -> &str {
 
 fn validate_type<'a>(ctx: &mut VisitorContext<'a>, type_name: &'a str, pos: Pos) {
     if ctx.type_by_name(type_name).is_none() {
-        ctx.report_error(vec![pos], format!(r#"Unknown type "{}""#, type_name));
+        ctx.report_error(
+            vec![pos],
+            format!(r#"Unknown type "{}""#, crate::echo(&type_name)),
+        );
     }
 }
 

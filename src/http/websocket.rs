@@ -18,7 +18,13 @@ use graphql_turbo_value::json;
 use pin_project_lite::pin_project;
 use serde::Deserialize;
 
-use crate::{Data, Error, Executor, Request, Response, Result, Value, runtime::Timer as RtTimer};
+use crate::{
+    Data, Error, Executor, Request, Response, Result, ServerError, Value, runtime::Timer as RtTimer,
+};
+
+/// How long a server should wait for the message that initialises a connection.
+/// The integrations do so by default.
+pub const DEFAULT_CONNECTION_INIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// All known protocols based on WebSocket.
 pub const ALL_WEBSOCKET_PROTOCOLS: [&str; 2] = ["graphql-transport-ws", "graphql-ws"];
@@ -131,6 +137,11 @@ struct Connection {
     streams: HashMap<String, BoxStream<'static, Response>>,
     protocol: Protocols,
     keepalive_timer: Option<Timer>,
+    /// Until the message that initialises the connection is there.
+    init_timer: Option<BoxFuture<'static, ()>>,
+    /// Whether the next message is the first one that keeps the connection
+    /// alive.
+    keepalive_due: bool,
     close: bool,
 }
 
@@ -299,12 +310,30 @@ where
         }
     }
 
-    /// Sets a timeout for receiving an acknowledgement of the keep-alive ping.
+    /// Closes the connection if the client does not send the message that
+    /// initialises it in this time, which starts now.
     ///
-    /// If the ping is not acknowledged within the timeout, the connection will
-    /// be closed.
+    /// Without this a client can hold a connection that does nothing.
+    /// [`DEFAULT_CONNECTION_INIT_TIMEOUT`] is a good value.
+    #[must_use]
+    pub fn connection_init_timeout<T>(
+        mut self,
+        timer: T,
+        timeout: impl Into<Option<Duration>>,
+    ) -> Self
+    where
+        T: RtTimer,
+    {
+        self.connection.init_timer = timeout.into().map(|timeout| timer.delay(timeout));
+        self
+    }
+
+    /// Sets how a connection that is no longer used is noticed.
     ///
-    /// NOTE: Only used for the `graphql-ws` protocol.
+    /// With the `graphql-transport-ws` protocol the connection is closed if no
+    /// message of the client comes in this time. With the older `graphql-ws`
+    /// protocol the server sends a keep-alive message after it accepted the
+    /// connection, and then each time this time has passed.
     #[must_use]
     pub fn keepalive_timeout<T>(mut self, timer: T, timeout: impl Into<Option<Duration>>) -> Self
     where
@@ -350,6 +379,8 @@ impl Connection {
             streams: HashMap::new(),
             protocol,
             keepalive_timer: None,
+            init_timer: None,
+            keepalive_due: false,
             close: false,
         }
     }
@@ -359,162 +390,202 @@ impl Connection {
             return Poll::Ready(None);
         }
 
-        if let Some(keepalive_timer) = &mut self.keepalive_timer
-            && let Poll::Ready(Some(())) = keepalive_timer.poll_next_unpin(cx)
-        {
-            return match self.protocol {
-                Protocols::SubscriptionsTransportWS => {
-                    self.close = true;
-                    Poll::Ready(Some(ServerMessage::ConnectionError("timeout").into()))
-                }
-                Protocols::GraphQLWS => {
-                    self.close = true;
-                    Poll::Ready(Some(WsMessage::Close(3008, "timeout".to_string())))
-                }
-            };
+        if self.keepalive_due {
+            self.keepalive_due = false;
+            return Poll::Ready(Some(ServerMessage::KeepAlive.into()));
         }
 
-        if self.init_fut.is_none() && self.ping_fut.is_none() {
-            while let Poll::Ready(message) = host.poll_message(cx) {
-                let message = match message {
-                    Some(message) => message,
-                    None => return Poll::Ready(None),
-                };
+        // The older protocol has nothing to keep alive before the connection is
+        // accepted.
+        if (self.protocol == Protocols::GraphQLWS || self.data.is_some())
+            && let Some(keepalive_timer) = &mut self.keepalive_timer
+            && let Poll::Ready(Some(())) = keepalive_timer.poll_next_unpin(cx)
+        {
+            return Poll::Ready(Some(match self.protocol {
+                Protocols::SubscriptionsTransportWS => ServerMessage::KeepAlive.into(),
+                Protocols::GraphQLWS => self.close(3008, "timeout"),
+            }));
+        }
 
-                let message: ClientMessage = match message {
-                    Ok(message) => message,
-                    Err(err) => {
-                        self.close = true;
-                        return Poll::Ready(Some(WsMessage::Close(1002, err.to_string())));
-                    }
-                };
+        loop {
+            if let Some(init_fut) = &mut self.init_fut
+                && let Poll::Ready(res) = init_fut.poll_unpin(cx)
+            {
+                self.init_fut = None;
+                return Poll::Ready(Some(self.initialised(res)));
+            }
 
-                if let Some(keepalive_timer) = &mut self.keepalive_timer {
-                    keepalive_timer.reset();
+            if let Some(ping_fut) = &mut self.ping_fut
+                && let Poll::Ready(res) = ping_fut.poll_unpin(cx)
+            {
+                self.ping_fut = None;
+                return Poll::Ready(Some(match res {
+                    Ok(payload) => ServerMessage::Pong(payload.as_ref()).into(),
+                    Err(err) => self.refuse(1002, &err.message),
+                }));
+            }
+
+            // What a client sends before the connection is accepted is an error
+            // in the newer protocol, and waits for it in the older one.
+            if self.ping_fut.is_some()
+                || (self.init_fut.is_some() && self.protocol == Protocols::SubscriptionsTransportWS)
+            {
+                break;
+            }
+
+            match host.poll_message(cx) {
+                Poll::Pending => break,
+                Poll::Ready(None) => {
+                    self.close = true;
+                    return Poll::Ready(None);
                 }
-
-                match message {
-                    ClientMessage::ConnectionInit { payload } => {
-                        self.init_fut = host.init(payload.unwrap_or_default());
-                        if self.init_fut.is_some() {
-                            break;
-                        } else {
-                            self.close = true;
-                            match self.protocol {
-                                Protocols::SubscriptionsTransportWS => {
-                                    return Poll::Ready(Some(
-                                        ServerMessage::ConnectionError(
-                                            "Too many initialisation requests.",
-                                        )
-                                        .into(),
-                                    ));
-                                }
-                                Protocols::GraphQLWS => {
-                                    return Poll::Ready(Some(WsMessage::Close(
-                                        4429,
-                                        "Too many initialisation requests.".to_string(),
-                                    )));
-                                }
-                            }
-                        }
+                Poll::Ready(Some(Err(err))) => {
+                    let code = match self.protocol {
+                        Protocols::SubscriptionsTransportWS => 1002,
+                        Protocols::GraphQLWS => 4400,
+                    };
+                    return Poll::Ready(Some(self.close(code, &err.to_string())));
+                }
+                Poll::Ready(Some(Ok(message))) => {
+                    if let Some(answer) = self.receive(message, host) {
+                        return Poll::Ready(Some(answer));
                     }
-                    ClientMessage::Start {
-                        id,
-                        payload: request,
-                    } => {
-                        if let Some(data) = self.data.clone() {
-                            self.streams.insert(id, host.start(request, data));
-                        } else {
-                            self.close = true;
-                            return Poll::Ready(Some(WsMessage::Close(
-                                1011,
-                                "The handshake is not completed.".to_string(),
-                            )));
-                        }
-                    }
-                    ClientMessage::Stop { id } => {
-                        if self.streams.remove(&id).is_some() {
-                            return Poll::Ready(Some(ServerMessage::Complete(&id).into()));
-                        }
-                    }
-                    // Note: in the revised `graphql-ws` spec, there is no equivalent to the
-                    // `CONNECTION_TERMINATE` `client -> server` message; rather, disconnection is
-                    // handled by disconnecting the websocket
-                    ClientMessage::ConnectionTerminate => {
-                        self.close = true;
+                    if self.close {
                         return Poll::Ready(None);
-                    }
-                    // Pong must be sent in response from the receiving party as soon as possible.
-                    ClientMessage::Ping { payload } => {
-                        self.ping_fut = Some(host.ping(self.data.as_deref(), payload));
-                        break;
-                    }
-                    ClientMessage::Pong { .. } => {
-                        // Do nothing...
                     }
                 }
             }
         }
 
-        if let Some(init_fut) = &mut self.init_fut {
-            return init_fut.poll_unpin(cx).map(|res| {
-                self.init_fut = None;
-                match res {
-                    Ok(data) => {
-                        let mut ctx_data = self.connection_data.take().unwrap_or_default();
-                        ctx_data.merge(data);
-                        self.data = Some(Arc::new(ctx_data));
-                        Some(ServerMessage::ConnectionAck.into())
-                    }
-                    Err(err) => {
-                        self.close = true;
-                        match self.protocol {
-                            Protocols::SubscriptionsTransportWS => {
-                                Some(ServerMessage::ConnectionError(&err.message).into())
-                            }
-                            Protocols::GraphQLWS => Some(WsMessage::Close(1002, err.message)),
-                        }
-                    }
-                }
-            });
-        }
-
-        if let Some(ping_fut) = &mut self.ping_fut {
-            return ping_fut.poll_unpin(cx).map(|res| {
-                self.ping_fut = None;
-                match res {
-                    Ok(payload) => Some(ServerMessage::Pong(payload.as_ref()).into()),
-                    Err(err) => {
-                        self.close = true;
-                        match self.protocol {
-                            Protocols::SubscriptionsTransportWS => {
-                                Some(ServerMessage::ConnectionError(&err.message).into())
-                            }
-                            Protocols::GraphQLWS => Some(WsMessage::Close(1002, err.message)),
-                        }
-                    }
-                }
-            });
+        // After the messages, so that one which came in time counts.
+        if let Some(init_timer) = &mut self.init_timer
+            && init_timer.poll_unpin(cx).is_ready()
+        {
+            self.init_timer = None;
+            return Poll::Ready(Some(self.refuse(4408, "Connection initialisation timeout")));
         }
 
         for (id, stream) in &mut self.streams {
-            match Pin::new(stream).poll_next(cx) {
-                Poll::Ready(Some(payload)) => {
-                    return Poll::Ready(Some(
-                        ServerMessage::Next(self.protocol, id, &payload).into(),
-                    ));
+            let message = match stream.poll_next_unpin(cx) {
+                Poll::Pending => continue,
+                Poll::Ready(Some(response)) if !response.is_request_error() => {
+                    let message = ServerMessage::Next(self.protocol, id, &response).into();
+                    return Poll::Ready(Some(message));
                 }
-                Poll::Ready(None) => {
-                    let id = id.clone();
-                    self.streams.remove(&id);
-                    return Poll::Ready(Some(ServerMessage::Complete(&id).into()));
+                Poll::Ready(Some(response)) => {
+                    ServerMessage::Error(self.protocol, id, &response.errors).into()
                 }
-                Poll::Pending => {}
-            }
+                Poll::Ready(None) => ServerMessage::Complete(id).into(),
+            };
+            let id = id.clone();
+            self.streams.remove(&id);
+            return Poll::Ready(Some(message));
         }
 
         Poll::Pending
     }
+
+    /// Takes a message of the client. The answer is `None` if there is none, or
+    /// if there is one later.
+    fn receive(&mut self, message: ClientMessage, host: &mut dyn Host) -> Option<WsMessage> {
+        if self.protocol == Protocols::GraphQLWS
+            && let Some(keepalive_timer) = &mut self.keepalive_timer
+        {
+            keepalive_timer.reset();
+        }
+
+        match (self.protocol, message) {
+            (_, ClientMessage::ConnectionInit { payload }) => {
+                self.init_timer = None;
+                match host.init(payload.unwrap_or_default()) {
+                    Some(init_fut) => self.init_fut = Some(init_fut),
+                    None => return Some(self.refuse(4429, "Too many initialisation requests")),
+                }
+            }
+            (
+                Protocols::GraphQLWS,
+                ClientMessage::Start { .. }
+                | ClientMessage::Stop { .. }
+                | ClientMessage::ConnectionTerminate,
+            ) => {
+                return Some(self.close(4400, "This message is not one of graphql-transport-ws"));
+            }
+            (
+                protocol,
+                ClientMessage::Start { id, payload } | ClientMessage::Subscribe { id, payload },
+            ) => {
+                let Some(data) = self.data.clone() else {
+                    return Some(match protocol {
+                        Protocols::SubscriptionsTransportWS => {
+                            self.close(1011, "The handshake is not completed.")
+                        }
+                        Protocols::GraphQLWS => self.close(4401, "Unauthorized"),
+                    });
+                };
+                if protocol == Protocols::GraphQLWS && self.streams.contains_key(&id) {
+                    return Some(self.close(4409, "Subscriber for this id already exists"));
+                }
+                self.streams.insert(id, host.start(payload, data));
+            }
+            (protocol, ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
+                let stopped = self.streams.remove(&id).is_some();
+                if stopped && protocol == Protocols::SubscriptionsTransportWS {
+                    return Some(ServerMessage::Complete(&id).into());
+                }
+            }
+            (Protocols::SubscriptionsTransportWS, ClientMessage::ConnectionTerminate) => {
+                self.close = true;
+            }
+            // Pong must be sent in response from the receiving party as soon as possible.
+            (_, ClientMessage::Ping { payload }) => {
+                self.ping_fut = Some(host.ping(self.data.as_deref(), payload));
+            }
+            (_, ClientMessage::Pong { .. }) => {}
+        }
+        None
+    }
+
+    /// The answer to the message that initialises the connection.
+    fn initialised(&mut self, res: Result<Data>) -> WsMessage {
+        match res {
+            Ok(data) => {
+                let mut ctx_data = self.connection_data.take().unwrap_or_default();
+                ctx_data.merge(data);
+                self.data = Some(Arc::new(ctx_data));
+                if self.protocol == Protocols::SubscriptionsTransportWS
+                    && let Some(keepalive_timer) = &mut self.keepalive_timer
+                {
+                    keepalive_timer.reset();
+                    self.keepalive_due = true;
+                }
+                ServerMessage::ConnectionAck.into()
+            }
+            Err(err) => self.refuse(4403, &err.message),
+        }
+    }
+
+    /// Ends the connection. The older protocol has a message for this, and the
+    /// newer one the codes of the close frame.
+    fn refuse(&mut self, code: u16, reason: &str) -> WsMessage {
+        match self.protocol {
+            Protocols::SubscriptionsTransportWS => {
+                self.close = true;
+                ServerMessage::ConnectionError(reason).into()
+            }
+            Protocols::GraphQLWS => self.close(code, reason),
+        }
+    }
+
+    fn close(&mut self, code: u16, reason: &str) -> WsMessage {
+        self.close = true;
+        close(code, reason)
+    }
+}
+
+/// A close frame. It is a control frame, which can have 125 bytes with the code.
+fn close(code: u16, reason: &str) -> WsMessage {
+    let end = reason.floor_char_boundary(123);
+    WsMessage::Close(code, reason[..end].to_string())
 }
 
 /// Specification of which GraphQL Over WebSockets protocol is being utilized
@@ -545,10 +616,10 @@ impl std::str::FromStr for Protocols {
         } else if protocol.eq_ignore_ascii_case("graphql-transport-ws") {
             Ok(Protocols::GraphQLWS)
         } else {
-            Err(Error::new(format!(
-                "Unsupported Sec-WebSocket-Protocol: {}",
-                protocol
-            )))
+            Err(Error::coded(
+                crate::ErrorCode::BadRequest,
+                format!("Unsupported Sec-WebSocket-Protocol: {}", protocol),
+            ))
         }
     }
 }
@@ -563,8 +634,7 @@ pub enum ClientMessage {
         /// Optional init payload from the client
         payload: Option<Value>,
     },
-    /// The start of a Websocket subscription
-    #[serde(alias = "subscribe")]
+    /// The start of an operation in the `graphql-ws` protocol
     Start {
         /// Message ID
         id: String,
@@ -572,13 +642,25 @@ pub enum ClientMessage {
         /// to add files uploads.
         payload: Request,
     },
-    /// The end of a Websocket subscription
-    #[serde(alias = "complete")]
+    /// The start of an operation in the `graphql-transport-ws` protocol
+    Subscribe {
+        /// Message ID
+        id: String,
+        /// The GraphQL Request - this can be modified by protocol implementors
+        /// to add files uploads.
+        payload: Request,
+    },
+    /// The end of an operation in the `graphql-ws` protocol
     Stop {
         /// Message ID
         id: String,
     },
-    /// Connection terminated by the client
+    /// The end of an operation in the `graphql-transport-ws` protocol
+    Complete {
+        /// Message ID
+        id: String,
+    },
+    /// Connection terminated by the client, in the `graphql-ws` protocol
     ConnectionTerminate,
     /// Useful for detecting failed connections, displaying latency metrics or
     /// other types of network probing.
@@ -618,8 +700,12 @@ enum ServerMessage<'a> {
     ConnectionAck,
     /// The next response of the subscription with this id.
     Next(Protocols, &'a str, &'a Response),
-    /// The end of the subscription with this id.
+    /// Why the operation with this id was not executed. Nothing comes after it.
+    Error(Protocols, &'a str, &'a [ServerError]),
+    /// The end of the operation with this id.
     Complete(&'a str),
+    /// Only says that the connection is alive.
+    KeepAlive,
     /// The response to the Ping message.
     ///
     /// https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md#pong
@@ -646,6 +732,18 @@ impl ServerMessage<'_> {
                 out.extend_from_slice(b",\"payload\":");
                 response.append_json(&mut out);
             }
+            Self::Error(protocol, id, errors) => {
+                out.extend_from_slice(b"{\"type\":\"error\",\"id\":");
+                json::write_str(&mut out, id);
+                out.extend_from_slice(b",\"payload\":");
+                match (protocol, errors) {
+                    (Protocols::SubscriptionsTransportWS, [error, ..]) => {
+                        error.write_json(&mut out);
+                    }
+                    _ => json::write_list(&mut out, *errors, |out, error| error.write_json(out)),
+                }
+            }
+            Self::KeepAlive => out.extend_from_slice(b"{\"type\":\"ka\""),
             Self::Complete(id) => {
                 out.extend_from_slice(b"{\"type\":\"complete\",\"id\":");
                 json::write_str(&mut out, id);
@@ -681,6 +779,7 @@ mod tests {
     #[test]
     fn server_messages() {
         let response = Response::new(value!({"a": 1}));
+        let errors = [ServerError::new("a", None), ServerError::new("b", None)];
         let (transport, graphql) = (Protocols::SubscriptionsTransportWS, Protocols::GraphQLWS);
         for (message, json) in [
             (
@@ -697,6 +796,15 @@ mod tests {
                 r#"{"type":"next","id":"1","payload":{"data":{"a":1}}}"#,
             ),
             (
+                ServerMessage::Error(transport, "1", &errors),
+                r#"{"type":"error","id":"1","payload":{"message":"a"}}"#,
+            ),
+            (
+                ServerMessage::Error(graphql, "1", &errors),
+                r#"{"type":"error","id":"1","payload":[{"message":"a"},{"message":"b"}]}"#,
+            ),
+            (ServerMessage::KeepAlive, r#"{"type":"ka"}"#),
+            (
                 ServerMessage::Complete("1"),
                 r#"{"type":"complete","id":"1"}"#,
             ),
@@ -707,6 +815,20 @@ mod tests {
             ),
         ] {
             assert_eq!(WsMessage::from(message), WsMessage::Text(json.to_string()));
+        }
+    }
+
+    #[test]
+    fn close_reasons_fit_into_a_control_frame() {
+        for (reason, length) in [
+            ("a".repeat(123), 123),
+            ("a".repeat(124), 123),
+            // Two bytes each.
+            ("\u{e9}".repeat(100), 122),
+        ] {
+            let (code, closed) = close(4403, &reason).unwrap_close();
+            assert_eq!((code, closed.len()), (4403, length));
+            assert!(reason.starts_with(&closed));
         }
     }
 }

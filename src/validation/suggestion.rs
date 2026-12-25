@@ -28,6 +28,11 @@ where
     let mut distances = HashMap::new();
 
     for opt in options {
+        // One that is this much shorter is never close enough, and a client can
+        // send a very long name.
+        if input.len() >= opt.as_ref().len().saturating_mul(2) {
+            continue;
+        }
         let opt = opt.as_ref().to_string();
         let threshold = (input.len() / 2).max((opt.len() / 2).max(1));
         // They differ by this much at least. A name in a query can be very long.

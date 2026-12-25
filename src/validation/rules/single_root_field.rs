@@ -58,7 +58,8 @@ impl<'a> Root<'a> {
                             vec![field.pos],
                             match self.name {
                                 Some(name) => format!(
-                                    "Subscription \"{name}\" must select only one root field."
+                                    "Subscription \"{}\" must select only one root field.",
+                                    crate::echo(&name)
                                 ),
                                 None => {
                                     "An anonymous subscription must select only one root field."

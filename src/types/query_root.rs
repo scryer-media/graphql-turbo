@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
 use crate::{
-    Any, Context, ContextSelectionSet, JsonWriter, ObjectType, OutputType, Positioned, ServerError,
-    ServerResult, SimpleObject, Value,
+    Any, Context, ContextSelectionSet, ErrorCode, JsonWriter, ObjectType, OutputType, Positioned,
+    ServerError, ServerResult, SimpleObject, Value,
     model::{__Schema, __Type},
     parser::types::Field,
     registry::SDLExportOptions,
@@ -155,7 +155,11 @@ pub(crate) fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
     if ctx.schema_env.registry.introspection_mode == IntrospectionMode::Disabled
         || ctx.query_env.introspection_mode == IntrospectionMode::Disabled
     {
-        let error = ServerError::new("Introspection is disabled.", Some(ctx.item.pos));
+        let error = ServerError::coded(
+            ErrorCode::IntrospectionDisabled,
+            "Introspection is disabled.",
+            Some(ctx.item.pos),
+        );
         return Err(ctx.set_error_path(error));
     }
     Ok(())
@@ -168,7 +172,7 @@ async fn find_entity(root: &dyn RootObject, ctx: Context<'_>, representation: &V
         Ok(Some(entity)) => return entity,
         Ok(None) => {
             let message = "No entity resolver takes this representation.";
-            ServerError::new(message, Some(ctx.item.pos))
+            ServerError::coded(ErrorCode::BadUserInput, message, Some(ctx.item.pos))
         }
         Err(error) => error,
     };

@@ -320,7 +320,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
         Some(value!({
             "type": "connection_error",
             "payload": {
-                "message": "Too many initialisation requests."
+                "message": "Too many initialisation requests"
             },
         })),
         serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap()

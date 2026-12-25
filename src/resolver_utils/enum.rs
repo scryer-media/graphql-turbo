@@ -31,7 +31,7 @@ pub fn parse_enum<T: EnumType + InputType>(value: Value) -> InputValueResult<T> 
         .ok_or_else(|| {
             InputValueError::custom(format_args!(
                 r#"Enumeration type does not contain value "{}"."#,
-                value,
+                crate::echo(&value),
             ))
         })
 }

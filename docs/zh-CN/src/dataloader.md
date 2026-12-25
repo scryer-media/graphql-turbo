@@ -101,13 +101,14 @@ impl User {
 }
 ```
 
-要在 `ctx` 中获取 `UserNameLoader`，您必须将其和任务生成器（例如 `async_std::task::spawn`）注册到 `Schema` 中：
+要在 `ctx` 中获取 `UserNameLoader`，您必须将其注册到 `Schema` 中。`DataLoader::new` 的参数是加载器、任务生成器和定时器。`tokio` 特性在 `graphql_turbo::runtime` 中提供 `TokioSpawner` 和 `TokioTimer`；对于其它运行时，请实现 `futures_util::task::Spawn` 和 `runtime::Timer`：
 
 ```rust,ignore
 let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
     .data(DataLoader::new(
         UserNameLoader,
-        async_std::task::spawn, // 或者 `tokio::spawn`
+        TokioSpawner::current(),
+        TokioTimer::default(),
     ))
     .finish().unwrap();
 ```
@@ -117,6 +118,30 @@ let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
 ```sql
 SELECT id, todo, user_id FROM todo
 SELECT name FROM user WHERE id IN (1, 2, 3, 4)
+```
+
+## 错误
+
+加载失败时返回 `LoadError`：`LoadError::Loader` 包含 `Loader` 返回的错误；如果运行时丢弃了任务或者加载器发生 panic，则为 `LoadError::NotLoaded`。在 Resolver 中可以直接使用 `?`。
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# use graphql_turbo::dataloader::*;
+# use std::collections::HashMap;
+# struct UserNameLoader;
+# impl Loader<u64> for UserNameLoader {
+#     type Value = String;
+#     type Error = String;
+#     async fn load(&self, _: &[u64]) -> Result<HashMap<u64, String>, String> { todo!() }
+# }
+async fn name(loader: &DataLoader<UserNameLoader>, id: u64) -> Result<Option<String>> {
+    match loader.load_one(id).await {
+        Ok(name) => Ok(name),
+        Err(LoadError::Loader(err)) => Err(Error::new(err)),
+        Err(LoadError::NotLoaded) => Err("Try again later".into()),
+    }
+}
 ```
 
 ## 同一个 Loader 支持多种数据类型
@@ -139,7 +164,7 @@ impl Loader<UserId> for PostgresLoader {
 
 impl Loader<TodoId> for PostgresLoader {
     type Value = Todo;
-    type Error = sqlx::Error;
+    type Error = Arc<sqlx::Error>;
 
     async fn load(&self, keys: &[TodoId]) -> Result<HashMap<TodoId, Self::Value>, Self::Error> {
         // 从数据库中加载 Todo

@@ -4,7 +4,7 @@ use crate::{
     parser::types::ExecutableDocument,
     validation::{
         usage::Variables,
-        visitor::{MAX_ERRORS, RuleError, Visitor, VisitorContext},
+        visitor::{RuleError, Visitor, VisitorContext},
     },
 };
 
@@ -16,7 +16,7 @@ impl<'a> Visitor<'a> for NoUndefinedVariables {
         let usage = &ctx.usage;
         let mut errors = Vec::new();
         for index in usage.operations() {
-            if errors.len() > MAX_ERRORS {
+            if errors.len() > ctx.max_errors {
                 break;
             }
             let (name, operation) = usage.operation(index);
@@ -35,9 +35,14 @@ impl<'a> Visitor<'a> for NoUndefinedVariables {
                             vec![],
                             match name {
                                 Some(name) => format!(
-                                    r#"Variable "${variable}" is not defined by operation "{name}""#
+                                    r#"Variable "${}" is not defined by operation "{}""#,
+                                    crate::echo(&variable),
+                                    crate::echo(name)
                                 ),
-                                None => format!(r#"Variable "${variable}" is not defined"#),
+                                None => format!(
+                                    r#"Variable "${}" is not defined"#,
+                                    crate::echo(&variable)
+                                ),
                             },
                         ));
                     }

@@ -18,6 +18,7 @@ pub async fn test_input_value_custom_error() {
     assert_eq!(
         schema.execute(query).await.into_result().unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::BadUserInput),
             message: "Failed to parse \"Int\": Only integers from -128 to 127 are accepted."
                 .to_owned(),
             source: None,

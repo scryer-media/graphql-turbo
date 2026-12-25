@@ -5,7 +5,7 @@ use crate::{
     registry::MetaTypeName,
     validation::{
         usage::Variables,
-        visitor::{MAX_ERRORS, RuleError, Visitor, VisitorContext},
+        visitor::{RuleError, Visitor, VisitorContext},
     },
 };
 
@@ -17,7 +17,7 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
         let (usage, registry) = (&ctx.usage, ctx.registry);
         let mut errors = Vec::new();
         for index in usage.operations() {
-            if errors.len() > MAX_ERRORS {
+            if errors.len() > ctx.max_errors {
                 break;
             }
             let definitions = &usage.operation(index).1.node.variable_definitions;
@@ -46,7 +46,9 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
                     } else if !accepts(position, ty) {
                         format!(
                             "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
-                            used.name, ty, used.ty
+                            crate::echo(&used.name),
+                            crate::echo(ty),
+                            used.ty
                         )
                     } else if let Some(one_of) = used.one_of
                         && ty.nullable
@@ -55,7 +57,9 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
                         // does not keep null from being given.
                         format!(
                             "Variable \"{}\" of type \"{}\" must be non-nullable to be used for OneOf Input Object \"{}\"",
-                            used.name, ty, one_of
+                            crate::echo(&used.name),
+                            crate::echo(ty),
+                            one_of
                         )
                     } else {
                         continue;

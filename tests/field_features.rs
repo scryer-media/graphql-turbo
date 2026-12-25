@@ -64,6 +64,7 @@ pub async fn test_field_features() {
     assert_eq!(
         schema.execute(query).await.into_result().unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::ValidationFailed),
             message: r#"Unknown field "valueAbc" on type "Query". Did you mean "value"?"#
                 .to_owned(),
             source: None,
@@ -85,6 +86,7 @@ pub async fn test_field_features() {
     assert_eq!(
         schema.execute(query).await.into_result().unwrap_err(),
         vec![ServerError {
+            code: Some(ErrorCode::ValidationFailed),
             message: r#"Unknown field "valueAbc" on type "MyObj". Did you mean "value"?"#
                 .to_owned(),
             source: None,
@@ -114,6 +116,7 @@ pub async fn test_field_features() {
             .unwrap()
             .errors,
         vec![ServerError {
+            code: Some(ErrorCode::ValidationFailed),
             message: r#"Unknown field "valuesAbc" on type "Subscription". Did you mean "values"?"#
                 .to_owned(),
             source: None,

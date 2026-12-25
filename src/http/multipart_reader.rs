@@ -90,7 +90,9 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
                     size += range.len();
                     // The end of a line that was put there does not count.
                     if size > self.options.max_header_size.saturating_add(2) {
-                        return Err(MultipartError::PreambleTooLarge.into());
+                        return Err(
+                            MultipartError::PreambleTooLarge(self.options.max_header_size).into(),
+                        );
                     }
                 }
             }
@@ -104,7 +106,7 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
             return Ok(None);
         }
         if self.parts == self.options.max_num_parts {
-            return Err(MultipartError::TooManyParts.into());
+            return Err(MultipartError::TooManyParts(self.options.max_num_parts).into());
         }
         self.parts += 1;
         let part = self.headers().await?;
@@ -122,17 +124,22 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
             return Ok(None);
         };
         let size = size.saturating_add(range.len());
-        if self.options.max_file_size.is_some_and(|max| size > max) {
-            return Err(ParseRequestError::PayloadTooLarge);
+        if let Some(max) = self.options.max_file_size
+            && size > max
+        {
+            return Err(ParseRequestError::PayloadTooLarge(max));
         }
         self.state = State::Content { size };
         Ok(Some(&self.buffer[range]))
     }
 
-    /// The rest of the content of this part.
-    pub(super) async fn content(&mut self) -> Result<Vec<u8>, ParseRequestError> {
+    /// The rest of the content of this part, if it is no more than `max` bytes.
+    pub(super) async fn content(&mut self, max: usize) -> Result<Vec<u8>, ParseRequestError> {
         let mut content = Vec::new();
         while let Some(chunk) = self.chunk().await? {
+            if chunk.len() > max.saturating_sub(content.len()) {
+                return Err(ParseRequestError::PayloadTooLarge(max));
+            }
             content.extend_from_slice(chunk);
         }
         Ok(content)
@@ -197,7 +204,7 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
             // Without the two ends of a line around them, and as much of the
             // second one as may be here.
             if bytes.len() > max.saturating_add(5) {
-                return Err(MultipartError::HeadersTooLarge.into());
+                return Err(MultipartError::HeadersTooLarge(max).into());
             }
             searched = bytes.len().saturating_sub(END.len() - 1);
             self.fill().await?;
@@ -207,7 +214,7 @@ impl<R: AsyncRead + Unpin> MultipartReader<R> {
             .get(2..)
             .unwrap_or_default();
         if headers.len() > max {
-            return Err(MultipartError::HeadersTooLarge.into());
+            return Err(MultipartError::HeadersTooLarge(max).into());
         }
         let part = parse_headers(headers, &self.options)?;
         self.start += len + END.len();
@@ -243,10 +250,11 @@ fn parse_headers(headers: &[u8], options: &MultipartOptions) -> Result<Part, Mul
         return Ok(part);
     }
     let headers = std::str::from_utf8(headers).map_err(|_| MultipartError::InvalidHeader)?;
-    let (mut disposition, mut content_type) = (false, false);
+    let (mut disposition, mut content_type, mut encoding) = (false, false, false);
+    let mut decoded = true;
     for (index, header) in headers.split("\r\n").enumerate() {
         if index == options.max_num_headers {
-            return Err(MultipartError::TooManyHeaders);
+            return Err(MultipartError::TooManyHeaders(options.max_num_headers));
         }
         let (name, value) = header
             .split_once(':')
@@ -266,14 +274,25 @@ fn parse_headers(headers: &[u8], options: &MultipartOptions) -> Result<Part, Mul
                 .as_ref()
                 .is_some_and(|name| name.len() > options.max_name_length)
             {
-                return Err(MultipartError::NameTooLong);
+                return Err(MultipartError::NameTooLong(options.max_name_length));
             }
         } else if name.eq_ignore_ascii_case("content-type") {
             if std::mem::replace(&mut content_type, true) {
                 return Err(MultipartError::DuplicateHeader);
             }
             part.content_type = value.parse().ok();
+        } else if name.eq_ignore_ascii_case("content-transfer-encoding") {
+            if std::mem::replace(&mut encoding, true) {
+                return Err(MultipartError::DuplicateHeader);
+            }
+            // With these the content is there as it is.
+            decoded = ["binary", "8bit", "7bit"]
+                .iter()
+                .any(|plain| value.eq_ignore_ascii_case(plain));
         }
+    }
+    if !decoded {
+        return Err(MultipartError::UnsupportedTransferEncoding(part.name));
     }
     Ok(part)
 }
@@ -412,7 +431,7 @@ mod tests {
         let mut reader = MultipartReader::new(Chunks { body, chunk }, boundary, options)?;
         let mut parts = Vec::new();
         while let Some(part) = reader.next_part().await? {
-            parts.push((part, reader.content().await?));
+            parts.push((part, reader.content(usize::MAX).await?));
             // Reading on after the end of a part does nothing.
             assert!(reader.chunk().await?.is_none());
         }
@@ -428,7 +447,7 @@ mod tests {
             let result = match read_chunks(body, "part", chunk, options).await {
                 Ok(parts) => Ok(parts),
                 Err(ParseRequestError::InvalidMultipart(err)) => Err(Failure::Multipart(err)),
-                Err(ParseRequestError::PayloadTooLarge) => Err(Failure::TooLarge),
+                Err(ParseRequestError::PayloadTooLarge(_)) => Err(Failure::TooLarge),
                 Err(err) => panic!("{err:?}"),
             };
             match &first {
@@ -534,7 +553,7 @@ mod tests {
                 MultipartReader::new(body, "part", MultipartOptions::default()).unwrap();
             reader.next_part().await.unwrap().unwrap();
             reader.next_part().await.unwrap().unwrap();
-            assert_eq!(reader.content().await.unwrap(), b"read");
+            assert_eq!(reader.content(4).await.unwrap(), b"read");
             assert!(reader.next_part().await.unwrap().is_none());
         }
     }
@@ -588,6 +607,10 @@ mod tests {
                 DuplicateHeader,
             ),
             ("Content-Type: a/b\r\nContent-Type: a/b", DuplicateHeader),
+            (
+                "Content-Transfer-Encoding: 8bit\r\ncontent-transfer-encoding: 8bit",
+                DuplicateHeader,
+            ),
         ] {
             assert_eq!(
                 read(format!("--part\r\n{headers}\r\n\r\n\r\n--part--")).await,
@@ -606,6 +629,34 @@ mod tests {
             read(b"--part\r\na: \xff\r\n\r\n\r\n--part--").await,
             Err(Failure::Multipart(InvalidHeader))
         );
+    }
+
+    #[tokio::test]
+    async fn test_transfer_encoding() {
+        let body = |headers: String| format!("--part\r\n{headers}\r\n\r\nYQ==\r\n--part--");
+        const NAME: &str = "Content-Disposition: form-data; name=\"a\"";
+        for plain in ["binary", "8bit", "7bit", "Binary", "8BIT"] {
+            let parts = read(body(format!(
+                "{NAME}\r\nContent-Transfer-Encoding: {plain}"
+            )))
+            .await;
+            assert_eq!(parts, Ok(vec![(named("a"), b"YQ==".to_vec())]), "{plain}");
+        }
+        for encoding in ["base64", "BASE64", "quoted-printable", "x-other", ""] {
+            let header = format!("content-transfer-encoding: {encoding}");
+            for (headers, name) in [
+                (format!("{NAME}\r\n{header}"), Some("a".to_string())),
+                (format!("{header}\r\n{NAME}"), Some("a".to_string())),
+                (header, None),
+            ] {
+                assert_eq!(
+                    read(body(headers)).await,
+                    Err(Failure::Multipart(
+                        MultipartError::UnsupportedTransferEncoding(name)
+                    ))
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -691,7 +742,7 @@ mod tests {
             &body,
             2,
             MultipartOptions::max_num_parts,
-            Multipart(TooManyParts),
+            Multipart(TooManyParts(1)),
         )
         .await;
         at_and_past(&body, 5, MultipartOptions::max_file_size, TooLarge).await;
@@ -700,7 +751,7 @@ mod tests {
             &body,
             A.len() - 2,
             MultipartOptions::max_header_size,
-            Multipart(HeadersTooLarge),
+            Multipart(HeadersTooLarge(A.len() - 3)),
         )
         .await;
 
@@ -709,7 +760,7 @@ mod tests {
             &body,
             3,
             MultipartOptions::max_num_headers,
-            Multipart(TooManyHeaders),
+            Multipart(TooManyHeaders(2)),
         )
         .await;
 
@@ -721,7 +772,7 @@ mod tests {
             &body,
             100,
             MultipartOptions::max_name_length,
-            Multipart(NameTooLong),
+            Multipart(NameTooLong(99)),
         )
         .await;
 
@@ -729,7 +780,7 @@ mod tests {
             &format!("{}\r\n--part--", "p".repeat(100)),
             100,
             MultipartOptions::max_header_size,
-            Multipart(PreambleTooLarge),
+            Multipart(PreambleTooLarge(99)),
         )
         .await;
         at_and_past(
@@ -752,7 +803,7 @@ mod tests {
         assert!(matches!(
             reader.next_part().await,
             Err(ParseRequestError::InvalidMultipart(
-                MultipartError::HeadersTooLarge
+                MultipartError::HeadersTooLarge(_)
             ))
         ));
         assert!(reader.buffer.len() <= options.max_header_size + 2 * CHUNK);

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    CacheControl, Positioned, ServerError, ServerResult,
+    CacheControl, ErrorCode, Positioned, ServerError, ServerResult,
     parser::types::{
         Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet, TypeCondition,
     },
@@ -21,6 +21,7 @@ use crate::{
 /// The limits of a schema.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Limits {
+    pub(crate) errors: usize,
     pub(crate) recursive_depth: usize,
     pub(crate) directives: Option<usize>,
     pub(crate) aliases: Option<usize>,
@@ -31,14 +32,18 @@ pub(crate) struct Limits {
 impl Limits {
     /// Checks what is known when the walk is done.
     pub(super) fn check(&self, costs: &ValidationResult) -> ServerResult<()> {
-        if self
-            .complexity
-            .is_some_and(|limit| costs.complexity > limit)
+        if let Some(limit) = self.complexity
+            && costs.complexity > limit
         {
-            return Err(ServerError::new("Query is too complex.", None));
+            let err = ServerError::coded(ErrorCode::QueryTooComplex, "Query is too complex.", None);
+            return Err(err.with_limit(limit, Some(costs.complexity)));
         }
-        if self.depth.is_some_and(|limit| costs.depth > limit) {
-            return Err(ServerError::new("Query is nested too deep.", None));
+        if let Some(limit) = self.depth
+            && costs.depth > limit
+        {
+            let err =
+                ServerError::coded(ErrorCode::QueryTooDeep, "Query is nested too deep.", None);
+            return Err(err.with_limit(limit, Some(costs.depth)));
         }
         Ok(())
     }
@@ -155,10 +160,12 @@ impl<'a> Walk<'a, '_> {
     ) -> ServerResult<Measure> {
         let max_level = self.limits.recursive_depth;
         if level > max_level {
-            return Err(ServerError::new(
+            return Err(ServerError::coded(
+                ErrorCode::RecursionLimitExceeded,
                 format!("The recursion depth of the query cannot be greater than `{max_level}`"),
                 Some(selection_set.pos),
-            ));
+            )
+            .with_limit(max_level, None));
         }
         self.cache_object(place);
 
@@ -198,12 +205,16 @@ impl<'a> Walk<'a, '_> {
                 && self.aliases > max_aliases
                 && self.refused_aliases.is_none()
             {
-                self.refused_aliases = Some(ServerError::new(
-                    format!(
-                        "The amount of aliases of the query cannot be greater than `{max_aliases}`"
-                    ),
-                    Some(selection_set.pos),
-                ));
+                self.refused_aliases = Some(
+                    ServerError::coded(
+                        ErrorCode::AliasLimitExceeded,
+                        format!(
+                            "The amount of aliases of the query cannot be greater than `{max_aliases}`"
+                        ),
+                        Some(selection_set.pos),
+                    )
+                    .with_limit(max_aliases, None),
+                );
             }
         }
         sum.aliases = self.aliases - aliases_before;
@@ -250,13 +261,18 @@ impl<'a> Walk<'a, '_> {
             && node.directives.len() > max_directives
             && self.refused_directives.is_none()
         {
-            self.refused_directives = Some(ServerError::new(
-                format!(
-                    "The number of directives on the field `{}` cannot be greater than `{}`",
-                    node.name.node, max_directives
-                ),
-                Some(field.pos),
-            ));
+            self.refused_directives = Some(
+                ServerError::coded(
+                    ErrorCode::DirectiveLimitExceeded,
+                    format!(
+                        "The number of directives on the field `{}` cannot be greater than `{}`",
+                        crate::echo(&node.name.node),
+                        max_directives
+                    ),
+                    Some(field.pos),
+                )
+                .with_limit(max_directives, Some(node.directives.len())),
+            );
         }
         if node.alias.is_some() {
             self.aliases = self.aliases.saturating_add(1);
@@ -305,8 +321,10 @@ impl<'a> Walk<'a, '_> {
                     measure.complexity.min(u32::MAX as usize),
                 );
                 computed.unwrap_or_else(|err| {
-                    self.errors
-                        .push(RuleError::new(vec![field.pos], err.to_string()));
+                    self.errors.push(RuleError {
+                        code: err.code.unwrap_or(ErrorCode::ValidationFailed),
+                        ..RuleError::new(vec![field.pos], err.message)
+                    });
                     0
                 })
             }
@@ -384,7 +402,7 @@ mod tests {
     use super::*;
     use crate::{
         EmptyMutation, Object, Pos, Schema, SimpleObject, Subscription,
-        document_cache::selected_operation, parser::parse_query,
+        document_cache::selected_operation, parser::parse_query, validation::MAX_ERRORS,
     };
 
     struct Query;
@@ -488,6 +506,7 @@ mod tests {
     }
 
     const NO_LIMITS: Limits = Limits {
+        errors: MAX_ERRORS,
         recursive_depth: 1000,
         directives: None,
         aliases: None,
@@ -680,6 +699,7 @@ mod tests {
     #[test]
     fn a_selection_is_visited_once_for_all_limits() {
         let limits = Limits {
+            errors: MAX_ERRORS,
             recursive_depth: 32,
             directives: Some(1),
             aliases: Some(1 << 9),
@@ -718,6 +738,7 @@ mod tests {
     #[test]
     fn recursive_depth_of_chained_fragments() {
         let limits = Limits {
+            errors: MAX_ERRORS,
             recursive_depth: 41,
             ..NO_LIMITS
         };
@@ -734,6 +755,7 @@ mod tests {
     #[test]
     fn a_cycle_ends_at_the_limit() {
         let limits = Limits {
+            errors: MAX_ERRORS,
             recursive_depth: 32,
             ..NO_LIMITS
         };
@@ -745,6 +767,7 @@ mod tests {
     fn a_fragment_that_fits_once_may_not_fit_deeper() {
         let query = "{ obj { ...F c { c { ...F } } } } fragment F on MyObj { c { a } }";
         let limits = |recursive_depth| Limits {
+            errors: MAX_ERRORS,
             recursive_depth,
             ..NO_LIMITS
         };

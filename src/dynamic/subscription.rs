@@ -29,8 +29,9 @@ impl<'a> SubscriptionFieldFuture<'a> {
     /// Each successful item is completed using the field's declared type.
     /// [`FieldValue::NULL`] is a null event, not an object placeholder; use
     /// `FieldValue::owned_any(())` for a payload-free object event.
-    /// Completion errors belong to that event response and do not stop later
-    /// events. Errors from the source stream remain terminal.
+    /// An error in the stream is that of one event, as a value that does not fit
+    /// the type is, and does not stop later events. A stream that cannot go on ends
+    /// after it. An error of the future is the only response, as there is no stream.
     pub fn new<Fut, S, T>(future: Fut) -> Self
     where
         Fut: Future<Output = Result<S>> + Send + 'a,
@@ -223,7 +224,8 @@ impl Subscription {
         if let Err(err) = collect_fields(&mut grouped_fields, &self.name, ctx, &mut HashSet::new())
         {
             streams.push(
-                futures_util::stream::once(async move { Response::from_errors(vec![err]) }).boxed(),
+                futures_util::stream::once(async move { Response::from_request_errors(vec![err]) })
+                    .boxed(),
             );
             return;
         }
@@ -253,9 +255,11 @@ impl Subscription {
                             ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
                         })?;
 
-                        while let Some(value) = stream.next().await.transpose().map_err(|err| {
-                            ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
-                        })? {
+                        while let Some(value) = stream.next().await {
+                            // An error is that of this event. Others may follow.
+                            let value = value.map_err(|err| {
+                                ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
+                            });
                             let f = |execute_data: Option<Data>| {
                                 let schema = schema.clone();
                                 let field_name = field_name.clone();
@@ -291,10 +295,12 @@ impl Subscription {
                                     };
                                     // An event's explicit null is absent output, not the
                                     // object placeholder supported by query resolvers.
-                                    let event_value =
-                                        (value.as_value() != Some(&Value::Null)).then_some(&value);
-                                    let resolve_fut =
-                                        resolve(&schema, &ctx_field, &field_type, event_value);
+                                    let resolve_fut = async {
+                                        let value = value.as_ref().map_err(Clone::clone)?;
+                                        let value = (value.as_value() != Some(&Value::Null))
+                                            .then_some(value);
+                                        resolve(&schema, &ctx_field, &field_type, value).await
+                                    };
                                     futures_util::pin_mut!(resolve_fut);
                                     let value = ctx_field
                                         .query_env
@@ -336,7 +342,7 @@ impl Subscription {
 
                         Ok(())
                     })
-                    .map(|res| res.unwrap_or_else(|err| Response::from_errors(vec![err])))
+                    .map(|res| res.unwrap_or_else(|err| Response::from_request_errors(vec![err])))
                     .boxed(),
                 );
             }

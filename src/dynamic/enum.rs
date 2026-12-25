@@ -205,6 +205,7 @@ mod tests {
                 .unwrap_err(),
             vec![ServerError {
                 message: "internal: invalid item for enum \"MyEnum\"".to_owned(),
+                code: Some(crate::ErrorCode::InternalServerError),
                 source: None,
                 locations: vec![Pos { column: 3, line: 1 }],
                 path: vec![PathSegment::Field("errValue".to_owned())],

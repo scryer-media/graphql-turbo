@@ -152,7 +152,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         selection_set: &'a Positioned<SelectionSet>,
         on_type: Option<&'a MetaType>,
     ) {
-        if self.is_exhausted {
+        if self.is_exhausted || self.errors.len() > ctx.max_errors {
             return;
         }
         self.sources.push(Source {
@@ -171,6 +171,11 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             });
             for group in fields.chunk_by(|a, b| a.name == b.name) {
                 self.check_group(ctx, check, group);
+                if self.errors.len() > ctx.max_errors {
+                    self.pending.clear();
+                    self.sources.clear();
+                    return;
+                }
             }
             if self.is_exhausted {
                 self.pending.clear();
@@ -356,7 +361,8 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                 self.report(name, first, field, || {
                     format!(
                         "\"{}\" and \"{}\" are different fields",
-                        first.node.name.node, field.node.name.node
+                        crate::echo(&first.node.name.node),
+                        crate::echo(&field.node.name.node)
                     )
                 });
             } else if !same_arguments(&first.node, &field.node) {
@@ -395,8 +401,9 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             self.errors.push(RuleError::new(
                 vec![first.pos, field.pos],
                 format!(
-                    "Fields \"{name}\" conflict because {}. Use different aliases on the fields to \
+                    "Fields \"{}\" conflict because {}. Use different aliases on the fields to \
                      fetch both if this was intentional.",
+                    crate::echo(&name),
                     reason()
                 ),
             ));

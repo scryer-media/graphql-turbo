@@ -53,7 +53,7 @@ impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
         name: &'a Positioned<Name>,
         _value: &'a Positioned<Value>,
     ) {
-        if !ctx.has_more_errors
+        if !ctx.is_stopped()
             && ctx.argument.is_none()
             && let Some(arguments) = ctx.arguments
             && let Some(of) = self.of
@@ -64,14 +64,14 @@ impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
                     type_name,
                 } => format!(
                     "Unknown argument \"{}\" on field \"{}\" of type \"{}\".{}",
-                    name,
+                    crate::echo(name),
                     field_name,
                     type_name,
                     get_suggestion(ctx.registry, arguments, &name.node)
                 ),
                 Of::Directive(directive_name) => format!(
                     "Unknown argument \"{}\" on directive \"{}\".{}",
-                    name,
+                    crate::echo(name),
                     directive_name,
                     get_suggestion(ctx.registry, arguments, &name.node)
                 ),
