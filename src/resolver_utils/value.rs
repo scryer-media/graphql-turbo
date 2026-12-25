@@ -141,7 +141,9 @@ pub(super) fn write_view(
 }
 
 /// Writes a value that has nothing in it and nothing to drop, which most are.
-#[inline]
+// Left to itself, the compiler makes this a call, for 1 in 16 instructions of a
+// response that is all plain fields.
+#[inline(always)]
 pub(super) fn write_leaf(view: &View<'_>, out: &mut JsonWriter) -> bool {
     match &view.kind {
         Kind::Null => out.null(),
