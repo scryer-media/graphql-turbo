@@ -13,15 +13,25 @@ fn read<T: InputType>(value: &Value) -> Result<f64, InputValueError<T>> {
     }
 }
 
+/// The nearest `f32`. One that is too large for the type would be infinite.
+fn read_single(value: &Value) -> InputValueResult<f32> {
+    let single = read(value)? as f32;
+    if single.is_finite() {
+        Ok(single)
+    } else {
+        Err(InputValueError::custom("The number is too large"))
+    }
+}
+
 /// The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).
 #[Scalar(internal, name = "Float")]
 impl ScalarType for f32 {
     fn parse(value: Value) -> InputValueResult<Self> {
-        read(&value).map(|number| number as Self)
+        read_single(&value)
     }
 
     fn check(value: &Value) -> Result<(), InputValueError<Self>> {
-        read(value).map(drop)
+        read_single(value).map(drop)
     }
 
     fn to_value(&self) -> Value {

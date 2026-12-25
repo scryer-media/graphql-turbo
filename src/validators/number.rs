@@ -4,7 +4,8 @@ use super::{Digits, Message, refuse};
 use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts};
 
 /// A number as the validators compare it. No number that [`Number`] is
-/// implemented for loses anything in it.
+/// implemented for loses anything in it. An implementation for a type of your own
+/// that has a value as an `f32` gives a `Single`.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum Num<'a> {
@@ -14,6 +15,9 @@ pub enum Num<'a> {
     Large(u128),
     /// A number that may have a fraction.
     Float(f64),
+    /// One with the digits of an `f32`. What it is compared with is rounded to
+    /// one too: the `f32` that is made of 0.1 is above the `f64` 0.1.
+    Single(f32),
     /// A number of any size, which is decimal.
     Digits(Digits<'a>),
 }
@@ -72,7 +76,7 @@ impl Number for crate::Long {
 
 impl Number for f32 {
     fn number(&self) -> Num<'_> {
-        Num::Float(f64::from(*self))
+        Num::Single(*self)
     }
 }
 
@@ -105,37 +109,79 @@ impl Num<'_> {
         }
     }
 
-    /// How it compares with `other`. Nothing is rounded for it. `None` if one of
-    /// them is not a number.
-    fn compare(self, other: Self) -> Option<Ordering> {
-        match (self.reduced(), other.reduced()) {
+    /// How it compares with `limit`. `None` if one of them is not a number.
+    fn compare(self, limit: Self) -> Option<Ordering> {
+        match (self.reduced(), limit.reduced()) {
+            (a @ Self::Digits(_), b) | (a, b @ Self::Digits(_)) => {
+                with_digits(a, b, |a, b| a.cmp(&b))
+            }
+            (Self::Single(a), b) => match b.single() {
+                Some(b) => a.partial_cmp(&b),
+                None => Self::Float(a.into()).compare(b),
+            },
+            (a, Self::Single(b)) => a.compare(Self::Float(b.into())),
             (Self::Int(a), Self::Int(b)) => Some(a.cmp(&b)),
             (Self::Large(a), Self::Large(b)) => Some(a.cmp(&b)),
             (Self::Int(_), Self::Large(_)) => Some(Ordering::Less),
             (Self::Large(_), Self::Int(_)) => Some(Ordering::Greater),
-            (Self::Large(a), Self::Float(b)) => compare_large(a, b),
-            (Self::Float(a), Self::Large(b)) => compare_large(b, a).map(Ordering::reverse),
             (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b),
             (Self::Int(a), Self::Float(b)) => compare_int(a, b),
             (Self::Float(a), Self::Int(b)) => compare_int(b, a).map(Ordering::reverse),
-            (a, b) => with_digits(a, b, |a, b| a.cmp(&b)),
+            (Self::Large(a), Self::Float(b)) => compare_large(a, b),
+            (Self::Float(a), Self::Large(b)) => compare_large(b, a).map(Ordering::reverse),
         }
     }
 
     fn is_multiple_of(self, of: Self) -> bool {
-        // The sign makes no difference.
-        let size = |number| match number {
-            Self::Int(value) => Self::Large(value.unsigned_abs()),
-            number => number,
-        };
-        match (size(self), size(of)) {
-            (Self::Large(value), Self::Large(of)) => value.checked_rem(of) == Some(0),
-            (Self::Large(value), Self::Float(of)) => value as f64 % of == 0.0,
-            (Self::Float(value), Self::Large(of)) => value % of as f64 == 0.0,
-            (Self::Float(value), Self::Float(of)) => value % of == 0.0,
-            (value, of) => {
-                with_digits(value, of, |value, of| value.is_multiple_of(&of)) == Some(true)
+        if matches!(self, Self::Digits(_)) || matches!(of, Self::Digits(_)) {
+            return with_digits(self, of, |value, of| value.is_multiple_of(&of)) == Some(true);
+        }
+        if let Self::Single(value) = self
+            && let Some(of) = of.single()
+        {
+            return value % of == 0.0;
+        }
+        match (self.size(), of.size()) {
+            (Size::Whole(value), Size::Whole(of)) => value.checked_rem(of) == Some(0),
+            // The fraction is an odd number over a power of 2, and the power
+            // makes no difference.
+            (Size::Whole(value), Size::Float(of)) if of.is_finite() && of.fract() != 0.0 => {
+                value % odd_part(of) == 0
             }
+            // It is larger than all but 0 can be a multiple of.
+            (Size::Whole(value), Size::Float(of)) => value == 0 && !of.is_nan(),
+            (Size::Float(value), Size::Whole(of)) => {
+                value.fract() == 0.0 && is_large_multiple(value, of)
+            }
+            (Size::Float(value), Size::Float(of)) => value % of == 0.0,
+        }
+    }
+
+    /// It without its sign, which makes no difference to `is_multiple_of`.
+    fn size(self) -> Size {
+        match self {
+            Self::Int(value) => Size::Whole(value.unsigned_abs()),
+            Self::Large(value) => Size::Whole(value),
+            _ => match self.float().abs() {
+                float if float.fract() == 0.0 && float < 2.0 * END => Size::Whole(float as u128),
+                float => Size::Float(float),
+            },
+        }
+    }
+
+    /// The nearest `f32`, if there is one that is neither 0 nor infinite.
+    fn single(self) -> Option<f32> {
+        Some(self.float() as f32).filter(|single| single.is_normal())
+    }
+
+    /// The nearest `f64`.
+    fn float(self) -> f64 {
+        match self {
+            Self::Int(value) => value as f64,
+            Self::Large(value) => value as f64,
+            Self::Float(value) => value,
+            Self::Single(value) => value.into(),
+            Self::Digits(digits) => digits.to_string().parse().unwrap_or(f64::NAN),
         }
     }
 
@@ -146,6 +192,7 @@ impl Num<'_> {
             Self::Int(value) => value.to_string(),
             Self::Large(value) => value.to_string(),
             Self::Float(value) => value.to_string(),
+            Self::Single(value) => value.to_string(),
             Self::Digits(_) => String::new(),
         }
     }
@@ -170,9 +217,17 @@ impl Num<'_> {
                 .unwrap_or_else(|_| value.to_string().into()),
             Self::Large(value) => value.to_string().into(),
             Self::Float(value) => float(value),
+            Self::Single(value) => float(value.into()),
             Self::Digits(digits) => digits.to_string().into(),
         }
     }
+}
+
+/// A number without its sign, for [`Num::is_multiple_of`].
+enum Size {
+    Whole(u128),
+    /// With a fraction, or 2^128 and above, or not finite.
+    Float(f64),
 }
 
 fn with_digits<T>(
@@ -184,14 +239,44 @@ fn with_digits<T>(
     Some(f(a.digits(&texts.0)?, b.digits(&texts.1)?))
 }
 
+/// 2^127, the first number that `i128` does not have.
+const END: f64 = -(i128::MIN as f64);
+
+/// The digits of a float that is not 0, without the zeros at their end.
+fn odd_part(value: f64) -> u128 {
+    const DIGITS: u32 = f64::MANTISSA_DIGITS - 1;
+    let bits = value.abs().to_bits();
+    let digits = bits & ((1 << DIGITS) - 1);
+    // All but the smallest numbers have a 1 before their digits.
+    let digits = digits | u64::from(value.is_normal()) << DIGITS;
+    u128::from(digits >> digits.trailing_zeros())
+}
+
+/// Whether a whole float that `u128` has no room for is a multiple of `of`.
+fn is_large_multiple(value: f64, of: u128) -> bool {
+    if of == 0 {
+        return false;
+    }
+    let odd = odd_part(value);
+    let mut whole = value;
+    let mut rest = odd % of;
+    // `value` is `odd` doubled until it is as large.
+    while whole > odd as f64 {
+        whole /= 2.0;
+        rest = match of - rest {
+            to_go if rest >= to_go => rest - to_go,
+            _ => rest * 2,
+        };
+    }
+    rest == 0
+}
+
 /// `null` for what is not finite, which JSON has no number for.
 fn float(value: f64) -> Value {
     crate::Number::from_f64(value).map_or(Value::Null, Value::Number)
 }
 
 fn compare_int(a: i128, b: f64) -> Option<Ordering> {
-    // 2^127, the first number that `i128` does not have.
-    const END: f64 = -(i128::MIN as f64);
     if b.is_nan() {
         None
     } else if b >= END {
@@ -208,13 +293,12 @@ fn compare_int(a: i128, b: f64) -> Option<Ordering> {
 
 /// `a` has no room in `i128`.
 fn compare_large(a: u128, b: f64) -> Option<Ordering> {
-    // 2^127 and 2^128. A float from there to here is an integer that `u128` has.
-    const START: f64 = -(i128::MIN as f64);
+    // A float from 2^127 to 2^128 is an integer that `u128` has.
     if b.is_nan() {
         None
-    } else if b >= 2.0 * START {
+    } else if b >= 2.0 * END {
         Some(Ordering::Less)
-    } else if b < START {
+    } else if b < END {
         Some(Ordering::Greater)
     } else {
         Some(a.cmp(&(b as u128)))
@@ -295,10 +379,9 @@ pub fn minimum<T: Number + InputType>(value: &T, n: impl Number) -> Result<(), I
 
 /// Checks that a number is a multiple of `n`, as 0 is.
 ///
-/// With a fraction in one of them it is the remainder of the two binary numbers
-/// that has to be 0, and 0.3 is no multiple of 0.1 then. For a
-/// [`BigInt`](crate::BigInt) or a [`BigDecimal`](crate::BigDecimal) the numbers are
-/// decimal, and it is one.
+/// Nothing is rounded for it. The numbers are those that a float has, which are
+/// binary: 0.3 is no multiple of 0.1. For a [`BigInt`](crate::BigInt) or a
+/// [`BigDecimal`](crate::BigDecimal) they are decimal, and it is one.
 ///
 /// # Errors
 ///
@@ -378,6 +461,15 @@ mod tests {
         assert!(is_multiple(&i128::MIN, &-1));
         assert!(is_multiple(&i128::MIN, &END));
         assert!(!is_multiple(&u128::MAX, &0));
+        // As an `f64` it is 2^128.
+        assert!(!is_multiple(&u128::MAX, &2.0_f64.powi(128)));
+        assert!(is_multiple(&u128::MAX, &1.5));
+        // Floats that `u128` has no room for.
+        assert!(!is_multiple(&2.0_f64.powi(130), &7));
+        assert!(is_multiple(&(7.0 * 2.0_f64.powi(130)), &7));
+        assert!(is_multiple(&(3.0 * 2.0_f64.powi(130)), &(3_u128 << 126)));
+        assert!(!is_multiple(&2.0_f64.powi(130), &u128::MAX));
+        assert!(!is_multiple(&2.0_f64.powi(130), &0));
     }
 
     #[cfg(feature = "big-numbers")]
@@ -391,6 +483,10 @@ mod tests {
         let number = crate::BigInt::from(i128::MIN);
         assert!(minimum(&number, i128::MIN).is_ok());
         assert!(minimum(&number, i128::MIN + 1).is_err());
+        let tenth: crate::BigDecimal = "0.1".parse().expect("it is one");
+        assert!(maximum(&tenth, 0.1_f32).is_ok());
+        assert!(minimum(&tenth, 0.1_f32).is_ok());
+        assert!(multiple_of(&0.3_f32, tenth).is_ok());
     }
 
     #[test]
@@ -401,6 +497,47 @@ mod tests {
         assert!(multiple_of(&f64::NAN, 5_i64).is_err());
         assert!(maximum(&f64::INFINITY, 5_i64).is_err());
         assert!(minimum(&f64::NEG_INFINITY, 5_i64).is_err());
+    }
+
+    #[test]
+    fn multiples_are_exact() {
+        const ODD: i64 = (1 << 53) + 1;
+        // `f64` has the number below and the one above.
+        assert!(multiple_of(&ODD, 2.0_f64).is_err());
+        assert!(multiple_of(&(ODD - 1), 2.0_f64).is_ok());
+        assert!(multiple_of(&ODD, 1.5_f64).is_ok());
+        assert!(multiple_of(&(ODD + 1), 1.5_f64).is_err());
+        assert!(multiple_of(&ODD, 0.25_f64).is_ok());
+        assert!(multiple_of(&i64::MIN, -0.5_f64).is_ok());
+        assert!(multiple_of(&u64::MAX, 1.5_f64).is_ok());
+        assert!(multiple_of(&u64::MAX, 2.5_f64).is_ok());
+        assert!(multiple_of(&u64::MAX, 3.5_f64).is_err());
+        assert!(multiple_of(&9_007_199_254_740_992.0_f64, ODD).is_err());
+        assert!(multiple_of(&0.5_f64, ODD).is_err());
+        assert!(multiple_of(&1e300_f64, 1e150_f64).is_err());
+        assert!(multiple_of(&1e300_f64, 2_i64).is_ok());
+        assert!(multiple_of(&5, f64::INFINITY).is_err());
+        assert!(multiple_of(&f64::INFINITY, 5_i64).is_err());
+        assert!(multiple_of(&5, f64::NAN).is_err());
+        assert!(multiple_of(&3, f64::MIN_POSITIVE).is_ok());
+        assert!(multiple_of(&i64::MIN, -1_i64).is_ok());
+    }
+
+    #[test]
+    fn a_single_is_compared_as_one() {
+        assert!(maximum(&0.1_f32, 0.1_f64).is_ok());
+        assert!(minimum(&0.7_f32, 0.7_f64).is_ok());
+        assert!(maximum(&0.11_f32, 0.1_f64).is_err());
+        assert!(multiple_of(&0.1_f32, 0.1_f64).is_ok());
+        assert!(maximum(&1e30_f32, 1e30_f64).is_ok());
+        assert!(maximum(&f32::MAX, 1e300_f64).is_ok());
+        assert!(maximum(&f32::INFINITY, 1e300_f64).is_err());
+        assert!(minimum(&f32::NEG_INFINITY, -1e300_f64).is_err());
+        assert!(maximum(&f32::NAN, 1.0_f64).is_err());
+        assert!(maximum(&16_777_218.0_f32, 16_777_217_i64).is_err());
+        assert!(minimum(&5.0_f32, 5_i64).is_ok());
+        assert!(minimum(&4.9_f32, 5_i64).is_err());
+        assert!(maximum(&5, 5.0_f32).is_ok());
     }
 
     #[test]

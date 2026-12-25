@@ -119,7 +119,6 @@ mod time_tests {
                 );
             }
         }
-        check(date!(-0044 - 03 - 15));
         check(date!(-0044 - 03 - 15).midnight());
     }
 }

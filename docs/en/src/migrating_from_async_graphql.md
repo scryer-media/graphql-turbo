@@ -726,7 +726,7 @@ The `DateTime` of `chrono`, `time` and `jiff` is one scalar, which the library h
 - A time zone in brackets: `2024-02-29T12:30:00+01:00[Europe/Vienna]`. `jiff::Zoned` still takes one.
 - More than nine digits after the point, and a year that has not four digits.
 
-What is written has not changed. In the SDL, `@specifiedBy` and the description of the scalar are others.
+What is written has not changed, except that a date the scalar has no text for is an error at its field: one in a year before 0 or after 9999, and a leap second. In the SDL, `@specifiedBy` and the description of the scalar are others.
 
 A date and a time on their own have one name and one format each, too. For clients that name them in their variables, that is a change:
 

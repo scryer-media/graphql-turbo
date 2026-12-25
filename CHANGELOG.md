@@ -609,6 +609,9 @@ And with both protocols:
   (`json::MAX_DEPTH`), at most 4 GiB of text, integers beyond 64 bits as the
   nearest float, a negative zero in a GraphQL value as `0.0`, and a number that
   no float can hold as an error.
+- `-0` in a variable is accepted by `Int`, `Long`, `BigInt`, `BigDecimal` and `ID`,
+  like `-0` in a query. A JSON library hands it over as the float `0.0`, so `-0.0`
+  and `0.0` in a variable are accepted as 0 too.
 - JSON in a field that nothing reads is refused with `sonic-rs` as well when a
   `\u` in it has something else than four digits after it.
 - A body that is not UTF-8 is refused with `serde_json` as well when that is in a
@@ -675,6 +678,14 @@ What a crate that uses the library has to change:
   `NaiveTime`, and `jiff::civil::Time`, which was `Time`, are `LocalTime`. An
   argument with a year of more than four digits, with a leap second or without two
   digits for each part is refused.
+- A date or time of `chrono`, `time` or `jiff` that these scalars have no text for is
+  an error at its field: one in a year before 0 or after 9999, or in a leap second.
+  Text such as `+10000-01-01`, `-0044-03-15` and `23:59:60.500` was written, which
+  the pages that the scalars cite do not have.
+- A `chrono` date whose offset has seconds, as those before there were time zones
+  do, is written with the offset without its seconds and the local time that
+  belongs to it. The offset was rounded to the minute beside the same local time,
+  which is another instant.
 - `Uuid` is the scalar `UUID`, with no feature, and the type of the `uuid` crate is
   it too. An argument has 36 characters with hyphens, as
   <https://scalars.graphql.org/chillicream/uuid.html> has it: one in braces, after
@@ -734,6 +745,10 @@ What a crate that uses the library has to change:
   an error at its field. It was an empty cursor. An `OpaqueCursor` with a float in
   it that is infinite or not a number is such an error too. It had `null` for the
   float, which failed when the cursor came back.
+- A cursor of a `chrono::DateTime<Utc>` has its nanoseconds if there are any. It was
+  cut to microseconds, so items within one microsecond had one cursor. One of six
+  digits is written and read as before. A year before 0 or after 9999 is read too,
+  as it is written.
 - An `f32` or `f64` cursor that is `NaN` or infinite is refused both ways. The
   `Error` of these cursors is `connection::FloatCursorError`, and was
   `ParseFloatError`.
@@ -847,15 +862,30 @@ What a crate that uses the library has to change:
 - The GraphiQL page writes its values as the script reads them: an endpoint with
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
+- The errors of a response are in the order of their fields in the query, and
+  those in a list in the order of its items. It was the order in which the fields
+  were done, which could be another one the second time a cached document ran.
+- A `@skip` or `@include` whose variable the request sets to null is an error of the
+  request. Such a variable has a default, or it would not be allowed there. The
+  null counted as `false`.
+- The time that a request takes grows with the number of its variables, and no
+  longer with the number of variables times that of their uses.
 - `minimum`, `maximum` and `multiple_of` compare a number as it is. It was
   converted to the type of the limit first, so `maximum = 1` let 1.9 and
   `maximum = 10` let 18446744073709551615 pass, and `multiple_of = 2` let 4.5 pass.
   A number that is not finite is refused as well.
+- `multiple_of` is exact for an integer beyond 2^53 with a float, and an `f32` is
+  compared with a limit that is rounded to one: `maximum = 0.1` refused 0.1, as the
+  `f32` of it is above the `f64`.
+- A number that is too large for an `f32` argument is refused. It was infinite.
 - `multiple_of` accepts 0, which is a multiple of every other number. It was
   refused. `multiple_of = 0` is an error of the macro. A request made it panic.
 - A `validator` that can refuse nothing or everything is an error of the macro: an
   empty one, `list` without a validator for the items, and a minimum that is
   greater than its maximum.
+- `validator` and `process_with` on an argument of an entity resolver, and
+  `process_with` on an argument of a directive, do what they say. They were ignored,
+  and any value got to the resolver.
 - The pattern of a `regex` validator that is not valid is an error of `finish`,
   `SchemaError::InvalidPattern`, which says where in the pattern it is wrong. Such
   a pattern refused every value.

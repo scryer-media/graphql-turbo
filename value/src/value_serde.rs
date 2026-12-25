@@ -66,7 +66,7 @@ impl<'de> Deserialize<'de> for ConstValue {
             where
                 E: DeError,
             {
-                Number::read_f64(v)
+                Number::visited_f64(v)
                     .map(ConstValue::Number)
                     .ok_or_else(|| E::custom(SerializerError::not_finite(v)))
             }
@@ -233,7 +233,7 @@ impl<'de> Deserialize<'de> for Value {
             where
                 E: DeError,
             {
-                Number::read_f64(v)
+                Number::visited_f64(v)
                     .map(Value::Number)
                     .ok_or_else(|| E::custom(SerializerError::not_finite(v)))
             }

@@ -1125,6 +1125,84 @@ pub async fn errors_have_a_code_the_limit_and_the_actual_value() {
     }
 }
 
+/// The arguments of a resolver for an entity come from a `representations`.
+#[tokio::test]
+pub async fn arguments_of_an_entity_are_checked() {
+    fn trim(text: &mut String) {
+        *text = text.trim().to_owned();
+    }
+
+    #[derive(SimpleObject)]
+    struct User {
+        id: String,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn find_user(
+            &self,
+            #[graphql(validator(max_length = 3), process_with = "trim")] id: String,
+        ) -> User {
+            User { id }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = |id: &str| {
+        format!(
+            r#"{{ _entities(representations: [{{ __typename: "User", id: "{id}" }}]) {{ ... on User {{ id }} }} }}"#
+        )
+    };
+    let data = schema.execute(query(" abc ")).await.into_result().unwrap();
+    assert_eq!(data.data, value!({ "_entities": [{ "id": "abc" }] }));
+    assert_eq!(
+        facts(&schema, &query("abcd")).await,
+        value!({ "limit": 3, "actual": 4, "unit": "BYTES", "code": "VALUE_TOO_LONG" })
+    );
+}
+
+/// An `f32` is not the number that it was made of, and neither is its limit.
+#[tokio::test]
+pub async fn a_limit_of_an_f32_is_one_of_its_values() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn single(&self, #[graphql(validator(minimum = 0.1, maximum = 0.7))] x: f32) -> bool {
+            x > 0.0
+        }
+
+        async fn step(&self, #[graphql(validator(multiple_of = 0.1))] x: f32) -> bool {
+            x > 0.0
+        }
+
+        async fn any(&self, x: f32) -> bool {
+            x.is_finite()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    for (query, is_valid) in [
+        ("{ single(x: 0.1) }", true),
+        ("{ single(x: 0.7) }", true),
+        ("{ single(x: 0.09) }", false),
+        ("{ single(x: 0.71) }", false),
+        ("{ step(x: 0.1) }", true),
+        ("{ any(x: 3.4e38) }", true),
+        ("{ any(x: 1e39) }", false),
+        ("{ any(x: -1e300) }", false),
+    ] {
+        let errors = schema.execute(query).await.errors;
+        assert_eq!(errors.is_empty(), is_valid, "{query}: {errors:?}");
+        if let [error] = &*errors {
+            assert_ne!(error.code, Some(ErrorCode::InternalServerError), "{query}");
+        }
+    }
+}
+
 #[cfg(feature = "regex")]
 mod patterns {
     use graphql_turbo::{registry::SchemaError, validators::PatternErrorKind};
@@ -1283,6 +1361,82 @@ mod patterns {
             refused(Plain, Updates),
             error("Updates.field(text:)", "+", Some(0))
         );
+
+        #[derive(SimpleObject)]
+        struct User {
+            id: String,
+        }
+
+        struct OfEntity;
+
+        #[Object]
+        impl OfEntity {
+            #[graphql(entity)]
+            async fn find_user(&self, #[graphql(validator(regex = "a("))] id: String) -> User {
+                User { id }
+            }
+        }
+
+        assert_eq!(
+            refused(OfEntity, none),
+            error("User: find_user(id:)", "a(", Some(1))
+        );
+
+        #[derive(SimpleObject)]
+        #[graphql(complex)]
+        struct OfComplex {
+            id: i32,
+        }
+
+        #[ComplexObject]
+        impl OfComplex {
+            async fn field(&self, #[graphql(validator(regex = "b("))] text: String) -> String {
+                text
+            }
+        }
+
+        assert_eq!(
+            refused(OfComplex { id: 1 }, none),
+            error("OfComplex.field(text:)", "b(", Some(1))
+        );
+
+        #[derive(InputObject)]
+        struct Outer {
+            #[graphql(flatten)]
+            input: Input,
+        }
+
+        struct OfFlattened;
+
+        #[Object]
+        impl OfFlattened {
+            async fn field(&self, outer: Outer) -> String {
+                outer.input.text
+            }
+        }
+
+        assert_eq!(
+            refused(OfFlattened, none),
+            error("Outer.text", "ab[", Some(2))
+        );
+
+        struct Nothing;
+
+        impl CustomDirective for Nothing {}
+
+        #[Directive(location = "Field")]
+        fn checked(#[graphql(validator(regex = "c("))] text: String) -> impl CustomDirective {
+            let _ = text;
+            Nothing
+        }
+
+        let schema = Schema::build(Plain, EmptyMutation, none).directive(checked);
+        match schema.finish().map(drop) {
+            Err(SchemaError::InvalidPattern { at, pattern, .. }) => {
+                assert_eq!((&*at, &*pattern), ("@checked(text:)", "c("));
+            }
+            other => panic!("the pattern is not valid: {other:?}"),
+        }
 
         let message = Schema::new(OfArgument, EmptyMutation, none)
             .map(drop)
@@ -1491,6 +1645,38 @@ mod secrets {
         ] {
             let found = refusal(&schema, format!("{{ check({argument}) }}")).await;
             assert_eq!(found, (message, extensions), "{argument}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nor_in_a_representation_of_an_entity() {
+        #[derive(SimpleObject)]
+        struct User {
+            pin: i32,
+        }
+
+        struct OfEntity;
+
+        #[Object]
+        impl OfEntity {
+            #[graphql(entity)]
+            async fn find_user(
+                &self,
+                #[graphql(secret, validator(maximum = 9999))] pin: i32,
+            ) -> User {
+                User { pin }
+            }
+        }
+
+        let schema = Schema::new(OfEntity, EmptyMutation, EmptySubscription).unwrap();
+        for pin in ["43214", r#""43214""#] {
+            let query = format!(
+                r#"{{ _entities(representations: [{{ __typename: "User", pin: {pin} }}]) {{ ... on User {{ pin }} }} }}"#
+            );
+            let response = schema.execute(query).await;
+            assert_eq!(response.errors.len(), 1);
+            let answer = serde_json::to_string(&response).unwrap();
+            assert!(!answer.contains("43214"), "{answer}");
         }
     }
 

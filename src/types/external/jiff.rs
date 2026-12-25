@@ -11,7 +11,7 @@ use crate::{
     resolver_utils::{Returned, View},
     types::{
         duration::signed_duration,
-        native::{InlineText, ShortScalar, native_scalar, parse_as, returned_short},
+        native::{InlineText, ShortScalar, checked_short, native_scalar, parse_as, returned_short},
     },
 };
 
@@ -48,15 +48,19 @@ impl ScalarType for Date {
         parse_as::<crate::Date, _>(&value)
     }
 
-    fn to_value(&self) -> Value {
-        Value::String(self.strftime(DATE_FORMAT).to_string())
-    }
-
     fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self.strftime(DATE_FORMAT));
+        match crate::Date::try_from(*self) {
+            Ok(_) => out.display(self.strftime(DATE_FORMAT)),
+            Err(_) => out.null(),
+        }
     }
 
-    returned_short!(JiffDate, |value| value);
+    checked_short!(
+        JiffDate(Date),
+        DateError,
+        |value| crate::Date::try_from(value).map(|_| value),
+        |value| value.strftime(DATE_FORMAT).to_string()
+    );
 }
 
 impl TryFrom<Time> for LocalTime {
@@ -158,15 +162,19 @@ impl ScalarType for Timestamp {
         parse_as::<crate::DateTime, _>(&value)
     }
 
-    fn to_value(&self) -> Value {
-        Value::String(self.to_string())
-    }
-
     fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self);
+        match crate::DateTime::try_from(*self) {
+            Ok(_) => out.display(self),
+            Err(_) => out.null(),
+        }
     }
 
-    returned_short!(JiffTimestamp, |value| value);
+    checked_short!(
+        JiffTimestamp(Timestamp),
+        DateTimeError,
+        |value| crate::DateTime::try_from(value).map(|_| value),
+        Timestamp::to_string
+    );
 }
 
 #[Scalar(

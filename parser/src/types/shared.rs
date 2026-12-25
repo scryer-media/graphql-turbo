@@ -137,11 +137,14 @@ mod tests {
         second.to_mut().push(3);
         assert_eq!(*first, [1, 2]);
         assert_eq!(*second, [1, 2, 3]);
-        assert_eq!(serde_json::to_string(&second).unwrap(), "[1,2,3]");
-        assert_eq!(
-            serde_json::from_str::<Shared<i32>>("[1,2,3]").unwrap(),
-            second
-        );
+        #[cfg(feature = "serde")]
+        {
+            assert_eq!(serde_json::to_string(&second).unwrap(), "[1,2,3]");
+            assert_eq!(
+                serde_json::from_str::<Shared<i32>>("[1,2,3]").unwrap(),
+                second
+            );
+        }
 
         let third = second.clone();
         second.to_mut().clear();

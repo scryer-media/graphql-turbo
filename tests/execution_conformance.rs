@@ -743,18 +743,25 @@ fn descriptions_and_ignored_tokens_change_nothing() {
     );
 }
 
-/// `CollectFields()`: a selection is left out "if skipDirective's if argument is
-/// true or is a variable in variableValues with the value true", and "if
-/// includeDirective's if argument is not true".
+/// A variable that may be null can be where `if: Boolean!` is if it has a default.
+/// That it is null is an error of the request, as no field can have it.
 #[test]
-fn a_condition_that_is_null_is_not_true() {
-    for (directive, expected) in [
-        ("@skip", r#"{"data":{"a":"5","b":"5"}}"#),
-        ("@include", r#"{"data":{"b":"5"}}"#),
-    ] {
+fn a_condition_must_not_be_null() {
+    for (directive, left_out) in [("@skip", true), ("@include", false)] {
         let query =
             format!("query($if: Boolean = false) {{ a: five {directive}(if: $if) b: five }}");
-        check(&query, value!({ "if": null }), expected);
+        for (variables, condition) in [
+            (value!({}), false),
+            (value!({ "if": false }), false),
+            (value!({ "if": true }), true),
+        ] {
+            let expected = match condition == left_out {
+                true => r#"{"data":{"b":"5"}}"#,
+                false => r#"{"data":{"a":"5","b":"5"}}"#,
+            };
+            check(&query, variables, expected);
+        }
+        check_refused(|| request(&query, value!({ "if": null })));
     }
 }
 

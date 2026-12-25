@@ -701,6 +701,7 @@ mod requests {
         duration: Duration,
         uuid: Uuid,
         long: Long,
+        id: graphql_turbo::ID,
         bytes: Bytes,
         int: i64,
         float: f64,
@@ -792,6 +793,7 @@ mod requests {
                 vec![
                     ("-9223372036854775808", Some("-9223372036854775808")),
                     ("9223372036854775807", Some("9223372036854775807")),
+                    ("-0", Some("0")),
                     ("9223372036854775808", None),
                     ("-9223372036854775809", None),
                     ("1.0", None),
@@ -799,7 +801,12 @@ mod requests {
                     (r#""1""#, None),
                 ],
             ),
-            ("int", "Int", vec![("1.0", None), ("1e2", None)]),
+            ("id", "ID", vec![("-0", Some(r#""0""#))]),
+            (
+                "int",
+                "Int",
+                vec![("-0", Some("0")), ("1.0", None), ("1e2", None)],
+            ),
         ];
         if cfg!(feature = "big-numbers") {
             cases.push((
@@ -807,6 +814,7 @@ mod requests {
                 "BigInt",
                 vec![
                     (r#""-0""#, Some(r#""0""#)),
+                    ("-0", Some(r#""0""#)),
                     ("18446744073709551615", Some(r#""18446744073709551615""#)),
                     ("18446744073709551616", None),
                     ("1.0", None),
@@ -818,6 +826,7 @@ mod requests {
                 "BigDecimal",
                 vec![
                     ("7", Some(r#""7""#)),
+                    ("-0", Some(r#""0""#)),
                     (r#""-0.0""#, Some(r#""0.0""#)),
                     (r#""1.50e1""#, Some(r#""15.0""#)),
                     ("1.5", None),
@@ -901,5 +910,55 @@ mod requests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// JSON libraries read an integer `-0` as a float, so `-0.0` and `0.0` are
+    /// accepted in JSON like it. In a query they are no integers.
+    #[tokio::test]
+    async fn a_zero_with_a_point() {
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        for value in ["-0.0", "0.0"] {
+            for (field, ty) in [("int", "Int"), ("long", "Long")] {
+                let [literal, variable] = requests(field, ty, value);
+                let literal = schema.execute(literal).await;
+                assert_eq!(answer(field, &literal), None, "{value}");
+                let variable = schema.execute(variable).await;
+                assert_eq!(answer(field, &variable).as_deref(), Some("0"), "{value}");
+            }
+        }
+    }
+
+    /// What a resolver of a dynamic schema hands on is written as its type has it.
+    #[cfg(feature = "dynamic-schema")]
+    #[tokio::test]
+    async fn a_negative_zero_in_a_dynamic_schema() {
+        use graphql_turbo::dynamic::*;
+
+        let echo = |name: &str, ty: &str| {
+            Field::new(name, TypeRef::named_nn(ty), |ctx| {
+                FieldFuture::new(
+                    async move { Ok(Some(ctx.args.try_get("value")?.as_value().clone())) },
+                )
+            })
+            .argument(InputValue::new("value", TypeRef::named_nn(ty)))
+        };
+        let query = Object::new("Query")
+            .field(echo("int", "Int"))
+            .field(echo("long", "Long"))
+            .field(echo("id", "ID"));
+        let schema = Schema::build("Query", None, None)
+            .register(query)
+            .finish()
+            .unwrap();
+        for (field, ty, zero) in [
+            ("int", "Int", "0"),
+            ("long", "Long", "0"),
+            ("id", "ID", r#""0""#),
+        ] {
+            for request in requests(field, ty, "-0") {
+                let response = schema.execute(request).await;
+                assert_eq!(answer(field, &response).as_deref(), Some(zero), "{field}");
+            }
+        }
     }
 }
