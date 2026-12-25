@@ -1,5 +1,7 @@
+use std::time::Duration;
+
 use super::*;
-use crate::parser::parse_query;
+use crate::{Variables, parser::parse_query, validation::Misfits};
 
 fn cache(options: DocumentCacheOptions) -> DocumentCache {
     DocumentCache::new(options)

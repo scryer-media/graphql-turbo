@@ -372,6 +372,7 @@ attributes! {
     pub struct EnumItem from variant: syn::Variant {
         ident: Ident = variant.ident.clone(),
         attrs: Vec<Attribute> = docs(&variant.attrs),
+        numbered: bool = variant.discriminant.is_some(),
     }
     body { fields: Fields<Ignored> = &variant.fields }
     one {

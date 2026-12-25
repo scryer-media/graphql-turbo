@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use std::fmt::Write;
 
 use graphql_turbo::*;

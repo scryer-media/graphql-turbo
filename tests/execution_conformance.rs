@@ -3,7 +3,7 @@
 //! for collecting fields and for running them. Each holds for a schema of Rust
 //! types and for the same one made at run time.
 
-#![cfg(feature = "dynamic-schema")]
+#![cfg(all(feature = "resolvers", feature = "dynamic-schema"))]
 
 use std::sync::{
     Arc,

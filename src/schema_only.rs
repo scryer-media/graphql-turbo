@@ -1,4 +1,4 @@
-//! What is left of the execution of queries with the feature `schema-only`.
+//! What is left of the execution of queries without the feature `resolvers`.
 
 use crate::{
     ErrorCode, InputType, InputValueError, InputValueResult, QueryEnv, ServerError,
@@ -7,11 +7,11 @@ use crate::{
     resolver_utils::{ContainerType, ObjectTable, Output, View},
 };
 
-const MESSAGE: &str = "This program was built with the feature `schema-only` of graphql-turbo, \
+const MESSAGE: &str = "This program was built without the feature `resolvers` of graphql-turbo, \
     so it only knows the schema and executes nothing.";
 
 /// Whether the macros left out what executes a query.
-pub(crate) const SCHEMA_ONLY: bool = cfg!(feature = "schema-only");
+pub(crate) const SCHEMA_ONLY: bool = !cfg!(feature = "resolvers");
 
 /// The root that a query for the schema is resolved on. The one of the program does
 /// not know its fields.

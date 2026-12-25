@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use futures_util::{Stream, stream};
 use graphql_turbo::{EmptyMutation, EmptySubscription, SDLExportOptions, Schema, Subscription};
 use graphql_turbo_derive::{

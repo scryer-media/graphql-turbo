@@ -2,7 +2,7 @@
 //! section 3 for what is made of values. Each holds for a schema of Rust types and
 //! for the same one made at run time.
 
-#![cfg(feature = "dynamic-schema")]
+#![cfg(all(feature = "resolvers", feature = "dynamic-schema"))]
 
 use std::{
     sync::{

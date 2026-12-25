@@ -1,5 +1,7 @@
 //! A value that its type has no result for is an error at its field.
 
+#![cfg(feature = "resolvers")]
+
 use std::num::{NonZeroI64, NonZeroIsize, NonZeroU32, NonZeroU64, NonZeroUsize};
 
 use futures_util::StreamExt;

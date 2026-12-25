@@ -7,7 +7,7 @@ use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visi
 
 use super::{MultipartOptions, RequestOptions, multipart_reader::MultipartReader};
 #[cfg(feature = "tempfile")]
-use crate::types::{FILE_BUFFER, UploadFile};
+use crate::types::{FileWriter, UploadFile};
 use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue, hash::HashMap};
 
 pub(super) async fn receive_batch_multipart(
@@ -38,8 +38,9 @@ async fn receive(
     let mut request = None;
     let mut map: Option<FilesMap> = None;
     let mut files = Vec::new();
+    // All files of a request are in one, one after the other.
     #[cfg(feature = "tempfile")]
-    let mut contents: Option<Contents> = None;
+    let mut contents: Option<FileWriter> = None;
     #[cfg(not(feature = "tempfile"))]
     let mut kept = 0;
 
@@ -87,13 +88,17 @@ async fn receive(
                     let content = {
                         let contents = match &mut contents {
                             Some(contents) => contents,
-                            None => contents.insert(Contents::new(open).await?),
+                            None => {
+                                let new = FileWriter::new(open).await;
+                                contents.insert(new.map_err(ParseRequestError::UploadStorage)?)
+                            }
                         };
-                        let start = contents.len;
+                        let start = contents.len();
                         while let Some(chunk) = multipart.chunk().await? {
-                            contents.write(chunk).await?;
+                            let written = contents.write(chunk).await;
+                            written.map_err(ParseRequestError::UploadStorage)?;
                         }
-                        (start, contents.len - start)
+                        (start, contents.len() - start)
                     };
 
                     #[cfg(not(feature = "tempfile"))]
@@ -110,7 +115,10 @@ async fn receive(
     let mut map = map.ok_or(ParseRequestError::MissingMapPart)?;
     #[cfg(feature = "tempfile")]
     let contents = match contents {
-        Some(contents) => Some(contents.finish().await?),
+        Some(contents) => {
+            let file = contents.finish().await;
+            Some(file.map_err(ParseRequestError::UploadStorage)?)
+        }
         None => None,
     };
 
@@ -190,42 +198,6 @@ async fn keep_in_memory<R: futures_util::AsyncRead + Unpin>(
         content.extend_from_slice(chunk);
     }
     Ok(content.into())
-}
-
-/// The temporary file that all files of a request are in, one after the other.
-#[cfg(feature = "tempfile")]
-struct Contents {
-    file: blocking::Unblock<std::fs::File>,
-    len: u64,
-}
-
-#[cfg(feature = "tempfile")]
-impl Contents {
-    async fn new(open: fn() -> io::Result<std::fs::File>) -> Result<Self, ParseRequestError> {
-        let file = blocking::unblock(open)
-            .await
-            .map_err(ParseRequestError::UploadStorage)?;
-        Ok(Self {
-            file: blocking::Unblock::with_capacity(FILE_BUFFER, file),
-            len: 0,
-        })
-    }
-
-    async fn write(&mut self, chunk: &[u8]) -> Result<(), ParseRequestError> {
-        futures_util::AsyncWriteExt::write_all(&mut self.file, chunk)
-            .await
-            .map_err(ParseRequestError::UploadStorage)?;
-        self.len += chunk.len() as u64;
-        Ok(())
-    }
-
-    /// Waits until everything is written.
-    async fn finish(mut self) -> Result<Arc<std::fs::File>, ParseRequestError> {
-        futures_util::AsyncWriteExt::flush(&mut self.file)
-            .await
-            .map_err(ParseRequestError::UploadStorage)?;
-        Ok(Arc::new(self.file.into_inner().await))
-    }
 }
 
 /// The paths of the variables for each file, by the name of its part. They are gone
@@ -329,6 +301,8 @@ impl<'de> Visitor<'de> for Paths<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "tempfile")]
+    use crate::types::FILE_BUFFER;
 
     /// Reads all parts of three files, and says how much of the body was read.
     async fn keep(max: Option<usize>) -> (Result<Vec<usize>, ParseRequestError>, usize) {

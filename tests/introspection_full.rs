@@ -1,5 +1,7 @@
 //! The query that tools send, over a schema with everything a schema can have.
 
+#![cfg(feature = "resolvers")]
+
 use futures_util::stream::{self, Stream};
 use graphql_turbo::*;
 use serde_json::{Value as Json, json};

@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use serde::{
+use serde_core::{
     Serialize,
     ser::{Error, Impossible, Serializer},
 };
@@ -182,6 +182,8 @@ impl Serializer for Leaf<'_> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    use serde::Serialize;
 
     use super::*;
     use crate::to_value;

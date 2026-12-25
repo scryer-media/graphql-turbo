@@ -1,5 +1,7 @@
 //! What the cursors of a page look like in a response, and what they cost.
 
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::{connection::*, *};
 use serde::{Deserialize, Serialize};
 

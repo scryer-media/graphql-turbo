@@ -1,5 +1,7 @@
 //! The scalar `UUID`: RFC 9562 text both ways.
 
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::*;
 
 /// An example of RFC 9562, section 4.

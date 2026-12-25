@@ -1,3 +1,4 @@
+#![cfg(feature = "resolvers")]
 #![cfg(feature = "tokio")]
 
 use std::{

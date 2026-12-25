@@ -111,15 +111,15 @@ fn size(kind: MacroKind, item: &str) -> usize {
 fn expansions_stay_small() {
     let mut over = Vec::new();
     for (kind, item, limit) in [
-        (MacroKind::SimpleObject, &*simple_object(), 5_433),
-        (MacroKind::Object, OBJECT, 13_520),
-        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_312),
-        (MacroKind::InputObject, &*input_object(), 6_169),
-        (MacroKind::Enum, &*enumeration(), 5_122),
-        (MacroKind::Interface, INTERFACE, 5_871),
+        (MacroKind::SimpleObject, &*simple_object(), 4_163),
+        (MacroKind::Object, OBJECT, 12_618),
+        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_166),
+        (MacroKind::InputObject, &*input_object(), 4_873),
+        (MacroKind::Enum, &*enumeration(), 3_988),
+        (MacroKind::Interface, INTERFACE, 5_789),
         (MacroKind::Union, UNION, 2_354),
-        (MacroKind::MergedObject, MERGED_OBJECT, 2_466),
-        (MacroKind::Subscription, SUBSCRIPTION, 2_526),
+        (MacroKind::MergedObject, MERGED_OBJECT, 2_716),
+        (MacroKind::Subscription, SUBSCRIPTION, 2_486),
     ] {
         let size = size(kind, item);
         println!("{kind:?}: {size} bytes, limit {limit}");
@@ -244,6 +244,53 @@ fn a_schema_alone_has_no_resolvers() {
         for name in kept {
             assert!(schema.contains(name), "{kind:?} {name}: {schema}");
         }
+    }
+
+    // Nor what else names something that only the resolvers need.
+    let remote = "#[graphql(remote = \"app::Kind\")] pub enum Kind { A, B }";
+    let filter = "#[graphql(validator = \"app::Whole\")] pub struct Filter {
+        #[graphql(process_with = \"app::trim\", validator(custom = \"app::Checked\"))]
+        pub text: String,
+    }";
+    let film = "pub struct Film {
+        #[graphql(owned, derived(name = \"name\", into = \"Name\", with = \"app::name\"))]
+        pub title: String,
+    }";
+    for (kind, item) in [
+        (MacroKind::Enum, remote),
+        (MacroKind::InputObject, filter),
+        (MacroKind::SimpleObject, film),
+    ] {
+        assert!(text(kind, item).contains("app ::"), "{kind:?}");
+        let schema = text_in(Mode::SchemaOnly, kind, item);
+        assert!(!schema.contains("app ::"), "{kind:?}: {schema}");
+    }
+
+    // A type only says what is in the schema.
+    let input = "pub struct Filter { pub text: String }";
+    let one = "pub enum By { Id(i32) }";
+    let whole = "pub enum Any { A(A), B(B) }";
+    let node = "#[graphql(field(name = \"id\", ty = \"i32\"))] pub enum Node { A(A) }";
+    let getters = "#[graphql(getters)] pub struct Film { pub title: String }";
+    for (kind, item, dropped) in [
+        (MacroKind::InputObject, input, "fn parse"),
+        (MacroKind::InputObject, input, "fn create_type_info"),
+        (MacroKind::OneofObject, one, "fn parse"),
+        (MacroKind::Union, whole, "From <"),
+        (MacroKind::Union, whole, "fn view"),
+        (MacroKind::Interface, node, "From <"),
+        (MacroKind::Interface, node, "fn r#id"),
+        (MacroKind::SimpleObject, getters, "fn title"),
+        (MacroKind::Enum, "pub enum Kind { A }", "fn parse"),
+        (
+            MacroKind::NewType,
+            "pub struct Name(String);",
+            "Into < String > for Name",
+        ),
+    ] {
+        assert!(text(kind, item).contains(dropped), "{kind:?} {dropped}");
+        let schema = text_in(Mode::SchemaOnly, kind, item);
+        assert!(!schema.contains(dropped), "{kind:?} {dropped}: {schema}");
     }
 
     // The types of the library itself are not part of this.

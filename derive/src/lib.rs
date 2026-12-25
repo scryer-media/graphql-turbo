@@ -10,10 +10,10 @@ use proc_macro::TokenStream;
 use proc_macro2::{Ident, Span};
 use syn::{PathSegment, punctuated::Punctuated};
 
-const MODE: Mode = if cfg!(feature = "schema-only") {
-    Mode::SchemaOnly
-} else {
+const MODE: Mode = if cfg!(feature = "resolvers") {
     Mode::Full
+} else {
+    Mode::SchemaOnly
 };
 
 fn expand(kind: MacroKind, args: TokenStream, item: TokenStream) -> TokenStream {

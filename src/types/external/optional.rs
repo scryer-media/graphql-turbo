@@ -25,12 +25,13 @@ impl<T: InputType> InputType for Option<T> {
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        let Some(value) = not_null(value) else {
-            return Ok(None);
-        };
-        match T::parse(Some(value)) {
-            Ok(value) => Ok(Some(value)),
-            Err(err) => Err(err.retyped()),
+        // The value is moved on as it is, so there is none to drop here.
+        match not_null(value) {
+            None => Ok(None),
+            value => match T::parse(value) {
+                Ok(value) => Ok(Some(value)),
+                Err(err) => Err(err.retyped()),
+            },
         }
     }
 
