@@ -206,10 +206,10 @@ impl SchemaInner {
         // the room of one without.
         if !self.extensions.iter().any(|factory| factory.is_enabled()) {
             let future = self.answer(None, request);
-            Box::pin(OwnRules { future }.map(complete))
+            Box::pin(OwnRules::new(future).map(complete))
         } else {
             let future = self.answer_with_hooks(request);
-            Box::pin(OwnRules { future }.map(complete))
+            Box::pin(OwnRules::new(future).map(complete))
         }
     }
 
@@ -271,7 +271,7 @@ impl SchemaInner {
                     let requests = share_limits(requests).map(|request| self.execute(request));
                     // Of one poll, so that they share the batches of a loader.
                     let future = FuturesOrdered::from_iter(requests).collect();
-                    BatchResponse::Batch(OwnRules { future }.await)
+                    BatchResponse::Batch(OwnRules::new(future).await)
                 }
             }
         })
@@ -287,7 +287,7 @@ impl SchemaInner {
         let extensions = self.create_extensions(session_data);
 
         let stream = self.clone().responses(extensions.clone(), request);
-        OwnRulesStream(extensions.subscribe(stream))
+        OwnRulesStream::new(extensions.subscribe(stream))
             .map(move |response| complete(response, format, self.error_mapper.as_ref()))
             .boxed()
     }

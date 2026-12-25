@@ -468,6 +468,8 @@ What a crate that implements the traits of the library itself has to change:
   it was 147,000 and 177,000.
 - A `DataLoader` loads once the resolvers of all fields that are there have asked,
   and waits for no time. It waited for a millisecond at every level of a query.
+  All fields that wait for a batch go on together, whichever thread it is loaded on, so
+  that the next level is one batch too.
 - `Response::into_json_text` puts a short answer into memory of its exact size, and
   the buffer of the answer is used for the next one.
 - A request whose document is not known yet takes less for the validation and the

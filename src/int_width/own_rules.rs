@@ -12,6 +12,8 @@ use futures_util::{Stream, StreamExt, stream::BoxStream};
 
 use super::*;
 use crate::Response;
+#[cfg(feature = "dataloader")]
+use crate::after_poll;
 
 /// Polls what a schema does with a request. A scalar may run another schema while
 /// it is parsed, which then has its own rules and not those of the scalar.
@@ -20,8 +22,6 @@ use crate::Response;
 /// for each value. One with the default rules does not, so they are made to be
 /// those here, which is one look at them for all of the values.
 fn with_own_rules<T>(poll: impl FnOnce() -> T) -> T {
-    #[cfg(feature = "dataloader")]
-    let poll = || crate::after_poll::poll(poll);
     if InputRules::current() == InputRules::DEFAULT {
         poll()
     } else {
@@ -29,12 +29,45 @@ fn with_own_rules<T>(poll: impl FnOnce() -> T) -> T {
     }
 }
 
+/// Polls a future or a stream of a schema, see [`with_own_rules`] and [`after_poll`].
+fn poll_own<T>(
+    waits: &mut Waits,
+    cx: &mut Context<'_>,
+    poll: impl FnOnce(&mut Context<'_>) -> T,
+) -> T {
+    #[cfg(feature = "dataloader")]
+    {
+        with_own_rules(|| after_poll::poll(waits, cx, poll))
+    }
+    #[cfg(not(feature = "dataloader"))]
+    {
+        let () = waits;
+        with_own_rules(|| poll(cx))
+    }
+}
+
+/// What the futures of a request wait for.
+#[cfg(feature = "dataloader")]
+type Waits = Option<std::sync::Arc<after_poll::Request>>;
+#[cfg(not(feature = "dataloader"))]
+type Waits = ();
+
 pin_project_lite::pin_project! {
-    /// A future of a schema, see [`with_own_rules`]. As large as that future: a
+    /// A future of a schema, see [`with_own_rules`]. Little more than that future: a
     /// pointer to it would stay in the future of the request.
     pub(crate) struct OwnRules<F> {
         #[pin]
-        pub(crate) future: F,
+        future: F,
+        waits: Waits,
+    }
+}
+
+impl<F> OwnRules<F> {
+    pub(crate) fn new(future: F) -> Self {
+        Self {
+            future,
+            waits: Waits::default(),
+        }
     }
 }
 
@@ -42,17 +75,31 @@ impl<F: Future> Future for OwnRules<F> {
     type Output = F::Output;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        with_own_rules(|| self.project().future.poll(cx))
+        let this = self.project();
+        poll_own(this.waits, cx, |cx| this.future.poll(cx))
     }
 }
 
 /// The same for the responses of a schema.
-pub(crate) struct OwnRulesStream(pub(crate) BoxStream<'static, Response>);
+pub(crate) struct OwnRulesStream {
+    stream: BoxStream<'static, Response>,
+    waits: Waits,
+}
+
+impl OwnRulesStream {
+    pub(crate) fn new(stream: BoxStream<'static, Response>) -> Self {
+        Self {
+            stream,
+            waits: Waits::default(),
+        }
+    }
+}
 
 impl Stream for OwnRulesStream {
     type Item = Response;
 
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Response>> {
-        with_own_rules(|| self.0.poll_next_unpin(cx))
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Response>> {
+        let this = self.get_mut();
+        poll_own(&mut this.waits, cx, |cx| this.stream.poll_next_unpin(cx))
     }
 }

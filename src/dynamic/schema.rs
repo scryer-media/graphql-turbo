@@ -752,10 +752,10 @@ impl Schema {
         };
         if !self.0.extensions.iter().any(|factory| factory.is_enabled()) {
             let future = self.answer(None, request);
-            Box::pin(OwnRules { future }.map(complete))
+            Box::pin(OwnRules::new(future).map(complete))
         } else {
             let future = self.answer_with_hooks(request);
-            Box::pin(OwnRules { future }.map(complete))
+            Box::pin(OwnRules::new(future).map(complete))
         }
     }
 
@@ -868,7 +868,7 @@ impl Schema {
             };
             Responses::Beginning(Box::pin(begin))
         };
-        OwnRulesStream(extensions.subscribe(stream.boxed()))
+        OwnRulesStream::new(extensions.subscribe(stream.boxed()))
             .map(move |response| complete(response, format, schema.0.error_mapper.as_ref()))
             .boxed()
     }
