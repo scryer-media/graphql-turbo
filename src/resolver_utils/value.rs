@@ -31,8 +31,8 @@ pub(super) async fn resolve_view<'a>(
     let result = match &view.kind {
         Kind::Object(object) => resolve_object(ctx, *object, None).await,
         Kind::OwnedObject(object) => resolve_object(ctx, &**object, None).await,
-        Kind::List(list) => resolve_items(Items::List(*list), ctx, field, ty).await,
-        Kind::Items(items) => resolve_items(Items::Views(items), ctx, field, ty).await,
+        Kind::List(list) => resolve_items(Items::List(*list), None, ctx, field, ty).await,
+        Kind::Items(items) => resolve_items(Items::Views(items), None, ctx, field, ty).await,
         // There may be another one of these in it, and so on.
         Kind::Owned(output) => resolve_output(&**output, ctx, field, ty).await,
         Kind::Error(err) => {

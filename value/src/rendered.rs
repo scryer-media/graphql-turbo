@@ -651,6 +651,22 @@ impl JsonWriter {
         self.0.0.holes.truncate(mark.holes);
     }
 
+    /// Takes out everything written since `mark`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn split_off(&mut self, mark: Mark) -> Self {
+        let parts = &mut *self.0.0;
+        let text = parts.text.split_off(mark.text.min(parts.text.len()));
+        let holes = parts.holes.drain(mark.holes.min(parts.holes.len())..);
+        let holes = holes
+            .map(|hole| Hole {
+                at: hole.at - mark.text,
+                value: hole.value,
+            })
+            .collect();
+        Self(Rendered(Box::new(Parts { text, holes })))
+    }
+
     /// Leaves a place for a value that is not there yet, and says which.
     #[doc(hidden)]
     pub fn hole(&mut self) -> usize {
@@ -974,6 +990,35 @@ mod tests {
         let mut out = Vec::new();
         writer.finish().write_json(&mut out);
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn what_is_split_off_takes_its_values_along() {
+        let long = |byte: &str| {
+            let mut writer = JsonWriter::default();
+            writer.string(&byte.repeat(COPY_MAX));
+            writer.finish()
+        };
+        let mut before = JsonWriter::default();
+        before.raw("[");
+        before.put(long("a"));
+        let mark = before.mark();
+        before.raw(",");
+        before.put(long("b"));
+        let mut after = before.split_off(mark);
+        after.raw("]");
+        assert_eq!(before.0.0.holes.len(), 1);
+        assert_eq!(after.0.0.holes.len(), 1);
+
+        let mut out = Vec::new();
+        before.finish().write_json(&mut out);
+        after.finish().write_json(&mut out);
+        let expected = format!(
+            "[\"{}\",\"{}\"]",
+            "a".repeat(COPY_MAX),
+            "b".repeat(COPY_MAX)
+        );
+        assert_eq!(String::from_utf8(out).unwrap(), expected);
     }
 
     #[test]

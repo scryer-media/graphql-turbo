@@ -191,6 +191,10 @@ What a crate that implements the traits of the library itself has to change:
   object with a field that waits keeps a place for it and writes the rest.
 - A selection set no longer has a hash of the response keys that lead to it, which
   took time to make and was not used for anything.
+- A list that a resolver returns is written into the object around it, up to the
+  first item that has to wait. It was resolved on its own and then copied, when its
+  items are objects with resolvers. The objects of `benches/static_schema.rs` take
+  a fifth fewer instructions.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,

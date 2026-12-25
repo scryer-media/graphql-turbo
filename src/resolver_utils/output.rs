@@ -9,7 +9,7 @@ use std::{future::Future, pin::Pin, task::Poll};
 use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
-    resolver_utils::{ContainerType, not_finite},
+    resolver_utils::{ContainerType, list::Items, not_finite},
 };
 
 /// A value that can go into a response. The derive macros implement it.
@@ -265,6 +265,16 @@ impl<'a> View<'a> {
             Kind::Object(object) => Ok(Some(object)),
             Kind::Error(err) => Err(*err),
             _ => Ok(None),
+        }
+    }
+
+    /// The items of the list it is, however it is kept.
+    pub(super) fn as_items(&self) -> Option<Items<'_>> {
+        match &self.kind {
+            Kind::List(list) => Some(Items::List(*list)),
+            Kind::Items(items) => Some(Items::Views(items)),
+            Kind::Borrowed(view) => view.as_items(),
+            _ => None,
         }
     }
 

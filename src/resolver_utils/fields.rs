@@ -17,11 +17,13 @@ use crate::{
     resolver_utils::{
         WriteScope,
         container::{
-            BoxFieldResult, ContainerType, Way, failed, finish, finish_field, part_of,
+            BoxFieldResult, ContainerType, Way, failed, finish, finish_field, finish_list, part_of,
             resolve_field,
         },
+        list::{Begun, begin_items},
         output::{Call, Kind, Returned, Started, Waiting, resolver_error},
         plan::field_path,
+        rows::may_batch,
         turns::Turns,
         value::{Wrote, write_leaf, write_now, write_view},
     },
@@ -68,24 +70,33 @@ pub(crate) async fn resolve_object<'a>(
         ctx,
         object,
     };
-    // The resolvers of plain fields borrow these.
-    let mut contexts = Vec::new();
-    if !set.each && plan.plain > 0 {
-        contexts.reserve_exact(plan.plain);
-        contexts.extend(
-            plan.fields
-                .iter()
-                .filter(|planned| planned.is_plain() && !set.is_meta(planned))
-                .map(|planned| set.context(planned)),
-        );
-    }
+    // The resolvers of plain fields borrow these. An object has one most often.
+    let (one, many);
+    let contexts = if set.each || plan.plain == 0 {
+        &[]
+    } else {
+        let mut contexts = plan
+            .fields
+            .iter()
+            .filter(|planned| planned.is_plain() && !set.is_meta(planned))
+            .map(|planned| set.context(planned));
+        if plan.plain == 1 {
+            one = contexts.next();
+            one.as_slice()
+        } else {
+            let mut list = Vec::with_capacity(plan.plain);
+            list.extend(contexts);
+            many = list;
+            many.as_slice()
+        }
+    };
     let mut fields = Fields::new(parallel);
     if set.each || plan.waits.load(Ordering::Relaxed) {
-        fields.start(&set, &contexts)?;
+        fields.start(&set, contexts)?;
     } else {
         fields.step = Step::Straight;
     }
-    poll_fn(|cx| fields.poll(cx, &set, &contexts)).await
+    poll_fn(|cx| fields.poll(cx, &set, contexts)).await
 }
 
 /// A field that turned out to have to wait after the text around it was
@@ -135,17 +146,20 @@ impl<'a> Resolver<'a> {
             };
             let mark = out.mark();
             let err = match result {
-                Ok(returned) => {
-                    let at = ctx.path_node.as_ref();
-                    match write_view(&returned.0, scope, at, ctx.item, out) {
-                        Wrote::Done => return Ok(None),
-                        Wrote::Failed(err) => Some(*err),
-                        Wrote::Waits => {
-                            self = Self::Whole(finish_field(returned, ctx, plain.nullable));
-                            None
-                        }
+                Ok(returned) => match write_returned(&returned, scope, ctx, out) {
+                    Ok(None) => return Ok(None),
+                    Ok(Some(Rest::Whole)) => {
+                        self = Self::Whole(finish_field(returned, ctx, plain.nullable));
+                        None
                     }
-                }
+                    Ok(Some(Rest::Items(items))) => {
+                        let out = out.split_off(mark);
+                        let begun = Begun { out, items };
+                        self = Self::Whole(finish_list(returned, begun, ctx, plain.nullable));
+                        None
+                    }
+                    Err(err) => Some(*err),
+                },
                 Err(err) => Some(err),
             };
             out.rollback(mark);
@@ -208,6 +222,49 @@ impl<'a> Resolver<'a> {
         }
         *self = Self::Whole(finish_field(returned, ctx, nullable));
         self.poll(cx, scope)
+    }
+}
+
+/// What is left of a value once all that is there is written.
+enum Rest {
+    /// Nothing is written.
+    Whole,
+    /// The items of the list after this many, which are written.
+    Items(usize),
+}
+
+/// Writes what a resolver returned as far as nothing in it has to wait. It may
+/// call the resolvers of the objects in it.
+fn write_returned(
+    returned: &Returned<'_>,
+    scope: &WriteScope<'_>,
+    ctx: &Context<'_>,
+    out: &mut JsonWriter,
+) -> Result<Option<Rest>, Box<ServerError>> {
+    if write_leaf(&returned.0, scope, out) {
+        return Ok(None);
+    }
+    let (at, field) = (ctx.path_node.as_ref(), ctx.item);
+    let view = returned.0.opened();
+    if let Some(items) = view.as_items()
+        && !may_batch(items, scope, field)
+    {
+        let mark = out.mark();
+        return match begin_items(items, scope, at, field, out) {
+            Ok(rest) => Ok(rest.map(Rest::Items)),
+            Err(err) if view.nullable => {
+                out.rollback(mark);
+                out.null();
+                ctx.add_error(*err);
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        };
+    }
+    match write_view(&view, scope, at, field, out) {
+        Wrote::Done => Ok(None),
+        Wrote::Failed(err) => Err(err),
+        Wrote::Waits => Ok(Some(Rest::Whole)),
     }
 }
 
