@@ -42,13 +42,13 @@ axum = "0.8"
 
 ### 特性
 
-**如果写了 `default-features = false`，请写明 `resolvers`。**这是一个新的默认特性，没有它，宏不会编译你的 resolver。这样的构建用于[把 Schema 写入文件](compile_time.md)的程序：它包含各种类型和 `Schema::sdl`，但没有 `Schema::execute`、`Request` 等执行请求所需的内容。axum 和 actix-web 的集成会启用它。
+**如果写了 `default-features = false`，请写明 `resolvers`。**这是一个新的默认特性，没有它，宏不会编译你的 resolver。这样的构建用于[把 Schema 写入文件](compile_time.md)的程序：它包含各种类型和 `Schema::sdl`，但没有内省、`Schema::execute`、`Request` 等执行请求所需的内容，也不需要任何 JSON 库。axum 和 actix-web 的集成会启用它。
 
 默认只启用 `resolvers` 和 `serde_json`。async-graphql 的默认特性还包括 `dynamic-schema`、`graphiql` 和 `tempfile`。
 
 | 你使用了 | 现在 |
 | --- | --- |
-| `async_graphql::dynamic` | 启用 `dynamic-schema` |
+| `async_graphql::dynamic` | 启用 `dynamic-schema`，它会启用 `resolvers` |
 | `http::GraphiQLSource` | 启用 `graphiql` |
 | 上传 | 启用 `tempfile` 把文件放在磁盘上，或只启用 `multipart` 把文件放在内存中。**两者都不启用时仍能编译，但每次上传都会得到状态码 415** |
 | 通过 WebSocket 的订阅 | 启用 `graphql-turbo-axum` 或 `graphql-turbo-actix-web` 的 `ws` |
@@ -100,6 +100,7 @@ graphql-turbo-axum = { version = "8.0.0", features = ["ws"] }
 
 | 你使用了 | 启用 |
 | --- | --- |
+| `default-features = false` 的 `graphql-turbo-value` 的 `Value::Binary` | `graphql-turbo-value` 的 `bytes`。没有它时，`Binary` 中的值是该 crate 自己的类型，而不是 `bytes::Bytes` |
 | 对解析后文档的类型使用 `serde` | `graphql-turbo-parser` 的 `serde`。`Pos` 始终支持 |
 | `bytes::Bytes` 的 `serde` 支持 | `bytes` 的 `serde` |
 | 通过 `async_graphql::futures_util` 使用 `Sink`，或宏 `join!` 和 `select!` | `futures-util` 的 `sink`，或 `async-await-macro` |
@@ -122,6 +123,7 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | ``cannot find `async_trait` in `async_graphql` ``、``unresolved import `async_graphql::static_assertions_next` `` | [不再导出的内容](#不再导出的内容) |
 | ``method `resolve` is not a member of trait `OutputType` `` | [手写的类型](#手写的类型) |
 | ``lifetime parameters do not match the trait definition``（使用 `#[async_trait]` 时）、``method `request` has an incompatible type for trait``（不使用时） | [扩展和指令](#扩展和指令) |
+| ``no method named `execute` found for struct `Schema` ``，或 `graphql_turbo` 中没有 `Request`、`Response`、`extensions` | 没有启用 `resolvers`：[特性](#特性) |
 | ``no method named `execute` found for enum `Result` `` | [`finish` 返回 `Result`](#finish-返回-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [直接调用解析函数](#直接调用解析函数)、[上传](#上传) |
 | ``method `is_valid` is not a member of trait `ScalarType` `` | [自定义标量](#自定义标量) |

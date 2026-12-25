@@ -42,13 +42,13 @@ All crates of a build that share types with your schema have to use the same pac
 
 ### Features
 
-**If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it has the types and `Schema::sdl`, but not `Schema::execute`, `Request` or anything else that executes a request. The integrations with axum and actix-web turn it on.
+**If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it has the types and `Schema::sdl`, but not introspection, `Schema::execute`, `Request` or anything else that executes a request, and it needs neither JSON library. The integrations with axum and actix-web turn it on.
 
 Only `resolvers` and `serde_json` are on by default. async-graphql also had `dynamic-schema`, `graphiql` and `tempfile` in its defaults.
 
 | You used | Now |
 | --- | --- |
-| `async_graphql::dynamic` | Turn on `dynamic-schema` |
+| `async_graphql::dynamic` | Turn on `dynamic-schema`, which turns `resolvers` on |
 | `http::GraphiQLSource` | Turn on `graphiql` |
 | Uploads | Turn on `tempfile` for files on the disk, or only `multipart` for files in memory. **Without either, everything compiles and each upload gets status 415** |
 | Subscriptions over WebSockets | Turn on `ws` of `graphql-turbo-axum` or `graphql-turbo-actix-web` |
@@ -100,6 +100,7 @@ Some features of other crates were on because async-graphql needed them. A crate
 
 | You use | Turn on |
 | --- | --- |
+| `Value::Binary` of `graphql-turbo-value` with `default-features = false` | `bytes` of `graphql-turbo-value`. Without it, the value in `Binary` has a type of that crate and not `bytes::Bytes` |
 | `serde` for the types of a parsed document | `serde` of `graphql-turbo-parser`. `Pos` has it always |
 | `bytes::Bytes` with `serde` | `serde` of `bytes` |
 | `Sink`, or the macros `join!` and `select!`, through `async_graphql::futures_util` | `sink`, or `async-await-macro`, of `futures-util` |
@@ -122,6 +123,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``cannot find `async_trait` in `async_graphql` ``, ``unresolved import `async_graphql::static_assertions_next` `` | [Exports that are gone](#exports-that-are-gone) |
 | ``method `resolve` is not a member of trait `OutputType` `` | [Types by hand](#types-by-hand) |
 | ``lifetime parameters do not match the trait definition`` (with `#[async_trait]`), ``method `request` has an incompatible type for trait`` (without) | [Extensions and directives](#extensions-and-directives) |
+| ``no method named `execute` found for struct `Schema` ``, or no `Request`, `Response` or `extensions` in `graphql_turbo` | `resolvers` is off: [Features](#features) |
 | ``no method named `execute` found for enum `Result` `` | [`finish` returns a `Result`](#finish-returns-a-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [A resolver that is called directly](#a-resolver-that-is-called-directly), [Uploads](#uploads) |
 | ``method `is_valid` is not a member of trait `ScalarType` `` | [Scalars of your own](#scalars-of-your-own) |
