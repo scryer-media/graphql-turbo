@@ -118,6 +118,7 @@ tokio = { version = "1.37.0", features = [
   "macros",
   "rt-multi-thread",
   "sync",
+  "test-util",
   "time",
 ] }
 criterion = { version = "0.8.1", features = ["html_reports", "async_tokio"] }
@@ -125,7 +126,8 @@ slab = "0.4.9"
 uuid = { version = "1.8.0", features = ["serde", "v4"] }
 expect-test = "1.5.1"
 thiserror.workspace = true
-serde_json.workspace = true
+# The tests compare floats with those that it reads.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [package.metadata.docs.rs]
 all-features = true

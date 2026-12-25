@@ -25,6 +25,11 @@ pub struct MultipartOptions {
     pub max_num_headers: usize,
     /// The maximum length of the name of a part, in bytes, 4 KiB by default.
     pub max_name_length: usize,
+    /// The maximum number of files that the `map` part names, 10,000 by default.
+    pub max_num_map_entries: usize,
+    /// The maximum number of paths that the `map` part has for one file, 10,000
+    /// by default.
+    pub max_num_map_paths: usize,
 }
 
 impl Default for MultipartOptions {
@@ -36,6 +41,8 @@ impl Default for MultipartOptions {
             max_header_size: 64 * 1024,
             max_num_headers: 64,
             max_name_length: 4 * 1024,
+            max_num_map_entries: 10_000,
+            max_num_map_paths: 10_000,
         }
     }
 }
@@ -91,6 +98,24 @@ impl MultipartOptions {
     pub fn max_name_length(self, length: usize) -> Self {
         MultipartOptions {
             max_name_length: length,
+            ..self
+        }
+    }
+
+    /// Set maximum number of files that the `map` part names.
+    #[must_use]
+    pub fn max_num_map_entries(self, n: usize) -> Self {
+        MultipartOptions {
+            max_num_map_entries: n,
+            ..self
+        }
+    }
+
+    /// Set maximum number of paths that the `map` part has for one file.
+    #[must_use]
+    pub fn max_num_map_paths(self, n: usize) -> Self {
+        MultipartOptions {
+            max_num_map_paths: n,
             ..self
         }
     }

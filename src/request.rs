@@ -1,11 +1,12 @@
 use std::{
     any::Any,
     fmt::{self, Debug, Formatter},
+    sync::Arc,
 };
 
 use serde::{
     Deserialize, Deserializer, Serialize,
-    de::{Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
+    de::{Error as _, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
 };
 
 use crate::{
@@ -32,9 +33,10 @@ pub struct Request {
     /// The variables of the request.
     pub variables: Variables,
 
-    /// Uploads sent with the request.
+    /// Uploads sent with the request, one for each variable that is set to a
+    /// file.
     #[serde(skip)]
-    pub uploads: Vec<UploadValue>,
+    pub uploads: Vec<Arc<UploadValue>>,
 
     /// The data of the request that can be accessed through `Context::data`.
     ///
@@ -52,8 +54,29 @@ pub struct Request {
     /// [IntrospectionMode::Enabled]).
     #[serde(skip)]
     pub introspection_mode: IntrospectionMode,
+
+    /// Whether a mutation or a subscription is refused, as it has to be for a
+    /// request that came with the HTTP method `GET`.
+    /// [`parse_query_string`](crate::http::parse_query_string) sets this.
+    #[serde(skip)]
+    pub queries_only: bool,
 }
 
+/// What a request has in JSON.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestFields {
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    operation_name: Option<String>,
+    #[serde(default)]
+    variables: Variables,
+    #[serde(default)]
+    extensions: Extensions,
+}
+
+// The derived implementation would accept a list of the fields as well.
 impl<'de> Deserialize<'de> for Request {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_map(RequestVisitor)
@@ -62,59 +85,20 @@ impl<'de> Deserialize<'de> for Request {
 
 struct RequestVisitor;
 
-#[derive(Deserialize)]
-#[serde(field_identifier, rename_all = "camelCase")]
-enum RequestField {
-    Query,
-    OperationName,
-    Variables,
-    Extensions,
-    #[serde(other)]
-    Other,
-}
-
 impl<'de> Visitor<'de> for RequestVisitor {
     type Value = Request;
 
-    fn expecting(&self, f: &mut Formatter) -> fmt::Result {
-        f.write_str("a GraphQL request")
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a request")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Request, A::Error> {
-        fn read<'de, T: Deserialize<'de>, A: MapAccess<'de>>(
-            field: &mut Option<T>,
-            name: &'static str,
-            map: &mut A,
-        ) -> Result<(), A::Error> {
-            if field.is_some() {
-                return Err(A::Error::duplicate_field(name));
-            }
-            *field = Some(map.next_value()?);
-            Ok(())
-        }
-
-        let mut query = None;
-        let mut operation_name = None;
-        let mut variables = None;
-        let mut extensions = None;
-        while let Some(field) = map.next_key()? {
-            match field {
-                RequestField::Query => read(&mut query, "query", &mut map)?,
-                RequestField::OperationName => {
-                    read(&mut operation_name, "operationName", &mut map)?;
-                }
-                RequestField::Variables => read(&mut variables, "variables", &mut map)?,
-                RequestField::Extensions => read(&mut extensions, "extensions", &mut map)?,
-                RequestField::Other => {
-                    map.next_value::<IgnoredAny>()?;
-                }
-            }
-        }
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Request, A::Error> {
+        let fields = RequestFields::deserialize(MapAccessDeserializer::new(map))?;
         Ok(Request {
-            operation_name: operation_name.flatten(),
-            variables: variables.unwrap_or_default(),
-            extensions: extensions.unwrap_or_default(),
-            ..Request::new(query.unwrap_or_else(String::new))
+            operation_name: fields.operation_name,
+            variables: fields.variables,
+            extensions: fields.extensions,
+            ..Request::new(fields.query)
         })
     }
 }
@@ -131,7 +115,16 @@ impl Request {
             extensions: Default::default(),
             parsed_query: None,
             introspection_mode: IntrospectionMode::Enabled,
+            queries_only: false,
         }
+    }
+
+    /// Refuse a mutation or a subscription. See
+    /// [`queries_only`](Request::queries_only).
+    #[must_use]
+    pub fn only_queries(mut self) -> Self {
+        self.queries_only = true;
+        self
     }
 
     /// Specify the operation name of the request.
@@ -199,12 +192,13 @@ impl Request {
     /// `var_path` is a dot-separated path to the item that begins with
     /// `variables`, for example `variables.files.2.content` is equivalent
     /// to the Rust code `request.variables["files"][2]["content"]`. If no
-    /// variable exists at the path this function won't do anything.
-    pub fn set_upload(&mut self, var_path: &str, upload: UploadValue) {
+    /// variable exists at the path this function won't do anything. Several
+    /// variables can share an upload.
+    pub fn set_upload(&mut self, var_path: &str, upload: impl Into<Arc<UploadValue>>) {
         fn variable_path<'a>(variables: &'a mut Variables, path: &str) -> Option<&'a mut Value> {
             let mut parts = path.strip_prefix("variables.")?.split('.');
 
-            let initial = variables.get_mut(parts.next().unwrap())?;
+            let initial = variables.get_mut(parts.next()?)?;
 
             parts.try_fold(initial, |current, part| match current {
                 Value::List(list) => part
@@ -221,7 +215,7 @@ impl Request {
             Some(variable) => variable,
             None => return,
         };
-        self.uploads.push(upload);
+        self.uploads.push(upload.into());
         *variable = Value::String(format!("#__graphql_file__:{}", self.uploads.len() - 1));
     }
 }
@@ -330,33 +324,50 @@ impl BatchRequest {
 
 impl<'de> Deserialize<'de> for BatchRequest {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct BatchVisitor;
+        deserializer.deserialize_any(BatchVisitor {
+            max: Some(usize::MAX),
+            refusal: &mut None,
+        })
+    }
+}
 
-        impl<'de> Visitor<'de> for BatchVisitor {
-            type Value = BatchRequest;
+/// Reads a request or a list of them, and stops where the list is too long.
+pub(crate) struct BatchVisitor<'a> {
+    /// The most requests that a list can have. `None` refuses any list.
+    pub(crate) max: Option<usize>,
+    /// Why the list was refused. The error of a visitor is one of the JSON
+    /// library, which has no place for it.
+    pub(crate) refusal: &'a mut Option<ParseRequestError>,
+}
 
-            fn expecting(&self, f: &mut Formatter) -> fmt::Result {
-                f.write_str("a GraphQL request or a non-empty list of them")
+impl<'de> Visitor<'de> for BatchVisitor<'_> {
+    type Value = BatchRequest;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a request or a list of requests")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<BatchRequest, A::Error> {
+        RequestVisitor.visit_map(map).map(BatchRequest::Single)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<BatchRequest, A::Error> {
+        let Some(max) = self.max else {
+            *self.refusal = Some(ParseRequestError::UnsupportedBatch);
+            return Err(A::Error::custom(""));
+        };
+        let mut requests = Vec::new();
+        while let Some(request) = list.next_element()? {
+            if requests.len() == max {
+                *self.refusal = Some(ParseRequestError::BatchTooLarge);
+                return Err(A::Error::custom(""));
             }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                RequestVisitor.visit_map(map).map(BatchRequest::Single)
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut requests = Vec::new();
-                while let Some(request) = seq.next_element()? {
-                    requests.push(request);
-                }
-                if requests.is_empty() {
-                    return Err(A::Error::invalid_length(0, &self));
-                }
-                Ok(BatchRequest::Batch(requests))
-            }
+            requests.push(request);
         }
-
-        // The first byte says which one it is, so nothing is read twice.
-        deserializer.deserialize_any(BatchVisitor)
+        if requests.is_empty() {
+            return Err(A::Error::invalid_length(0, &"a list that is not empty"));
+        }
+        Ok(BatchRequest::Batch(requests))
     }
 }
 

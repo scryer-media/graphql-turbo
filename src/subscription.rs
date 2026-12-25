@@ -79,7 +79,9 @@ pub(crate) fn collect_subscription_streams<'a>(
                             Some(ctx.item.pos),
                         )
                         .with_path(vec![PathSegment::Field(field_name.to_string())]);
-                        yielder.yield_item(Response::from_errors(vec![err])).await;
+                        yielder
+                            .yield_item(Response::from_request_errors(vec![err]))
+                            .await;
                     }
                 })
             }))

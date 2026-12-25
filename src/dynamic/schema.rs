@@ -410,7 +410,7 @@ impl Schema {
                             .execute(env.operation_name.as_deref(), f)
                             .await
                     }
-                    Err(errors) => Response::from_errors(errors),
+                    Err(refusal) => refusal.into_response(),
                 }
             }
         };
@@ -435,7 +435,9 @@ impl Schema {
                 let subscription = match schema.subscription_root() {
                     Ok(subscription) => subscription,
                     Err(err) => {
-                        yielder.yield_item(Response::from_errors(vec![err])).await;
+                        yielder
+                            .yield_item(Response::from_request_errors(vec![err]))
+                            .await;
                         return;
                     }
                 };
@@ -456,8 +458,8 @@ impl Schema {
                 .await
                 {
                     Ok(res) => res,
-                    Err(errors) => {
-                        yielder.yield_item(Response::from_errors(errors)).await;
+                    Err(refusal) => {
+                        yielder.yield_item(refusal.into_response()).await;
                         return;
                     }
                 };

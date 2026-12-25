@@ -47,3 +47,48 @@ impl Mutation {
     }
 }
 ```
+
+## 文件上传
+
+Mutation 可以用 `Upload` 类型的参数接收一个文件，或者用 `Vec<Upload>` 接收多个文件。这需要启用 `multipart` 特性（文件保存在内存中），或者 `tempfile` 特性（一个请求的所有文件保存在一个临时文件中）。
+
+```rust
+# extern crate graphql_turbo;
+# extern crate futures_util;
+use futures_util::AsyncReadExt;
+use graphql_turbo::*;
+
+struct Mutation;
+
+#[Object]
+impl Mutation {
+    async fn count_bytes(&self, ctx: &Context<'_>, file: Upload) -> Result<u64> {
+        let upload = file.value(ctx)?;
+        println!("{} has {} bytes", upload.filename, upload.size());
+
+        let mut reader = upload.into_async_read();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut bytes = 0;
+        loop {
+            match reader.read(&mut buffer).await? {
+                0 => return Ok(bytes),
+                read => bytes += read as u64,
+            }
+        }
+    }
+}
+```
+
+客户端按照 [GraphQL multipart 请求规范](https://github.com/jaydenseric/graphql-multipart-request-spec)发送文件：
+
+```shell
+curl localhost:8000 \
+  --header 'x-graphql-turbo-preflight: 1' \
+  --form 'operations={ "query": "mutation ($file: Upload!) { countBytes(file: $file) }", "variables": { "file": null } }' \
+  --form 'map={ "0": ["variables.file"] }' \
+  --form '0=@file.txt'
+```
+
+这个请求头表明请求不是由其它网页让浏览器发出的：网页可以向任何服务器发送 multipart 请求，但只有在浏览器先询问过该服务器之后才能带上这个请求头。没有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 的 multipart 请求会被拒绝。
+
+`http::MultipartOptions` 用于设置这类请求的限制。文件的大小和数量默认没有限制。它是 `http::RequestOptions` 的一部分，设置方法见 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 两页。

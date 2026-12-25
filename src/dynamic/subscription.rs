@@ -209,7 +209,8 @@ impl Subscription {
         if let Err(err) = collect_fields(&mut grouped_fields, &self.name, ctx, &mut HashSet::new())
         {
             streams.push(
-                futures_util::stream::once(async move { Response::from_errors(vec![err]) }).boxed(),
+                futures_util::stream::once(async move { Response::from_request_errors(vec![err]) })
+                    .boxed(),
             );
             return;
         }
@@ -337,7 +338,7 @@ impl Subscription {
 
                         Ok(())
                     })
-                    .map(|res| res.unwrap_or_else(|err| Response::from_errors(vec![err])))
+                    .map(|res| res.unwrap_or_else(|err| Response::from_request_errors(vec![err])))
                     .boxed(),
                 );
             }

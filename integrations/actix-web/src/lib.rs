@@ -1,4 +1,4 @@
-//! Async-graphql integration with Actix-web
+//! graphql-turbo integration with Actix-web
 //!
 //! Subscriptions over WebSockets need the `ws` feature.
 #![forbid(unsafe_code)]

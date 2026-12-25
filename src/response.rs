@@ -1,33 +1,93 @@
 use std::collections::BTreeMap;
 
 use graphql_turbo_value::{JsonPieces, json};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{CacheControl, Result, ServerError, Value};
 
 /// Query response
 #[non_exhaustive]
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Response {
     /// Errors
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub errors: Vec<ServerError>,
 
     /// Data of query result
-    #[serde(default)]
     pub data: Value,
 
     /// Extensions result
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub extensions: BTreeMap<String, Value>,
 
     /// Cache control value
-    #[serde(skip)]
     pub cache_control: CacheControl,
 
     /// HTTP headers
-    #[serde(skip)]
     pub http_headers: http::HeaderMap,
+
+    outcome: Outcome,
+}
+
+/// How far a request came.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// It was executed, also if that ended with an error.
+    #[default]
+    Executed,
+    /// It was refused before that.
+    Refused,
+    /// It was refused because it did not come with the method `POST`.
+    NeedsPost,
+}
+
+impl Serialize for Response {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (errors, data) = (!self.errors.is_empty(), !self.is_request_error());
+        let extensions = !self.extensions.is_empty();
+        let fields = usize::from(errors) + usize::from(data) + usize::from(extensions);
+        let mut response = serializer.serialize_struct("Response", fields)?;
+        if errors {
+            response.serialize_field("errors", &self.errors)?;
+        }
+        if data {
+            response.serialize_field("data", &self.data)?;
+        }
+        if extensions {
+            response.serialize_field("extensions", &self.extensions)?;
+        }
+        response.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Response {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields {
+            #[serde(default)]
+            errors: Vec<ServerError>,
+            // `None` only if it is not there.
+            #[serde(default, deserialize_with = "present")]
+            data: Option<Value>,
+            #[serde(default)]
+            extensions: BTreeMap<String, Value>,
+        }
+
+        fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+            Value::deserialize(deserializer).map(Some)
+        }
+
+        let fields = Fields::deserialize(deserializer)?;
+        Ok(Self {
+            outcome: if fields.data.is_none() && !fields.errors.is_empty() {
+                Outcome::Refused
+            } else {
+                Outcome::Executed
+            },
+            errors: fields.errors,
+            data: fields.data.unwrap_or_default(),
+            extensions: fields.extensions,
+            ..Default::default()
+        })
+    }
 }
 
 impl Response {
@@ -40,12 +100,61 @@ impl Response {
         }
     }
 
-    /// Create a response from some errors.
+    /// Create a response from the errors of an execution that has no data
+    /// because of them. Its `data` is `null`.
     #[must_use]
     pub fn from_errors(errors: Vec<ServerError>) -> Self {
         Self {
             errors,
             ..Default::default()
+        }
+    }
+
+    /// Create a response from the errors that a request was refused with before
+    /// it was executed, such as those of parsing and validation. It has no
+    /// `data`, as the [specification](https://spec.graphql.org/September2025/#sec-Response-Format)
+    /// wants it.
+    #[must_use]
+    pub fn from_request_errors(errors: Vec<ServerError>) -> Self {
+        Self {
+            errors,
+            outcome: Outcome::Refused,
+            ..Default::default()
+        }
+    }
+
+    /// The response to a mutation or a subscription that came with `GET`.
+    pub(crate) fn needs_post() -> Self {
+        let mut response = Self::from_request_errors(vec![ServerError::new(
+            "Only queries can be sent with the HTTP method GET.",
+            None,
+        )]);
+        response.outcome = Outcome::NeedsPost;
+        response
+            .http_headers
+            .insert(http::header::ALLOW, http::HeaderValue::from_static("POST"));
+        response
+    }
+
+    /// Whether the request was refused before it was executed. Such a response
+    /// has no `data`, not even `null`.
+    #[must_use]
+    pub fn is_request_error(&self) -> bool {
+        match self.outcome {
+            Outcome::Executed => false,
+            Outcome::Refused | Outcome::NeedsPost => {
+                !self.errors.is_empty() && self.data == Value::Null
+            }
+        }
+    }
+
+    /// The status of the HTTP response to send this with: 405 for a mutation or
+    /// a subscription that came with `GET`, and otherwise 200.
+    #[must_use]
+    pub fn http_status(&self) -> http::StatusCode {
+        match self.outcome {
+            Outcome::Executed | Outcome::Refused => http::StatusCode::OK,
+            Outcome::NeedsPost => http::StatusCode::METHOD_NOT_ALLOWED,
         }
     }
 
@@ -88,7 +197,9 @@ impl Response {
     /// Writes the response after what `out` has already.
     pub(crate) fn append_json(&self, out: &mut Vec<u8>) {
         self.start_json(out);
-        self.data.write_json(out);
+        if !self.is_request_error() {
+            self.data.write_json(out);
+        }
         self.end_json(out);
     }
 
@@ -96,6 +207,9 @@ impl Response {
     /// the answer is long, this does not copy it.
     #[must_use]
     pub fn into_json_text(mut self) -> Vec<u8> {
+        if self.is_request_error() {
+            return self.to_json();
+        }
         let (mut before, mut after) = (Vec::with_capacity(64), Vec::new());
         self.start_json(&mut before);
         self.end_json(&mut after);
@@ -119,7 +233,9 @@ impl Response {
         let mut around = Vec::new();
         self.start_json(&mut around);
         pieces.raw(&around);
-        pieces.value(&self.data);
+        if !self.is_request_error() {
+            pieces.value(&self.data);
+        }
         around.clear();
         self.end_json(&mut around);
         pieces.raw(&around);
@@ -132,12 +248,15 @@ impl Response {
         self.data.json_size_hint()
     }
 
-    /// Writes what comes before the data.
+    /// Writes what comes before the data, if there is any.
     fn start_json(&self, out: &mut Vec<u8>) {
         out.push(b'{');
         if !self.errors.is_empty() {
             out.extend_from_slice(b"\"errors\":");
             json::write_list(out, &self.errors, |out, error| error.write_json(out));
+            if self.is_request_error() {
+                return;
+            }
             out.push(b',');
         }
         out.extend_from_slice(b"\"data\":");
@@ -243,6 +362,16 @@ impl BatchResponse {
         match self {
             BatchResponse::Single(response) => response.json_size_hint(),
             BatchResponse::Batch(responses) => responses.iter().map(Response::json_size_hint).sum(),
+        }
+    }
+
+    /// The status of the HTTP response. See [`Response::http_status`].
+    #[must_use]
+    pub fn http_status(&self) -> http::StatusCode {
+        match self {
+            BatchResponse::Single(response) => response.http_status(),
+            // A list of requests only comes with `POST`.
+            BatchResponse::Batch(_) => http::StatusCode::OK,
         }
     }
 
@@ -354,17 +483,52 @@ mod tests {
         full.errors.push(error);
         let plain = Response::new(Value::Boolean(true));
 
-        for response in [&full, &plain] {
+        let refused = Response::from_request_errors(vec![ServerError::new("no", None)])
+            .extension("cost", Value::from(3));
+
+        for response in [&full, &plain, &refused] {
             assert_eq!(
                 String::from_utf8(response.to_json()).unwrap(),
                 serde_json::to_string(response).unwrap()
             );
         }
-        let batch = BatchResponse::Batch(vec![full, plain]);
+        let batch = BatchResponse::Batch(vec![full, plain, refused]);
         assert_eq!(
             String::from_utf8(batch.to_json()).unwrap(),
             serde_json::to_string(&batch).unwrap()
         );
+    }
+
+    #[test]
+    fn test_only_request_errors_have_no_data() {
+        let error = || vec![ServerError::new("no", None)];
+        for (response, json) in [
+            (
+                Response::from_errors(error()),
+                r#"{"errors":[{"message":"no"}],"data":null}"#,
+            ),
+            (
+                Response::from_request_errors(error()),
+                r#"{"errors":[{"message":"no"}]}"#,
+            ),
+            (
+                Response::from_request_errors(error()).extension("a", Value::from(1)),
+                r#"{"errors":[{"message":"no"}],"extensions":{"a":1}}"#,
+            ),
+            (
+                Response::from_request_errors(Vec::new()),
+                r#"{"data":null}"#,
+            ),
+        ] {
+            assert_eq!(String::from_utf8(response.to_json()).unwrap(), json);
+            let mut written = Vec::new();
+            response.write_json(&mut written).unwrap();
+            assert_eq!(String::from_utf8(written).unwrap(), json);
+            let read: Response = serde_json::from_str(json).unwrap();
+            assert_eq!(read.is_request_error(), response.is_request_error());
+            assert_eq!(serde_json::to_string(&read).unwrap(), json);
+            assert_eq!(String::from_utf8(response.into_json_text()).unwrap(), json);
+        }
     }
 
     #[test]

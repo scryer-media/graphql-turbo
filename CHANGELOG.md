@@ -60,6 +60,40 @@ Changes made to that work since are listed in the sections below.
   the axum and actix-web integrations do is compiled once, in this library, where
   it does not depend on the types of the crate that uses them.
 - `Schema::execute` and `Schema::execute_batch` return a `BoxFuture`.
+- The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
+  `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
+  are gone.
+- The macros find the name that a crate has for `graphql-turbo` in the arguments
+  of the compiler, no longer in its manifest. A crate that renames the dependency
+  has to change nothing. Where a language server runs the macros without these
+  arguments, they expect `graphql_turbo`: `extern crate async_graphql as
+  graphql_turbo;` in the root of the crate gives a dependency that is called
+  `async-graphql` this name as well. `crate = "path"` works as before.
+- Errors about the arguments of a macro no longer say which of several nested
+  arguments they are in. They point at it.
+
+### Features and dependencies
+
+- The `regex` validator needs the `regex` feature, which is off by default.
+- `dynamic-schema` and `graphiql` are off by default.
+- Uploads need the new `multipart` feature, which is off by default. `tempfile`
+  turns it on and is off by default as well. Without it a multipart request is
+  refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
+  answer 415.
+- The macros of `futures-util` are not built.
+- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
+  dependencies of the library any more. A few lines of code took their place.
+- The hooks of `Extension` and `CustomDirective` are plain functions that return
+  a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,
+  drop the attribute, turn `async fn resolve(&self, ctx: &ExtensionContext<'_>,
+  info: ResolveInfo<'_>, next: NextResolve<'_>) -> T` into `fn resolve<'a>(&'a
+  self, ctx: &'a ExtensionContext<'_>, info: ResolveInfo<'a>, next:
+  NextResolve<'a>) -> BoxFuture<'a, T>`, and put the body in `Box::pin(async move
+  { .. })`. `CacheStorage` takes an `async fn` without the attribute.
+- `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
+  as it is, without a future of their own around it.
+- An `ID` is made from strings, characters, integers and UUIDs. For another type
+  that implements `Display`, write `ID(value.to_string())`.
 
 ### Memory
 
@@ -87,6 +121,19 @@ Changes made to that work since are listed in the sections below.
   the number (64) of the headers of a part, and the length of its name (4 KiB).
   `max_num_files` counts files; it used to be a limit on the size of the whole
   request, and only together with `max_file_size`.
+- With `tempfile`, all files of a request are in one temporary file, which is open
+  once however many files there are and however many variables name them. Each
+  file used to be opened once, and once more for each variable.
+- An uploaded file can be read any number of times, and by several readers. With
+  `tempfile`, a file that two variables name was empty for the second reader.
+- `UploadValue` is `Clone` in place of `try_clone`, and its `size` returns a
+  `u64`, no longer a `Result`. With `tempfile`, its `content` is an `UploadFile`,
+  which implements `Read` and `Seek`, in place of a `std::fs::File`;
+  `UploadFile::new` makes one from a file.
+- `Request::uploads` holds `Arc<UploadValue>`, and `Request::set_upload` accepts
+  one as well as an `UploadValue`.
+- `MultipartOptions` limits the number of files that the `map` part names, and the
+  number of paths it has for one of them, 10,000 each.
 - In the name of a part and of a file, `%22`, `%0D` and `%0A` are read as the
   quote and the ends of a line for which browsers write them.
 - A multipart request is refused if its boundary is longer than 70 characters, if
@@ -95,10 +142,75 @@ Changes made to that work since are listed in the sections below.
   or a `Content-Disposition` other than `form-data`.
 - A request is read in one pass. Whether a body is one request or a batch is seen
   from its first byte, where all of it used to be kept in another form first.
-- A list is always a batch: the fields of a request are no longer read from a list
-  in their order, and an empty list is an error.
 - A field of a request that has no meaning must be valid JSON, but which character
   an escape or which number a literal in it stands for is not looked at.
+- A request with the HTTP method `GET` only executes queries. A mutation or a
+  subscription is answered with status 405 and `Allow: POST`.
+  `parse_query_string` sets the new `Request::queries_only` for this, and
+  `Response::http_status` and `BatchResponse::http_status` have the status.
+- A body is only read as a request if its content type is `application/json`,
+  `application/graphql-response+json` or, with the feature `multipart`,
+  `multipart/form-data`. Any other one, and none, is refused with status 415; it
+  used to be read as JSON.
+- A multipart request and a `GET` request need the header
+  `x-graphql-turbo-preflight` or `apollo-require-preflight`, or are refused with
+  status 400, as a web page of anybody could have sent them. For a `GET` request a
+  JSON content type does as well. `RequestOptions` has other names for the
+  headers, and turns the check off.
+- `http::check_request` decides this for an integration from the method and the
+  headers, and `ParseRequestError::http_status` has the status of each refusal.
+- `http::RequestOptions` is new and has the `MultipartOptions` in it.
+  `receive_body`, `receive_batch_body` and `receive_batch_json` take it.
+- A batch has at most 1,000 requests, which `RequestOptions::max_batch_size`
+  changes, and `RequestOptions::allow_batch` refuses all of them. Reading stops
+  where the limit is passed. `receive_body` and `receive_json` stop at the start of
+  a list.
+- An empty list is refused; it was a request without a query. So is a list of the
+  fields of a request.
+- A request that is refused before it is executed, for example by the validation,
+  has no `data` in its response; it was `null`. `Response::from_request_errors`
+  makes such a response, and `Response::is_request_error` tells it from others.
+  `data` stays `null` for an error of a field that takes everything with it.
+- A `Response` cannot be written as a literal any more, as it has a field that is
+  not public. `Response::new` and `Response::default` make one.
+- With `ApolloPersistedQueries`, a query is saved only after it passed the
+  validation. Its error for an unknown hash has the code
+  `PERSISTED_QUERY_NOT_FOUND`. A server without the extension answers a request
+  that only has a hash with `PERSISTED_QUERY_NOT_SUPPORTED`; it was a syntax
+  error.
+
+### WebSockets
+
+With the `graphql-transport-ws` protocol, a connection is closed with the codes
+of the protocol:
+
+- 4400 for a message that is not one of the protocol, which includes `start`,
+  `stop` and `connection_terminate` of the older one. It was 1002, or the message
+  was accepted.
+- 4401 for a `subscribe` before the connection is accepted. It was 1011.
+- 4403 if `on_connection_init` fails. It was 1002.
+- 4408 if there is no `connection_init` in time. `connection_init_timeout` is new
+  and sets the time, which is 3 seconds in the integrations.
+- 4409 for an id that is in use. The new operation used to take the place of the
+  old one.
+- 4429 for a second `connection_init`, also while the first one is not accepted
+  yet.
+
+And with both protocols:
+
+- An operation that is refused before it is executed ends with one `error`
+  message. There used to be a response in a `next` or `data` message, and a
+  `complete`. The payload is the list of the errors, and the first error with the
+  older protocol.
+- A `complete` of the client is not answered with another one. The older protocol
+  still answers `stop`.
+- With the older protocol, `keepalive_timeout` sets how often a `ka` message is
+  sent, the first one directly after the connection is accepted. It used to close
+  a connection on which the client sent nothing.
+- A callback `on_ping` that takes long does not hold back the responses.
+- A reason to close is cut off where it does not fit into the frame.
+- `ClientMessage` has the variants `Subscribe` and `Complete`; they were read as
+  `Start` and `Stop`.
 
 ### JSON
 
@@ -146,26 +258,6 @@ What a crate that uses the library has to change:
 - `graphql-turbo-axum` enables only the feature `ws` of axum. An application
   enables the others it needs, such as `http1`, `tokio` and `json`, itself.
 - `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
-- The `regex` validator needs the `regex` feature, which is off by default.
-- `dynamic-schema` and `graphiql` are off by default.
-- Uploads need the new `multipart` feature, which is off by default. `tempfile`
-  turns it on and is off by default as well. Without it a multipart request is
-  refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
-  answer 415.
-- The macros of `futures-util` are not built.
-- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
-  dependencies of the library any more. A few lines of code took their place.
-- The hooks of `Extension` and `CustomDirective` are plain functions that return
-  a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,
-  drop the attribute, turn `async fn resolve(&self, ctx: &ExtensionContext<'_>,
-  info: ResolveInfo<'_>, next: NextResolve<'_>) -> T` into `fn resolve<'a>(&'a
-  self, ctx: &'a ExtensionContext<'_>, info: ResolveInfo<'a>, next:
-  NextResolve<'a>) -> BoxFuture<'a, T>`, and put the body in `Box::pin(async move
-  { .. })`. `CacheStorage` takes an `async fn` without the attribute.
-- `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
-  as it is, without a future of their own around it.
-- An `ID` is made from strings, characters, integers and UUIDs. For another type
-  that implements `Display`, write `ID(value.to_string())`.
 
 ### Behaviour
 
@@ -253,6 +345,20 @@ Documents that are read differently:
 - Subscriptions over WebSockets need the new `ws` feature of the axum and
   actix-web integrations, which is off by default. The multipart subscriptions
   over HTTP do not.
+- The actix-web integration answers a `GET` request that it cannot read with
+  status 400; it used to be 500.
+- The body of a rejected request is the text of the error in both integrations.
+  With axum it was the `Debug` form of `ParseRequestError`, and it was empty for a
+  request that is too large.
+- `RequestOptions` are set in axum with the layer `axum::Extension(options)` or
+  with `GraphQL::options`, and in actix-web with `app_data`. In actix-web they
+  replace `MultipartOptions`, which has no effect in `app_data` any more.
+- A method other than `GET` and `POST` is answered with status 405 and `Allow:
+  GET, POST`. The axum integration used to read a request of any other method.
+- `GraphQLSubscription` and `GraphQLWebSocket` close a connection that is not
+  initialised in 3 seconds. `connection_init_timeout` changes this.
+- `parse_query_string` fails with `ParseRequestError::InvalidRequest` for
+  `variables` or `extensions` that are not valid JSON; it used to be `Io`.
 - The fork supports axum and actix-web.
 - `async-graphql-poem`, `async-graphql-rocket` and `async-graphql-warp` are
   removed; they are not carried by the fork.

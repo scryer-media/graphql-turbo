@@ -27,7 +27,9 @@ impl IntoResponse for GraphQLResponse {
     fn into_response(self) -> Response {
         let cache_control = self.0.is_ok().then(|| self.0.cache_control().value());
         let headers = self.0.http_headers();
+        let status = self.0.http_status();
         let mut resp = Response::new(Body::from(self.0.into_json_text()));
+        *resp.status_mut() = status;
         resp.headers_mut().insert(
             http::header::CONTENT_TYPE,
             HeaderValue::from_static("application/graphql-response+json"),

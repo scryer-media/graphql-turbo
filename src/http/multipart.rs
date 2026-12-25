@@ -1,20 +1,28 @@
-use std::collections::HashMap;
+#[cfg(feature = "tempfile")]
+use std::io;
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use graphql_turbo_value::json;
+use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
-use super::{MultipartOptions, multipart_reader::MultipartReader};
-use crate::{BatchRequest, ParseRequestError, UploadValue};
+use super::{MultipartOptions, RequestOptions, multipart_reader::MultipartReader};
+#[cfg(feature = "tempfile")]
+use crate::types::{FILE_BUFFER, UploadFile};
+use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue};
 
 pub(super) async fn receive_batch_multipart(
     body: super::DynBody<'_>,
     boundary: &str,
-    opts: MultipartOptions,
+    request_opts: &RequestOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
+    let opts = request_opts.multipart;
     let mut multipart = MultipartReader::new(body, boundary, opts)?;
 
     let mut request = None;
     let mut map = None;
     let mut files = Vec::new();
+    #[cfg(feature = "tempfile")]
+    let mut contents: Option<Contents> = None;
 
     while let Some(part) = multipart.next_part().await? {
         match part.name.as_deref() {
@@ -28,14 +36,11 @@ pub(super) async fn receive_batch_multipart(
                     ));
                 }
                 let body = multipart.content().await?;
-                request = Some(super::parse_batch(&body)?);
+                request = Some(super::parse_batch(&body, request_opts)?);
             }
             Some("map") => {
                 let body = multipart.content().await?;
-                map = Some(
-                    json::from_slice::<HashMap<String, Vec<String>>>(&body)
-                        .map_err(|e| ParseRequestError::InvalidFilesMap(Box::new(e)))?,
-                );
+                map = Some(read_map(&body, &opts)?);
             }
             _ => {
                 if let (Some(name), Some(filename)) = (part.name, part.filename) {
@@ -46,17 +51,15 @@ pub(super) async fn receive_batch_multipart(
 
                     #[cfg(feature = "tempfile")]
                     let content = {
-                        use std::io::SeekFrom;
-
-                        use blocking::Unblock;
-                        use futures_util::{AsyncSeekExt, AsyncWriteExt};
-
-                        let mut file = Unblock::new(tempfile::tempfile()?);
+                        let contents = match &mut contents {
+                            Some(contents) => contents,
+                            None => contents.insert(Contents::new().await?),
+                        };
+                        let start = contents.len;
                         while let Some(chunk) = multipart.chunk().await? {
-                            file.write_all(chunk).await?;
+                            contents.write(chunk).await?;
                         }
-                        file.seek(SeekFrom::Start(0)).await?;
-                        file.into_inner().await
+                        (start, contents.len - start)
                     };
 
                     #[cfg(not(feature = "tempfile"))]
@@ -70,19 +73,30 @@ pub(super) async fn receive_batch_multipart(
 
     let mut request: BatchRequest = request.ok_or(ParseRequestError::MissingOperatorsPart)?;
     let map = map.as_mut().ok_or(ParseRequestError::MissingMapPart)?;
+    #[cfg(feature = "tempfile")]
+    let contents = match contents {
+        Some(contents) => Some(contents.finish().await?),
+        None => None,
+    };
 
-    for (name, filename, content_type, file) in files {
+    for (name, filename, content_type, content) in files {
         if let Some(var_paths) = map.remove(&name) {
-            let upload = UploadValue {
+            #[cfg(feature = "tempfile")]
+            let content = {
+                let Some(contents) = &contents else { continue };
+                let (start, len) = content;
+                UploadFile::part(contents.clone(), start, len)
+            };
+            let upload = Arc::new(UploadValue {
                 filename,
                 content_type,
-                content: file,
-            };
+                content,
+            });
 
             for var_path in var_paths {
                 match &mut request {
                     BatchRequest::Single(request) => {
-                        request.set_upload(&var_path, upload.try_clone()?);
+                        request.set_upload(&var_path, upload.clone());
                     }
                     BatchRequest::Batch(requests) => {
                         let mut s = var_path.splitn(2, '.');
@@ -92,7 +106,7 @@ pub(super) async fn receive_batch_multipart(
                         if let (Some(idx), Some(path)) = (idx, path)
                             && let Some(request) = requests.get_mut(idx)
                         {
-                            request.set_upload(path, upload.try_clone()?);
+                            request.set_upload(path, upload.clone());
                         }
                     }
                 }
@@ -105,4 +119,119 @@ pub(super) async fn receive_batch_multipart(
     }
 
     Ok(request)
+}
+
+/// The temporary file that all files of a request are in, one after the other.
+#[cfg(feature = "tempfile")]
+struct Contents {
+    file: blocking::Unblock<std::fs::File>,
+    len: u64,
+}
+
+#[cfg(feature = "tempfile")]
+impl Contents {
+    async fn new() -> io::Result<Self> {
+        let file = blocking::unblock(tempfile::tempfile).await?;
+        Ok(Self {
+            file: blocking::Unblock::with_capacity(FILE_BUFFER, file),
+            len: 0,
+        })
+    }
+
+    async fn write(&mut self, chunk: &[u8]) -> io::Result<()> {
+        futures_util::AsyncWriteExt::write_all(&mut self.file, chunk).await?;
+        self.len += chunk.len() as u64;
+        Ok(())
+    }
+
+    /// Waits until everything is written.
+    async fn finish(mut self) -> io::Result<Arc<std::fs::File>> {
+        futures_util::AsyncWriteExt::flush(&mut self.file).await?;
+        Ok(Arc::new(self.file.into_inner().await))
+    }
+}
+
+/// The paths of the variables for each file, by the name of its part.
+type FilesMap = HashMap<String, Vec<String>>;
+
+fn read_map(body: &[u8], opts: &MultipartOptions) -> Result<FilesMap, ParseRequestError> {
+    let body =
+        std::str::from_utf8(body).map_err(|e| ParseRequestError::InvalidFilesMap(Box::new(e)))?;
+    // The error of a visitor is one of the JSON library, which has no place for
+    // the limit.
+    let mut past = None;
+    let entries = Entries {
+        opts,
+        past: &mut past,
+    };
+    json::from_str_with(body, entries).map_err(|e| match past {
+        Some(limit) => limit.into(),
+        None => ParseRequestError::InvalidFilesMap(Box::new(e)),
+    })
+}
+
+/// Reads the map, and stops at its limits.
+struct Entries<'a> {
+    opts: &'a MultipartOptions,
+    past: &'a mut Option<MultipartError>,
+}
+
+impl<'de> Visitor<'de> for Entries<'_> {
+    type Value = FilesMap;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the paths of each file")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<FilesMap, A::Error> {
+        let mut map = FilesMap::new();
+        // A name that is there again counts as well.
+        let mut read = 0;
+        while let Some(name) = access.next_key()? {
+            if read == self.opts.max_num_map_entries {
+                *self.past = Some(MultipartError::TooManyMapEntries);
+                return Err(A::Error::custom(""));
+            }
+            read += 1;
+            let paths = access.next_value_seed(Paths {
+                max: self.opts.max_num_map_paths,
+                past: self.past,
+            })?;
+            map.insert(name, paths);
+        }
+        Ok(map)
+    }
+}
+
+struct Paths<'a> {
+    max: usize,
+    past: &'a mut Option<MultipartError>,
+}
+
+impl<'de> DeserializeSeed<'de> for Paths<'_> {
+    type Value = Vec<String>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Vec<String>, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Paths<'_> {
+    type Value = Vec<String>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a list of paths")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut access: A) -> Result<Vec<String>, A::Error> {
+        let mut paths = Vec::new();
+        while let Some(path) = access.next_element()? {
+            if paths.len() == self.max {
+                *self.past = Some(MultipartError::TooManyMapPaths);
+                return Err(A::Error::custom(""));
+            }
+            paths.push(path);
+        }
+        Ok(paths)
+    }
 }

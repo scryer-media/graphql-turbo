@@ -418,7 +418,7 @@ pub fn generate(
                     );
                     let stream = #crate_name::futures_util::StreamExt::map(stream, |res| match res {
                         ::std::result::Result::Ok(resp) => resp,
-                        ::std::result::Result::Err(err) => #crate_name::Response::from_errors(::std::vec![err]),
+                        ::std::result::Result::Err(err) => #crate_name::Response::from_request_errors(::std::vec![err]),
                     });
                     return ::std::option::Option::Some(::std::boxed::Box::pin(stream));
                 }

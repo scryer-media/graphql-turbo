@@ -2,16 +2,18 @@ use std::marker::PhantomData;
 
 use axum::{
     extract::{FromRequest, Request},
-    http::{self, Method},
+    http,
     response::IntoResponse,
 };
 use graphql_turbo::{
     BatchRequest, ParseRequestError,
     futures_util::{TryStreamExt, future::BoxFuture},
-    http::{MultipartOptions, parse_query_string, receive_batch_body},
+    http::{RequestOptions, RequestSource, check_request, parse_query_string, receive_batch_body},
 };
 
 /// Extractor for GraphQL request.
+///
+/// The [`RequestOptions`] come from the layer `axum::Extension(options)`.
 pub struct GraphQLRequest<R = rejection::GraphQLRejection>(
     pub graphql_turbo::Request,
     PhantomData<R>,
@@ -28,9 +30,7 @@ impl<R> GraphQLRequest<R> {
 /// Rejection response types.
 pub mod rejection {
     use axum::{
-        body::Body,
-        http,
-        http::StatusCode,
+        http::header,
         response::{IntoResponse, Response},
     };
     use graphql_turbo::ParseRequestError;
@@ -40,20 +40,14 @@ pub mod rejection {
 
     impl IntoResponse for GraphQLRejection {
         fn into_response(self) -> Response {
-            match self.0 {
-                ParseRequestError::PayloadTooLarge => http::Response::builder()
-                    .status(StatusCode::PAYLOAD_TOO_LARGE)
-                    .body(Body::empty())
-                    .unwrap(),
-                err @ ParseRequestError::UnsupportedMultipart => http::Response::builder()
-                    .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
-                    .body(Body::from(err.to_string()))
-                    .unwrap(),
-                bad_request => http::Response::builder()
-                    .status(StatusCode::BAD_REQUEST)
-                    .body(Body::from(format!("{:?}", bad_request)))
-                    .unwrap(),
+            let mut response = (self.0.http_status(), self.0.to_string()).into_response();
+            if matches!(self.0, ParseRequestError::UnsupportedMethod) {
+                response.headers_mut().insert(
+                    header::ALLOW,
+                    header::HeaderValue::from_static(ParseRequestError::ALLOWED_METHODS),
+                );
             }
+            response
         }
     }
 
@@ -72,14 +66,17 @@ where
     type Rejection = R;
 
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
+        let options = options(&req).allow_batch(false);
         Ok(GraphQLRequest(
-            read_batch(req).await?.into_single()?,
+            read_batch(req, options).await?.into_single()?,
             PhantomData,
         ))
     }
 }
 
 /// Extractor for GraphQL batch request.
+///
+/// The [`RequestOptions`] come from the layer `axum::Extension(options)`.
 pub struct GraphQLBatchRequest<R = rejection::GraphQLRejection>(pub BatchRequest, PhantomData<R>);
 
 impl<R> GraphQLBatchRequest<R> {
@@ -98,39 +95,137 @@ where
     type Rejection = R;
 
     async fn from_request(req: Request, _state: &S) -> Result<Self, Self::Rejection> {
-        Ok(Self(read_batch(req).await?, PhantomData))
+        let options = options(&req);
+        Ok(Self(read_batch(req, options).await?, PhantomData))
     }
+}
+
+/// The options that a layer put into the request.
+pub(crate) fn options(req: &Request) -> RequestOptions {
+    req.extensions()
+        .get::<RequestOptions>()
+        .cloned()
+        .unwrap_or_default()
 }
 
 pub(crate) fn read_batch(
     req: Request,
+    options: RequestOptions,
 ) -> BoxFuture<'static, Result<BatchRequest, ParseRequestError>> {
     Box::pin(async move {
-        if req.method() == Method::GET {
-            parse_query_string(req.uri().query().unwrap_or_default())
-                .map(BatchRequest::Single)
-                .map_err(|err| {
-                    ParseRequestError::Io(std::io::Error::other(format!(
-                        "failed to parse graphql request from uri query: {}",
-                        err
-                    )))
-                })
-        } else {
-            let content_type = req
-                .headers()
-                .get(http::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .map(ToString::to_string);
-            let body_stream = req
-                .into_body()
-                .into_data_stream()
-                .map_err(|err| std::io::Error::other(err.to_string()));
-            receive_batch_body(
-                content_type,
-                body_stream.into_async_read(),
-                MultipartOptions::default(),
-            )
-            .await
+        let headers = req.headers();
+        let content_type = headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
+        let has_header = |name: &str| headers.get(name).is_some_and(|value| !value.is_empty());
+        match check_request(req.method().as_str(), content_type, &has_header, &options)? {
+            RequestSource::QueryString => {
+                parse_query_string(req.uri().query().unwrap_or_default()).map(BatchRequest::Single)
+            }
+            RequestSource::Body => {
+                let content_type = content_type.map(ToString::to_string);
+                let body_stream = req
+                    .into_body()
+                    .into_data_stream()
+                    .map_err(|err| std::io::Error::other(err.to_string()));
+                receive_batch_body(content_type, body_stream.into_async_read(), options).await
+            }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::{Body, to_bytes};
+    use graphql_turbo::futures_util::FutureExt;
+
+    use super::*;
+
+    fn rejection(request: Request) -> axum::response::Response {
+        let extracted = <GraphQLRequest>::from_request(request, &()).now_or_never();
+        extracted.unwrap().err().unwrap().into_response()
+    }
+
+    fn post(body: &'static str, options: RequestOptions) -> Request {
+        Request::post("/")
+            .header("content-type", "application/json")
+            .extension(options)
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    #[test]
+    fn test_batches() {
+        let batch = |max, body| {
+            let options = RequestOptions::default().max_batch_size(max);
+            <GraphQLBatchRequest>::from_request(post(body, options), &())
+                .now_or_never()
+                .unwrap()
+                .map_err(|err| err.into_response().status())
+        };
+        const TWO: &str = r#"[{"query":"{ a }"},{"query":"{ b }"}]"#;
+        assert_eq!(batch(2, TWO).ok().unwrap().0.iter().count(), 2);
+        assert_eq!(batch(1, TWO).err().unwrap(), 400);
+
+        // A single request is not found out after reading all of them.
+        let response = rejection(post(r#"[{"query":"{ a }"},"#, RequestOptions::default()));
+        let body = to_bytes(response.into_body(), usize::MAX).now_or_never();
+        assert_eq!(
+            body.unwrap().unwrap(),
+            ParseRequestError::UnsupportedBatch.to_string().as_bytes()
+        );
+    }
+
+    #[test]
+    fn test_rejections() {
+        for (request, status, message) in [
+            (
+                Request::get("/?variables=%7Bhunter2").header("x-graphql-turbo-preflight", "1"),
+                400,
+                "Invalid request: the parameter `variables` is invalid: ",
+            ),
+            (
+                Request::get("/?query=hunter2"),
+                400,
+                "This request could come from any web page.",
+            ),
+            (
+                Request::post("/").header("content-type", "application/json"),
+                400,
+                "Invalid request: ",
+            ),
+            (Request::post("/"), 415, "The content type has to be "),
+            (
+                Request::post("/").header("content-type", "text/plain"),
+                415,
+                "The content type has to be ",
+            ),
+            (Request::put("/"), 405, "GraphQL only supports "),
+        ] {
+            let request = request.body(Body::from("{hunter2")).unwrap();
+            let response = rejection(request);
+            assert_eq!(response.status(), status);
+            assert_eq!(
+                response
+                    .headers()
+                    .get("allow")
+                    .map(|value| value.as_bytes()),
+                (status == 405).then_some(&b"GET, POST"[..])
+            );
+            let body = to_bytes(response.into_body(), usize::MAX).now_or_never();
+            let body = String::from_utf8(body.unwrap().unwrap().to_vec()).unwrap();
+            assert!(body.starts_with(message), "{body}");
+            for wrong in ["hunter2", "InvalidRequest", "{"] {
+                assert!(!body.contains(wrong), "{body}");
+            }
+        }
+
+        for (err, status) in [
+            (ParseRequestError::PayloadTooLarge, 413),
+            (ParseRequestError::UnsupportedMultipart, 415),
+        ] {
+            let response = rejection::GraphQLRejection(err).into_response();
+            assert_eq!(response.status(), status);
+        }
+    }
 }
