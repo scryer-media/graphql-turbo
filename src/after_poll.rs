@@ -57,8 +57,10 @@ pub(crate) fn poll<T>(poll: impl FnOnce() -> T) -> T {
 #[cold]
 fn act_all() {
     for act in LIST.take() {
-        // After a panic nobody waits for it.
-        if !std::thread::panicking() {
+        if std::thread::panicking() {
+            // Another request may wait for it, and a second panic would end the process.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| act.act()));
+        } else {
             act.act();
         }
     }

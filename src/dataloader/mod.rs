@@ -401,6 +401,9 @@ struct SlotState {
     index: Index,
     /// See [`AnswerState::waiting`]. As long as `keys`.
     waiting: Vec<u32>,
+    /// Whether something will load the next batch. After a panic in a method of a key
+    /// or a value there may be keys that nothing loads yet.
+    scheduled: bool,
     hasher: HashState,
     answer: Option<Arc<Answer>>,
     running: Vec<Running>,
@@ -426,6 +429,7 @@ impl Slot {
                 keys: loader.no_keys(0),
                 index: Index::default(),
                 waiting: Vec::new(),
+                scheduled: false,
                 hasher: Default::default(),
                 answer: None,
                 running: Vec::new(),
@@ -478,24 +482,26 @@ impl SlotState {
                 return ((answer.clone(), in_list(at)), false);
             }
         }
-        let answer = self.answer.get_or_insert_default();
         let at = if let Some(at) = self.index.find(hash, key, &*self.keys) {
             if let Some(waiting) = self.waiting.get_mut(at) {
                 *waiting = waiting.saturating_add(1);
             }
             at
         } else {
-            let at = self.waiting.len();
-            self.index.add(hash, at);
-            self.waiting.push(1);
+            // This clones the key. If that panics, nothing has changed.
             key.push_to(&mut *self.keys);
+            let at = self.waiting.len();
+            self.waiting.push(1);
+            self.index.add(hash, at);
             at
         };
+        let answer = self.answer.get_or_insert_default();
         ((answer.clone(), in_list(at)), true)
     }
 
     /// The answer of the next batch, with its keys, if there are any.
     fn take(&mut self, loader: &dyn LoadKeys) -> Option<Arc<Answer>> {
+        self.scheduled = false;
         let answer = self.answer.take()?;
         // The next batch often is as large, and a short list grows many times.
         let room = self.waiting.len().min(64);
@@ -728,13 +734,7 @@ impl Schedule {
     }
 
     /// Loads the batch if it is full, or schedules that when it is new.
-    fn start(
-        &self,
-        slot: &Arc<Slot>,
-        state: MutexGuard<'_, SlotState>,
-        first_of_batch: bool,
-        disable_cache: bool,
-    ) {
+    fn start(&self, slot: &Arc<Slot>, mut state: MutexGuard<'_, SlotState>, disable_cache: bool) {
         if state.waiting.len() >= self.max_batch_size {
             let Some(loading) = slot.start(state) else {
                 return;
@@ -743,7 +743,7 @@ impl Schedule {
             #[cfg(feature = "tracing")]
             let task = traced(task, info_span!("immediate_load"));
             self.spawn(task);
-        } else if first_of_batch {
+        } else if !std::mem::replace(&mut state.scheduled, true) {
             let scheduled = Scheduled {
                 slot: slot.clone(),
                 answer: state.answer.clone(),
@@ -783,10 +783,9 @@ impl Schedule {
         key: &dyn Key,
         disable_cache: bool,
     ) -> Place {
-        let first_of_batch = state.waiting.is_empty();
         let (place, added) = state.ask(key, slot.share);
         if added {
-            self.start(slot, state, first_of_batch, disable_cache);
+            self.start(slot, state, disable_cache);
         }
         place
     }
@@ -807,7 +806,6 @@ impl Schedule {
             waker_at: u32::MAX,
         };
         let has_cache = state.cache.is_some();
-        let first_of_batch = state.waiting.is_empty();
         let mut any_added = false;
         for (at, key) in keys.enumerate() {
             if has_cache && cached(&mut state, at) {
@@ -819,7 +817,7 @@ impl Schedule {
             any_added |= added;
         }
         if any_added {
-            self.start(slot, state, first_of_batch, disable_cache);
+            self.start(slot, state, disable_cache);
         }
         asked
     }
@@ -934,6 +932,10 @@ where
 /// A resolver that waits for something else before it asks the loader is in a later
 /// batch: that of all resolvers that go on in the same poll of the request. To
 /// collect such keys for a time, set a [`delay`](DataLoader::delay).
+///
+/// A resolver must not block its thread until the loader answers, as with a `block_on`
+/// in it: the poll of the request then never ends, and nothing is loaded. With a
+/// [`delay`](DataLoader::delay) and a runtime of several threads that is possible.
 ///
 /// What is asked for outside of the resolvers of a schema, as in a task of its own,
 /// waits a millisecond for more keys, or for the `delay`.

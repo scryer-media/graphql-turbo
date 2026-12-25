@@ -16,7 +16,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     task::Poll,
 };
@@ -487,9 +487,9 @@ pub struct NextResolve<'a> {
     index: usize,
     /// The extension before `chain`, which this is given to.
     current: Option<&'a dyn Extension>,
-    pass_through: &'a AtomicU64,
+    pass_through: &'a AtomicU32,
     /// Bit `i` is set if extension `i` does not want the field.
-    unwanted: u64,
+    unwanted: u32,
 }
 
 impl<'a> NextResolve<'a> {
@@ -501,7 +501,7 @@ impl<'a> NextResolve<'a> {
     /// Then nothing is known about what the wrapper does.
     fn mark_pass_through(&self, caller: TypeId) {
         if self.current.map(Extension::extension_type) == Some(caller)
-            && let Some(bit) = self.index.checked_sub(1).filter(|bit| *bit < 64)
+            && let Some(bit) = self.index.checked_sub(1).filter(|bit| *bit < 32)
         {
             self.pass_through.fetch_or(1 << bit, Ordering::Relaxed);
         }
@@ -519,7 +519,7 @@ impl<'a> NextResolve<'a> {
         let known = self.pass_through.load(Ordering::Relaxed) | self.unwanted;
         let (mut chain, mut index) = (self.chain, self.index);
         // What would only call the next one is left out.
-        while index < 64
+        while index < 32
             && known & (1 << index) != 0
             && let Some((_, next)) = chain.split_first()
         {
@@ -709,10 +709,10 @@ pub struct Extensions {
     /// Bit `i` is set if extension `i` has nothing to do for a field, or once it is
     /// seen to use the default [`Extension::resolve`]. When every extension does, fields and list items
     /// skip the per-field hooks, which would only pass each one straight through.
-    pass_through_resolve: AtomicU64,
+    pass_through_resolve: AtomicU32,
     /// Bit `i` is set if the extension of factory `i` of the schema is there. They
     /// are in the order of the factories.
-    present: u64,
+    present: u32,
     schema_env: SchemaEnv,
     session_data: SharedData,
     query_data: Option<SharedData>,
@@ -723,7 +723,7 @@ impl Clone for Extensions {
         Extensions {
             extensions: self.extensions.clone(),
             // The clone holds the same extension instances.
-            pass_through_resolve: AtomicU64::new(self.pass_through_resolve.load(Ordering::Relaxed)),
+            pass_through_resolve: AtomicU32::new(self.pass_through_resolve.load(Ordering::Relaxed)),
             present: self.present,
             schema_env: self.schema_env.clone(),
             session_data: self.session_data.clone(),
@@ -745,19 +745,19 @@ impl Extensions {
         let mut extensions = Vec::with_capacity(factories.len());
         for (idx, factory) in factories.iter().enumerate() {
             if factory.is_enabled() {
-                present |= 1_u64.checked_shl(idx as u32).unwrap_or(0);
+                present |= 1_u32.checked_shl(idx as u32).unwrap_or(0);
                 extensions.push(factory.create());
             }
         }
         let pass_through = extensions
             .iter()
-            .take(64)
+            .take(32)
             .enumerate()
             .filter(|(_, extension)| !extension.has_resolve())
             .fold(0, |bits, (idx, _)| bits | 1 << idx);
         Extensions {
             extensions: extensions.into_boxed_slice(),
-            pass_through_resolve: AtomicU64::new(pass_through),
+            pass_through_resolve: AtomicU32::new(pass_through),
             present,
             schema_env,
             session_data,
@@ -777,8 +777,8 @@ impl Extensions {
     pub(crate) fn has_resolve_hooks(&self) -> bool {
         match self.extensions.len() {
             0 => false,
-            len @ 1..=63 => self.pass_through_resolve.load(Ordering::Relaxed) != (1 << len) - 1,
-            64 => self.pass_through_resolve.load(Ordering::Relaxed) != u64::MAX,
+            len @ 1..=31 => self.pass_through_resolve.load(Ordering::Relaxed) != (1 << len) - 1,
+            32 => self.pass_through_resolve.load(Ordering::Relaxed) != u32::MAX,
             _ => true,
         }
     }
@@ -921,8 +921,7 @@ impl Extensions {
         &self,
         known: &AtomicU64,
         field: impl FnOnce() -> Option<FieldInfo<'f>>,
-    ) -> u64 {
-        const KEPT: u64 = u32::MAX as u64;
+    ) -> u32 {
         let done = self.pass_through_resolve.load(Ordering::Relaxed);
         let places = || {
             let present = (0..32_u32).filter(|place| self.present & (1 << place) != 0);
@@ -930,9 +929,10 @@ impl Extensions {
         };
         let mut answers = known.load(Ordering::Relaxed);
         // With all of the factories there, the place of an extension is its number.
-        let all = self.present & self.present.wrapping_add(1) == 0 && self.present <= KEPT;
-        if all && (answers >> 32 | done) & self.present == self.present {
-            return answers & self.present;
+        let all = self.present & self.present.wrapping_add(1) == 0;
+        let asked = (answers >> 32) as u32;
+        if all && (asked | done) & self.present == self.present {
+            return answers as u32 & self.present;
         }
         let missing = |answers: u64, at: usize, place: u32| {
             done & (1 << at) == 0 && answers & (1 << (place + 32)) == 0
@@ -950,7 +950,7 @@ impl Extensions {
             known.fetch_or(answers, Ordering::Relaxed);
         }
         places().fold(0, |unwanted, (at, (_, place))| {
-            unwanted | (answers >> place & 1) << at
+            unwanted | ((answers >> place & 1) as u32) << at
         })
     }
 
@@ -977,7 +977,7 @@ impl Extensions {
     /// Resolves a field through the extensions but the `unwanted` ones.
     pub(crate) async fn resolve_unless(
         &self,
-        unwanted: u64,
+        unwanted: u32,
         info: ResolveInfo<'_>,
         resolve_fut: ResolveFut<'_>,
     ) -> ServerResult<Option<Value>> {

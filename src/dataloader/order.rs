@@ -12,6 +12,10 @@ use crate::hash::HashMap;
 /// If there are more values for one key, it has the last of them. One for something
 /// that is not among the keys is dropped.
 ///
+/// A loader is never asked for a key twice. If `keys` has one more than once, its value
+/// is at the first place, and `None` at the others. Only if all values come in the order
+/// of the keys, with one for each time that the key is there, does each keep its place.
+///
 /// ```rust
 /// use std::collections::HashMap;
 ///
@@ -32,6 +36,7 @@ where
     let mut places = Places {
         keys,
         next: 0,
+        may_repeat: false,
         table: None,
     };
     for (key, value) in values {
@@ -47,7 +52,10 @@ struct Places<'a, K> {
     keys: &'a [K],
     /// The place after the last one that was found.
     next: usize,
-    /// All of them, once a key was not the next.
+    /// Whether a key may be there again before `next`. As long as every key was the
+    /// next one, it is not: then there is a value for all of the places before.
+    may_repeat: bool,
+    /// The first places of all of them, once a key was not the next.
     table: Option<HashMap<&'a K, usize>>,
 }
 
@@ -56,13 +64,22 @@ impl<K: Hash + Eq> Places<'_, K> {
         /// How many keys are compared before they are hashed.
         const FEW: usize = 8;
 
-        let at = if self.keys.get(self.next) == Some(key) {
+        let at = if !self.may_repeat && self.keys.get(self.next) == Some(key) {
             self.next
         } else if self.keys.len() <= FEW {
+            self.may_repeat = true;
             self.keys.iter().position(|it| it == key)?
         } else {
-            let all = || self.keys.iter().zip(0..).collect();
-            *self.table.get_or_insert_with(all).get(key)?
+            let keys = self.keys;
+            let table = self.table.get_or_insert_with(|| {
+                let mut table = HashMap::with_capacity_and_hasher(keys.len(), Default::default());
+                for (at, key) in keys.iter().enumerate() {
+                    table.entry(key).or_insert(at);
+                }
+                table
+            });
+            self.may_repeat = table.len() < keys.len();
+            *table.get(key)?
         };
         self.next = at + 1;
         Some(at)
@@ -100,5 +117,25 @@ mod tests {
     #[test]
     fn the_last_value_of_a_key_is_the_one() {
         assert_eq!(in_order(&[1, 2], [(1, 'a'), (1, 'b')]), [Some('b'), None]);
+    }
+
+    #[test]
+    fn a_key_that_is_there_twice_has_its_value_at_the_first_place() {
+        for len in [3, 8, 9, 100_usize] {
+            // All of the second half are there before.
+            let half = len.div_ceil(2);
+            let keys: Vec<_> = (0..len).map(|at| at % half).collect();
+            let expected: Vec<_> = (0..len).map(|at| (at < half).then_some(at)).collect();
+            let pairs = |numbers: Vec<usize>| numbers.into_iter().map(|n| (n, n));
+            assert_eq!(in_order(&keys, pairs((0..half).collect())), expected);
+            assert_eq!(in_order(&keys, pairs((0..half).rev().collect())), expected);
+            // The key after the last one of the first half is there again.
+            let turned = (1..half).chain([0]).collect();
+            assert_eq!(in_order(&keys, pairs(turned)), expected, "{len}");
+
+            let each = keys.iter().zip(0..).map(|(key, n)| (*key, n));
+            let all: Vec<_> = (0..len).map(Some).collect();
+            assert_eq!(in_order(&keys, each), all);
+        }
     }
 }

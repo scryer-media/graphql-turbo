@@ -132,6 +132,8 @@ DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default())
     .delay(Duration::from_millis(1))
 ```
 
+Resolver 不能阻塞线程来等待加载器（例如在其中调用 `block_on`）：这样请求的轮询永远不会结束，也就不会加载任何内容。设置延迟并使用多线程运行时，仍然可以这样做。
+
 在请求之外（例如单独的任务中）使用时，如果没有设置延迟，则等待一毫秒；使用 `without_delay()` 时不等待。
 
 ## 错误

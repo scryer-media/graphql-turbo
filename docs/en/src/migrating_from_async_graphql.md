@@ -1069,7 +1069,7 @@ let users: graphql_turbo::hash::HashMap<u64, User> = loader.load_many(ids).await
 
 ### DataLoader delay
 
-In a request, a loader no longer waits for a millisecond. It loads once the resolvers of all fields that are there have asked, so a query of three levels takes three milliseconds less. A resolver that waits for something else before it loads is now in a later batch, also if that takes less than a millisecond, and requests that happen to run at the same time have batches of their own. If that makes more batches than before, set the delay that was the default:
+In a request, a loader no longer waits for a millisecond. It loads once the resolvers of all fields that are there have asked, so a query of three levels takes three milliseconds less. A resolver that waits for something else before it loads is now in a later batch, also if that takes less than a millisecond, and requests that happen to run at the same time have batches of their own. A resolver must not block its thread until the loader answers, as with a `block_on` in it. The poll of the request then never ends, and nothing is loaded. With a delay and a runtime of several threads it still works. If that makes more batches than before, set the delay that was the default:
 
 Before:
 

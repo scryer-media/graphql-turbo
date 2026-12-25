@@ -142,6 +142,8 @@ DataLoader::new(UserNameLoader, TokioSpawner::current(), TokioTimer::default())
     .delay(Duration::from_millis(1))
 ```
 
+A resolver must not block its thread until the loader answers, as with a `block_on` in it. The poll of the request then never ends, and nothing is loaded. With a delay and a runtime of several threads it still works.
+
 What is asked for outside of a request, as in a task of its own, waits for a millisecond if no delay is set, and for no time after `without_delay()`.
 
 ## Errors
