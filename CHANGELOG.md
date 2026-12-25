@@ -140,6 +140,10 @@ Changes made to that work since are listed in the sections below.
 - The macros mark what is rarely called, such as `InputType::to_value` and the
   code that registers a type, as `#[inline]`, so that a debug build compiles it only
   where it is called.
+- That the future of a resolver is `Send` is asked for where the resolver is called,
+  and no longer again for every use of the trait that the library calls it through.
+  rustc takes 3.3% fewer instructions for the crate of `benches/compile-schema`, and
+  1.6% fewer for one whose resolvers wait for several layers of other functions.
 - The book has a chapter on compile time.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,

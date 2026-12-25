@@ -411,7 +411,11 @@ type Outcome<'a> = Result<Returned<'a>, Error>;
 ///
 /// Every resolver's future is one, so that no other future has to be made
 /// around it, with its own code. `Kind` tells the blanket implementations apart.
-pub(super) trait Wait<'a, Kind>: Send {
+///
+/// That it is `Send` is asked for once, where the resolver is called, and not
+/// here: the compiler would go through all that is in the future again for every
+/// use of an implementation.
+pub(super) trait Wait<'a, Kind> {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>>;
 }
 
@@ -423,7 +427,7 @@ pub(super) enum Fallible {}
 impl<'a, T, F> Wait<'a, Sure> for F
 where
     T: OutputType + 'a,
-    F: Future<Output = T> + Send,
+    F: Future<Output = T>,
 {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>> {
         polled(self.poll(cx))
@@ -434,7 +438,7 @@ impl<'a, T, E, F> Wait<'a, Fallible> for F
 where
     T: OutputType + 'a,
     E: Into<Error>,
-    F: Future<Output = Result<T, E>> + Send,
+    F: Future<Output = Result<T, E>>,
 {
     fn poll_returned(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Outcome<'a>> {
         try_polled(self.poll(cx))
@@ -445,8 +449,8 @@ where
 pub(super) struct Waiting<'a>(Waits<'a>);
 
 enum Waits<'a> {
-    Sure(Pinned<dyn Wait<'a, Sure> + 'a>),
-    Fallible(Pinned<dyn Wait<'a, Fallible> + 'a>),
+    Sure(Pinned<dyn Wait<'a, Sure> + Send + 'a>),
+    Fallible(Pinned<dyn Wait<'a, Fallible> + Send + 'a>),
     Guard(Pinned<dyn Future<Output = crate::Result<()>> + Send + 'a>),
 }
 
@@ -488,12 +492,12 @@ impl<'a> Call<'a> {
     }
 
     #[inline]
-    pub(super) fn waits_sure(future: Pinned<dyn Wait<'a, Sure> + 'a>) -> Self {
+    pub(super) fn waits_sure(future: Pinned<dyn Wait<'a, Sure> + Send + 'a>) -> Self {
         Self(Called::Later(Waiting(Waits::Sure(future))))
     }
 
     #[inline]
-    pub(super) fn waits_fallible(future: Pinned<dyn Wait<'a, Fallible> + 'a>) -> Self {
+    pub(super) fn waits_fallible(future: Pinned<dyn Wait<'a, Fallible> + Send + 'a>) -> Self {
         Self(Called::Later(Waiting(Waits::Fallible(future))))
     }
 

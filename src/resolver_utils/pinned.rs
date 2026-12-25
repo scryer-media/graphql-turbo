@@ -503,7 +503,42 @@ where
 // function they call. A value that is not dropped in here needs no code for when
 // something panics.
 
-/// The resolver returned a future.
+/// The resolver returned a future. It is `Send`, or that is an error here, where
+/// the compiler says what in the resolver is not.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use graphql_turbo::*;
+///
+/// struct Query;
+///
+/// #[Object]
+/// impl Query {
+///     async fn number(&self) -> i32 {
+///         let number = Arc::new(1);
+///         std::future::ready(()).await;
+///         *number
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use std::rc::Rc;
+///
+/// use graphql_turbo::*;
+///
+/// struct Query;
+///
+/// #[Object]
+/// impl Query {
+///     async fn number(&self) -> i32 {
+///         let number = Rc::new(1);
+///         std::future::ready(()).await;
+///         *number
+///     }
+/// }
+/// ```
 #[doc(hidden)]
 pub fn later<'a, T, F>(future: F) -> Call<'a>
 where
@@ -519,7 +554,95 @@ where
     })
 }
 
-/// The resolver returned a future that may fail.
+/// The same for a future that may fail.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use graphql_turbo::*;
+///
+/// struct Query;
+///
+/// #[Object]
+/// impl Query {
+///     async fn number(&self) -> Result<i32> {
+///         let number = Arc::new(1);
+///         std::future::ready(()).await;
+///         Ok(*number)
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use std::rc::Rc;
+///
+/// use graphql_turbo::*;
+///
+/// struct Query;
+///
+/// #[Object]
+/// impl Query {
+///     async fn number(&self) -> Result<i32> {
+///         let number = Rc::new(1);
+///         std::future::ready(()).await;
+///         Ok(*number)
+///     }
+/// }
+/// ```
+///
+/// And for a resolver with a guard, which is one of these.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use graphql_turbo::*;
+///
+/// struct Free;
+///
+/// impl Guard for Free {
+///     async fn check(&self, _: &Context<'_>) -> Result<()> {
+///         Ok(())
+///     }
+/// }
+///
+/// struct Query;
+///
+/// #[Object]
+/// impl Query {
+///     #[graphql(guard = "Free")]
+///     async fn number(&self) -> i32 {
+///         let number = Arc::new(1);
+///         std::future::ready(()).await;
+///         *number
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use std::rc::Rc;
+///
+/// use graphql_turbo::*;
+///
+/// struct Free;
+///
+/// impl Guard for Free {
+///     async fn check(&self, _: &Context<'_>) -> Result<()> {
+///         Ok(())
+///     }
+/// }
+///
+/// struct Query;
+///
+/// #[Object]
+/// impl Query {
+///     #[graphql(guard = "Free")]
+///     async fn number(&self) -> i32 {
+///         let number = Rc::new(1);
+///         std::future::ready(()).await;
+///         *number
+///     }
+/// }
+/// ```
 #[doc(hidden)]
 pub fn try_later<'a, T, E, F>(future: F) -> Call<'a>
 where
@@ -587,7 +710,9 @@ unsafe fn moved_beside(from: *const u8, layout: Layout) -> *mut u8 {
 /// `at` is from [`take_beside`] for the layout of what is there, and nobody else
 /// has it.
 #[inline]
-unsafe fn own<'a, Kind>(at: *mut (dyn Wait<'a, Kind> + 'a)) -> Pinned<dyn Wait<'a, Kind> + 'a> {
+unsafe fn own<'a, Kind>(
+    at: *mut (dyn Wait<'a, Kind> + Send + 'a),
+) -> Pinned<dyn Wait<'a, Kind> + Send + 'a> {
     Pinned {
         // SAFETY: memory that was given is not at null.
         at: unsafe { NonNull::new_unchecked(at) },
