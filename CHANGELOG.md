@@ -174,6 +174,8 @@ What a crate that uses the library has to change:
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
 - The `regex` validator compiles each pattern once instead of for every value.
+- "Variable of type X used in position expecting type Y" names the two types the
+  right way round.
 
 ### Parser
 

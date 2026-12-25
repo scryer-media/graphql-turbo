@@ -39,9 +39,9 @@ impl<'a> VariableInAllowedPosition<'a> {
         visited.insert(*from);
 
         if let Some(usages) = self.variable_usages.get(from) {
-            for (var_name, usage_pos, var_type) in usages {
+            for (var_name, usage_pos, expected_type) in usages {
                 if let Some(def) = var_defs.iter().find(|def| def.node.name.node == *var_name) {
-                    let expected_type =
+                    let var_type =
                         if def.node.var_type.node.nullable && def.node.default_value.is_some() {
                             // A nullable type with a default value functions as a non-nullable
                             format!("{}!", def.node.var_type.node)
@@ -49,7 +49,7 @@ impl<'a> VariableInAllowedPosition<'a> {
                             def.node.var_type.node.to_string()
                         };
 
-                    if !var_type.is_subtype(&MetaTypeName::create(&expected_type)) {
+                    if !expected_type.is_subtype(&MetaTypeName::create(&var_type)) {
                         ctx.report_error(
                             vec![def.pos, *usage_pos],
                             format!(

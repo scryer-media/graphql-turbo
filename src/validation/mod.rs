@@ -201,7 +201,7 @@ mod tests {
                 "Variable \"$u{at}\" is not defined by operation \"Q{at}\""
             ));
             wrong_variables.push(format!(
-                "Variable \"w{at}\" of type \"Boolean!\" used in position expecting type \"Int\""
+                "Variable \"w{at}\" of type \"Int\" used in position expecting type \"Boolean!\""
             ));
         }
         let query = parse_query(&query).unwrap();
