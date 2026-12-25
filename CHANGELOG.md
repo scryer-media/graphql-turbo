@@ -298,9 +298,10 @@ What a crate that implements the traits of the library itself has to change:
 
 - A small request takes less. `{ __typename }` with a document cache takes five
   allocations in place of 12, with the text of the query and of the response, and
-  18 in place of 27 without one. The text around `data` goes into the memory that the
+  17 in place of 27 without one. The text around `data` goes into the memory that the
   data is in, the errors and headers of a request take a lock once there is one,
   and the rules of validation keep no lists of fragments for a query without any.
+  The parser needs no memory of its own for up to six names.
 - A field whose resolver waits takes a fifth fewer instructions: 100 objects with ten
   such fields each take 1,140,000 in place of 1,470,000. The future of a resolver
   goes straight to the memory that those of its object share, and what it gives goes
