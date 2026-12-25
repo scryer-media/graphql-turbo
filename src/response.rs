@@ -511,6 +511,10 @@ impl BatchResponse {
                 }
                 (std::mem::take(&mut response.http_headers), condition)
             }
+            #[allow(
+                clippy::default_constructed_unit_structs,
+                reason = "it has a field with the feature `persisted-queries`"
+            )]
             batch @ BatchResponse::Batch(_) => (batch.http_headers(), Condition::default()),
         };
         let cache_control = self.cache_control_header();

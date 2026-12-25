@@ -320,7 +320,7 @@ async fn run_together(
 // Not an `async fn`, which has its arguments twice: as they came, and as variables.
 #[expect(
     clippy::manual_async_fn,
-    reason = "the bound says once that the future is `Send`"
+    reason = "an `async fn` holds its arguments twice"
 )]
 fn run_field<'a>(
     schema: &'a Schema,

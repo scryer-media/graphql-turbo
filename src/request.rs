@@ -151,6 +151,10 @@ impl Request {
             introspection_mode: IntrospectionMode::Enabled,
             queries_only: false,
             response_format: ResponseFormat::default(),
+            #[allow(
+                clippy::default_constructed_unit_structs,
+                reason = "it has a field with the feature `persisted-queries`"
+            )]
             condition: Condition::default(),
             batch: None,
             query_bytes: 0,

@@ -1009,6 +1009,10 @@ where
     View::plain(HeldObject {
         start: std::ptr::from_ref(connection).cast(),
         table: const {
+            #[expect(
+                clippy::type_complexity,
+                reason = "the type of a function is written out"
+            )]
             let fields: &'static [HeldField; 3] = const {
                 &[
                     HeldField {

@@ -736,7 +736,7 @@ struct Message {
     ty: Option<&'static str>,
 }
 
-#[expect(
+#[allow(
     clippy::large_enum_variant,
     reason = "a message is the usual case, and a box would be one more allocation for each"
 )]
