@@ -698,8 +698,9 @@ What a crate that uses the library has to change:
   where the type is a scalar of 64 bits. One that the type does not hold does not
   compile, or is `SchemaError::InvalidDefault` for an `Int`.
 - An item of a subscription that is an error makes the field `null` if it may be,
-  and the events after it are sent. An error of the resolver itself, or of its
-  arguments, refuses the subscription: there is one response, without `data`.
+  and is the last event: see "GraphQL specification". An error of the resolver
+  itself, or of its arguments, refuses the subscription: there is one response,
+  without `data`.
 - In `ValidationMode::Fast` a literal that does not fit into 32 bits is refused
   for an `Int` too, when the argument is read.
 - The concrete types of a generic union implement `UnionType`. They implemented
@@ -867,9 +868,12 @@ follows the specification now:
   deprecate it in the interface too. A field may return a member of the union, or a type that
   implements the interface, that the field of its interface returns, which was
   refused before.
-- An error in the stream of a subscription field of a dynamic schema is that of
-  one event, as in a schema of Rust types, and the events after it are sent. It
-  ended the subscription. A stream that cannot go on ends after its error.
+- An item of a subscription's stream that is an `Err` ends the subscription: the
+  response with the error is the last one. In a schema of Rust types the events
+  after it were sent. Return a union, or another type that has the failure as a
+  value, for a subscription that goes on. An error in a field of an event is still
+  that of one event. In a dynamic schema, the response has the `data` and the path
+  that it has in a schema of Rust types.
 - `Extension::execute` is called for a query or a mutation that a dynamic schema
   runs over a WebSocket, as it is for a schema of types.
 - A field of a dynamic schema for which `FieldValue::NULL` is returned is null

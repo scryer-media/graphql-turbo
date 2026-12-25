@@ -261,7 +261,8 @@ impl Subscription {
                         })?;
 
                         while let Some(value) = stream.next().await {
-                            // An error is that of this event. Others may follow.
+                            // The stream ends with an error of its own.
+                            let is_last = value.is_err();
                             let value = value.map_err(|err| {
                                 ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
                             });
@@ -343,6 +344,9 @@ impl Subscription {
                                 .execute(ctx_field.query_env.prepared.name.as_deref(), f)
                                 .await;
                             yielder.yield_ok(resp).await;
+                            if is_last {
+                                break;
+                            }
                         }
 
                         Ok(())

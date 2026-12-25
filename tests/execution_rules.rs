@@ -871,7 +871,6 @@ async fn events_of_a_subscription() {
             vec![
                 r#"{"data":{"n":1}}"#.to_string(),
                 failed("null", (1, 16), json!(["n"])),
-                r#"{"data":{"n":3}}"#.to_string(),
             ],
         ),
         (

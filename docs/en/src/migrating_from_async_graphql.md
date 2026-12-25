@@ -917,7 +917,7 @@ See [Cache control](cache_control.md).
 
 ### Subscriptions
 
-- An item of a stream that is an error is one event with that error, and the events after it are sent. If the error should end the subscription, end the stream after it.
+- An item of a stream that is an `Err` ends the subscription after a response with the error, as the specification has it. The events after it were sent. For a failure after which the subscription goes on, [return it as a value](subscription.md#errors), in a union for example. An error in a field of an event does not end it.
 - A resolver that fails, or an argument that is not accepted, refuses the subscription with one response.
 - A subscription that is sent to `Schema::execute` is refused.
 

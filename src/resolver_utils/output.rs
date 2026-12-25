@@ -25,6 +25,13 @@ pub trait Output: Send + Sync {
     {
         Returned(View::of(Kind::Owned(Box::new(self))))
     }
+
+    /// Whether it is an error, and not a value that may have one in it. A
+    /// subscription ends with it.
+    #[doc(hidden)]
+    fn is_error(&self) -> bool {
+        false
+    }
 }
 
 /// What a value is, and what is in it.

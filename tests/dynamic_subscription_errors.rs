@@ -421,7 +421,7 @@ async fn interleaved_operations_of_a_connection_keep_their_errors() {
 }
 
 #[tokio::test]
-async fn error_in_the_stream_is_that_of_one_event() {
+async fn error_of_the_stream_ends_it() {
     let subscription = Subscription::new("Subscription").field(SubscriptionField::new(
         "values",
         TypeRef::named(TypeRef::INT),
@@ -444,11 +444,9 @@ async fn error_in_the_stream_is_that_of_one_event() {
         .execute_stream("subscription { visible: values }")
         .collect::<Vec<_>>()
         .await;
-    assert_eq!(responses.len(), 3);
+    assert_eq!(responses.len(), 2);
     assert_eq!(responses[0].data, value!({"visible": 1}));
     assert!(responses[0].errors.is_empty());
-    assert_eq!(responses[2].data, value!({"visible": 2}));
-    assert!(responses[2].errors.is_empty());
     assert_eq!(responses[1].data, value!({"visible": null}));
     assert_eq!(responses[1].errors.len(), 1);
     assert_eq!(responses[1].errors[0].message, "Cannot serialize item");

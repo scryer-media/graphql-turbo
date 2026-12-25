@@ -401,15 +401,11 @@ async fn messages_of_a_subscription() {
                 "data": { "numbers": null },
                 "errors": [error("bad", 16, json!(["numbers"]))],
             }),
-            json!({ "data": { "numbers": 3 } }),
         ],
     );
     assert_eq!(
         run("subscription { strict }").await,
-        [
-            json!({ "data": null, "errors": [error("bad", 16, json!(["strict"]))] }),
-            json!({ "data": { "strict": 3 } }),
-        ],
+        [json!({ "data": null, "errors": [error("bad", 16, json!(["strict"]))] })],
     );
     // There is no stream, so there is one answer and no data.
     assert_eq!(
