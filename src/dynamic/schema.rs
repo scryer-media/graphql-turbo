@@ -1,8 +1,7 @@
-use std::{any::Any, collections::HashMap, fmt::Debug, sync::Arc};
+use std::{any::Any, fmt::Debug, sync::Arc};
 
 use futures_util::{StreamExt, TryFutureExt, stream::BoxStream};
 use graphql_turbo_parser::types::OperationType;
-use indexmap::IndexMap;
 
 use crate::{
     Data, Executor, IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions, SchemaEnv,
@@ -13,6 +12,7 @@ use crate::{
         r#type::Type,
     },
     extensions::{ExtensionFactory, Extensions},
+    hash::{HashMap, IndexMap},
     registry::{MetaType, Registry},
     schema::{SchemaEnvInner, prepare_request},
 };

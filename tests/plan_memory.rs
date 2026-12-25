@@ -8,8 +8,8 @@ use std::{
 };
 
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Name, Object, Request, Schema, SimpleObject, Variables,
-    indexmap, value,
+    EmptyMutation, EmptySubscription, Name, Object, Request, Schema, SimpleObject, Variables, hash,
+    value,
 };
 
 struct Counting;
@@ -185,7 +185,7 @@ async fn plans_take_little_memory() {
     let (_, kept) = run((0..64).map(|bits| {
         let variables = (0..6)
             .map(|n| (Name::new(format!("v{n}")), (bits >> n & 1 == 1).into()))
-            .collect::<indexmap::IndexMap<_, _>>();
+            .collect::<hash::IndexMap<_, _>>();
         Request::new(&query).variables(Variables::from_value(variables.into()))
     }))
     .await;

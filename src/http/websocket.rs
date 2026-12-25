@@ -1,7 +1,6 @@
 //! WebSocket transport for subscription
 
 use std::{
-    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -19,7 +18,8 @@ use pin_project_lite::pin_project;
 use serde::Deserialize;
 
 use crate::{
-    Data, Error, Executor, Request, Response, Result, ServerError, Value, runtime::Timer as RtTimer,
+    Data, Error, Executor, Request, Response, Result, ServerError, Value, hash::HashMap,
+    runtime::Timer as RtTimer,
 };
 
 /// How long a server should wait for the message that initialises a connection.
@@ -376,7 +376,7 @@ impl Connection {
             ping_fut: None,
             connection_data: None,
             data: None,
-            streams: HashMap::new(),
+            streams: HashMap::default(),
             protocol,
             keepalive_timer: None,
             init_timer: None,

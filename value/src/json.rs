@@ -556,7 +556,8 @@ mod tests {
                 ("enum", ConstValue::Enum(Name::new("A"))),
             ]
             .map(|(name, value)| (Name::new(name), value))
-            .into(),
+            .into_iter()
+            .collect(),
         );
         let mut out = Vec::new();
         value.write_json(&mut out);

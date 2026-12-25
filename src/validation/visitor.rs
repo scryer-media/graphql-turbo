@@ -1,13 +1,10 @@
-use std::{
-    collections::HashSet,
-    fmt::{self, Display, Formatter},
-};
+use std::fmt::{self, Display, Formatter};
 
 use graphql_turbo_value::Value;
-use indexmap::IndexMap;
 
 use crate::{
     InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
+    hash::{HashSet, IndexMap},
     parser::types::{
         Directive, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, InlineFragment,
         OperationDefinition, OperationType, Selection, SelectionSet, TypeCondition,

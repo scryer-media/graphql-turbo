@@ -1,4 +1,6 @@
-use std::{collections::HashMap, fmt::Write};
+use std::fmt::Write;
+
+use crate::hash::HashMap;
 
 fn levenshtein_distance(s1: &str, s2: &str) -> usize {
     let mut column: Vec<_> = (0..=s1.len()).collect();
@@ -23,7 +25,7 @@ where
     A: AsRef<str>,
 {
     let mut selected = Vec::new();
-    let mut distances = HashMap::new();
+    let mut distances = HashMap::default();
 
     for opt in options {
         let opt = opt.as_ref().to_string();

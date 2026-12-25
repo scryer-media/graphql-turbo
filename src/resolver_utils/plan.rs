@@ -3,11 +3,10 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize},
 };
 
-use indexmap::IndexMap;
-
 use crate::{
     ContextBase, Name, Positioned, SchemaEnv, ServerError, ServerResult,
     context::QueryEnv,
+    hash::IndexMap,
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{Plan, PlannedField, Plans, Role, Source},
@@ -64,7 +63,7 @@ impl<'a> WriteScope<'a> {
         batch_fields: &'static [&'static str],
     ) -> ServerResult<Plan> {
         let route = selection_set.plans.route;
-        let mut selected = IndexMap::new();
+        let mut selected = IndexMap::default();
         self.select(selection_set, [type_name, static_type_name], &mut selected)?;
 
         let mut fields: Vec<_> = selected

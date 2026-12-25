@@ -1,7 +1,6 @@
-use std::collections::HashMap;
-
 use crate::{
     Positioned,
+    hash::HashMap,
     parser::types::{ExecutableDocument, FragmentSpread, InlineFragment, TypeCondition},
     validation::visitor::{Visitor, VisitorContext},
 };

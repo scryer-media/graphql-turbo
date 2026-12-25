@@ -1,10 +1,8 @@
-use std::collections::{HashMap, HashSet};
-
 use graphql_turbo_value::Value;
-use indexmap::{IndexMap, IndexSet};
 
 use crate::{
     Name, Pos, Positioned,
+    hash::{HashMap, HashSet, IndexMap, IndexSet},
     parser::types::{
         ExecutableDocument, FragmentDefinition, FragmentSpread, OperationDefinition,
         VariableDefinition,
@@ -56,8 +54,8 @@ impl<'a> NoUnusedVariables<'a> {
 impl<'a> Visitor<'a> for NoUnusedVariables<'a> {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
         for (op_name, def_vars) in &self.defined_variables {
-            let mut used = HashSet::new();
-            let mut visited = HashSet::new();
+            let mut used = HashSet::default();
+            let mut visited = HashSet::default();
             self.find_used_vars(
                 &Scope::Operation(*op_name),
                 &def_vars.iter().map(|(name, _)| *name).collect(),
@@ -89,7 +87,7 @@ impl<'a> Visitor<'a> for NoUnusedVariables<'a> {
     ) {
         let op_name = name.map(Name::as_str);
         self.current_scope = Some(Scope::Operation(op_name));
-        self.defined_variables.insert(op_name, IndexSet::new());
+        self.defined_variables.insert(op_name, IndexSet::default());
     }
 
     fn enter_fragment_definition(

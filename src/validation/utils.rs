@@ -1,8 +1,6 @@
-use std::collections::HashSet;
-
 use graphql_turbo_value::{ConstValue, Value};
 
-use crate::{QueryPathSegment, context::QueryPathNode, registry};
+use crate::{QueryPathSegment, context::QueryPathNode, hash::HashSet, registry};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum Scope<'a> {

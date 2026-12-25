@@ -43,7 +43,11 @@ fn main() {
     print("second schema", start.cost());
 
     let request = body();
-    println!("query: {} bytes, body: {} bytes", QUERY.len(), request.len());
+    println!(
+        "query: {} bytes, body: {} bytes",
+        QUERY.len(),
+        request.len()
+    );
 
     for (title, schema) in [
         ("a query that is new", without_cache),

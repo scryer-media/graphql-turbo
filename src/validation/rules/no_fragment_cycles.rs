@@ -1,7 +1,6 @@
-use std::collections::{HashMap, HashSet};
-
 use crate::{
     Name, Pos, Positioned,
+    hash::{HashMap, HashSet},
     parser::types::{ExecutableDocument, FragmentDefinition, FragmentSpread},
     validation::visitor::{RuleError, Visitor, VisitorContext},
 };
@@ -58,9 +57,9 @@ pub struct NoFragmentCycles<'a> {
 impl<'a> Visitor<'a> for NoFragmentCycles<'a> {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
         let mut detector = CycleDetector {
-            visited: HashSet::new(),
+            visited: HashSet::default(),
             spreads: &self.spreads,
-            path_indices: HashMap::new(),
+            path_indices: HashMap::default(),
             errors: Vec::new(),
         };
 

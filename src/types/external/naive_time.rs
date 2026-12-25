@@ -109,7 +109,13 @@ mod tests {
             assert_eq!(out.finish(), Value::from(text));
         }
 
-        for text in ["0000-01-01", "2024-02-29", "9999-12-31", "+10000-01-01", "-0044-03-15"] {
+        for text in [
+            "0000-01-01",
+            "2024-02-29",
+            "9999-12-31",
+            "+10000-01-01",
+            "-0044-03-15",
+        ] {
             check::<NaiveDate>(text);
             check::<NaiveDateTime>(&format!("{text}T12:34:56.789"));
         }

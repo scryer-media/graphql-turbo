@@ -1,9 +1,8 @@
 use std::borrow::Cow;
 
-use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
 
-use crate::{Error, Name, Result, Upload, Value};
+use crate::{Error, Name, Result, Upload, Value, hash::IndexMap};
 
 /// A value accessor
 pub struct ValueAccessor<'a>(&'a Value);

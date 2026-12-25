@@ -1,13 +1,12 @@
 use std::fmt::{self, Formatter};
 
-use indexmap::IndexMap;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{Error as DeError, MapAccess, SeqAccess, Visitor},
     ser::SerializeMap,
 };
 
-use crate::{ConstValue, Name, Number, Value};
+use crate::{ConstValue, Name, Number, Value, hash::IndexMap};
 
 impl Serialize for ConstValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -141,7 +140,7 @@ impl<'de> Deserialize<'de> for ConstValue {
             where
                 A: MapAccess<'de>,
             {
-                let mut map = IndexMap::new();
+                let mut map = IndexMap::default();
                 while let Some((name, value)) = visitor.next_entry()? {
                     map.insert(name, value);
                 }
@@ -306,7 +305,7 @@ impl<'de> Deserialize<'de> for Value {
             where
                 A: MapAccess<'de>,
             {
-                let mut map = IndexMap::new();
+                let mut map = IndexMap::default();
                 while let Some((name, value)) = visitor.next_entry()? {
                     match &value {
                         Value::String(value) if name == "$var" => {

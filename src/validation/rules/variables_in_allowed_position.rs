@@ -1,10 +1,8 @@
-use std::collections::{HashMap, HashSet};
-
 use graphql_turbo_value::Value;
-use indexmap::{IndexMap, IndexSet};
 
 use crate::{
     Name, Pos, Positioned,
+    hash::{HashMap, HashSet, IndexMap, IndexSet},
     parser::types::{
         ExecutableDocument, FragmentDefinition, FragmentSpread, OperationDefinition,
         VariableDefinition,
@@ -73,7 +71,7 @@ impl<'a> VariableInAllowedPosition<'a> {
 impl<'a> Visitor<'a> for VariableInAllowedPosition<'a> {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
         for (op_scope, var_defs) in &self.variable_defs {
-            self.collect_incorrect_usages(op_scope, var_defs, ctx, &mut HashSet::new());
+            self.collect_incorrect_usages(op_scope, var_defs, ctx, &mut HashSet::default());
         }
     }
 

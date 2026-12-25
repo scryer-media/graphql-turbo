@@ -1,8 +1,7 @@
-use indexmap::IndexMap;
-
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::InputValue,
+    hash::IndexMap,
     registry::{MetaInputValue, MetaType, Registry},
 };
 
@@ -108,7 +107,7 @@ impl InputObject {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), super::SchemaError> {
-        let mut input_fields = IndexMap::new();
+        let mut input_fields = IndexMap::default();
 
         for field in self.fields.values() {
             input_fields.insert(

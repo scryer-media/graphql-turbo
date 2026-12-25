@@ -1,8 +1,7 @@
-use indexmap::IndexMap;
-
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::SchemaError,
+    hash::IndexMap,
     registry::{Deprecation, MetaEnumValue, MetaType, Registry},
 };
 
@@ -102,7 +101,7 @@ impl Enum {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
-        let mut enum_values = IndexMap::new();
+        let mut enum_values = IndexMap::default();
 
         for item in self.enum_values.values() {
             enum_values.insert(

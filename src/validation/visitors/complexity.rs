@@ -1,10 +1,9 @@
-use std::collections::HashMap;
-
 use graphql_turbo_parser::types::{ExecutableDocument, OperationDefinition, VariableDefinition};
 use graphql_turbo_value::Name;
 
 use crate::{
     Positioned,
+    hash::HashMap,
     parser::types::Field,
     registry::{MetaType, MetaTypeName},
     validation::visitor::{InlinedFragment, VisitMode, Visitor, VisitorContext},

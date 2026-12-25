@@ -8,10 +8,8 @@ use std::{
 
 use graphql_turbo_value::EntityMark;
 #[cfg(feature = "dynamic-schema")]
-use indexmap::{IndexMap, map::Entry};
+use indexmap::map::Entry;
 
-#[cfg(feature = "dynamic-schema")]
-use crate::Name;
 use crate::{
     Context, ContextBase, ContextSelectionSet, Error, JsonWriter, OutputType, Positioned,
     QueryPathNode, QueryPathSegment, ServerError, ServerResult, Value,
@@ -22,6 +20,8 @@ use crate::{
     },
     resolver_utils::{BoxColumn, WriteScope, turns::Turns},
 };
+#[cfg(feature = "dynamic-schema")]
+use crate::{Name, hash::IndexMap};
 
 /// Represents a GraphQL container object.
 ///
@@ -488,7 +488,7 @@ impl Future for ResolveContainer<'_> {
 
 #[cfg(feature = "dynamic-schema")]
 pub(crate) fn create_value_object(values: Vec<(Name, Value)>) -> Value {
-    let mut map = IndexMap::with_capacity(values.len());
+    let mut map = IndexMap::with_capacity_and_hasher(values.len(), Default::default());
     for (name, value) in values {
         insert_value(&mut map, name, value);
     }

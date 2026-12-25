@@ -909,7 +909,8 @@ schema {
                     },
                 ),
             ]
-            .into(),
+            .into_iter()
+            .collect(),
             is_repeatable: false,
             visible: None,
             composable: None,

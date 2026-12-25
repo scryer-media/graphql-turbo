@@ -83,7 +83,7 @@ use rustc_hash::FxBuildHasher;
 #[cfg(feature = "tracing")]
 use tracing::{Instrument, info_span, instrument};
 
-use crate::runtime::Timer;
+use crate::{hash::HashState, runtime::Timer};
 
 /// The answer to one `load_many` call.
 type LoadResult<K, T> = Result<HashMap<K, <T as Loader<K>>::Value>, <T as Loader<K>>::Error>;
@@ -132,7 +132,7 @@ async fn fetch_after(
 
 /// A set of keys. They are hashed with a seed of its own, but quicker than the
 /// standard library does it: each key a request asks for goes through here.
-type KeySet<K> = HashSet<K, foldhash::fast::RandomState>;
+type KeySet<K> = HashSet<K, HashState>;
 
 /// The answer of one load, which everyone who waits for it takes their part of.
 ///

@@ -15,6 +15,9 @@ categories = ["network-programming", "asynchronous"]
 serde.workspace = true
 bytes.workspace = true
 indexmap.workspace = true
+# What indexmap hashes with as well.
+foldhash = { version = "0.2.0", default-features = false, features = ["std"] }
+rapidhash = { version = "4.5.1", default-features = false, features = ["std"], optional = true }
 # The text of numbers. Both JSON libraries write them with these too.
 itoa = "1.0"
 zmij = "1.0"
@@ -35,6 +38,10 @@ default = ["serde_json"]
 serde_json = ["json", "dep:serde_json"]
 # Read and write JSON with sonic-rs.
 sonic-rs = ["json", "dep:sonic-rs"]
+# What the hash tables hash with instead of foldhash: rapidhash, or SipHash of the
+# standard library, which is used if both are enabled.
+hash-rapidhash = ["dep:rapidhash"]
+hash-siphash = []
 # Keep a `serde_json::value::RawValue` as it is.
 raw_value = ["serde_json", "serde_json/raw_value"]
 # Not for use on its own: what needs either of the two libraries.

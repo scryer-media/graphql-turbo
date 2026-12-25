@@ -16,6 +16,7 @@ mod deserializer;
 #[allow(unsafe_code)]
 mod escape;
 mod extensions;
+pub mod hash;
 #[cfg(feature = "json")]
 pub mod json;
 mod macros;
@@ -38,9 +39,9 @@ use std::{
 use bytes::Bytes;
 pub use deserializer::{DeserializerError, from_value};
 pub use extensions::Extensions;
+use hash::IndexMap;
 #[doc(hidden)]
 pub use indexmap;
-use indexmap::IndexMap;
 pub use number::{Number, ParseNumberError};
 #[cfg(feature = "json")]
 #[doc(hidden)]

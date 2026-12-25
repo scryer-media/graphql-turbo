@@ -14,8 +14,8 @@ pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
 
 fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
     let mut anonymous: Option<Positioned<OperationDefinition>> = None;
-    let mut named: IndexMap<Name, Positioned<OperationDefinition>> = IndexMap::new();
-    let mut fragments: IndexMap<Name, Positioned<FragmentDefinition>> = IndexMap::new();
+    let mut named: IndexMap<Name, Positioned<OperationDefinition>> = IndexMap::default();
+    let mut fragments: IndexMap<Name, Positioned<FragmentDefinition>> = IndexMap::default();
 
     loop {
         let pos = cursor.pos();

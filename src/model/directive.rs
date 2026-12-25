@@ -1,6 +1,4 @@
-use std::collections::HashSet;
-
-use crate::{Enum, Object, model::__InputValue, registry};
+use crate::{Enum, Object, hash::HashSet, model::__InputValue, registry};
 
 /// A Directive can be adjacent to many parts of the GraphQL language, a
 /// __DirectiveLocation describes one such possible adjacencies.

@@ -8,12 +8,12 @@ use std::{
 
 use graphql_turbo_parser::{Positioned, types::Field};
 use graphql_turbo_value::{from_value, to_value};
-use indexmap::IndexMap;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     ContextSelectionSet, InputType, InputValueError, InputValueResult, Name, OutputType,
     ServerResult, Value,
+    hash::IndexMap,
     registry::{MetaType, MetaTypeId, Registry},
 };
 
@@ -64,7 +64,7 @@ where
     }
 
     fn to_value(&self) -> Value {
-        let mut map = IndexMap::new();
+        let mut map = IndexMap::default();
         for (name, value) in self {
             map.insert(
                 Name::new(name.to_string()),
@@ -108,7 +108,7 @@ where
         _ctx: &ContextSelectionSet<'_>,
         _field: &Positioned<Field>,
     ) -> ServerResult<Value> {
-        let mut map = IndexMap::new();
+        let mut map = IndexMap::default();
         for (name, value) in self {
             map.insert(
                 Name::new(name.to_string()),

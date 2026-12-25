@@ -1,8 +1,7 @@
-use std::{borrow::Cow, collections::HashSet, pin::Pin};
+use std::{borrow::Cow, pin::Pin};
 
 use futures_util::{Future, FutureExt, future::BoxFuture};
 use graphql_turbo_parser::{Positioned, types::Field};
-use indexmap::IndexMap;
 
 use crate::{
     Context, ContextSelectionSet, Error, IntrospectionMode, Name, SDLExportOptions, ServerError,
@@ -12,6 +11,7 @@ use crate::{
         field::FieldValueInner,
     },
     extensions::ResolveInfo,
+    hash::{HashSet, IndexMap},
     parser::types::Selection,
     resolver_utils::create_value_object,
 };
@@ -32,8 +32,13 @@ pub(crate) async fn resolve_container(
     parent_value: &FieldValue<'_>,
     serial: bool,
 ) -> ServerResult<Option<Value>> {
-    let mut grouped_fields = IndexMap::new();
-    collect_fields(&mut grouped_fields, &object.name, ctx, &mut HashSet::new())?;
+    let mut grouped_fields = IndexMap::default();
+    collect_fields(
+        &mut grouped_fields,
+        &object.name,
+        ctx,
+        &mut HashSet::default(),
+    )?;
     let mut fields = Vec::new();
     collect_field_futures(
         &mut fields,

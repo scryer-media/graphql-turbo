@@ -16,8 +16,8 @@ mod shared;
 use std::fmt::{self, Display, Formatter, Write};
 
 pub use executable::*;
-use graphql_turbo_value::{ConstValue, DeserializerError, Name, Value};
-use indexmap::{IndexMap, map};
+use graphql_turbo_value::{ConstValue, DeserializerError, Name, Value, hash::IndexMap};
+use indexmap::map;
 use plan::Plans;
 use serde::{Deserialize, Serialize};
 pub use service::*;

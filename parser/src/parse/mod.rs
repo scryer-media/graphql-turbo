@@ -8,8 +8,7 @@ mod service;
 
 use cursor::{Cursor, Word};
 pub use executable::parse_query;
-use graphql_turbo_value::{ConstValue, Name, Number, Value};
-use indexmap::IndexMap;
+use graphql_turbo_value::{ConstValue, Name, Number, Value, hash::IndexMap};
 pub use service::parse_schema;
 
 use crate::{

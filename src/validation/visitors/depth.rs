@@ -1,9 +1,8 @@
-use std::collections::HashMap;
-
 use graphql_turbo_parser::types::Field;
 
 use crate::{
     Positioned,
+    hash::HashMap,
     validation::visitor::{InlinedFragment, VisitMode, Visitor, VisitorContext},
 };
 

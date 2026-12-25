@@ -1,7 +1,6 @@
-use std::collections::HashSet;
-
 use crate::{
     Name, Positioned, VisitorContext,
+    hash::HashSet,
     parser::types::{
         Directive, Field, FragmentDefinition, FragmentSpread, InlineFragment, OperationDefinition,
         VariableDefinition,
@@ -61,7 +60,7 @@ impl<'a> Visitor<'a> for DirectivesUnique {
 }
 
 fn check_duplicate_directive(ctx: &mut VisitorContext<'_>, directives: &[Positioned<Directive>]) {
-    let mut exists = HashSet::new();
+    let mut exists = HashSet::default();
 
     for directive in directives {
         let name = &directive.node.name.node;

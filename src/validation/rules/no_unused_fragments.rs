@@ -1,14 +1,12 @@
-use std::collections::{HashMap, HashSet};
-
 use crate::{
     Name, Pos, Positioned,
+    hash::{HashMap, HashSet, IndexSet},
     parser::types::{ExecutableDocument, FragmentDefinition, FragmentSpread, OperationDefinition},
     validation::{
         utils::Scope,
         visitor::{Visitor, VisitorContext},
     },
 };
-use indexmap::IndexSet;
 
 #[derive(Default)]
 pub struct NoUnusedFragments<'a> {
@@ -37,7 +35,7 @@ impl<'a> NoUnusedFragments<'a> {
 
 impl<'a> Visitor<'a> for NoUnusedFragments<'a> {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
-        let mut reachable = HashSet::new();
+        let mut reachable = HashSet::default();
 
         for (name, _) in doc.operations.iter() {
             self.find_reachable_fragments(

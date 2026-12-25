@@ -86,7 +86,10 @@ impl DateText {
     }
 
     fn put<const N: usize>(&mut self, bytes: [u8; N]) {
-        let to = self.text.get_mut(self.len..).and_then(<[u8]>::first_chunk_mut);
+        let to = self
+            .text
+            .get_mut(self.len..)
+            .and_then(<[u8]>::first_chunk_mut);
         match to {
             Some(to) => {
                 *to = bytes;

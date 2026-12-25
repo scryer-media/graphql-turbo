@@ -1,7 +1,6 @@
-use std::collections::{HashMap, HashSet};
-
 use crate::{
     Positioned,
+    hash::{HashMap, HashSet},
     parser::types::{Field, Selection, SelectionSet},
     validation::visitor::{Visitor, VisitorContext},
 };

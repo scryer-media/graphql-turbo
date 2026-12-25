@@ -1,6 +1,4 @@
-use std::collections::HashSet;
-
-use crate::{Object, model::__Type, registry};
+use crate::{Object, hash::HashSet, model::__Type, registry};
 
 pub struct __InputValue<'a> {
     pub registry: &'a registry::Registry,

@@ -8,11 +8,11 @@ use std::{
 };
 
 use graphql_turbo_value::ConstValue;
-use indexmap::IndexMap;
 use lru::LruCache;
 
 use crate::{
     InputType, Name, Positioned, ServerError, Variables,
+    hash::IndexMap,
     parser::types::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
         Selection, SelectionSet, VariableDefinition,

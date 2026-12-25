@@ -111,7 +111,7 @@ fn test_numbers() {
         expected
             .map(|(name, number)| (Name::new(name), ConstValue::Number(number)))
             .into_iter()
-            .collect::<indexmap::IndexMap<_, _>>()
+            .collect::<graphql_turbo_value::hash::IndexMap<_, _>>()
             .into()
     );
     assert_eq!(

@@ -1,10 +1,12 @@
 use std::{
     borrow::Cow,
-    collections::{HashMap, hash_map::RandomState},
+    collections::HashMap,
     hash::{BuildHasher, Hash},
     marker::PhantomData,
     num::NonZeroUsize,
 };
+
+use crate::hash::HashState;
 
 /// Factory for creating cache storage.
 pub trait CacheFactory: Send + Sync + 'static {
@@ -92,7 +94,7 @@ where
 }
 
 /// [std::collections::HashMap] cache.
-pub struct HashMapCache<S = RandomState> {
+pub struct HashMapCache<S = HashState> {
     _mark: PhantomData<S>,
 }
 
@@ -103,7 +105,7 @@ impl<S: Send + Sync + BuildHasher + Default + 'static> HashMapCache<S> {
     }
 }
 
-impl Default for HashMapCache<RandomState> {
+impl Default for HashMapCache<HashState> {
     fn default() -> Self {
         Self { _mark: PhantomData }
     }

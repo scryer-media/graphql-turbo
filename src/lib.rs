@@ -68,6 +68,8 @@
 //! | **`decimal`**                  | Integrate with the [`rust_decimal` crate](https://crates.io/crates/rust_decimal).                                                                                                             |
 //! | **`dynamic-schema`**           | Support dynamic schema                                                                                                                                                                        |
 //! | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
+//! | **`hash-rapidhash`**           | Hash with [`rapidhash`](https://crates.io/crates/rapidhash) in the hash tables, instead of with [`foldhash`](https://crates.io/crates/foldhash).                                              |
+//! | **`hash-siphash`**             | Hash with the hasher of the standard library in the hash tables, also when `hash-rapidhash` is activated.                                                                                     |
 //! | **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
 //! | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
 //! | **`multipart`**                | Accept [uploaded files](types/struct.Upload.html), and keep them in memory.                                                                                                                   |
@@ -227,7 +229,7 @@ pub use futures_util;
 pub use graphql_turbo_parser as parser;
 pub use graphql_turbo_value::{
     ConstValue as Value, DeserializerError, Extensions, JsonWriter, Name, Number, Rendered,
-    SerializerError, Variables, from_value, json, to_value, value,
+    SerializerError, Variables, from_value, hash, json, to_value, value,
 };
 pub use guard::{Guard, GuardExt};
 #[doc(hidden)]

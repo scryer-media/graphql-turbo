@@ -1,7 +1,6 @@
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
-    collections::{HashMap, HashSet},
     marker::PhantomData,
     num::NonZeroUsize,
     ops::Deref,
@@ -22,6 +21,7 @@ use crate::{
     custom_directive::CustomDirectiveFactory,
     document_cache::{DocumentCache, Prepared, PreparedOperation},
     extensions::{ExtensionFactory, Extensions},
+    hash::{HashMap, HashSet},
     parser::{
         Positioned, parse_query,
         types::{OperationType, Selection, SelectionSet},
@@ -863,7 +863,7 @@ fn check_max_directives(doc: &ExecutableDocument, max_directives: usize) -> Serv
         Ok(())
     }
 
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for (_, operation) in doc.operations.iter() {
         check_selection_set(
             doc,
@@ -951,7 +951,7 @@ fn check_alias_count(doc: &ExecutableDocument, max_aliases: usize) -> ServerResu
     }
 
     let mut current_aliases = 0;
-    let mut counts = HashMap::new();
+    let mut counts = HashMap::default();
     for (_, operation) in doc.operations.iter() {
         check_selection_set(
             doc,
@@ -1022,7 +1022,7 @@ fn check_recursive_depth(doc: &ExecutableDocument, max_depth: usize) -> ServerRe
         Ok(deepest)
     }
 
-    let mut levels = HashMap::new();
+    let mut levels = HashMap::default();
     for (_, operation) in doc.operations.iter() {
         check_selection_set(
             doc,

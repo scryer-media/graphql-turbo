@@ -1,9 +1,8 @@
-use std::collections::HashSet;
-
 use graphql_turbo_value::Value;
 
 use crate::{
     Name, Positioned,
+    hash::HashSet,
     parser::types::{Directive, Field},
     validation::visitor::{Visitor, VisitorContext},
 };

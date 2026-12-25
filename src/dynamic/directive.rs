@@ -1,6 +1,4 @@
-use indexmap::IndexMap;
-
-use crate::{Value, registry::MetaDirectiveInvocation};
+use crate::{Value, hash::IndexMap, registry::MetaDirectiveInvocation};
 
 /// A GraphQL directive
 #[derive(Debug, Clone)]

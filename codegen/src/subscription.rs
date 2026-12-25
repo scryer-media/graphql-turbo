@@ -392,7 +392,7 @@ pub fn generate(
                                     };
                                     #crate_name::futures_util::pin_mut!(resolve_fut);
                                     let mut resp = query_env.extensions.resolve(ri, &mut resolve_fut).await.map(|value| {
-                                        let mut map = #crate_name::indexmap::IndexMap::new();
+                                        let mut map = <#crate_name::hash::IndexMap<_, _> as ::std::default::Default>::default();
                                         map.insert(::std::clone::Clone::clone(&field_name), value.unwrap_or_default());
                                         #crate_name::Response::new(#crate_name::Value::Object(map))
                                     })
@@ -453,7 +453,7 @@ pub fn generate(
                     name: #gql_typename_string,
                     description: #desc,
                     fields: {
-                        let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                        let mut fields = #crate_name::hash::IndexMap::with_capacity_and_hasher(#field_count, ::std::default::Default::default());
                         #(#schema_fields)*
                         fields
                     },

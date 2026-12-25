@@ -9,7 +9,6 @@ use std::{
 
 use graphql_turbo_parser::types::ConstDirective;
 use graphql_turbo_value::{Value as InputValue, Variables};
-use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 use serde::{
     Serialize,
@@ -21,6 +20,7 @@ use crate::{
     ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
     extensions::Extensions,
+    hash::IndexMap,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
 };
@@ -627,7 +627,8 @@ impl<'a, T> ContextBase<'a, T> {
                 Some(Value::List(resolved_items))
             }
             InputValue::Object(object) => {
-                let mut resolved_object = IndexMap::with_capacity(object.len());
+                let mut resolved_object =
+                    IndexMap::with_capacity_and_hasher(object.len(), Default::default());
                 for (name, value) in object {
                     // Omit object fields whose variables were not provided.
                     if let Some(value) = self.resolve_input_value_inner(value, pos)? {
@@ -713,9 +714,9 @@ impl<'a> ContextBase<'a, &'a Positioned<Field>> {
 
     #[doc(hidden)]
     pub fn oneof_param_value<T: OneofObjectType>(&self) -> ServerResult<(Pos, T)> {
-        use indexmap::IndexMap;
+        use crate::hash::IndexMap;
 
-        let mut map = IndexMap::new();
+        let mut map = IndexMap::default();
 
         for (name, value) in &self.item.node.arguments {
             // Skip omitted variable-backed arguments so input objects can observe

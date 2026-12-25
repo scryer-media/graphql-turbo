@@ -5,14 +5,13 @@ mod static_desc;
 mod stringify_exec_doc;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Display, Formatter, Write},
     sync::Arc,
 };
 
 pub use cache_control::CacheControl;
 pub use export_sdl::SDLExportOptions;
-use indexmap::{map::IndexMap, set::IndexSet};
 #[doc(hidden)]
 pub use static_desc::*;
 
@@ -20,6 +19,7 @@ pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::{
     Any, Context, ID, InputType, OutputType, Positioned, ServerResult, SubscriptionType, Value,
     VisitorContext,
+    hash::{HashMap, HashSet, IndexMap, IndexSet},
     model::__Schema,
     parser::types::{BaseType as ParsedBaseType, Field, Type as ParsedType, VariableDefinition},
     schema::IntrospectionMode,
@@ -296,7 +296,7 @@ impl MetaField {
         Self {
             name: name.into(),
             description: None,
-            args: IndexMap::new(),
+            args: IndexMap::default(),
             ty: ty.into(),
             deprecation: Deprecation::NoDeprecated,
             cache_control: Default::default(),
@@ -1289,7 +1289,7 @@ impl Registry {
                 __DirectiveLocation::INLINE_FRAGMENT
             ],
             args: {
-                let mut args = IndexMap::new();
+                let mut args = IndexMap::default();
                 args.insert("if".to_string(), MetaInputValue {
                     name: "if".to_string(),
                     description: Some("Skipped when true.".to_string()),
@@ -1318,7 +1318,7 @@ impl Registry {
                 __DirectiveLocation::INLINE_FRAGMENT
             ],
             args: {
-                let mut args = IndexMap::new();
+                let mut args = IndexMap::default();
                 args.insert("if".to_string(), MetaInputValue {
                     name: "if".to_string(),
                     description: Some("Included when true.".to_string()),
@@ -1350,7 +1350,7 @@ impl Registry {
                 __DirectiveLocation::ENUM_VALUE,
             ],
             args: {
-                let mut args = IndexMap::new();
+                let mut args = IndexMap::default();
                 args.insert(
                     "reason".into(),
                     MetaInputValue {
@@ -1381,7 +1381,7 @@ impl Registry {
             description: Some("Provides a scalar specification URL for specifying the behavior of custom scalar types.".into()),
             locations: vec![__DirectiveLocation::SCALAR],
             args: {
-                let mut args = IndexMap::new();
+                let mut args = IndexMap::default();
                 args.insert(
                     "url".into(),
                     MetaInputValue {
@@ -1537,7 +1537,7 @@ impl Registry {
                 interfaces.insert(interface.to_string());
             })
             .or_insert({
-                let mut interfaces = IndexSet::new();
+                let mut interfaces = IndexSet::default();
                 interfaces.insert(interface.to_string());
                 interfaces
             });
@@ -1657,7 +1657,7 @@ impl Registry {
                         name: "_entities".to_string(),
                         description: None,
                         args: {
-                            let mut args = IndexMap::new();
+                            let mut args = IndexMap::default();
                             args.insert(
                                 "representations".to_string(),
                                 MetaInputValue {
@@ -1728,7 +1728,7 @@ impl Registry {
                     name: "__type".to_string(),
                     description: Some("Request the type information of a single type.".to_string()),
                     args: {
-                        let mut args = IndexMap::new();
+                        let mut args = IndexMap::default();
                         args.insert(
                             "name".to_string(),
                             MetaInputValue {
@@ -1774,7 +1774,7 @@ impl Registry {
                 name: "_Service".to_string(),
                 description: None,
                 fields: {
-                    let mut fields = IndexMap::new();
+                    let mut fields = IndexMap::default();
                     fields.insert(
                         "sdl".to_string(),
                         MetaField {
@@ -1819,7 +1819,7 @@ impl Registry {
     }
 
     pub fn names(&self) -> Vec<String> {
-        let mut names = HashSet::new();
+        let mut names = HashSet::default();
 
         for d in self.directives.values() {
             names.insert(d.name.to_string());
@@ -1989,7 +1989,7 @@ impl Registry {
     }
 
     pub fn find_visible_types(&self, ctx: &Context<'_>) -> HashSet<&str> {
-        let mut visible_types = HashSet::new();
+        let mut visible_types = HashSet::default();
 
         fn traverse_field<'a>(
             ctx: &Context<'_>,
@@ -2168,7 +2168,8 @@ mod test {
                     ("int_value".to_string(), 1u32.into()),
                     ("str_value".to_string(), "abc".into())
                 ]
-                .into(),
+                .into_iter()
+                .collect(),
             }
             .sdl()
         )

@@ -1,7 +1,6 @@
-use indexmap::IndexMap;
-
 use crate::{
     Context, Name, Positioned, SelectionField,
+    hash::IndexMap,
     parser::types::{Field, FragmentDefinition, Selection, SelectionSet},
 };
 

@@ -1,11 +1,10 @@
 use std::{borrow::Cow, pin::Pin};
 
-use indexmap::IndexMap;
-
 use crate::{
     CacheControl, ContainerType, Context, ContextSelectionSet, OutputType, Positioned, Response,
     ServerResult, SimpleObject, SubscriptionType, Value,
     futures_util::stream::Stream,
+    hash::IndexMap,
     parser::types::Field,
     registry::{MetaType, MetaTypeId, Registry},
 };
@@ -25,7 +24,7 @@ fn merge(
     name: Cow<'static, str>,
     rust_typename: &'static str,
 ) -> MetaType {
-    let mut fields = IndexMap::new();
+    let mut fields = IndexMap::default();
     let mut cc = CacheControl::default();
 
     for part in parts {

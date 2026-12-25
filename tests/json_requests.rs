@@ -387,7 +387,10 @@ pub async fn test_what_is_a_request() {
     };
     assert_eq!(first.query, "{ \"a\" }");
     assert_eq!(first.operation_name.as_deref(), Some("A"));
-    assert_eq!(first.variables.clone().into_value(), value!({"a": "\u{e4}"}));
+    assert_eq!(
+        first.variables.clone().into_value(),
+        value!({"a": "\u{e4}"})
+    );
     assert_eq!(first.extensions["b"], value!(1));
     assert_eq!(second.query, "{ b }");
     assert_eq!(second.operation_name, None);

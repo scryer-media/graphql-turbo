@@ -1,6 +1,6 @@
 #[cfg(feature = "tempfile")]
 use std::io;
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{fmt, sync::Arc};
 
 use graphql_turbo_value::json;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
@@ -8,7 +8,7 @@ use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visi
 use super::{MultipartOptions, RequestOptions, multipart_reader::MultipartReader};
 #[cfg(feature = "tempfile")]
 use crate::types::{FILE_BUFFER, UploadFile};
-use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue};
+use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue, hash::HashMap};
 
 pub(super) async fn receive_batch_multipart(
     body: super::DynBody<'_>,
@@ -184,7 +184,7 @@ impl<'de> Visitor<'de> for Entries<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<FilesMap, A::Error> {
-        let mut map = FilesMap::new();
+        let mut map = FilesMap::default();
         // A name that is there again counts as well.
         let mut read = 0;
         while let Some(name) = access.next_key()? {

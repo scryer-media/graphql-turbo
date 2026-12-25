@@ -1,8 +1,7 @@
-use indexmap::{IndexMap, IndexSet};
-
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::{Field, SchemaError},
+    hash::{IndexMap, IndexSet},
     registry::{MetaField, MetaType, Registry},
 };
 
@@ -163,10 +162,10 @@ impl Object {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
-        let mut fields = IndexMap::new();
+        let mut fields = IndexMap::default();
 
         for field in self.fields.values() {
-            let mut args = IndexMap::new();
+            let mut args = IndexMap::default();
 
             for argument in field.arguments.values() {
                 args.insert(argument.name.clone(), argument.to_meta_input_value());

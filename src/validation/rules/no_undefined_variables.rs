@@ -1,10 +1,8 @@
-use std::collections::{HashMap, HashSet};
-
 use graphql_turbo_value::Value;
-use indexmap::IndexMap;
 
 use crate::{
     Name, Pos, Positioned,
+    hash::{HashMap, HashSet, IndexMap},
     parser::types::{
         ExecutableDocument, FragmentDefinition, FragmentSpread, OperationDefinition,
         VariableDefinition,
@@ -57,7 +55,7 @@ impl<'a> Visitor<'a> for NoUndefinedVariables<'a> {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
         for (op_name, (def_pos, def_vars)) in &self.defined_variables {
             let mut undef = Vec::new();
-            let mut visited = HashSet::new();
+            let mut visited = HashSet::default();
             self.find_undef_vars(
                 &Scope::Operation(*op_name),
                 def_vars,
@@ -90,7 +88,7 @@ impl<'a> Visitor<'a> for NoUndefinedVariables<'a> {
         let name = name.map(Name::as_str);
         self.current_scope = Some(Scope::Operation(name));
         self.defined_variables
-            .insert(name, (operation_definition.pos, HashSet::new()));
+            .insert(name, (operation_definition.pos, HashSet::default()));
     }
 
     fn enter_fragment_definition(

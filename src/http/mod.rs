@@ -162,7 +162,7 @@ pub(crate) fn parse_batch(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use crate::hash::HashMap;
 
     use graphql_turbo_value::Extensions;
 
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(request.query.as_str(), "");
         assert_eq!(request.variables, Variables::default());
         assert_eq!(request.extensions, {
-            let mut extensions = HashMap::new();
+            let mut extensions = HashMap::default();
             extensions.insert("persistedQuery".to_string(), value!({
                 "sha256Hash": "cde5de0a350a19c59f8ddcd9646e5f260b2a7d5649ff6be8e63e9462934542c3",
                 "version": 1,

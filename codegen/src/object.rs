@@ -993,7 +993,7 @@ pub fn generate(
                     #crate_name::registry::ObjectBuilder::new(
                         #gql_typename_string,
                         {
-                            let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                            let mut fields = #crate_name::hash::IndexMap::with_capacity_and_hasher(#field_count, ::std::default::Default::default());
                             #(#schema_fields)*
                             fields
                         },
@@ -1075,7 +1075,7 @@ pub fn generate(
                             #crate_name::registry::ObjectBuilder::new(
                                 ::std::string::ToString::to_string(name),
                                 {
-                                    let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
+                                    let mut fields = #crate_name::hash::IndexMap::with_capacity_and_hasher(#field_count, ::std::default::Default::default());
                                     #(#schema_fields)*
                                     fields
                                 },

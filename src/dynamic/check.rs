@@ -1,13 +1,11 @@
-use std::collections::HashSet;
-
-use indexmap::IndexMap;
-
 use crate::dynamic::{
     InputObject, Interface, Object, SchemaError, Type,
     base::{BaseContainer, BaseField},
     schema::SchemaInner,
     type_ref::TypeRef,
 };
+
+use crate::hash::{HashSet, IndexMap};
 
 impl SchemaInner {
     pub(crate) fn check(&self) -> Result<(), SchemaError> {
@@ -232,7 +230,7 @@ impl SchemaInner {
                 // through referenced Input Objects, at least one of the
                 // fields in the chain of references must be either a
                 // nullable or a List type.
-                self.check_input_object_reference(&obj.name, &obj, &mut HashSet::new())?;
+                self.check_input_object_reference(&obj.name, &obj, &mut HashSet::default())?;
             }
         }
 

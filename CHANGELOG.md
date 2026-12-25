@@ -95,6 +95,17 @@ Changes made to that work since are listed in the sections below.
 - An `ID` is made from strings, characters, integers and UUIDs. For another type
   that implements `Display`, write `ID(value.to_string())`.
 
+- The hash tables of the library hash with
+  [`foldhash`](https://crates.io/crates/foldhash), which `indexmap` needs anyway,
+  where most of them used SipHash. The feature `hash-rapidhash` takes
+  [`rapidhash`](https://crates.io/crates/rapidhash) in its place, and
+  `hash-siphash` the hasher of the standard library, which is used if both are
+  enabled. Every process has another random seed with all three.
+- Maps and sets of the library that are part of its interface, such as the one in
+  `Value::Object` and in `Extensions`, are the types of the new module `hash`.
+  `IndexMap::new()` and `HashMap::new()` make other ones: write
+  `hash::IndexMap::default()`, or collect into it.
+
 ### Memory
 
 - What a query run keeps to run again is stored at its size, and all of it counts

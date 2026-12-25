@@ -1,13 +1,10 @@
-use std::{
-    collections::{HashMap, HashSet},
-    fmt::{Error, Result as FmtResult, Write},
-};
+use std::fmt::{Error, Result as FmtResult, Write};
 
 use graphql_turbo_value::{ConstValue, Value};
-use indexmap::IndexMap;
 
 use crate::{
     Name, Positioned, Variables,
+    hash::{HashMap, HashSet, IndexMap},
     parser::types::{
         Directive, ExecutableDocument, OperationType, Selection, SelectionSet, VariableDefinition,
     },
@@ -27,8 +24,8 @@ impl Registry {
         let mut printer = Printer {
             registry: self,
             variables,
-            defaults: HashMap::new(),
-            secrets: HashSet::new(),
+            defaults: HashMap::default(),
+            secrets: HashSet::default(),
         };
 
         // A fragment does not say which operation it is for.

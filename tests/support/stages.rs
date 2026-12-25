@@ -38,9 +38,7 @@ pub mod part9;
 #[path = "../../benches/compile-schema/src/query.rs"]
 pub mod query;
 
-use std::{
-    cell::RefCell, hint::black_box, num::NonZeroUsize, sync::Arc,
-};
+use std::{cell::RefCell, hint::black_box, num::NonZeroUsize, sync::Arc};
 
 use graphql_turbo::{
     extensions::{
@@ -175,7 +173,14 @@ fn outer(id: i32) -> Record0x2 {
 }
 
 #[derive(MergedObject)]
-pub struct Queries(query::Query, merged::List0, merged::List1, merged::List2, merged::List3, Feed);
+pub struct Queries(
+    query::Query,
+    merged::List0,
+    merged::List1,
+    merged::List2,
+    merged::List3,
+    Feed,
+);
 
 pub const QUERY: &str = r#"
 query Feed($count: Int!, $filter: Filter0, $nodes: Boolean = false, $long: Boolean!) {

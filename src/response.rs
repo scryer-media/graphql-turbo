@@ -407,7 +407,9 @@ impl BatchResponse {
     }
 
     /// Returns HTTP headers iterator.
-    pub fn http_headers_iter(&self) -> impl Iterator<Item = (http::HeaderName, http::HeaderValue)> + use<> {
+    pub fn http_headers_iter(
+        &self,
+    ) -> impl Iterator<Item = (http::HeaderName, http::HeaderValue)> + use<> {
         let headers = self.http_headers();
 
         let mut current_name = None;

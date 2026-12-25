@@ -1,9 +1,9 @@
 use graphql_turbo_value::Value;
-use indexmap::map::IndexMap;
 
 use crate::{
     Name, Positioned, QueryPathSegment,
     context::QueryPathNode,
+    hash::IndexMap,
     parser::types::{Directive, Field},
     registry::MetaInputValue,
     validation::{
