@@ -1376,6 +1376,62 @@ mod patterns {
             error("User: find_user(id:)", "a(", Some(1))
         );
 
+        #[derive(SimpleObject)]
+        #[graphql(complex)]
+        struct OfComplex {
+            id: i32,
+        }
+
+        #[ComplexObject]
+        impl OfComplex {
+            async fn field(&self, #[graphql(validator(regex = "b("))] text: String) -> String {
+                text
+            }
+        }
+
+        assert_eq!(
+            refused(OfComplex { id: 1 }, none),
+            error("OfComplex.field(text:)", "b(", Some(1))
+        );
+
+        #[derive(InputObject)]
+        struct Outer {
+            #[graphql(flatten)]
+            input: Input,
+        }
+
+        struct OfFlattened;
+
+        #[Object]
+        impl OfFlattened {
+            async fn field(&self, outer: Outer) -> String {
+                outer.input.text
+            }
+        }
+
+        assert_eq!(
+            refused(OfFlattened, none),
+            error("Outer.text", "ab[", Some(2))
+        );
+
+        struct Nothing;
+
+        impl CustomDirective for Nothing {}
+
+        #[Directive(location = "Field")]
+        fn checked(#[graphql(validator(regex = "c("))] text: String) -> impl CustomDirective {
+            let _ = text;
+            Nothing
+        }
+
+        let schema = Schema::build(Plain, EmptyMutation, none).directive(checked);
+        match schema.finish().map(drop) {
+            Err(SchemaError::InvalidPattern { at, pattern, .. }) => {
+                assert_eq!((&*at, &*pattern), ("@checked(text:)", "c("));
+            }
+            other => panic!("the pattern is not valid: {other:?}"),
+        }
+
         let message = Schema::new(OfArgument, EmptyMutation, none)
             .map(drop)
             .unwrap_err()
