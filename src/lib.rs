@@ -419,8 +419,10 @@ pub use parser::{Pos, Positioned};
 pub use registry::{CacheControl, SDLExportOptions, SchemaError};
 #[cfg(feature = "resolvers")]
 pub use request::{BatchRequest, Request};
+#[doc(hidden)]
+pub use resolver_utils::ContainerType;
 #[doc(no_inline)]
-pub use resolver_utils::{ContainerType, EnumType, Output, ScalarType};
+pub use resolver_utils::{EnumType, Output, ScalarType};
 #[cfg(feature = "resolvers")]
 pub use response::{BatchResponse, Response};
 pub use schema::{IntrospectionMode, Schema, SchemaBuilder, SchemaEnv};

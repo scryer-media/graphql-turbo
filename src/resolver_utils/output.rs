@@ -262,6 +262,7 @@ impl<'a> View<'a> {
     }
 
     /// A scalar.
+    #[doc(hidden)]
     #[must_use]
     pub fn scalar(value: &'a dyn Leaf) -> Self {
         Self::of(Kind::Leaf(value))
@@ -273,6 +274,7 @@ impl<'a> View<'a> {
     }
 
     /// An object.
+    #[doc(hidden)]
     #[must_use]
     pub fn object(value: &'a dyn ContainerType) -> Self {
         Self::of(Kind::Object(ObjectRef::Dyn(value)))
@@ -399,6 +401,7 @@ pub(super) const fn unsigned_fits(value: u64) -> bool {
 }
 
 /// What a resolver returned.
+#[doc(hidden)]
 pub struct Returned<'a>(pub(super) View<'a>);
 
 impl<'a> Returned<'a> {
@@ -670,7 +673,7 @@ pub fn try_now<'a, T: OutputType + 'a, E: Into<Error>>(result: Result<T, E>) -> 
     }))
 }
 
-/// [`View::object`], for the code the macros generate.
+/// `View::object`, for the code the macros generate.
 #[doc(hidden)]
 pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
     View::object(value)
