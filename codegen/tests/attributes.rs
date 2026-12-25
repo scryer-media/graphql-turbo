@@ -47,10 +47,9 @@ fn arguments_of_a_type() {
             "cache_control(max_age = \"30\", private), unresolvable",
             &[],
         ),
-        (
-            "rename_fields = \"lowercase\", rename_args(snake_case)",
-            &[],
-        ),
+        ("rename_fields = \"lowercase\"", &[]),
+        // Its fields have no arguments.
+        ("rename_args(snake_case)", &["Unknown field: `rename_args`"]),
         (
             "nam = \"B\"",
             &["Unknown field: `nam`. Did you mean `name`?"],
@@ -148,6 +147,49 @@ fn arguments_of_attribute_macros() {
     assert_eq!(
         errors(MacroKind::Object, "", item),
         ["Unexpected type `path`"]
+    );
+}
+
+/// What would do nothing is refused.
+#[test]
+fn arguments_without_a_use() {
+    for (kind, item, expected) in [
+        (
+            MacroKind::Object,
+            "impl A { async fn a(&self, #[graphql(key)] b: i32) -> i32 { b } }",
+            "Only an argument of an `entity` resolver can be a `key`.",
+        ),
+        (
+            MacroKind::SimpleObject,
+            "struct A { #[graphql(derived(name = \"c\"))] b: i32 }",
+            "Missing field `into`",
+        ),
+        (
+            MacroKind::Object,
+            "impl A { #[graphql(derived(into = \"B\"))] async fn a(&self) -> i32 { 0 } }",
+            "Missing field `name`",
+        ),
+    ] {
+        assert_eq!(errors(kind, "", item), [expected], "{item}");
+    }
+    let args = "concrete(name = \"B\", params(i32), input_name = \"C\")";
+    let item = "impl<T: OutputType> A<T> { async fn a(&self) -> i32 { 0 } }";
+    assert_eq!(
+        errors(MacroKind::Object, args, item),
+        ["`input_name` is for the derive macros, not for `#[Object]`."]
+    );
+}
+
+/// `Description` has no arguments of its own, so those of the type are for the others.
+#[test]
+fn arguments_of_a_description() {
+    let item =
+        "#[graphql(name = \"B\", tag = \"a\", crate = \"a::b\", validator(c))] struct A(i32);";
+    assert_eq!(errors(MacroKind::Description, "", item), [""; 0]);
+    let item = "#[graphql(crate = 1)] struct A(i32);";
+    assert_eq!(
+        errors(MacroKind::Description, "", item),
+        ["Unexpected type `int`"]
     );
 }
 

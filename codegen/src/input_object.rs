@@ -6,7 +6,7 @@ use syn::{Error, ext::IdentExt};
 use crate::{
     Mode,
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
-    assertion::{TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind},
     code::code,
     entry::{InputMap, InputObject, InputValue},
     item::Ty,
@@ -20,7 +20,16 @@ use crate::{
 };
 
 pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<TokenStream> {
-    static_desc::table_or_code(|tabled| expand(object_args, mode, tabled))
+    let mut expanded = static_desc::table_or_code(|tabled| expand(object_args, mode, tabled))?;
+    let derived = Derived {
+        crate_path: &object_args.crate_path,
+        internal: object_args.internal,
+        ident: &object_args.ident,
+        generics: &object_args.generics,
+        concretes: &object_args.concretes,
+    };
+    expanded.extend(derived.assert_also(Also::Output, object_args.for_output()));
+    Ok(expanded)
 }
 
 /// With `tabled` the type describes itself in a table, and it is `None` if it

@@ -103,6 +103,7 @@ enum Mood {
 
 /// A number that is one.
 #[derive(NewType, Description)]
+#[graphql(name = "Amount")]
 struct Amount(i32);
 
 #[derive(Default)]
@@ -167,7 +168,8 @@ fn an_output_that_is_an_input() {
             "type EitherOutput {\n\tisNumber: Boolean!\n}",
             "input Either @oneOf {\n\tnumber: Int\n\ttext: String\n}",
             "\"\"\"\nHow it is.\n\"\"\"\nenum Mood {\n\tGOOD\n\tBAD\n}",
-            "amount(amount: Int!): Int!",
+            "scalar Amount",
+            "amount(amount: Amount!): Amount!",
         ],
     );
     assert_eq!(<Size as Description>::description().trim(), DESCRIPTION);

@@ -251,3 +251,51 @@ async fn max_age_of_the_root() {
         assert_eq!(header.as_deref(), Some(expected), "{query}");
     }
 }
+
+/// What a merged object says is for the fields of all its members.
+#[tokio::test]
+async fn max_age_of_a_merged_object() {
+    #[derive(SimpleObject, Default)]
+    #[graphql(cache_control(max_age = 20))]
+    struct Counted {
+        count: i32,
+    }
+
+    #[derive(SimpleObject, Default)]
+    #[graphql(cache_control(private))]
+    struct Named {
+        name: String,
+    }
+
+    #[derive(MergedObject, Default)]
+    #[graphql(cache_control(max_age = 30))]
+    struct Kept(Hinted, Counted);
+
+    #[derive(MergedObject, Default)]
+    #[graphql(cache_control(max_age = 40, private))]
+    struct Mixed(Plain);
+
+    #[derive(MergedObject, Default)]
+    #[graphql(cache_control(max_age = 5))]
+    struct InCode<T: ObjectType>(T, Named);
+
+    #[derive(SimpleObject, Default)]
+    struct Query {
+        kept: Kept,
+        mixed: Mixed,
+        in_code: InCode<Kept>,
+    }
+
+    let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
+    for (query, expected) in [
+        ("{ kept { id } }", "max-age=20"),
+        ("{ mixed { ten } }", "max-age=10, private"),
+        ("{ mixed { id } }", "max-age=40, private"),
+        ("{ inCode { id } }", "max-age=5, private"),
+    ] {
+        let response = schema.execute(query).await;
+        assert!(response.is_ok(), "{query}: {:?}", response.errors);
+        let header = response.cache_control.value();
+        assert_eq!(header.as_deref(), Some(expected), "{query}");
+    }
+}

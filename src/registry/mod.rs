@@ -1674,6 +1674,17 @@ impl Registry {
         self.merge_fields(&names)
     }
 
+    /// The same for one that has a cache control beside those of its members.
+    #[doc(hidden)]
+    pub fn merged_object(
+        &mut self,
+        cache_control: CacheControl,
+        members: &[fn(&mut Registry) -> Text],
+    ) -> (IndexMap<Text, MetaField>, CacheControl) {
+        let (fields, merged) = self.merged_fields(members);
+        (fields, merged.merge(&cache_control))
+    }
+
     /// The same for objects that are there already.
     fn merge_fields(&self, names: &[Text]) -> (IndexMap<Text, MetaField>, CacheControl) {
         let members: Vec<_> = names

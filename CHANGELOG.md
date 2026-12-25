@@ -152,6 +152,13 @@ Changes made to that work since are listed in the sections below.
   that is no output or input type, the error names that type once and points at the
   derive, no longer at the field.
 - `ComplexObject::fields` has a default.
+- An attribute of a derive macro that had no effect is an error where it is:
+  `rename_args` on a `SimpleObject`, `input_name` on a type that is no input object
+  as well, `validator`, `default` and others on the field of an object, and `key` on a
+  method that is no entity. `cache_control` on a `MergedObject` and `input_name` in the
+  `concrete` of a `OneofObject` did nothing, and work now.
+- `Description` can be derived next to the other macros on a type with arguments of
+  theirs in `#[graphql(..)]`.
 - An input object can contain itself through `Box`, `Option<Box<_>>` or `Vec<_>`.
 - The code of `SimpleObject`, `InputObject`, `Enum` and `Object` does not depend on
   the names that are in scope, such as an `Option` of the crate's own, or on a

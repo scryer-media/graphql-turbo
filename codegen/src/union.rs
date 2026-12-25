@@ -9,7 +9,7 @@ use syn::{Error, Type};
 use crate::{
     Mode,
     args::{self, RenameTarget},
-    assertion::{TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind},
     code::code,
     static_desc,
     utils::{
@@ -19,6 +19,20 @@ use crate::{
 };
 
 pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> {
+    let mut expanded = expand(union_args, mode)?;
+    let derived = Derived {
+        crate_path: &union_args.crate_path,
+        internal: union_args.internal,
+        ident: &union_args.ident,
+        generics: &union_args.generics,
+        concretes: &union_args.concretes,
+    };
+    let for_input = union_args.for_input();
+    expanded.extend(derived.assert_also(Also::Input, for_input));
+    Ok(expanded)
+}
+
+fn expand(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&union_args.crate_path, union_args.internal);
     let ident = &union_args.ident;
     let type_params = union_args.generics.type_params().collect::<Vec<_>>();

@@ -6,6 +6,7 @@ use syn::{Error, Type};
 use crate::{
     Mode,
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
+    assertion::{Also, Derived},
     code::code,
     entry::{InputMap, InputObject, InputValue},
     static_desc,
@@ -16,7 +17,19 @@ use crate::{
 };
 
 pub fn generate(object_args: &args::OneofObject, mode: Mode) -> GeneratorResult<TokenStream> {
-    static_desc::table_or_code(|tabled| expand(object_args, mode, tabled))
+    let mut expanded = static_desc::table_or_code(|tabled| expand(object_args, mode, tabled))?;
+    let derived = Derived {
+        crate_path: &object_args.crate_path,
+        internal: object_args.internal,
+        ident: &object_args.ident,
+        generics: &object_args.generics,
+        concretes: &object_args.concretes,
+    };
+    expanded.extend(derived.assert_also(
+        Also::Output,
+        (!object_args.fields.is_empty()).then_some(&object_args.ident),
+    ));
+    Ok(expanded)
 }
 
 /// With `tabled` the type describes itself in a table, and it is `None` if it
@@ -308,7 +321,7 @@ fn expand(
         });
 
         for concrete in &object_args.concretes {
-            let gql_typename = &concrete.name;
+            let gql_typename = concrete.input_name.as_ref().unwrap_or(&concrete.name);
             let params = &concrete.params.0;
             let concrete_type = quote! { #ident<#(#params),*> };
 

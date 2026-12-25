@@ -52,6 +52,10 @@ impl<'a> Arguments<'a> {
             params: Vec::new(),
         };
         for (ident, ty, arg) in args {
+            if arg.key {
+                let message = "Only an argument of an `entity` resolver can be a `key`.";
+                return Err(Error::new_spanned(ident, message).into());
+            }
             let name = arg_name(ident, arg, rename_args);
             let value = InputValue::argument(&name, ty, arg)?;
             if let Some(entries) = &mut all.entries {
@@ -416,9 +420,7 @@ pub fn add_derived(
         if let ImplItem::Fn(method) = item {
             let field: ObjectField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
             for derived in &field.derived {
-                if let Some(method) = derive(crate_name, self_ty, method, derived)? {
-                    all.push(ImplItem::Fn(method));
-                }
+                all.push(ImplItem::Fn(derive(crate_name, self_ty, method, derived)?));
             }
         }
     }
@@ -431,11 +433,9 @@ fn derive(
     self_ty: &Type,
     base: &ImplItemFn,
     derived: &DerivedField,
-) -> GeneratorResult<Option<ImplItemFn>> {
-    let (Some(name), Some(into)) = (&derived.name, &derived.into) else {
-        return Ok(None);
-    };
-    let into = TokenStream::from_str(into).map_err(Error::from)?;
+) -> GeneratorResult<ImplItemFn> {
+    let name = &derived.name;
+    let into = TokenStream::from_str(&derived.into).map_err(Error::from)?;
     let mut method = base.clone();
     method.sig.ident = name.clone();
     method.sig.output = parse_quote!(-> #crate_name::Result<#into>);
@@ -472,7 +472,7 @@ fn derive(
         None => quote!(#value.into()),
     };
     method.block = parse_quote!({ ::std::result::Result::Ok(#value) });
-    Ok(Some(method))
+    Ok(method)
 }
 
 /// Whether a type is a reference to a `Context`.

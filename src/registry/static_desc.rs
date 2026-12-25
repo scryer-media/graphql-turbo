@@ -1043,7 +1043,10 @@ impl Registry {
                     _ => ObjectFields::Described(Columns::NONE),
                 };
                 let (mut fields, cache_control) = match fields {
-                    ObjectFields::Merged(members) => self.merged(members),
+                    ObjectFields::Merged(members) => {
+                        let (fields, merged) = self.merged(members);
+                        (fields, merged.merge(&object.cache_control))
+                    }
                     fields => (self.described_fields(fields), object.cache_control),
                 };
                 if let Some(complex) = object.complex {

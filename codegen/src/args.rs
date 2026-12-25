@@ -207,7 +207,7 @@ attributes! {
 impl SimpleObjectField {
     /// Whether it has something that only the derive macro of an input object
     /// reads.
-    pub fn is_for_input(&self) -> bool {
+    fn is_for_input(&self) -> bool {
         self.validator.is_some()
             || self.default.is_some()
             || self.default_with.is_some()
@@ -233,8 +233,6 @@ attributes! {
         name: Option<String>,
         name_type: bool,
         rename_fields: Option<RenameRule>,
-        #[allow(dead_code)]
-        rename_args: Option<RenameRule>,
         cache_control: CacheControl,
         extends: bool,
         shareable: bool,
@@ -244,7 +242,6 @@ attributes! {
         serial: bool,
         resolvability("unresolvable"): Resolvability,
         // for InputObject
-        #[allow(dead_code)]
         input_name: Option<String>,
         guard: Option<Expr>,
         crate_path("crate"): Option<Path>,
@@ -255,6 +252,34 @@ attributes! {
         directives("directive"): Expr,
         requires_scopes: String,
     }
+}
+
+impl SimpleObject {
+    /// What has something that only the derive macro of an input object reads.
+    pub fn for_input(&self) -> Option<&Ident> {
+        let Data::Struct(all) = &self.data else {
+            return None;
+        };
+        let reads =
+            |field: &&SimpleObjectField| field.is_for_input() && !(field.skip || field.skip_input);
+        let field = all.fields.iter().find(reads);
+        field.and_then(|field| field.ident.as_ref()).or(for_input(
+            &self.ident,
+            &self.input_name,
+            &self.concretes,
+        ))
+    }
+}
+
+/// The type, if a name is given to it as an input type.
+fn for_input<'a>(
+    ident: &'a Ident,
+    input_name: &Option<String>,
+    concretes: &[ConcreteType],
+) -> Option<&'a Ident> {
+    let mut concretes = concretes.iter();
+    let named = input_name.is_some() || concretes.any(|concrete| concrete.input_name.is_some());
+    named.then_some(ident)
 }
 
 attributes! {
@@ -342,11 +367,13 @@ attributes! {
 
 attributes! {
     /// Derivied fields arguments: are used to generate derivied fields.
-    #[derive(Default, Clone)]
+    #[derive(Clone)]
     pub struct DerivedField from list
+    needs {
+        name: Ident,
+        into: String,
+    }
     one {
-        name: Option<Ident>,
-        into: Option<String>,
         with: Option<Path>,
         owned: Option<bool>,
     }
@@ -409,13 +436,20 @@ attributes! {
         visible: Option<Visible>,
         inaccessible: bool,
         // for OneofObject
-        #[allow(dead_code)]
         input_name: Option<String>,
         crate_path("crate"): Option<Path>,
     }
     many {
         tags("tag"): String,
         concretes("concrete"): ConcreteType,
+    }
+}
+
+impl Union {
+    /// The type, if it has something that only the derive macro of an input object
+    /// reads.
+    pub fn for_input(&self) -> Option<&Ident> {
+        for_input(&self.ident, &self.input_name, &self.concretes)
     }
 }
 
@@ -446,12 +480,10 @@ attributes! {
         skip_input: bool,
         process_with: Option<Expr>,
         // for SimpleObject
-        #[allow(dead_code)]
         skip_output: bool,
         visible: Option<Visible>,
         inaccessible: bool,
         secret: bool,
-        #[allow(dead_code)]
         shareable: bool,
         deprecation: Deprecation,
     }
@@ -471,7 +503,6 @@ attributes! {
     one {
         internal: bool,
         /// Belongs to `SimpleObject`, accepted here so a type can derive both.
-        #[allow(dead_code)]
         getters: bool,
         name: Option<String>,
         name_type: bool,
@@ -481,9 +512,7 @@ attributes! {
         inaccessible: bool,
         validator: Option<Expr>,
         // for SimpleObject
-        #[allow(dead_code)]
         complex: bool,
-        #[allow(dead_code)]
         shareable: bool,
         crate_path("crate"): Option<Path>,
     }
@@ -491,6 +520,22 @@ attributes! {
         tags("tag"): String,
         concretes("concrete"): ConcreteType,
         directives("directive"): Expr,
+    }
+}
+
+impl InputObject {
+    /// What has something that only the derive macro of an output object reads.
+    pub fn for_output(&self) -> Option<&Ident> {
+        let Data::Struct(all) = &self.data else {
+            return None;
+        };
+        let reads = |field: &&InputObjectField| {
+            (field.skip_output || field.shareable) && !(field.skip || field.skip_input)
+        };
+        let field = all.fields.iter().find(reads);
+        field
+            .and_then(|field| field.ident.as_ref())
+            .or((self.getters || self.complex || self.shareable).then_some(&self.ident))
     }
 }
 
@@ -536,7 +581,6 @@ attributes! {
         concretes("concrete"): ConcreteType,
         directives("directive"): Expr,
         // for Interface
-        #[allow(dead_code)]
         fields("field"): InterfaceField,
     }
 }
@@ -635,7 +679,6 @@ attributes! {
         visible: Option<Visible>,
         inaccessible: bool,
         // for OneofObject
-        #[allow(dead_code)]
         input_name: Option<String>,
         crate_path("crate"): Option<Path>,
     }
@@ -644,6 +687,14 @@ attributes! {
         tags("tag"): String,
         directives("directive"): Expr,
         requires_scopes: String,
+    }
+}
+
+impl Interface {
+    /// The type, if it has something that only the derive macro of an input object
+    /// reads.
+    pub fn for_input(&self) -> Option<&Ident> {
+        for_input(&self.ident, &self.input_name, &[])
     }
 }
 
@@ -721,7 +772,6 @@ attributes! {
         internal: bool,
         name: Option<String>,
         name_type: bool,
-        #[allow(dead_code)]
         cache_control: CacheControl,
         extends: bool,
         shareable: bool,
@@ -853,11 +903,11 @@ attributes! {
         generics: Generics = input.generics,
         attrs: Docs = input.attrs.docs,
     }
-    one {
+    // The others are for the other derive macros of the type.
+    any {
         internal: bool,
         crate_path("crate"): Option<Path>,
     }
-    many {}
 }
 
 #[derive(Debug, Default)]

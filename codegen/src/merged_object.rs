@@ -90,7 +90,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
                 .ok()?
                 .as_deref(),
             &Object {
-                cache_control: &args::CacheControl::default(),
+                cache_control: &object_args.cache_control,
                 extends,
                 shareable,
                 resolvable: true,
@@ -108,13 +108,15 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     })
     .flatten();
     let type_ref = static_desc::object_ref(&crate_name);
+    let cache_control = static_desc::cache_control(&crate_name, &object_args.cache_control)
+        .unwrap_or_else(|| quote!(::std::default::Default::default()));
     let type_info = static_desc::type_info(&gql_typename, table, || {
-        code! {[type_ref, crate_name, gql_typename, desc, extends, shareable, inaccessible, interface_object, visible; types, tags, directives]
+        code! {[type_ref, crate_name, gql_typename, desc, extends, shareable, inaccessible, interface_object, visible, cache_control; types, tags, directives]
                 #type_ref
 
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                     registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                        let (fields, cache_control) = registry.merged_fields(&[
+                        let (fields, cache_control) = registry.merged_object(#cache_control, &[
                             #(<#types as #crate_name::OutputType>::create_type_info),*
                         ]);
                         #crate_name::registry::MetaType::Object {

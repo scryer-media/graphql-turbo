@@ -636,6 +636,24 @@ impl Reader {
         }
     }
 
+    /// The same if the others are for another macro, which says what is wrong with them.
+    pub fn read_known(&mut self, attrs: &[Arguments], slots: &mut Slots<'_>) {
+        for attr in attrs {
+            if let Arguments::List(list) = attr
+                && let Ok(mut items) = NestedMeta::parse_list(list.clone())
+            {
+                items.retain(|item| match item {
+                    NestedMeta::Meta(item) => {
+                        let name = path_name(item.path());
+                        slots.iter().any(|(known, _)| *known == name)
+                    }
+                    NestedMeta::Lit(_) => false,
+                });
+                self.read_list(&items, slots);
+            }
+        }
+    }
+
     pub fn push(&mut self, err: Error) {
         self.problems.extend(err.0);
     }
@@ -783,6 +801,7 @@ macro_rules! key {
 /// - `needs` are arguments that have to be there, `one` are given at most once
 ///   and are otherwise the `Default` of their type, and `many` can be repeated.
 ///   A name in parentheses is that of the argument.
+/// - `any` is `one` for a macro that lets the type have arguments it does not know.
 /// - `body` is what is inside the item. It is read last.
 macro_rules! attributes {
     (
@@ -835,6 +854,7 @@ macro_rules! attributes {
             one { $($(#[$one_meta:meta])* $one:ident $(($one_key:literal))?: $one_ty:ty,)* }
             many { $($(#[$many_meta:meta])* $many:ident $(($many_key:literal))?: $many_ty:ty,)* }
         )?
+        $(any { $($any:ident $(($any_key:literal))?: $any_ty:ty,)* })?
     ) => {
         $(#[$meta])*
         pub struct $name {
@@ -844,6 +864,7 @@ macro_rules! attributes {
                 $($(#[$one_meta])* pub $one: $one_ty,)*
                 $($(#[$many_meta])* pub $many: Vec<$many_ty>,)*
             )?
+            $($(pub $any: $any_ty,)*)?
         }
 
         impl $crate::attrs::FromItem<$syntax> for $name {
@@ -858,6 +879,12 @@ macro_rules! attributes {
                         $(($crate::attrs::key!($many $($many_key)?), &mut $many),)*
                     ]);
                 )?
+                $(
+                    $(let mut $any = <$any_ty>::default();)*
+                    reader.read_known(&$input.attrs.graphql, &mut [
+                        $(($crate::attrs::key!($any $($any_key)?), &mut $any),)*
+                    ]);
+                )?
                 $(let $body: Option<$body_ty> =
                     reader.keep($crate::attrs::FromItem::from_item($body_value));)?
                 reader.finish()?;
@@ -868,6 +895,7 @@ macro_rules! attributes {
                     $($part: $value,)*
                     $($body,)?
                     $($($one,)* $($many,)*)?
+                    $($($any,)*)?
                 })
             }
         }

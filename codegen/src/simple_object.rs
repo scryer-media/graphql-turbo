@@ -10,7 +10,7 @@ use crate::{
     args::{
         self, RenameRuleExt, RenameTarget, Resolvability, SimpleObjectField, TypeDirectiveLocation,
     },
-    assertion::assert_also_input,
+    assertion::{Also, Derived},
     code::code,
     entry::{Field, FieldCode, Object},
     resolver::register_flattened,
@@ -35,7 +35,16 @@ struct SimpleObjectFieldGenerator<'a> {
 }
 
 pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult<TokenStream> {
-    static_desc::table_or_code(|tabled| expand(object_args, mode, tabled))
+    let mut expanded = static_desc::table_or_code(|tabled| expand(object_args, mode, tabled))?;
+    let derived = Derived {
+        crate_path: &object_args.crate_path,
+        internal: object_args.internal,
+        ident: &object_args.ident,
+        generics: &object_args.generics,
+        concretes: &object_args.concretes,
+    };
+    expanded.extend(derived.assert_also(Also::Input, object_args.for_input()));
+    Ok(expanded)
 }
 
 /// With `tabled` the type describes itself in a table, and it is `None` if it
@@ -98,33 +107,20 @@ fn expand(
         });
 
         for derived in &field.derived {
-            if derived.name.is_some() && derived.into.is_some() {
-                let name = derived.name.clone().unwrap();
-                let into = match syn::parse2::<Type>(
-                    TokenStream::from_str(&derived.into.clone().unwrap()).unwrap(),
-                ) {
-                    Ok(e) => e,
-                    _ => {
-                        return Err(Error::new_spanned(
-                            &name,
-                            "derived into must be a valid type.",
-                        )
-                        .into());
-                    }
-                };
-
-                let derived = DerivedFieldMetadata {
-                    ident: name,
+            let name = &derived.name;
+            let into = TokenStream::from_str(&derived.into)
+                .map_err(Error::from)
+                .and_then(syn::parse2::<Type>)
+                .map_err(|_| Error::new_spanned(name, "derived into must be a valid type."))?;
+            processed_fields.push(SimpleObjectFieldGenerator {
+                field,
+                derived: Some(DerivedFieldMetadata {
+                    ident: name.clone(),
                     into,
                     owned: derived.owned,
                     with: derived.with.clone(),
-                };
-
-                processed_fields.push(SimpleObjectFieldGenerator {
-                    field,
-                    derived: Some(derived),
-                })
-            }
+                }),
+            })
         }
     }
 
@@ -367,22 +363,6 @@ fn expand(
         tags: &object_args.tags,
         requires_scopes: &object_args.requires_scopes,
     };
-    // A derive macro does not see the other derives of its type, so the compiler
-    // has to say it if nothing reads what is only for input.
-    let for_input = s
-        .fields
-        .iter()
-        .find(|field| field.is_for_input() && !(field.skip || field.skip_input))
-        .and_then(|field| field.ident.as_ref());
-    let assertion = for_input.map(|field| {
-        let ident = Ident::new(&ident.to_string(), field.span());
-        assert_also_input(
-            &crate_name,
-            &quote!(#impl_generics),
-            &quote!(#ident #ty_generics),
-            &quote!(#where_clause),
-        )
-    });
     let complex = object_args
         .complex
         .then(|| quote!(<#ident as #crate_name::ComplexObject>::FIELD_LIST));
@@ -402,7 +382,7 @@ fn expand(
             return Ok(None);
         };
         if let Some(object) = desc.from_library(&crate_name, "__object", ident, None) {
-            return Ok(Some(quote!(#object #assertion)));
+            return Ok(Some(object));
         }
     }
     let field_count = schema_fields.len();
@@ -469,7 +449,7 @@ fn expand(
         .and_then(|desc| table.whole(object_args.internal, ident, &desc));
         if let Some(object) = whole {
             let getters = own_getters(&getters);
-            return Ok(Some(quote!(#getters #assertion #object)));
+            return Ok(Some(quote!(#getters #object)));
         }
     }
     let static_desc = fields.as_ref().filter(|_| tabled).and_then(|fields| {
@@ -536,10 +516,9 @@ fn expand(
         }
         .generate(&table);
         let getters = own_getters(&getters);
-        code! {[getters, assertion, held_fields, impls, impl_generics, crate_name, ident, ty_generics, where_clause, type_info]
+        code! {[getters, held_fields, impls, impl_generics, crate_name, ident, ty_generics, where_clause, type_info]
             #getters
 
-            #assertion
 
             #held_fields
 
@@ -643,15 +622,6 @@ fn expand(
             } else {
                 None
             };
-
-            if for_input.is_some() {
-                code.push(assert_also_input(
-                    &crate_name,
-                    &quote!(#def_bounds),
-                    &concrete_type,
-                    &TokenStream::new(),
-                ));
-            }
 
             let as_any = as_any(def_bounds.is_some());
             let desc = has_table(concrete)

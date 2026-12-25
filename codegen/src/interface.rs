@@ -8,7 +8,7 @@ use syn::{Error, Type};
 use crate::{
     Mode,
     args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
-    assertion::{TypeKind, assert_kind},
+    assertion::{Also, Derived, TypeKind, assert_kind},
     code::code,
     entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
@@ -20,6 +20,20 @@ use crate::{
 };
 
 pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<TokenStream> {
+    let mut expanded = expand(interface_args, mode)?;
+    let derived = Derived {
+        crate_path: &interface_args.crate_path,
+        internal: interface_args.internal,
+        ident: &interface_args.ident,
+        generics: &interface_args.generics,
+        concretes: &[],
+    };
+    let for_input = interface_args.for_input();
+    expanded.extend(derived.assert_also(Also::Input, for_input));
+    Ok(expanded)
+}
+
+fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&interface_args.crate_path, interface_args.internal);
     let ident = &interface_args.ident;
     let type_params = interface_args.generics.type_params().collect::<Vec<_>>();

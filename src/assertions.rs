@@ -3,7 +3,7 @@
 //! The generated code names one of these functions with a type and never calls
 //! it, so that a wrong type is an error that says what is wrong.
 
-use crate::{InputObjectType, InputType, InterfaceType, ObjectType, UnionType};
+use crate::{InputObjectType, InputType, InterfaceType, ObjectType, OutputType, UnionType};
 
 /// ```
 /// use graphql_turbo::{SimpleObject, assertions::object};
@@ -31,7 +31,7 @@ pub fn union_<T: UnionType + ?Sized>() {}
 /// ```
 pub fn input_object<T: InputObjectType>() {}
 
-/// For what a field of an output object has for input only.
+/// For what an output type or a field of it has for input only.
 ///
 /// ```
 /// use graphql_turbo::{InputObject, SimpleObject};
@@ -56,13 +56,35 @@ pub fn input_object<T: InputObjectType>() {}
 pub fn also_input<T: AlsoInput>() {}
 
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` is no input type, so nothing reads the attribute of its field",
-    label = "`validator`, `default`, `default_with`, `process_with` and `secret` are for input",
-    note = "remove the attribute, or derive `InputObject` as well"
+    message = "`{Self}` is no input type, so nothing reads one of its attributes",
+    label = "`input_name`, and `validator`, `default`, `default_with`, `process_with` and `secret` of a field, are for input",
+    note = "remove the attribute, or derive `InputObject` or `OneofObject` as well"
 )]
 pub trait AlsoInput {}
 
 impl<T: InputType> AlsoInput for T {}
+
+/// The same for what an input type has for output only.
+///
+/// ```compile_fail,E0277
+/// use graphql_turbo::InputObject;
+///
+/// #[derive(InputObject)]
+/// struct User {
+///     #[graphql(skip_output)]
+///     name: String,
+/// }
+/// ```
+pub fn also_output<T: AlsoOutput>() {}
+
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no output type, so nothing reads one of its attributes",
+    label = "`complex`, `getters`, `shareable`, `field` and `skip_output` are for output",
+    note = "remove the attribute, or derive `SimpleObject` or `Interface` as well"
+)]
+pub trait AlsoOutput {}
+
+impl<T: OutputType> AlsoOutput for T {}
 
 /// The kind is inferred, and only can be if the type is an object or an
 /// interface.
