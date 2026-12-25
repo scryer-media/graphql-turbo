@@ -1,6 +1,6 @@
 Define a directive for query.
 
-*[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/custom_directive.md).*
+*[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/custom_directive.md).*
 
 # Macro attributes
 
@@ -8,7 +8,7 @@ Define a directive for query.
 |-------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------|----------|
 | name        | Object name                                                                                                                                                                         | string | Y        |
 | name_type   | If `true`, the directive name will be specified from [`graphql_turbo::TypeName`](https://docs.rs/graphql-turbo/latest/graphql_turbo/trait.TypeName.html) trait                      | bool   | Y        |
-| visible     | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/visibility.md).*                                     | bool   | Y        |
+| visible     | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/visibility.md).*                                     | bool   | Y        |
 | visible     | Call the specified function. If the return value is `false`, it will not be displayed in introspection.                                                                             | string | Y        |
 | repeatable  | It means that the directive can be used multiple times in the same location.                                                                                                        | bool   | Y        |
 | rename_args | Rename all the arguments according to the given case convention. The possible values are "lowercase", "UPPERCASE", "PascalCase", "camelCase", "snake_case", "SCREAMING_SNAKE_CASE". | string | Y        |
@@ -25,8 +25,8 @@ Define a directive for query.
 | default      | Use `Default::default` for default value                                                                                                        | none        | Y        |
 | default      | Argument default value                                                                                                                          | literal     | Y        |
 | default_with | Expression to generate default value                                                                                                            | code string | Y        |
-| validator    | Input value validator *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/input_value_validators.md)*                       | object      | Y        |
-| visible      | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/visibility.md).* | bool        | Y        |
+| validator    | Input value validator *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/input_value_validators.md)*                       | object      | Y        |
+| visible      | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/visibility.md).* | bool        | Y        |
 | visible      | Call the specified function. If the return value is `false`, it will not be displayed in introspection.                                         | string      | Y        |
 | secret       | Mark this field as a secret, it will not output the actual value in the log.                                                                    | bool        | Y        |
 

@@ -89,9 +89,12 @@ fn the_book_has_every_scalar() {
         })
         .collect();
     assert_eq!(expected.len(), 22);
-    assert_eq!(of_page(include_str!("../docs/en/src/scalars.md")), expected);
     assert_eq!(
-        of_page(include_str!("../docs/zh-CN/src/scalars.md")),
+        of_page(include_str!("../docs/src/content/docs/scalars.md")),
+        expected
+    );
+    assert_eq!(
+        of_page(include_str!("../docs/src/content/docs/zh-cn/scalars.md")),
         expected
     );
 }
@@ -112,8 +115,8 @@ fn check<T: InputType>(page: &str) {
 #[test]
 fn the_examples_are_written_as_they_are_read() {
     for page in [
-        include_str!("../docs/en/src/scalars.md"),
-        include_str!("../docs/zh-CN/src/scalars.md"),
+        include_str!("../docs/src/content/docs/scalars.md"),
+        include_str!("../docs/src/content/docs/zh-cn/scalars.md"),
     ] {
         check::<DateTime>(page);
         check::<Date>(page);

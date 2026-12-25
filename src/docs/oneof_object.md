@@ -7,7 +7,7 @@ Define a GraphQL oneof input object
 | name          | Oneof input object name                                                                                                                                                          | string       | Y        |
 | name_type     | If `true`, the object name will be specified from [`graphql_turbo::TypeName`](https://docs.rs/graphql-turbo/latest/graphql_turbo/trait.TypeName.html) trait                      | bool         | Y        |
 | rename_fields | Rename all the fields according to the given case convention. The possible values are "lowercase", "UPPERCASE", "PascalCase", "camelCase", "snake_case", "SCREAMING_SNAKE_CASE". | string       | Y        |
-| visible       | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/visibility.md).*                                  | bool         | Y        |
+| visible       | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/visibility.md).*                                  | bool         | Y        |
 | visible       | Call the specified function. If the return value is `false`, it will not be displayed in introspection.                                                                          | string       | Y        |
 | concretes     | Specify how the concrete type of the generic SimpleObject should be implemented.                                                                                                 | ConcreteType | Y        |
 | directives    | Directives                                                                                                                                                                       | expr         | Y        |
@@ -17,8 +17,8 @@ Define a GraphQL oneof input object
 | Attribute   | description                                                                                                                                     | Type   | Optional |
 |-------------|-------------------------------------------------------------------------------------------------------------------------------------------------|--------|----------|
 | name        | Field name                                                                                                                                      | string | Y        |
-| validator   | Input value validator *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/input_value_validators.md)*                       | object | Y        |
-| visible     | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/visibility.md).* | bool   | Y        |
+| validator   | Input value validator *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/input_value_validators.md)*                       | object | Y        |
+| visible     | If `false`, it will not be displayed in introspection. *[See also the Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/visibility.md).* | bool   | Y        |
 | visible     | Call the specified function. If the return value is `false`, it will not be displayed in introspection.                                         | string | Y        |
 | secret      | Mark this field as a secret, it will not output the actual value in the log.                                                                    | bool   | Y        |
 | directives  | Directives                                                                                                                                      | expr   | Y        |

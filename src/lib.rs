@@ -27,8 +27,8 @@
 //!
 //! ## Documentation
 //!
-//! * [Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/SUMMARY.md)
-//! * [中文文档](https://github.com/scryer-media/graphql-turbo/blob/main/docs/zh-CN/src/SUMMARY.md)
+//! * [Book](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/index.md)
+//! * [中文文档](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/zh-cn/index.md)
 //! * [Docs](https://docs.rs/graphql-turbo)
 //! * [GitHub repository](https://github.com/async-graphql/async-graphql)
 //! * [Cargo package](https://crates.io/crates/graphql-turbo)

@@ -14,7 +14,7 @@ This crate offers the following optional features:
 ## Documentation
 
 - [API Documentation](https://docs.rs/graphql-turbo-extras)
-- [Main graphql-turbo Documentation](https://github.com/scryer-media/graphql-turbo/blob/main/docs/en/src/SUMMARY.md)
+- [Main graphql-turbo Documentation](https://github.com/scryer-media/graphql-turbo/blob/main/docs/src/content/docs/index.md)
 
 ## License
 

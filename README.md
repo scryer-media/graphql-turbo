@@ -5,7 +5,7 @@
 > an optional JSON library. What has changed so far is in the
 > [changelog](CHANGELOG.md#fork). This file began as async-graphql's README.
 >
-> To move an application over, see the [migration guide](docs/en/src/migrating_from_async_graphql.md).
+> To move an application over, see the [migration guide](docs/src/content/docs/migrating_from_async_graphql.md).
 >
 > It includes the compile-time and runtime work of the
 > [yaaytravel fork](https://github.com/yaaytravel/async-graphql), with thanks to
@@ -23,7 +23,7 @@
 
 </samp>
 
-[Book](docs/en/src/SUMMARY.md) • [中文文档](docs/zh-CN/src/SUMMARY.md) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/scryer-media/graphql-turbo) • [Cargo package](https://crates.io/crates/graphql-turbo)
+[Book](docs/src/content/docs/index.md) • [中文文档](docs/src/content/docs/zh-cn/index.md) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/scryer-media/graphql-turbo) • [Cargo package](https://crates.io/crates/graphql-turbo)
 
 ---
 
@@ -110,7 +110,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 ## ⚠️Security
 
-I strongly recommend limiting the [complexity and depth](docs/en/src/depth_and_complexity.md) of queries in a production environment to avoid possible DDos attacks.
+I strongly recommend limiting the [complexity and depth](docs/src/content/docs/depth_and_complexity.md) of queries in a production environment to avoid possible DDos attacks.
 
 - [SchemaBuilder.limit_complexity](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_complexity)
 - [SchemaBuilder.limit_depth](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_depth)
@@ -196,7 +196,7 @@ The last column is what a feature adds to a build of this crate and its dependen
 
 ### Scalars and validators
 
-[Scalars and error codes](docs/en/src/scalars.md) lists the scalars with their formats, limits and features, and the codes of the errors that validators make.
+[Scalars and error codes](docs/src/content/docs/scalars.md) lists the scalars with their formats, limits and features, and the codes of the errors that validators make.
 
 ### JSON
 
