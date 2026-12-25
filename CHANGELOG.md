@@ -344,6 +344,9 @@ What a crate that implements the traits of the library itself has to change:
   data is in, the errors and headers of a request take a lock once there is one,
   and the rules of validation keep no lists of fragments for a query without any.
   The parser needs no memory of its own for up to six names.
+- A program with `codegen-units = 1` is no slower than one with the default any more.
+  What is written for each field was not compiled into the function that writes it
+  there. Small objects take up to 20% fewer instructions, and lists of numbers 9%.
 - A field whose resolver waits takes a third fewer instructions: 100 objects with ten
   such fields each take 1,030,000 in place of 1,470,000. The future of a resolver
   goes straight to the memory that those of its object share, is polled there, and

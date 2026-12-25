@@ -63,7 +63,8 @@ impl<'a> WriteScope<'a> {
     }
 
     /// How a selection set runs on an object.
-    #[inline]
+    // Asked for each object, and it is there but for the first of them.
+    #[inline(always)]
     pub(super) fn plan<'s>(
         &self,
         selection_set: &'s SelectionSet,

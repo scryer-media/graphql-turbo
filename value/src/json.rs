@@ -295,11 +295,13 @@ pub fn write_str(out: &mut Vec<u8>, value: &str) {
 }
 
 /// Writes JSON as it is.
-#[inline]
+// The functions that write a field call this so often that the compiler, which counts
+// the calls when it has the whole crate at once, makes a call of it otherwise.
+#[inline(always)]
 pub(crate) fn write_raw(out: &mut Vec<u8>, json: &[u8]) {
     // One byte is nearly always one that is written here, such as a bracket.
-    if json.len() < 2 {
-        out.extend_from_slice(json);
+    if let [byte] = json {
+        out.push(*byte);
     } else {
         escape::append(out, json);
     }
@@ -308,7 +310,7 @@ pub(crate) fn write_raw(out: &mut Vec<u8>, json: &[u8]) {
 /// Writes an integer.
 #[doc(hidden)]
 pub fn write_int(out: &mut Vec<u8>, value: impl itoa::Integer) {
-    write_raw(out, itoa::Buffer::new().format(value).as_bytes());
+    escape::append(out, itoa::Buffer::new().format(value).as_bytes());
 }
 
 /// Writes a float that is finite.
