@@ -701,6 +701,10 @@ What a crate that uses the library has to change:
   an error at its field. It was an empty cursor. An `OpaqueCursor` with a float in
   it that is infinite or not a number is such an error too. It had `null` for the
   float, which failed when the cursor came back.
+- A cursor of a `chrono::DateTime<Utc>` has its nanoseconds if there are any. It was
+  cut to microseconds, so items within one microsecond had one cursor. One of six
+  digits is written and read as before. A year before 0 or after 9999 is read too,
+  as it is written.
 - An `f32` or `f64` cursor that is `NaN` or infinite is refused both ways. The
   `Error` of these cursors is `connection::FloatCursorError`, and was
   `ParseFloatError`.

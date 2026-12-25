@@ -207,11 +207,20 @@ impl CursorType for chrono::DateTime<chrono::Utc> {
     type Error = chrono::ParseError;
 
     fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
+        // Only a year that RFC 3339 does not have is written with a sign.
+        if s.starts_with(['+', '-']) {
+            return s.parse();
+        }
         Ok(chrono::DateTime::parse_from_rfc3339(s)?.with_timezone::<chrono::Utc>(&chrono::Utc {}))
     }
 
     fn encode_cursor(&self) -> Result<String> {
-        Ok(self.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
+        // Six digits, unless there are more to keep.
+        let digits = match self.timestamp_subsec_nanos() % 1000 {
+            0 => chrono::SecondsFormat::Micros,
+            _ => chrono::SecondsFormat::Nanos,
+        };
+        Ok(self.to_rfc3339_opts(digits, true))
     }
 }
 
@@ -551,6 +560,41 @@ mod tests {
         }
         for place in [Place::Of(1.5), Place::Between(0.0, None)] {
             assert!(OpaqueCursor(place).encode_cursor().is_ok());
+        }
+    }
+
+    #[cfg(feature = "chrono")]
+    #[test]
+    fn a_time_is_the_same_after_its_cursor() {
+        use chrono::{DateTime, Utc};
+
+        for (text, cursor) in [
+            // As they were before they had nanoseconds.
+            ("2024-01-02T03:04:05Z", "2024-01-02T03:04:05.000000Z"),
+            ("2024-01-02T03:04:05.123Z", "2024-01-02T03:04:05.123000Z"),
+            ("2024-01-02T03:04:05.123456Z", "2024-01-02T03:04:05.123456Z"),
+            (
+                "2024-01-02T03:04:05.123456789Z",
+                "2024-01-02T03:04:05.123456789Z",
+            ),
+            (
+                "1969-12-31T23:59:59.000000001Z",
+                "1969-12-31T23:59:59.000000001Z",
+            ),
+            (
+                "2016-12-31T23:59:60.000000001Z",
+                "2016-12-31T23:59:60.000000001Z",
+            ),
+            ("+10000-01-01T00:00:00Z", "+10000-01-01T00:00:00.000000Z"),
+            ("-0044-03-15T00:00:00Z", "-0044-03-15T00:00:00.000000Z"),
+        ] {
+            let time: DateTime<Utc> = text.parse().unwrap();
+            assert_eq!(time.encode_cursor().unwrap(), cursor);
+            assert_eq!(DateTime::<Utc>::decode_cursor(cursor), Ok(time), "{text}");
+        }
+        for time in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
+            let cursor = time.encode_cursor().unwrap();
+            assert_eq!(DateTime::<Utc>::decode_cursor(&cursor), Ok(time));
         }
     }
 }
