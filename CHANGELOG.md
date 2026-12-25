@@ -965,6 +965,8 @@ Documents that are read differently:
   `rust-toolchain.toml`. The oldest supported version is Rust 1.97.
 - CI is this repository's own and runs through `cargo xtask ci`. It covers the
   core crates and the axum and actix-web integrations.
+- `cargo xtask ci miri` runs the tests of the modules with `unsafe` code in Miri,
+  and is a check of CI.
 - Releases are made by `.github/workflows/release.yml`, which publishes to
   crates.io through trusted publishing.
 - `cargo xtask compile-bench` measures what a crate with a large schema costs to

@@ -745,10 +745,13 @@ mod tests {
         chars
     }
 
+    /// Miri takes long for each, so it is given one of so many.
+    const EACH: usize = if cfg!(miri) { 23 } else { 1 };
+
     #[test]
     fn every_length() {
         let kernels = kernels();
-        for len in 0..=200 {
+        for len in (0..=200).step_by(EACH) {
             check(&kernels, &"a".repeat(len));
             check(&kernels, &"\"".repeat(len));
             check(&kernels, &"\u{1}".repeat(len));
@@ -765,8 +768,8 @@ mod tests {
         let valid: BTreeSet<u8> = (0..0xc0).chain(0xc2..0xf5).collect();
         assert_eq!(bytes, valid);
 
-        for char in chars {
-            for before in 0..=130 {
+        for char in chars.into_iter().step_by(EACH) {
+            for before in (0..=130).step_by(EACH) {
                 for after in [0, 1, 5, 11, 40, 70] {
                     let (before, after) = ("a".repeat(before), "b".repeat(after));
                     check(&kernels, &format!("{before}{char}{after}"));
@@ -782,8 +785,8 @@ mod tests {
         assert_eq!(controls.len(), 32);
         check(&kernels, &controls);
         check(&kernels, &format!("{controls}\"\\\u{7f}/").repeat(20));
-        for first in 0..140 {
-            for second in first..140 {
+        for first in (0..140).step_by(EACH) {
+            for second in (first..140).step_by(EACH) {
                 let mut value = "x".repeat(140);
                 value.replace_range(first..=first, "\\");
                 value.replace_range(second..=second, "\u{1f}");
@@ -794,7 +797,7 @@ mod tests {
 
     #[test]
     fn long_strings() {
-        const LEN: usize = 64 * 1024;
+        const LEN: usize = if cfg!(miri) { 1024 } else { 64 * 1024 };
 
         let kernels = kernels();
         let clean = "a".repeat(LEN);
@@ -810,9 +813,9 @@ mod tests {
     #[test]
     fn short_strings() {
         let kernels = kernels();
-        for len in 0..40 {
-            for first in 0..=len {
-                for second in first..=len {
+        for len in (0..40).step_by(EACH.min(13)) {
+            for first in (0..=len).step_by(EACH.min(13)) {
+                for second in (first..=len).step_by(EACH.min(13)) {
                     // `!` is next to a quote, and the others have bytes that are
                     // an escape but for the high bit.
                     for fill in ["a", " ", "!", "]", "\u{89}", "\u{a2}", "\u{dc}"] {
@@ -841,7 +844,7 @@ mod tests {
         let kernels = kernels();
         let value = format!("{}\"{}", "\u{1}".repeat(70), "a\u{2}".repeat(70));
         let expected = serde_json::to_vec(&value).unwrap();
-        for capacity in 0..=expected.len() {
+        for capacity in (0..=expected.len()).step_by(EACH) {
             for (name, write) in &kernels {
                 let mut out = Vec::with_capacity(capacity);
                 write(&mut out, &value);
@@ -853,8 +856,8 @@ mod tests {
     #[test]
     fn bytes_are_appended_as_they_are() {
         let bytes: Vec<u8> = (1..=70).collect();
-        for len in 0..=bytes.len() {
-            for capacity in 0..=len + 2 {
+        for len in (0..=bytes.len()).step_by(EACH) {
+            for capacity in (0..=len + 2).step_by(EACH) {
                 let mut out = Vec::with_capacity(capacity);
                 out.push(0);
                 append(&mut out, &bytes[..len]);
@@ -866,7 +869,7 @@ mod tests {
 
     #[test]
     fn room_is_made_for_what_is_written() {
-        let clean = "a".repeat(1024 * 1024);
+        let clean = "a".repeat(if cfg!(miri) { 4096 } else { 1024 * 1024 });
         let mut escaped = clean.clone();
         escaped.push('\n');
         for (name, write) in kernels() {

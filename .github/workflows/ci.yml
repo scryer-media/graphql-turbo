@@ -120,6 +120,24 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - run: cargo xtask ci msrv
 
+  # The task itself runs on the usual toolchain, and has cargo use nightly.
+  miri:
+    name: miri
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
+          components: miri, rust-src
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - run: cargo xtask ci miri
+
   bench:
     name: bench
     runs-on: ubuntu-24.04
@@ -139,7 +157,7 @@ jobs:
   ci-complete:
     name: ci-complete
     if: always()
-    needs: [hygiene, fmt, clippy, build, test, msrv, bench]
+    needs: [hygiene, fmt, clippy, build, test, msrv, miri, bench]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
