@@ -25,21 +25,25 @@ pub fn generate(
     } else {
         quote!(<Self as #crate_name::TypeName>::type_name())
     };
-    let gql_typename_string = if !scalar_args.name_type {
+    // The name with its bang is written down, unless it is made at run time.
+    let qualified = (!scalar_args.name_type).then(|| {
         let name = scalar_args
             .name
             .clone()
             .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
-        quote!(::std::string::ToString::to_string(#name))
-    } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
-    };
+        let name = format!("{name}!");
+        quote! {
+            fn qualified_type_name() -> #crate_name::registry::Text {
+                ::std::borrow::Cow::Borrowed(#name)
+            }
+        }
+    });
 
     let desc = if scalar_args.use_type_description {
-        quote! { ::std::option::Option::Some(::std::string::ToString::to_string(<Self as #crate_name::Description>::description())) }
+        quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(<Self as #crate_name::Description>::description())) }
     } else {
         get_rustdoc(&item_impl.attrs)?
-            .map(|s| quote!(::std::option::Option::Some(::std::string::ToString::to_string(#s))))
+            .map(|s| quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))))
             .unwrap_or_else(|| quote!(::std::option::Option::None))
     };
 
@@ -51,16 +55,16 @@ pub fn generate(
     let tags = scalar_args
         .tags
         .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
         .collect::<Vec<_>>();
     let requires_scopes = scalar_args
         .requires_scopes
         .iter()
-        .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
+        .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
         .collect::<Vec<_>>();
     let specified_by_url = match &scalar_args.specified_by_url {
         Some(specified_by_url) => {
-            quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#specified_by_url)) }
+            quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#specified_by_url)) }
         }
         None => quote! { ::std::option::Option::None },
     };
@@ -79,9 +83,11 @@ pub fn generate(
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            #qualified
+
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_input_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::Scalar {
-                    name: #gql_typename_string,
+                    name: #gql_typename,
                     description: #desc,
                     is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| <#self_ty as #crate_name::ScalarType>::is_valid(value))),
                     visible: #visible,
@@ -112,9 +118,11 @@ pub fn generate(
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            #qualified
+
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_output_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| #crate_name::registry::MetaType::Scalar {
-                    name: #gql_typename_string,
+                    name: #gql_typename,
                     description: #desc,
                     is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| <#self_ty as #crate_name::ScalarType>::is_valid(value))),
                     visible: #visible,

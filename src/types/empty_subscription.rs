@@ -14,9 +14,9 @@ impl SubscriptionType for EmptySubscription {
         Cow::Borrowed("EmptySubscription")
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         registry.create_subscription_type::<Self, _>(|_| registry::MetaType::Object {
-            name: "EmptySubscription".to_string(),
+            name: "EmptySubscription".into(),
             description: None,
             fields: Default::default(),
             cache_control: Default::default(),

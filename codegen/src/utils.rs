@@ -318,7 +318,7 @@ pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> Tok
         Deprecation::Deprecated {
             reason: Some(reason),
         } => {
-            quote! { #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::string::ToString::to_string(#reason)) } }
+            quote! { #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#reason)) } }
         }
         Deprecation::Deprecated { reason: None } => {
             quote! { #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::None } }

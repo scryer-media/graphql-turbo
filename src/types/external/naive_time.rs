@@ -23,7 +23,8 @@ impl ScalarType for NaiveDate {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self.format("%Y-%m-%d"));
+        // The same text as the format gives, which allocates.
+        out.display(format_args!("{self:?}"));
     }
 }
 
@@ -48,7 +49,8 @@ impl ScalarType for NaiveTime {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self.format("%H:%M:%S%.f"));
+        // The same text as the format gives, which allocates.
+        out.display(format_args!("{self:?}"));
     }
 }
 
@@ -71,6 +73,54 @@ impl ScalarType for NaiveDateTime {
     }
 
     fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self.format("%Y-%m-%dT%H:%M:%S%.f"));
+        // The same text as the format gives, which allocates.
+        out.display(format_args!("{self:?}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+
+    use crate::{JsonWriter, ScalarType};
+
+    fn text(value: &impl ScalarType) -> String {
+        let mut out = JsonWriter::default();
+        value.write_json(&mut out);
+        graphql_turbo_value::json::to_string(&out.finish()).unwrap()
+    }
+
+    #[test]
+    fn written_as_formatted() {
+        let days = [
+            (-4, 1, 1),
+            (0, 12, 31),
+            (987, 2, 3),
+            (2024, 2, 29),
+            (10_000, 1, 1),
+        ]
+        .map(|(y, m, d)| NaiveDate::from_ymd_opt(y, m, d).unwrap());
+        let times = [
+            0,
+            5,
+            1_000,
+            120_000_000,
+            123_456_000,
+            999_999_999,
+            1_000_000_000,
+            1_500_000_000,
+        ]
+        .map(|nanos| NaiveTime::from_hms_nano_opt(8, 59, 59, nanos).unwrap());
+        for time in times {
+            assert_eq!(text(&time), format!("\"{}\"", time.format("%H:%M:%S%.f")));
+            for day in days {
+                assert_eq!(text(&day), format!("\"{}\"", day.format("%Y-%m-%d")));
+                let both = NaiveDateTime::new(day, time);
+                assert_eq!(
+                    text(&both),
+                    format!("\"{}\"", both.format("%Y-%m-%dT%H:%M:%S%.f"))
+                );
+            }
+        }
     }
 }

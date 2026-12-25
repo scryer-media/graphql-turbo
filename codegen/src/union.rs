@@ -39,19 +39,19 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
             .name
             .clone()
             .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
+        quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
+        quote!(#gql_typename)
     };
 
     let inaccessible = union_args.inaccessible;
     let tags = union_args
         .tags
         .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
         .collect::<Vec<_>>();
     let desc = get_rustdoc(&union_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
+        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
         .unwrap_or_else(|| quote! {::std::option::Option::None});
 
     let mut lazy_types = Vec::new();
@@ -167,7 +167,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
         let ty = lazy.ty;
         if !lazy.flatten {
             quote! {
-                possible_types.insert(<#ty as #crate_name::OutputType>::type_name().into_owned());
+                possible_types.insert(<#ty as #crate_name::OutputType>::type_name());
             }
         } else {
             quote! {
@@ -210,11 +210,12 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                 ("tags", quote!(#tags)),
             ],
         );
+        let qualified = format!("{name}!");
         Some(static_desc::type_ref_const(
             &crate_name,
             &ident.to_string(),
             quote! {
-                name: #name,
+                qualified: #qualified,
                 description: #description,
                 kind: #crate_name::registry::TypeDescKind::Union(#desc),
             },
@@ -228,7 +229,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
         let create_type_info = match &static_desc {
             Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
             None => quote! {
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                     registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
                         #(#registry_types)*
 
@@ -372,12 +373,12 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Union, |registry| {
                             #(#registry_types)*
 
                             #crate_name::registry::MetaType::Union {
-                                name: ::std::borrow::ToOwned::to_owned(#gql_typename),
+                                name: ::std::borrow::Cow::Borrowed(#gql_typename),
                                 description: #desc,
                                 possible_types: {
                                     let mut possible_types = #crate_name::indexmap::IndexSet::new();

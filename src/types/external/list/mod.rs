@@ -14,21 +14,21 @@ use crate::{InputType, InputValueError, Value, error::InputErrorParts, registry:
 // that use it. What does not depend on the item is here, so it has none.
 
 #[inline(never)]
-fn list_type_name(item: fn() -> String) -> Cow<'static, str> {
+fn list_type_name(item: fn() -> crate::registry::Text) -> Cow<'static, str> {
     Cow::Owned(format!("[{}]", item()))
 }
 
 #[inline(never)]
-fn list_qualified_type_name(item: fn() -> String) -> String {
-    format!("[{}]!", item())
+fn list_qualified_type_name(item: fn() -> crate::registry::Text) -> crate::registry::Text {
+    crate::registry::Text::Owned(format!("[{}]!", item()))
 }
 
 #[inline(never)]
 fn list_type_info(
     registry: &mut Registry,
-    create_item: fn(&mut Registry) -> String,
-    item: fn() -> String,
-) -> String {
+    create_item: fn(&mut Registry) -> crate::registry::Text,
+    item: fn() -> crate::registry::Text,
+) -> crate::registry::Text {
     create_item(registry);
     list_qualified_type_name(item)
 }

@@ -66,7 +66,7 @@ fn collect_typename_field<'a>(
         async move {
             Ok((
                 field.node.response_key().node.clone(),
-                Value::from(object.name.as_str()),
+                Value::from(object.name.as_ref()),
             ))
         }
         .boxed(),
@@ -115,7 +115,7 @@ fn collect_type_field<'a>(
                 &ctx.schema_env
                     .registry
                     .types
-                    .get(&type_name)
+                    .get(type_name.as_str())
                     .filter(|_| visible_types.contains(type_name.as_str()))
                     .map(|ty| {
                         crate::model::__Type::new_simple(
@@ -256,7 +256,7 @@ fn collect_field<'a>(
                     .collect::<IndexMap<_, _>>();
                 field_def.arguments.iter().for_each(|(name, arg)| {
                     if let Some(def) = &arg.default_value
-                        && !args.contains_key(name.as_str())
+                        && !args.contains_key(name.as_ref())
                     {
                         args.insert(Name::new(name), def.clone());
                     }
@@ -596,7 +596,7 @@ async fn resolve_value(
         )),
 
         (Type::Enum(e), FieldValueInner::Value(Value::Enum(name))) => {
-            if !e.enum_values.contains_key(name.as_str()) {
+            if !e.enum_values.contains_key(name.as_ref()) {
                 return Err(ctx.set_error_path(
                     Error::new(format!("internal: invalid item for enum \"{}\"", e.name))
                         .into_server_error(ctx.item.pos),
@@ -605,7 +605,7 @@ async fn resolve_value(
             Ok(Some(Value::Enum(name.clone())))
         }
         (Type::Enum(e), FieldValueInner::Value(Value::String(name))) => {
-            if !e.enum_values.contains_key(name) {
+            if !e.enum_values.contains_key(name.as_str()) {
                 return Err(ctx.set_error_path(
                     Error::new(format!("internal: invalid item for enum \"{}\"", e.name))
                         .into_server_error(ctx.item.pos),

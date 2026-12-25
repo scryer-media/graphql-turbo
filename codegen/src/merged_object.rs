@@ -21,7 +21,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
     let tags = object_args
         .tags
         .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
         .collect::<Vec<_>>();
     let gql_typename = if !object_args.name_type {
         let name = object_args
@@ -37,9 +37,9 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
             .name
             .clone()
             .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
+        quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
+        quote!(#gql_typename)
     };
 
     let directives = gen_directive_calls(
@@ -49,7 +49,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
     );
 
     let desc = get_rustdoc(&object_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
+        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
         .unwrap_or_else(|| quote! {::std::option::Option::None});
 
     let s = match &object_args.data {
@@ -107,7 +107,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                     let (fields, cache_control) = registry.merged_fields(&[
                         #(<#types as #crate_name::OutputType>::create_type_info),*

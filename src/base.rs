@@ -22,6 +22,12 @@ pub trait TypeName: Send + Sync {
     fn type_name() -> Cow<'static, str>;
 }
 
+/// What a type is called that is not nullable.
+#[inline(never)]
+pub(crate) fn non_null(type_name: fn() -> Cow<'static, str>) -> registry::Text {
+    registry::Text::Owned(format!("{}!", type_name()))
+}
+
 /// Represents a GraphQL input type.
 pub trait InputType: Send + Sync + Sized {
     /// The raw type used for validator.
@@ -38,12 +44,12 @@ pub trait InputType: Send + Sync + Sized {
     fn type_name() -> Cow<'static, str>;
 
     /// Qualified typename.
-    fn qualified_type_name() -> String {
-        format!("{}!", Self::type_name())
+    fn qualified_type_name() -> registry::Text {
+        non_null(Self::type_name)
     }
 
     /// Create type information in the registry and return qualified typename.
-    fn create_type_info(registry: &mut registry::Registry) -> String;
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
 
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.
@@ -68,12 +74,12 @@ pub trait OutputType: Output {
     fn type_name() -> Cow<'static, str>;
 
     /// Qualified typename.
-    fn qualified_type_name() -> String {
-        format!("{}!", Self::type_name())
+    fn qualified_type_name() -> registry::Text {
+        non_null(Self::type_name)
     }
 
     /// Create type information in the registry and return qualified typename.
-    fn create_type_info(registry: &mut registry::Registry) -> String;
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
 
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.
@@ -147,7 +153,11 @@ impl<T: OutputType + ?Sized> OutputType for &T {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 }
@@ -159,7 +169,11 @@ impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for 
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 }
@@ -200,7 +214,11 @@ impl<T: OutputType + ?Sized> OutputType for Box<T> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 }
@@ -214,7 +232,11 @@ impl<T: InputType> InputType for Box<T> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 
@@ -240,7 +262,11 @@ impl<T: OutputType + ?Sized> OutputType for Arc<T> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 }
@@ -252,7 +278,11 @@ impl<T: InputType> InputType for Arc<T> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 
@@ -276,14 +306,20 @@ impl<T: OutputType + ?Sized> OutputType for Weak<T> {
         <Option<Arc<T>> as OutputType>::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        <Option<Arc<T>> as OutputType>::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         <Option<Arc<T>> as OutputType>::create_type_info(registry)
     }
 }
 
 #[doc(hidden)]
 pub trait ComplexObject: Send + Sync {
-    fn fields(registry: &mut registry::Registry) -> Vec<(String, registry::MetaField)>;
+    fn fields(
+        registry: &mut registry::Registry,
+    ) -> Vec<(crate::registry::Text, registry::MetaField)>;
 
     /// The fields for the `SimpleObject`'s static table: a table of their own
     /// when the derive could build one, otherwise `fields`.

@@ -16,7 +16,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
     let tags = newtype_args
         .tags
         .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
         .collect::<Vec<_>>();
     let gql_typename = match &newtype_args.name {
         NewTypeName::New(name) => Some(name.clone()),
@@ -24,7 +24,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
         NewTypeName::Original => None,
     };
     let desc = get_rustdoc(&newtype_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
+        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
         .unwrap_or_else(|| quote! {::std::option::Option::None});
     let visible = visible_fn(&newtype_args.visible);
 
@@ -53,7 +53,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
 
         quote! {
             registry.create_input_type::<#ident, _>(#crate_name::registry::MetaTypeId::Scalar, |_| #crate_name::registry::MetaType::Scalar {
-                name: ::std::borrow::ToOwned::to_owned(#name),
+                name: ::std::borrow::Cow::Borrowed(#name),
                 description: #desc,
                 is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| <#ident as #crate_name::ScalarType>::is_valid(value))),
                 visible: #visible,
@@ -105,7 +105,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 #type_name
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 #create_type_info
             }
 
@@ -128,7 +128,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 #type_name
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 #create_type_info
             }
 

@@ -384,7 +384,7 @@ fn item_type<'a>(ctx: &Context<'a>, way: Way<'_>) -> Option<&'a str> {
     }
     let ty = ctx.schema_env.registry.types.get(way.type_name)?;
     let field = ty.field_by_name(ctx.item.node.name.node.as_str())?;
-    Some(field.ty.as_str())
+    Some(&field.ty)
 }
 
 async fn run_field<'a>(

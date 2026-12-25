@@ -37,12 +37,12 @@ pub fn generate(
     let tags = object_args
         .tags
         .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
         .collect::<Vec<_>>();
     let requires_scopes = object_args
         .requires_scopes
         .iter()
-        .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
+        .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
         .collect::<Vec<_>>();
 
     let directives = gen_directive_calls(
@@ -68,18 +68,18 @@ pub fn generate(
             .as_ref()
             .cloned()
             .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
-        quote!(::std::string::ToString::to_string(#name))
+        quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
+        quote!(#gql_typename)
     };
 
     let rustdoc = get_rustdoc(&item_impl.attrs)?;
     let has_desc = object_args.use_type_description || rustdoc.is_some();
     let desc = if object_args.use_type_description {
-        quote! { ::std::option::Option::Some(::std::string::ToString::to_string(<Self as #crate_name::Description>::description())) }
+        quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(<Self as #crate_name::Description>::description())) }
     } else {
         rustdoc
-            .map(|s| quote!(::std::option::Option::Some(::std::string::ToString::to_string(#s))))
+            .map(|s| quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))))
             .unwrap_or_else(|| quote!(::std::option::Option::None))
     };
 
@@ -342,7 +342,7 @@ pub fn generate(
                 let field_desc_value = get_rustdoc(&method.attrs)?;
                 let has_field_desc = field_desc_value.is_some();
                 let field_desc = field_desc_value
-                    .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
+                    .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
                     .unwrap_or_else(|| quote! {::std::option::Option::None});
                 let field_deprecation = gen_deprecation(&method_args.deprecation, &crate_name);
                 let external = method_args.external;
@@ -351,12 +351,12 @@ pub fn generate(
                 let tags = method_args
                     .tags
                     .iter()
-                    .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+                    .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
                     .collect::<Vec<_>>();
                 let requires_scopes = method_args
                     .requires_scopes
                     .iter()
-                    .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
+                    .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
                     .collect::<Vec<_>>();
 
                 unresolvable_key.push_str(&field_name);
@@ -370,19 +370,19 @@ pub fn generate(
 
                 let override_from = match &method_args.override_from {
                     Some(from) => {
-                        quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#from)) }
+                        quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#from)) }
                     }
                     None => quote! { ::std::option::Option::None },
                 };
                 let requires = match &method_args.requires {
                     Some(requires) => {
-                        quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#requires)) }
+                        quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#requires)) }
                     }
                     None => quote! { ::std::option::Option::None },
                 };
                 let provides = match &method_args.provides {
                     Some(provides) => {
-                        quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#provides)) }
+                        quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#provides)) }
                     }
                     None => quote! { ::std::option::Option::None },
                 };
@@ -444,7 +444,7 @@ pub fn generate(
                     let has_tags = !tags.is_empty();
                     let tags = tags
                         .iter()
-                        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+                        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
                         .collect::<Vec<_>>();
                     let has_deprecation = !matches!(deprecation, args::Deprecation::NoDeprecated);
                     let deprecation_expr = gen_deprecation(deprecation, &crate_name);
@@ -459,7 +459,7 @@ pub fn generate(
                     if has_desc {
                         let desc = desc.as_ref().expect("checked desc");
                         arg_sets.push(quote! {
-                            arg.description = ::std::option::Option::Some(::std::string::ToString::to_string(#desc));
+                            arg.description = ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc));
                         });
                     }
                     if let Some(schema_default) = schema_default {
@@ -695,7 +695,7 @@ pub fn generate(
     let keys = match &key_string {
         None => quote!(::std::option::Option::None),
         Some(key) => quote!(::std::option::Option::Some(
-            ::std::vec![ ::std::string::ToString::to_string(#key)]
+            ::std::vec![ ::std::borrow::Cow::Borrowed(#key)]
         )),
     };
 
@@ -806,7 +806,7 @@ pub fn generate(
     let create_type_info = match &static_desc {
         Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
         None => quote! {
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                     #crate_name::registry::ObjectBuilder::new(
                         #gql_typename_string,
@@ -869,10 +869,10 @@ pub fn generate(
                 #shims
 
                 impl #impl_generics #self_ty #where_clause {
-                    fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &str) -> ::std::string::String  where Self: #crate_name::OutputType {
+                    fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text  where Self: #crate_name::OutputType {
                         let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                             #crate_name::registry::ObjectBuilder::new(
-                                ::std::string::ToString::to_string(name),
+                                ::std::borrow::Cow::Borrowed(name),
                                 {
                                     let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
                                     #(#schema_fields)*
@@ -930,7 +930,7 @@ pub fn generate(
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         Self::__internal_create_type_info(registry, #gql_typename)
                     }
                 }

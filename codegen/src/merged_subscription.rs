@@ -27,13 +27,13 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
             .name
             .clone()
             .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
+        quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
+        quote!(#gql_typename)
     };
 
     let desc = get_rustdoc(&object_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
+        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
         .unwrap_or_else(|| quote! {::std::option::Option::None});
 
     let s = match &object_args.data {
@@ -59,7 +59,7 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_subscription_type::<Self, _>(|registry| {
                     let (fields, _) = registry.merged_fields(&[
                         #(<#types as #crate_name::SubscriptionType>::create_type_info),*

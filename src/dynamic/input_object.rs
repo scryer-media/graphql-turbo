@@ -3,6 +3,7 @@ use indexmap::IndexMap;
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::InputValue,
+    registry::Text,
     registry::{MetaInputValue, MetaType, Registry},
 };
 
@@ -52,12 +53,12 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct InputObject {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) fields: IndexMap<String, InputValue>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) fields: IndexMap<Text, InputValue>,
     pub(crate) oneof: bool,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     directives: Vec<Directive>,
 }
 
@@ -66,7 +67,7 @@ impl InputObject {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
             oneof: false,
@@ -116,9 +117,12 @@ impl InputObject {
                 MetaInputValue {
                     name: field.name.clone(),
                     description: field.description.clone(),
-                    ty: field.ty.to_string(),
+                    ty: Text::Owned(field.ty.to_string()),
                     deprecation: field.deprecation.clone(),
-                    default_value: field.default_value.as_ref().map(ToString::to_string),
+                    default_value: field
+                        .default_value
+                        .as_ref()
+                        .map(|it| Text::Owned(it.to_string())),
                     visible: None,
                     inaccessible: self.inaccessible,
                     tags: self.tags.clone(),

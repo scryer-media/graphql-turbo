@@ -457,8 +457,12 @@ where
         I: IntoIterator<Item = T>,
         T: Into<String>,
     {
-        let registry =
-            Self::create_registry(ignore_name_conflicts.into_iter().map(Into::into).collect());
+        let registry = Self::create_registry(
+            ignore_name_conflicts
+                .into_iter()
+                .map(|name| crate::registry::Text::Owned(name.into()))
+                .collect(),
+        );
         SchemaBuilder {
             parts: Parts::new(
                 Box::new(query),
@@ -470,7 +474,9 @@ where
         }
     }
 
-    pub(crate) fn create_registry(ignore_name_conflicts: HashSet<String>) -> Registry {
+    pub(crate) fn create_registry(
+        ignore_name_conflicts: HashSet<crate::registry::Text>,
+    ) -> Registry {
         create_registry(
             RootType {
                 name: Query::type_name(),
@@ -587,16 +593,16 @@ where
 /// The name of a root, and what registers it.
 struct RootType {
     name: Cow<'static, str>,
-    create: fn(&mut Registry) -> String,
+    create: fn(&mut Registry) -> crate::registry::Text,
 }
 
 fn create_registry(
     query: RootType,
     mutation: Option<RootType>,
     subscription: Option<RootType>,
-    ignore_name_conflicts: HashSet<String>,
+    ignore_name_conflicts: HashSet<crate::registry::Text>,
 ) -> Registry {
-    let name = |root: &RootType| root.name.to_string();
+    let name = |root: &RootType| root.name.clone();
     let mut registry = Registry {
         types: Default::default(),
         directives: Default::default(),

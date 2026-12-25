@@ -449,8 +449,9 @@ pub fn object(
             ("requires_scopes", requires_scopes),
         ],
     );
+    let qualified = format!("{name}!");
     Some(quote! {
-        name: #name,
+        qualified: #qualified,
         description: #description,
         kind: #crate_name::registry::TypeDescKind::Object(#desc),
     })
@@ -459,7 +460,7 @@ pub fn object(
 /// `create_type_info` for a type with a table.
 pub fn create_type_info(crate_name: &syn::Path, trait_name: TokenStream) -> TokenStream {
     quote! {
-        fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+        fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
             registry.create_type_by_ref(<Self as #crate_name::#trait_name>::TYPE_REF)
         }
     }

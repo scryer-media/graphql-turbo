@@ -1,19 +1,19 @@
 use indexmap::IndexMap;
 
-use crate::{Value, registry::MetaDirectiveInvocation};
+use crate::{Value, registry::MetaDirectiveInvocation, registry::Text};
 
 /// A GraphQL directive
 #[derive(Debug, Clone)]
 pub struct Directive {
-    name: String,
-    args: IndexMap<String, Value>,
+    name: Text,
+    args: IndexMap<Text, Value>,
 }
 
 impl Directive {
     /// Create a directive usage
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             args: IndexMap::default(),
         }
     }
@@ -21,7 +21,7 @@ impl Directive {
     /// Add an argument to the directive
     #[inline]
     pub fn argument(mut self, name: impl Into<String>, value: Value) -> Self {
-        self.args.insert(name.into(), value);
+        self.args.insert(Text::Owned(name.into()), value);
         self
     }
 }

@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use chrono::Duration;
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 /// Implement the Duration scalar
 ///
@@ -24,5 +24,9 @@ impl ScalarType for Duration {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self);
     }
 }

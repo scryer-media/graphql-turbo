@@ -87,10 +87,10 @@ where
         <Self as TypeName>::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         create_type_info(
             registry,
-            &<Self as TypeName>::type_name(),
+            <Self as TypeName>::type_name(),
             std::any::type_name::<Self>(),
             Node::create_type_info,
             EdgeFields::create_type_info,
@@ -100,28 +100,28 @@ where
 
 fn create_type_info(
     registry: &mut Registry,
-    name: &str,
+    name: crate::registry::Text,
     rust_typename: &'static str,
-    node: fn(&mut Registry) -> String,
-    additional_fields: fn(&mut Registry) -> String,
-) -> String {
+    node: fn(&mut Registry) -> crate::registry::Text,
+    additional_fields: fn(&mut Registry) -> crate::registry::Text,
+) -> crate::registry::Text {
     let mut create = |registry: &mut Registry| {
         let mut fields = Default::default();
         let node = node(registry);
         add_field(&mut fields, "node", node).description =
-            Some("The item at the end of the edge".to_string());
+            Some("The item at the end of the edge".into());
         fields.extend(registry.merged_fields(&[additional_fields]).0);
         let cursor = <String as OutputType>::create_type_info(registry);
         add_field(&mut fields, "cursor", cursor).description =
-            Some("A cursor for use in pagination".to_string());
-        ObjectBuilder::new(name, fields)
-            .description(Some("An edge in a connection.".to_string()))
+            Some("A cursor for use in pagination".into());
+        ObjectBuilder::new(name.clone(), fields)
+            .description(Some("An edge in a connection.".into()))
             .shareable(true)
             .rust_typename(rust_typename)
             .build()
     };
-    registry.create_type(&mut create, name, rust_typename, MetaTypeId::Object);
-    format!("{name}!")
+    registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
+    format!("{name}!").into()
 }
 
 impl<Cursor, Node, EdgeFields, Name> TypeName for Edge<Cursor, Node, EdgeFields, Name>

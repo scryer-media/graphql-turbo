@@ -2,18 +2,19 @@ use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     Value,
     dynamic::TypeRef,
+    registry::Text,
     registry::{Deprecation, MetaInputValue},
 };
 
 /// A GraphQL input value type
 #[derive(Debug)]
 pub struct InputValue {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
     pub(crate) ty: TypeRef,
     pub(crate) default_value: Option<Value>,
     pub(crate) inaccessible: bool,
-    pub(crate) tags: Vec<String>,
+    pub(crate) tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
     pub(crate) deprecation: Deprecation,
 }
@@ -23,7 +24,7 @@ impl InputValue {
     #[inline]
     pub fn new(name: impl Into<String>, ty: impl Into<TypeRef>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             ty: ty.into(),
             default_value: None,
@@ -53,12 +54,12 @@ impl InputValue {
         MetaInputValue {
             name: self.name.clone(),
             description: self.description.clone(),
-            ty: self.ty.to_string(),
+            ty: Text::Owned(self.ty.to_string()),
             deprecation: self.deprecation.clone(),
             default_value: self
                 .default_value
                 .as_ref()
-                .map(std::string::ToString::to_string),
+                .map(|it| Text::Owned(it.to_string())),
             visible: None,
             inaccessible: self.inaccessible,
             tags: self.tags.clone(),

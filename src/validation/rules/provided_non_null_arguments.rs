@@ -26,7 +26,7 @@ impl<'a> Visitor<'a> for ProvidedNonNullArguments {
                         .node
                         .arguments
                         .iter()
-                        .any(|(name, _)| name.node == arg.name)
+                        .any(|(name, _)| name.node == *arg.name)
                 {
                     ctx.report_error(vec![directive.pos],
                             format!(
@@ -49,7 +49,7 @@ impl<'a> Visitor<'a> for ProvidedNonNullArguments {
                         .node
                         .arguments
                         .iter()
-                        .any(|(name, _)| name.node == arg.name)
+                        .any(|(name, _)| name.node == *arg.name)
                 {
                     ctx.report_error(
                         vec![field.pos],

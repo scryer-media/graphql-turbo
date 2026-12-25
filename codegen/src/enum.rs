@@ -31,21 +31,21 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
             .name
             .clone()
             .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
+        quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
+        quote!(#gql_typename)
     };
 
     let inaccessible = enum_args.inaccessible;
     let tags = enum_args
         .tags
         .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
         .collect::<Vec<_>>();
     let requires_scopes = enum_args
         .requires_scopes
         .iter()
-        .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
+        .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
         .collect::<Vec<_>>();
 
     let directives = gen_directive_calls(
@@ -225,7 +225,7 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
     if has_desc {
         let desc = desc.as_ref().expect("checked desc");
         enum_builder_calls.push(quote! {
-            .description(::std::option::Option::Some(::std::string::ToString::to_string(#desc)))
+            .description(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc)))
         });
     }
     if has_visible {
@@ -264,11 +264,12 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
                 ("requires_scopes", quote!(#requires_scopes)),
             ],
         );
+        let qualified = format!("{name}!");
         Some(static_desc::type_ref_const(
             &crate_name,
             &ident.to_string(),
             quote! {
-                name: #name,
+                qualified: #qualified,
                 description: #description,
                 kind: #crate_name::registry::TypeDescKind::Enum(#desc),
             },
@@ -283,7 +284,7 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
     let create_type_info = match &static_desc {
         Some(_) => static_desc::create_type_info(&crate_name, quote!(InputType)),
         None => quote! {
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::Enum, |registry| {
                     #crate_name::registry::EnumBuilder::new(
                         #gql_typename_string,
@@ -347,7 +348,7 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
                 <Self as #crate_name::InputType>::type_name()
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 <Self as #crate_name::InputType>::create_type_info(registry)
             }
         }

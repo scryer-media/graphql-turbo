@@ -46,7 +46,7 @@ impl SchemaInner {
 
     fn check_types_exists(&self) -> Result<(), SchemaError> {
         fn check<I: IntoIterator<Item = T>, T: AsRef<str>>(
-            types: &IndexMap<String, Type>,
+            types: &IndexMap<crate::registry::Text, Type>,
             type_names: I,
         ) -> Result<(), SchemaError> {
             for name in type_names {
@@ -59,7 +59,7 @@ impl SchemaInner {
 
         check(
             &self.types,
-            std::iter::once(self.env.registry.query_type.as_str())
+            std::iter::once(self.env.registry.query_type.as_ref())
                 .chain(self.env.registry.mutation_type.as_deref()),
         )?;
 

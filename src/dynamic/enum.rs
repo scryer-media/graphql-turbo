@@ -3,17 +3,18 @@ use indexmap::IndexMap;
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::SchemaError,
+    registry::Text,
     registry::{Deprecation, MetaEnumValue, MetaType, Registry},
 };
 
 /// A GraphQL enum item
 #[derive(Debug)]
 pub struct EnumItem {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
     pub(crate) deprecation: Deprecation,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
 }
 
@@ -21,7 +22,7 @@ impl<T: Into<String>> From<T> for EnumItem {
     #[inline]
     fn from(name: T) -> Self {
         EnumItem {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             deprecation: Deprecation::NoDeprecated,
             inaccessible: false,
@@ -48,13 +49,13 @@ impl EnumItem {
 /// A GraphQL enum type
 #[derive(Debug)]
 pub struct Enum {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) enum_values: IndexMap<String, EnumItem>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) enum_values: IndexMap<Text, EnumItem>,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
-    requires_scopes: Vec<String>,
+    requires_scopes: Vec<Text>,
 }
 
 impl Enum {
@@ -62,7 +63,7 @@ impl Enum {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             enum_values: Default::default(),
             inaccessible: false,
@@ -108,7 +109,7 @@ impl Enum {
             enum_values.insert(
                 item.name.clone(),
                 MetaEnumValue {
-                    name: item.name.as_str().into(),
+                    name: item.name.clone(),
                     description: item.description.clone(),
                     deprecation: item.deprecation.clone(),
                     visible: None,

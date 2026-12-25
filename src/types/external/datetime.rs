@@ -1,6 +1,17 @@
-use chrono::{DateTime, FixedOffset, Local, Utc};
+use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
+
+/// Writes the RFC3339 text, which chrono itself only gives as a `String`.
+fn write_rfc3339<Tz: TimeZone>(value: &DateTime<Tz>, out: &mut JsonWriter) {
+    let offset = value.offset().fix();
+    if offset.local_minus_utc() % 60 == 0 {
+        out.display(format_args!("{:?}{offset}", value.naive_local()));
+    } else {
+        // The offset is rounded to a minute.
+        out.string(&value.to_rfc3339());
+    }
+}
 
 /// Implement the DateTime<FixedOffset> scalar
 ///
@@ -20,6 +31,10 @@ impl ScalarType for DateTime<FixedOffset> {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_rfc3339())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        write_rfc3339(self, out);
     }
 }
 
@@ -42,6 +57,10 @@ impl ScalarType for DateTime<Local> {
     fn to_value(&self) -> Value {
         Value::String(self.to_rfc3339())
     }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        write_rfc3339(self, out);
+    }
 }
 
 /// Implement the DateTime<Utc> scalar
@@ -62,5 +81,37 @@ impl ScalarType for DateTime<Utc> {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_rfc3339())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        write_rfc3339(self, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{DateTime, FixedOffset, TimeDelta, TimeZone};
+
+    use crate::{JsonWriter, ScalarType};
+
+    fn text(value: &impl ScalarType) -> String {
+        let mut out = JsonWriter::default();
+        value.write_json(&mut out);
+        graphql_turbo_value::json::to_string(&out.finish()).unwrap()
+    }
+
+    #[test]
+    fn written_as_rfc3339() {
+        let start = [-70_000_000_000, -1, 0, 1_700_000_000, 300_000_000_000];
+        let nanos = [0, 1_000_000, 123_456_000, 999_999_999];
+        for (secs, nanos) in start.into_iter().flat_map(|s| nanos.map(|n| (s, n))) {
+            let time = DateTime::from_timestamp(secs, 0).unwrap() + TimeDelta::nanoseconds(nanos);
+            assert_eq!(text(&time), format!("\"{}\"", time.to_rfc3339()));
+            for offset in [0, 3_600, -12_600, 20_700, 1_234, -59] {
+                let zone = FixedOffset::east_opt(offset).unwrap();
+                let time = zone.from_utc_datetime(&time.naive_utc());
+                assert_eq!(text(&time), format!("\"{}\"", time.to_rfc3339()));
+            }
+        }
     }
 }

@@ -4,7 +4,7 @@ use indexmap::map::IndexMap;
 use crate::{
     Name, Positioned,
     parser::types::{Directive, Field},
-    registry::MetaInputValue,
+    registry::{MetaInputValue, Text},
     validation::{
         suggestion::make_suggestion,
         visitor::{Visitor, VisitorContext},
@@ -21,7 +21,7 @@ enum ArgsType<'a> {
 
 #[derive(Default)]
 pub struct KnownArgumentNames<'a> {
-    current_args: Option<(&'a IndexMap<String, MetaInputValue>, ArgsType<'a>)>,
+    current_args: Option<(&'a IndexMap<Text, MetaInputValue>, ArgsType<'a>)>,
 }
 
 impl KnownArgumentNames<'_> {
@@ -30,7 +30,7 @@ impl KnownArgumentNames<'_> {
             " Did you mean",
             self.current_args
                 .iter()
-                .map(|(args, _)| args.iter().map(|arg| arg.0.as_str()))
+                .map(|(args, _)| args.iter().map(|arg| arg.0.as_ref()))
                 .flatten(),
             name,
         )

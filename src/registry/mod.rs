@@ -5,6 +5,7 @@ mod static_desc;
 mod stringify_exec_doc;
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::{self, Display, Formatter, Write},
     sync::Arc,
@@ -24,6 +25,11 @@ use crate::{
     parser::types::{BaseType as ParsedBaseType, Field, Type as ParsedType, VariableDefinition},
     schema::IntrospectionMode,
 };
+
+/// A name or a text of a schema. What the macros know when they run is
+/// borrowed from the program itself. Only what is made while the program runs is
+/// owned: a dynamic schema's, and the name of a list type or a generic type.
+pub type Text = Cow<'static, str>;
 
 fn strip_brackets(type_name: &str) -> Option<&str> {
     type_name
@@ -114,9 +120,9 @@ impl MetaTypeName<'_> {
 #[derive(Debug, Clone)]
 pub struct MetaDirectiveInvocation {
     /// name of directive to invoke
-    pub name: String,
+    pub name: Text,
     /// actual arguments passed to directive
-    pub args: IndexMap<String, Value>,
+    pub args: IndexMap<Text, Value>,
 }
 
 impl MetaDirectiveInvocation {
@@ -141,15 +147,15 @@ impl MetaDirectiveInvocation {
 #[derive(Clone)]
 pub struct MetaInputValue {
     /// The name of the input value
-    pub name: String,
+    pub name: Text,
     /// The description of the input value
-    pub description: Option<String>,
+    pub description: Option<Text>,
     /// The type of the input value
-    pub ty: String,
+    pub ty: Text,
     /// Field deprecation
     pub deprecation: Deprecation,
     /// The default value of the input value
-    pub default_value: Option<String>,
+    pub default_value: Option<Text>,
     /// A function that uses to check if the input value should be exported to
     /// schemas
     pub visible: Option<MetaVisibleFn>,
@@ -158,7 +164,7 @@ pub struct MetaInputValue {
     pub inaccessible: bool,
     /// Arbitrary string metadata that will be propagated to the supergraph when
     /// using Apollo Federation. This attribute is repeatable
-    pub tags: Vec<String>,
+    pub tags: Vec<Text>,
     /// Indicate that an input object is secret
     pub is_secret: bool,
     /// Custom directive invocations
@@ -166,7 +172,7 @@ pub struct MetaInputValue {
 }
 
 impl MetaInputValue {
-    pub fn new(name: impl Into<String>, ty: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<Text>, ty: impl Into<Text>) -> Self {
         Self {
             name: name.into(),
             description: None,
@@ -194,7 +200,7 @@ pub enum Deprecation {
     #[default]
     NoDeprecated,
     Deprecated {
-        reason: Option<String>,
+        reason: Option<Text>,
     },
 }
 
@@ -217,13 +223,13 @@ impl Deprecation {
 #[derive(Clone)]
 pub struct MetaField {
     /// The name of the field
-    pub name: String,
+    pub name: Text,
     /// The description of the field
-    pub description: Option<String>,
+    pub description: Option<Text>,
     /// The arguments of the field
-    pub args: IndexMap<String, MetaInputValue>,
+    pub args: IndexMap<Text, MetaInputValue>,
     /// The type of the field
-    pub ty: String,
+    pub ty: Text,
     /// Field deprecation
     pub deprecation: Deprecation,
     /// Used to create HTTP `Cache-Control` header
@@ -236,10 +242,10 @@ pub struct MetaField {
     /// is used to develop a query plan where the required fields may not be
     /// needed by the client, but the service may need additional information
     /// from other services.
-    pub requires: Option<String>,
+    pub requires: Option<Text>,
     /// Annotate the expected returned fieldset from a field on a base type that
     /// is guaranteed to be selectable by the gateway.
-    pub provides: Option<String>,
+    pub provides: Option<Text>,
     /// A function that uses to check if the field should be exported to
     /// schemas
     pub visible: Option<MetaVisibleFn>,
@@ -251,10 +257,10 @@ pub struct MetaField {
     pub inaccessible: bool,
     /// Arbitrary string metadata that will be propagated to the supergraph when
     /// using Apollo Federation. This attribute is repeatable
-    pub tags: Vec<String>,
+    pub tags: Vec<Text>,
     /// Mark the field as overriding a field currently present on another
     /// subgraph. It is used to migrate fields between subgraphs.
-    pub override_from: Option<String>,
+    pub override_from: Option<Text>,
     /// A constant or function to get the complexity
     pub compute_complexity: Option<ComputeComplexityFn>,
     /// Custom directive invocations
@@ -262,7 +268,7 @@ pub struct MetaField {
     /// Indicates to composition that the target element is accessible only to
     /// the authenticated supergraph users with the appropriate JWT scopes
     /// when using Apollo Federation.
-    pub requires_scopes: Vec<String>,
+    pub requires_scopes: Vec<Text>,
 }
 
 /// Inserts a field into a type's field map and returns it for further setup.
@@ -271,11 +277,11 @@ pub struct MetaField {
 /// in generated code, which keeps the code generated per field small.
 #[doc(hidden)]
 pub fn add_field<'a>(
-    fields: &'a mut IndexMap<String, MetaField>,
-    name: &str,
-    ty: String,
+    fields: &'a mut IndexMap<Text, MetaField>,
+    name: &'static str,
+    ty: Text,
 ) -> &'a mut MetaField {
-    let (index, _) = fields.insert_full(name.to_string(), MetaField::new(name, ty));
+    let (index, _) = fields.insert_full(Text::Borrowed(name), MetaField::new(name, ty));
     &mut fields[index]
 }
 
@@ -283,16 +289,16 @@ pub fn add_field<'a>(
 /// setup. See [`add_field`].
 #[doc(hidden)]
 pub fn add_input_value<'a>(
-    values: &'a mut IndexMap<String, MetaInputValue>,
-    name: &str,
-    ty: String,
+    values: &'a mut IndexMap<Text, MetaInputValue>,
+    name: &'static str,
+    ty: Text,
 ) -> &'a mut MetaInputValue {
-    let (index, _) = values.insert_full(name.to_string(), MetaInputValue::new(name, ty));
+    let (index, _) = values.insert_full(Text::Borrowed(name), MetaInputValue::new(name, ty));
     &mut values[index]
 }
 
 impl MetaField {
-    pub fn new(name: impl Into<String>, ty: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<Text>, ty: impl Into<Text>) -> Self {
         Self {
             name: name.into(),
             description: None,
@@ -317,17 +323,17 @@ impl MetaField {
 
 #[derive(Clone)]
 pub struct MetaEnumValue {
-    pub name: String,
-    pub description: Option<String>,
+    pub name: Text,
+    pub description: Option<Text>,
     pub deprecation: Deprecation,
     pub visible: Option<MetaVisibleFn>,
     pub inaccessible: bool,
-    pub tags: Vec<String>,
+    pub tags: Vec<Text>,
     pub directive_invocations: Vec<MetaDirectiveInvocation>,
 }
 
 impl MetaEnumValue {
-    pub fn new(name: impl Into<String>) -> Self {
+    pub fn new(name: impl Into<Text>) -> Self {
         Self {
             name: name.into(),
             description: None,
@@ -370,24 +376,24 @@ impl EnumValueDef {
 
 /// Builds an enum's values from their [`EnumValueDef`]s.
 #[doc(hidden)]
-pub fn enum_values(defs: &[EnumValueDef]) -> IndexMap<String, MetaEnumValue> {
+pub fn enum_values(defs: &[EnumValueDef]) -> IndexMap<Text, MetaEnumValue> {
     defs.iter()
         .map(|def| {
             let value = MetaEnumValue {
-                name: def.name.to_string(),
-                description: def.description.map(str::to_string),
+                name: Text::Borrowed(def.name),
+                description: def.description.map(Text::Borrowed),
                 deprecation: match def.deprecation {
                     None => Deprecation::NoDeprecated,
                     Some(reason) => Deprecation::Deprecated {
-                        reason: reason.map(str::to_string),
+                        reason: reason.map(Text::Borrowed),
                     },
                 },
                 visible: def.visible,
                 inaccessible: def.inaccessible,
-                tags: def.tags.iter().map(ToString::to_string).collect(),
+                tags: def.tags.iter().copied().map(Text::Borrowed).collect(),
                 directive_invocations: Vec::new(),
             };
-            (def.name.to_string(), value)
+            (Text::Borrowed(def.name), value)
         })
         .collect()
 }
@@ -406,7 +412,7 @@ impl MetaTypeId {
     fn create_fake_type(&self, rust_typename: &'static str) -> MetaType {
         match self {
             MetaTypeId::Scalar => MetaType::Scalar {
-                name: "".to_string(),
+                name: Text::Borrowed(""),
                 description: None,
                 is_valid: None,
                 visible: None,
@@ -417,7 +423,7 @@ impl MetaTypeId {
                 requires_scopes: vec![],
             },
             MetaTypeId::Object => MetaType::Object {
-                name: "".to_string(),
+                name: Text::Borrowed(""),
                 description: None,
                 fields: Default::default(),
                 cache_control: Default::default(),
@@ -435,7 +441,7 @@ impl MetaTypeId {
                 requires_scopes: vec![],
             },
             MetaTypeId::Interface => MetaType::Interface {
-                name: "".to_string(),
+                name: Text::Borrowed(""),
                 description: None,
                 fields: Default::default(),
                 possible_types: Default::default(),
@@ -449,7 +455,7 @@ impl MetaTypeId {
                 requires_scopes: vec![],
             },
             MetaTypeId::Union => MetaType::Union {
-                name: "".to_string(),
+                name: Text::Borrowed(""),
                 description: None,
                 possible_types: Default::default(),
                 visible: None,
@@ -459,7 +465,7 @@ impl MetaTypeId {
                 directive_invocations: vec![],
             },
             MetaTypeId::Enum => MetaType::Enum {
-                name: "".to_string(),
+                name: Text::Borrowed(""),
                 description: None,
                 enum_values: Default::default(),
                 visible: None,
@@ -470,7 +476,7 @@ impl MetaTypeId {
                 requires_scopes: vec![],
             },
             MetaTypeId::InputObject => MetaType::InputObject {
-                name: "".to_string(),
+                name: Text::Borrowed(""),
                 description: None,
                 input_fields: Default::default(),
                 visible: None,
@@ -508,9 +514,9 @@ pub enum MetaType {
     /// Reference: <https://spec.graphql.org/October2021/#sec-Scalars>
     Scalar {
         /// The name of the scalar
-        name: String,
+        name: Text,
         /// the description of the scalar
-        description: Option<String>,
+        description: Option<Text>,
         /// A function that uses to check if the scalar is valid
         is_valid: Option<ScalarValidatorFn>,
         /// A function that uses to check if the scalar should be exported to
@@ -525,28 +531,28 @@ pub enum MetaType {
         /// when using Apollo Federation. This attribute is repeatable
         ///
         /// Reference: <https://www.apollographql.com/docs/federation/federated-types/federated-directives/#applying-metadata>
-        tags: Vec<String>,
+        tags: Vec<Text>,
         /// Provide a specification URL for this scalar type, it must link to a
         /// human-readable specification of the data format, serialization and
         /// coercion rules for this scalar.
-        specified_by_url: Option<String>,
+        specified_by_url: Option<Text>,
         /// custom directive invocations
         directive_invocations: Vec<MetaDirectiveInvocation>,
         /// Indicates to composition that the target element is accessible only
         /// to the authenticated supergraph users with the appropriate
         /// JWT scopes when using Apollo Federation.
-        requires_scopes: Vec<String>,
+        requires_scopes: Vec<Text>,
     },
     /// Object
     ///
     /// Reference: <https://spec.graphql.org/October2021/#sec-Objects>
     Object {
         /// The name of the object
-        name: String,
+        name: Text,
         /// The description of the object
-        description: Option<String>,
+        description: Option<Text>,
         /// The fields of the object type
-        fields: IndexMap<String, MetaField>,
+        fields: IndexMap<Text, MetaField>,
         /// Used to create HTTP `Cache-Control` header
         cache_control: CacheControl,
         /// Indicates that an object definition is an extension of another
@@ -575,7 +581,7 @@ pub enum MetaType {
         /// uniquely identify any instance of the entity).
         ///
         /// Reference: <https://www.apollographql.com/docs/federation/federated-types/federated-directives/#key>
-        keys: Option<Vec<String>>,
+        keys: Option<Vec<Text>>,
         /// A function that uses to check if the object should be exported to
         /// schemas
         visible: Option<MetaVisibleFn>,
@@ -594,7 +600,7 @@ pub enum MetaType {
         /// when using Apollo Federation. This attribute is repeatable
         ///
         /// Reference: <https://www.apollographql.com/docs/federation/federated-types/federated-directives/#applying-metadata>
-        tags: Vec<String>,
+        tags: Vec<Text>,
         /// Indicates whether it is a subscription object
         is_subscription: bool,
         /// The Rust typename corresponding to the object
@@ -604,21 +610,21 @@ pub enum MetaType {
         /// Indicates to composition that the target element is accessible only
         /// to the authenticated supergraph users with the appropriate
         /// JWT scopes when using Apollo Federation.
-        requires_scopes: Vec<String>,
+        requires_scopes: Vec<Text>,
     },
     /// Interface
     ///
     /// Reference: <https://spec.graphql.org/October2021/#sec-Interfaces>
     Interface {
         /// The name of the interface
-        name: String,
+        name: Text,
         /// The description of the interface
-        description: Option<String>,
+        description: Option<Text>,
         /// The fields of the interface
-        fields: IndexMap<String, MetaField>,
+        fields: IndexMap<Text, MetaField>,
         /// The object types that implement this interface
         /// Add fields to an entity that's defined in another service
-        possible_types: IndexSet<String>,
+        possible_types: IndexSet<Text>,
         /// Indicates that an interface definition is an extension of another
         /// definition of that same type.
         ///
@@ -631,7 +637,7 @@ pub enum MetaType {
         /// uniquely identify any instance of the entity).
         ///
         /// Reference: <https://www.apollographql.com/docs/federation/federated-types/federated-directives/#key>
-        keys: Option<Vec<String>>,
+        keys: Option<Vec<Text>>,
         /// A function that uses to check if the interface should be exported to
         /// schemas
         visible: Option<MetaVisibleFn>,
@@ -644,7 +650,7 @@ pub enum MetaType {
         /// when using Apollo Federation. This attribute is repeatable
         ///
         /// Reference: <https://www.apollographql.com/docs/federation/federated-types/federated-directives/#applying-metadata>
-        tags: Vec<String>,
+        tags: Vec<Text>,
         /// The Rust typename corresponding to the interface
         rust_typename: Option<&'static str>,
         /// custom directive invocations
@@ -652,18 +658,18 @@ pub enum MetaType {
         /// Indicates to composition that the target element is accessible only
         /// to the authenticated supergraph users with the appropriate
         /// JWT scopes when using Apollo Federation.
-        requires_scopes: Vec<String>,
+        requires_scopes: Vec<Text>,
     },
     /// Union
     ///
     /// Reference: <https://spec.graphql.org/October2021/#sec-Unions>
     Union {
         /// The name of the interface
-        name: String,
+        name: Text,
         /// The description of the union
-        description: Option<String>,
+        description: Option<Text>,
         /// The object types that could be the union
-        possible_types: IndexSet<String>,
+        possible_types: IndexSet<Text>,
         /// A function that uses to check if the union should be exported to
         /// schemas
         visible: Option<MetaVisibleFn>,
@@ -676,7 +682,7 @@ pub enum MetaType {
         /// when using Apollo Federation. This attribute is repeatable
         ///
         /// Reference: <https://www.apollographql.com/docs/federation/federated-types/federated-directives/#applying-metadata>
-        tags: Vec<String>,
+        tags: Vec<Text>,
         /// The Rust typename corresponding to the union
         rust_typename: Option<&'static str>,
         /// custom directive invocations
@@ -687,11 +693,11 @@ pub enum MetaType {
     /// Reference: <https://spec.graphql.org/October2021/#sec-Enums>
     Enum {
         /// The name of the enum
-        name: String,
+        name: Text,
         /// The description of the enum
-        description: Option<String>,
+        description: Option<Text>,
         /// The values of the enum
-        enum_values: IndexMap<String, MetaEnumValue>,
+        enum_values: IndexMap<Text, MetaEnumValue>,
         /// A function that uses to check if the enum should be exported to
         /// schemas
         visible: Option<MetaVisibleFn>,
@@ -704,7 +710,7 @@ pub enum MetaType {
         /// when using Apollo Federation. This attribute is repeatable
         ///
         /// Reference: <https://www.apollographql.com/docs/federation/federated-types/federated-directives/#applying-metadata>
-        tags: Vec<String>,
+        tags: Vec<Text>,
         /// The Rust typename corresponding to the enum
         rust_typename: Option<&'static str>,
         /// custom directive invocations
@@ -712,18 +718,18 @@ pub enum MetaType {
         /// Indicates to composition that the target element is accessible only
         /// to the authenticated supergraph users with the appropriate
         /// JWT scopes when using Apollo Federation.
-        requires_scopes: Vec<String>,
+        requires_scopes: Vec<Text>,
     },
     /// Input object
     ///
     /// Reference: <https://spec.graphql.org/October2021/#sec-Input-Objects>
     InputObject {
         /// The name of the input object
-        name: String,
+        name: Text,
         /// The description of the input object
-        description: Option<String>,
+        description: Option<Text>,
         /// The fields of the input object
-        input_fields: IndexMap<String, MetaInputValue>,
+        input_fields: IndexMap<Text, MetaInputValue>,
         /// A function that uses to check if the input object should be exported
         /// to schemas
         visible: Option<MetaVisibleFn>,
@@ -736,7 +742,7 @@ pub enum MetaType {
         /// when using Apollo Federation. This attribute is repeatable
         ///
         /// Reference: <https://www.apollographql.com/docs/federation/federated-types/federated-directives/#applying-metadata>
-        tags: Vec<String>,
+        tags: Vec<Text>,
         /// The Rust typename corresponding to the enum
         rust_typename: Option<&'static str>,
         /// Is the oneof input objects
@@ -750,26 +756,26 @@ pub enum MetaType {
 
 #[derive(Clone)]
 pub struct ObjectBuilder {
-    name: String,
-    description: Option<String>,
-    fields: IndexMap<String, MetaField>,
+    name: Text,
+    description: Option<Text>,
+    fields: IndexMap<Text, MetaField>,
     cache_control: CacheControl,
     extends: bool,
     shareable: bool,
     resolvable: bool,
-    keys: Option<Vec<String>>,
+    keys: Option<Vec<Text>>,
     visible: Option<MetaVisibleFn>,
     inaccessible: bool,
     interface_object: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     is_subscription: bool,
     rust_typename: Option<&'static str>,
     directive_invocations: Vec<MetaDirectiveInvocation>,
-    requires_scopes: Vec<String>,
+    requires_scopes: Vec<Text>,
 }
 
 impl ObjectBuilder {
-    pub fn new(name: impl Into<String>, fields: IndexMap<String, MetaField>) -> Self {
+    pub fn new(name: impl Into<Text>, fields: IndexMap<Text, MetaField>) -> Self {
         Self {
             name: name.into(),
             description: None,
@@ -791,7 +797,7 @@ impl ObjectBuilder {
     }
 
     #[must_use]
-    pub fn description(mut self, description: Option<String>) -> Self {
+    pub fn description(mut self, description: Option<Text>) -> Self {
         self.description = description;
         self
     }
@@ -821,7 +827,7 @@ impl ObjectBuilder {
     }
 
     #[must_use]
-    pub fn keys(mut self, keys: Option<Vec<String>>) -> Self {
+    pub fn keys(mut self, keys: Option<Vec<Text>>) -> Self {
         self.keys = keys;
         self
     }
@@ -845,7 +851,7 @@ impl ObjectBuilder {
     }
 
     #[must_use]
-    pub fn tags(mut self, tags: Vec<String>) -> Self {
+    pub fn tags(mut self, tags: Vec<Text>) -> Self {
         self.tags = tags;
         self
     }
@@ -872,7 +878,7 @@ impl ObjectBuilder {
     }
 
     #[must_use]
-    pub fn requires_scopes(mut self, requires_scopes: Vec<String>) -> Self {
+    pub fn requires_scopes(mut self, requires_scopes: Vec<Text>) -> Self {
         self.requires_scopes = requires_scopes;
         self
     }
@@ -901,19 +907,19 @@ impl ObjectBuilder {
 
 #[derive(Clone)]
 pub struct EnumBuilder {
-    name: String,
-    description: Option<String>,
-    enum_values: IndexMap<String, MetaEnumValue>,
+    name: Text,
+    description: Option<Text>,
+    enum_values: IndexMap<Text, MetaEnumValue>,
     visible: Option<MetaVisibleFn>,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     rust_typename: Option<&'static str>,
     directive_invocations: Vec<MetaDirectiveInvocation>,
-    requires_scopes: Vec<String>,
+    requires_scopes: Vec<Text>,
 }
 
 impl EnumBuilder {
-    pub fn new(name: impl Into<String>, enum_values: IndexMap<String, MetaEnumValue>) -> Self {
+    pub fn new(name: impl Into<Text>, enum_values: IndexMap<Text, MetaEnumValue>) -> Self {
         Self {
             name: name.into(),
             description: None,
@@ -928,7 +934,7 @@ impl EnumBuilder {
     }
 
     #[must_use]
-    pub fn description(mut self, description: Option<String>) -> Self {
+    pub fn description(mut self, description: Option<Text>) -> Self {
         self.description = description;
         self
     }
@@ -946,7 +952,7 @@ impl EnumBuilder {
     }
 
     #[must_use]
-    pub fn tags(mut self, tags: Vec<String>) -> Self {
+    pub fn tags(mut self, tags: Vec<Text>) -> Self {
         self.tags = tags;
         self
     }
@@ -967,7 +973,7 @@ impl EnumBuilder {
     }
 
     #[must_use]
-    pub fn requires_scopes(mut self, requires_scopes: Vec<String>) -> Self {
+    pub fn requires_scopes(mut self, requires_scopes: Vec<Text>) -> Self {
         self.requires_scopes = requires_scopes;
         self
     }
@@ -989,19 +995,19 @@ impl EnumBuilder {
 
 #[derive(Clone)]
 pub struct InputObjectBuilder {
-    name: String,
-    description: Option<String>,
-    input_fields: IndexMap<String, MetaInputValue>,
+    name: Text,
+    description: Option<Text>,
+    input_fields: IndexMap<Text, MetaInputValue>,
     visible: Option<MetaVisibleFn>,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     rust_typename: Option<&'static str>,
     oneof: bool,
     directive_invocations: Vec<MetaDirectiveInvocation>,
 }
 
 impl InputObjectBuilder {
-    pub fn new(name: impl Into<String>, input_fields: IndexMap<String, MetaInputValue>) -> Self {
+    pub fn new(name: impl Into<Text>, input_fields: IndexMap<Text, MetaInputValue>) -> Self {
         Self {
             name: name.into(),
             description: None,
@@ -1016,7 +1022,7 @@ impl InputObjectBuilder {
     }
 
     #[must_use]
-    pub fn description(mut self, description: Option<String>) -> Self {
+    pub fn description(mut self, description: Option<Text>) -> Self {
         self.description = description;
         self
     }
@@ -1034,7 +1040,7 @@ impl InputObjectBuilder {
     }
 
     #[must_use]
-    pub fn tags(mut self, tags: Vec<String>) -> Self {
+    pub fn tags(mut self, tags: Vec<Text>) -> Self {
         self.tags = tags;
         self
     }
@@ -1094,7 +1100,7 @@ impl MetaType {
     }
 
     #[inline]
-    pub fn fields(&self) -> Option<&IndexMap<String, MetaField>> {
+    pub fn fields(&self) -> Option<&IndexMap<Text, MetaField>> {
         match self {
             MetaType::Object { fields, .. } => Some(&fields),
             MetaType::Interface { fields, .. } => Some(&fields),
@@ -1164,7 +1170,7 @@ impl MetaType {
     }
 
     #[inline]
-    pub fn possible_types(&self) -> Option<&IndexSet<String>> {
+    pub fn possible_types(&self) -> Option<&IndexSet<Text>> {
         match self {
             MetaType::Interface { possible_types, .. } => Some(possible_types),
             MetaType::Union { possible_types, .. } => Some(possible_types),
@@ -1203,13 +1209,13 @@ impl MetaType {
 }
 
 pub struct MetaDirective {
-    pub name: String,
-    pub description: Option<String>,
+    pub name: Text,
+    pub description: Option<Text>,
     pub locations: Vec<__DirectiveLocation>,
-    pub args: IndexMap<String, MetaInputValue>,
+    pub args: IndexMap<Text, MetaInputValue>,
     pub is_repeatable: bool,
     pub visible: Option<MetaVisibleFn>,
-    pub composable: Option<String>,
+    pub composable: Option<Text>,
 }
 
 impl MetaDirective {
@@ -1249,7 +1255,7 @@ impl MetaDirective {
     pub(crate) fn argument_sdl(&self, argument: &MetaInputValue) -> String {
         let argument_default = match &argument.default_value {
             Some(default) => format!(" = {default}"),
-            None => "".to_string(),
+            None => String::new(),
         };
 
         format!("{}: {}{}", argument.name, argument.ty, argument_default)
@@ -1259,24 +1265,24 @@ impl MetaDirective {
 /// A type registry for build schemas
 #[derive(Default)]
 pub struct Registry {
-    pub types: BTreeMap<String, MetaType>,
-    pub directives: BTreeMap<String, MetaDirective>,
-    pub implements: HashMap<String, IndexSet<String>>,
-    pub query_type: String,
-    pub mutation_type: Option<String>,
-    pub subscription_type: Option<String>,
+    pub types: BTreeMap<Text, MetaType>,
+    pub directives: BTreeMap<Text, MetaDirective>,
+    pub implements: HashMap<Text, IndexSet<Text>>,
+    pub query_type: Text,
+    pub mutation_type: Option<Text>,
+    pub subscription_type: Option<Text>,
     pub introspection_mode: IntrospectionMode,
     pub enable_federation: bool,
     pub federation_subscription: bool,
-    pub ignore_name_conflicts: HashSet<String>,
+    pub ignore_name_conflicts: HashSet<Text>,
     pub enable_suggestions: bool,
 }
 
 impl Registry {
     pub(crate) fn add_system_types(&mut self) {
         self.add_directive(MetaDirective {
-            name: "skip".into(),
-            description: Some("Directs the executor to skip this field or fragment when the `if` argument is true.".to_string()),
+            name: Text::Borrowed("skip"),
+            description: Some(Text::Borrowed("Directs the executor to skip this field or fragment when the `if` argument is true.")),
             locations: vec![
                 __DirectiveLocation::FIELD,
                 __DirectiveLocation::FRAGMENT_SPREAD,
@@ -1284,10 +1290,10 @@ impl Registry {
             ],
             args: {
                 let mut args = IndexMap::new();
-                args.insert("if".to_string(), MetaInputValue {
-                    name: "if".to_string(),
-                    description: Some("Skipped when true.".to_string()),
-                    ty: "Boolean!".to_string(),
+                args.insert(Text::Borrowed("if"), MetaInputValue {
+                    name: Text::Borrowed("if"),
+                    description: Some(Text::Borrowed("Skipped when true.")),
+                    ty: Text::Borrowed("Boolean!"),
                     deprecation: Deprecation::NoDeprecated,
                     default_value: None,
                     visible: None,
@@ -1304,8 +1310,8 @@ impl Registry {
         });
 
         self.add_directive(MetaDirective {
-            name: "include".into(),
-            description: Some("Directs the executor to include this field or fragment only when the `if` argument is true.".to_string()),
+            name: Text::Borrowed("include"),
+            description: Some(Text::Borrowed("Directs the executor to include this field or fragment only when the `if` argument is true.")),
             locations: vec![
                 __DirectiveLocation::FIELD,
                 __DirectiveLocation::FRAGMENT_SPREAD,
@@ -1313,10 +1319,10 @@ impl Registry {
             ],
             args: {
                 let mut args = IndexMap::new();
-                args.insert("if".to_string(), MetaInputValue {
-                    name: "if".to_string(),
-                    description: Some("Included when true.".to_string()),
-                    ty: "Boolean!".to_string(),
+                args.insert(Text::Borrowed("if"), MetaInputValue {
+                    name: Text::Borrowed("if"),
+                    description: Some(Text::Borrowed("Included when true.")),
+                    ty: Text::Borrowed("Boolean!"),
                     deprecation: Deprecation::NoDeprecated,
                     default_value: None,
                     visible: None,
@@ -1333,10 +1339,10 @@ impl Registry {
         });
 
         self.add_directive(MetaDirective {
-            name: "deprecated".into(),
-            description: Some(
-                "Marks an element of a GraphQL schema as no longer supported.".into(),
-            ),
+            name: Text::Borrowed("deprecated"),
+            description: Some(Text::Borrowed(
+                "Marks an element of a GraphQL schema as no longer supported.",
+            )),
             locations: vec![
                 __DirectiveLocation::FIELD_DEFINITION,
                 __DirectiveLocation::ARGUMENT_DEFINITION,
@@ -1346,14 +1352,14 @@ impl Registry {
             args: {
                 let mut args = IndexMap::new();
                 args.insert(
-                    "reason".into(),
+                    Text::Borrowed("reason"),
                     MetaInputValue {
-                        name: "reason".into(),
+                        name: Text::Borrowed("reason"),
                         description: Some(
                             "A reason for why it is deprecated, formatted using Markdown syntax"
                                 .into(),
                         ),
-                        ty: "String".into(),
+                        ty: Text::Borrowed("String"),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: Some(r#""No longer supported""#.into()),
                         visible: None,
@@ -1371,17 +1377,17 @@ impl Registry {
         });
 
         self.add_directive(MetaDirective {
-            name: "specifiedBy".into(),
-            description: Some("Provides a scalar specification URL for specifying the behavior of custom scalar types.".into()),
+            name: Text::Borrowed("specifiedBy"),
+            description: Some(Text::Borrowed("Provides a scalar specification URL for specifying the behavior of custom scalar types.")),
             locations: vec![__DirectiveLocation::SCALAR],
             args: {
                 let mut args = IndexMap::new();
                 args.insert(
-                    "url".into(),
+                    Text::Borrowed("url"),
                     MetaInputValue {
-                        name: "url".into(),
-                        description: Some("URL that specifies the behavior of this scalar.".into()),
-                        ty: "String!".into(),
+                        name: Text::Borrowed("url"),
+                        description: Some(Text::Borrowed("URL that specifies the behavior of this scalar.")),
+                        ty: Text::Borrowed("String!"),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: None,
                         visible: None,
@@ -1399,11 +1405,11 @@ impl Registry {
         });
 
         self.add_directive(MetaDirective {
-            name: "oneOf".into(),
+            name: Text::Borrowed("oneOf"),
             description: Some(
                 "Indicates that an Input Object is a OneOf Input Object (and thus requires \
                 exactly one of its field be provided)"
-                    .to_string(),
+                    .into(),
             ),
             locations: vec![__DirectiveLocation::INPUT_OBJECT],
             args: Default::default(),
@@ -1420,32 +1426,32 @@ impl Registry {
         <ID as InputType>::create_type_info(self);
     }
 
-    pub fn create_input_type<T, F>(&mut self, type_id: MetaTypeId, mut f: F) -> String
+    pub fn create_input_type<T, F>(&mut self, type_id: MetaTypeId, mut f: F) -> Text
     where
         T: InputType,
         F: FnMut(&mut Registry) -> MetaType,
     {
-        self.create_type(&mut f, &T::type_name(), std::any::type_name::<T>(), type_id);
+        self.create_type(&mut f, T::type_name(), std::any::type_name::<T>(), type_id);
         T::qualified_type_name()
     }
 
-    pub fn create_output_type<T, F>(&mut self, type_id: MetaTypeId, mut f: F) -> String
+    pub fn create_output_type<T, F>(&mut self, type_id: MetaTypeId, mut f: F) -> Text
     where
         T: OutputType + ?Sized,
         F: FnMut(&mut Registry) -> MetaType,
     {
-        self.create_type(&mut f, &T::type_name(), std::any::type_name::<T>(), type_id);
+        self.create_type(&mut f, T::type_name(), std::any::type_name::<T>(), type_id);
         T::qualified_type_name()
     }
 
-    pub fn create_subscription_type<T, F>(&mut self, mut f: F) -> String
+    pub fn create_subscription_type<T, F>(&mut self, mut f: F) -> Text
     where
         T: SubscriptionType + ?Sized,
         F: FnMut(&mut Registry) -> MetaType,
     {
         self.create_type(
             &mut f,
-            &T::type_name(),
+            T::type_name(),
             std::any::type_name::<T>(),
             MetaTypeId::Object,
         );
@@ -1455,18 +1461,18 @@ impl Registry {
     pub(crate) fn create_type(
         &mut self,
         f: &mut dyn FnMut(&mut Registry) -> MetaType,
-        name: &str,
+        name: Text,
         rust_typename: &'static str,
         type_id: MetaTypeId,
     ) {
-        match self.types.get(name) {
+        match self.types.get(&name) {
             Some(ty) => {
                 if let Some(prev_typename) = ty.rust_typename() {
                     if prev_typename == "__fake_type__" {
                         return;
                     }
 
-                    if rust_typename != prev_typename && !self.ignore_name_conflicts.contains(name)
+                    if rust_typename != prev_typename && !self.ignore_name_conflicts.contains(&name)
                     {
                         panic!(
                             "`{}` and `{}` have the same GraphQL name `{}`",
@@ -1488,9 +1494,9 @@ impl Registry {
                 // Inserting a fake type before calling the function allows recursive types to
                 // exist.
                 self.types
-                    .insert(name.to_string(), type_id.create_fake_type(rust_typename));
+                    .insert(name.clone(), type_id.create_fake_type(rust_typename));
                 let ty = f(self);
-                *self.types.get_mut(name).unwrap() = ty;
+                *self.types.get_mut(&name).unwrap() = ty;
             }
         }
     }
@@ -1508,9 +1514,9 @@ impl Registry {
     #[doc(hidden)]
     pub fn merged_fields(
         &mut self,
-        members: &[fn(&mut Registry) -> String],
-    ) -> (IndexMap<String, MetaField>, CacheControl) {
-        let names: Vec<String> = members
+        members: &[fn(&mut Registry) -> Text],
+    ) -> (IndexMap<Text, MetaField>, CacheControl) {
+        let names: Vec<Text> = members
             .iter()
             .map(|create_type_info| create_type_info(self))
             .collect();
@@ -1581,24 +1587,14 @@ impl Registry {
     }
 
     pub fn add_directive(&mut self, directive: MetaDirective) {
-        self.directives
-            .insert(directive.name.to_string(), directive);
+        self.directives.insert(directive.name.clone(), directive);
     }
 
-    pub fn add_implements(&mut self, ty: &str, interface: &str) {
-        self.implements
-            .entry(ty.to_string())
-            .and_modify(|interfaces| {
-                interfaces.insert(interface.to_string());
-            })
-            .or_insert({
-                let mut interfaces = IndexSet::new();
-                interfaces.insert(interface.to_string());
-                interfaces
-            });
+    pub fn add_implements(&mut self, ty: Text, interface: Text) {
+        self.implements.entry(ty).or_default().insert(interface);
     }
 
-    pub fn add_keys(&mut self, ty: &str, keys: impl Into<String>) {
+    pub fn add_keys(&mut self, ty: &str, keys: impl Into<Text>) {
         let all_keys = match self.types.get_mut(ty) {
             Some(MetaType::Object { keys: all_keys, .. }) => all_keys,
             Some(MetaType::Interface { keys: all_keys, .. }) => all_keys,
@@ -1614,7 +1610,7 @@ impl Registry {
     /// Adds a key that an entity resolver takes: its arguments' names and
     /// qualified type names. An input object names its fields too.
     #[doc(hidden)]
-    pub fn add_entity_keys(&mut self, ty: &str, args: &[(&str, String)]) {
+    pub fn add_entity_keys(&mut self, ty: &str, args: &[(&str, Text)]) {
         let mut keys = String::new();
         for (name, arg_ty) in args {
             self.write_key(&mut keys, name, arg_ty, &mut Vec::new());
@@ -1687,7 +1683,7 @@ impl Registry {
     ///
     /// [Reference](https://www.apollographql.com/docs/federation/federation-spec/#resolve-requests-for-entities).
     fn create_entity_type_and_root_field(&mut self) {
-        let possible_types: IndexSet<String> = self
+        let possible_types: IndexSet<Text> = self
             .types
             .values()
             .filter_map(|ty| match ty {
@@ -1712,12 +1708,12 @@ impl Registry {
             .expect("missing query type")
         {
             fields.insert(
-                "_service".to_string(),
+                Text::Borrowed("_service"),
                 MetaField {
-                    name: "_service".to_string(),
+                    name: Text::Borrowed("_service"),
                     description: None,
                     args: Default::default(),
-                    ty: "_Service!".to_string(),
+                    ty: Text::Borrowed("_Service!"),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -1737,9 +1733,9 @@ impl Registry {
 
         if !possible_types.is_empty() {
             self.types.insert(
-                "_Entity".to_string(),
+                Text::Borrowed("_Entity"),
                 MetaType::Union {
-                    name: "_Entity".to_string(),
+                    name: Text::Borrowed("_Entity"),
                     description: None,
                     possible_types,
                     visible: None,
@@ -1752,18 +1748,18 @@ impl Registry {
 
             if let MetaType::Object { fields, .. } = self.types.get_mut(&self.query_type).unwrap() {
                 fields.insert(
-                    "_entities".to_string(),
+                    Text::Borrowed("_entities"),
                     MetaField {
-                        name: "_entities".to_string(),
+                        name: Text::Borrowed("_entities"),
                         description: None,
                         args: {
                             let mut args = IndexMap::new();
                             args.insert(
-                                "representations".to_string(),
+                                Text::Borrowed("representations"),
                                 MetaInputValue {
-                                    name: "representations".to_string(),
+                                    name: Text::Borrowed("representations"),
                                     description: None,
-                                    ty: "[_Any!]!".to_string(),
+                                    ty: Text::Borrowed("[_Any!]!"),
                                     deprecation: Deprecation::NoDeprecated,
                                     default_value: None,
                                     visible: None,
@@ -1775,7 +1771,7 @@ impl Registry {
                             );
                             args
                         },
-                        ty: "[_Entity]!".to_string(),
+                        ty: Text::Borrowed("[_Entity]!"),
                         deprecation: Default::default(),
                         cache_control: Default::default(),
                         external: false,
@@ -1800,12 +1796,14 @@ impl Registry {
 
         if let Some(MetaType::Object { fields, .. }) = self.types.get_mut(&self.query_type) {
             fields.insert(
-                "__schema".to_string(),
+                Text::Borrowed("__schema"),
                 MetaField {
-                    name: "__schema".to_string(),
-                    description: Some("Access the current type schema of this server.".to_string()),
+                    name: Text::Borrowed("__schema"),
+                    description: Some(Text::Borrowed(
+                        "Access the current type schema of this server.",
+                    )),
                     args: Default::default(),
-                    ty: "__Schema".to_string(),
+                    ty: Text::Borrowed("__Schema"),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -1823,18 +1821,20 @@ impl Registry {
             );
 
             fields.insert(
-                "__type".to_string(),
+                Text::Borrowed("__type"),
                 MetaField {
-                    name: "__type".to_string(),
-                    description: Some("Request the type information of a single type.".to_string()),
+                    name: Text::Borrowed("__type"),
+                    description: Some(Text::Borrowed(
+                        "Request the type information of a single type.",
+                    )),
                     args: {
                         let mut args = IndexMap::new();
                         args.insert(
-                            "name".to_string(),
+                            Text::Borrowed("name"),
                             MetaInputValue {
-                                name: "name".to_string(),
+                                name: Text::Borrowed("name"),
                                 description: None,
-                                ty: "String!".to_string(),
+                                ty: Text::Borrowed("String!"),
                                 deprecation: Deprecation::NoDeprecated,
                                 default_value: None,
                                 visible: None,
@@ -1846,7 +1846,7 @@ impl Registry {
                         );
                         args
                     },
-                    ty: "__Type".to_string(),
+                    ty: Text::Borrowed("__Type"),
                     deprecation: Default::default(),
                     cache_control: Default::default(),
                     external: false,
@@ -1869,19 +1869,19 @@ impl Registry {
         <Any as InputType>::create_type_info(self);
 
         self.types.insert(
-            "_Service".to_string(),
+            Text::Borrowed("_Service"),
             MetaType::Object {
-                name: "_Service".to_string(),
+                name: Text::Borrowed("_Service"),
                 description: None,
                 fields: {
                     let mut fields = IndexMap::new();
                     fields.insert(
-                        "sdl".to_string(),
+                        Text::Borrowed("sdl"),
                         MetaField {
-                            name: "sdl".to_string(),
+                            name: Text::Borrowed("sdl"),
                             description: None,
                             args: Default::default(),
-                            ty: "String".to_string(),
+                            ty: Text::Borrowed("String"),
                             deprecation: Default::default(),
                             cache_control: Default::default(),
                             external: false,
@@ -1922,8 +1922,8 @@ impl Registry {
         let mut names = HashSet::new();
 
         for d in self.directives.values() {
-            names.insert(d.name.to_string());
-            names.extend(d.args.values().map(|arg| arg.name.to_string()));
+            names.insert(d.name.clone());
+            names.extend(d.args.values().map(|arg| arg.name.clone()));
         }
 
         for ty in self.types.values() {
@@ -1939,7 +1939,7 @@ impl Registry {
                             .values()
                             .map(|field| {
                                 std::iter::once(field.name.clone())
-                                    .chain(field.args.values().map(|arg| arg.name.to_string()))
+                                    .chain(field.args.values().map(|arg| arg.name.clone()))
                             })
                             .flatten(),
                     );
@@ -1948,21 +1948,21 @@ impl Registry {
                     name, enum_values, ..
                 } => {
                     names.insert(name.clone());
-                    names.extend(enum_values.values().map(|value| value.name.to_string()));
+                    names.extend(enum_values.values().map(|value| value.name.clone()));
                 }
                 MetaType::InputObject {
                     name, input_fields, ..
                 } => {
                     names.insert(name.clone());
-                    names.extend(input_fields.values().map(|field| field.name.to_string()));
+                    names.extend(input_fields.values().map(|field| field.name.clone()));
                 }
             }
         }
 
-        names.into_iter().collect()
+        names.into_iter().map(Text::into_owned).collect()
     }
 
-    pub fn set_description(&mut self, name: impl AsRef<str>, desc: impl Into<String>) {
+    pub fn set_description(&mut self, name: impl AsRef<str>, desc: impl Into<Text>) {
         let desc = desc.into();
         match self.types.get_mut(name.as_ref()) {
             Some(MetaType::Scalar { description, .. }) => *description = Some(desc),
@@ -1980,7 +1980,7 @@ impl Registry {
         let mut unused_types = BTreeSet::new();
 
         fn traverse_field<'a>(
-            types: &'a BTreeMap<String, MetaType>,
+            types: &'a BTreeMap<Text, MetaType>,
             used_types: &mut BTreeSet<&'a str>,
             field: &'a MetaField,
         ) {
@@ -1995,7 +1995,7 @@ impl Registry {
         }
 
         fn traverse_input_value<'a>(
-            types: &'a BTreeMap<String, MetaType>,
+            types: &'a BTreeMap<Text, MetaType>,
             used_types: &mut BTreeSet<&'a str>,
             input_value: &'a MetaInputValue,
         ) {
@@ -2007,7 +2007,7 @@ impl Registry {
         }
 
         fn traverse_type<'a>(
-            types: &'a BTreeMap<String, MetaType>,
+            types: &'a BTreeMap<Text, MetaType>,
             used_types: &mut BTreeSet<&'a str>,
             type_name: &'a str,
         ) {
@@ -2079,12 +2079,12 @@ impl Registry {
         for ty in self.types.values() {
             let name = ty.name();
             if !is_system_type(name) && !used_types.contains(name) {
-                unused_types.insert(name.to_string());
+                unused_types.insert(name.to_owned());
             }
         }
 
         for type_name in unused_types {
-            self.types.remove(&type_name);
+            self.types.remove(type_name.as_str());
         }
     }
 
@@ -2093,7 +2093,7 @@ impl Registry {
 
         fn traverse_field<'a>(
             ctx: &Context<'_>,
-            types: &'a BTreeMap<String, MetaType>,
+            types: &'a BTreeMap<Text, MetaType>,
             visible_types: &mut HashSet<&'a str>,
             field: &'a MetaField,
         ) {
@@ -2114,7 +2114,7 @@ impl Registry {
 
         fn traverse_input_value<'a>(
             ctx: &Context<'_>,
-            types: &'a BTreeMap<String, MetaType>,
+            types: &'a BTreeMap<Text, MetaType>,
             visible_types: &mut HashSet<&'a str>,
             input_value: &'a MetaInputValue,
         ) {
@@ -2132,7 +2132,7 @@ impl Registry {
 
         fn traverse_type<'a>(
             ctx: &Context<'_>,
-            types: &'a BTreeMap<String, MetaType>,
+            types: &'a BTreeMap<Text, MetaType>,
             visible_types: &mut HashSet<&'a str>,
             type_name: &'a str,
         ) {
@@ -2213,7 +2213,7 @@ impl Registry {
                 && !visible_types.contains(ty.name())
             {
                 for type_name in possible_types.iter() {
-                    if visible_types.contains(type_name.as_str()) {
+                    if visible_types.contains(type_name.as_ref()) {
                         traverse_type(ctx, &self.types, &mut visible_types, ty.name());
                         break;
                     }
@@ -2263,10 +2263,10 @@ mod test {
         assert_eq!(
             expected.to_string(),
             MetaDirectiveInvocation {
-                name: "testDirective".to_string(),
+                name: "testDirective".into(),
                 args: [
-                    ("int_value".to_string(), 1u32.into()),
-                    ("str_value".to_string(), "abc".into())
+                    ("int_value".into(), 1u32.into()),
+                    ("str_value".into(), "abc".into())
                 ]
                 .into(),
             }
@@ -2282,7 +2282,7 @@ mod test {
         assert_eq!(
             expected.to_string(),
             MetaDirective {
-                name: "testDirective".to_string(),
+                name: "testDirective".into(),
                 description: None,
                 locations: vec![__DirectiveLocation::OBJECT, __DirectiveLocation::INTERFACE,],
                 args: Default::default(),
@@ -2302,7 +2302,7 @@ mod test {
         assert_eq!(
             expected.to_string(),
             MetaDirective {
-                name: "testDirective".to_string(),
+                name: "testDirective".into(),
                 description: None,
                 locations: vec![__DirectiveLocation::OBJECT, __DirectiveLocation::INTERFACE,],
                 args: Default::default(),

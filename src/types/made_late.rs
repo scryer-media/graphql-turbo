@@ -75,11 +75,11 @@ impl<M: MakeOutput> OutputType for MadeLate<M> {
         M::Output::type_name()
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> crate::registry::Text {
         M::Output::qualified_type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         M::Output::create_type_info(registry)
     }
 }

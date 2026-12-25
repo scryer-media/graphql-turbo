@@ -150,16 +150,16 @@ impl InputType for Upload {
         Cow::Borrowed("Upload")
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| registry::MetaType::Scalar {
-            name: Self::type_name().to_string(),
-            description: Some("A multipart file upload".to_string()),
+            name: Self::type_name(),
+            description: Some("A multipart file upload".into()),
             is_valid: Some(Arc::new(|value| matches!(value, Value::String(_)))),
             visible: None,
             inaccessible: false,
             tags: Default::default(),
             specified_by_url: Some(
-                "https://github.com/jaydenseric/graphql-multipart-request-spec".to_string(),
+                "https://github.com/jaydenseric/graphql-multipart-request-spec".into(),
             ),
             directive_invocations: Default::default(),
             requires_scopes: Default::default(),

@@ -3,6 +3,7 @@ use indexmap::IndexSet;
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::SchemaError,
+    registry::Text,
     registry::{MetaType, Registry},
 };
 
@@ -80,11 +81,11 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct Union {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) possible_types: IndexSet<String>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) possible_types: IndexSet<Text>,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
 }
 
@@ -93,7 +94,7 @@ impl Union {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             possible_types: Default::default(),
             inaccessible: false,
@@ -110,7 +111,7 @@ impl Union {
     /// Add a possible type to the union that must be an object
     #[inline]
     pub fn possible_type(mut self, ty: impl Into<String>) -> Self {
-        self.possible_types.insert(ty.into());
+        self.possible_types.insert(Text::Owned(ty.into()));
         self
     }
 

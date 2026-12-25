@@ -45,7 +45,7 @@ impl<'a> Visitor<'a> for FieldsOnCorrectType {
                                     .iter()
                                     .map(|fields| fields.keys())
                                     .flatten()
-                                    .map(String::as_str),
+                                    .map(AsRef::as_ref),
                                 &field.node.name.node,
                             )
                             .unwrap_or_default()

@@ -13,16 +13,17 @@ use crate::{
         r#type::Type,
     },
     extensions::{ExtensionFactory, Extensions},
+    registry::Text,
     registry::{MetaType, Registry},
     schema::{SchemaEnvInner, prepare_request},
 };
 
 /// Dynamic schema builder
 pub struct SchemaBuilder {
-    query_type: String,
-    mutation_type: Option<String>,
-    subscription_type: Option<String>,
-    types: IndexMap<String, Type>,
+    query_type: Text,
+    mutation_type: Option<Text>,
+    subscription_type: Option<Text>,
+    types: IndexMap<Text, Type>,
     data: Data,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     validation_mode: ValidationMode,
@@ -42,13 +43,14 @@ impl SchemaBuilder {
     #[must_use]
     pub fn register(mut self, ty: impl Into<Type>) -> Self {
         let ty = ty.into();
-        self.types.insert(ty.name().to_string(), ty);
+        self.types.insert(Text::Owned(ty.name().to_string()), ty);
         self
     }
 
     /// Enable uploading files (register Upload type).
     pub fn enable_uploading(mut self) -> Self {
-        self.types.insert(TypeRef::UPLOAD.to_string(), Type::Upload);
+        self.types
+            .insert(Text::Borrowed(TypeRef::UPLOAD), Type::Upload);
         self
     }
 
@@ -179,7 +181,7 @@ impl SchemaBuilder {
         // create system scalars
         for ty in ["Int", "Float", "Boolean", "String", "ID"] {
             self.types
-                .insert(ty.to_string(), Type::Scalar(Scalar::new(ty)));
+                .insert(Text::Borrowed(ty), Type::Scalar(Scalar::new(ty)));
         }
 
         // create introspection types
@@ -208,7 +210,7 @@ impl SchemaBuilder {
                     entity.possible_type(ty.name())
                 });
             self.types
-                .insert("_Entity".to_string(), Type::Union(entity));
+                .insert(Text::Borrowed("_Entity"), Type::Union(entity));
         }
 
         let inner = SchemaInner {
@@ -246,7 +248,7 @@ impl Debug for Schema {
 
 pub struct SchemaInner {
     pub(crate) env: SchemaEnv,
-    pub(crate) types: IndexMap<String, Type>,
+    pub(crate) types: IndexMap<Text, Type>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     recursive_depth: usize,
     max_directives: Option<usize>,
@@ -261,9 +263,9 @@ impl Schema {
     /// Create a schema builder
     pub fn build(query: &str, mutation: Option<&str>, subscription: Option<&str>) -> SchemaBuilder {
         SchemaBuilder {
-            query_type: query.to_string(),
-            mutation_type: mutation.map(ToString::to_string),
-            subscription_type: subscription.map(ToString::to_string),
+            query_type: Text::Owned(query.to_string()),
+            mutation_type: mutation.map(|it| Text::Owned(it.to_string())),
+            subscription_type: subscription.map(|it| Text::Owned(it.to_string())),
             types: Default::default(),
             data: Default::default(),
             extensions: Default::default(),
@@ -515,7 +517,7 @@ impl Executor for Schema {
     }
 }
 
-fn update_interface_possible_types(types: &mut IndexMap<String, Type>, registry: &mut Registry) {
+fn update_interface_possible_types(types: &mut IndexMap<Text, Type>, registry: &mut Registry) {
     let mut interfaces = registry
         .types
         .values_mut()

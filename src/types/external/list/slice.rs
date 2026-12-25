@@ -14,11 +14,11 @@ impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
         list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> registry::Text {
         list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 }
@@ -33,11 +33,11 @@ macro_rules! impl_output_slice_for_smart_ptr {
                 list_type_name(T::qualified_type_name)
             }
 
-            fn qualified_type_name() -> String {
+            fn qualified_type_name() -> registry::Text {
                 list_qualified_type_name(T::qualified_type_name)
             }
 
-            fn create_type_info(registry: &mut registry::Registry) -> String {
+            fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
                 list_type_info(registry, T::create_type_info, T::qualified_type_name)
             }
         }
@@ -59,11 +59,11 @@ macro_rules! impl_input_slice_for_smart_ptr {
                 list_type_name(T::qualified_type_name)
             }
 
-            fn qualified_type_name() -> String {
+            fn qualified_type_name() -> registry::Text {
                 list_qualified_type_name(T::qualified_type_name)
             }
 
-            fn create_type_info(registry: &mut registry::Registry) -> String {
+            fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
                 list_type_info(registry, T::create_type_info, T::qualified_type_name)
             }
 

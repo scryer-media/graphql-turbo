@@ -29,10 +29,10 @@ where
         Cow::Borrowed("JSONObject")
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as InputType>::type_name().to_string(),
-            description: Some("A scalar that can represent any JSON Object value.".to_string()),
+            name: <Self as InputType>::type_name(),
+            description: Some("A scalar that can represent any JSON Object value.".into()),
             is_valid: None,
             visible: None,
             inaccessible: false,
@@ -88,10 +88,10 @@ where
         Cow::Borrowed("JSONObject")
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         registry.create_output_type::<Self, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as OutputType>::type_name().to_string(),
-            description: Some("A scalar that can represent any JSON Object value.".to_string()),
+            name: <Self as OutputType>::type_name(),
+            description: Some("A scalar that can represent any JSON Object value.".into()),
             is_valid: None,
             visible: None,
             inaccessible: false,

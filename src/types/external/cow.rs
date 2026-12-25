@@ -14,7 +14,7 @@ where
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         <T as OutputType>::create_type_info(registry)
     }
 }

@@ -57,7 +57,7 @@ pub(crate) async fn resolve_meta_field(
                 &ctx.schema_env
                     .registry
                     .types
-                    .get(&type_name)
+                    .get(type_name.as_str())
                     .filter(|_| visible_types.contains(type_name.as_str()))
                     .map(|ty| __Type::new_simple(&ctx.schema_env.registry, &visible_types, ty)),
                 &ctx_obj,

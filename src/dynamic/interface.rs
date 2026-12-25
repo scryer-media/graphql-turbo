@@ -3,6 +3,7 @@ use indexmap::{IndexMap, IndexSet};
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::{InputValue, SchemaError, TypeRef},
+    registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry},
 };
 
@@ -84,27 +85,27 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct InterfaceField {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) arguments: IndexMap<String, InputValue>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) arguments: IndexMap<Text, InputValue>,
     pub(crate) ty: TypeRef,
     pub(crate) deprecation: Deprecation,
     pub(crate) external: bool,
-    pub(crate) requires: Option<String>,
-    pub(crate) provides: Option<String>,
+    pub(crate) requires: Option<Text>,
+    pub(crate) provides: Option<Text>,
     pub(crate) shareable: bool,
     pub(crate) inaccessible: bool,
-    pub(crate) tags: Vec<String>,
-    pub(crate) override_from: Option<String>,
+    pub(crate) tags: Vec<Text>,
+    pub(crate) override_from: Option<Text>,
     pub(crate) directives: Vec<Directive>,
-    pub(crate) requires_scopes: Vec<String>,
+    pub(crate) requires_scopes: Vec<Text>,
 }
 
 impl InterfaceField {
     /// Create a GraphQL interface field type
     pub fn new(name: impl Into<String>, ty: impl Into<TypeRef>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
             ty: ty.into(),
@@ -143,16 +144,16 @@ impl InterfaceField {
 /// A GraphQL interface type
 #[derive(Debug)]
 pub struct Interface {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) fields: IndexMap<String, InterfaceField>,
-    pub(crate) implements: IndexSet<String>,
-    keys: Vec<String>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) fields: IndexMap<Text, InterfaceField>,
+    pub(crate) implements: IndexSet<Text>,
+    keys: Vec<Text>,
     extends: bool,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
-    requires_scopes: Vec<String>,
+    requires_scopes: Vec<Text>,
 }
 
 impl Interface {
@@ -160,7 +161,7 @@ impl Interface {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
             implements: Default::default(),
@@ -194,7 +195,7 @@ impl Interface {
     /// Add an implement to the interface type
     #[inline]
     pub fn implement(mut self, interface: impl Into<String>) -> Self {
-        let interface = interface.into();
+        let interface = Text::Owned(interface.into());
         assert!(
             !self.implements.contains(&interface),
             "Implement `{}` already exists",
@@ -208,7 +209,7 @@ impl Interface {
     ///
     /// See also: [`Object::key`](crate::dynamic::Object::key)
     pub fn key(mut self, fields: impl Into<String>) -> Self {
-        self.keys.push(fields.into());
+        self.keys.push(Text::Owned(fields.into()));
         self
     }
 
@@ -239,7 +240,7 @@ impl Interface {
                     name: field.name.clone(),
                     description: field.description.clone(),
                     args,
-                    ty: field.ty.to_string(),
+                    ty: Text::Owned(field.ty.to_string()),
                     deprecation: field.deprecation.clone(),
                     cache_control: Default::default(),
                     external: field.external,

@@ -27,13 +27,13 @@ pub fn generate(
         quote!(<Self as #crate_name::TypeName>::type_name())
     };
     let desc = get_rustdoc(&item_fn.attrs)?
-        .map(|s| quote!(::std::option::Option::Some(::std::string::ToString::to_string(#s))))
+        .map(|s| quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))))
         .unwrap_or_else(|| quote!(::std::option::Option::None));
     let visible = visible_fn(&directive_args.visible);
     let repeatable = directive_args.repeatable;
 
     let composable = match directive_args.composable.as_ref() {
-        Some(url) => quote!(::std::option::Option::Some(::std::string::ToString::to_string(#url))),
+        Some(url) => quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#url))),
         None => quote!(::std::option::Option::None),
     };
 
@@ -92,7 +92,7 @@ pub fn generate(
         if has_desc {
             let desc = desc.as_ref().expect("checked desc");
             arg_sets.push(quote! {
-                arg.description = ::std::option::Option::Some(::std::string::ToString::to_string(#desc));
+                arg.description = ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc));
             });
         }
         if let Some(schema_default) = schema_default {
@@ -114,11 +114,11 @@ pub fn generate(
         schema_args.push(quote! {
             {
                 let mut arg = #crate_name::registry::MetaInputValue::new(
-                    ::std::string::ToString::to_string(#name),
+                    ::std::borrow::Cow::Borrowed(#name),
                     <#arg_ty as #crate_name::InputType>::create_type_info(registry),
                 );
                 #(#arg_sets)*
-                args.insert(::std::borrow::ToOwned::to_owned(#name), arg);
+                args.insert(::std::borrow::Cow::Borrowed(#name), arg);
             }
         });
 
@@ -126,7 +126,7 @@ pub fn generate(
 
         directive_input_args.push(quote! {
             if let Some(val) = #crate_name::InputType::as_raw_value(&#arg_ident) {
-                args.insert(::std::string::ToString::to_string(#name), #crate_name::InputType::to_value(val));
+                args.insert(::std::borrow::Cow::Borrowed(#name), #crate_name::InputType::to_value(val));
             };
         });
     }
@@ -166,7 +166,7 @@ pub fn generate(
 
             fn register(&self, registry: &mut #crate_name::registry::Registry) {
                 let meta = #crate_name::registry::MetaDirective {
-                    name: ::std::borrow::Cow::into_owned(#directive_name),
+                    name: #directive_name,
                     description: #desc,
                     locations: vec![#(#locations),*],
                     args: {
@@ -189,7 +189,7 @@ pub fn generate(
         impl #ident {
             #[allow(missing_docs)]
             pub fn apply(#(#input_args),*) -> #crate_name::registry::MetaDirectiveInvocation {
-                let directive = ::std::borrow::Cow::into_owned(#directive_name);
+                let directive = #directive_name;
                 let mut args = #crate_name::indexmap::IndexMap::new();
                 #(#directive_input_args)*;
                 #crate_name::registry::MetaDirectiveInvocation {

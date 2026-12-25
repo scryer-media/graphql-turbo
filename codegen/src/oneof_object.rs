@@ -17,13 +17,13 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
     let ident = &object_args.ident;
     let desc = get_rustdoc(&object_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
+        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
         .unwrap_or_else(|| quote! {::std::option::Option::None});
     let inaccessible = object_args.inaccessible;
     let tags = object_args
         .tags
         .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
         .collect::<Vec<_>>();
     let directives = gen_directive_calls(
         &crate_name,
@@ -46,9 +46,9 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
             .clone()
             .or_else(|| object_args.name.clone())
             .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
+        quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
+        quote!(#gql_typename)
     };
     let s = match &object_args.data {
         Data::Enum(s) => s,
@@ -82,7 +82,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
         let tags = variant
             .tags
             .iter()
-            .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+            .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
             .collect::<Vec<_>>();
         let desc = get_rustdoc(&variant.attrs)?;
         let ty = match variant.fields.style {
@@ -168,7 +168,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
             if has_desc {
                 let desc = desc.as_ref().expect("checked desc");
                 input_sets.push(quote! {
-                    input_value.description = ::std::option::Option::Some(::std::string::ToString::to_string(#desc));
+                    input_value.description = ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc));
                 });
             }
             if has_deprecation {
@@ -195,11 +195,11 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
             schema_fields.push(quote! {
                 {
                     let mut input_value = #crate_name::registry::MetaInputValue::new(
-                        ::std::string::ToString::to_string(#field_name),
+                        ::std::borrow::Cow::Borrowed(#field_name),
                         <::std::option::Option<#ty> as #crate_name::InputType>::create_type_info(registry),
                     );
                     #(#input_sets)*
-                    fields.insert(::std::borrow::ToOwned::to_owned(#field_name), input_value);
+                    fields.insert(::std::borrow::Cow::Borrowed(#field_name), input_value);
                 }
             });
 
@@ -253,11 +253,12 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 ("tags", quote!(#tags)),
             ],
         );
+        let qualified = format!("{name}!");
         Some(static_desc::type_ref_const(
             &crate_name,
             &ident.to_string(),
             quote! {
-                name: #name,
+                qualified: #qualified,
                 description: #description,
                 kind: #crate_name::registry::TypeDescKind::InputObject(#desc),
             },
@@ -268,7 +269,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
     let create_type_info = match &static_desc {
         Some(_) => static_desc::create_type_info(&crate_name, quote!(InputType)),
         None => quote! {
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
                         name: #gql_typename_string,
                         description: #desc,
@@ -332,9 +333,9 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
         code.push(quote! {
             #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #ident #ty_generics #where_clause {
-                fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &str) -> ::std::string::String where Self: #crate_name::InputType {
+                fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
-                        name: ::std::borrow::ToOwned::to_owned(name),
+                        name: ::std::borrow::Cow::Borrowed(name),
                         description: #desc,
                         input_fields: {
                             let mut fields = #crate_name::indexmap::IndexMap::new();
@@ -391,7 +392,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         Self::__internal_create_type_info(registry, #gql_typename)
                     }
 

@@ -122,8 +122,8 @@ macro_rules! scalar {
         $crate::scalar_internal!(
             $ty,
             $name,
-            ::std::option::Option::Some(::std::string::ToString::to_string($desc)),
-            ::std::option::Option::Some(::std::string::ToString::to_string($specified_by_url))
+            ::std::option::Option::Some(::std::convert::Into::into($desc)),
+            ::std::option::Option::Some(::std::convert::Into::into($specified_by_url))
         );
     };
 
@@ -131,7 +131,7 @@ macro_rules! scalar {
         $crate::scalar_internal!(
             $ty,
             $name,
-            ::std::option::Option::Some(::std::string::ToString::to_string($desc)),
+            ::std::option::Option::Some(::std::convert::Into::into($desc)),
             ::std::option::Option::None
         );
     };
@@ -176,12 +176,16 @@ macro_rules! scalar_internal {
                 ::std::borrow::Cow::Borrowed($name)
             }
 
+            fn qualified_type_name() -> $crate::registry::Text {
+                ::std::borrow::Cow::Borrowed(::std::concat!($name, "!"))
+            }
+
             fn create_type_info(
                 registry: &mut $crate::registry::Registry,
-            ) -> ::std::string::String {
+            ) -> $crate::registry::Text {
                 registry.create_input_type::<$ty, _>($crate::registry::MetaTypeId::Scalar, |_| {
                     $crate::registry::MetaType::Scalar {
-                        name: ::std::borrow::ToOwned::to_owned($name),
+                        name: ::std::borrow::Cow::Borrowed($name),
                         description: $desc,
                         is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| {
                             <$ty as $crate::ScalarType>::is_valid(value)
@@ -224,12 +228,16 @@ macro_rules! scalar_internal_output {
                 ::std::borrow::Cow::Borrowed($name)
             }
 
+            fn qualified_type_name() -> $crate::registry::Text {
+                ::std::borrow::Cow::Borrowed(::std::concat!($name, "!"))
+            }
+
             fn create_type_info(
                 registry: &mut $crate::registry::Registry,
-            ) -> ::std::string::String {
+            ) -> $crate::registry::Text {
                 registry.create_output_type::<$ty, _>($crate::registry::MetaTypeId::Scalar, |_| {
                     $crate::registry::MetaType::Scalar {
-                        name: ::std::borrow::ToOwned::to_owned($name),
+                        name: ::std::borrow::Cow::Borrowed($name),
                         description: $desc,
                         is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| {
                             <$ty as $crate::ScalarType>::is_valid(value)

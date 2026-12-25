@@ -1,4 +1,4 @@
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 /// The `Char` scalar type represents a unicode char.
 /// The input and output values are a string, and there can only be one unicode
@@ -27,5 +27,9 @@ impl ScalarType for char {
 
     fn to_value(&self) -> Value {
         Value::String((*self).into())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.string(self.encode_utf8(&mut [0; 4]));
     }
 }

@@ -69,7 +69,7 @@ impl<'a> __Schema<'a> {
     #[inline]
     async fn mutation_type(&self) -> Option<__Type<'a>> {
         self.registry.mutation_type.as_ref().and_then(|ty| {
-            if self.visible_types.contains(ty.as_str()) {
+            if self.visible_types.contains(ty.as_ref()) {
                 Some(__Type::new_simple(
                     self.registry,
                     self.visible_types,
@@ -86,7 +86,7 @@ impl<'a> __Schema<'a> {
     #[inline]
     async fn subscription_type(&self) -> Option<__Type<'a>> {
         self.registry.subscription_type.as_ref().and_then(|ty| {
-            if self.visible_types.contains(ty.as_str()) {
+            if self.visible_types.contains(ty.as_ref()) {
                 Some(__Type::new_simple(
                     self.registry,
                     self.visible_types,

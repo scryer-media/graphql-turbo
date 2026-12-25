@@ -5,7 +5,7 @@ use crate::{
     Name, Positioned, QueryPathSegment,
     context::QueryPathNode,
     parser::types::{Directive, Field},
-    registry::MetaInputValue,
+    registry::{MetaInputValue, Text},
     validation::{
         utils::is_valid_input_value,
         visitor::{Visitor, VisitorContext},
@@ -14,7 +14,7 @@ use crate::{
 
 #[derive(Default)]
 pub struct ArgumentsOfCorrectType<'a> {
-    current_args: Option<&'a IndexMap<String, MetaInputValue>>,
+    current_args: Option<&'a IndexMap<Text, MetaInputValue>>,
     in_unselected_operation: bool,
 }
 

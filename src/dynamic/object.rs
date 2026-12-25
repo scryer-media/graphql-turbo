@@ -3,6 +3,7 @@ use indexmap::{IndexMap, IndexSet};
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::{Field, SchemaError},
+    registry::Text,
     registry::{MetaField, MetaType, Registry},
 };
 
@@ -38,19 +39,19 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct Object {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) fields: IndexMap<String, Field>,
-    pub(crate) implements: IndexSet<String>,
-    keys: Vec<String>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) fields: IndexMap<Text, Field>,
+    pub(crate) implements: IndexSet<Text>,
+    keys: Vec<Text>,
     extends: bool,
     shareable: bool,
     resolvable: bool,
     inaccessible: bool,
     interface_object: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
-    requires_scopes: Vec<String>,
+    requires_scopes: Vec<Text>,
 }
 
 impl Object {
@@ -58,7 +59,7 @@ impl Object {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
             implements: Default::default(),
@@ -97,7 +98,7 @@ impl Object {
     /// Add an implement to the object
     #[inline]
     pub fn implement(mut self, interface: impl Into<String>) -> Self {
-        let interface = interface.into();
+        let interface = Text::Owned(interface.into());
         assert!(
             !self.implements.contains(&interface),
             "Implement `{}` already exists",
@@ -128,7 +129,7 @@ impl Object {
     ///     .key("c");
     /// ```
     pub fn key(mut self, fields: impl Into<String>) -> Self {
-        self.keys.push(fields.into());
+        self.keys.push(Text::Owned(fields.into()));
         self
     }
 
@@ -152,7 +153,7 @@ impl Object {
     /// resolved by the current subgraph.
     pub fn unresolvable(mut self, fields: impl Into<String>) -> Self {
         self.resolvable = false;
-        self.keys.push(fields.into());
+        self.keys.push(Text::Owned(fields.into()));
         self
     }
 
@@ -178,7 +179,7 @@ impl Object {
                     name: field.name.clone(),
                     description: field.description.clone(),
                     args,
-                    ty: field.ty.to_string(),
+                    ty: Text::Owned(field.ty.to_string()),
                     deprecation: field.deprecation.clone(),
                     cache_control: Default::default(),
                     external: field.external,
@@ -223,7 +224,7 @@ impl Object {
         );
 
         for interface in &self.implements {
-            registry.add_implements(&self.name, interface);
+            registry.add_implements(self.name.clone(), interface.clone());
         }
 
         Ok(())

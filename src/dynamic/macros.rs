@@ -4,7 +4,7 @@ macro_rules! impl_set_description {
         #[inline]
         pub fn description(self, description: impl Into<String>) -> Self {
             Self {
-                description: Some(description.into()),
+                description: Some($crate::registry::Text::Owned(description.into())),
                 ..self
             }
         }
@@ -18,7 +18,7 @@ macro_rules! impl_set_deprecation {
         pub fn deprecation(self, reason: Option<&str>) -> Self {
             Self {
                 deprecation: Deprecation::Deprecated {
-                    reason: reason.map(Into::into),
+                    reason: reason.map(|reason| $crate::registry::Text::Owned(reason.to_owned())),
                 },
                 ..self
             }
@@ -82,7 +82,10 @@ macro_rules! impl_set_tags {
         #[inline]
         pub fn tags<I: IntoIterator<Item = T>, T: Into<String>>(self, tags: I) -> Self {
             Self {
-                tags: tags.into_iter().map(Into::into).collect(),
+                tags: tags
+                    .into_iter()
+                    .map(|tag| $crate::registry::Text::Owned(tag.into()))
+                    .collect(),
                 ..self
             }
         }
@@ -113,7 +116,7 @@ macro_rules! impl_set_requires {
         #[inline]
         pub fn requires(self, fields: impl Into<String>) -> Self {
             Self {
-                requires: Some(fields.into()),
+                requires: Some($crate::registry::Text::Owned(fields.into())),
                 ..self
             }
         }
@@ -127,7 +130,7 @@ macro_rules! impl_set_provides {
         #[inline]
         pub fn provides(self, fields: impl Into<String>) -> Self {
             Self {
-                provides: Some(fields.into()),
+                provides: Some($crate::registry::Text::Owned(fields.into())),
                 ..self
             }
         }
@@ -155,7 +158,7 @@ macro_rules! impl_set_override_from {
         #[inline]
         pub fn override_from(self, name: impl Into<String>) -> Self {
             Self {
-                override_from: Some(name.into()),
+                override_from: Some($crate::registry::Text::Owned(name.into())),
                 ..self
             }
         }

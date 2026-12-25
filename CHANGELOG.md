@@ -114,6 +114,17 @@ What a crate that implements the traits of the library itself has to change:
 ### Memory
 
 - One huge object no longer makes the small ones after it reserve as much.
+- The registry borrows the names, types, descriptions and default values that a
+  program holds as `&'static str` and no longer copies them. Its fields, maps and
+  sets are `registry::Text`, which is `Cow<'static, str>`, and so are the results
+  of `create_type_info` and `qualified_type_name`. A type implemented by hand
+  returns `registry::Text`, and `MetaField::new` and its like take a `String` or a
+  `&'static str`. Building the schema of `benches/compile-schema` takes 1,897
+  allocations; it was 9,005.
+- `qualified_type_name` of `&Option<T>`, `Box<Option<T>>` and other wrappers no
+  longer calls the type non-null.
+- Dates, times, decimals, addresses, URLs, time zones, durations and characters
+  are written into a response without a `String` for each.
 
 ### Guards
 

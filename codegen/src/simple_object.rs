@@ -41,12 +41,12 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     let tags = object_args
         .tags
         .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
         .collect::<Vec<_>>();
     let requires_scopes = object_args
         .requires_scopes
         .iter()
-        .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
+        .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
         .collect::<Vec<_>>();
 
     let object_directives = gen_directive_calls(
@@ -72,15 +72,15 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             .as_ref()
             .cloned()
             .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
+        quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
+        quote!(#gql_typename)
     };
 
     let desc_value = get_rustdoc(&object_args.attrs)?;
     let has_desc = desc_value.is_some();
     let desc = desc_value
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
+        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
         .unwrap_or_else(|| quote! {::std::option::Option::None});
 
     let s = match &object_args.data {
@@ -169,7 +169,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         let field_desc_value = get_rustdoc(&field.attrs)?;
         let has_field_desc = field_desc_value.is_some();
         let field_desc = field_desc_value
-            .map(|s| quote! {::std::option::Option::Some(::std::string::ToString::to_string(#s))})
+            .map(|s| quote! {::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))})
             .unwrap_or_else(|| quote! {::std::option::Option::None});
         let field_deprecation = gen_deprecation(&field.deprecation, &crate_name);
         let external = field.external;
@@ -178,28 +178,28 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         let tags = field
             .tags
             .iter()
-            .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+            .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
             .collect::<Vec<_>>();
         let requires_scopes = field
             .requires_scopes
             .iter()
-            .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
+            .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
             .collect::<Vec<_>>();
         let override_from = match &field.override_from {
             Some(from) => {
-                quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#from)) }
+                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#from)) }
             }
             None => quote! { ::std::option::Option::None },
         };
         let requires = match &field.requires {
             Some(requires) => {
-                quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#requires)) }
+                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#requires)) }
             }
             None => quote! { ::std::option::Option::None },
         };
         let provides = match &field.provides {
             Some(provides) => {
-                quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#provides)) }
+                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#provides)) }
             }
             None => quote! { ::std::option::Option::None },
         };
@@ -446,7 +446,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     let keys = match &key_string {
         None => quote!(::std::option::Option::None),
         Some(keys) => quote!(::std::option::Option::Some(
-            ::std::vec![ ::std::string::ToString::to_string(#keys) ]
+            ::std::vec![ ::std::borrow::Cow::Borrowed(#keys) ]
         )),
     };
 
@@ -566,7 +566,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     let create_type_info = match &static_desc {
         Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
         None => quote! {
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                     #crate_name::registry::ObjectBuilder::new(
                         #gql_typename_string,
@@ -639,12 +639,12 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
 
                 fn __internal_create_type_info_simple_object(
                     registry: &mut #crate_name::registry::Registry,
-                    name: &str,
-                    complex_fields: #crate_name::indexmap::IndexMap<::std::string::String, #crate_name::registry::MetaField>,
-                ) -> ::std::string::String where Self: #crate_name::OutputType {
+                    name: &'static str,
+                    complex_fields: #crate_name::indexmap::IndexMap<#crate_name::registry::Text, #crate_name::registry::MetaField>,
+                ) -> #crate_name::registry::Text where Self: #crate_name::OutputType {
                     registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
                         #crate_name::registry::ObjectBuilder::new(
-                            ::std::string::ToString::to_string(name),
+                            ::std::borrow::Cow::Borrowed(name),
                             {
                                 let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
                                 #(#schema_fields)*
@@ -696,7 +696,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         let mut fields = #crate_name::indexmap::IndexMap::with_capacity(#field_count);
                         #concat_complex_fields
                         Self::__internal_create_type_info_simple_object(registry, #gql_typename, fields)

@@ -13,6 +13,7 @@ use crate::{
     Context, Error, Result, Value,
     dynamic::{InputValue, ObjectAccessor, TypeRef},
     registry::Deprecation,
+    registry::Text,
 };
 
 /// A value returned from the resolver function
@@ -320,22 +321,22 @@ pub(crate) type BoxResolverFn =
 
 /// A GraphQL field
 pub struct Field {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) arguments: IndexMap<String, InputValue>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) arguments: IndexMap<Text, InputValue>,
     pub(crate) ty: TypeRef,
-    pub(crate) ty_str: String,
+    pub(crate) ty_str: Text,
     pub(crate) resolver_fn: BoxResolverFn,
     pub(crate) deprecation: Deprecation,
     pub(crate) external: bool,
-    pub(crate) requires: Option<String>,
-    pub(crate) provides: Option<String>,
+    pub(crate) requires: Option<Text>,
+    pub(crate) provides: Option<Text>,
     pub(crate) shareable: bool,
     pub(crate) inaccessible: bool,
-    pub(crate) tags: Vec<String>,
-    pub(crate) override_from: Option<String>,
+    pub(crate) tags: Vec<Text>,
+    pub(crate) override_from: Option<Text>,
     pub(crate) directives: Vec<Directive>,
-    pub(crate) requires_scopes: Vec<String>,
+    pub(crate) requires_scopes: Vec<Text>,
 }
 
 impl Debug for Field {
@@ -360,10 +361,10 @@ impl Field {
     {
         let ty = ty.into();
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
-            ty_str: ty.to_string(),
+            ty_str: Text::Owned(ty.to_string()),
             ty,
             resolver_fn: Box::new(resolver_fn),
             deprecation: Deprecation::NoDeprecated,

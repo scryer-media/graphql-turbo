@@ -229,10 +229,10 @@ where
         <Self as TypeName>::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         create_type_info(
             registry,
-            &<Self as TypeName>::type_name(),
+            <Self as TypeName>::type_name(),
             std::any::type_name::<Self>(),
             Edge::<Cursor, Node, EdgeFields, EdgeName>::create_type_info,
             if NodesField::NODES {
@@ -247,16 +247,16 @@ where
 
 fn create_type_info(
     registry: &mut Registry,
-    name: &str,
+    name: crate::registry::Text,
     rust_typename: &'static str,
-    edge: fn(&mut Registry) -> String,
-    node: Option<fn(&mut Registry) -> String>,
-    additional_fields: fn(&mut Registry) -> String,
-) -> String {
+    edge: fn(&mut Registry) -> crate::registry::Text,
+    node: Option<fn(&mut Registry) -> crate::registry::Text>,
+    additional_fields: fn(&mut Registry) -> crate::registry::Text,
+) -> crate::registry::Text {
     let mut create = |registry: &mut Registry| {
         let mut fields = Default::default();
-        let mut field = |name, ty, description: &str| {
-            add_field(&mut fields, name, ty).description = Some(description.to_string());
+        let mut field = |name, ty, description: &'static str| {
+            add_field(&mut fields, name, ty).description = Some(description.into());
         };
         field(
             "pageInfo",
@@ -265,24 +265,24 @@ fn create_type_info(
         );
         field(
             "edges",
-            format!("[{}]!", edge(registry)),
+            format!("[{}]!", edge(registry)).into(),
             "A list of edges.",
         );
         if let Some(node) = node {
             field(
                 "nodes",
-                format!("[{}]!", node(registry)),
+                format!("[{}]!", node(registry)).into(),
                 "A list of nodes.",
             );
         }
         fields.extend(registry.merged_fields(&[additional_fields]).0);
-        ObjectBuilder::new(name, fields)
+        ObjectBuilder::new(name.clone(), fields)
             .shareable(true)
             .rust_typename(rust_typename)
             .build()
     };
-    registry.create_type(&mut create, name, rust_typename, MetaTypeId::Object);
-    format!("{name}!")
+    registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
+    format!("{name}!").into()
 }
 
 impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> TypeName

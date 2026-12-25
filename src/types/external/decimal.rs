@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use rust_decimal::Decimal;
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 #[Scalar(internal, name = "Decimal")]
 impl ScalarType for Decimal {
@@ -27,5 +27,9 @@ impl ScalarType for Decimal {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self);
     }
 }

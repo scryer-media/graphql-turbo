@@ -76,12 +76,12 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
     let tags = interface_args
         .tags
         .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+        .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
         .collect::<Vec<_>>();
     let requires_scopes = interface_args
         .requires_scopes
         .iter()
-        .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
+        .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
         .collect::<Vec<_>>();
 
     let directives = gen_directive_calls(
@@ -103,13 +103,13 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
             .name
             .clone()
             .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
+        quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
+        quote!(#gql_typename)
     };
 
     let desc = get_rustdoc(&interface_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
+        .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
         .unwrap_or_else(|| quote! {::std::option::Option::None});
 
     let mut registry_types = Vec::new();
@@ -170,11 +170,11 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
 
             registry_types.push(quote! {
                 <#p as #crate_name::OutputType>::create_type_info(registry);
-                registry.add_implements(&<#p as #crate_name::OutputType>::type_name(), ::std::convert::AsRef::as_ref(&#gql_typename));
+                registry.add_implements(<#p as #crate_name::OutputType>::type_name(), #gql_typename);
             });
 
             possible_types.push(quote! {
-                possible_types.insert(<#p as #crate_name::OutputType>::type_name().into_owned());
+                possible_types.insert(<#p as #crate_name::OutputType>::type_name());
             });
 
             views.push(quote! {
@@ -232,19 +232,19 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
         let mut schema_args = Vec::new();
         let requires = match &requires {
             Some(requires) => {
-                quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#requires)) }
+                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#requires)) }
             }
             None => quote! { ::std::option::Option::None },
         };
         let provides = match &provides {
             Some(provides) => {
-                quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#provides)) }
+                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#provides)) }
             }
             None => quote! { ::std::option::Option::None },
         };
         let override_from = match &override_from {
             Some(from) => {
-                quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#from)) }
+                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#from)) }
             }
             None => quote! { ::std::option::Option::None },
         };
@@ -288,7 +288,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
             let has_tags = !tags.is_empty();
             let tags = tags
                 .iter()
-                .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+                .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
                 .collect::<Vec<_>>();
             let has_directives = !directives.is_empty();
             let directives = gen_directive_calls(
@@ -303,7 +303,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
             if has_desc {
                 let desc = desc.as_ref().expect("checked desc");
                 arg_sets.push(quote! {
-                    arg.description = ::std::option::Option::Some(::std::string::ToString::to_string(#desc));
+                    arg.description = ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc));
                 });
             }
             if let Some(schema_default) = schema_default {
@@ -354,7 +354,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
         let has_deprecation = !matches!(deprecation, args::Deprecation::NoDeprecated);
         let desc = desc
             .as_ref()
-            .map(|s| quote! {::std::option::Option::Some(::std::string::ToString::to_string(#s))})
+            .map(|s| quote! {::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))})
             .unwrap_or_else(|| quote! {::std::option::Option::None});
         let deprecation = gen_deprecation(deprecation, &crate_name);
 
@@ -379,11 +379,11 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
         let visible = visible_fn(visible);
         let tags = tags
             .iter()
-            .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+            .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
             .collect::<Vec<_>>();
         let requires_scopes = requires_scopes
             .iter()
-            .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
+            .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
             .collect::<Vec<_>>();
         let has_external = *external;
         let has_provides = provides.is_empty();
@@ -477,7 +477,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Interface, |registry| {
                     #(#registry_types)*
 

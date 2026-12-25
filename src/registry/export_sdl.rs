@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fmt::Write};
 
-use crate::registry::{Deprecation, MetaField, MetaInputValue, MetaType, Registry};
+use crate::registry::{Deprecation, MetaField, MetaInputValue, MetaType, Registry, Text};
 
 const SYSTEM_SCALARS: &[&str] = &["Int", "Float", "String", "Boolean", "ID"];
 const FEDERATION_SCALARS: &[&str] = &["Any"];
@@ -362,8 +362,8 @@ impl Registry {
                 requires_scopes,
                 ..
             } => {
-                let mut export_scalar = !SYSTEM_SCALARS.contains(&name.as_str());
-                if options.federation && FEDERATION_SCALARS.contains(&name.as_str()) {
+                let mut export_scalar = !SYSTEM_SCALARS.contains(&name.as_ref());
+                if options.federation && FEDERATION_SCALARS.contains(&name.as_ref()) {
                     export_scalar = false;
                 }
                 if export_scalar {
@@ -417,14 +417,14 @@ impl Registry {
                 requires_scopes,
                 ..
             } => {
-                if Some(name.as_str()) == self.subscription_type.as_deref()
+                if Some(name.as_ref()) == self.subscription_type.as_deref()
                     && options.federation
                     && !self.federation_subscription
                 {
                     return;
                 }
 
-                if name.as_str() == self.query_type && options.federation {
+                if name.as_ref() == self.query_type && options.federation {
                     let mut field_count = 0;
                     for field in fields.values() {
                         if field.name.starts_with("__")
@@ -766,7 +766,7 @@ fn write_deprecated(sdl: &mut String, deprecation: &Deprecation) {
     }
 }
 
-fn write_requires_scopes(sdl: &mut String, requires_scopes: &[String]) {
+fn write_requires_scopes(sdl: &mut String, requires_scopes: &[Text]) {
     write!(
         sdl,
         " @requiresScopes(scopes: [{}])",
@@ -850,13 +850,13 @@ extend schema @link(
 "#;
         let mut registry = Registry::default();
         registry.add_directive(MetaDirective {
-            name: "custom_type_directive".to_string(),
+            name: "custom_type_directive".into(),
             description: None,
             locations: vec![__DirectiveLocation::FIELD_DEFINITION],
             args: Default::default(),
             is_repeatable: false,
             visible: None,
-            composable: Some("https://custom.spec.dev/extension/v1.0".to_string()),
+            composable: Some("https://custom.spec.dev/extension/v1.0".into()),
         });
         let dsl = registry.export_sdl(SDLExportOptions::new().federation().compose_directive());
         assert_eq!(dsl, expected)
@@ -871,7 +871,7 @@ schema {
 "#;
         let mut registry = Registry::default();
         registry.add_directive(MetaDirective {
-            name: "custom_type_directive".to_string(),
+            name: "custom_type_directive".into(),
             description: None,
             locations: vec![
                 __DirectiveLocation::FIELD_DEFINITION,
@@ -879,11 +879,11 @@ schema {
             ],
             args: [
                 (
-                    "optionalWithoutDefault".to_string(),
+                    "optionalWithoutDefault".into(),
                     MetaInputValue {
-                        name: "optionalWithoutDefault".to_string(),
+                        name: "optionalWithoutDefault".into(),
                         description: None,
-                        ty: "String".to_string(),
+                        ty: "String".into(),
                         deprecation: Deprecation::NoDeprecated,
                         default_value: None,
                         visible: None,
@@ -894,13 +894,13 @@ schema {
                     },
                 ),
                 (
-                    "optionalWithDefault".to_string(),
+                    "optionalWithDefault".into(),
                     MetaInputValue {
-                        name: "optionalWithDefault".to_string(),
+                        name: "optionalWithDefault".into(),
                         description: None,
-                        ty: "String".to_string(),
+                        ty: "String".into(),
                         deprecation: Deprecation::NoDeprecated,
-                        default_value: Some("\"DEFAULT\"".to_string()),
+                        default_value: Some("\"DEFAULT\"".into()),
                         visible: None,
                         inaccessible: false,
                         tags: vec![],
@@ -914,7 +914,7 @@ schema {
             visible: None,
             composable: None,
         });
-        registry.query_type = "Query".to_string();
+        registry.query_type = "Query".into();
         let sdl = registry.export_sdl(SDLExportOptions::new());
         assert_eq!(sdl, expected)
     }

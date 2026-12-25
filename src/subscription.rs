@@ -19,12 +19,12 @@ pub trait SubscriptionType: Send + Sync {
     fn type_name() -> Cow<'static, str>;
 
     /// Qualified typename.
-    fn qualified_type_name() -> String {
-        format!("{}!", Self::type_name())
+    fn qualified_type_name() -> registry::Text {
+        crate::base::non_null(Self::type_name)
     }
 
     /// Create type information in the registry and return qualified typename.
-    fn create_type_info(registry: &mut registry::Registry) -> String;
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
 
     /// This function returns true of type `EmptySubscription` only.
     #[doc(hidden)]
@@ -248,7 +248,7 @@ impl<T: SubscriptionType> SubscriptionType for &T {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 

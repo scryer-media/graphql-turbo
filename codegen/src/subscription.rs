@@ -45,16 +45,16 @@ pub fn generate(
             .name
             .clone()
             .unwrap_or_else(|| RenameTarget::Type.rename(self_name.clone()));
-        quote!(::std::string::ToString::to_string(#name))
+        quote!(::std::borrow::Cow::Borrowed(#name))
     } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
+        quote!(#gql_typename)
     };
 
     let desc = if subscription_args.use_type_description {
-        quote! { ::std::option::Option::Some(::std::string::ToString::to_string(<Self as #crate_name::Description>::description())) }
+        quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(<Self as #crate_name::Description>::description())) }
     } else {
         get_rustdoc(&item_impl.attrs)?
-            .map(|s| quote!(::std::option::Option::Some(::std::string::ToString::to_string(#s))))
+            .map(|s| quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))))
             .unwrap_or_else(|| quote!(::std::option::Option::None))
     };
 
@@ -78,7 +78,7 @@ pub fn generate(
             let field_desc_value = get_rustdoc(&method.attrs)?;
             let has_field_desc = field_desc_value.is_some();
             let field_desc = field_desc_value
-                .map(|s| quote! {::std::option::Option::Some(::std::string::ToString::to_string(#s))})
+                .map(|s| quote! {::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s))})
                 .unwrap_or_else(|| quote! {::std::option::Option::None});
             let field_deprecation = gen_deprecation(&field.deprecation, &crate_name);
             let has_deprecation = !matches!(field.deprecation, args::Deprecation::NoDeprecated);
@@ -135,7 +135,7 @@ pub fn generate(
                 if has_desc {
                     let desc = desc.as_ref().expect("checked desc");
                     arg_sets.push(quote! {
-                        arg.description = ::std::option::Option::Some(::std::string::ToString::to_string(#desc));
+                        arg.description = ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc));
                     });
                 }
                 if let Some(schema_default) = schema_default {
@@ -154,11 +154,11 @@ pub fn generate(
                 schema_args.push(quote! {
                     {
                         let mut arg = #crate_name::registry::MetaInputValue::new(
-                            ::std::string::ToString::to_string(#name),
+                            ::std::borrow::Cow::Borrowed(#name),
                             <#ty as #crate_name::InputType>::create_type_info(registry),
                         );
                         #(#arg_sets)*
-                        field.args.insert(::std::string::ToString::to_string(#name), arg);
+                        field.args.insert(::std::borrow::Cow::Borrowed(#name), arg);
                     }
                 });
 
@@ -239,12 +239,12 @@ pub fn generate(
                 #(#cfg_attrs)*
                 {
                     let mut field = #crate_name::registry::MetaField::new(
-                        ::std::string::ToString::to_string(#field_name),
+                        ::std::borrow::Cow::Borrowed(#field_name),
                         <<#stream_ty as #crate_name::futures_util::stream::Stream>::Item as #crate_name::OutputType>::create_type_info(registry),
                     );
                     #(#schema_args)*
                     #(#field_sets)*
-                    fields.insert(::std::string::ToString::to_string(#field_name), field);
+                    fields.insert(::std::borrow::Cow::Borrowed(#field_name), field);
                 }
             });
 
@@ -313,7 +313,7 @@ pub fn generate(
             }
 
             #[allow(bare_trait_objects)]
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_subscription_type::<Self, _>(|registry| #crate_name::registry::MetaType::Object {
                     name: #gql_typename_string,
                     description: #desc,

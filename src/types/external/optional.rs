@@ -15,13 +15,13 @@ impl<T: InputType> InputType for Option<T> {
         T::type_name()
     }
 
-    fn qualified_type_name() -> String {
-        T::type_name().to_string()
+    fn qualified_type_name() -> registry::Text {
+        T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         T::create_type_info(registry);
-        T::type_name().to_string()
+        T::type_name()
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
@@ -57,13 +57,13 @@ impl<T: OutputType> OutputType for Option<T> {
         T::type_name()
     }
 
-    fn qualified_type_name() -> String {
-        T::type_name().to_string()
+    fn qualified_type_name() -> registry::Text {
+        T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         T::create_type_info(registry);
-        T::type_name().to_string()
+        T::type_name()
     }
 }
 

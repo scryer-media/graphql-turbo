@@ -47,7 +47,7 @@ macro_rules! impl_input_string_for_smart_ptr {
                 Cow::Borrowed("String")
             }
 
-            fn create_type_info(registry: &mut Registry) -> String {
+            fn create_type_info(registry: &mut Registry) -> registry::Text {
                 <String as OutputType>::create_type_info(registry)
             }
 
@@ -78,7 +78,7 @@ impl OutputType for str {
         Cow::Borrowed("String")
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         <String as OutputType>::create_type_info(registry)
     }
 }

@@ -3,7 +3,7 @@ use jiff::{
     civil::{Date, Time},
 };
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 /// The `printf`-style format string for serializing/deserializing [`Date`].
 const DATE_FORMAT: &str = "%Y-%m-%d";
@@ -23,6 +23,10 @@ impl ScalarType for Date {
     fn to_value(&self) -> Value {
         Value::String(self.strftime(DATE_FORMAT).to_string())
     }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self.strftime(DATE_FORMAT));
+    }
 }
 
 #[Scalar(internal, name = "Time")]
@@ -36,6 +40,10 @@ impl ScalarType for Time {
 
     fn to_value(&self) -> Value {
         Value::String(self.strftime(TIME_FORMAT).to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self.strftime(TIME_FORMAT));
     }
 }
 
@@ -54,6 +62,10 @@ impl ScalarType for Timestamp {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self);
     }
 }
 
@@ -90,6 +102,10 @@ impl ScalarType for Span {
 
     fn to_value(&self) -> Value {
         Value::String(self.to_string())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.display(self);
     }
 }
 

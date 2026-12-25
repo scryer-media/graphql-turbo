@@ -12,11 +12,11 @@ impl<T: InputType> InputType for LinkedList<T> {
         list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> registry::Text {
         list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 
@@ -40,11 +40,11 @@ impl<T: OutputType> OutputType for LinkedList<T> {
         list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> registry::Text {
         list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 }

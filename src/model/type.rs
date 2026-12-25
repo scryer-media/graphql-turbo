@@ -148,7 +148,7 @@ impl<'a> __Type<'a> {
                     .get(name)
                     .unwrap_or(&Default::default())
                     .iter()
-                    .filter(|ty| self.visible_types.contains(ty.as_str()))
+                    .filter(|ty| self.visible_types.contains(ty.as_ref()))
                     .map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),
             )
@@ -164,7 +164,7 @@ impl<'a> __Type<'a> {
             Some(
                 possible_types
                     .iter()
-                    .filter(|ty| self.visible_types.contains(ty.as_str()))
+                    .filter(|ty| self.visible_types.contains(ty.as_ref()))
                     .map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),
             )

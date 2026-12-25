@@ -13,6 +13,7 @@ use crate::{
         resolve::{collect_fields, resolve},
     },
     extensions::ResolveInfo,
+    registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry},
     subscription::BoxFieldStream,
 };
@@ -51,9 +52,9 @@ type BoxResolverFn =
 
 /// A GraphQL subscription field
 pub struct SubscriptionField {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) arguments: IndexMap<String, InputValue>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) arguments: IndexMap<Text, InputValue>,
     pub(crate) ty: TypeRef,
     pub(crate) resolver_fn: BoxResolverFn,
     pub(crate) deprecation: Deprecation,
@@ -68,7 +69,7 @@ impl SubscriptionField {
         F: for<'a> Fn(ResolverContext<'a>) -> SubscriptionFieldFuture<'a> + Send + Sync + 'static,
     {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
             ty: ty.into(),
@@ -103,9 +104,9 @@ impl Debug for SubscriptionField {
 /// A GraphQL subscription type
 #[derive(Debug)]
 pub struct Subscription {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) fields: IndexMap<String, SubscriptionField>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) fields: IndexMap<Text, SubscriptionField>,
 }
 
 impl Subscription {
@@ -113,7 +114,7 @@ impl Subscription {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
         }
@@ -155,7 +156,7 @@ impl Subscription {
                     name: field.name.clone(),
                     description: field.description.clone(),
                     args,
-                    ty: field.ty.to_string(),
+                    ty: Text::Owned(field.ty.to_string()),
                     deprecation: field.deprecation.clone(),
                     cache_control: Default::default(),
                     external: false,

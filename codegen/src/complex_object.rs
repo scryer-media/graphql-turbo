@@ -194,7 +194,7 @@ pub fn generate(
             let field_desc_value = get_rustdoc(&method.attrs)?;
             let has_field_desc = field_desc_value.is_some();
             let field_desc = field_desc_value
-                .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
+                .map(|s| quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#s)) })
                 .unwrap_or_else(|| quote! {::std::option::Option::None});
             let field_deprecation = gen_deprecation(&method_args.deprecation, &crate_name);
             let external = method_args.external;
@@ -206,7 +206,7 @@ pub fn generate(
             );
             let override_from = match &method_args.override_from {
                 Some(from) => {
-                    quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#from)) }
+                    quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#from)) }
                 }
                 None => quote! { ::std::option::Option::None },
             };
@@ -214,22 +214,22 @@ pub fn generate(
             let tags = method_args
                 .tags
                 .iter()
-                .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+                .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
                 .collect::<Vec<_>>();
             let requires_scopes = method_args
                 .requires_scopes
                 .iter()
-                .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
+                .map(|scopes| quote!(::std::borrow::Cow::Borrowed(#scopes)))
                 .collect::<Vec<_>>();
             let requires = match &method_args.requires {
                 Some(requires) => {
-                    quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#requires)) }
+                    quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#requires)) }
                 }
                 None => quote! { ::std::option::Option::None },
             };
             let provides = match &method_args.provides {
                 Some(provides) => {
-                    quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#provides)) }
+                    quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#provides)) }
                 }
                 None => quote! { ::std::option::Option::None },
             };
@@ -299,7 +299,7 @@ pub fn generate(
                 let has_tags = !tags.is_empty();
                 let tags = tags
                     .iter()
-                    .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
+                    .map(|tag| quote!(::std::borrow::Cow::Borrowed(#tag)))
                     .collect::<Vec<_>>();
                 let has_directives = !directives.is_empty();
                 let directives = gen_directive_calls(
@@ -314,7 +314,7 @@ pub fn generate(
                 if has_desc {
                     let desc = desc.as_ref().expect("checked desc");
                     arg_sets.push(quote! {
-                        arg.description = ::std::option::Option::Some(::std::string::ToString::to_string(#desc));
+                        arg.description = ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc));
                     });
                 }
                 if let Some(schema_default) = schema_default {
@@ -486,12 +486,12 @@ pub fn generate(
                 #(#cfg_attrs)*
                 {
                     let mut field = #crate_name::registry::MetaField::new(
-                        ::std::string::ToString::to_string(#field_name),
+                        ::std::borrow::Cow::Borrowed(#field_name),
                         <#schema_ty as #crate_name::OutputType>::create_type_info(registry),
                     );
                     #(#schema_args)*
                     #(#field_sets)*
-                    fields.push((::std::string::ToString::to_string(#field_name), field));
+                    fields.push((::std::borrow::Cow::Borrowed(#field_name), field));
                 }
             });
 
@@ -530,12 +530,12 @@ pub fn generate(
             const FIELD_LIST: #crate_name::registry::FieldList =
                 #crate_name::registry::FieldList::Static(&[ #(#fields),* ]);
 
-            fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(::std::string::String, #crate_name::registry::MetaField)> {
+            fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
                 <Self as #crate_name::ComplexObject>::FIELD_LIST.build(registry)
             }
         },
         None => quote! {
-            fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(::std::string::String, #crate_name::registry::MetaField)> {
+            fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
                 let mut fields = ::std::vec::Vec::new();
                 #(#schema_fields)*
                 fields

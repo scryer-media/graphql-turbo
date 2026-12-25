@@ -53,9 +53,9 @@ impl OutputType for EmptyMutation {
         Cow::Borrowed("EmptyMutation")
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         registry.create_output_type::<Self, _>(MetaTypeId::Object, |_| registry::MetaType::Object {
-            name: "EmptyMutation".to_string(),
+            name: "EmptyMutation".into(),
             description: None,
             fields: Default::default(),
             cache_control: Default::default(),
