@@ -1115,6 +1115,9 @@ Documents that are read differently:
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
+- `benches/versus` runs one schema with this library and with async-graphql
+  8.0.0-rc.5, and compares instructions, allocations and time, also over HTTP. It
+  is a workspace of its own, which no other command builds.
 - `cargo bench --bench request_stages` measures what each stage of a request
   takes, and how much it allocates.
 
