@@ -145,8 +145,8 @@ Changes made to that work since are listed in the sections below.
   introspection, the modules `extensions`, `http` and `persisted_queries`, and the
   re-export `futures_util`. A signature that names `Stream` takes it from the
   crate `futures-core`; `graphql_turbo::BoxStream` is there with and without.
-  Neither JSON library has to be activated for it. `asynk-strim`, `base64-simd`,
-  `bytes`, `futures-util`, `http`, `lru`, `mime`, `pin-project-lite` and the derive
+  Neither JSON library has to be activated for it. `base64-simd`, `bytes`,
+  `futures-util`, `http`, `lru`, `mime`, `pin-project-lite` and the derive
   macros of `serde` are not built, nor is the clock of `chrono`.
   A first build of the crate of `cargo xtask compile-bench` without `resolvers`, with
   its dependencies, is 105 billion instructions instead of 189.
@@ -302,7 +302,7 @@ What a crate that implements the traits of the library itself has to change:
   `time`, `v4` of `uuid` and the time zone database of `jiff`. A crate that uses one of
   them has to activate it itself. `chrono-tz`, `jiff`, `time`, `url` and `uuid` are
   built without their other default features too, except `std`.
-- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
+- `askama`, `asynk-strim`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
   dependencies of the library any more. A few lines of code took their place.
 - The hooks of `Extension` and `CustomDirective` are plain functions that return
   a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,

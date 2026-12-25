@@ -28,6 +28,7 @@ use crate::{
     registry::Registry,
     request::share_limits,
     resolver_utils::{Root, Viewed, resolve_object},
+    response_stream::ResponseStream,
     spent::{Answer, Spent, Values},
     subscription::{Begun, Responses, run_subscription},
     validation::{Input, check_rules, is_valid_input_value},
@@ -321,8 +322,8 @@ impl SchemaInner {
                 return Begun::Answered(Response::from_request_errors(vec![err]));
             }
             Begun::Subscribed(
-                asynk_strim::stream_fn(|yielder| async move {
-                    run_subscription(&self.env, &env, &*self.objects.subscription, yielder).await;
+                ResponseStream::new(async move {
+                    run_subscription(&self.env, &env, &*self.objects.subscription).await;
                 })
                 .boxed(),
             )

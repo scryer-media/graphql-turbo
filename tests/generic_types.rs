@@ -265,11 +265,7 @@ pub async fn test_generic_subscription() {
         T: Clone + Send + Sync + Unpin,
     {
         async fn values(&self) -> Result<impl Stream<Item = T> + '_> {
-            Ok(asynk_strim::stream_fn(move |mut yielder| async move {
-                for value in self.values.iter().cloned() {
-                    yielder.yield_item(value).await;
-                }
-            }))
+            Ok(futures_util::stream::iter(self.values.iter().cloned()))
         }
     }
 

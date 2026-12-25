@@ -3,8 +3,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::{
     Stream, StreamExt,
-    future::{Either, select},
-    stream::BoxStream,
+    future::{BoxFuture, Either, ready, select},
+    stream::{self, BoxStream},
 };
 use mime::Mime;
 
@@ -14,7 +14,7 @@ static PART_HEADER: Bytes =
     Bytes::from_static(b"--graphql\r\nContent-Type: application/json\r\n\r\n");
 static EOF: Bytes = Bytes::from_static(b"--graphql--\r\n");
 static CRLF: Bytes = Bytes::from_static(b"\r\n");
-static HEARTBEAT: Bytes = Bytes::from_static(b"{}\r\n");
+static HEARTBEAT: Bytes = Bytes::from_static(b"{}");
 
 /// Create a stream for `multipart/mixed` responses.
 ///
@@ -30,33 +30,44 @@ where
     mixed_stream(input.boxed(), Box::new(timer), heartbeat_interval)
 }
 
+/// What the stream has while it waits for a response.
+struct Mixed<'a> {
+    input: BoxStream<'a, Response>,
+    timer: Box<dyn Timer>,
+    /// Made when it is first waited for, as a timer can need its runtime for that.
+    heartbeat: Option<BoxFuture<'static, ()>>,
+}
+
 fn mixed_stream<'a>(
-    mut input: BoxStream<'a, Response>,
+    input: BoxStream<'a, Response>,
     timer: Box<dyn Timer>,
     heartbeat_interval: Duration,
 ) -> BoxStream<'a, Bytes> {
-    asynk_strim::stream_fn(move |mut yielder| async move {
-        let mut heartbeat = timer.delay(heartbeat_interval);
-        loop {
-            // A response comes first if both are ready.
-            match select(input.next(), &mut heartbeat).await {
-                Either::Left((Some(resp), _)) => {
-                    yielder.yield_item(PART_HEADER.clone()).await;
-                    yielder.yield_item(Bytes::from(resp.into_json_text())).await;
-                    yielder.yield_item(CRLF.clone()).await;
-                }
-                Either::Left((None, _)) => break,
-                Either::Right(_) => {
-                    heartbeat = timer.delay(heartbeat_interval);
-                    yielder.yield_item(PART_HEADER.clone()).await;
-                    yielder.yield_item(HEARTBEAT.clone()).await;
-                }
+    let mixed = Mixed {
+        input,
+        timer,
+        heartbeat: None,
+    };
+    let parts = stream::unfold(mixed, move |mut mixed| async move {
+        let timer = &mixed.timer;
+        let heartbeat = mixed
+            .heartbeat
+            .get_or_insert_with(|| timer.delay(heartbeat_interval));
+        // A response comes first if both are ready.
+        let body = match select(mixed.input.next(), heartbeat).await {
+            Either::Left((response, _)) => Bytes::from(response?.into_json_text()),
+            Either::Right(_) => {
+                mixed.heartbeat = None;
+                HEARTBEAT.clone()
             }
-        }
-
-        yielder.yield_item(EOF.clone()).await;
-    })
-    .boxed()
+        };
+        let part = [PART_HEADER.clone(), body, CRLF.clone()];
+        Some((stream::iter(part), mixed))
+    });
+    parts
+        .flatten()
+        .chain(stream::once(ready(EOF.clone())))
+        .boxed()
 }
 
 /// How much a type of an `Accept` header is wanted, in thousandths.
@@ -121,7 +132,7 @@ pub fn is_accept_multipart_mixed(accept: &str) -> bool {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use futures_util::future::{BoxFuture, pending, ready};
+    use futures_util::future::pending;
 
     use super::*;
     use crate::Value;
@@ -165,6 +176,7 @@ mod tests {
         let mut output = create_multipart_mixed_stream(input, Once::default(), Duration::ZERO);
         assert_eq!(output.next().await, Some(PART_HEADER.clone()));
         assert_eq!(output.next().await, Some(HEARTBEAT.clone()));
+        assert_eq!(output.next().await, Some(CRLF.clone()));
 
         sender
             .unbounded_send(Response::new(Value::from(1)))

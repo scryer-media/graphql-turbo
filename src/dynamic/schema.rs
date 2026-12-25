@@ -30,6 +30,7 @@ use crate::{
         MetaType, Registry, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
         Text, scalar_check,
     },
+    response_stream::ResponseStream,
     schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
     subscription::{Begun, Responses},
 };
@@ -901,11 +902,11 @@ fn subscribe(
     env: QueryEnv,
     root_value: Option<Box<FieldValue<'static>>>,
 ) -> BoxStream<'static, Response> {
-    asynk_strim::stream_fn(|yielder| async move {
+    ResponseStream::new(async move {
         // It was there when the request was checked.
         if let Ok(subscription) = schema.subscription_root() {
             let root_value = root_value.as_deref().unwrap_or(&NULL_ROOT);
-            subscription.run(&schema, &env, root_value, yielder).await;
+            subscription.run(&schema, &env, root_value).await;
         }
     })
     .boxed()
@@ -950,7 +951,10 @@ mod tests {
 
     use crate::{
         PathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value,
-        dynamic::*, extensions::*, value,
+        dynamic::*,
+        extensions::*,
+        response_stream::{ResponseStream, send},
+        value,
     };
 
     #[tokio::test]
@@ -1287,10 +1291,10 @@ mod tests {
                 let calls = self.calls.clone();
                 next.run(
                     ctx,
-                    Box::pin(asynk_strim::stream_fn(|mut yielder| async move {
+                    Box::pin(ResponseStream::new(async move {
                         calls.lock().await.push("subscribe_start");
                         while let Some(item) = stream.next().await {
-                            yielder.yield_item(item).await;
+                            send(item).await;
                         }
                         calls.lock().await.push("subscribe_end");
                     })),

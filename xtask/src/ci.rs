@@ -319,6 +319,20 @@ fn miri() -> bool {
         "registry::static_desc::",
         "resolver_utils::layout::",
         "http::multipart_scan::",
+        "response_stream::",
+    ];
+    // A subscription polls futures in streams in futures, which other crates pin.
+    const SUBSCRIPTIONS: &[&str] = &[
+        "-p",
+        "graphql-turbo",
+        "--features",
+        "dynamic-schema",
+        "--test",
+        "one_proof_of_send",
+        "--test",
+        "subscription",
+        "--test",
+        "dynamic_subscription_completion",
     ];
 
     let run_with = |rust_flags: &str, miri_flags: &str, crate_: &[&str], tests: &[&str]| {
@@ -345,6 +359,7 @@ fn miri() -> bool {
     let many = "-Zmiri-strict-provenance -Zmiri-many-seeds=0..32";
     run_with("", once, ROOT, TESTS)
         & run_with("", once, TABLES, &[])
+        & run_with("", once, SUBSCRIPTIONS, &[])
         & run_with("", once, VALUE, &["escape::"])
         & run_with("-Ctarget-feature=+avx2", once, VALUE, &["escape::"])
         // Each seed is another order of the threads.
