@@ -2,6 +2,7 @@
 
 - [Introduction](introduction.md)
 - [Quickstart](quickstart.md)
+- [Migrating from async-graphql](migrating_from_async_graphql.md)
 - [Type System](typesystem.md)
   - [SimpleObject](define_simple_object.md)
   - [Object](define_complex_object.md)

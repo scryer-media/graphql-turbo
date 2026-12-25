@@ -1036,7 +1036,9 @@ impl Display for ParseRequestError {
             Self::TooManyFiles(_) => "Too many files",
             Self::UnsupportedBatch => "Batch requests are not supported",
             Self::BatchTooLarge(_) => "Too many requests in one batch",
-            Self::UnsupportedMultipart => "Multipart requests are not supported",
+            Self::UnsupportedMultipart => {
+                "This server does not take uploads: it is built without the feature `multipart`"
+            }
             Self::UnsupportedContentType => {
                 "The content type has to be one of a GraphQL request, such as application/json"
             }

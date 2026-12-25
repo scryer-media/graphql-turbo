@@ -5,6 +5,8 @@
 > an optional JSON library. What has changed so far is in the
 > [changelog](CHANGELOG.md#fork). This file began as async-graphql's README.
 >
+> To move an application over, see the [migration guide](docs/en/src/migrating_from_async_graphql.md).
+>
 > It includes the compile-time and runtime work of the
 > [yaaytravel fork](https://github.com/yaaytravel/async-graphql), with thanks to
 > its authors.

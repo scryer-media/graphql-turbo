@@ -12,6 +12,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 commit `82cd1f15` (8.0.0-rc.5). This section is the record of how it differs from
 that commit. async-graphql's own changelog continues below.
 
+### Removed since 7.x
+
+What an application on async-graphql 7.x will not find, with what the release
+candidates of 8.0.0 had removed. The
+[migration guide](docs/en/src/migrating_from_async_graphql.md) says what to use.
+
+- The integrations for poem, rocket, warp and tide, and WebAssembly as a target.
+- The pages of GraphQL Playground and Altair, and `GraphiQLSource::plugins`.
+- The validators `email`, `url`, `ip`, `uuid` and `min_password_strength`,
+  with the features `email-validator`, `uuid-validator` and
+  `password-strength-validator`.
+- The features `bigdecimal`, `bson`, `cbor`, `hashbrown` and `smol_str`, with the
+  scalars for the types of these crates.
+- The features `playground`, `altair`, `tokio-sync`, `tokio-timer`, `unblock`,
+  `boxed-trait` and `custom-error-conversion`.
+- The extension `OpenTelemetry`, which is in `graphql-turbo-extras` now.
+- The extension `ApolloPersistedQueries` with `CacheStorage` and `LruCacheStorage`,
+  and its feature `apollo_persisted_queries`.
+- `Schema::default`, `SDLExportOptions::include_specified_by`, `async_trait` and
+  `static_assertions_next`.
+
 ### Taken from upstream pull requests
 
 - Upstream pull request 1720: Extend `FieldValue` type handling for `WithType` variants
@@ -75,8 +96,7 @@ Changes made to that work since are listed in the sections below.
   half of the LLVM IR it did.
 - A resolver that is an `async fn` but never waits, as most are, is compiled as a
   plain function: its body goes into a hidden method that the library calls, and
-  the method itself calls that one. Code that calls the method sees no
-  difference. A body that uses a macro which may wait for something, or a method
+  the method itself calls that one. A body that uses a macro which may wait for something, or a method
   with an attribute that may change it, such as `#[instrument]`, stays as it is.
 - The future of a resolver that waits is boxed as it is, without another around it,
   and an argument that cannot be read gives a boxed error. Each such resolver
@@ -93,6 +113,12 @@ Changes made to that work since are listed in the sections below.
 - Errors about the arguments of a macro no longer say which of several nested
   arguments they are in. They point at it.
 - `static_assertions_next` is not exported any more.
+
+What a crate that calls its own resolvers has to change:
+
+- An `async fn` of an `Object` or a `ComplexObject` returns what it declares. One
+  that returns `T` was changed into one that returns `Result<T>`, so remove a `?`
+  or an `unwrap` from a call of it. One that returns a `Result` is as before.
 
 What a crate that implements the traits of the library itself has to change:
 
@@ -122,7 +148,8 @@ What a crate that implements the traits of the library itself has to change:
 - Uploads need the new `multipart` feature, which is off by default. `tempfile`
   turns it on and is off by default as well. Without it a multipart request is
   refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
-  answer 415.
+  answer 415. `Upload` is there without them, so a schema that uses it compiles
+  and every upload is refused, with a message that names the feature.
 - The macros of `futures-util` are not built.
 - `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
   dependencies of the library any more. A few lines of code took their place.
@@ -354,6 +381,8 @@ What a crate that implements the traits of the library itself has to change:
   and `ServerError::coded` and `Error::coded` make one with it.
 - `SchemaBuilder::map_errors` takes a function that is called once for each error
   before it is sent, and can change it. Dynamic schemas have it as well.
+- `ErrorCode`, `ParseRequestError` and `MultipartError` are `#[non_exhaustive]`: a
+  `match` on one needs an arm for all others.
 - The variants of `MultipartError` and `ParseRequestError` for a limit carry the
   limit. `ParseRequestError::TooManyFiles` is new; it was `PayloadTooLarge`.
 - `http::response_format` decides from the header `Accept` whether a response is
@@ -468,8 +497,10 @@ And with both protocols:
 - The axum and actix-web integrations, `multipart/mixed` answers and WebSockets
   send a long response from the memory that it was written to, without copying it.
 - `OpaqueCursor` uses `base64-simd` instead of `base64`, and reads a short cursor
-  without memory from the heap. The cursors are the same, and so is what is
-  refused.
+  without memory from the heap. The cursors that async-graphql made can still be
+  read, and new ones have the same text with both JSON libraries. The one
+  difference is that of newer versions of `serde_json`: a float of 1e16 or more is
+  written with a sign in its exponent, `1e+21`.
 
 What a crate that uses the library has to change:
 
@@ -488,7 +519,6 @@ What a crate that uses the library has to change:
 - `Rendered::to_value`, `into_tree` and `into_value` of a value, and
   `into_directive` of a constant directive return a `Result`. The conversion from
   a constant value to a `Value` with variables is `TryFrom`.
-- Cursors made by `OpaqueCursor` may have other bytes than before.
 - A cursor that is not base64 is refused with a text of its own, which does not
   have any part of the cursor. The error is not a `base64::DecodeError`.
 - `graphql-turbo-axum` enables only the feature `ws` of axum. An application

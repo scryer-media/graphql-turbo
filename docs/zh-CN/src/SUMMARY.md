@@ -2,6 +2,7 @@
 
 - [介绍](introduction.md)
 - [快速开始](quickstart.md)
+- [从 async-graphql 迁移](migrating_from_async_graphql.md)
 - [类型系统](typesystem.md)
     - [简单对象 (SimpleObject)](define_simple_object.md)
     - [对象 (Object)](define_complex_object.md)

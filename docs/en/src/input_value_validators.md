@@ -1,6 +1,6 @@
 # Input value validators
 
-`Async-graphql` has some common validators built-in, you can use them on the parameters of object fields or on the fields of `InputObject`.
+`graphql-turbo` has some common validators built-in, you can use them on the parameters of object fields or on the fields of `InputObject`.
 
 - **maximum=N** the number cannot be greater than `N`.
 - **minimum=N** the number cannot be less than `N`.
@@ -11,11 +11,10 @@
 - **min_length=N** the length of the string cannot be less than `N`.
 - **chars_max_length=N** the count of the unicode chars cannot be greater than `N`.
 - **chars_min_length=N** the count of the unicode chars cannot be less than `N`.
-- **email** is valid email.
-- **url** is valid url.
-- **ip** is valid ip address.
 - **regex=RE** is match for the regex. It needs the `regex` feature, which is off by default.
-- **uuid=V** the string or ID is a valid UUID with version `V`. You may omit `V` to accept any UUID version. 
+- **custom=EXPR** the validator of your own that `EXPR` makes, [as below](#custom-validator).
+
+For an email address, a URL, an IP address or a UUID, use a type that only holds valid ones: `EmailAddress` of `graphql-turbo-extras`, `url::Url`, `std::net::IpAddr` or `uuid::Uuid`.
 
 ```rust
 # extern crate graphql_turbo;

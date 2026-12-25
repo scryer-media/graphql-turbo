@@ -101,10 +101,12 @@ graphql-turbo-axum = { version = "8.0.0", default-features = false, features = [
 | ``enable the feature `serde_json` or `sonic-rs` `` | [特性](#特性) |
 | ``unresolved import `async_graphql::dynamic` ``，或 `GraphiQLSource`、`GraphQLSubscription` 等需要特性的名称 | [特性](#特性) |
 | ``cannot find `async_trait` in `async_graphql` ``、``unresolved import `async_graphql::static_assertions_next` `` | [不再导出的内容](#不再导出的内容) |
-| ``method `resolve` is not a member of trait `OutputType` `` | [手写的输出类型](#手写的输出类型) |
+| ``method `resolve` is not a member of trait `OutputType` `` | [手写的类型](#手写的类型) |
 | ``lifetime parameters do not match the trait definition``（使用 `#[async_trait]` 时）、``method `request` has an incompatible type for trait``（不使用时） | [扩展和指令](#扩展和指令) |
 | ``no method named `execute` found for enum `Result` `` | [`finish` 返回 `Result`](#finish-返回-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [直接调用解析函数](#直接调用解析函数)、[上传](#上传) |
+| ``method `encode_cursor` has an incompatible type for trait`` | [游标连接](#游标连接) |
+| ``method `to_value` has an incompatible type for trait`` | [手写的类型](#手写的类型) |
 | ``missing field `code` in initializer`` | [带错误码的错误](#带错误码的错误) |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [文档缓存](#文档缓存) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [映射](#映射) |
@@ -377,6 +379,21 @@ async fn on_connection_init(payload: Value) -> Result<Data> {
 
 `Connection` 和 `Edge` 不再有 `edges()`、`page_info()` 之类读取字段的方法。请直接读取 `Connection` 的字段 `edges`、`has_previous_page` 和 `has_next_page`，以及 `Edge` 的字段 `cursor` 和 `node`。`Edge::new`、`Connection::new` 和函数 `query` 的参数不变。
 
+无法写出的游标是其字段的错误，所以你自己的游标类型要返回 `Result`：
+
+```diff
+ impl CursorType for Position {
+     type Error = ParseIntError;
+
+     fn decode_cursor(s: &str) -> Result<Self, Self::Error> { s.parse().map(Position) }
+
+-    fn encode_cursor(&self) -> String { self.0.to_string() }
++    fn encode_cursor(&self) -> graphql_turbo::Result<String> { Ok(self.0.to_string()) }
+ }
+```
+
+`CursorType::write_cursor` 是新增的，可以不实现。它把文本直接写入响应，不必为每条边创建 `String`。
+
 ### 上传
 
 上传的文件可以多次读取，也可以由多个读取者读取：
@@ -425,7 +442,7 @@ axum 提取器的拒绝类型包含了响应的状态码、响应头和响应体
 
 `#[graphql(default = ..)]` 中的整数字面量必须在参数类型的范围内。
 
-### 手写的输出类型
+### 手写的类型
 
 这一节只涉及不用宏而自己实现库的 trait 的代码。
 
@@ -466,6 +483,8 @@ impl OutputType for Celsius {
 | `impl ContainerType` | 使用宏或[动态模式](https://docs.rs/graphql-turbo/8.0.0/graphql_turbo/dynamic/index.html)。它不能手工实现 |
 | `resolver_utils::resolve_container`、`resolve_container_serial`、`resolve_list`、`resolve_simple_field_value` | 已移除。返回 `View` |
 | `SubscriptionType::create_field_stream` | `subscribe` |
+| `InputType::to_value` 返回 `Value` | 返回 `Result<Value>`。`ScalarType::to_value` 不变 |
+| 带有 `#[TypeDirective]` 的函数的 `apply` 返回指令 | 返回 `Result`，`#[graphql(directive = ..)]` 可以直接使用 |
 | `InputType::federation_fields`、`OutputType::introspection_type_name` | 已移除。库不需要它们 |
 
 ## 不会报错的变化
@@ -592,7 +611,7 @@ type Query { user: User, version: String! }
 
 如果 `user` 的解析函数失败，响应包含 `{"user": null, "version": "1.0"}` 和该错误。如果缺少某个字段时对象就没有意义，请返回 `Result<User>` 而不是 `Result<Option<User>>`。
 
-无穷大或非数字的浮点数，以及无法序列化的标量，是其字段的错误。以前它们会写成 `null`，即使字段的类型是 `Float!`。
+无穷大或非数字的浮点数，以及无法序列化的标量，是其字段的错误，在 `Json`、映射或 `scalar!` 的类型内部也是如此。以前它们会写成 `null`，即使字段的类型是 `Float!`。
 
 ### HTTP 状态码和内容类型
 
@@ -731,7 +750,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。`max_num_f
 以下是 `finish` 的错误：
 
 - 模式中有两个同名的 Rust 类型（`DuplicateType`），例如两个模块各有一个 `User`，或泛型类型没有为每种用法命名。以前会 panic，在动态模式中则以最后一个为准。
-- 默认值不属于其类型，或超出 `Int` 的范围。
+- 默认值不属于其类型，或超出 `Int` 的范围。`Json<Value>` 上的 `#[graphql(default)]` 就是一例：它是 `null`，而 `JSON!` 不允许。请使用 `Option<Json<Value>>`。
 - 已弃用的必填参数或输入字段。
 - 已弃用的字段，而其接口的字段没有弃用。
 - 没有任何内容的对象、输入对象、枚举或联合。
@@ -764,6 +783,7 @@ fn schema_is_valid() {
 - 如果根类型是 `Query`、`Mutation` 和 `Subscription`，且模式没有描述，就没有 `schema` 块。
 - 每个有 URL 的标量都会写出 `@specifiedBy`。
 - 块字符串无法表示的描述会写成带转义的字符串。
+- `Json` 的默认值写成它本身的值，`{a: 1}`。以前是包含 JSON 的字符串，`"{\"a\":1}"`。
 
 在内省中，没有给出原因时 `deprecationReason` 是 `No longer supported`，`possibleTypes` 只有对象，`Int`、`Float` 和 `ID` 只在模式使用它们时出现。
 
@@ -771,7 +791,7 @@ fn schema_is_valid() {
 
 ### 保持不变的内容
 
-- `OpaqueCursor` 的游标：客户端保存的游标仍然可以读取。启用 `sonic-rs` 时，含有浮点数的游标可能以不同的字符写出。
+- `OpaqueCursor` 的游标：客户端保存的游标仍然可以读取。无论使用哪个 JSON 库，新游标的文本都相同。
 - 请求格式、批次、multipart 请求协议、multipart 订阅协议，以及两种 WebSocket 协议。
 
 ## 值得了解的新功能

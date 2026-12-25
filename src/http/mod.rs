@@ -213,7 +213,10 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, ParseRequestError::UnsupportedMultipart));
-        assert_eq!(err.to_string(), "Multipart requests are not supported");
+        assert_eq!(
+            err.to_string(),
+            "This server does not take uploads: it is built without the feature `multipart`"
+        );
     }
 
     #[test]

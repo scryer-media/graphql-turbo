@@ -101,10 +101,12 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``enable the feature `serde_json` or `sonic-rs` `` | [Features](#features) |
 | ``unresolved import `async_graphql::dynamic` ``, or `GraphiQLSource`, `GraphQLSubscription` and others that need a feature | [Features](#features) |
 | ``cannot find `async_trait` in `async_graphql` ``, ``unresolved import `async_graphql::static_assertions_next` `` | [Exports that are gone](#exports-that-are-gone) |
-| ``method `resolve` is not a member of trait `OutputType` `` | [Output types by hand](#output-types-by-hand) |
+| ``method `resolve` is not a member of trait `OutputType` `` | [Types by hand](#types-by-hand) |
 | ``lifetime parameters do not match the trait definition`` (with `#[async_trait]`), ``method `request` has an incompatible type for trait`` (without) | [Extensions and directives](#extensions-and-directives) |
 | ``no method named `execute` found for enum `Result` `` | [`finish` returns a `Result`](#finish-returns-a-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [A resolver that is called directly](#a-resolver-that-is-called-directly), [Uploads](#uploads) |
+| ``method `encode_cursor` has an incompatible type for trait`` | [Connections](#connections) |
+| ``method `to_value` has an incompatible type for trait`` | [Types by hand](#types-by-hand) |
 | ``missing field `code` in initializer`` | [Errors with a code](#errors-with-a-code) |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [The document cache](#the-document-cache) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [Maps](#maps) |
@@ -377,6 +379,21 @@ async fn on_connection_init(payload: Value) -> Result<Data> {
 
 `Connection` and `Edge` have no methods for their fields any more, such as `edges()` and `page_info()`. Read the fields `edges`, `has_previous_page` and `has_next_page` of a `Connection`, and `cursor` and `node` of an `Edge`. `Edge::new`, `Connection::new` and the function `query` take what they took before.
 
+A cursor that cannot be written is an error at its field, so a cursor type of your own returns a `Result`:
+
+```diff
+ impl CursorType for Position {
+     type Error = ParseIntError;
+
+     fn decode_cursor(s: &str) -> Result<Self, Self::Error> { s.parse().map(Position) }
+
+-    fn encode_cursor(&self) -> String { self.0.to_string() }
++    fn encode_cursor(&self) -> graphql_turbo::Result<String> { Ok(self.0.to_string()) }
+ }
+```
+
+`CursorType::write_cursor` is new and optional. It writes the text into the response, without a `String` for each edge.
+
 ### Uploads
 
 An uploaded file can be read more than once, and by several readers:
@@ -425,7 +442,7 @@ An integration of your own calls `http::check_request` for the method and the he
 
 An integer literal in `#[graphql(default = ..)]` has to fit the type of its argument.
 
-### Output types by hand
+### Types by hand
 
 This is only for code that implements the traits of the library itself, without its macros.
 
@@ -466,6 +483,8 @@ impl OutputType for Celsius {
 | `impl ContainerType` | Use the macros or a [dynamic schema](https://docs.rs/graphql-turbo/8.0.0/graphql_turbo/dynamic/index.html). It cannot be implemented by hand |
 | `resolver_utils::resolve_container`, `resolve_container_serial`, `resolve_list`, `resolve_simple_field_value` | Gone. Return a `View` |
 | `SubscriptionType::create_field_stream` | `subscribe` |
+| `InputType::to_value` returns a `Value` | It returns a `Result<Value>`. `ScalarType::to_value` is as before |
+| The `apply` of a function with `#[TypeDirective]` returns the directive | It returns a `Result`, which `#[graphql(directive = ..)]` takes as it is |
 | `InputType::federation_fields`, `OutputType::introspection_type_name` | Gone. The library does not need them |
 
 ## Changes that compile
@@ -592,7 +611,7 @@ type Query { user: User, version: String! }
 
 If the resolver of `user` fails, the response has `{"user": null, "version": "1.0"}` and the error. Return `Result<User>` and not `Result<Option<User>>` for a field without which its object makes no sense.
 
-A float that is infinite or not a number, and a scalar that cannot be serialized, are errors at their field. They were written as `null`, also in a field of the type `Float!`.
+A float that is infinite or not a number, and a scalar that cannot be serialized, are errors at their field, also inside a `Json`, a map or a type of `scalar!`. They were written as `null`, also in a field of the type `Float!`.
 
 ### HTTP statuses and content types
 
@@ -731,7 +750,7 @@ See [Cache control](cache_control.md).
 These are errors of `finish`:
 
 - Two Rust types with one name in the schema (`DuplicateType`), such as two modules with a `User`, or a generic type without a name for each use. It was a panic, or the last one was used in a dynamic schema.
-- A default that is not of its type, or that does not fit into an `Int`.
+- A default that is not of its type, or that does not fit into an `Int`. `#[graphql(default)]` on a `Json<Value>` is one: it is `null`, which `JSON!` does not allow. Use `Option<Json<Value>>`.
 - A required argument or input field that is deprecated.
 - A deprecated field if the field of its interface is not deprecated.
 - An object, an input object, an enum or a union with nothing in it.
@@ -764,6 +783,7 @@ An exported schema file changes once. The types and fields are the same, but:
 - There is no `schema` block if the root types are `Query`, `Mutation` and `Subscription` and the schema has no description.
 - `@specifiedBy` is written for each scalar that has a URL.
 - Descriptions that a block string cannot hold are strings with escapes.
+- The default of a `Json` is the value it is, `{a: 1}`. It was a string with JSON in it, `"{\"a\":1}"`.
 
 In introspection, `deprecationReason` is `No longer supported` where no reason is given, `possibleTypes` has objects only, and `Int`, `Float` and `ID` are only there if the schema uses them.
 
@@ -771,7 +791,7 @@ In a federated graph, `_entities` answers for each representation on its own: on
 
 ### What stays the same
 
-- The cursors of `OpaqueCursor`: those that a client kept can still be read. With `sonic-rs` a cursor with a float in it may be written with other characters.
+- The cursors of `OpaqueCursor`: those that a client kept can still be read. New ones have the same text, whichever JSON library is used.
 - The request format, batches, the multipart request protocol, the multipart subscription protocol, and both WebSocket protocols.
 
 ## Worth a look
