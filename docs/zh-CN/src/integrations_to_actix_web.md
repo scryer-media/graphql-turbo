@@ -122,7 +122,7 @@ let app = App::new()
 graphql-turbo-actix-web = { version = "8.0.0", features = ["ws"] }
 ```
 
-`GraphQLSubscription` 是用于所有连接的处理器。`request_data`（`GraphQL` 也有）把来自 HTTP 请求的数据放入每个连接，解析器用 `Context::data` 取得它们：
+`GraphQLSubscription` 是用于所有连接的处理器。`request_data`（`GraphQL` 也有）把来自 HTTP 请求的数据放入每个连接或批次中的每个请求，解析器用 `Context::data` 取得它们：
 
 ```rust
 # extern crate graphql_turbo_actix_web;

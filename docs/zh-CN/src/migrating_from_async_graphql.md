@@ -2636,6 +2636,36 @@ async fn on_connection_init(value: Value) -> Result<Data> {
 }
 ```
 
+### actix-web 的批量请求
+
+处理器 `GraphQL` 会像 axum 的那样，用响应的列表回答请求的列表。以前它会拒绝，使用 `allow_batch(false)` 仍然如此。
+
+以前，不接受批量请求的服务器：
+
+```rust,ignore
+let app = App::new().service(web::resource("/").to(GraphQL::new(schema)));
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+use actix_web::{App, web};
+use graphql_turbo::http::RequestOptions;
+use graphql_turbo_actix_web::GraphQL;
+
+let app = App::new()
+    .app_data(RequestOptions::default().allow_batch(false))
+    .service(web::resource("/").to(GraphQL::new(schema)));
+```
+
 ### HTTP 状态码和内容类型
 
 已经执行的请求状态码为 200，即使含有错误。在执行之前被拒绝的请求有自己的状态码，其响应没有 `data`；以前 `data` 是 `null`：

@@ -2636,6 +2636,36 @@ async fn on_connection_init(value: Value) -> Result<Data> {
 }
 ```
 
+### Batches with actix-web
+
+The handler `GraphQL` answers a list of requests with a list of responses, as that of axum does. It refused one, which `allow_batch(false)` still does.
+
+Before, for a server that takes no batches:
+
+```rust,ignore
+let app = App::new().service(web::resource("/").to(GraphQL::new(schema)));
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+use actix_web::{App, web};
+use graphql_turbo::http::RequestOptions;
+use graphql_turbo_actix_web::GraphQL;
+
+let app = App::new()
+    .app_data(RequestOptions::default().allow_batch(false))
+    .service(web::resource("/").to(GraphQL::new(schema)));
+```
+
 ### HTTP statuses and content types
 
 A request that was executed has status 200, also with errors in it. One that is refused before has a status of its own, and its response has no `data`; that was `null`:

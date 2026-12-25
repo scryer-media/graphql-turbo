@@ -551,3 +551,42 @@ async fn each_request_has_data_of_the_http_request() {
         assert_eq!(response, body.as_bytes());
     }
 }
+
+#[actix_rt::test]
+async fn the_handler_takes_a_batch() {
+    const BATCH: &str = r#"[{"query":"{ user }"},{"query":"{ user }"}]"#;
+    let schema = Schema::new(Asks, EmptyMutation, EmptySubscription).unwrap();
+    let handler = graphql_turbo_actix_web::GraphQL::new(schema).request_data(|request, data| {
+        data.insert(request.path().to_owned());
+    });
+    let one = http::RequestOptions::default().max_batch_size(1);
+    let none = http::RequestOptions::default().allow_batch(false);
+    let app = App::new()
+        .service(web::resource("/any").to(handler.clone()))
+        .service(web::resource("/one").app_data(one).to(handler.clone()))
+        .service(web::resource("/none").app_data(none).to(handler));
+    let app = test::init_service(app).await;
+    let mixed = r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#;
+    for (path, accept, status, body) in [
+        (
+            "/any",
+            "application/json",
+            200,
+            r#"[{"data":{"user":"/any"}},{"data":{"user":"/any"}}]"#,
+        ),
+        ("/any", mixed, 422, "BATCH_NOT_SUPPORTED"),
+        ("/one", "application/json", 422, "BATCH_TOO_LARGE"),
+        ("/none", "application/json", 422, "BATCH_NOT_SUPPORTED"),
+    ] {
+        let request = test::TestRequest::with_uri(path)
+            .method(actix_http::Method::POST)
+            .insert_header(("content-type", "application/json"))
+            .insert_header(("accept", accept))
+            .set_payload(BATCH);
+        let response = app.call(request.to_request()).await.unwrap();
+        assert_eq!(response.status(), status, "{path} {accept}");
+        let answer = test::read_body(response).await;
+        let answer = std::str::from_utf8(&answer).unwrap();
+        assert!(answer.contains(body), "{path} {accept}: {answer}");
+    }
+}

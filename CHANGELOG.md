@@ -1440,6 +1440,10 @@ Documents that are read differently:
   body, which both integrations send. The headers of the resolvers take the place
   of others in actix-web too, where `Cache-Control` could be there twice, and their
   `Vary` adds to that of the library.
+- `GraphQL` of the actix-web integration answers a batch, as that for axum does. It
+  refused one. `RequestOptions::allow_batch` turns that off, and a client that takes
+  `multipart/mixed` still sends one request at a time. As a `Handler` it takes the
+  `HttpRequest` and the `web::Payload`.
 - `GraphQL` and `GraphQLSubscription` of the actix-web integration have
   `request_data`, like those for axum, with the `HttpRequest`.
 - `GraphQLSubscription` for actix-web is for all connections and not for one. It is

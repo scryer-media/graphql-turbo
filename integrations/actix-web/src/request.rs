@@ -14,7 +14,7 @@ use actix_web::{
 };
 use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture, stream};
 use graphql_turbo::{
-    BatchRequest, ParseRequestError,
+    BatchRequest, ParseRequestError, Request,
     http::{
         JsonBody, MultipartOptions, RequestOptions, RequestRefusal, RequestSource, check_request,
         parse_query_string, receive_batch_body, response_format,
@@ -43,11 +43,7 @@ impl FromRequest for GraphQLRequest {
 
     fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
         let request = read(req, payload, options(req).allow_batch(false));
-        Box::pin(async move {
-            let request = request.await?;
-            let request = request.into_single().map_err(RequestRefusal::from);
-            Ok(Self(request.map_err(reject)?))
-        })
+        Box::pin(async move { Ok(Self(single(request.await?)?)) })
     }
 }
 
@@ -87,7 +83,12 @@ pub(crate) fn options(req: &HttpRequest) -> RequestOptions {
     }
 }
 
-fn read(
+pub(crate) fn single(request: BatchRequest) -> Result<Request> {
+    let request = request.into_single().map_err(RequestRefusal::from);
+    request.map_err(reject)
+}
+
+pub(crate) fn read(
     req: &HttpRequest,
     payload: &mut Payload,
     options: RequestOptions,
@@ -226,7 +227,7 @@ impl Responder for GraphQLResponse {
     }
 }
 
-fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
+pub(crate) fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
     let (parts, body) = response.into_http().into_parts();
     let mut response = HttpResponse::with_body(status(parts.status.as_u16()), BoxBody::new(body));
     for (name, value) in &parts.headers {
