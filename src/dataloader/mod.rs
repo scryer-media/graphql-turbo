@@ -70,8 +70,9 @@ use std::{
     hash::{BuildHasher, Hash},
     marker::PhantomData,
     pin::Pin,
+    ptr,
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll, Waker, ready},
@@ -90,7 +91,7 @@ use rustc_hash::FxBuildHasher;
 use tracing::{Instrument, Span, info_span};
 
 use crate::{
-    after_poll,
+    after_poll::{self, Request},
     hash::{self, HashMap, HashState},
     runtime::Timer,
 };
@@ -294,53 +295,55 @@ struct AnswerState {
     /// How many times each key was asked for, less those who have its value: the
     /// last one gets the value itself, and each before that a copy.
     waiting: Vec<u32>,
-    wakers: Vec<Waker>,
+    /// Those who wait. All that are in one request see the end in the same poll of it.
+    waiters: Vec<Waiters>,
     /// Set once there is a result, or once there never will be.
     ended: bool,
 }
 
-impl Answer {
-    /// The keys that are loaded.
-    fn keys(&self) -> &Keys {
-        self.keys.get().map_or(&(), |keys| &**keys)
-    }
+/// The futures of one request that wait for an answer, or all that are in none.
+struct Waiters {
+    request: Option<Weak<Request>>,
+    wakers: Vec<Waker>,
+}
 
-    /// Notes that a key was asked for again.
-    fn repeat(&self, at: usize) {
-        if let Some(waiting) = lock(&self.state).waiting.get_mut(at) {
-            *waiting = waiting.saturating_add(1);
-        }
-    }
+/// How a future waits.
+#[derive(Clone, Copy)]
+struct Seat {
+    /// Where its waker is in [`Waiters::wakers`], [`u32::MAX`] at first.
+    waker_at: u32,
+    /// The poll of the request in which it was polled last, and how often in that.
+    poll: u16,
+    times: u16,
+}
 
-    /// Ends the wait, with a result or without one.
-    fn end(&self, result: Option<AnyResult>) {
-        let wakers = {
-            let mut state = lock(&self.state);
-            if state.ended {
-                return;
-            }
-            state.ended = true;
-            state.result = result;
-            std::mem::take(&mut state.wakers)
-        };
-        for waker in wakers {
-            waker.wake();
-        }
-    }
+impl Seat {
+    const NEW: Self = Self {
+        waker_at: u32::MAX,
+        poll: 0,
+        times: 0,
+    };
 
-    /// Waits for the end. `waker_at` is where the last call for the same future put
-    /// its waker, [`u32::MAX`] at first.
-    fn poll(&self, cx: &mut Context<'_>, waker_at: &mut u32) -> Poll<MutexGuard<'_, AnswerState>> {
-        let mut state = lock(&self.state);
-        if state.ended {
-            return Poll::Ready(state);
+    /// The executor polls a future once in each poll of the request, and what joins
+    /// futures a few times. One that is polled more often belongs to a resolver that
+    /// blocks the thread until the future ends, so there is no next poll before that.
+    const BLOCKS: u16 = 256;
+
+    /// Whether the resolver blocks until this future ends.
+    fn blocks(&mut self, poll: u16) -> bool {
+        if self.poll != poll {
+            (self.poll, self.times) = (poll, 0);
         }
-        state.add_waker(cx.waker(), waker_at);
-        Poll::Pending
+        self.times = self.times.saturating_add(1);
+        self.times > Self::BLOCKS
     }
 }
 
-impl AnswerState {
+impl Waiters {
+    fn are_in(&self, request: *const Request) -> bool {
+        self.request.as_ref().map_or(ptr::null(), Weak::as_ptr) == request
+    }
+
     /// Makes sure `waker` is woken. Futures of one task mostly share a waker,
     /// which is kept once.
     fn add_waker(&mut self, waker: &Waker, at: &mut u32) {
@@ -358,7 +361,110 @@ impl AnswerState {
         // Where it does not fit, the waker is searched for again.
         *at = u32::try_from(kept).unwrap_or(u32::MAX);
     }
+}
 
+impl Answer {
+    /// The keys that are loaded.
+    fn keys(&self) -> &Keys {
+        self.keys.get().map_or(&(), |keys| &**keys)
+    }
+
+    /// Notes that a key was asked for again.
+    fn repeat(&self, at: usize) {
+        if let Some(waiting) = lock(&self.state).waiting.get_mut(at) {
+            *waiting = waiting.saturating_add(1);
+        }
+    }
+
+    /// Ends the wait, with a result or without one.
+    fn end(self: &Arc<Self>, result: Option<AnyResult>) {
+        let mut requests = Vec::new();
+        let others: Vec<Waiters> = {
+            let mut state = lock(&self.state);
+            if state.ended {
+                return;
+            }
+            state.ended = true;
+            state.result = result;
+            let others = state.waiters.extract_if(.., |waiters| {
+                let request = waiters.request.as_ref().and_then(Weak::upgrade);
+                let is_other = request.is_none();
+                requests.extend(request);
+                is_other
+            });
+            others.collect()
+        };
+        for request in requests {
+            if request.end(self.clone()) {
+                self.wake(Arc::as_ptr(&request));
+            }
+        }
+        for waker in others.into_iter().flat_map(|it| it.wakers) {
+            waker.wake();
+        }
+    }
+
+    /// Wakes the futures of a request while it is polled: a resolver may block the thread
+    /// until one of them ends. The others go on after that poll.
+    #[cold]
+    fn wake(&self, request: *const Request) {
+        let wakers: Vec<Waker> = {
+            let state = lock(&self.state);
+            let waiters = state.waiters.iter().filter(|it| it.are_in(request));
+            waiters.flat_map(|it| &it.wakers).cloned().collect()
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    /// Waits for the end. `seat` is that of the future, [`Seat::NEW`] at first.
+    fn poll(&self, cx: &mut Context<'_>, seat: &mut Seat) -> Poll<MutexGuard<'_, AnswerState>> {
+        after_poll::with_request(|request| {
+            let mut state = lock(&self.state);
+            let id = request.map_or(ptr::null(), Arc::as_ptr);
+            let ended = state.ended;
+            let Some(waiters) = state.waiters.iter_mut().find(|it| it.are_in(id)) else {
+                if ended {
+                    return Poll::Ready(state);
+                }
+                seat.waker_at = 0;
+                state.waiters.push(Waiters {
+                    request: request.map(Arc::downgrade),
+                    wakers: vec![cx.waker().clone()],
+                });
+                return Poll::Pending;
+            };
+            if ended {
+                // The request has not shown it to the others yet.
+                if request.is_none_or(|request| seat.blocks(request.this_poll())) {
+                    return Poll::Ready(state);
+                }
+                waiters.add_waker(cx.waker(), &mut seat.waker_at);
+                drop(state);
+                cx.waker().wake_by_ref();
+            } else {
+                waiters.add_waker(cx.waker(), &mut seat.waker_at);
+            }
+            Poll::Pending
+        })
+    }
+}
+
+impl after_poll::Ended for Answer {
+    fn show(&self, to: *const Request) {
+        let waiters = {
+            let mut state = lock(&self.state);
+            let at = state.waiters.iter().position(|it| it.are_in(to));
+            at.map(|at| state.waiters.swap_remove(at))
+        };
+        for waker in waiters.into_iter().flat_map(|it| it.wakers) {
+            after_poll::wake(waker);
+        }
+    }
+}
+
+impl AnswerState {
     /// The values, once it has ended.
     fn values<V: 'static, E: Clone + 'static>(&mut self) -> Result<Values<'_, V>, LoadError<E>> {
         let result = self.result.as_mut();
@@ -823,7 +929,7 @@ impl Schedule {
         let mut asked = Asked {
             answers: Vec::new(),
             within: Vec::with_capacity(keys.len()),
-            waker_at: u32::MAX,
+            seat: Seat::NEW,
         };
         let has_cache = state.cache.is_some();
         let mut any_added = false;
@@ -849,8 +955,8 @@ struct Asked {
     answers: Vec<Arc<Answer>>,
     /// For each key, which of the answers it is, and where the key is in that.
     within: Vec<(u32, u32)>,
-    /// See [`Answer::poll`], for the last of the answers.
-    waker_at: u32,
+    /// For the last of the answers.
+    seat: Seat,
 }
 
 /// In place of an answer for a key whose value was in the cache.
@@ -878,7 +984,7 @@ impl Asked {
         ) -> Result<(), E>,
     ) -> Poll<Result<(), E>> {
         while let Some(answer) = self.answers.last() {
-            let mut state = ready!(answer.poll(cx, &mut self.waker_at));
+            let mut state = ready!(answer.poll(cx, &mut self.seat));
             let which = in_list(self.answers.len() - 1);
             let mut places = self
                 .within
@@ -889,7 +995,7 @@ impl Asked {
             take(&mut state, &mut places)?;
             drop(state);
             self.answers.pop();
-            self.waker_at = u32::MAX;
+            self.seat = Seat::NEW;
         }
         Poll::Ready(Ok(()))
     }
@@ -902,7 +1008,7 @@ impl Asked {
 enum One<'a, K, T, C> {
     /// Nobody has polled it.
     New(&'a DataLoader<T, C>, K),
-    Waits(Arc<Answer>, u32, u32),
+    Waits(Arc<Answer>, u32, Seat),
     Done,
 }
 
@@ -924,15 +1030,15 @@ where
                     *self = Self::Done;
                     return Poll::Ready(Ok(Some(cached)));
                 }
-                Err((answer, at)) => *self = Self::Waits(answer, at, u32::MAX),
+                Err((answer, at)) => *self = Self::Waits(answer, at, Seat::NEW),
             }
         }
-        let Self::Waits(answer, at, waker_at) = &mut *self else {
+        let Self::Waits(answer, at, seat) = &mut *self else {
             // It has given its value.
             return Poll::Pending;
         };
         let value = {
-            let mut state = ready!(answer.poll(cx, waker_at));
+            let mut state = ready!(answer.poll(cx, seat));
             state.values().map(|mut values| values.take(*at))
         };
         *self = Self::Done;
@@ -2076,7 +2182,9 @@ mod tests {
         {
             let state = lock(&loader.slot::<i32>().state);
             let answer = state.answer.as_ref().unwrap();
-            assert_eq!(lock(&answer.state).wakers.len(), 1);
+            let state = lock(&answer.state);
+            let wakers: Vec<usize> = state.waiters.iter().map(|it| it.wakers.len()).collect();
+            assert_eq!(wakers, [1]);
         }
         assert_eq!(many.await.unwrap().len(), 10);
         assert_eq!(one.await, Ok(Some(3)));

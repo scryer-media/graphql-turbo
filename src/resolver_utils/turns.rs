@@ -62,6 +62,9 @@ impl Wake for Woken {
         // Once is enough until they have had their turn.
         if !self.woken.swap(true, Ordering::AcqRel) {
             let task = lock(&self.task).clone();
+            #[cfg(feature = "dataloader")]
+            crate::after_poll::wake(task);
+            #[cfg(not(feature = "dataloader"))]
             task.wake();
         }
     }

@@ -26,12 +26,12 @@ pub trait Executor: Unpin + Clone + Send + Sync + 'static {
                 BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
                 BatchRequest::Batch(requests) => BatchResponse::Batch(
                     // Of one poll, so that they share the batches of a loader.
-                    OwnRules {
-                        future: FuturesOrdered::from_iter(
+                    OwnRules::new(
+                        FuturesOrdered::from_iter(
                             share_limits(requests).map(|request| self.execute(request)),
                         )
                         .collect(),
-                    }
+                    )
                     .await,
                 ),
             }
