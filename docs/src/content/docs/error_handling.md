@@ -2,16 +2,11 @@
 title: Error handling
 ---
 
-Resolve can return a `Result`, which has the following definition:
+A resolver that can fail returns a `Result`. That of this library is `std::result::Result<T, E>` with `graphql_turbo::Error` for `E`, if you name no other.
 
-```rust,ignore
-type Result<T> = std::result::Result<T, Error>;
-```
+`?` turns any error that implements `Display` and is `Send`, `Sync` and `'static` into an `Error` with the same message. A field that fails is `null` if it may be, and otherwise the object it is in is.
 
-Any `Error` that implements `std::fmt::Display` can be converted to `Error` and you can extend the error message.
-
-The following example shows how to parse an input string to an integer. When parsing fails, it will return an error and attach an error message.
-See the [Error Extensions](error_extensions.md) section of this book for more details.
+This resolver adds a code to the error. [Error extensions](error_extensions.md) has more about it.
 
 ```rust
 # extern crate graphql_turbo;
@@ -23,31 +18,26 @@ struct Query;
 #[Object]
 impl Query {
     async fn parse_with_extensions(&self, input: String) -> Result<i32> {
-        Ok("234a"
+        Ok(input
             .parse()
             .map_err(|err: ParseIntError| err.extend_with(|_, e| e.set("code", 400)))?)
     }
 }
 ```
 
-#### Errors in subscriptions
+## Errors in subscriptions
 
-Errors can be returned from subscription resolvers as well, using a return type of the form:
-```rust,ignore
-async fn my_subscription_resolver(&self) -> impl Stream<Item = Result<MyItem, MyError>> { ... }
-```
+The items of a stream can be a `Result` too, as in `impl Stream<Item = Result<MyItem, MyError>>`. An error type of your own has to be `Clone` there. [Subscriptions](subscription.md#errors) says what an error does to the stream.
 
-Note however that the `MyError` struct must have `Clone` implemented, due to the restrictions placed by the `Subscription` macro. One way to accomplish this is by creating a custom error type, with `#[derive(Clone)]`, as [seen here](https://github.com/async-graphql/async-graphql/issues/845#issuecomment-1090933464).
+## Errors of the library
 
-#### Errors of the library
+An error that the library itself makes has an `ErrorCode`, which is sent as `extensions.code`, for example `GRAPHQL_VALIDATION_FAILED` or `QUERY_TOO_DEEP`. An error about a limit also has the `limit` in its extensions and, where it is known, the `actual` value. An error of a resolver has a code only if the resolver sets one, with `Error::coded` or with a `code` in its extensions. [Error codes](error_codes.md) has all of them.
 
-An error that the library itself makes has an `ErrorCode`, which is sent as `extensions.code`, for example `GRAPHQL_VALIDATION_FAILED` or `QUERY_TOO_DEEP`. An error about a limit also has the `limit` in its extensions and, where it is known, the `actual` value. An error of a resolver has a code only if the resolver sets one, with `Error::coded` or with a `code` in its extensions. `sent_code()` returns the code that is sent, wherever it comes from, and `sent_extensions()` all extensions with it.
+`sent_code()` returns the code that is sent, wherever it comes from, and `sent_extensions()` all extensions with it.
 
-A response has at most 100 validation errors. The validation stops at the next one, and the last error then has the code `TOO_MANY_VALIDATION_ERRORS`. `SchemaBuilder::limit_validation_errors` changes the number.
+## Change errors before they are sent
 
-The limits on recursion depth, directives, aliases, complexity and depth are checked before anything else. A request that exceeds one has only that error.
-
-`SchemaBuilder::map_errors` sees each error once before it is sent, and can change it:
+`SchemaBuilder::map_errors` sees each error once before it is sent, and can change it. This one hides what a resolver says about the insides of the server:
 
 ```rust
 # extern crate graphql_turbo;

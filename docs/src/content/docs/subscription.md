@@ -2,9 +2,9 @@
 title: Subscription
 ---
 
-The definition of the subscription root object is slightly different from other root objects. Its resolver function always returns a [Stream](https://docs.rs/futures-core/~0.3/futures_core/stream/trait.Stream.html) or `Result<Stream>`, and the field parameters are usually used as data filtering conditions.
+The fields of a subscription return a [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html), or a `Result` of one. Each item of the stream is an event, and the client gets a response for it. The arguments usually say which events it wants.
 
-The following example subscribes to an integer stream, which generates one integer per second. The parameter `step` specifies the integer step size with a default of 1.
+This one counts up every second, by `step`:
 
 ```rust
 # extern crate graphql_turbo;
@@ -88,3 +88,7 @@ assert_eq!(responses[1].data, value!({ "measurements": { "celsius": 21.5 } }));
 assert_eq!(responses[2].errors[0].message, "the sensor is gone");
 # }
 ```
+
+## Serving them
+
+A client subscribes over a [WebSocket](websockets.md), or over HTTP as a stream of parts, which [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md) both have. In a program, `Schema::execute_stream` returns the responses.
