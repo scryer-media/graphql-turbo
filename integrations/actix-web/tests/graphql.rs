@@ -515,3 +515,39 @@ async fn test_options() {
         assert_eq!(response.status(), status);
     }
 }
+
+struct Asks;
+
+#[graphql_turbo::Object]
+impl Asks {
+    async fn user(&self, ctx: &graphql_turbo::Context<'_>) -> Option<String> {
+        ctx.data_opt::<String>().cloned()
+    }
+}
+
+#[actix_rt::test]
+async fn each_request_has_data_of_the_http_request() {
+    let schema = Schema::new(Asks, EmptyMutation, EmptySubscription).unwrap();
+    let handler = graphql_turbo_actix_web::GraphQL::new(schema).request_data(|request, data| {
+        if let Some(user) = request.headers().get("x-user") {
+            data.insert(user.to_str().unwrap().to_owned());
+        }
+    });
+    let app = App::new().service(web::resource("/").to(handler));
+    let app = test::init_service(app).await;
+    // Nothing stays for the next one.
+    for (user, body) in [
+        (Some("a"), r#"{"data":{"user":"a"}}"#),
+        (None, r#"{"data":{"user":null}}"#),
+    ] {
+        let mut request = test::TestRequest::post()
+            .insert_header(("content-type", "application/json"))
+            .set_payload(r#"{"query":"{ user }"}"#);
+        if let Some(user) = user {
+            request = request.insert_header(("x-user", user));
+        }
+        let response = test::call_service(&app, request.to_request()).await;
+        let response = test::read_body(response).await;
+        assert_eq!(response, body.as_bytes());
+    }
+}

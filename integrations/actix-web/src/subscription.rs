@@ -1,13 +1,14 @@
 use std::{
-    future::Future,
+    future::{Future, Ready, ready},
     pin::Pin,
     str::FromStr,
+    sync::Arc,
     task::{Context, Poll},
     time::{Duration, Instant},
 };
 
-use actix_web::{Error, HttpRequest, HttpResponse, web, web::Bytes};
-use futures_util::{Stream, StreamExt};
+use actix_web::{Error, Handler, HttpRequest, HttpResponse, web, web::Bytes};
+use futures_util::{Stream, StreamExt, future::BoxFuture};
 use graphql_turbo::{
     AnyExecutor, Data, Executor, Result, Value,
     http::{
@@ -17,6 +18,8 @@ use graphql_turbo::{
     runtime::TokioTimer,
 };
 use tokio::sync::mpsc;
+
+use crate::handler::RequestData;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 /// How many messages of a client wait while a callback of the connection runs.
@@ -35,19 +38,46 @@ impl std::fmt::Display for ParseGraphQLProtocolError {
 
 impl std::error::Error for ParseGraphQLProtocolError {}
 
-/// A builder for websocket subscription handler.
+/// A handler for subscriptions over WebSockets.
+///
+/// One of these is for all connections. It is a handler itself, or
+/// [`start`](Self::start) is called in one:
+///
+/// ```
+/// use actix_web::{App, web};
+/// use graphql_turbo::{EmptyMutation, EmptySubscription, Object, Schema};
+/// use graphql_turbo_actix_web::GraphQLSubscription;
+///
+/// # struct Query;
+/// # #[Object]
+/// # impl Query {
+/// #     async fn value(&self) -> i32 { 1 }
+/// # }
+/// # let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+/// let app = App::new().route("/ws", web::get().to(GraphQLSubscription::new(schema)));
+/// ```
+#[derive(Clone)]
 pub struct GraphQLSubscription {
     executor: AnyExecutor,
-    data: Data,
-    callbacks: Vec<SetCallback>,
+    settings: Arc<Settings>,
+}
+
+/// What all connections of a handler have.
+#[derive(Clone)]
+struct Settings {
+    request_data: Option<RequestData>,
+    on_connection_init: Option<OnInit>,
+    on_ping: Option<OnPing>,
     keepalive_timeout: Option<Duration>,
     connection_init_timeout: Option<Duration>,
     max_operations: usize,
 }
 
-/// Gives a callback to the connection, which is there once `start` has found the
-/// protocol. The type of the callback ends here.
-type SetCallback = Box<dyn FnOnce(WebSocket<Received>) -> WebSocket<Received> + Send>;
+type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
+
+type OnPing = Arc<
+    dyn Fn(Option<&Data>, Option<Value>) -> BoxFuture<'static, Result<Option<Value>>> + Send + Sync,
+>;
 
 /// The messages of the client.
 struct Received(mpsc::Receiver<Bytes>);
@@ -61,40 +91,52 @@ impl Stream for Received {
 }
 
 impl GraphQLSubscription {
-    /// Create a GraphQL subscription builder.
+    /// Create a handler for subscriptions.
     pub fn new(executor: impl Executor) -> Self {
         Self {
             executor: executor.into_any(),
-            data: Default::default(),
-            callbacks: Vec::new(),
-            keepalive_timeout: None,
-            connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
-            max_operations: DEFAULT_MAX_OPERATIONS,
+            settings: Arc::new(Settings {
+                request_data: None,
+                on_connection_init: None,
+                on_ping: None,
+                keepalive_timeout: None,
+                connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
+                max_operations: DEFAULT_MAX_OPERATIONS,
+            }),
         }
     }
 
-    /// Specify the initial subscription context data, usually you can get
-    /// something from the incoming request to create it.
-    #[must_use]
-    pub fn with_data(self, data: Data) -> Self {
-        Self { data, ..self }
+    fn settings(&mut self) -> &mut Settings {
+        Arc::make_mut(&mut self.settings)
     }
 
-    /// Specify a callback function to be called when the connection is
+    /// Puts data that comes from the HTTP request into each connection, which a
+    /// resolver finds with `Context::data`. It is called before the connection is
+    /// accepted.
+    ///
+    /// The data of [`on_connection_init`](Self::on_connection_init) is added to it.
+    #[must_use]
+    pub fn request_data(
+        mut self,
+        set: impl Fn(&HttpRequest, &mut Data) + Send + Sync + 'static,
+    ) -> Self {
+        self.settings().request_data = Some(Arc::new(set));
+        self
+    }
+
+    /// Specify a callback function to be called when a connection is
     /// initialized.
     ///
     /// You can get something from the payload of [`GQL_CONNECTION_INIT` message](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md#gql_connection_init) to create [`Data`].
-    /// The data returned by this callback function will be merged with the data
-    /// specified by [`with_data`].
+    /// The connection is closed if there is an error.
     #[must_use]
     pub fn on_connection_init<F, R>(mut self, callback: F) -> Self
     where
-        F: FnOnce(Value) -> R + Send + 'static,
-        R: Future<Output = graphql_turbo::Result<Data>> + Send + 'static,
+        F: Fn(Value) -> R + Send + Sync + 'static,
+        R: Future<Output = Result<Data>> + Send + 'static,
     {
-        self.callbacks.push(Box::new(|connection| {
-            connection.on_connection_init(callback)
-        }));
+        self.settings().on_connection_init =
+            Some(Arc::new(move |payload| Box::pin(callback(payload))));
         self
     }
 
@@ -109,11 +151,12 @@ impl GraphQLSubscription {
     #[must_use]
     pub fn on_ping<F, R>(mut self, callback: F) -> Self
     where
-        F: FnOnce(Option<&Data>, Option<Value>) -> R + Send + Clone + 'static,
+        F: Fn(Option<&Data>, Option<Value>) -> R + Send + Sync + 'static,
         R: Future<Output = Result<Option<Value>>> + Send + 'static,
     {
-        self.callbacks
-            .push(Box::new(|connection| connection.on_ping(callback)));
+        self.settings().on_ping = Some(Arc::new(move |data, payload| {
+            Box::pin(callback(data, payload))
+        }));
         self
     }
 
@@ -121,22 +164,18 @@ impl GraphQLSubscription {
     /// closed. The default is [`DEFAULT_CONNECTION_INIT_TIMEOUT`], and `None`
     /// waits without an end.
     #[must_use]
-    pub fn connection_init_timeout(self, timeout: impl Into<Option<Duration>>) -> Self {
-        Self {
-            connection_init_timeout: timeout.into(),
-            ..self
-        }
+    pub fn connection_init_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        self.settings().connection_init_timeout = timeout.into();
+        self
     }
 
     /// Sets how many operations a connection has at once. The default is
     /// [`DEFAULT_MAX_OPERATIONS`], and one more is answered with an `error`
     /// message.
     #[must_use]
-    pub fn max_operations(self, max: usize) -> Self {
-        Self {
-            max_operations: max,
-            ..self
-        }
+    pub fn max_operations(mut self, max: usize) -> Self {
+        self.settings().max_operations = max;
+        self
     }
 
     /// Sets how a connection that is no longer used is noticed.
@@ -146,31 +185,59 @@ impl GraphQLSubscription {
     /// protocol the server sends a keep-alive message after it accepted the
     /// connection, and then each time this time has passed.
     #[must_use]
-    pub fn keepalive_timeout(self, timeout: impl Into<Option<Duration>>) -> Self {
-        Self {
-            keepalive_timeout: timeout.into(),
-            ..self
-        }
+    pub fn keepalive_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
+        self.settings().keepalive_timeout = timeout.into();
+        self
     }
 
-    /// Start the WebSocket subscription handler.
+    /// Starts a connection, in a handler of your own.
     ///
     /// A message that comes in parts can have
     /// [`max_json_size`](graphql_turbo::http::RequestOptions::max_json_size) bytes,
     /// as set in the `app_data`.
-    pub fn start(self, request: &HttpRequest, stream: web::Payload) -> Result<HttpResponse, Error> {
+    pub fn start(
+        &self,
+        request: &HttpRequest,
+        stream: web::Payload,
+    ) -> Result<HttpResponse, Error> {
+        self.start_with_data(request, stream, Data::default())
+    }
+
+    /// Starts a connection with data that the handler has, like that of a session
+    /// it waited for. That of [`request_data`](Self::request_data) is added to it.
+    pub fn start_with_data(
+        &self,
+        request: &HttpRequest,
+        stream: web::Payload,
+        mut data: Data,
+    ) -> Result<HttpResponse, Error> {
         let protocol = protocol(request)?;
+        let settings = &*self.settings;
+        if let Some(set) = &settings.request_data {
+            set(request, &mut data);
+        }
         let (tx, rx) = mpsc::channel(MAX_WAITING);
-        let connection = WebSocket::new(self.executor, Received(rx), protocol)
-            .connection_data(self.data)
-            .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout)
-            .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout)
-            .max_operations(self.max_operations);
-        let connection = self
-            .callbacks
-            .into_iter()
-            .fold(connection, |connection, set| set(connection));
+        let mut connection = WebSocket::new(self.executor.clone(), Received(rx), protocol)
+            .connection_data(data)
+            .keepalive_timeout(TokioTimer::default(), settings.keepalive_timeout)
+            .connection_init_timeout(TokioTimer::default(), settings.connection_init_timeout)
+            .max_operations(settings.max_operations);
+        if let Some(callback) = settings.on_connection_init.clone() {
+            connection = connection.on_connection_init(move |payload| callback(payload));
+        }
+        if let Some(callback) = settings.on_ping.clone() {
+            connection = connection.on_ping(move |data, payload| callback(data, payload));
+        }
         serve(request, stream, protocol, tx, connection)
+    }
+}
+
+impl Handler<(HttpRequest, web::Payload)> for GraphQLSubscription {
+    type Output = Result<HttpResponse, Error>;
+    type Future = Ready<Self::Output>;
+
+    fn call(&self, (request, stream): (HttpRequest, web::Payload)) -> Self::Future {
+        ready(self.start(&request, stream))
     }
 }
 

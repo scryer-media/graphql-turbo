@@ -2487,6 +2487,36 @@ let service = GraphQL::new(schema).request_data(|parts, data| {
 let app: Router = Router::new().route("/graphql", post_service(service));
 ```
 
+**actix-web 中订阅的回调。** `GraphQLSubscription` 用于任意多个连接，因此会多次调用 `on_connection_init` 和 `on_ping`：它们是 `Fn`，需要克隆交给 future 的内容。`with_data` 变成了 `start_with_data` 的参数。它也可以只创建一次，交给 `web::get().to(..)`，并用 `request_data` 从 HTTP 请求中取得数据。
+
+以前：
+
+```rust,ignore
+GraphQLSubscription::new(schema)
+    .with_data(data)
+    .on_connection_init(move |payload| async move { connect(pool, payload).await })
+    .start(&request, payload)
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use actix_web::{HttpRequest, HttpResponse, web};
+# use graphql_turbo::*;
+# use graphql_turbo_actix_web::GraphQLSubscription;
+# #[derive(Clone)]
+# struct Pool;
+# async fn connect(_: Pool, _: Value) -> Result<Data> { Ok(Data::default()) }
+# fn start(schema: impl Executor, pool: Pool, data: Data, request: HttpRequest, payload: web::Payload) -> actix_web::Result<HttpResponse> {
+GraphQLSubscription::new(schema)
+    .on_connection_init(move |payload| connect(pool.clone(), payload))
+    .start_with_data(&request, payload, data)
+# }
+```
+
 **同一路由上的第二个层。** 如果 `axum::Extension(options)` 是 `MethodRouter` 的第二个 `.layer`，编译器无法得知第一个层的错误类型（``type annotations needed``）。axum 集成的 `GraphQLOptions` 不需要写明类型：
 
 ```rust

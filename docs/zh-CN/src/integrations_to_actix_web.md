@@ -2,7 +2,7 @@
 
 `graphql-turbo-actix-web`提供了`GraphQLRequest`提取器用于提取`GraphQL`请求，和`GraphQLResponse`用于输出`GraphQL`响应。
 
-`GraphQLSubscription`用于创建一个支持 Web Socket 订阅的 Actor。
+`GraphQLSubscription`是用于 Web Socket 订阅的处理器。
 
 ## 请求例子
 
@@ -122,6 +122,8 @@ let app = App::new()
 graphql-turbo-actix-web = { version = "8.0.0", features = ["ws"] }
 ```
 
+`GraphQLSubscription` 是用于所有连接的处理器。`request_data`（`GraphQL` 也有）把来自 HTTP 请求的数据放入每个连接，解析器用 `Context::data` 取得它们：
+
 ```rust
 # extern crate graphql_turbo_actix_web;
 # extern crate graphql_turbo;
@@ -130,14 +132,44 @@ graphql-turbo-actix-web = { version = "8.0.0", features = ["ws"] }
 # #[derive(Default,SimpleObject)]
 # struct Query { a: i32 }
 # let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
+use actix_web::{App, HttpRequest, http::header::AUTHORIZATION, web};
+use graphql_turbo_actix_web::{GraphQL, GraphQLSubscription};
+
+struct Token(String);
+
+fn token(request: &HttpRequest, data: &mut Data) {
+    if let Some(Ok(value)) = request.headers().get(AUTHORIZATION).map(|value| value.to_str()) {
+        data.insert(Token(value.to_owned()));
+    }
+}
+
+let graphql = GraphQL::new(schema.clone()).request_data(token);
+let subscriptions = GraphQLSubscription::new(schema).request_data(token);
+let app = App::new()
+    .route("/", web::post().to(graphql))
+    .route("/ws", web::get().to(subscriptions));
+```
+
+自己编写的处理函数可以先等待别的内容，然后再开始连接：
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use graphql_turbo::*;
+# struct Session;
+# async fn session(_: &HttpRequest) -> actix_web::Result<Session> { Ok(Session) }
 use actix_web::{web, HttpRequest, HttpResponse};
 use graphql_turbo_actix_web::GraphQLSubscription;
+
 async fn index_ws(
-    schema: web::Data<Schema<Query, EmptyMutation, EmptySubscription>>,
-    req: HttpRequest,
+    subscriptions: web::Data<GraphQLSubscription>,
+    request: HttpRequest,
     payload: web::Payload,
 ) -> actix_web::Result<HttpResponse> {
-    GraphQLSubscription::new(Schema::clone(&*schema)).start(&req, payload)
+    let mut data = Data::default();
+    data.insert(session(&request).await?);
+    subscriptions.start_with_data(&request, payload, data)
 }
 ```
 

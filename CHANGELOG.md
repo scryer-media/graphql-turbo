@@ -1406,6 +1406,13 @@ Documents that are read differently:
   body, which both integrations send. The headers of the resolvers take the place
   of others in actix-web too, where `Cache-Control` could be there twice, and their
   `Vary` adds to that of the library.
+- `GraphQL` and `GraphQLSubscription` of the actix-web integration have
+  `request_data`, like those for axum, with the `HttpRequest`.
+- `GraphQLSubscription` for actix-web is for all connections and not for one. It is
+  a handler itself, and `start` borrows it. Its callbacks are `Fn` and `Sync`, as in
+  axum; they were `FnOnce`. `start_with_data` takes the place of `with_data`.
+  The callbacks of `http::WebSocket` and `GraphQLWebSocket`, which are for one
+  connection, are `FnOnce` as before.
 - `Request::conditional` takes the headers of a `GET` request for
   `RequestOptions::conditional_get`.
 - `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and

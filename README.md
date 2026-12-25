@@ -151,7 +151,7 @@ Integrations are what glue `graphql-turbo` with your web server, here are provid
 - Actix-web [graphql-turbo-actix-web](https://crates.io/crates/graphql-turbo-actix-web)
 - Axum [graphql-turbo-axum](https://crates.io/crates/graphql-turbo-axum)
 
-With axum, serve with the services `GraphQL` and `GraphQLSubscription`, which take data from the HTTP request with `request_data`. A handler of your own with the extractors works as well, but axum compiles it again for its types: the last crate of a server with four routes has 81,004 lines of LLVM IR with services alone, and 106,853 if two of the routes are handlers (rustc 1.97.1, `cargo xtask compile-bench ir-report --binary`).
+With axum, serve with the services `GraphQL` and `GraphQLSubscription`, which take data from the HTTP request with `request_data`. Both are there for actix-web too. A handler of your own with the extractors works as well, but axum compiles it again for its types: the last crate of a server with four routes has 81,004 lines of LLVM IR with services alone, and 106,853 if two of the routes are handlers (rustc 1.97.1, `cargo xtask compile-bench ir-report --binary`).
 
 Both serve subscriptions over WebSockets with their `ws` feature, which is off by default. Subscriptions as a multipart response over HTTP do not need it.
 

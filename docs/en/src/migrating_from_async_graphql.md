@@ -2487,6 +2487,36 @@ let service = GraphQL::new(schema).request_data(|parts, data| {
 let app: Router = Router::new().route("/graphql", post_service(service));
 ```
 
+**Callbacks of a subscription in actix-web.** `GraphQLSubscription` serves any number of connections, so it calls `on_connection_init` and `on_ping` more than once: they are `Fn`, and clone what they give to their future. `with_data` is an argument of `start_with_data`. It can also be built once, given to `web::get().to(..)`, and take data from the HTTP request with `request_data`.
+
+Before:
+
+```rust,ignore
+GraphQLSubscription::new(schema)
+    .with_data(data)
+    .on_connection_init(move |payload| async move { connect(pool, payload).await })
+    .start(&request, payload)
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo_actix_web;
+# extern crate graphql_turbo;
+# extern crate actix_web;
+# use actix_web::{HttpRequest, HttpResponse, web};
+# use graphql_turbo::*;
+# use graphql_turbo_actix_web::GraphQLSubscription;
+# #[derive(Clone)]
+# struct Pool;
+# async fn connect(_: Pool, _: Value) -> Result<Data> { Ok(Data::default()) }
+# fn start(schema: impl Executor, pool: Pool, data: Data, request: HttpRequest, payload: web::Payload) -> actix_web::Result<HttpResponse> {
+GraphQLSubscription::new(schema)
+    .on_connection_init(move |payload| connect(pool.clone(), payload))
+    .start_with_data(&request, payload, data)
+# }
+```
+
 **A layer after another on one route.** With `axum::Extension(options)` as the second `.layer` of a `MethodRouter`, the compiler cannot tell the error type of the first (``type annotations needed``). `GraphQLOptions` of the axum integration needs no type:
 
 ```rust
