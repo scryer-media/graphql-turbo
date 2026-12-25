@@ -2,7 +2,7 @@
 title: 错误处理
 ---
 
-解析函数可能失败时，返回 `Result<T>`。它是 `std::result::Result<T, graphql_turbo::Error>` 的简写。也可以用 `Result<T, E>` 指定自己的错误类型。
+Resolver 可能失败时，返回 `Result<T>`。它是 `std::result::Result<T, graphql_turbo::Error>` 的简写。也可以用 `Result<T, E>` 指定自己的错误类型。
 
 `?` 将满足 `Display + Send + Sync + 'static` 的错误转换为消息相同的 `Error`。如果原始错误包含内部信息，请改用可以公开的消息。
 

@@ -2,7 +2,7 @@
 title: Cursor connections
 ---
 
-[Relay cursor connections](https://relay.dev/graphql/connections.htm) let clients page through a stable ordering. To move forward, pass the previous page’s `endCursor` as `after`. To move backward, pass `startCursor` as `before`. The boundary item is excluded in both directions.
+[Relay cursor connections](https://relay.dev/graphql/connections.htm) let clients page through a stable ordering. To move forward, pass the previous page's `endCursor` as `after`. To move backward, pass `startCursor` as `before`. The boundary item is excluded in both directions.
 
 <figure class="diagram">
 <figcaption>Two ways to select nodes 5 and 6</figcaption>

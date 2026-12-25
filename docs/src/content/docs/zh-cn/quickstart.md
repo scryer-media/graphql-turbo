@@ -37,7 +37,7 @@ impl Query {
 }
 ```
 
-模式对外提供 `add(a: Int!, b: Int!): Int!`。两个参数都是非空类型，且没有[默认值](default_value.md)，因此必须提供。若结果超出 `i32` 范围，解析函数通过 `checked_add` 返回错误。
+模式对外提供 `add(a: Int!, b: Int!): Int!`。两个参数都是非空类型，且没有[默认值](default_value.md)，因此必须提供。若结果超出 `i32` 范围，Resolver 通过 `checked_add` 返回错误。
 
 ## 执行查询
 

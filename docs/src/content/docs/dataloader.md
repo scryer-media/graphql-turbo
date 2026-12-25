@@ -140,7 +140,7 @@ SELECT id, title, user_id FROM todos
 SELECT id, name FROM users WHERE id = ANY('{1,2}')
 ```
 
-For example, suppose user 2 has no database row. `in_order` restores the missing position, and the loader sends user 1’s result to both callers.
+For example, suppose user 2 has no database row. `in_order` restores the missing position, and the loader sends user 1's result to both callers.
 
 | Stage | Values |
 | --- | --- |

@@ -2,7 +2,7 @@
 title: Context
 ---
 
-Add `ctx: &Context<'_>` after `&self` when a resolver needs shared data, HTTP response headers or the client’s selection set. Clients never supply `ctx` as a GraphQL argument.
+Add `ctx: &Context<'_>` after `&self` when a resolver needs shared data, HTTP response headers or the client's selection set. Clients never supply `ctx` as a GraphQL argument.
 
 ## Data
 

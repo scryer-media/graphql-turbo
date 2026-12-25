@@ -42,7 +42,7 @@ axum = "0.8"
 
 ### 特性
 
-**如果写了 `default-features = false`，请写明 `resolvers`。**这是一个新的默认特性，没有它，宏不会编译你的 resolver。这样的构建用于[把 Schema 写入文件](compile_time.md)的程序：它包含各种类型和 `Schema::sdl`，但没有内省、`Schema::execute`、`Request` 等执行请求所需的内容，也不需要任何 JSON 库。axum 和 actix-web 的集成会启用它。
+**如果写了 `default-features = false`，请写明 `resolvers`。**这是一个新的默认特性，没有它，宏不会编译你的解析函数。这样的构建用于[把 Schema 写入文件](compile_time.md)的程序：它包含各种类型和 `Schema::sdl`，但没有内省、`Schema::execute`、`Request` 等执行请求所需的内容，也不需要任何 JSON 库。axum 和 actix-web 的集成会启用它。
 
 默认只启用 `resolvers` 和 `serde_json`。async-graphql 的默认特性还包括 `dynamic-schema`、`graphiql` 和 `tempfile`。
 
@@ -60,7 +60,7 @@ axum = "0.8"
 
 | 特性 | 作用 |
 | --- | --- |
-| `resolvers` | 编译 resolver 以及执行请求所需的其他代码。默认启用 |
+| `resolvers` | 编译解析函数以及执行请求所需的其他代码。默认启用 |
 | `bytes` | 将 `bytes` crate 的 `Bytes` 用作标量。随 `resolvers` 启用 |
 | `chrono-local` | `chrono::DateTime<Local>` 的标量。随 `resolvers` 和 `chrono` 启用 |
 | `serde_json` | 用 serde_json 读写 JSON，并提供与其类型之间的转换。默认启用 |
@@ -1159,7 +1159,7 @@ let users: graphql_turbo::hash::HashMap<u64, User> = loader.load_many(ids).await
 
 ### DataLoader 的延迟
 
-在请求中，加载器不再等待一毫秒。所有已有字段的解析器请求键之后，它就立即加载，因此三层的查询会少用三毫秒。如果解析器在加载之前等待了其他内容，即使不到一毫秒，它的键现在也在后面的批次中；碰巧同时运行的请求各有自己的批次。Resolver 不能阻塞线程来等待加载器（例如在其中调用 `block_on`）：这样请求的轮询永远不会结束，也就不会加载任何内容。设置延迟并使用多线程运行时，仍然可以这样做。如果批次因此变多，可以设置以前的默认延迟：
+在请求中，加载器不再等待一毫秒。所有已有字段的解析函数请求键之后，它就立即加载，因此三层的查询会少用三毫秒。如果解析函数在加载之前等待了其他内容，即使不到一毫秒，它的键现在也在后面的批次中；碰巧同时运行的请求各有自己的批次。解析函数不能阻塞线程来等待加载器（例如在其中调用 `block_on`）：这样请求的轮询永远不会结束，也就不会加载任何内容。设置延迟并使用多线程运行时，仍然可以这样做。如果批次因此变多，可以设置以前的默认延迟：
 
 以前：
 
@@ -2482,7 +2482,7 @@ subscription Tick { tick { __typename } }
 - 如果有一个字段没有，响应头是 `no-store`。以前会忽略这样的字段，因此不应缓存的响应可能被缓存。
 - `max_age = 0` 表示不保存响应。以前等同于没有设置。
 - 只有 `private` 而没有最大时间时，响应头是 `no-store`。
-- Resolver 设置的响应头会代替本库的同名响应头，`Vary` 除外，它包含两者。
+- 解析函数设置的响应头会代替本库的同名响应头，`Vary` 除外，它包含两者。
 - `SchemaBuilder::default_max_age` 用于没有设置的字段。
 - 只计算要执行的操作。
 - 完全没有使用缓存控制的模式和以前一样没有响应头。被拒绝的请求是 `no-store`，字段出错的响应也是（以前没有响应头）。
@@ -2530,7 +2530,7 @@ assert_eq!(header("{ news user }").await.as_deref(), Some("no-store"));
 
 ### Tracing 扩展
 
-它的 span 和事件不再包含来自客户端或 Resolver 的值，因为那可能是个人数据：span `parse` 没有 `source`，事件 `error` 有 `code` 和 `path`，而没有文本。span `field` 的级别是 `DEBUG`，不再是 `INFO`，需要它们时请在过滤器中使用 `graphql_turbo::graphql=debug`。一个错误只有一个事件，而不是外层的每个对象各有一个。
+它的 span 和事件不再包含来自客户端或解析函数的值，因为那可能是个人数据：span `parse` 没有 `source`，事件 `error` 有 `code` 和 `path`，而没有文本。span `field` 的级别是 `DEBUG`，不再是 `INFO`，需要它们时请在过滤器中使用 `graphql_turbo::graphql=debug`。一个错误只有一个事件，而不是外层的每个对象各有一个。
 
 以前，包含文档和错误的文本：
 
@@ -2559,7 +2559,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 ### OpenTelemetry 扩展
 
-它的 span 同样不再包含来自客户端或 Resolver 的值：span `parse` 没有 `graphql.source` 和 `graphql.variables`，事件 `error` 有 `graphql.error.code`，而没有作为 `graphql.error` 的文本。每个错误都是 span `request` 或 `subscribe` 的一个事件，带有 `graphql.error.path`；如果其字段有 span，则也是该 span 的事件，标量默认没有 span。它位于 `graphql-turbo-extras` 包中。
+它的 span 同样不再包含来自客户端或解析函数的值：span `parse` 没有 `graphql.source` 和 `graphql.variables`，事件 `error` 有 `graphql.error.code`，而没有作为 `graphql.error` 的文本。每个错误都是 span `request` 或 `subscribe` 的一个事件，带有 `graphql.error.path`；如果其字段有 span，则也是该 span 的事件，标量默认没有 span。它位于 `graphql-turbo-extras` 包中。
 
 以前，包含全部内容：
 
@@ -3389,7 +3389,7 @@ assert_eq!(resolve().unwrap_err().sent_code(), Some("OFFLINE"));
 - [持久化查询](persisted_queries.md)是模式的一部分。`PersistedQueries::Automatic` 让客户端登记查询，`PersistedQueries::Allowlist` 只执行用 `Schema::load_persisted_queries` 载入的清单中的查询。已知的查询不会再次解析或校验。
 - [错误的错误码](error_handling.md)：`Error::coded` 为错误设置错误码，`SchemaBuilder::map_errors` 在发送之前处理每个错误一次，可以隐藏内部错误的文字或记录日志。
 - `RequestOptions` 和 `MultipartOptions` 把请求的所有限制放在一处，用于 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md)。
-- `Lookahead::on::<T>()` 和 `Lookahead::for_type` 询问对[接口或联合](context.md#接口和联合)中某一个类型选择了什么。不使用它们时，`look_ahead` 仍然对任意类型回答，因此据此加载数据的解析器可能读取多于请求所需的内容。
+- `Lookahead::on::<T>()` 和 `Lookahead::for_type` 询问对[接口或联合](context.md#接口和联合)中某一个类型选择了什么。不使用它们时，`look_ahead` 仍然对任意类型回答，因此据此加载数据的解析函数可能读取多于请求所需的内容。
 - [条件 GET 请求](http_requests.md#请求有变化的内容)：设置 `RequestOptions::conditional_get(true)` 后，响应带有 `ETag`，已经有该响应的客户端得到状态 304。
 - `Extension::wants` 和 `Extension::has_resolve` 说明哪些字段会通知[扩展](extensions.md)。通知得少的扩展开销也小。
 - 特性 `sonic-rs`。无论选择哪个引擎，响应都由本库自己写出，所以差别在于读取：请求体、变量和 JSON 标量。对于读取大量此类内容的服务器可能有好处，对于小的查询差别很小。请用你自己的请求测量。如果 `axum` 启用了特性 `json`，仍会构建 `serde_json`；使用 `actix-web` 时总会构建。

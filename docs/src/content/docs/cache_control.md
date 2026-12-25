@@ -6,7 +6,7 @@ title: Cache control
 
 - `max_age` is a number of seconds. The smallest one of the response counts.
 - `private` is for a value that belongs to one user. One such field makes the whole response `private`. Without it, the value is `public`.
-- `no_cache` allows storage but requires revalidation before reuse. `no-store` forbids storage.
+- `no_cache` allows storage but requires revalidation before reuse.
 
 Set the policy on an object to cover its fields, or on an individual field. Inspect `Response::cache_control` for the combined policy and `CacheControl::value()` for the header text.
 

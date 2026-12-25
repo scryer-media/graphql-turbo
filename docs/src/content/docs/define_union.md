@@ -65,7 +65,7 @@ enum Shape {
 </div>
 </figure>
 
-Even though both objects define `area`, the union itself declares no fields. Use inline fragments to select each object’s fields and `__typename` to identify the result. Compare the [interface example](define_interface.md).
+Even though both objects define `area`, the union itself declares no fields. Use inline fragments to select each object's fields and `__typename` to identify the result. Compare the [interface example](define_interface.md).
 
 ## Flattening nested unions
 

@@ -2,9 +2,9 @@
 title: Subscription
 ---
 
-A subscription resolver returns a [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html) or a `Result` containing a stream. Each item triggers a response for the client’s selection. Use the arguments to choose which events to produce.
+A subscription resolver returns a [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html) or a `Result` containing a stream. Each item triggers a response for the client's selection. Use the arguments to choose which events to produce.
 
-The first tick is immediate. Each tick adds `step` to the counter, saturating at the limits of `i32`. Subsequent ticks are one second apart.
+The first tick is immediate. Subsequent ticks are one second apart. Each tick adds `step` to the counter, saturating at the limits of `i32`.
 
 ```rust
 # extern crate graphql_turbo;
@@ -31,7 +31,7 @@ impl Subscription {
 
 ## Errors
 
-A source stream that yields `Err` sends one error response and ends the [event stream](https://spec.graphql.org/September2025/#sec-Source-Stream). If a field fails while resolving an event, only that response contains the error. The next event can still arrive.
+When the [source stream](https://spec.graphql.org/September2025/#sec-Source-Stream) yields `Err`, the server sends one error response and ends the subscription. If a field fails while resolving an event, only that response contains the error. The next event can still arrive.
 
 For a failure that should not end the subscription, return a type that has it as a value, such as a union:
 

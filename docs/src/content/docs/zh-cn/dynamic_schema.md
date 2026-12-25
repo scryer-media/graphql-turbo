@@ -4,7 +4,7 @@ title: 动态模式
 
 如果应用在运行时才能确定类型，请启用 `dynamic-schema` 并用值构建模式。例如，启动时可以根据数据库元数据生成 GraphQL 字段。
 
-`Query.books` 先检查页大小，再构造列表。每个 `FieldValue::owned_any` 都把一本 `Book` 传给 `title` 解析函数。用 `ctx.parent_value.try_downcast_ref::<Book>()?` 取得它的引用。
+`Query.books` 先检查页大小，再构造列表。每个 `FieldValue::owned_any` 都把一本 `Book` 传给 `title` Resolver。用 `ctx.parent_value.try_downcast_ref::<Book>()?` 取得它的引用。
 
 ```rust
 # extern crate graphql_turbo;

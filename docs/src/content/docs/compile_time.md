@@ -6,7 +6,7 @@ When your schema lives in its own crate, measure two builds separately. A clean 
 
 ## Asynchronous methods of another crate
 
-When a resolver awaits `store.user(id)`, rustc can generate code for the async method in the calling crate. Several callers in different crates can end up compiling the same body. The details depend on the compiler, the build profile and the method’s signature.
+When a resolver awaits `store.user(id)`, rustc can generate code for the async method in the calling crate. Several callers in different crates can end up compiling the same body. The details depend on the compiler, the build profile and the method's signature.
 
 For a large method, try forwarding to a public, non-generic `async fn` in the crate that owns the implementation. The surrounding module can stay private. This gives rustc a separate function to compile in that crate.
 
@@ -63,14 +63,14 @@ mod body {
 # fn main() {}
 ```
 
-The same pattern works for `Guard::check` and `Loader::load`. Here the functions in `body` are `pub`. Another option is to return a `BoxFuture` when the allocation is acceptable. The GraphQL macros already expose resolvers through function pointers when you merge objects across crates.
+Keep the functions in `body` public even though the module is private. With rustc 1.97.1 in a debug build, making the helper `pub(super)` moved code generation for the async body back into the calling crate. The same forwarding pattern applies to `Guard::check` and `Loader::load`. Another option is to return a `BoxFuture` when the allocation is acceptable. The GraphQL macros already expose resolvers through function pointers when you merge objects across crates.
 
-Measure the cases that match your project.
+The benefit depends on which crates Cargo rebuilds. Measure these cases separately.
 
-- **Editing the schema only.** Check how much work stays in the unchanged dependency.
-- **Several callers.** Include integration tests and other crates that await the same method.
-- **A clean build.** Moving a body used by one caller can change build order without reducing total work.
-- **Editing the dependency.** Include the cost of rebuilding downstream crates.
+- **Only the schema changes.** The dependency keeps the compiled body. Rebuilding the schema can take less work because it only needs the call.
+- **Several crates await the same method.** Compiling the body once in the dependency can avoid one copy per additional caller crate, even on a clean build. Include integration test crates in this count.
+- **A clean build with one caller crate.** The body still compiles once. Moving it changes the build order, so elapsed time can go either way.
+- **The dependency changes.** Cargo may rebuild both the dependency and its callers. Moving the body alone gives no reason to expect a shorter rebuild.
 
 ## A program that exports the schema
 
@@ -117,7 +117,9 @@ in the build, allow it in the crate of the schema:
 
 ## A build from nothing
 
-Run `cargo tree --locked -e normal,build` in the consuming project to see the dependencies for its target and enabled features. The [README](https://github.com/scryer-media/graphql-turbo#crate-features) lists feature options. On macOS, run this command in the repository to measure compiler instructions by feature set.
+With the repository's lockfile and default features on `aarch64-apple-darwin`, the dependency tree contains 32 distinct packages including `graphql-turbo`. Run `cargo tree --locked -p graphql-turbo -e normal,build` to inspect the tree for your target. Count each package and version once, even if it appears under several parents.
+
+The [README](https://github.com/scryer-media/graphql-turbo#crate-features) lists feature options. On macOS, run this command in the repository to measure compiler instructions by feature set.
 
 ```shell
 cargo xtask compile-bench features

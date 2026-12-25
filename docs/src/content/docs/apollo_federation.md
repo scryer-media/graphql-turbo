@@ -2,7 +2,7 @@
 title: Apollo Federation
 ---
 
-[Apollo Federation](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/federation) composes multiple schemas (subgraphs) into one schema (the supergraph). Clients send one operation to a router. The router plans the work across subgraphs and combines their results. This chapter shows how to implement a subgraph.
+[Apollo Federation](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/federation) composes multiple schemas (subgraphs) into one schema (the supergraph). Clients send one operation to a router. The router plans the work across subgraphs and combines their results. This page shows how to implement a subgraph.
 
 ## Enabling federation support
 

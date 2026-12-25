@@ -25,7 +25,6 @@ graphql-turbo = { version = "8.0.0", features = ["dataloader", "tokio", "graphiq
 | `resolvers` | All that executes a request. On by default. A build without it [only writes the schema](sdl_export.md#a-build-without-the-resolvers). |
 | `dynamic-schema` | [Schemas that are built at run time](dynamic_schema.md). |
 | `dataloader` | [DataLoader](dataloader.md). |
-
 | `tokio` | Provides `TokioSpawner` and `TokioTimer` for a Tokio-backed loader. Enable `dataloader` separately. |
 | `regex` | The [validator](input_value_validators.md) `regex`. |
 

@@ -2,7 +2,7 @@
 title: 测试
 ---
 
-用 `schema.execute` 直接测试解析函数，无需启动 HTTP 服务器。第一个请求同时提供变量和请求数据。第二个请求省略了必填参数 `name`，因此校验失败。
+用 `schema.execute` 直接测试 Resolver，无需启动 HTTP 服务器。第一个请求同时提供变量和请求数据。第二个请求省略了必填参数 `name`，因此校验失败。
 
 ```rust
 # extern crate graphql_turbo;

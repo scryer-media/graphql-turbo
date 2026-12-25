@@ -28,7 +28,7 @@ WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum
 
 收到 `connection_ack` 后再订阅。服务端用一条 `next` 消息发送每个结果。流结束时，`complete` 只结束这个操作。同一连接可以承载其他操作，每个操作使用不同的 ID。客户端也可以发送 `complete` 提前停止操作。
 
-`on_connection_init` 接收客户端的初始化数据。解析函数通过 `Context::data` 读取回调返回的连接数据。初始化失败时连接结束。若令牌在订阅期间到期，应用需要自行处理过期逻辑。
+`on_connection_init` 接收客户端的初始化数据。Resolver 通过 `Context::data` 读取回调返回的连接数据。初始化失败时连接结束。服务端不会在每次事件到来时重新检查令牌。如果访问权限取决于该令牌，请在令牌到期时结束 Resolver 返回的流。
 
 `graphql-transport-ws` 的客户端发送 `ping` 时会调用 `on_ping`，它返回的是 `pong` 的内容。
 

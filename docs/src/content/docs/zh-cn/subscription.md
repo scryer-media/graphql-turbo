@@ -2,7 +2,7 @@
 title: 订阅
 ---
 
-订阅解析函数返回一个 [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html) 或包含流的 `Result`。流中的每一项都按客户端的选择生成一个响应。用参数指定订阅哪些事件。
+订阅 Resolver 返回一个 [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html) 或包含流的 `Result`。流中的每一项都按客户端的选择生成一个响应。用参数指定订阅哪些事件。
 
 首次计时立即触发，之后每秒触发一次。每次给计数器加上 `step`。结果超出 `i32` 范围时停在相应的边界值。
 
@@ -31,7 +31,7 @@ impl Subscription {
 
 ## 错误
 
-源流产生 `Err` 时，服务端发送一次错误响应并结束[事件流](https://spec.graphql.org/September2025/#sec-Source-Stream)。若在解析某个事件的字段时出错，只有这次响应包含错误，后续事件仍可到达。
+[源流](https://spec.graphql.org/September2025/#sec-Source-Stream)产生 `Err` 时，服务端发送一次错误响应并结束订阅。若在解析某个事件的字段时出错，只有这次响应包含错误，后续事件仍可到达。
 
 对于不应结束订阅的失败，请返回以值的形式包含它的类型，例如联合：
 

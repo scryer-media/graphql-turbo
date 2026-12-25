@@ -34,7 +34,7 @@ Running this example returns `{"data":{"add":3}}`. The client chooses the field 
 - [Choose Rust types for your schema](typesystem.md) and [test a query](testing.md).
 - [Port an existing async-graphql server](migrating_from_async_graphql.md).
 
-It follows the [specification of September 2025](https://spec.graphql.org/September2025/). There are queries, mutations and subscriptions, [uploads](query_and_mutation.md#file-uploads), [persisted queries](persisted_queries.md), a [DataLoader](dataloader.md), [Apollo Federation](apollo_federation.md) and [schemas that are built at run time](dynamic_schema.md). The servers it works with out of the box are [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md).
+`graphql-turbo` follows the [specification of September 2025](https://spec.graphql.org/September2025/). There are queries, mutations and subscriptions, [uploads](query_and_mutation.md#file-uploads), [persisted queries](persisted_queries.md), a [DataLoader](dataloader.md), [Apollo Federation](apollo_federation.md) and [schemas that are built at run time](dynamic_schema.md). The servers it works with out of the box are [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md).
 
 ## Where it comes from
 

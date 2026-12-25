@@ -8,19 +8,37 @@ title: 运行时间
 
 ```rust
 # extern crate graphql_turbo;
-# use graphql_turbo::*;
-# struct Query;
-# #[Object]
-# impl Query { async fn version(&self) -> &str { "1.0" } }
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    fn item(&self, id: i32) -> String {
+        format!("Item {id}")
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .document_cache(DocumentCacheOptions::default())
     .finish()
     .unwrap();
+
+let query = "query Item($id: Int!) { item(id: $id) }";
+for (id, expected) in [(5, "Item 5"), (8, "Item 8")] {
+    let request = Request::new(query)
+        .variables(Variables::from_value(value!({ "id": id })));
+    let response = schema.execute(request).await.into_result().unwrap();
+    assert_eq!(response.data, value!({ "item": expected }));
+}
+# }
 ```
 
 默认缓存最多容纳 1,024 份文档，总大小不超过 32 MiB。文本超过 128 KiB 或单项占用超过总预算八分之一时不会缓存。可以用 `DocumentCacheOptions` 调整限制并设置过期时间。
 
-例如，把 `$id` 从 `5` 改为 `8` 时可以复用缓存的文档和计划。模式仍会检查新的输入，并运行解析函数获取第 `8` 项。
+两次请求的查询文本相同，因此第二次可以复用已缓存的文档和计划。模式仍会检查 `$id` 的新值，并用 `8` 调用 `item`。
 
 文档缓存不保存响应数据。自动[持久化查询](persisted_queries.md)会启用这个缓存，并允许客户端用哈希代替查询文本。HTTP 响应缓存见[缓存控制](cache_control.md)。
 

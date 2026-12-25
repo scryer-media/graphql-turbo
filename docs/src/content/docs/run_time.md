@@ -8,19 +8,37 @@ By default, the schema parses, validates and plans documents for each request. E
 
 ```rust
 # extern crate graphql_turbo;
-# use graphql_turbo::*;
-# struct Query;
-# #[Object]
-# impl Query { async fn version(&self) -> &str { "1.0" } }
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    fn item(&self, id: i32) -> String {
+        format!("Item {id}")
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .document_cache(DocumentCacheOptions::default())
     .finish()
     .unwrap();
+
+let query = "query Item($id: Int!) { item(id: $id) }";
+for (id, expected) in [(5, "Item 5"), (8, "Item 8")] {
+    let request = Request::new(query)
+        .variables(Variables::from_value(value!({ "id": id })));
+    let response = schema.execute(request).await.into_result().unwrap();
+    assert_eq!(response.data, value!({ "item": expected }));
+}
+# }
 ```
 
 The default cache holds up to 1,024 documents or 32 MiB, whichever limit it reaches first. It skips texts larger than 128 KiB and entries larger than one eighth of the memory budget. `DocumentCacheOptions` lets you change the limits and set an expiry time.
 
-For example, changing `$id` from `5` to `8` can reuse a cached document and plan. The schema still checks the new input and runs the resolvers for item `8`.
+Both requests use the same query text. The second can reuse the cached document and plan. The schema still checks the new value of `$id` and calls `item` with `8`.
 
 The document cache stores no response data. Automatic [persisted queries](persisted_queries.md) enable this cache and let clients send a hash in place of the query text. For HTTP response caching, see [Cache control](cache_control.md).
 

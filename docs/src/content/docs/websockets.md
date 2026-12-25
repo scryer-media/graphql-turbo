@@ -28,7 +28,7 @@ The client names the protocol in the header `Sec-WebSocket-Protocol`:
 
 Wait for `connection_ack` before subscribing. The server sends a `next` message for each result. When the stream ends, `complete` ends that operation. The connection can carry other operations, each with its own ID. A client can send `complete` to stop an operation early.
 
-`on_connection_init` receives the client’s initialization payload. Resolvers can read the returned connection data through `Context::data`. An initialization error ends the connection. If a token expires during a subscription, the application must enforce expiry itself.
+`on_connection_init` receives the client's initialization payload. Resolvers can read the returned connection data through `Context::data`. An initialization error ends the connection. The server does not recheck the token on each event. If access depends on that token, end the resolver's stream when the token expires.
 
 `on_ping` is called when a client of `graphql-transport-ws` sends a `ping`, and what it returns is the payload of the `pong`.
 

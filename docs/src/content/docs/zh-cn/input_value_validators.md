@@ -2,7 +2,7 @@
 title: 输入值校验器
 ---
 
-校验器在解析函数主体运行前检查参数或 `InputObject` 字段。校验失败会产生字段错误。要限制哪些用户可以调用字段，请使用[守卫](field_guard.md)。
+校验器在 Resolver 主体运行前检查参数或 `InputObject` 字段。校验失败会产生字段错误。要限制哪些用户可以调用字段，请使用[守卫](field_guard.md)。
 
 - **maximum=N** 指定数字不能大于`N`
 - **minimum=N** 指定数字不能小于`N`

@@ -2,7 +2,7 @@
 title: Schema
 ---
 
-Build the schema once at startup. Pass the root objects to `Schema::build`, configure the builder and call `finish()`. Use `EmptyMutation` and `EmptySubscription` for roots you don’t expose. Invalid schemas, such as two types with the same name or an incomplete interface implementation, return `SchemaError`.
+Build the schema once at startup. Pass the root objects to `Schema::build`, configure the builder and call `finish()`. Use `EmptyMutation` and `EmptySubscription` for roots you don't expose. Invalid schemas, such as two types with the same name or an incomplete interface implementation, return `SchemaError`.
 
 ```rust
 # extern crate graphql_turbo;
@@ -27,7 +27,7 @@ Use `Schema::new` for the default settings. Cloning the schema shares the built 
 
 ## Which types are in it
 
-The builder follows type references from the operation roots. For example, returning a concrete object doesn’t automatically register every interface it implements. Use `register_output_type` or `register_input_type` for otherwise unreachable types. See [registering an interface](define_interface.md#register-the-interface-manually).
+The builder follows type references from the operation roots. For example, returning a concrete object doesn't automatically register every interface it implements. Use `register_output_type` or `register_input_type` for otherwise unreachable types. See [registering an interface](define_interface.md#register-the-interface-manually).
 
 ## Integers
 

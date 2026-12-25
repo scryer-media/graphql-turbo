@@ -2,9 +2,9 @@
 title: Limits
 ---
 
-A small request can trigger many database calls or a large response. Pick a limit based on the work you want to bound. Use the [error code](error_codes.md) to identify which check failed.
+A small request can trigger many database calls or a large response. For a document limit violation, `extensions.code` identifies the [failed check](error_codes.md) and `extensions.limit` gives the configured maximum. When available, `extensions.actual` gives the measured value.
 
-Use `RequestOptions` to bound incoming HTTP data and `SchemaBuilder` to bound work during validation and execution. A response limit cannot undo a mutation that has already written data.
+Use `RequestOptions` to bound incoming HTTP data and `SchemaBuilder` to limit work during validation and execution. The schema checks document limits before any resolver runs. A response limit can stop execution later, after a mutation has already written data. Those writes remain in effect.
 
 ## The schema
 

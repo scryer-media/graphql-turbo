@@ -57,7 +57,7 @@ assert!(sdl.contains("    version: String!"));
 
 ## 不带 Resolver 的构建
 
-只导出 SDL 的程序可以关闭默认的 `resolvers` 特性。宏会省略解析函数实现、守卫、校验器和复杂度计算，同时保留模式的描述和签名。这种构建无法执行操作。
+只导出 SDL 的程序可以关闭默认的 `resolvers` 特性。宏会省略 Resolver 实现、守卫、校验器和复杂度计算，同时保留模式的描述和签名。这种构建无法执行操作。
 
 为你的 crate 添加一个同名的特性，并把只有 Resolver 使用的内容放在它之下：
 

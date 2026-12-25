@@ -2,9 +2,9 @@
 title: 限制
 ---
 
-小请求也可能触发大量数据库调用或生成很大的响应。根据要限制的开销选择配置项，用[错误码](error_codes.md)定位失败的检查。
+小请求也可能触发大量数据库调用或生成很大的响应。文档超限时，`extensions.code` 标识[未通过的检查](error_codes.md)，`extensions.limit` 给出配置的上限。如果能确定实际值，`extensions.actual` 会给出该值。
 
-用 `RequestOptions` 限制传入的 HTTP 数据，用 `SchemaBuilder` 限制校验和执行阶段的工作量。响应超限不会撤销变更已经写入的数据。
+用 `RequestOptions` 限制传入的 HTTP 数据，用 `SchemaBuilder` 限制校验和执行阶段的工作量。模式会在运行任何 Resolver 之前检查文档限制。响应超限可能在变更已写入数据后才中止执行，已完成的写入仍然有效。
 
 ## 模式
 

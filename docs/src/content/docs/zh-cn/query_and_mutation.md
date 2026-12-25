@@ -2,6 +2,8 @@
 title: 查询和变更
 ---
 
+如果一个字段依赖另一个字段的写入结果，请把它们放在同一个变更操作的顶层。操作类型决定了服务端如何安排这些字段的执行顺序。
+
 <figure class="diagram">
 <figcaption>同一操作中的执行顺序</figcaption>
 <div class="pair">
@@ -12,7 +14,7 @@ title: 查询和变更
 
 ## 查询根对象
 
-查询根对象的定义方式与其他对象相同。解析函数不应依赖客户端列出字段的顺序。
+查询根对象的定义方式与其他对象相同。Resolver 不应依赖客户端列出字段的顺序。
 
 ```rust
 # extern crate graphql_turbo;
@@ -60,7 +62,7 @@ impl Mutation {
 
 ## 由借用数据的 future 组成的流
 
-解析函数可以借用 `&self` 和参数中的数据，并在 `.await` 前后一直持有：例如 `Vec<&str>`，或捕获它的闭包。Rust 编译器对其中一种写法有限制，错误为 ``implementation of `FnOnce` is not general enough``：对元素为借用的流使用 `map`，之后再使用 `buffered` 或 `buffer_unordered`。任何 future 必须是 `Send` 的 `async fn` 都是如此，解析函数的 future 也必须是 `Send`。
+Resolver 可以借用 `&self` 和参数中的数据，并在 `.await` 前后一直持有：例如 `Vec<&str>`，或捕获它的闭包。Rust 编译器对其中一种写法有限制，错误为 ``implementation of `FnOnce` is not general enough``：对元素为借用的流使用 `map`，之后再使用 `buffered` 或 `buffer_unordered`。任何 future 必须是 `Send` 的 `async fn` 都是如此，Resolver 的 future 也必须是 `Send`。
 
 ```rust,compile_fail
 # extern crate graphql_turbo;

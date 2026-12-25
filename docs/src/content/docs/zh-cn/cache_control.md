@@ -6,7 +6,7 @@ title: 缓存控制
 
 - `max_age` 是秒数，以响应中最小的为准。
 - `private` 用于属于一个用户的值。只要有一个这样的字段，整个响应就是 `private`。没有它时，值是 `public`。
-- `no_cache` 允许存储，但复用前必须重新验证。`no-store` 禁止存储。
+- `no_cache` 允许存储，但复用前必须重新验证。
 
 可以给整个对象设置策略，也可以单独设置字段。用 `Response::cache_control` 查看合并后的策略，用 `CacheControl::value()` 获取响应头文本。
 
@@ -103,7 +103,7 @@ let options = RequestOptions::default().conditional_get(true);
 
 哈希使用随机种子，服务端每次启动时都不同，此后客户端会重新获得一次完整的响应。位于同一个缓存或负载均衡器之后的多个服务端必须使用相同的种子，否则一个服务端的标签对其他服务端没有意义：`RequestOptions::etag_seed` 设置一个由你随机选择且不公开的数字。
 
-服务端仍会执行查询并计算结果的哈希。304 响应可以节省带宽。如果解析函数已经知道整个响应的版本，可以自行设置标签，跳过哈希计算。
+服务端仍会执行查询并计算结果的哈希。304 响应可以节省带宽。如果 Resolver 已经知道整个响应的版本，可以自行设置标签，跳过哈希计算。
 
 ```rust
 # extern crate graphql_turbo;

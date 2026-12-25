@@ -2,6 +2,8 @@
 title: Query and Mutation
 ---
 
+If one field depends on a write from another, put both at the top level of a single mutation. The operation type determines how the server schedules those fields.
+
 <figure class="diagram">
 <figcaption>Execution order within one operation</figcaption>
 <div class="pair">

@@ -14,7 +14,9 @@ The [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md
 
 For `GET`, percent-encode the parameters you use. Pass `query` and `operationName` as strings and encode `variables` and `extensions` as JSON. A mutation over `GET` returns 405. An unsupported request content type returns 415.
 
-By default, the preflight check accepts a nonempty `x-graphql-turbo-preflight` or `apollo-require-preflight` header. Cross-origin browser requests with these custom headers require CORS permission. The header itself does not authenticate the caller. A failed preflight check returns 400.
+A cross-origin HTML form can submit a request with the user's cookies when browser policy permits. It cannot set a custom header. Requiring one helps prevent [cross-site request forgery](https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF) because a browser needs CORS permission to send it across origins. Allow only trusted origins to send credentialed requests.
+
+By default, the integrations accept a nonempty `x-graphql-turbo-preflight` or `apollo-require-preflight` header. A failed check returns 400. The header does not authenticate the caller.
 
 `also_preflight_headers` adds a header that your clients send already, and `only_preflight_headers` replaces the two. `preflight_check(false)` turns the check off: a server that knows its users by cookies needs another protection then.
 
@@ -47,7 +49,7 @@ A completed operation returns 200 even if some fields failed. Check `errors` in 
 | 405, 406, 415 | The method, the `Accept` header, the content type or the compression of the request is not supported. |
 | 413 | The JSON or a file is larger than its limit. |
 
-For GraphQL errors, inspect `errors[].extensions.code`. [Error codes](error_codes.md) lists the status for each library error.
+When either integration rejects a request, the response body is still a GraphQL error response. Read `errors[].extensions.code` even on a non-200 status. [Error codes](error_codes.md) lists the status for each library error.
 
 `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` have status 200 as well: they are no failure, but tell the client to send the query.
 

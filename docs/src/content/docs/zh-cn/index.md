@@ -34,7 +34,7 @@ assert_eq!(response.data, value!({ "add": 3 }));
 - [为模式选择 Rust 类型](typesystem.md)，然后[测试查询](testing.md)。
 - [迁移现有的 async-graphql 服务](migrating_from_async_graphql.md)。
 
-它遵循 [2025 年 9 月的规范](https://spec.graphql.org/September2025/)，支持查询、变更和订阅、[上传](query_and_mutation.md#文件上传)、[持久化查询](persisted_queries.md)、[DataLoader](dataloader.md)、[Apollo Federation](apollo_federation.md)，以及[在运行时创建的模式](dynamic_schema.md)。它直接支持的服务器是 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md)。
+`graphql-turbo` 遵循 [2025 年 9 月的规范](https://spec.graphql.org/September2025/)，支持查询、变更和订阅、[上传](query_and_mutation.md#文件上传)、[持久化查询](persisted_queries.md)、[DataLoader](dataloader.md)、[Apollo Federation](apollo_federation.md)，以及[在运行时创建的模式](dynamic_schema.md)。它直接支持的服务器是 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md)。
 
 ## 来源
 

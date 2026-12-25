@@ -14,7 +14,9 @@ title: HTTP 请求
 
 发送 `GET` 请求时，请对所用参数进行百分号编码。`query` 和 `operationName` 使用字符串，`variables` 和 `extensions` 先编码为 JSON。通过 `GET` 提交变更会返回 405。请求内容类型不受支持时返回 415。
 
-默认的预检检查接受非空的 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 请求头。浏览器跨源发送这些自定义请求头需要 CORS 许可。请求头本身不能证明调用方的身份。预检检查未通过时返回 400。
+在浏览器策略允许的情况下，跨源 HTML 表单可以携带用户的 Cookie 提交请求，但无法设置自定义请求头。浏览器跨源发送自定义请求头需要 CORS 许可，因此要求这类请求头有助于防止[跨站请求伪造](https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF)。应只允许受信任的来源发送携带凭据的请求。
+
+默认情况下，集成接受非空的 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 请求头。检查失败时返回 400。请求头本身不能证明调用方的身份。
 
 `also_preflight_headers` 添加一个你的客户端已经在发送的头，`only_preflight_headers` 替换这两个头。`preflight_check(false)` 关闭这项检查：通过 cookie 识别用户的服务端这时需要其他保护。
 
@@ -47,7 +49,7 @@ let options = RequestOptions::default()
 | 405、406、415 | 不支持请求的方法、`Accept` 头、内容类型或压缩方式。 |
 | 413 | JSON 或某个文件超过了限制。 |
 
-发生 GraphQL 错误时，查看 `errors[].extensions.code`。[错误码](error_codes.md)列出了各项库错误的状态码。
+集成拒绝请求时，响应体仍是 GraphQL 错误响应。即使状态码不是 200，也请读取 `errors[].extensions.code`。[错误码](error_codes.md)列出了各项库错误的状态码。
 
 `PERSISTED_QUERY_NOT_FOUND` 和 `PERSISTED_QUERY_NOT_SUPPORTED` 的状态也是 200：它们不是失败，而是告诉客户端发送查询。
 

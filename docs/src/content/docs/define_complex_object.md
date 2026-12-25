@@ -2,7 +2,7 @@
 title: Object
 ---
 
-Use `#[Object]` on an `impl` block when you need to compute a field or load it from another source. The method that supplies a field’s value is its **resolver**.
+Use `#[Object]` on an `impl` block when you need to compute a field or load it from another source. The method that supplies a field's value is its **resolver**.
 
 - It is `async`, or an ordinary `fn` if there is nothing to wait for.
 - The first parameter is `&self`. A `&Context` may come after it, and then the arguments of the field.
