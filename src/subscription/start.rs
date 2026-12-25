@@ -16,7 +16,7 @@ use futures_util::{
 use super::SubscriptionType;
 use crate::{
     Context, Error, OutputType, Response, ServerError,
-    resolver_utils::{Assured, Output, Returned, Sent},
+    resolver_utils::{Assured, AssuredThen, Output, Returned, Sent},
 };
 
 pub(super) type Messages<'a> = Pin<Box<dyn Stream<Item = Message<'a>> + Send + 'a>>;
@@ -77,37 +77,36 @@ where
 
 /// The resolver returns a stream.
 #[doc(hidden)]
-pub fn subscribe<'a, S, F>((future_is, stream_is): (Sent<F>, Sent<S>), future: F) -> Subscribed<'a>
+pub fn subscribe<'a, S, F>(both_are: (Sent<F>, Sent<S>), future: F) -> Subscribed<'a>
 where
     S: Stream + 'a,
     S::Item: OutputType + 'a,
     F: Future<Output = S> + 'a,
 {
-    let future = Assured::new(future, future_is);
-    Subscribed(Start::Later(Box::pin(async move {
-        Ok(messages(Assured::new(future.await, stream_is)))
-    })))
+    Subscribed(Start::Later(Box::into_pin(Box::new(AssuredThen::new(
+        future,
+        both_are,
+        |stream, stream_is| Ok(messages(Assured::new(stream, stream_is))),
+    )))))
 }
 
 /// The resolver returns a stream or an error.
 #[doc(hidden)]
-pub fn try_subscribe<'a, S, E, F>(
-    (future_is, stream_is): (Sent<F>, Sent<S>),
-    future: F,
-) -> Subscribed<'a>
+pub fn try_subscribe<'a, S, E, F>(both_are: (Sent<F>, Sent<S>), future: F) -> Subscribed<'a>
 where
     S: Stream + 'a,
     S::Item: OutputType + 'a,
     E: Into<Error>,
     F: Future<Output = Result<S, E>> + 'a,
 {
-    let future = Assured::new(future, future_is);
-    Subscribed(Start::Later(Box::pin(async move {
-        match future.await {
+    Subscribed(Start::Later(Box::into_pin(Box::new(AssuredThen::new(
+        future,
+        both_are,
+        |result: Result<S, E>, stream_is| match result {
             Ok(stream) => Ok(messages(Assured::new(stream, stream_is))),
             Err(err) => Err(err.into()),
-        }
-    })))
+        },
+    )))))
 }
 
 /// What a request for a stream comes to, once it has been read and checked.

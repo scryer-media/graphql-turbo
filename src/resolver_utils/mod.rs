@@ -73,7 +73,7 @@ pub use pinned::{later, try_later};
 pub(crate) use plan::WriteScope;
 pub use scalar::*;
 #[doc(hidden)]
-pub(crate) use sent::Assured;
+pub(crate) use sent::{Assured, AssuredThen};
 #[doc(hidden)]
 pub use sent::{
     Sent, sent, sent_1, sent_2, sent_3, sent_4, sent_5, sent_6, sent_7, sent_8, sent_9, sent_10,

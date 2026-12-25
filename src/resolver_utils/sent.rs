@@ -26,6 +26,14 @@ use futures_util::stream::Stream;
 /// supertype, as one with another lifetime need not be `Send` too.
 pub struct Sent<T>(PhantomData<fn(T) -> T>);
 
+impl<T> Clone for Sent<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Sent<T> {}
+
 /// Proves that `T` is `Send`.
 #[must_use]
 pub const fn sent<T: Send>(_: PhantomData<T>) -> Sent<T> {
@@ -80,25 +88,16 @@ macro_rules! __prove_send {
     )*};
 }
 
-/// A future or a stream that is `Send`, where the compiler does not see that.
+/// A stream that is `Send`, where the compiler does not see that.
 #[repr(transparent)]
-pub(crate) struct Assured<F>(F);
+pub(crate) struct Assured<S>(S);
 
-// SAFETY: one is only made with a `Sent<F>`, so `F` is `Send`.
-unsafe impl<F> Send for Assured<F> {}
+// SAFETY: one is only made with a `Sent<S>`, so `S` is `Send`.
+unsafe impl<S> Send for Assured<S> {}
 
-impl<F> Assured<F> {
-    pub(crate) const fn new(future: F, _: Sent<F>) -> Self {
-        Self(future)
-    }
-}
-
-impl<F: Future> Future for Assured<F> {
-    type Output = F::Output;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
-        // SAFETY: the future is pinned as this is, which only gives it out like that.
-        unsafe { self.map_unchecked_mut(|it| &mut it.0) }.poll(cx)
+impl<S> Assured<S> {
+    pub(crate) const fn new(stream: S, _: Sent<S>) -> Self {
+        Self(stream)
     }
 }
 
@@ -106,12 +105,48 @@ impl<S: Stream> Stream for Assured<S> {
     type Item = S::Item;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
-        // SAFETY: as for a future.
+        // SAFETY: the stream is pinned as this is, which only gives it out like that.
         unsafe { self.map_unchecked_mut(|it| &mut it.0) }.poll_next(cx)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
         self.0.size_hint()
+    }
+}
+
+/// A future that is `Send`, where the compiler does not see that, and what to make of its
+/// output. As an `async` block around the future it would be a state machine of its own.
+pub(crate) struct AssuredThen<F: Future, S, R> {
+    future: F,
+    then: fn(F::Output, Sent<S>) -> R,
+    is: Sent<S>,
+}
+
+// SAFETY: one is only made with a `Sent<F>`, so `F` is `Send`. The others hold nothing.
+unsafe impl<F: Future, S, R> Send for AssuredThen<F, S, R> {}
+
+impl<F: Future, S, R> AssuredThen<F, S, R> {
+    pub(crate) const fn new(
+        future: F,
+        (_, is): (Sent<F>, Sent<S>),
+        then: fn(F::Output, Sent<S>) -> R,
+    ) -> Self {
+        Self { future, then, is }
+    }
+}
+
+impl<F: Future, S, R> Future for AssuredThen<F, S, R> {
+    type Output = R;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
+        // SAFETY: nothing is moved out of it.
+        let this = unsafe { self.get_unchecked_mut() };
+        // SAFETY: the future is pinned as this is, which only gives it out like that.
+        let future = unsafe { Pin::new_unchecked(&mut this.future) };
+        match future.poll(cx) {
+            Poll::Ready(output) => Poll::Ready((this.then)(output, this.is)),
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 
@@ -411,7 +446,7 @@ mod tests {
             *held
         };
         let is = of(&future);
-        let mut future = Box::pin(Assured::new(future, is));
+        let mut future = Box::pin(AssuredThen::new(future, (is, of(&())), |it, _| it));
         let mut cx = Context::from_waker(Waker::noop());
         assert_eq!(future.as_mut().poll(&mut cx), Poll::Ready(5));
 
@@ -421,7 +456,7 @@ mod tests {
             drop(held);
         };
         let is = of(&waits);
-        let mut waits = Box::pin(Assured::new(waits, is));
+        let mut waits = Box::pin(AssuredThen::new(waits, (is, of(&())), |it, _| it));
         assert!(waits.as_mut().poll(&mut cx).is_pending());
         assert_eq!(Arc::strong_count(&shared), 2);
         drop(waits);
