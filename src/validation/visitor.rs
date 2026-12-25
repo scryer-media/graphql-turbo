@@ -19,6 +19,10 @@ pub struct VisitorContext<'a> {
     pub(crate) variables: Option<&'a Variables>,
     pub(crate) operation_name: Option<&'a str>,
     pub(crate) errors: Vec<RuleError>,
+    /// How many errors are kept. One more stops the visit.
+    pub(crate) max_errors: usize,
+    /// Whether there was one more.
+    stopped: bool,
     type_stack: Vec<Option<&'a registry::MetaType>>,
     input_type: Vec<Option<MetaTypeName<'a>>>,
     fragments: &'a IndexMap<Name, Positioned<FragmentDefinition>>,
@@ -49,6 +53,8 @@ impl<'a> VisitorContext<'a> {
             variables,
             operation_name,
             errors: Default::default(),
+            max_errors: super::MAX_ERRORS,
+            stopped: false,
             type_stack: Default::default(),
             input_type: Default::default(),
             fragments: &doc.fragments,
@@ -58,7 +64,7 @@ impl<'a> VisitorContext<'a> {
     }
 
     pub(crate) fn report_error<T: Into<String>>(&mut self, locations: Vec<Pos>, msg: T) {
-        self.errors.push(RuleError::new(locations, msg));
+        self.append_errors([RuleError::new(locations, msg)]);
     }
 
     pub(crate) fn report_coded_error<T: Into<String>>(
@@ -67,14 +73,26 @@ impl<'a> VisitorContext<'a> {
         locations: Vec<Pos>,
         msg: T,
     ) {
-        self.errors.push(RuleError {
+        self.append_errors([RuleError {
             code,
             ..RuleError::new(locations, msg)
-        });
+        }]);
     }
 
-    pub(crate) fn append_errors(&mut self, errors: Vec<RuleError>) {
-        self.errors.extend(errors);
+    pub(crate) fn append_errors(&mut self, errors: impl IntoIterator<Item = RuleError>) {
+        for error in errors {
+            if self.errors.len() >= self.max_errors {
+                self.stopped = true;
+                return;
+            }
+            self.errors.push(error);
+        }
+    }
+
+    /// Whether there are more errors than are kept, so that nothing else has to be
+    /// looked at.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped
     }
 
     pub(crate) fn with_type<F: FnMut(&mut VisitorContext<'a>)>(
@@ -378,7 +396,10 @@ where
 
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
         self.0.exit_document(ctx, doc);
-        self.1.exit_document(ctx, doc);
+        // Some rules do all of their work here.
+        if !ctx.is_stopped() {
+            self.1.exit_document(ctx, doc);
+        }
     }
 
     fn enter_operation_definition(
@@ -583,14 +604,22 @@ where
     }
 }
 
+/// Visits the document. The visit ends in the middle, without the rest of what
+/// would be entered and exited, once [`VisitorContext::is_stopped`].
 pub(crate) fn visit<'a, V: Visitor<'a>>(
     v: &mut V,
     ctx: &mut VisitorContext<'a>,
     doc: &'a ExecutableDocument,
 ) {
+    if ctx.is_stopped() {
+        return;
+    }
     v.enter_document(ctx, doc);
 
     for (name, fragment) in &doc.fragments {
+        if ctx.is_stopped() {
+            return;
+        }
         ctx.with_type(
             ctx.registry
                 .types
@@ -600,10 +629,15 @@ pub(crate) fn visit<'a, V: Visitor<'a>>(
     }
 
     for (name, operation) in doc.operations.iter() {
+        if ctx.is_stopped() {
+            return;
+        }
         visit_operation_definition(v, ctx, name, operation);
     }
 
-    v.exit_document(ctx, doc);
+    if !ctx.is_stopped() {
+        v.exit_document(ctx, doc);
+    }
 }
 
 fn visit_operation_definition<'a, V: Visitor<'a>>(
@@ -643,6 +677,9 @@ fn visit_selection_set<'a, V: Visitor<'a>>(
     if !selection_set.node.items.is_empty() {
         v.enter_selection_set(ctx, selection_set);
         for selection in &selection_set.node.items {
+            if ctx.is_stopped() {
+                return;
+            }
             visit_selection(v, ctx, selection);
         }
         v.exit_selection_set(ctx, selection_set);
@@ -710,6 +747,9 @@ fn visit_field<'a, V: Visitor<'a>>(
     v.enter_field(ctx, field);
 
     for (name, value) in &field.node.arguments {
+        if ctx.is_stopped() {
+            return;
+        }
         v.enter_argument(ctx, name, value);
         let expected_ty = ctx
             .parent_type()
@@ -734,6 +774,9 @@ fn visit_input_value<'a, V: Visitor<'a>>(
     expected_ty: Option<MetaTypeName<'a>>,
     value: &'a Value,
 ) {
+    if ctx.is_stopped() {
+        return;
+    }
     v.enter_input_value(ctx, pos, &expected_ty, value);
 
     match value {
@@ -788,6 +831,9 @@ fn visit_variable_definitions<'a, V: Visitor<'a>>(
     variable_definitions: &'a [Positioned<VariableDefinition>],
 ) {
     for d in variable_definitions {
+        if ctx.is_stopped() {
+            return;
+        }
         v.enter_variable_definition(ctx, d);
         v.exit_variable_definition(ctx, d);
     }
@@ -799,11 +845,17 @@ fn visit_directives<'a, V: Visitor<'a>>(
     directives: &'a [Positioned<Directive>],
 ) {
     for d in directives {
+        if ctx.is_stopped() {
+            return;
+        }
         v.enter_directive(ctx, d);
 
         let schema_directive = ctx.registry.directives.get(d.node.name.node.as_str());
 
         for (name, value) in &d.node.arguments {
+            if ctx.is_stopped() {
+                return;
+            }
             v.enter_argument(ctx, name, value);
             let expected_ty = schema_directive
                 .and_then(|schema_directive| schema_directive.args.get(&*name.node))

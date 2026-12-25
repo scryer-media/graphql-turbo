@@ -299,6 +299,61 @@ async fn limits_tell_what_they_are() {
 }
 
 #[tokio::test]
+async fn validation_stops_at_a_number_of_errors() {
+    let query = |errors: usize| {
+        let fields: Vec<_> = (0..errors).map(|n| format!("missing{n}")).collect();
+        format!("{{ {} }}", fields.join(" "))
+    };
+    let check = |response: Response, limit: usize| {
+        assert_eq!(response.http_status(), 422);
+        assert_eq!(response.errors.len(), limit + 1);
+        let (last, others) = response.errors.split_last().unwrap();
+        for err in others {
+            assert_eq!(err.code, Some(ErrorCode::ValidationFailed));
+        }
+        assert_eq!(last.code, Some(ErrorCode::TooManyValidationErrors));
+        assert_eq!(
+            serde_json::to_value(last).unwrap()["extensions"],
+            json!({"code": "TOO_MANY_VALIDATION_ERRORS", "limit": limit})
+        );
+    };
+
+    let schema = build().finish();
+    let response = schema.execute(query(100)).await;
+    assert_eq!(response.errors.len(), 100);
+    for err in &response.errors {
+        assert_eq!(err.code, Some(ErrorCode::ValidationFailed));
+    }
+    check(schema.execute(query(101)).await, 100);
+    check(schema.execute(query(5000)).await, 100);
+    // Those come first, whatever a part of the document costs.
+    let schema = build().limit_validation_errors(3).limit_complexity(1);
+    check(schema.finish().execute(query(5000)).await, 3);
+    let schema = build().limit_validation_errors(usize::MAX).finish();
+    assert_eq!(schema.execute(query(5000)).await.errors.len(), 5000);
+}
+
+#[cfg(feature = "dynamic-schema")]
+#[tokio::test]
+async fn validation_of_a_dynamic_schema_stops_as_well() {
+    use graphql_turbo::dynamic;
+
+    let build = || {
+        let field = dynamic::Field::new("value", dynamic::TypeRef::named("Int"), |_| {
+            dynamic::FieldFuture::new(async { Ok(Some(Value::from(1))) })
+        });
+        dynamic::Schema::build("Query", None, None)
+            .register(dynamic::Object::new("Query").field(field))
+    };
+    let query = format!("{{ {} }}", "missing ".repeat(200));
+    for (schema, limit) in [(build(), 100), (build().limit_validation_errors(2), 2)] {
+        let errors = schema.finish().unwrap().execute(&*query).await.errors;
+        assert_eq!(errors.len(), limit + 1);
+        assert_eq!(errors[limit].code, Some(ErrorCode::TooManyValidationErrors));
+    }
+}
+
+#[tokio::test]
 async fn code_can_be_read_back() {
     let schema = build().finish();
     let response = schema.execute("{ missing }").await;

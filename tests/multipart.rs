@@ -177,6 +177,62 @@ async fn test_file_limits() {
     ));
 }
 
+#[test]
+fn test_default_limits() {
+    let options = RequestOptions::default();
+    assert_eq!(options.max_json_size, 16 << 20);
+    let options = options.multipart;
+    assert_eq!(options.max_file_size, Some(256 << 20));
+    assert_eq!(options.max_num_files, Some(64));
+    assert_eq!(options.max_upload_memory, Some(64 << 20));
+
+    let options = options
+        .max_file_size(None)
+        .max_num_files(None)
+        .max_upload_memory(None);
+    assert_eq!(options.max_file_size, None);
+    assert_eq!(options.max_num_files, None);
+    assert_eq!(options.max_upload_memory, None);
+}
+
+#[tokio::test]
+async fn test_default_number_of_files() {
+    let options = MultipartOptions::default;
+    assert!(receive(&list_of_files(64, 64), options()).await.is_ok());
+    let body = list_of_files(65, 65);
+    assert!(matches!(
+        receive(&body, options()).await,
+        Err(ParseRequestError::TooManyFiles(64))
+    ));
+    assert!(receive(&body, options().max_num_files(None)).await.is_ok());
+}
+
+/// Only files that are kept in memory have a limit together.
+#[tokio::test]
+async fn test_upload_memory() {
+    let body = list_of_files(3, 3);
+    let options = MultipartOptions::default;
+    let size = 3 * "file 0".len();
+    assert!(
+        receive(&body, options().max_upload_memory(size))
+            .await
+            .is_ok()
+    );
+    let past = receive(&body, options().max_upload_memory(size - 1)).await;
+    if cfg!(feature = "tempfile") {
+        assert!(past.is_ok());
+        return;
+    }
+    let refusal = http::RequestRefusal::from(past.unwrap_err());
+    let response = refusal.to_response().format(http::ResponseFormat::Json);
+    assert_eq!(response.http_status(), 413);
+    let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+    assert_eq!(
+        json["errors"][0]["extensions"],
+        serde_json::json!({ "code": "PAYLOAD_TOO_LARGE", "limit": size - 1 })
+    );
+}
+
 #[tokio::test]
 async fn test_batch_limits() {
     const BATCH: &str = r#"[{"query":"{a}"},{"query":"{a}"}]"#;
@@ -337,7 +393,8 @@ async fn test_open_files() {
     for files in [1, 2000] {
         let body = list_of_files(2000, files);
         let before = open();
-        let request = receive(&body, MultipartOptions::default()).await.unwrap();
+        let options = MultipartOptions::default().max_num_files(None);
+        let request = receive(&body, options).await.unwrap();
         let after = open();
         assert!(after < before + 50, "{files} files: {before} and {after}");
         drop(request);

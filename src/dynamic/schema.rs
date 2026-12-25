@@ -143,6 +143,17 @@ impl SchemaBuilder {
         self
     }
 
+    /// Set the maximum number of validation errors in a response. (default: 100)
+    ///
+    /// The validation stops at the next one, and an error with the code
+    /// [`ErrorCode::TooManyValidationErrors`](crate::ErrorCode::TooManyValidationErrors)
+    /// comes after the others.
+    #[must_use]
+    pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
+        self.checks.max_errors = max_errors;
+        self
+    }
+
     /// Set the validation mode, default is `ValidationMode::Strict`.
     #[must_use]
     pub fn validation_mode(mut self, validation_mode: ValidationMode) -> Self {

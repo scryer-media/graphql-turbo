@@ -35,7 +35,7 @@ use crate::{
     resolver_utils::resolve_container_dyn,
     subscription::{RootSubscription, collect_subscription_streams},
     types::{MutationRoot, QueryRoot, RootObject},
-    validation::{ValidationMode, check_rules, is_valid_input_value},
+    validation::{MAX_ERRORS, ValidationMode, check_rules, is_valid_input_value},
 };
 
 /// Introspection mode
@@ -85,6 +85,7 @@ pub(crate) struct Checks {
     pub(crate) recursive_depth: usize,
     pub(crate) max_directives: Option<usize>,
     pub(crate) max_aliases: Option<usize>,
+    pub(crate) max_errors: usize,
     pub(crate) documents: Option<DocumentCache>,
     pub(crate) persisted: Persisted,
 }
@@ -98,6 +99,7 @@ impl Default for Checks {
             recursive_depth: 32,
             max_directives: None,
             max_aliases: None,
+            max_errors: MAX_ERRORS,
             documents: None,
             persisted: Persisted::default(),
         }
@@ -238,6 +240,17 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// limit)
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.parts.checks.max_directives = Some(max_directives);
+        self
+    }
+
+    /// Set the maximum number of validation errors in a response. (default: 100)
+    ///
+    /// The validation stops at the next one, and an error with the code
+    /// [`ErrorCode::TooManyValidationErrors`](crate::ErrorCode::TooManyValidationErrors)
+    /// comes after the others.
+    #[must_use]
+    pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
+        self.parts.checks.max_errors = max_errors;
         self
     }
 

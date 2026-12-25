@@ -136,6 +136,11 @@ Changes made to that work since are listed in the sections below.
   the number (64) of the headers of a part, and the length of its name (4 KiB).
   `max_num_files` counts files; it used to be a limit on the size of the whole
   request, and only together with `max_file_size`.
+- An uploaded file has at most 256 MiB, and a request at most 64 files; there was
+  no limit unless one was set. Without `tempfile`, where files are kept in memory,
+  they have at most 64 MiB together, which is the new
+  `MultipartOptions::max_upload_memory`. A request that passes one of them has
+  status 413 and the `limit`. The setters take a number, or `None` for no limit.
 - With `tempfile`, all files of a request are in one temporary file, which is open
   once however many files there are and however many variables name them. Each
   file used to be opened once, and once more for each variable.
@@ -145,6 +150,10 @@ Changes made to that work since are listed in the sections below.
   `u64`, no longer a `Result`. With `tempfile`, its `content` is an `UploadFile`,
   which implements `Read` and `Seek`, in place of a `std::fs::File`;
   `UploadFile::new` makes one from a file.
+- A file that the server cannot store in its temporary file is answered with status
+  500 and the code `UPLOAD_STORAGE_FAILED`, and is
+  `ParseRequestError::UploadStorage`. It had status 400 and the message of the
+  operating system, which is now only the source of the error.
 - `Request::uploads` holds `Arc<UploadValue>`, and `Request::set_upload` accepts
   one as well as an `UploadValue`.
 - `MultipartOptions` limits the number of files that the `map` part names, and the
@@ -174,7 +183,7 @@ Changes made to that work since are listed in the sections below.
   headers, and turns the check off.
 - `http::check_request` decides this for an integration from the method and all
   headers, and `ParseRequestError::http_status` has the status of each refusal.
-- The JSON of a request has at most 2 MiB, and so do the `operations` and the `map`
+- The JSON of a request has at most 16 MiB, and so do the `operations` and the `map`
   of a multipart request, each. It had no limit, and that of `axum` or `actix-web`
   did not apply. `RequestOptions::max_json_size` changes it. Reading stops where
   the limit is passed, and the status is 413.
@@ -215,6 +224,11 @@ Changes made to that work since are listed in the sections below.
   `BAD_USER_INPUT`, `OPERATION_RESOLUTION_FAILURE`, `QUERY_TOO_DEEP` and others.
   An error about a limit also has the `limit` and, where it is known, the
   `actual` value. An error of a resolver keeps the code that it has, and gets none.
+- A response has at most 100 validation errors, which
+  `SchemaBuilder::limit_validation_errors` changes, also for dynamic schemas. The
+  validation stops at the next one, and the last error is then
+  `TOO_MANY_VALIDATION_ERRORS` with the `limit`. There was one for everything wrong
+  in the document.
 - `ServerError` and `Error` have the field `code`, which a literal of them needs,
   and `ServerError::coded` and `Error::coded` make one with it.
 - `SchemaBuilder::map_errors` takes a function that is called once for each error

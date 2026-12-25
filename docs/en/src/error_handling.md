@@ -41,6 +41,8 @@ Note however that the `MyError` struct must have `Clone` implemented, due to the
 
 An error that the library itself makes has an `ErrorCode`, which is sent as `extensions.code`, for example `GRAPHQL_VALIDATION_FAILED` or `QUERY_TOO_DEEP`. An error about a limit also has the `limit` in its extensions and, where it is known, the `actual` value. An error of a resolver has a code only if the resolver sets one, with `Error::coded` or with a `code` in its extensions.
 
+A response has at most 100 validation errors. The validation stops at the next one, and the last error then has the code `TOO_MANY_VALIDATION_ERRORS`. `SchemaBuilder::limit_validation_errors` changes the number.
+
 `SchemaBuilder::map_errors` sees each error once before it is sent, and can change it:
 
 ```rust

@@ -30,7 +30,7 @@ impl<'a> VariableInAllowedPosition<'a> {
         ctx: &mut VisitorContext<'a>,
         visited: &mut HashSet<Scope<'a>>,
     ) {
-        if visited.contains(from) {
+        if ctx.is_stopped() || visited.contains(from) {
             return;
         }
 

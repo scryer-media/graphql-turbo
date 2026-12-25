@@ -15,6 +15,23 @@ pub(super) async fn receive_batch_multipart(
     boundary: &str,
     request_opts: &RequestOptions,
 ) -> Result<BatchRequest, ParseRequestError> {
+    receive(
+        body,
+        boundary,
+        request_opts,
+        #[cfg(feature = "tempfile")]
+        tempfile::tempfile,
+    )
+    .await
+}
+
+/// `open` makes the file that the uploaded files are written to.
+async fn receive(
+    body: super::DynBody<'_>,
+    boundary: &str,
+    request_opts: &RequestOptions,
+    #[cfg(feature = "tempfile")] open: fn() -> io::Result<std::fs::File>,
+) -> Result<BatchRequest, ParseRequestError> {
     let opts = request_opts.multipart;
     let mut multipart = MultipartReader::new(body, boundary, opts)?;
 
@@ -23,6 +40,8 @@ pub(super) async fn receive_batch_multipart(
     let mut files = Vec::new();
     #[cfg(feature = "tempfile")]
     let mut contents: Option<Contents> = None;
+    #[cfg(not(feature = "tempfile"))]
+    let mut kept = 0;
 
     while let Some(part) = multipart.next_part().await? {
         match part.name.as_deref() {
@@ -55,7 +74,7 @@ pub(super) async fn receive_batch_multipart(
                     let content = {
                         let contents = match &mut contents {
                             Some(contents) => contents,
-                            None => contents.insert(Contents::new().await?),
+                            None => contents.insert(Contents::new(open).await?),
                         };
                         let start = contents.len;
                         while let Some(chunk) = multipart.chunk().await? {
@@ -65,7 +84,8 @@ pub(super) async fn receive_batch_multipart(
                     };
 
                     #[cfg(not(feature = "tempfile"))]
-                    let content = bytes::Bytes::from(multipart.content(usize::MAX).await?);
+                    let content =
+                        keep_in_memory(&mut multipart, &mut kept, opts.max_upload_memory).await?;
 
                     files.push((name, filename, content_type, content));
                 }
@@ -123,6 +143,27 @@ pub(super) async fn receive_batch_multipart(
     Ok(request)
 }
 
+/// Reads the file of this part. `kept` is the size of all files that are in memory,
+/// which is not to be more than `max`.
+#[cfg(any(test, not(feature = "tempfile")))]
+async fn keep_in_memory<R: futures_util::AsyncRead + Unpin>(
+    multipart: &mut MultipartReader<R>,
+    kept: &mut usize,
+    max: Option<usize>,
+) -> Result<bytes::Bytes, ParseRequestError> {
+    let mut content = Vec::new();
+    while let Some(chunk) = multipart.chunk().await? {
+        *kept = kept.saturating_add(chunk.len());
+        if let Some(max) = max
+            && *kept > max
+        {
+            return Err(ParseRequestError::PayloadTooLarge(max));
+        }
+        content.extend_from_slice(chunk);
+    }
+    Ok(content.into())
+}
+
 /// The temporary file that all files of a request are in, one after the other.
 #[cfg(feature = "tempfile")]
 struct Contents {
@@ -132,23 +173,29 @@ struct Contents {
 
 #[cfg(feature = "tempfile")]
 impl Contents {
-    async fn new() -> io::Result<Self> {
-        let file = blocking::unblock(tempfile::tempfile).await?;
+    async fn new(open: fn() -> io::Result<std::fs::File>) -> Result<Self, ParseRequestError> {
+        let file = blocking::unblock(open)
+            .await
+            .map_err(ParseRequestError::UploadStorage)?;
         Ok(Self {
             file: blocking::Unblock::with_capacity(FILE_BUFFER, file),
             len: 0,
         })
     }
 
-    async fn write(&mut self, chunk: &[u8]) -> io::Result<()> {
-        futures_util::AsyncWriteExt::write_all(&mut self.file, chunk).await?;
+    async fn write(&mut self, chunk: &[u8]) -> Result<(), ParseRequestError> {
+        futures_util::AsyncWriteExt::write_all(&mut self.file, chunk)
+            .await
+            .map_err(ParseRequestError::UploadStorage)?;
         self.len += chunk.len() as u64;
         Ok(())
     }
 
     /// Waits until everything is written.
-    async fn finish(mut self) -> io::Result<Arc<std::fs::File>> {
-        futures_util::AsyncWriteExt::flush(&mut self.file).await?;
+    async fn finish(mut self) -> Result<Arc<std::fs::File>, ParseRequestError> {
+        futures_util::AsyncWriteExt::flush(&mut self.file)
+            .await
+            .map_err(ParseRequestError::UploadStorage)?;
         Ok(Arc::new(self.file.into_inner().await))
     }
 }
@@ -237,5 +284,110 @@ impl<'de> Visitor<'de> for Paths<'_> {
             paths.push(path);
         }
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads all parts of three files, and says how much of the body was read.
+    async fn keep(max: Option<usize>) -> (Result<Vec<usize>, ParseRequestError>, usize) {
+        let part = format!(
+            "--part\r\nContent-Disposition: form-data; name=\"0\"; filename=\"a\"\r\n\r\n{}\r\n",
+            "x".repeat(100_000)
+        );
+        let body = format!("{}--part--", part.repeat(3));
+        let mut unread = body.as_bytes();
+        let options = MultipartOptions::default();
+        let mut multipart = MultipartReader::new(&mut unread, "part", options).unwrap();
+        let (mut kept, mut sizes) = (0, Vec::new());
+        let result = loop {
+            match multipart.next_part().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break Ok(sizes),
+                Err(err) => break Err(err),
+            }
+            match keep_in_memory(&mut multipart, &mut kept, max).await {
+                Ok(content) => sizes.push(content.len()),
+                Err(err) => break Err(err),
+            }
+        };
+        drop(multipart);
+        (result, body.len() - unread.len())
+    }
+
+    #[tokio::test]
+    async fn test_files_in_memory_have_a_limit_together() {
+        for max in [None, Some(300_000)] {
+            assert_eq!(keep(max).await.0.unwrap(), [100_000; 3]);
+        }
+        assert!(matches!(
+            keep(Some(299_999)).await.0,
+            Err(ParseRequestError::PayloadTooLarge(299_999))
+        ));
+        // What follows is not read.
+        let (result, read) = keep(Some(100_000)).await;
+        assert!(matches!(
+            result,
+            Err(ParseRequestError::PayloadTooLarge(100_000))
+        ));
+        assert!(read < 150_000, "{read}");
+    }
+
+    /// Neither a file that cannot be made nor one that cannot be written to is the
+    /// fault of the client, which is not told what happened.
+    #[cfg(feature = "tempfile")]
+    #[tokio::test]
+    async fn test_files_that_cannot_be_stored() {
+        use std::error::Error;
+
+        fn no_file() -> io::Result<std::fs::File> {
+            Err(io::Error::other("no space in /secret"))
+        }
+
+        /// Nothing can be written to this one.
+        fn read_only() -> io::Result<std::fs::File> {
+            std::fs::File::open(std::env::current_exe()?)
+        }
+
+        // One is written once all is read, the other one before that.
+        for size in [1, 8 * FILE_BUFFER] {
+            let parts = [
+                (
+                    "\"operations\"",
+                    r#"{"query":"{ a }","variables":{"f":null}}"#,
+                ),
+                ("\"map\"", r#"{"0":["variables.f"]}"#),
+                ("\"0\"; filename=\"a\"", &*"x".repeat(size)),
+            ]
+            .map(|(name, content)| {
+                format!(
+                    "--part\r\nContent-Disposition: form-data; name={name}\r\n\r\n{content}\r\n"
+                )
+            });
+            let body = parts.concat() + "--part--";
+            let options = RequestOptions::default();
+            let whole = std::pin::pin!(body.as_bytes());
+            let stored = receive(whole, "part", &options, tempfile::tempfile).await;
+            assert!(stored.is_ok());
+            for open in [no_file, read_only] {
+                let result = receive(std::pin::pin!(body.as_bytes()), "part", &options, open).await;
+                let err = result.unwrap_err();
+                assert!(
+                    matches!(err, ParseRequestError::UploadStorage(_)),
+                    "{err:?}"
+                );
+                let cause = err.source().unwrap().to_string();
+
+                let response = err.to_response(crate::http::ResponseFormat::GraphqlResponse);
+                assert_eq!(response.http_status(), 500);
+                let error = &response.errors[0];
+                assert_eq!(error.code, Some(crate::ErrorCode::UploadStorageFailed));
+                assert_eq!(error.message, "The server could not store the files");
+                let sent = String::from_utf8(response.to_json().into()).unwrap();
+                assert!(!sent.contains(&cause), "{sent}");
+            }
+        }
     }
 }

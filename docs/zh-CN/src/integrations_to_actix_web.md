@@ -32,7 +32,7 @@ async fn index(
 
 multipart 请求和 `GET` 请求必须带有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 请求头，否则以状态码 400 拒绝；网页只有在浏览器先询问过你的服务器之后才能发送这样的请求头。`GET` 请求也可以改用 JSON 内容类型。`GET` 请求只执行查询，变更会以状态码 405 回应。
 
-`http::RequestOptions` 可以更改这些请求头或关闭该检查，限制一个批次中请求的数量（默认 1,000）和 JSON 的大小（默认 2 MiB），并设置上传的限制。用 `app_data` 注册它，不要包在 `web::Data` 里。如果没有注册它，则使用 `app_data` 中的 `MultipartOptions` 作为上传的限制。
+`http::RequestOptions` 可以更改这些请求头或关闭该检查，限制一个批次中请求的数量（默认 1,000）和 JSON 的大小（默认 16 MiB），并设置上传的限制。用 `app_data` 注册它，不要包在 `web::Data` 里。如果没有注册它，则使用 `app_data` 中的 `MultipartOptions` 作为上传的限制。
 
 ```rust
 # extern crate graphql_turbo;
@@ -109,7 +109,7 @@ let app = App::new()
     .service(web::resource("/").to(GraphQL::new(schema)));
 ```
 
-请求依次经过带有限制的解压和处理程序，之后再压缩响应。如果没有 `limit`，每一块到达的数据都会在处理程序看到之前被完整解压。actix-web 的 `PayloadConfig` 对这个处理程序及其提取器不起作用。请在 `RequestOptions` 中设置限制，也包括文件大小的限制，因为默认情况下上传没有限制。
+请求依次经过带有限制的解压和处理程序，之后再压缩响应。如果没有 `limit`，每一块到达的数据都会在处理程序看到之前被完整解压。actix-web 的 `PayloadConfig` 对这个处理程序及其提取器不起作用。请在 `RequestOptions` 中设置限制，也包括上传的限制：单个文件默认最大 256 MiB。
 
 `Compress` 也会压缩类型为 `multipart/mixed` 或 `text/event-stream` 的流式响应。为此请使用 `actix-http` 3.18.12 或更高版本：它会在流等待时发送已有的内容，而旧版本会扣留一个部分，直到有更多部分到来。
 

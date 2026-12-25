@@ -29,7 +29,7 @@ A `POST` request needs the content type `application/json` or `application/graph
 
 A multipart request and a `GET` request are refused with status 400 unless they have the header `x-graphql-turbo-preflight` or `apollo-require-preflight`, which a web page can only send after the browser asked your server. A `GET` request can have a JSON content type instead. It only executes queries, and a mutation is answered with status 405.
 
-`http::RequestOptions` changes these headers or turns the check off, limits the number of requests in a batch, which is 1,000 by default, and the size of its JSON, which is 2 MiB, and has the limits of uploads. Register it with `app_data`, without a `web::Data` around it. Where there is none, `MultipartOptions` in the `app_data` are used for the limits of uploads.
+`http::RequestOptions` changes these headers or turns the check off, limits the number of requests in a batch, which is 1,000 by default, and the size of its JSON, which is 16 MiB, and has the limits of uploads. Register it with `app_data`, without a `web::Data` around it. Where there is none, `MultipartOptions` in the `app_data` are used for the limits of uploads.
 
 ```rust
 # extern crate graphql_turbo;
@@ -106,7 +106,7 @@ let app = App::new()
     .service(web::resource("/").to(GraphQL::new(schema)));
 ```
 
-A request passes the decompression with its limit, then the handler, and the response is compressed after that. Without `limit`, each piece that arrives is decompressed whole before the handler sees it. The `PayloadConfig` of actix-web does not apply to this handler or its extractors. Set the limits in `RequestOptions`, also one for the size of a file, as uploads have none by default.
+A request passes the decompression with its limit, then the handler, and the response is compressed after that. Without `limit`, each piece that arrives is decompressed whole before the handler sees it. The `PayloadConfig` of actix-web does not apply to this handler or its extractors. Set the limits in `RequestOptions`, also those for uploads: a file has at most 256 MiB by default.
 
 `Compress` also compresses streamed responses, which are `multipart/mixed` or `text/event-stream`. Use `actix-http` 3.18.12 or later for this. It sends what it has while the stream waits, and an older one keeps a part back until more parts follow.
 

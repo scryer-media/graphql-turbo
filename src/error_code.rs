@@ -75,6 +75,10 @@ error_codes! {
     ParseFailed = "GRAPHQL_PARSE_FAILED",
     /// The query does not fit the schema.
     ValidationFailed = "GRAPHQL_VALIDATION_FAILED",
+    /// There are more validation errors than `limit_validation_errors` allows. This
+    /// comes after those that were found by then, and the rest of the document was
+    /// not checked. The extensions have the `limit`.
+    TooManyValidationErrors = "TOO_MANY_VALIDATION_ERRORS",
     /// An argument or a variable has a value that its type or a validator does
     /// not allow.
     BadUserInput = "BAD_USER_INPUT",
@@ -136,6 +140,9 @@ error_codes! {
     /// A part of the multipart body has a `Content-Transfer-Encoding` that the
     /// server does not decode. The extensions have the name of the `part`.
     UploadEncodingNotSupported = "UPLOAD_ENCODING_NOT_SUPPORTED",
+    /// The server could not store the files of the request. The client can send the
+    /// request again.
+    UploadStorageFailed = "UPLOAD_STORAGE_FAILED",
     /// A [`DataLoader`](crate::dataloader::DataLoader) ended without a result.
     DataNotLoaded = "DATA_NOT_LOADED",
     /// The server does not know the query of this hash. The client can send the
@@ -187,6 +194,7 @@ impl ErrorCode {
             | Self::PersistedQueryHashMismatch
             | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
             Self::ValidationFailed
+            | Self::TooManyValidationErrors
             | Self::BadUserInput
             | Self::OperationResolutionFailure
             | Self::OperationNotSupported
@@ -200,7 +208,9 @@ impl ErrorCode {
             | Self::BatchNotSupported
             | Self::IntrospectionDisabled
             | Self::PersistedQueryNotInList => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::InternalServerError | Self::DataNotLoaded => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::InternalServerError | Self::DataNotLoaded | Self::UploadStorageFailed => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::UnsupportedMediaType | Self::UnsupportedContentEncoding => {
                 StatusCode::UNSUPPORTED_MEDIA_TYPE
