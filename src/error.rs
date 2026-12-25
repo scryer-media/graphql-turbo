@@ -326,7 +326,7 @@ fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputE
 }
 
 #[inline(never)]
-fn input_server_error(parts: Box<InputErrorParts>, pos: Pos) -> ServerError {
+pub(crate) fn input_server_error(parts: Box<InputErrorParts>, pos: Pos) -> ServerError {
     let mut err = ServerError::new(parts.message, Some(pos));
     err.extensions = parts.extensions;
     err
