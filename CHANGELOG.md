@@ -133,6 +133,10 @@ Changes made to that work since are listed in the sections below.
   `u64`, no longer a `Result`. With `tempfile`, its `content` is an `UploadFile`,
   which implements `Read` and `Seek`, in place of a `std::fs::File`;
   `UploadFile::new` makes one from a file.
+- A file that the server cannot store in its temporary file is answered with status
+  500 and the code `UPLOAD_STORAGE_FAILED`, and is
+  `ParseRequestError::UploadStorage`. It had status 400 and the message of the
+  operating system, which is now only the source of the error.
 - `Request::uploads` holds `Arc<UploadValue>`, and `Request::set_upload` accepts
   one as well as an `UploadValue`.
 - `MultipartOptions` limits the number of files that the `map` part names, and the

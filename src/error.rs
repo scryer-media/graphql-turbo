@@ -761,6 +761,13 @@ pub enum ParseRequestError {
     /// Files were missing the request.
     MissingFiles,
 
+    /// The files of the request could not be written to the temporary file for them.
+    /// The server is at fault. The response does not say what happened, which is
+    /// for its operator: it is the source of this error.
+    #[cfg(feature = "tempfile")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "tempfile")))]
+    UploadStorage(std::io::Error),
+
     /// The JSON of the request is larger than
     /// [`RequestOptions::max_json_size`](crate::http::RequestOptions::max_json_size),
     /// a file is larger than
@@ -847,6 +854,8 @@ impl ParseRequestError {
             | Self::MissingPreflightHeader => http::StatusCode::BAD_REQUEST,
             #[cfg(feature = "multipart")]
             Self::InvalidMultipart(_) => http::StatusCode::BAD_REQUEST,
+            #[cfg(feature = "tempfile")]
+            Self::UploadStorage(_) => http::StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -869,6 +878,8 @@ impl ParseRequestError {
                 None => ErrorCode::UploadMalformed,
             },
             Self::MissingFiles => ErrorCode::UploadMissingFile,
+            #[cfg(feature = "tempfile")]
+            Self::UploadStorage(_) => ErrorCode::UploadStorageFailed,
             Self::InvalidBodyEncoding => ErrorCode::InvalidBodyEncoding,
             Self::PayloadTooLarge(_) | Self::BodyTooLarge => ErrorCode::PayloadTooLarge,
             Self::TooManyFiles(_) => ErrorCode::UploadLimitExceeded,
@@ -969,6 +980,8 @@ impl Display for ParseRequestError {
             Self::MissingMapPart => "Missing \"map\" part",
             Self::NotUpload => "It's not an upload operation",
             Self::MissingFiles => "Missing files",
+            #[cfg(feature = "tempfile")]
+            Self::UploadStorage(_) => "The server could not store the files",
             Self::PayloadTooLarge(_) | Self::BodyTooLarge => "Payload too large",
             Self::InvalidBodyEncoding => "The body is not encoded the way its headers say",
             Self::TooManyFiles(_) => "Too many files",
@@ -999,6 +1012,8 @@ impl std::error::Error for ParseRequestError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
+            #[cfg(feature = "tempfile")]
+            Self::UploadStorage(err) => Some(err),
             _ => None,
         }
     }

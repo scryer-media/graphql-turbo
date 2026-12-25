@@ -140,6 +140,9 @@ error_codes! {
     /// A part of the multipart body has a `Content-Transfer-Encoding` that the
     /// server does not decode. The extensions have the name of the `part`.
     UploadEncodingNotSupported = "UPLOAD_ENCODING_NOT_SUPPORTED",
+    /// The server could not store the files of the request. The client can send the
+    /// request again.
+    UploadStorageFailed = "UPLOAD_STORAGE_FAILED",
     /// A [`DataLoader`](crate::dataloader::DataLoader) ended without a result.
     DataNotLoaded = "DATA_NOT_LOADED",
     /// The server does not know the query of this hash. The client can send the
@@ -205,7 +208,9 @@ impl ErrorCode {
             | Self::BatchNotSupported
             | Self::IntrospectionDisabled
             | Self::PersistedQueryNotInList => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::InternalServerError | Self::DataNotLoaded => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::InternalServerError | Self::DataNotLoaded | Self::UploadStorageFailed => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::UnsupportedMediaType | Self::UnsupportedContentEncoding => {
                 StatusCode::UNSUPPORTED_MEDIA_TYPE
