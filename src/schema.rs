@@ -3,7 +3,6 @@ use std::{
     borrow::Cow,
     marker::PhantomData,
     ops::Deref,
-    pin::pin,
     sync::Arc,
 };
 
@@ -933,9 +932,15 @@ impl SchemaInner {
         let format = request.response_format;
         Box::pin(async move {
             let response = if self.extensions.is_empty() {
-                OwnRules(pin!(self.answer(None, &mut request))).await
+                OwnRules {
+                    future: self.answer(None, &mut request),
+                }
+                .await
             } else {
-                OwnRules(self.answer_with_hooks(&mut request)).await
+                OwnRules {
+                    future: self.answer_with_hooks(&mut request),
+                }
+                .await
             };
             complete(response, format, self.error_mapper.as_ref())
         })

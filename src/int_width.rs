@@ -4,7 +4,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures_util::{FutureExt, Stream, StreamExt, stream::BoxStream};
+use futures_util::{Stream, StreamExt, stream::BoxStream};
 
 use crate::{Number, Response};
 
@@ -115,14 +115,20 @@ fn with_own_rules<T>(poll: impl FnOnce() -> T) -> T {
     }
 }
 
-/// A future of a schema, see [`with_own_rules`].
-pub(crate) struct OwnRules<F>(pub(crate) F);
+pin_project_lite::pin_project! {
+    /// A future of a schema, see [`with_own_rules`]. As large as that future: a
+    /// pointer to it would stay in the future of the request.
+    pub(crate) struct OwnRules<F> {
+        #[pin]
+        pub(crate) future: F,
+    }
+}
 
-impl<F: Future + Unpin> Future for OwnRules<F> {
+impl<F: Future> Future for OwnRules<F> {
     type Output = F::Output;
 
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        with_own_rules(|| self.0.poll_unpin(cx))
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        with_own_rules(|| self.project().future.poll(cx))
     }
 }
 

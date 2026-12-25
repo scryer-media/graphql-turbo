@@ -763,6 +763,9 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- The macros say what is wrong with an argument that is a reference to something
+  other than text, such as `&[u8]`, and with a `&Context` that does not come right
+  after `&self`. Both were errors in the generated code.
 - An error in a field that may be `null` makes that field `null`, and nothing
   else, as the specification has it: also when the resolver itself fails, an
   argument is not accepted, or an extension or a directive returns the error. The

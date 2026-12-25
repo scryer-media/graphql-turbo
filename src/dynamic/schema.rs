@@ -1,7 +1,6 @@
 use std::{
     any::{Any, TypeId},
     fmt::Debug,
-    pin::pin,
     sync::Arc,
 };
 
@@ -644,9 +643,15 @@ impl Schema {
         let format = request.inner.response_format;
         Box::pin(async move {
             let response = if self.0.extensions.is_empty() {
-                OwnRules(pin!(self.answer(None, &mut request))).await
+                OwnRules {
+                    future: self.answer(None, &mut request),
+                }
+                .await
             } else {
-                OwnRules(self.answer_with_hooks(&mut request)).await
+                OwnRules {
+                    future: self.answer_with_hooks(&mut request),
+                }
+                .await
             };
             complete(response, format, self.0.error_mapper.as_ref())
         })
