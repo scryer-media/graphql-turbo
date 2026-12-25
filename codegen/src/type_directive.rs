@@ -89,8 +89,8 @@ pub fn generate(
 
         directive_input_args.push(quote! {
             if let Some(val) = #crate_name::InputType::as_raw_value(&#arg_ident) {
-                args.insert(::std::borrow::Cow::Borrowed(#name), #crate_name::InputType::to_value(val));
-            };
+                #crate_name::registry::add_directive_argument(&mut directive, #name, val)?;
+            }
         });
     }
 
@@ -161,14 +161,14 @@ pub fn generate(
 
         impl #ident {
             #[allow(missing_docs)]
-            pub fn apply(#(#input_args),*) -> #crate_name::registry::MetaDirectiveInvocation {
-                let directive = #directive_name;
-                let mut args = #crate_name::hash::map();
-                #(#directive_input_args)*;
-                #crate_name::registry::MetaDirectiveInvocation {
-                    name: directive,
-                    args,
-                }
+            pub fn apply(#(#input_args),*) -> ::std::result::Result<#crate_name::registry::MetaDirectiveInvocation, #crate_name::SchemaError> {
+                #[allow(unused_mut)]
+                let mut directive = #crate_name::registry::MetaDirectiveInvocation {
+                    name: #directive_name,
+                    args: #crate_name::hash::map(),
+                };
+                #(#directive_input_args)*
+                ::std::result::Result::Ok(directive)
             }
         }
     };

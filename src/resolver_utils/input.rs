@@ -116,27 +116,35 @@ pub fn input_flatten<T: InputType>(fields: &mut InputFields) -> Option<T> {
 
 /// An input object's value that is being made.
 #[doc(hidden)]
-pub struct InputValues(IndexMap<Name, Value>);
+pub struct InputValues(crate::Result<IndexMap<Name, Value>>);
 
 /// Starts an input object's value.
 #[doc(hidden)]
 pub fn input_values() -> InputValues {
-    InputValues(IndexMap::default())
+    InputValues(Ok(IndexMap::default()))
 }
 
 impl InputValues {
-    /// The value with every field added so far.
-    pub fn finish(self) -> Value {
-        Value::Object(self.0)
+    /// The value with every field added so far, or the first error.
+    pub fn finish(self) -> crate::Result<Value> {
+        self.0.map(Value::Object)
     }
 
-    fn put(&mut self, name: &str, value: Value) {
-        self.0.insert(Name::new(name), value);
+    fn put(&mut self, name: &str, value: crate::Result<Value>) {
+        match (&mut self.0, value) {
+            (Ok(values), Ok(value)) => {
+                values.insert(Name::new(name), value);
+            }
+            (Ok(_), Err(err)) => self.0 = Err(err),
+            (Err(_), _) => {}
+        }
     }
 
-    fn extend(&mut self, value: Value) {
-        if let Value::Object(values) = value {
-            self.0.extend(values);
+    fn extend(&mut self, value: crate::Result<Value>) {
+        match (&mut self.0, value) {
+            (Ok(values), Ok(Value::Object(more))) => values.extend(more),
+            (Ok(_), Err(err)) => self.0 = Err(err),
+            _ => {}
         }
     }
 }

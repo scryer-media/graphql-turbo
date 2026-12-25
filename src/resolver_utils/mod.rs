@@ -37,7 +37,9 @@ pub use output::{Call, Leaf, List, arg, arg_or, later, now, object, try_later, t
 pub use output::{Output, Returned, View};
 pub(crate) use plan::WriteScope;
 pub use scalar::*;
-pub(crate) use value::{INT_TOO_WIDE, resolve_returned};
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use value::INT_TOO_WIDE;
+pub(crate) use value::resolve_returned;
 
 #[doc(hidden)]
 pub use crate::subscription::{Subscribed, subscribe, try_subscribe};

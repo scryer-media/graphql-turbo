@@ -257,8 +257,8 @@ impl InputType for Upload {
         Err(InputValueError::expected_type(value))
     }
 
-    fn to_value(&self) -> Value {
-        Value::Null
+    fn to_value(&self) -> crate::Result<Value> {
+        Ok(Value::Null)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {

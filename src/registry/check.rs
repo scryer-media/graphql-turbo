@@ -186,6 +186,13 @@ pub enum SchemaError {
         /// The default.
         value: String,
     },
+    /// An argument of a directive has no value where the directive is used.
+    InvalidDirectiveArgument {
+        /// The argument.
+        at: String,
+        /// What is wrong with it.
+        message: String,
+    },
     /// A field of a oneof input object is of a non-null type or has a default.
     InvalidOneOfField {
         /// The input field.
@@ -311,6 +318,9 @@ impl Display for SchemaError {
             }
             Self::InvalidDefault { at, value } => {
                 write!(f, "The default {value} of \"{at}\" is not of its type")
+            }
+            Self::InvalidDirectiveArgument { at, message } => {
+                write!(f, "\"{at}\" has no value: {message}")
             }
             Self::InvalidOneOfField { at } => write!(
                 f,

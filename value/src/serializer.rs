@@ -11,6 +11,14 @@ use crate::{ConstValue, Name, Number, hash::IndexMap};
 #[derive(Debug)]
 pub struct SerializerError(String);
 
+impl SerializerError {
+    /// JSON has no text for these.
+    #[cold]
+    pub(crate) fn not_finite(value: f64) -> Self {
+        Self(format!("The number {value} is not finite."))
+    }
+}
+
 impl fmt::Display for SerializerError {
     fn fmt(&self, fmt: &mut fmt::Formatter) -> fmt::Result {
         match *self {
@@ -105,7 +113,7 @@ impl ser::Serializer for Serializer {
     fn serialize_f64(self, v: f64) -> Result<Self::Ok, Self::Error> {
         match Number::from_f64(v) {
             Some(v) => Ok(ConstValue::Number(v)),
-            None => Ok(ConstValue::Null),
+            None => Err(SerializerError::not_finite(v)),
         }
     }
 

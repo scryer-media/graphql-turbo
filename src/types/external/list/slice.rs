@@ -1,6 +1,6 @@
 use std::{borrow::Cow, sync::Arc};
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, parse_list};
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
 use crate::{
     InputType, InputValueResult, Output, OutputType, Value, registry,
     resolver_utils::{List, View},
@@ -73,8 +73,8 @@ macro_rules! impl_input_slice_for_smart_ptr {
                 Ok(items.into())
             }
 
-            fn to_value(&self) -> Value {
-                Value::List(self.iter().map(InputType::to_value).collect())
+            fn to_value(&self) -> crate::Result<Value> {
+                list_value(self.iter())
             }
 
             fn as_raw_value(&self) -> Option<&Self::RawValueType> {

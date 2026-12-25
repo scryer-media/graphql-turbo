@@ -55,6 +55,6 @@ fuzz_target!(|data: &[u8]| {
     if let (Ok(cursor), Ok(expected)) = (cursor, expected) {
         assert_eq!(cursor.0, expected);
         let json = graphql_turbo::json::to_vec(&expected).unwrap();
-        assert_eq!(cursor.encode_cursor(), encode(&json));
+        assert_eq!(cursor.encode_cursor().unwrap(), encode(&json));
     }
 });

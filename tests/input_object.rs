@@ -149,7 +149,8 @@ pub async fn test_inputobject_flatten_recursive() {
             },
             c: 30,
         }
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
            "a": 10,
            "b": 20,
@@ -279,7 +280,8 @@ pub async fn test_inputobject_flatten_multiple() {
             b: B { b: 20 },
             c: C { c: 30 }
         }
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
            "a": 10,
            "b": 20,
@@ -325,7 +327,8 @@ pub async fn test_inputobject_flatten_generic() {
             a_obj: A { a: 10 },
             c: 30,
         }
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
            "a": 10,
            "b": 20,

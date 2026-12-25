@@ -34,10 +34,10 @@ impl<T: InputType> InputType for Option<T> {
         }
     }
 
-    fn to_value(&self) -> Value {
+    fn to_value(&self) -> crate::Result<Value> {
         match self {
             Some(value) => value.to_value(),
-            None => Value::Null,
+            None => Ok(Value::Null),
         }
     }
 

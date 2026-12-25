@@ -314,7 +314,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                     #parse_body
                 }
 
-                fn to_value(&self) -> #crate_name::Value {
+                fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                     #to_value_body
                 }
 
@@ -350,7 +350,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                     #parse_body
                 }
 
-                fn __internal_to_value(&self) -> #crate_name::Value where Self: #crate_name::InputType {
+                fn __internal_to_value(&self) -> #crate_name::Result<#crate_name::Value> where Self: #crate_name::InputType {
                     #to_value_body
                 }
             }
@@ -385,7 +385,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                         Self::__internal_parse(value)
                     }
 
-                    fn to_value(&self) -> #crate_name::Value {
+                    fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                         self.__internal_to_value()
                     }
 

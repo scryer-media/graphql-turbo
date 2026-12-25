@@ -95,8 +95,8 @@ pub fn generate(
                 <#self_ty as #crate_name::ScalarType>::parse(value.unwrap_or_default())
             }
 
-            fn to_value(&self) -> #crate_name::Value {
-                <#self_ty as #crate_name::ScalarType>::to_value(self)
+            fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                <#self_ty as #crate_name::ScalarType>::try_to_value(self, ::std::option::Option::None)
             }
 
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
@@ -138,7 +138,7 @@ pub fn generate(
             where
                 Self: '__gql,
             {
-                #crate_name::ScalarType::into_scalar_returned(self)
+                #crate_name::ScalarType::into_scalar_returned(self, ::std::option::Option::None)
             }
         }
     };

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, parse_list};
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
 use crate::{
     InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
     resolver_utils::{List, View},
@@ -40,8 +40,8 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
         }
     }
 
-    fn to_value(&self) -> Value {
-        Value::List(self.iter().map(InputType::to_value).collect())
+    fn to_value(&self) -> crate::Result<Value> {
+        list_value(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {

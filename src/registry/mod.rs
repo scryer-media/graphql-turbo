@@ -130,6 +130,23 @@ pub struct MetaDirectiveInvocation {
 }
 
 impl MetaDirectiveInvocation {
+    fn add_argument(
+        &mut self,
+        name: &'static str,
+        value: crate::Result<Value>,
+    ) -> std::result::Result<(), SchemaError> {
+        match value {
+            Ok(value) => {
+                self.args.insert(Text::Borrowed(name), value);
+                Ok(())
+            }
+            Err(err) => Err(SchemaError::InvalidDirectiveArgument {
+                at: format!("@{}({name}:)", self.name),
+                message: err.message,
+            }),
+        }
+    }
+
     pub fn sdl(&self) -> String {
         let formatted_args = if self.args.is_empty() {
             String::new()
@@ -145,6 +162,20 @@ impl MetaDirectiveInvocation {
         };
         format!("@{}{}", self.name, formatted_args)
     }
+}
+
+/// Adds an argument to a directive where it is used.
+///
+/// # Errors
+///
+/// When there is no value for it.
+#[doc(hidden)]
+pub fn add_directive_argument<T: InputType>(
+    directive: &mut MetaDirectiveInvocation,
+    name: &'static str,
+    value: &T,
+) -> std::result::Result<(), SchemaError> {
+    directive.add_argument(name, value.to_value())
 }
 
 /// Input value metadata
@@ -1585,6 +1616,22 @@ impl Registry {
 
     pub fn create_fake_subscription_type<T: SubscriptionType>(&mut self) -> MetaType {
         self.create_and_get(T::create_type_info, T::type_name)
+    }
+
+    /// A directive where it is used. If there is no value for one of its
+    /// arguments, that is the error of the schema.
+    #[doc(hidden)]
+    pub fn directive_call(
+        &mut self,
+        directive: std::result::Result<MetaDirectiveInvocation, SchemaError>,
+    ) -> MetaDirectiveInvocation {
+        directive.unwrap_or_else(|error| {
+            self.error.get_or_insert(error);
+            MetaDirectiveInvocation {
+                name: Text::Borrowed(""),
+                args: IndexMap::default(),
+            }
+        })
     }
 
     /// Whether a directive is not there yet. From then on it is, until

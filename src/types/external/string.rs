@@ -35,7 +35,7 @@ impl ScalarType for String {
         View::string(self)
     }
 
-    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
         Returned::value(Value::String(self))
     }
 }
@@ -61,8 +61,8 @@ macro_rules! impl_input_string_for_smart_ptr {
                 }
             }
 
-            fn to_value(&self) -> Value {
-                Value::String(self.to_string())
+            fn to_value(&self) -> crate::Result<Value> {
+                Ok(Value::String(self.to_string()))
             }
 
             fn as_raw_value(&self) -> Option<&Self::RawValueType> {

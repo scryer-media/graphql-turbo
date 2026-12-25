@@ -64,12 +64,11 @@ where
     Name: EdgeNameType,
 {
     fn write(&self, out: &mut JsonWriter) -> bool {
-        self.cursor.write_cursor(out);
-        true
+        self.cursor.write_cursor(out).is_ok()
     }
 
     fn value(&self) -> Result<Value> {
-        Ok(Value::String(self.cursor.encode_cursor()))
+        self.cursor.encode_cursor().map(Value::String)
     }
 }
 

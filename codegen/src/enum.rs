@@ -311,8 +311,8 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
                 #crate_name::resolver_utils::parse_enum(value.unwrap_or_default())
             }
 
-            fn to_value(&self) -> #crate_name::Value {
-                #crate_name::resolver_utils::enum_value(*self)
+            fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                ::std::result::Result::Ok(#crate_name::resolver_utils::enum_value(*self))
             }
 
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {

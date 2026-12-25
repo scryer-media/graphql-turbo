@@ -504,8 +504,21 @@ What a crate that uses the library has to change:
   with it. The same goes for an item of a list whose Rust type is
   `Result<Option<T>>`.
 - A float that is infinite or not a number is an error at its field, as the
-  specification has it. It was written as `null`, also where the type does not
-  allow that.
+  specification has it, also inside a `Json`, a map or a type of `scalar!`. It was
+  written as `null`, also where the type does not allow that. `to_value` and
+  `value!` fail for one, and `JsonWriter::float` returns a `Result`.
+- `CursorType::encode_cursor` and `write_cursor` return a `Result`, and a cursor
+  that cannot be written, such as an `OpaqueCursor` of a value that has no JSON, is
+  an error at its field. It was an empty cursor.
+- `InputType::to_value` returns a `Result`. A default that has no value is
+  `SchemaError::InvalidDefault`, and an argument of a directive that has none is
+  `SchemaError::InvalidDirectiveArgument`; both were `null`. The `apply` of a
+  `TypeDirective` returns a `Result`, which the macros take as it is.
+- A default of the type `Json` or `serde_json::Value` is in the schema as the value
+  it is, `{a: 1}`, and no longer as a string with JSON in it, `"{\"a\":1}"`. One
+  that is `null` is refused, as `JSON!` does not allow it: use an `Option`.
+- An error about a value of a `NewType` with a name of its own has that name, and
+  no longer that of the type in it.
 - `Int` has 32 bits in a response, as the specification has it. An `i64`, `u64`,
   `u32`, `usize`, `isize` or `NonZero` of these that does not fit is an error at
   its field. Give larger numbers a scalar of their own, and return that:

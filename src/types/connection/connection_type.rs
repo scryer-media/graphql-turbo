@@ -128,12 +128,19 @@ where
 
     fn held(&self, slot: u16) -> View<'_> {
         match slot {
-            0 => View::made(PageInfo {
-                has_previous_page: self.has_previous_page,
-                has_next_page: self.has_next_page,
-                start_cursor: cursor(self.edges.first()),
-                end_cursor: cursor(self.edges.last()),
-            }),
+            0 => {
+                let cursors = cursor(self.edges.first())
+                    .and_then(|start| Ok((start, cursor(self.edges.last())?)));
+                match cursors {
+                    Ok((start_cursor, end_cursor)) => View::made(PageInfo {
+                        has_previous_page: self.has_previous_page,
+                        has_next_page: self.has_next_page,
+                        start_cursor,
+                        end_cursor,
+                    }),
+                    Err(err) => View::error(err),
+                }
+            }
             1 => self.edges.view(),
             // The list this is of itself.
             2 => View::list(self),
@@ -148,7 +155,7 @@ where
 
 fn cursor<Cursor, Node, EdgeFields, EdgeName>(
     edge: Option<&Edge<Cursor, Node, EdgeFields, EdgeName>>,
-) -> Option<String>
+) -> crate::Result<Option<String>>
 where
     Cursor: CursorType + Send + Sync,
     Node: OutputType,
@@ -156,8 +163,8 @@ where
     EdgeName: EdgeNameType,
 {
     match edge {
-        Some(edge) => Some(edge.cursor.encode_cursor()),
-        None => None,
+        Some(edge) => edge.cursor.encode_cursor().map(Some),
+        None => Ok(None),
     }
 }
 

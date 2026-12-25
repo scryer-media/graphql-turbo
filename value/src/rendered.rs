@@ -552,9 +552,17 @@ impl JsonWriter {
         json::write_int(&mut self.0.0.text, value);
     }
 
-    /// Writes a float, or `null` if it is not finite.
-    pub fn float(&mut self, value: f64) {
+    /// Writes a float.
+    ///
+    /// # Errors
+    ///
+    /// When it is not finite: JSON has no text for that. Nothing is written then.
+    pub fn float(&mut self, value: f64) -> Result<(), SerializerError> {
+        if !value.is_finite() {
+            return Err(SerializerError::not_finite(value));
+        }
         json::write_float(&mut self.0.0.text, value);
+        Ok(())
     }
 
     /// Writes any value.
@@ -996,7 +1004,7 @@ mod tests {
         for number in [-9.885121999999999, 0.1, 1.0, 1e300, f64::MIN_POSITIVE] {
             let ConstValue::Rendered(rendered) = ({
                 let mut out = JsonWriter::default();
-                out.float(number);
+                out.float(number).unwrap();
                 out.finish()
             }) else {
                 unreachable!()
@@ -1007,7 +1015,11 @@ mod tests {
                 serde_json::to_string(&number).unwrap()
             );
         }
-        assert_eq!(written(|out| out.float(f64::NAN)), "null");
+        for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(written(|out| assert!(out.float(number).is_err())), "");
+            assert_eq!(written(|out| assert!(out.serialize(&number).is_err())), "");
+            assert!(crate::to_value(vec![number]).is_err());
+        }
         assert_eq!(written(|out| out.int(i64::MIN)), i64::MIN.to_string());
         assert_eq!(written(|out| out.uint(u64::MAX)), u64::MAX.to_string());
     }

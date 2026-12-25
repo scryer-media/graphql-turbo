@@ -225,10 +225,10 @@ impl<T: InputType> InputType for MaybeUndefined<T> {
         }
     }
 
-    fn to_value(&self) -> Value {
+    fn to_value(&self) -> crate::Result<Value> {
         match self {
             MaybeUndefined::Value(value) => value.to_value(),
-            _ => Value::Null,
+            _ => Ok(Value::Null),
         }
     }
 

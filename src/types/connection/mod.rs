@@ -307,8 +307,8 @@ where
 ///                 page_info: PageInfo {
 ///                     has_previous_page: start > 0,
 ///                     has_next_page: end < 10000,
-///                     start_cursor: Some(start.encode_cursor()),
-///                     end_cursor: Some(end.encode_cursor()),
+///                     start_cursor: Some(start.encode_cursor()?),
+///                     end_cursor: Some(end.encode_cursor()?),
 ///                 },
 ///             };
 ///             Ok::<_, Error>(connection)

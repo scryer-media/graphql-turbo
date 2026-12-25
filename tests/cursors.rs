@@ -72,7 +72,7 @@ fn schema() -> Schema<Query, EmptyMutation, EmptySubscription> {
 async fn a_cursor_is_the_same_everywhere() {
     let schema = schema();
     for (field, last) in [
-        ("opaque", position(2).encode_cursor()),
+        ("opaque", position(2).encode_cursor().unwrap()),
         ("numbers", "Mg".to_string()),
         ("plain", "2".to_string()),
         ("texts", "\"2\"".to_string()),
@@ -86,7 +86,7 @@ async fn a_cursor_is_the_same_everywhere() {
         assert_eq!(data["page"]["pageInfo"]["endCursor"], *last);
     }
     assert_eq!(
-        position(2).encode_cursor(),
+        position(2).encode_cursor().unwrap(),
         "eyJpZCI6MiwibmFtZSI6ImEgXCJuYW1lXCIgw6kifQ"
     );
 }
@@ -118,7 +118,7 @@ async fn cursors_come_back() {
         let query = format!("{{ after(after: {cursor:?}) }}");
         schema.execute(&query).await
     };
-    let response = after(&position(77).encode_cursor()).await;
+    let response = after(&position(77).encode_cursor().unwrap()).await;
     assert_eq!(
         response.into_result().unwrap().data,
         value!({ "after": 77 })
@@ -130,4 +130,43 @@ async fn cursors_come_back() {
         assert_eq!(response.errors.len(), 1, "{cursor}");
         assert!(!text.contains("secret"), "{text}");
     }
+}
+
+/// A cursor that cannot be written is an error at its field, and not an empty
+/// cursor, which is one that a client would send back.
+#[tokio::test]
+async fn a_cursor_without_text_is_an_error() {
+    type Pairs = std::collections::BTreeMap<(i32, i32), i32>;
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn page(&self) -> Connection<OpaqueCursor<Pairs>, i32> {
+            page(2, |id| OpaqueCursor(Pairs::from([((1, 2), id as i32)])))
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    for (query, path) in [
+        (
+            "{ page { edges { cursor } } }",
+            serde_json::json!(["page", "edges", 0, "cursor"]),
+        ),
+        (
+            "{ page { pageInfo { endCursor } } }",
+            serde_json::json!(["page", "pageInfo"]),
+        ),
+    ] {
+        let response = serde_json::to_value(schema.execute(query).await).unwrap();
+        assert_eq!(response["data"], serde_json::Value::Null);
+        assert_eq!(response["errors"].as_array().unwrap().len(), 1);
+        assert_eq!(response["errors"][0]["path"], path);
+        assert_eq!(
+            response["errors"][0]["message"],
+            "A cursor cannot represent the value."
+        );
+    }
+    let response = schema.execute("{ page { edges { node } } }").await;
+    assert_eq!(response.errors, []);
 }

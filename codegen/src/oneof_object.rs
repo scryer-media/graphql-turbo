@@ -222,7 +222,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                     __fields.fail()
                 }
 
-                fn to_value(&self) -> #crate_name::Value {
+                fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                     let mut __values = #crate_name::resolver_utils::input_values();
                     match self {
                         #(#put_fields)*
@@ -272,7 +272,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                     __fields.fail()
                 }
 
-                fn __internal_to_value(&self) -> #crate_name::Value where Self: #crate_name::InputType {
+                fn __internal_to_value(&self) -> #crate_name::Result<#crate_name::Value> where Self: #crate_name::InputType {
                     let mut __values = #crate_name::resolver_utils::input_values();
                     match self {
                         #(#put_fields)*
@@ -311,7 +311,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                         Self::__internal_parse(value)
                     }
 
-                    fn to_value(&self) -> #crate_name::Value {
+                    fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                         self.__internal_to_value()
                     }
 

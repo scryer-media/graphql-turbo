@@ -49,7 +49,7 @@ macro_rules! non_zero_integers {
                 $view(self.get())
             }
 
-            fn into_scalar_returned<'a>(self) -> Returned<'a> {
+            fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
                 Returned::view($view(self.get()))
             }
         }

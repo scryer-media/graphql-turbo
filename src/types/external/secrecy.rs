@@ -25,8 +25,8 @@ impl<T: InputType + Zeroize> InputType for SecretBox<T> {
             .map_err(InputValueError::propagate)
     }
 
-    fn to_value(&self) -> Value {
-        Value::Null
+    fn to_value(&self) -> crate::Result<Value> {
+        Ok(Value::Null)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -55,8 +55,8 @@ impl InputType for SecretString {
             .map_err(InputValueError::propagate)
     }
 
-    fn to_value(&self) -> Value {
-        Value::Null
+    fn to_value(&self) -> crate::Result<Value> {
+        Ok(Value::Null)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {

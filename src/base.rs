@@ -61,8 +61,12 @@ pub trait InputType: Send + Sync + Sized {
     /// Parse from `Value`. None represents undefined.
     fn parse(value: Option<Value>) -> InputValueResult<Self>;
 
-    /// Convert to a `Value` for introspection.
-    fn to_value(&self) -> Value;
+    /// Convert to a `Value`, for defaults and the arguments of directives.
+    ///
+    /// # Errors
+    ///
+    /// When there is no value for it, such as for a number that is not finite.
+    fn to_value(&self) -> crate::Result<Value>;
 
     /// Returns a reference to the raw value.
     fn as_raw_value(&self) -> Option<&Self::RawValueType>;
@@ -258,7 +262,7 @@ impl<T: InputType> InputType for Box<T> {
             .map_err(InputValueError::propagate)
     }
 
-    fn to_value(&self) -> ConstValue {
+    fn to_value(&self) -> crate::Result<ConstValue> {
         T::to_value(&self)
     }
 
@@ -304,7 +308,7 @@ impl<T: InputType> InputType for Arc<T> {
             .map_err(InputValueError::propagate)
     }
 
-    fn to_value(&self) -> ConstValue {
+    fn to_value(&self) -> crate::Result<ConstValue> {
         T::to_value(&self)
     }
 

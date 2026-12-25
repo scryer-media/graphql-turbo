@@ -37,11 +37,15 @@ impl ScalarType for OffsetDateTime {
         format(*self).map_or(Value::Null, Value::String)
     }
 
+    fn try_to_value(&self, _name: Option<&str>) -> crate::Result<Value> {
+        Ok(Value::String(format(*self)?))
+    }
+
     fn scalar_view(&self) -> View<'_> {
         text_view(format(*self))
     }
 
-    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
         Returned::view(text_view(format(self)))
     }
 }

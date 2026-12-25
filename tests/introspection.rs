@@ -1495,7 +1495,7 @@ pub async fn test_introspection_default() {
         pub json: Json<Value>,
         // basic default (JSON null)
         #[graphql(default)]
-        pub json_def: Json<Value>,
+        pub json_def: Option<Json<Value>>,
         // complex default (JSON object)
         #[graphql(default_with = "Json(Value::Object(Default::default()))")]
         pub json_def_obj: Json<Value>,
@@ -1572,18 +1572,15 @@ pub async fn test_introspection_default() {
               },
               {
                 "name": "jsonDef",
-                "defaultValue": "\"null\"",
+                "defaultValue": "null",
                 "type": {
-                  "kind": "NON_NULL",
-                  "ofType": {
-                      "kind": "SCALAR",
-                      "name": "JSON"
-                  },
+                  "kind": "SCALAR",
+                  "ofType": null,
                 },
               },
               {
                 "name": "jsonDefObj",
-                "defaultValue": "\"{}\"",
+                "defaultValue": "{}",
                 "type": {
                   "kind": "NON_NULL",
                   "ofType": {
@@ -1594,7 +1591,7 @@ pub async fn test_introspection_default() {
               },
               {
                 "name": "jsonDefStruct",
-                "defaultValue": "\"{\\\"a\\\":0,\\\"b\\\":0}\"",
+                "defaultValue": "{a: 0, b: 0}",
                 "type": {
                   "kind": "NON_NULL",
                   "ofType": {

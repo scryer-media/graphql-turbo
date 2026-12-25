@@ -27,11 +27,15 @@ impl ScalarType for PrimitiveDateTime {
             .map_or(Value::Null, Value::String)
     }
 
+    fn try_to_value(&self, _name: Option<&str>) -> crate::Result<Value> {
+        Ok(Value::String(self.format(&PRIMITIVE_DATE_TIME_FORMAT)?))
+    }
+
     fn scalar_view(&self) -> View<'_> {
         text_view(self.format(&PRIMITIVE_DATE_TIME_FORMAT))
     }
 
-    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
         Returned::view(text_view(self.format(&PRIMITIVE_DATE_TIME_FORMAT)))
     }
 }

@@ -29,7 +29,7 @@ impl ScalarType for bool {
         View::bool(*self)
     }
 
-    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
         Returned::view(View::bool(self))
     }
 }

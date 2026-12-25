@@ -289,14 +289,9 @@ pub fn write_int(out: &mut Vec<u8>, value: impl itoa::Integer) {
     write_raw(out, itoa::Buffer::new().format(value).as_bytes());
 }
 
-/// Writes a float, or `null` if it is not finite.
-#[doc(hidden)]
-pub fn write_float(out: &mut Vec<u8>, value: f64) {
-    if value.is_finite() {
-        write_raw(out, zmij::Buffer::new().format_finite(value).as_bytes());
-    } else {
-        out.extend_from_slice(b"null");
-    }
+/// Writes a float that is finite.
+pub(crate) fn write_float(out: &mut Vec<u8>, value: f64) {
+    write_raw(out, zmij::Buffer::new().format_finite(value).as_bytes());
 }
 
 /// Writes a list.

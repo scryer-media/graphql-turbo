@@ -311,7 +311,15 @@ pub enum DefaultValue {
 /// The text of a default value.
 #[doc(hidden)]
 pub fn default_text<T: InputType>(value: &T) -> Text {
-    Text::Owned(value.to_value().to_string())
+    default_of(value.to_value())
+}
+
+fn default_of(value: crate::Result<crate::Value>) -> Text {
+    Text::Owned(match value {
+        Ok(value) => value.to_string(),
+        // Not a value in GraphQL, so the check of the schema refuses it.
+        Err(err) => format!("({})", err.message),
+    })
 }
 
 /// The rarely set parts of an [`InputValueDesc`].

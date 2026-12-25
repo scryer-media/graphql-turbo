@@ -167,7 +167,7 @@ pub(super) fn write_leaf(view: &View<'_>, out: &mut JsonWriter) -> bool {
         Kind::UInt(value) => out.uint(*value),
         Kind::WideInt(value) if signed_fits(*value) => out.int(*value),
         Kind::WideUInt(value) if unsigned_fits(*value) => out.uint(*value),
-        Kind::Float(value) if value.is_finite() => out.float(*value),
+        Kind::Float(value) => return out.float(*value).is_ok(),
         Kind::Str(value) => out.string(value),
         Kind::Enum(name) => out.string(name),
         Kind::Leaf(leaf) => return leaf.write(out),

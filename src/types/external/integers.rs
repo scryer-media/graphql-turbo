@@ -109,7 +109,7 @@ macro_rules! integers {
                 $view(*self)
             }
 
-            fn into_scalar_returned<'a>(self) -> Returned<'a> {
+            fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
                 Returned::view($view(self))
             }
         }

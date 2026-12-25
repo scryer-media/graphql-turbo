@@ -70,9 +70,10 @@ pub trait ScalarType: Sized + Send {
     /// Convert the scalar to `Value`.
     fn to_value(&self) -> Value;
 
-    /// The same, or why there is no value for it.
+    /// The same, or why there is no value for it. That is said of the scalar
+    /// `name`, if this one is all that is in it.
     #[doc(hidden)]
-    fn try_to_value(&self) -> Result<Value, Error> {
+    fn try_to_value(&self, _name: Option<&str>) -> Result<Value, Error> {
         Ok(self.to_value())
     }
 
@@ -101,8 +102,8 @@ pub trait ScalarType: Sized + Send {
 
     /// The same for a scalar that is not needed any more.
     #[doc(hidden)]
-    fn into_scalar_returned<'a>(self) -> Returned<'a> {
-        Returned::view(match self.try_to_value() {
+    fn into_scalar_returned<'a>(self, name: Option<&str>) -> Returned<'a> {
+        Returned::view(match self.try_to_value(name) {
             Ok(value) => View::value(value),
             Err(err) => View::error(err),
         })
@@ -117,6 +118,17 @@ pub fn no_json(scalar: &str, err: impl std::error::Error + Send + Sync + 'static
     Error {
         message: format!("{scalar} cannot represent the value."),
         source: Some(std::sync::Arc::new(err)),
+        extensions: None,
+        code: Some(ErrorCode::InternalServerError),
+    }
+}
+
+/// The error for a number that JSON has no text for.
+#[cold]
+pub(crate) fn not_finite(scalar: &str, value: f64) -> Error {
+    Error {
+        message: format!("{scalar} cannot represent the value {value}."),
+        source: None,
         extensions: None,
         code: Some(ErrorCode::InternalServerError),
     }
@@ -226,8 +238,12 @@ macro_rules! scalar_internal {
                 $crate::to_value(self).unwrap_or_else(|_| $crate::Value::Null)
             }
 
-            fn try_to_value(&self) -> $crate::Result<$crate::Value> {
-                $crate::to_value(self).map_err(|err| $crate::resolver_utils::no_json($name, err))
+            fn try_to_value(
+                &self,
+                name: ::std::option::Option<&::std::primitive::str>,
+            ) -> $crate::Result<$crate::Value> {
+                $crate::to_value(self)
+                    .map_err(|err| $crate::resolver_utils::no_json(name.unwrap_or($name), err))
             }
 
             fn write_json(&self, out: &mut $crate::JsonWriter) {
@@ -278,8 +294,8 @@ macro_rules! scalar_internal {
                 <$ty as $crate::ScalarType>::parse(value.unwrap_or_default())
             }
 
-            fn to_value(&self) -> $crate::Value {
-                <$ty as $crate::ScalarType>::to_value(self)
+            fn to_value(&self) -> $crate::Result<$crate::Value> {
+                <$ty as $crate::ScalarType>::try_to_value(self, ::std::option::Option::None)
             }
 
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
@@ -334,7 +350,7 @@ macro_rules! scalar_internal_output {
             where
                 Self: '__a,
             {
-                $crate::ScalarType::into_scalar_returned(self)
+                $crate::ScalarType::into_scalar_returned(self, ::std::option::Option::None)
             }
         }
     };

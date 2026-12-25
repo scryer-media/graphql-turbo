@@ -50,8 +50,14 @@ impl Serializer for Leaf<'_> {
         serialize_u16 u16 => uint u64;
         serialize_u32 u32 => uint u64;
         serialize_u64 u64 => uint u64;
-        serialize_f32 f32 => float f64;
-        serialize_f64 f64 => float f64;
+    }
+
+    fn serialize_f32(self, value: f32) -> Written {
+        self.0.float(value.into())
+    }
+
+    fn serialize_f64(self, value: f64) -> Written {
+        self.0.float(value)
     }
 
     fn serialize_bool(self, value: bool) -> Written {

@@ -40,8 +40,16 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
         None => quote! { <#inner_ty as #crate_name::InputType>::type_name() },
     };
     // The bounds of `Int` are those of an `i64` that has that name, and not of a
-    // scalar of its own that is made of one.
-    let renamed = gql_typename.is_some().then(|| quote! { .renamed() });
+    // scalar of its own that is made of one. Errors are about the outermost name.
+    let renamed = gql_typename.is_some().then(|| quote! { .renamed(self) });
+    let renamed_returned = gql_typename
+        .is_some()
+        .then(|| quote! { .renamed(name.unwrap_or_default()) });
+    let outermost = gql_typename.as_ref().map(|gql_typename| {
+        quote! {
+            let name = ::std::option::Option::Some(name.unwrap_or(#gql_typename));
+        }
+    });
     let (parse, is_valid) = match &gql_typename {
         Some(_) => (quote!(parse_long), quote!(is_valid_long)),
         None => (quote!(parse), quote!(is_valid)),
@@ -92,8 +100,9 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 <#inner_ty as #crate_name::ScalarType>::to_value(&self.0)
             }
 
-            fn try_to_value(&self) -> #crate_name::Result<#crate_name::Value> {
-                <#inner_ty as #crate_name::ScalarType>::try_to_value(&self.0)
+            fn try_to_value(&self, name: ::std::option::Option<&::std::primitive::str>) -> #crate_name::Result<#crate_name::Value> {
+                #outermost
+                <#inner_ty as #crate_name::ScalarType>::try_to_value(&self.0, name)
             }
 
             fn write_json(&self, out: &mut #crate_name::JsonWriter) {
@@ -108,8 +117,9 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 <#inner_ty as #crate_name::ScalarType>::scalar_view(&self.0)#renamed
             }
 
-            fn into_scalar_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql> {
-                <#inner_ty as #crate_name::ScalarType>::into_scalar_returned(self.0)#renamed
+            fn into_scalar_returned<'__gql>(self, name: ::std::option::Option<&::std::primitive::str>) -> #crate_name::resolver_utils::Returned<'__gql> {
+                #outermost
+                <#inner_ty as #crate_name::ScalarType>::into_scalar_returned(self.0, name)#renamed_returned
             }
         }
 
@@ -142,8 +152,8 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 <#ident as #crate_name::ScalarType>::parse(value.unwrap_or_default())
             }
 
-            fn to_value(&self) -> #crate_name::Value {
-                <#ident as #crate_name::ScalarType>::to_value(self)
+            fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                <#ident as #crate_name::ScalarType>::try_to_value(self, ::std::option::Option::None)
             }
 
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
@@ -173,7 +183,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
             where
                 Self: '__gql,
             {
-                #crate_name::ScalarType::into_scalar_returned(self)
+                #crate_name::ScalarType::into_scalar_returned(self, ::std::option::Option::None)
             }
         }
     };

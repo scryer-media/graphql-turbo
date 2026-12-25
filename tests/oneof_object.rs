@@ -29,7 +29,7 @@ async fn test_oneof_object() {
     );
 
     assert_eq!(
-        MyOneofObj::A(100).to_value(),
+        MyOneofObj::A(100).to_value().unwrap(),
         value!({
             "a": 100,
         })
@@ -54,7 +54,8 @@ async fn test_oneof_object() {
             a: 200,
             b: "abc".to_string()
         })
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
             "b": {
                 "a": 200,
@@ -138,14 +139,14 @@ async fn test_oneof_object_concrete() {
     );
 
     assert_eq!(
-        MyObj::<i32>::A(100).to_value(),
+        MyObj::<i32>::A(100).to_value().unwrap(),
         value!({
             "a": 100,
         })
     );
 
     assert_eq!(
-        MyObj::<String>::B("abc".to_string()).to_value(),
+        MyObj::<String>::B("abc".to_string()).to_value().unwrap(),
         value!({
             "b": "abc",
         })

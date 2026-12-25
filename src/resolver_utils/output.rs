@@ -8,7 +8,8 @@ use std::{future::Future, pin::Pin, task::Poll};
 
 use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, OutputType, ScalarType,
-    ServerError, ServerResult, Value, resolver_utils::ContainerType,
+    ServerError, ServerResult, Value,
+    resolver_utils::{ContainerType, not_finite},
 };
 
 /// A value that can go into a response. The derive macros implement it.
@@ -75,7 +76,7 @@ impl<T: ScalarType + Sync> Leaf for T {
     }
 
     fn value(&self) -> Result<Value, Error> {
-        self.try_to_value()
+        self.try_to_value(None)
     }
 }
 
@@ -136,14 +137,17 @@ impl<'a> View<'a> {
         Self::of(Kind::UInt(value))
     }
 
-    /// The same view for a scalar of another name than that of the type it is
-    /// made of. The bounds of `Int` are not its own.
+    /// The same view for `outer`, a scalar of another name than that of the type
+    /// it is made of. The bounds of `Int` are not its own, and it knows what an
+    /// error is about.
     #[doc(hidden)]
     #[must_use]
-    pub fn renamed(self) -> Self {
+    pub fn renamed(self, outer: &'a dyn Leaf) -> Self {
         let kind = match self.kind {
             Kind::WideInt(value) => Kind::Int(value),
             Kind::WideUInt(value) => Kind::UInt(value),
+            Kind::Float(value) if !value.is_finite() => Kind::Leaf(outer),
+            Kind::Leaf(_) => Kind::Leaf(outer),
             kind => kind,
         };
         Self { kind, ..self }
@@ -297,14 +301,22 @@ impl<'a> Returned<'a> {
         Self::view(View::value(value))
     }
 
-    /// See [`View::renamed`].
+    /// The same for the scalar `name`. See [`View::renamed`].
     #[doc(hidden)]
     #[must_use]
-    pub fn renamed(self) -> Self {
-        Self(match self.0 {
-            Kept::View(view) => Kept::View(view.renamed()),
-            kept => kept,
-        })
+    pub fn renamed(self, name: &str) -> Self {
+        let Self(Kept::View(view)) = self else {
+            return self;
+        };
+        let kind = match view.kind {
+            Kind::WideInt(value) => Kind::Int(value),
+            Kind::WideUInt(value) => Kind::UInt(value),
+            Kind::Float(value) if !value.is_finite() => {
+                Kind::Error(Box::new(not_finite(name, value)))
+            }
+            kind => kind,
+        };
+        Self::view(View { kind, ..view })
     }
 
     /// See [`View::nullable`].

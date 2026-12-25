@@ -1,8 +1,7 @@
 use std::{collections::BTreeMap, fmt::Write};
 
-use crate::{
-    InputType,
-    registry::{Deprecation, MetaDirective, MetaField, MetaInputValue, MetaType, Registry, Text},
+use crate::registry::{
+    Deprecation, MetaDirective, MetaField, MetaInputValue, MetaType, Registry, Text,
 };
 
 const SYSTEM_SCALARS: &[&str] = &["Int", "Float", "String", "Boolean", "ID"];
@@ -707,7 +706,12 @@ fn write_directive(sdl: &mut String, options: &SDLExportOptions, directive: &Met
     }
     for (idx, location) in directive.locations.iter().enumerate() {
         let separator = if idx == 0 { "on" } else { "|" };
-        write!(sdl, " {separator} {}", location.to_value()).ok();
+        write!(
+            sdl,
+            " {separator} {}",
+            crate::resolver_utils::enum_value(*location)
+        )
+        .ok();
     }
     sdl.push('\n');
 }
@@ -1228,7 +1232,7 @@ schema {
                                             .chain([c.to_ascii_uppercase()])
                                     })
                                     .collect::<String>();
-                                InputType::parse(Some(Value::Enum(Name::new(name)))).unwrap()
+                                crate::InputType::parse(Some(Value::Enum(Name::new(name)))).unwrap()
                             })
                             .collect(),
                         args: inputs(&directive.arguments),

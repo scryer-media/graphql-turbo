@@ -451,7 +451,7 @@ pub fn gen_directive_calls(
             quote!({
                 <#directive_path as #crate_name::registry::location_traits::#identifier>::check();
                 <#directive_path as #crate_name::TypeDirective>::register(&#directive_path, registry);
-                #directive
+                registry.directive_call(#directive)
             })
         })
         .collect::<Vec<_>>()

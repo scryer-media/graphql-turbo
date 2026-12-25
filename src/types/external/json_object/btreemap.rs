@@ -1,10 +1,10 @@
 use std::{borrow::Cow, collections::BTreeMap, fmt::Display, str::FromStr};
 
-use graphql_turbo_value::{from_value, to_value};
+use graphql_turbo_value::from_value;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    InputType, InputValueError, InputValueResult, Name, Output, OutputType, Value,
+    InputType, InputValueError, InputValueResult, Output, OutputType, Value,
     registry::{MetaType, MetaTypeId, Registry},
     resolver_utils::View,
 };
@@ -54,15 +54,8 @@ where
         }
     }
 
-    fn to_value(&self) -> Value {
-        let mut map = crate::hash::map();
-        for (name, value) in self {
-            map.insert(
-                Name::new(name.to_string()),
-                to_value(value).unwrap_or_default(),
-            );
-        }
-        Value::Object(map)
+    fn to_value(&self) -> crate::Result<Value> {
+        super::value(self.iter())
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
