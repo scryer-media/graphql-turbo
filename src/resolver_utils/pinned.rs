@@ -307,7 +307,7 @@ const _: () = assert!(!size_of::<Before>().is_multiple_of(ALIGN));
 const TOGETHER_EACH: usize = 256;
 
 /// The most memory for those of one object.
-const TOGETHER_ALL: usize = 4 * 1024;
+pub(super) const TOGETHER_ALL: usize = 4 * 1024;
 
 // SAFETY: it has a share in memory that no other has the unused part of, which came
 // from the allocator and may go back there on any thread. It never touches what it

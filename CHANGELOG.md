@@ -535,7 +535,11 @@ What a crate that implements the traits of the library itself has to change:
   one when a resolver returns them, and none in a field without a resolver.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
-- One huge object no longer makes the small ones after it reserve as much.
+- What a cached document remembers of the objects before is a hint for how much memory
+  the next one gets, and has a limit: 16 KiB for a text and 4 KiB for the futures of an
+  object. Of many objects that wait, each that begins leaves the next one half of it,
+  down to 512 bytes. A query for large objects made the same query for 1,000 small ones
+  reserve gigabytes; those take 1.8 MB now, 1.3 MB of it their own.
 - The buffers that the text of objects and lists is written to are used again also
   when the object waited, or was kept beside the text around it. A thread keeps 256
   of them at most, with 512 KiB in all. A string of less than 16 bytes with nothing
@@ -559,8 +563,8 @@ What a crate that implements the traits of the library itself has to change:
   28 in all; it was 1,189. The text of a cursor goes straight into the response,
   which `CursorType::write_cursor` does for a cursor type of your own.
 - The text of a long list is not made by doubling a short one: the items that are
-  written tell how much room the others need, at most 1 MiB at a time unless there
-  is more already. A query whose answer is 242 KB peaks at 392 KB; it was 508 KB.
+  written tell how much room the others need, at most 4 KiB at first and then three
+  times what there is, as the first item may be the only long one.
 - A number, boolean or string of a scalar made with `scalar!` is written into the
   response without a `Value` in between, through the new `JsonWriter::serialize`.
 - A concrete type of a generic `SimpleObject` with `complex` no longer copies the

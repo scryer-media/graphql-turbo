@@ -22,7 +22,7 @@ use crate::{
         },
         list::{Begun, begin_items},
         output::{Call, Kind, Returned, Started, Waiting, resolver_error},
-        pinned::{Lender, Row, Together},
+        pinned::{Lender, Row, TOGETHER_ALL, Together},
         plan::field_path,
         rows::may_batch,
         turns::{BLOCK, Turns},
@@ -572,9 +572,9 @@ impl<'a> Fields<'a> {
                 self.step = Step::Wait;
                 Lender::with(|lender| self.start(lender, cx, set, contexts))?;
                 // The next object may begin before this one is there.
-                note(&set.plan.futures, self.together.wanted());
+                note_futures(&set.plan.futures, self.together.wanted());
                 if let Some(beside) = &self.beside {
-                    note(&set.plan.beside, beside.len());
+                    note_text(&set.plan.beside, beside.len());
                 }
             }
             Step::Wait => self.poll_woken(cx, set)?,
@@ -1419,32 +1419,60 @@ const AROUND: usize = 9;
 /// The text of an object, with room for about what the last one took.
 fn text_of(plan: &Plan) -> JsonWriter {
     // A key asks for more room than it takes.
-    JsonWriter::with_capacity(plan.size.load(Ordering::Relaxed) + Key::ROOM)
+    JsonWriter::with_capacity(take_room(&plan.size) + Key::ROOM)
 }
 
 /// The text beside that of an object.
 fn beside<'t>(text: &'t mut Option<JsonWriter>, plan: &Plan) -> &'t mut JsonWriter {
-    text.get_or_insert_with(|| {
-        JsonWriter::with_capacity(plan.beside.load(Ordering::Relaxed) + Key::ROOM)
-    })
+    text.get_or_insert_with(|| JsonWriter::with_capacity(take_room(&plan.beside) + Key::ROOM))
+}
+
+/// The most room for a text of which nothing is written yet. One that gets longer than
+/// this grows with few copies.
+const MOST_ROOM: usize = 16 * 1024;
+
+/// So much room is there for every text, if the last ones took as much.
+const LEAST_ROOM: usize = 512;
+
+/// How long the last texts were is a hint for the next one, and no more than that: they
+/// may be of another request with other data. An object may hold its text for as long as
+/// it waits, with thousands of others. So each that is begun leaves the next one half of
+/// the room, until one is done and says how long it was. However many wait, all of them
+/// together have no more than twice [`MOST_ROOM`] beyond [`LEAST_ROOM`] for each.
+#[inline]
+fn take_room(size: &AtomicUsize) -> usize {
+    let room = size.load(Ordering::Relaxed);
+    if room > LEAST_ROOM {
+        size.store((room / 2).max(LEAST_ROOM), Ordering::Relaxed);
+    }
+    room
 }
 
 /// Notes how long the text of an object is, for the room the next one gets.
-///
-/// It follows what is typical. One huge object may at most double the room, as
-/// each of the many small ones that come after it would get that much, and may
-/// hold it until the whole response is written. A few large ones in a row reach
-/// their size soon enough.
 pub(super) fn note_size(plan: &Plan, len: usize) {
-    note(&plan.size, len);
+    note_text(&plan.size, len);
 }
 
-fn note(size: &AtomicUsize, len: usize) {
+/// The next one gets as much again, unless this one was much longer than those before:
+/// a few large ones in a row reach their size soon enough.
+fn note_text(size: &AtomicUsize, len: usize) {
+    // Taking the room has halved it.
+    note(size, len.min(MOST_ROOM), 4);
+}
+
+/// The same for the futures of an object. They are all there once it is begun, so the
+/// next one that begins has this already.
+fn note_futures(size: &AtomicUsize, bytes: usize) {
+    note(size, bytes.min(TOGETHER_ALL), 2);
+}
+
+/// It goes up to `times` as much at once, and halfway down.
+fn note(size: &AtomicUsize, len: usize, times: usize) {
     let before = size.load(Ordering::Relaxed);
     let next = if len < before {
         before - (before - len) / 2
     } else {
-        len.min((before * 2).max(512))
+        len.min((before * times).max(LEAST_ROOM))
     };
     size.store(next, Ordering::Relaxed);
 }

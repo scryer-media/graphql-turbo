@@ -66,6 +66,38 @@ impl Part {
         }
         true
     }
+
+    /// Is there a turn after `waits`.
+    async fn later(&self) -> bool {
+        for _ in 0..self.turns + 1 {
+            tokio::task::yield_now().await;
+        }
+        true
+    }
+
+    /// Parts within this one, as large and as late as it is.
+    async fn parts(&self) -> Vec<Part> {
+        vec![Part {
+            turns: self.turns,
+            numbers: self.numbers.clone(),
+        }]
+    }
+
+    /// Texts of which only the first is long.
+    async fn texts(&self, first: usize) -> Vec<String> {
+        let long = "x".repeat(first);
+        std::iter::once(long)
+            .chain(std::iter::repeat_n(String::new(), 1000))
+            .collect()
+    }
+
+    /// Waits only in a part with numbers.
+    async fn maybe(&self, #[graphql(default)] _n: i32) -> bool {
+        if !self.numbers.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        true
+    }
 }
 
 struct Parts;
@@ -114,6 +146,9 @@ async fn run(requests: impl Iterator<Item = Request>) -> (usize, usize) {
 async fn memory_stays_small() {
     plans_take_little_memory().await;
     a_huge_object_does_not_make_the_next_ones_huge().await;
+    huge_objects_do_not_make_the_next_ones_huge().await;
+    huge_and_tiny_ones_in_turn().await;
+    the_first_item_does_not_stand_for_all_of_them().await;
     the_cache_counts_what_it_takes().await;
 }
 
@@ -175,6 +210,110 @@ async fn a_huge_object_does_not_make_the_next_ones_huge() {
     assert_eq!(response.errors, []);
     let peak = PEAK.load(Ordering::Relaxed) - before;
     assert!(peak < 2000 * KB, "500 small objects take {} KB", peak / KB);
+}
+
+fn parts() -> Schema<Parts, EmptyMutation, EmptySubscription> {
+    Schema::build(Parts, EmptyMutation, EmptySubscription)
+        .document_cache(DocumentCacheOptions {
+            entries: 4,
+            ..Default::default()
+        })
+        .finish()
+        .unwrap()
+}
+
+/// The most memory that a request took at once. There is one object of `size`
+/// numbers, and `after` empty ones.
+async fn peak(
+    schema: &Schema<Parts, EmptyMutation, EmptySubscription>,
+    query: &str,
+    size: i32,
+    after: usize,
+) -> usize {
+    let variables = value!({ "size": size, "after": after });
+    let request = Request::new(query).variables(Variables::from_value(variables));
+    let before = LIVE.load(Ordering::Relaxed);
+    PEAK.store(before, Ordering::Relaxed);
+    let response = schema.execute(request).await;
+    assert_eq!(response.errors, []);
+    PEAK.load(Ordering::Relaxed) - before
+}
+
+fn query_for(selection: &str) -> String {
+    format!(
+        "query($size: Int!, $after: Int!) {{ parts(size: $size, after: $after) {{ {selection} }} }}"
+    )
+}
+
+async fn huge_objects_do_not_make_the_next_ones_huge() {
+    // Each has a part of its text while it waits for the last field.
+    for (selection, most) in [
+        ("numbers waits", 3000),
+        ("waits numbers later", 3000),
+        ("numbers waits parts { numbers waits }", 6000),
+        ("numbers waits parts { waits numbers later } later", 6000),
+    ] {
+        let (schema, query) = (parts(), query_for(selection));
+        // As many as it takes to have the size of the largest one remembered.
+        for _ in 0..20 {
+            peak(&schema, &query, 500_000, 0).await;
+        }
+        let taken = peak(&schema, &query, 1, 1000).await;
+        let first = peak(&parts(), &query, 1, 1000).await;
+        println!("{selection}: {} KB, {} KB", taken / KB, first / KB);
+        assert!(
+            taken < most * KB,
+            "1000 small `{selection}` take {} KB",
+            taken / KB
+        );
+    }
+}
+
+async fn huge_and_tiny_ones_in_turn() {
+    let many: String = (0..40).map(|n| format!("m{n}: maybe(n: {n}) ")).collect();
+    let selections = [
+        "numbers waits",
+        "waits numbers later",
+        "numbers later parts { waits numbers later } waits",
+        &format!("numbers {many} waits"),
+    ];
+    // The same numbers each time, but in no order that anything goes by.
+    let mut random = 7_u32;
+    let mut below = |end: u32| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 8) % end
+    };
+    for selection in selections {
+        let query = query_for(selection);
+        let schema = parts();
+        // What tiny ones take if there never was another.
+        let alone = parts();
+        for round in 0..30 {
+            // Any number of objects of any size, most of these alone in their list.
+            for _ in 0..below(16) {
+                let (size, after) = ((1000 << below(8)) as i32, below(8).saturating_sub(5));
+                peak(&schema, &query, size, after as usize).await;
+            }
+            let after = [0, 1, 10, 100, 1000][below(5) as usize];
+            peak(&alone, &query, 1, after).await;
+            let own = peak(&alone, &query, 1, after).await;
+            let taken = peak(&schema, &query, 1, after).await;
+            assert!(
+                taken <= 2 * own + 64 * KB,
+                "round {round}: {after} small `{selection}` take {} KB, not {} KB",
+                taken / KB,
+                own / KB
+            );
+        }
+    }
+}
+
+async fn the_first_item_does_not_stand_for_all_of_them() {
+    // About 5 KB of text in each.
+    let query = query_for("texts(first: 2000) later");
+    let taken = peak(&parts(), &query, 1, 300).await;
+    println!("lists: {} KB", taken / KB);
+    assert!(taken < 6000 * KB, "300 lists take {} KB", taken / KB);
 }
 
 async fn plans_take_little_memory() {

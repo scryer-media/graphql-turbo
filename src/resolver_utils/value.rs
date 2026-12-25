@@ -277,9 +277,10 @@ pub(super) struct Room {
 /// What a string asks for beyond its length, at least.
 const SPARE: usize = 32;
 
-/// The most room that is made at once for items that are not written yet, unless
-/// there is more than that already: then the text may double.
-const MAX_ROOM: usize = 1 << 20;
+/// So much room may be made at once for items that are not written yet. Beyond this it
+/// is three times the text there is: the first item may be the only long one, and there
+/// may be thousands of such lists.
+const FIRST_ROOM: usize = 4 * 1024;
 
 /// A list that is no longer than this needs none of it: the text of an object has
 /// room for about what the last one took.
@@ -335,15 +336,14 @@ impl Room {
         let left = left.saturating_add(left / 8 + 64);
         // No more than what the response may have, and so that it can get longer than
         // that.
-        let most = scope.bytes_left().saturating_add(CHARGED_AT_ONCE);
-        out.reserve_exact(left.min(MAX_ROOM.max(written)).min(most.max(self.want)));
+        let unused = scope.bytes_left().saturating_sub(out.uncharged());
+        let most = unused.saturating_add(CHARGED_AT_ONCE);
+        out.reserve_exact(
+            left.min(FIRST_ROOM.max(written.saturating_mul(3)))
+                .min(most.max(self.want)),
+        );
         Ok(())
     }
-}
-
-/// The most room for `count` texts that are about `size` long.
-pub(super) fn room_for(size: usize, count: usize) -> usize {
-    size.saturating_mul(count).min(MAX_ROOM)
 }
 
 fn write_items(
