@@ -211,6 +211,7 @@ pub fn service(document: &ServiceDocument) -> String {
                     description(&node.description),
                     at(&node.name),
                     list("(", ")", node.arguments.iter().map(input_value)),
+                    const_directives(&node.directives),
                     if node.is_repeatable { "repeatable" } else { "" }.into(),
                     join(node.locations.iter().map(location)),
                 ])

@@ -149,6 +149,12 @@ fn directives() {
          repeatable |Enum@1:60 |EnumValue@1:67",
     );
     check(
+        "directive @a(b: C) @deprecated @d(e: 1) repeatable on DIRECTIVE_DEFINITION",
+        "directive@1:1 a@1:12 (input@1:14 b@1:14 :C@1:17) \
+         directive@1:20 deprecated@1:21 directive@1:32 d@1:33(e@1:35:1@1:38) \
+         repeatable |DirectiveDefinition@1:55",
+    );
+    check(
         "directive @a on
          QUERY | MUTATION | SUBSCRIPTION | FIELD |
          FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION |

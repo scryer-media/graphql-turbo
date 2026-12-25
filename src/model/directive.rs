@@ -63,6 +63,9 @@ pub enum __DirectiveLocation {
 
     /// Location adjacent to an input object field definition.
     INPUT_FIELD_DEFINITION,
+
+    /// Location adjacent to a directive definition.
+    DIRECTIVE_DEFINITION,
 }
 
 // Traits for compile time checking if location at which directive is called is
@@ -159,5 +162,15 @@ impl<'a> __Directive<'a> {
                 input_value,
             })
             .collect()
+    }
+
+    #[inline]
+    async fn is_deprecated(&self) -> bool {
+        self.directive.deprecation.is_deprecated()
+    }
+
+    #[inline]
+    async fn deprecation_reason(&self) -> Option<&str> {
+        self.directive.deprecation.reason()
     }
 }

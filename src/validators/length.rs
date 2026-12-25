@@ -88,10 +88,7 @@ fn at_least<T: InputType>(
 /// # Errors
 ///
 /// [`ErrorCode::ValueTooLong`] if it has more.
-pub fn max_length<T: Text + ?Sized>(
-    value: &T,
-    len: usize,
-) -> Result<(), InputValueError<T::Input>> {
+pub fn max_length<T: Text<Kind>, Kind>(value: &T, len: usize) -> Result<(), InputValueError<T>> {
     at_most(Unit::Bytes, value.text().len(), len)
 }
 
@@ -100,10 +97,7 @@ pub fn max_length<T: Text + ?Sized>(
 /// # Errors
 ///
 /// [`ErrorCode::ValueTooShort`] if it has fewer.
-pub fn min_length<T: Text + ?Sized>(
-    value: &T,
-    len: usize,
-) -> Result<(), InputValueError<T::Input>> {
+pub fn min_length<T: Text<Kind>, Kind>(value: &T, len: usize) -> Result<(), InputValueError<T>> {
     at_least(Unit::Bytes, value.text().len(), len)
 }
 
@@ -112,10 +106,10 @@ pub fn min_length<T: Text + ?Sized>(
 /// # Errors
 ///
 /// [`ErrorCode::ValueTooLong`] if it has more.
-pub fn chars_max_length<T: Text + ?Sized>(
+pub fn chars_max_length<T: Text<Kind>, Kind>(
     value: &T,
     len: usize,
-) -> Result<(), InputValueError<T::Input>> {
+) -> Result<(), InputValueError<T>> {
     let value = value.text();
     // There are no more characters than bytes.
     if value.len() <= len {
@@ -129,10 +123,10 @@ pub fn chars_max_length<T: Text + ?Sized>(
 /// # Errors
 ///
 /// [`ErrorCode::ValueTooShort`] if it has fewer.
-pub fn chars_min_length<T: Text + ?Sized>(
+pub fn chars_min_length<T: Text<Kind>, Kind>(
     value: &T,
     len: usize,
-) -> Result<(), InputValueError<T::Input>> {
+) -> Result<(), InputValueError<T>> {
     at_least(Unit::Chars, value.text().chars().count(), len)
 }
 
