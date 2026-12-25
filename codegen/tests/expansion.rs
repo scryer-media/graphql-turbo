@@ -181,3 +181,25 @@ fn errors_name_what_is_wrong() {
     .unwrap_err();
     assert!(errors.to_string().contains("compile_error"));
 }
+
+/// A crate that has the library under another name says so, or is the library.
+#[test]
+fn description_uses_the_crate_it_is_told() {
+    for (attribute, path) in [
+        ("", ":: graphql_turbo :: Description"),
+        (
+            "#[graphql(crate = \"other::name\")]",
+            "other :: name :: Description",
+        ),
+        ("#[graphql(internal)]", "crate :: Description"),
+    ] {
+        let expanded = text(
+            MacroKind::Description,
+            &format!("/// Text.\n{attribute} struct A;"),
+        );
+        assert!(
+            expanded.contains(&format!("impl {path} for A")),
+            "{attribute}: {expanded}"
+        );
+    }
+}

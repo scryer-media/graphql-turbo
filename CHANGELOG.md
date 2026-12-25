@@ -211,6 +211,7 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- `#[derive(Description)]` reads `#[graphql(crate = "...")]`, which it ignored.
 - An argument whose variable the request leaves out takes its default.
 - An entity key with a value of the wrong type is an error that says so.
 - `cache_control(max_age = 0)` means that the response is not stored. It was the

@@ -847,9 +847,12 @@ attributes! {
         ident: Ident = input.ident.clone(),
         generics: Generics = input.generics.clone(),
         attrs: Vec<Attribute> = docs(&input.attrs),
-        internal: bool = false,
-        crate_path: Option<Path> = None,
     }
+    one {
+        internal: bool,
+        crate_path("crate"): Option<Path>,
+    }
+    many {}
 }
 
 #[derive(Debug, Default)]
