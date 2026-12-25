@@ -1,12 +1,9 @@
-use std::{borrow::Cow, future::Future, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use super::{list_qualified_type_name, list_type_info, list_type_name, parse_list};
 use crate::{
-    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
-    ServerResult, Value,
-    parser::types::Field,
-    registry,
-    resolver_utils::{WriteScope, resolve_list, write_list_now},
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{List, View},
 };
 
 impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
@@ -23,23 +20,6 @@ impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
 
     fn create_type_info(registry: &mut registry::Registry) -> String {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
-    }
-
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        write_list_now(self.iter(), scope, field, out)
-    }
-
-    fn resolve<'r>(
-        &'r self,
-        ctx: &'r ContextSelectionSet<'r>,
-        field: &'r Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'r {
-        resolve_list(ctx, field, self.iter(), Some(self.len()))
     }
 }
 
@@ -59,23 +39,6 @@ macro_rules! impl_output_slice_for_smart_ptr {
 
             fn create_type_info(registry: &mut registry::Registry) -> String {
                 list_type_info(registry, T::create_type_info, T::qualified_type_name)
-            }
-
-            fn write_now(
-                &self,
-                scope: WriteScope<'_>,
-                field: &Positioned<Field>,
-                out: &mut JsonWriter,
-            ) -> bool {
-                write_list_now(self.iter(), scope, field, out)
-            }
-
-            fn resolve<'a>(
-                &'a self,
-                ctx: &'a ContextSelectionSet<'a>,
-                field: &'a Positioned<Field>,
-            ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-                resolve_list(ctx, field, self.iter(), Some(self.len()))
             }
         }
     };
@@ -123,3 +86,51 @@ macro_rules! impl_input_slice_for_smart_ptr {
 
 impl_input_slice_for_smart_ptr!(Box<[T]>);
 impl_input_slice_for_smart_ptr!(Arc<[T]>);
+
+impl<T: Output> List for &[T] {
+    fn len(&self) -> usize {
+        <[T]>::len(self)
+    }
+
+    fn at(&self, index: usize) -> View<'_> {
+        self.get(index).map_or(View::null(), Output::view)
+    }
+}
+
+impl<T: Output> Output for &[T] {
+    fn view(&self) -> View<'_> {
+        View::list(self)
+    }
+}
+
+impl<T: Output> List for Box<[T]> {
+    fn len(&self) -> usize {
+        <[T]>::len(self)
+    }
+
+    fn at(&self, index: usize) -> View<'_> {
+        self.get(index).map_or(View::null(), Output::view)
+    }
+}
+
+impl<T: Output> Output for Box<[T]> {
+    fn view(&self) -> View<'_> {
+        View::list(self)
+    }
+}
+
+impl<T: Output> List for Arc<[T]> {
+    fn len(&self) -> usize {
+        <[T]>::len(self)
+    }
+
+    fn at(&self, index: usize) -> View<'_> {
+        self.get(index).map_or(View::null(), Output::view)
+    }
+}
+
+impl<T: Output> Output for Arc<[T]> {
+    fn view(&self) -> View<'_> {
+        View::list(self)
+    }
+}

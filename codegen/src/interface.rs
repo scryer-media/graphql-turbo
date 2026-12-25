@@ -13,8 +13,8 @@ use crate::{
     },
     output_type::OutputType,
     utils::{
-        GeneratorResult, RemoveLifetime, gen_deprecation, gen_directive_calls,
-        gen_erased_container, generate_default, get_crate_path, get_rustdoc, visible_fn,
+        GeneratorResult, RemoveLifetime, gen_deprecation, gen_directive_calls, generate_default,
+        get_crate_path, get_rustdoc, visible_fn,
     },
 };
 
@@ -113,9 +113,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
 
     let mut registry_types = Vec::new();
     let mut possible_types = Vec::new();
-    let mut get_introspection_typename = Vec::new();
-    let mut collect_all_fields = Vec::new();
-    let mut write_now = Vec::new();
+    let mut views = Vec::new();
 
     for variant in s {
         let enum_name = &variant.ident;
@@ -174,15 +172,8 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                 possible_types.insert(<#p as #crate_name::OutputType>::type_name().into_owned());
             });
 
-            get_introspection_typename.push(quote! {
-                #ident::#enum_name(obj) => <#p as #crate_name::OutputType>::type_name()
-            });
-
-            collect_all_fields.push(quote! {
-                #ident::#enum_name(obj) => obj.collect_all_fields(ctx, fields)
-            });
-            write_now.push(quote! {
-                #ident::#enum_name(obj) => #crate_name::OutputType::write_now(obj, scope, field, out)
+            views.push(quote! {
+                #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
             });
         } else {
             return Err(Error::new_spanned(ty, "Invalid type").into());
@@ -191,7 +182,6 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
 
     let mut methods = Vec::new();
     let mut schema_fields = Vec::new();
-    let mut resolvers = Vec::new();
 
     if interface_args.fields.is_empty() {
         return Err(Error::new_spanned(
@@ -234,7 +224,6 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
         let mut calls = Vec::new();
         let mut use_params = Vec::new();
         let mut decl_params = Vec::new();
-        let mut get_params = Vec::new();
         let mut schema_args = Vec::new();
         let requires = match &requires {
             Some(requires) => {
@@ -282,21 +271,11 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
             decl_params.push(quote! { #ident: #ty });
             use_params.push(quote! { #ident });
 
-            let default = generate_default(default, default_with)?;
-            let get_default = match &default {
-                Some(default) => quote! { ::std::option::Option::Some(|| -> #ty { #default }) },
-                None => quote! { ::std::option::Option::None },
-            };
-            get_params.push(quote! {
-                let (_, #ident) = ctx.param_value::<#ty>(#name, #get_default)?;
-            });
-
+            let default = generate_default(default, default_with, ty)?;
             let has_desc = desc.is_some();
             let schema_default = default.as_ref().map(|value| {
                 quote! {
-                    ::std::option::Option::Some(::std::string::ToString::to_string(
-                        &<#ty as #crate_name::InputType>::to_value(&#value)
-                    ))
+                    ::std::option::Option::Some(#crate_name::registry::default_text::<#ty>(&#value))
                 }
             });
             let has_visible = visible.is_some();
@@ -466,41 +445,10 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                 #(#field_sets)*
             }
         });
-
-        let resolve_obj = quote! {
-            self.#method_name(#(#use_params),*)
-                .await
-                .map_err(|err| ::std::convert::Into::<#crate_name::Error>::into(err).into_server_error(ctx.item.pos))?
-        };
-
-        resolvers.push(quote! {
-            if ctx.item.node.name.node == #name {
-                #(#get_params)*
-                let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-                return #crate_name::OutputType::resolve(&#resolve_obj, &ctx_obj, ctx.item).await.map(::std::option::Option::Some);
-            }
-        });
     }
-
-    let introspection_type_name = if get_introspection_typename.is_empty() {
-        quote! { ::std::unreachable!() }
-    } else {
-        quote! {
-            match self {
-            #(#get_introspection_typename),*
-            }
-        }
-    };
 
     let visible = visible_fn(&interface_args.visible);
     let field_count = schema_fields.len();
-    let (erased_impl, resolve_erased, _) = gen_erased_container(
-        &crate_name,
-        &quote!(#ident #ty_generics),
-        &interface_args.generics,
-        false,
-    );
-
     let expanded = quote! {
         #(#type_into_impls)*
 
@@ -510,19 +458,10 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
         }
 
         #[allow(clippy::all, clippy::pedantic)]
-        impl #impl_generics #crate_name::resolver_utils::ContainerType for #ident #ty_generics #where_clause {
-            async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
-                #(#resolvers)*
-                ::std::result::Result::Ok(::std::option::Option::None)
-            }
-
-                fn is_abstract() -> bool {
-                    true
-                }
-
-                fn collect_all_fields<'__life>(&'__life self, ctx: &#crate_name::ContextSelectionSet<'__life>, fields: &mut #crate_name::resolver_utils::Fields<'__life>) -> #crate_name::ServerResult<()> {
+        impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
+            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
                 match self {
-                    #(#collect_all_fields),*
+                    #(#views),*
                 }
             }
         }
@@ -531,10 +470,6 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #gql_typename
-            }
-
-            fn introspection_type_name(&self) -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                #introspection_type_name
             }
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
@@ -565,22 +500,7 @@ pub fn generate(interface_args: &args::Interface) -> GeneratorResult<TokenStream
                     }
                 })
             }
-
-                fn write_now(
-                    &self,
-                    scope: #crate_name::resolver_utils::WriteScope<'_>,
-                    field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-                    out: &mut #crate_name::JsonWriter,
-                ) -> bool {
-                    match self {
-                        #(#write_now),*
-                    }
-                }
-
-            #resolve_erased
         }
-
-        #erased_impl
 
         impl #impl_generics #crate_name::InterfaceType for #ident #ty_generics #where_clause {}
     };

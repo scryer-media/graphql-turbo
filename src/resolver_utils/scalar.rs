@@ -1,4 +1,4 @@
-use crate::{InputValueResult, JsonWriter, Value};
+use crate::{InputValueResult, JsonWriter, Value, resolver_utils::View};
 
 /// A GraphQL scalar.
 ///
@@ -46,6 +46,21 @@ pub trait ScalarType: Sized + Send {
     /// without making a `Value` first.
     fn write_json(&self, out: &mut JsonWriter) {
         out.value(&self.to_value());
+    }
+
+    /// What the scalar is in a response.
+    #[doc(hidden)]
+    fn scalar_view(&self) -> View<'_>
+    where
+        Self: Sync,
+    {
+        View::scalar(self)
+    }
+
+    /// The scalar as a `Value`, when it is not needed any more.
+    #[doc(hidden)]
+    fn into_scalar_value(self) -> Value {
+        self.to_value()
     }
 }
 
@@ -228,23 +243,18 @@ macro_rules! scalar_internal_output {
                     }
                 })
             }
+        }
 
-            fn write_now(
-                &self,
-                _: $crate::resolver_utils::WriteScope<'_>,
-                _: &$crate::Positioned<$crate::parser::types::Field>,
-                out: &mut $crate::JsonWriter,
-            ) -> bool {
-                $crate::ScalarType::write_json(self, out);
-                true
+        impl $crate::Output for $ty {
+            fn view(&self) -> $crate::resolver_utils::View<'_> {
+                $crate::ScalarType::scalar_view(self)
             }
 
-            async fn resolve(
-                &self,
-                _: &$crate::ContextSelectionSet<'_>,
-                _field: &$crate::Positioned<$crate::parser::types::Field>,
-            ) -> $crate::ServerResult<$crate::Value> {
-                ::std::result::Result::Ok($crate::ScalarType::to_value(self))
+            fn into_returned<'__a>(self) -> $crate::resolver_utils::Returned<'__a>
+            where
+                Self: '__a,
+            {
+                $crate::resolver_utils::Returned::value($crate::ScalarType::into_scalar_value(self))
             }
         }
     };

@@ -32,14 +32,10 @@ struct Node {
 pub struct Plan {
     /// The object's type.
     pub type_name: Box<str>,
-    /// The fields the object can write without waiting, which [`Source::Now`]
-    /// counts from.
-    pub now_fields: &'static [&'static str],
+    /// Stands for the table of the object's fields, which every slot counts in.
+    pub table: usize,
     /// What to write, in order.
     pub fields: Vec<PlannedField>,
-    /// Set when both `__typename` and `id` are selected: stands for the type and
-    /// the route.
-    pub entity: Option<u64>,
     /// Whether every field may be written without waiting. Turns false for good
     /// when one could not be, since the next object is likely the same.
     pub immediate: AtomicBool,
@@ -63,36 +59,39 @@ pub struct PlannedField {
     pub key: Box<str>,
     /// How to get its value.
     pub source: Source,
-    /// Whether it is what [`Plan::entity`] needs.
-    pub role: Role,
+    /// Which part of the object has the field, when it is in one: the number of
+    /// a part, then of a part in that one, and so on.
+    pub parts: Box<[u16]>,
+    /// Stands for the table the slot in `source` counts in.
+    pub table: usize,
+    /// Set when the field has a guard: whether the field is `null` when it
+    /// refuses, rather than an error.
+    pub guard: Option<bool>,
 }
 
-/// How to get the value of a field.
+/// How to get the value of a field. The numbers are slots in the table of the
+/// object, or of the part of it that has the field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// It is the name of the object's type.
     Typename,
-    /// The object can write this one of its fields without waiting.
+    /// The object holds it, and it is written without waiting.
     Now(u16),
-    /// The object holds this one of its fields, but there are objects in it,
-    /// which may have to wait.
+    /// The object holds it, but there are objects in it, which may have to wait.
     Nested(u16),
-    /// It has a resolver that may wait.
-    Resolver,
-    /// It has a resolver, this one of its type's, that takes many objects at
-    /// once.
+    /// The object holds it, but there is something to do first: ask a guard, or
+    /// run a directive.
+    Held(u16),
+    /// It has a resolver.
+    Call(u16),
+    /// It has a resolver that takes many objects at once.
     Batch(u16),
-}
-
-/// What a field is to telling objects apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    /// It is under the key `__typename`.
-    Typename,
-    /// It is under the key `id`.
-    Id,
-    /// Nothing.
-    Other,
+    /// It has such a resolver, but is resolved for each object on its own.
+    BatchOfOne(u16),
+    /// If the object has it, then in something that another resolver returns.
+    Flattened,
+    /// The object does not have it.
+    Unknown,
 }
 
 impl Plans {
@@ -113,7 +112,7 @@ impl Plans {
     pub fn get_or_build<E>(
         &self,
         type_name: &str,
-        now_fields: &'static [&'static str],
+        table: usize,
         build: impl FnOnce() -> Result<Plan, E>,
     ) -> Result<&Plan, E> {
         let mut slot = &self.first;
@@ -122,9 +121,7 @@ impl Plans {
         loop {
             if let Some(node) = slot.get() {
                 // Two Rust types may share a name, but then not their table.
-                if std::ptr::eq(node.plan.now_fields, now_fields)
-                    && *node.plan.type_name == *type_name
-                {
+                if node.plan.table == table && *node.plan.type_name == *type_name {
                     return Ok(&node.plan);
                 }
                 slot = &node.next;
@@ -164,9 +161,8 @@ mod tests {
     fn plan(type_name: &str) -> Result<Plan, ()> {
         Ok(Plan {
             type_name: type_name.into(),
-            now_fields: &[],
+            table: 0,
             fields: Vec::new(),
-            entity: None,
             immediate: AtomicBool::new(true),
             size: AtomicUsize::new(0),
             slots: 0,
@@ -178,13 +174,13 @@ mod tests {
     #[test]
     fn a_plan_is_made_once_per_type() {
         let plans = Plans::default();
-        let first = plans.get_or_build("A", &[], || plan("A")).unwrap();
-        plans.get_or_build("B", &[], || plan("B")).unwrap();
-        let again = plans.get_or_build("A", &[], || Err(())).unwrap();
+        let first = plans.get_or_build("A", 0, || plan("A")).unwrap();
+        plans.get_or_build("B", 0, || plan("B")).unwrap();
+        let again = plans.get_or_build("A", 0, || Err(())).unwrap();
         assert!(std::ptr::eq(first, again));
-        assert!(plans.get_or_build("B", &[], || Err(())).is_ok());
-        assert!(plans.get_or_build("C", &[], || Err(())).is_err());
-        assert!(plans.clone().get_or_build("A", &[], || Err(())).is_err());
+        assert!(plans.get_or_build("B", 0, || Err(())).is_ok());
+        assert!(plans.get_or_build("C", 0, || Err(())).is_err());
+        assert!(plans.clone().get_or_build("A", 0, || Err(())).is_err());
     }
 
     #[test]
@@ -196,8 +192,8 @@ mod tests {
                     let plans = &plans;
                     scope.spawn(move || {
                         let other = format!("T{n}");
-                        plans.get_or_build(&other, &[], || plan(&other)).unwrap();
-                        std::ptr::from_ref(plans.get_or_build("A", &[], || plan("A")).unwrap())
+                        plans.get_or_build(&other, 0, || plan(&other)).unwrap();
+                        std::ptr::from_ref(plans.get_or_build("A", 0, || plan("A")).unwrap())
                             as usize
                     })
                 })

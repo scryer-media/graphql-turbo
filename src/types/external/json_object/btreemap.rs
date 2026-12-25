@@ -1,14 +1,13 @@
 use std::{borrow::Cow, collections::BTreeMap, fmt::Display, str::FromStr};
 
-use graphql_turbo_parser::{Positioned, types::Field};
 use graphql_turbo_value::{from_value, to_value};
 use indexmap::IndexMap;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, Name, OutputType,
-    ServerResult, Value,
+    InputType, InputValueError, InputValueResult, Name, Output, OutputType, Value,
     registry::{MetaType, MetaTypeId, Registry},
+    resolver_utils::View,
 };
 
 impl<K, V> InputType for BTreeMap<K, V>
@@ -94,19 +93,23 @@ where
             requires_scopes: Default::default(),
         })
     }
+}
 
-    async fn resolve(
-        &self,
-        _ctx: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        let mut map = IndexMap::new();
-        for (name, value) in self {
-            map.insert(
-                Name::new(name.to_string()),
-                to_value(value).unwrap_or_default(),
-            );
-        }
-        Ok(Value::Object(map))
+impl<K, V> Output for BTreeMap<K, V>
+where
+    K: ToString + Ord + Send + Sync,
+    V: Serialize + Send + Sync,
+{
+    fn view(&self) -> View<'_> {
+        View::value(Value::Object(
+            self.iter()
+                .map(|(name, value)| {
+                    (
+                        Name::new(name.to_string()),
+                        to_value(value).unwrap_or_default(),
+                    )
+                })
+                .collect(),
+        ))
     }
 }

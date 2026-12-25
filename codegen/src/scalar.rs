@@ -5,8 +5,8 @@ use syn::ItemImpl;
 use crate::{
     args::{self, RenameTarget, TypeDirectiveLocation},
     utils::{
-        GeneratorResult, gen_directive_calls, gen_ready_resolve, get_crate_path, get_rustdoc,
-        get_type_path_and_name, visible_fn,
+        GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, get_type_path_and_name,
+        visible_fn,
     },
 };
 
@@ -70,8 +70,6 @@ pub fn generate(
         TypeDirectiveLocation::Scalar,
     );
 
-    let ready_resolve =
-        gen_ready_resolve(&crate_name, quote!(#crate_name::ScalarType::to_value(self)));
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
         impl #generic #crate_name::InputType for #self_ty #where_clause {
@@ -128,17 +126,20 @@ pub fn generate(
                 })
             }
 
-            fn write_now(
-                &self,
-                _: #crate_name::resolver_utils::WriteScope<'_>,
-                _: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-                out: &mut #crate_name::JsonWriter,
-            ) -> bool {
-                #crate_name::ScalarType::write_json(self, out);
-                true
+        }
+
+        #[allow(clippy::all, clippy::pedantic)]
+        impl #generic #crate_name::resolver_utils::Output for #self_ty #where_clause {
+            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                #crate_name::ScalarType::scalar_view(self)
             }
 
-            #ready_resolve
+            fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql>
+            where
+                Self: '__gql,
+            {
+                #crate_name::resolver_utils::Returned::value(#crate_name::ScalarType::into_scalar_value(self))
+            }
         }
     };
     Ok(expanded)

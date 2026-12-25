@@ -25,7 +25,7 @@ pub use json::Json;
 pub use made_late::{MadeLate, MakeOutput};
 pub use maybe_undefined::MaybeUndefined;
 pub use merged_object::{MergedObject, MergedObjectTail};
-pub(crate) use query_root::{MutationRoot, QueryRoot, RootObject};
+pub(crate) use query_root::{introspection_only, resolve_meta_field};
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
 pub use upload::{Upload, UploadValue};

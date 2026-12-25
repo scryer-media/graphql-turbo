@@ -1,0 +1,462 @@
+//! What resolvers return, without its type.
+//!
+//! A type says what a value of it is with [`Output::view`]: a scalar, a list,
+//! an object. Everything else works on that, so it is compiled here once and
+//! not again for every type of a schema.
+
+use std::{
+    future::Future,
+    pin::Pin,
+    task::{Poll, ready},
+};
+
+use crate::{
+    Context, Error, Guard, InputType, JsonWriter, Name, OutputType, ScalarType, ServerError,
+    ServerResult, Value, resolver_utils::ContainerType,
+};
+
+/// A value that can go into a response. The derive macros implement it.
+pub trait Output: Send + Sync {
+    /// What the value is.
+    fn view(&self) -> View<'_>;
+
+    /// The value, to be kept until it is in the response.
+    #[doc(hidden)]
+    fn into_returned<'a>(self) -> Returned<'a>
+    where
+        Self: Sized + 'a,
+    {
+        Returned(Kept::Boxed {
+            output: Box::new(self),
+            nullable: false,
+        })
+    }
+}
+
+/// What a value is, and what is in it.
+pub struct View<'a> {
+    pub(super) kind: Kind<'a>,
+    /// Whether an error in it turns it into `null`.
+    pub(super) nullable: bool,
+}
+
+pub(super) enum Kind<'a> {
+    Null,
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Str(&'a str),
+    Enum(&'static str),
+    Value(Value),
+    Leaf(&'a dyn Leaf),
+    Object(&'a dyn ContainerType),
+    OwnedObject(Box<dyn ContainerType + 'a>),
+    List(&'a dyn List),
+    Items(Vec<View<'a>>),
+    /// Something that was made for this view.
+    Owned(Box<dyn Output + 'a>),
+    /// Another view, kept elsewhere.
+    Borrowed(&'a View<'a>),
+    Error(Box<Error>),
+}
+
+/// A scalar that knows its JSON.
+#[doc(hidden)]
+pub trait Leaf: Send + Sync {
+    fn write(&self, out: &mut JsonWriter);
+    fn value(&self) -> Value;
+}
+
+impl<T: ScalarType + Sync> Leaf for T {
+    fn write(&self, out: &mut JsonWriter) {
+        self.write_json(out);
+    }
+
+    fn value(&self) -> Value {
+        self.to_value()
+    }
+}
+
+/// A list whose items can be asked for in any order.
+#[doc(hidden)]
+pub trait List: Send + Sync {
+    fn len(&self) -> usize;
+    fn at(&self, index: usize) -> View<'_>;
+}
+
+impl<'a> View<'a> {
+    const fn of(kind: Kind<'a>) -> Self {
+        Self {
+            kind,
+            nullable: false,
+        }
+    }
+
+    /// `null`.
+    #[must_use]
+    pub const fn null() -> Self {
+        Self::of(Kind::Null)
+    }
+
+    /// `true` or `false`.
+    #[must_use]
+    pub const fn bool(value: bool) -> Self {
+        Self::of(Kind::Bool(value))
+    }
+
+    /// A signed number.
+    #[must_use]
+    pub const fn int(value: i64) -> Self {
+        Self::of(Kind::Int(value))
+    }
+
+    /// An unsigned number.
+    #[must_use]
+    pub const fn uint(value: u64) -> Self {
+        Self::of(Kind::UInt(value))
+    }
+
+    /// A number with a fraction; `null` unless it is finite.
+    #[must_use]
+    pub const fn float(value: f64) -> Self {
+        Self::of(Kind::Float(value))
+    }
+
+    /// A string.
+    #[must_use]
+    pub const fn string(value: &'a str) -> Self {
+        Self::of(Kind::Str(value))
+    }
+
+    /// The name of an enum value.
+    #[must_use]
+    pub const fn enumeration(name: &'static str) -> Self {
+        Self::of(Kind::Enum(name))
+    }
+
+    /// Any value there is a [`Value`] for.
+    #[must_use]
+    pub const fn value(value: Value) -> Self {
+        Self::of(Kind::Value(value))
+    }
+
+    /// A scalar.
+    #[must_use]
+    pub fn scalar(value: &'a dyn Leaf) -> Self {
+        Self::of(Kind::Leaf(value))
+    }
+
+    /// An object.
+    #[must_use]
+    pub fn object(value: &'a dyn ContainerType) -> Self {
+        Self::of(Kind::Object(value))
+    }
+
+    /// An object behind a reference to a trait object, which cannot be turned
+    /// into another one without this.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn object_ref<T: ContainerType + ?Sized>(value: &'a T) -> Self {
+        Self::of(Kind::OwnedObject(Box::new(value)))
+    }
+
+    /// A list.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn list(value: &'a dyn List) -> Self {
+        Self::of(Kind::List(value))
+    }
+
+    /// A list of what other views show.
+    pub fn items(items: impl Iterator<Item = View<'a>>) -> Self {
+        Self::of(Kind::Items(items.collect()))
+    }
+
+    /// What `value` is, which is made for this view and gone with it.
+    pub fn made<T: OutputType + 'a>(value: T) -> Self {
+        let Returned(kept) = value.into_returned();
+        match kept {
+            Kept::View(view) => view,
+            Kept::Boxed { output, nullable } => Self {
+                kind: Kind::Owned(output),
+                nullable,
+            },
+        }
+    }
+
+    /// An error in place of a value.
+    pub fn error(err: impl Into<Error>) -> Self {
+        Self::of(Kind::Error(Box::new(err.into())))
+    }
+
+    /// The same view of a value that may be `null`: an error in it is reported,
+    /// and it is `null`.
+    #[must_use]
+    pub fn nullable(self) -> Self {
+        Self {
+            nullable: true,
+            ..self
+        }
+    }
+
+    pub(super) fn borrowed(view: &'a View<'a>) -> Self {
+        Self {
+            nullable: view.nullable,
+            kind: Kind::Borrowed(view),
+        }
+    }
+
+    /// The object it is, if it is one that is kept elsewhere. An error if it is
+    /// one.
+    pub(crate) fn into_object(self) -> Result<Option<&'a dyn ContainerType>, Error> {
+        match self.kind {
+            Kind::Object(object) => Ok(Some(object)),
+            Kind::Error(err) => Err(*err),
+            _ => Ok(None),
+        }
+    }
+
+    /// The object it is, however it is kept.
+    pub(crate) fn as_object(&self) -> Option<&dyn ContainerType> {
+        match &self.kind {
+            Kind::Object(object) => Some(*object),
+            Kind::OwnedObject(object) => Some(&**object),
+            Kind::Borrowed(view) => view.as_object(),
+            _ => None,
+        }
+    }
+}
+
+/// What a resolver returned.
+pub struct Returned<'a>(pub(super) Kept<'a>);
+
+pub(super) enum Kept<'a> {
+    /// It shows something that is kept elsewhere, or has it inside.
+    View(View<'a>),
+    Boxed {
+        output: Box<dyn Output + 'a>,
+        nullable: bool,
+    },
+}
+
+impl<'a> Returned<'a> {
+    /// Something that is kept elsewhere, or is in the view itself.
+    #[must_use]
+    pub const fn view(view: View<'a>) -> Self {
+        Self(Kept::View(view))
+    }
+
+    /// A value.
+    #[must_use]
+    pub const fn value(value: Value) -> Self {
+        Self::view(View::value(value))
+    }
+
+    /// See [`View::nullable`].
+    #[must_use]
+    pub fn nullable(self) -> Self {
+        Self(match self.0 {
+            Kept::View(view) => Kept::View(view.nullable()),
+            Kept::Boxed { output, .. } => Kept::Boxed {
+                output,
+                nullable: true,
+            },
+        })
+    }
+
+    /// The value itself, if nothing has to be asked of it.
+    pub(super) fn into_value(self) -> Result<Value, Self> {
+        let Self(Kept::View(View { kind, nullable })) = self else {
+            return Err(self);
+        };
+        Ok(match kind {
+            Kind::Null => Value::Null,
+            Kind::Bool(value) => Value::Boolean(value),
+            Kind::Int(value) => Value::from(value),
+            Kind::UInt(value) => Value::from(value),
+            Kind::Str(value) => Value::from(value),
+            Kind::Enum(name) => Value::Enum(Name::new(name)),
+            Kind::Value(value) => value,
+            Kind::Leaf(leaf) => leaf.value(),
+            kind => return Err(Self(Kept::View(View { kind, nullable }))),
+        })
+    }
+
+    /// What it is.
+    pub(super) fn as_view(&self) -> View<'_> {
+        match &self.0 {
+            Kept::View(view) => View::borrowed(view),
+            Kept::Boxed { output, nullable } => {
+                let view = output.view();
+                View {
+                    nullable: *nullable || view.nullable,
+                    ..view
+                }
+            }
+        }
+    }
+}
+
+type BoxReturned<'a> = Pin<Box<dyn Future<Output = Result<Returned<'a>, Error>> + Send + 'a>>;
+
+/// What became of calling a resolver. The code the macros generate makes these.
+#[doc(hidden)]
+pub struct Call<'a>(Called<'a>);
+
+enum Called<'a> {
+    Now(Result<Returned<'a>, Error>),
+    Later(BoxReturned<'a>),
+    /// It was not called, as something was wrong with an argument.
+    Failed(Box<ServerError>),
+}
+
+impl<'a> Call<'a> {
+    /// Asks a guard. What this is when the guard agrees does not matter.
+    pub fn guard(guard: impl Guard + Send + Sync + 'a, ctx: &'a Context<'a>) -> Self {
+        Self(Called::Later(Box::pin(async move {
+            guard.check(ctx).await?;
+            Ok(Returned::view(View::null()))
+        })))
+    }
+
+    /// Asks a guard that uses arguments, which has to be in the future then.
+    pub fn check(guard: impl Future<Output = crate::Result<()>> + Send + 'a) -> Self {
+        Self(Called::Later(Box::pin(async move {
+            guard.await?;
+            Ok(Returned::view(View::null()))
+        })))
+    }
+
+    /// An argument could not be read.
+    #[must_use]
+    pub fn fail(err: ServerError) -> Self {
+        Self(Called::Failed(Box::new(err)))
+    }
+
+    /// There is a guard and it is not here, so nothing gets past it.
+    #[must_use]
+    pub fn refuse(ctx: &Context<'_>) -> Self {
+        Self::fail(ServerError::new("Forbidden", Some(ctx.item.pos)))
+    }
+
+    /// There is no such resolver.
+    #[must_use]
+    pub fn none() -> Self {
+        Self(Called::Now(Ok(Returned::view(View::null()))))
+    }
+
+    /// Waits for a guard, and says whether it agrees. When it refuses and the
+    /// field is `nullable`, the error is reported here.
+    pub(super) async fn agrees(self, ctx: &Context<'_>, nullable: bool) -> ServerResult<bool> {
+        // It was not asked if there is something wrong with an argument.
+        let nullable = nullable && !matches!(self.0, Called::Failed(_));
+        match self.wait(ctx).await {
+            Ok(_) => Ok(true),
+            Err(err) if nullable => {
+                ctx.add_error(err);
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Waits for the resolver.
+    pub(super) async fn wait(self, ctx: &Context<'_>) -> ServerResult<Returned<'a>> {
+        let result = match self.0 {
+            Called::Now(result) => result,
+            Called::Later(future) => future.await,
+            Called::Failed(err) => return Err(ctx.complete_error_path(*err)),
+        };
+        result.map_err(|err| ctx.set_error_path(err.into_server_error(ctx.item.pos)))
+    }
+}
+
+// These are not functions of `Call`: when one is called through a type, the
+// compiler goes over what it demands of the future a second time.
+
+/// The resolver returned a value.
+#[doc(hidden)]
+pub fn now<'a, T: OutputType + 'a>(value: T) -> Call<'a> {
+    Call(Called::Now(returned(value)))
+}
+
+/// The resolver returned a value or an error.
+#[doc(hidden)]
+pub fn try_now<'a, T: OutputType + 'a, E: Into<Error>>(result: Result<T, E>) -> Call<'a> {
+    Call(Called::Now(try_returned(result)))
+}
+
+/// The resolver returned a future.
+#[doc(hidden)]
+pub fn later<'a, T, F>(future: F) -> Call<'a>
+where
+    T: OutputType + 'a,
+    F: Future<Output = T> + Send + 'a,
+{
+    Call(Called::Later(Box::pin(Later { future, returned })))
+}
+
+/// The resolver returned a future that may fail.
+#[doc(hidden)]
+pub fn try_later<'a, T, E, F>(future: F) -> Call<'a>
+where
+    T: OutputType + 'a,
+    E: Into<Error>,
+    F: Future<Output = Result<T, E>> + Send + 'a,
+{
+    Call(Called::Later(Box::pin(Later {
+        future,
+        returned: try_returned,
+    })))
+}
+
+/// [`View::object`], for the code the macros generate.
+#[doc(hidden)]
+pub fn object<'a>(value: &'a dyn ContainerType) -> View<'a> {
+    View::object(value)
+}
+
+/// An argument of a field.
+#[doc(hidden)]
+pub fn arg<T: InputType>(ctx: &Context<'_>, name: &str) -> ServerResult<T> {
+    ctx.arg(name)
+}
+
+/// An argument that has a default. `None` if the query leaves it out.
+#[doc(hidden)]
+pub fn arg_or<T: InputType>(ctx: &Context<'_>, name: &str) -> ServerResult<Option<T>> {
+    ctx.arg_or(name)
+}
+
+pin_project_lite::pin_project! {
+    /// A resolver's future, which gives what it returns without its type.
+    struct Later<'a, F: Future> {
+        #[pin]
+        future: F,
+        returned: fn(F::Output) -> Result<Returned<'a>, Error>,
+    }
+}
+
+impl<'a, F: Future> Future for Later<'a, F> {
+    type Output = Result<Returned<'a>, Error>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        let output = ready!(this.future.poll(cx));
+        Poll::Ready((this.returned)(output))
+    }
+}
+
+fn returned<'a, T: OutputType + 'a>(value: T) -> Result<Returned<'a>, Error> {
+    Ok(value.into_returned())
+}
+
+fn try_returned<'a, T: OutputType + 'a, E: Into<Error>>(
+    result: Result<T, E>,
+) -> Result<Returned<'a>, Error> {
+    match result {
+        Ok(value) => Ok(value.into_returned()),
+        Err(err) => Err(err.into()),
+    }
+}

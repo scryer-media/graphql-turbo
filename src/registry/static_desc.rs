@@ -20,6 +20,8 @@ use std::mem::MaybeUninit;
 
 use indexmap::{IndexMap, IndexSet};
 
+use crate::InputType;
+
 use super::{
     CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
     MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, add_field, add_input_value,
@@ -38,6 +40,9 @@ use super::{
 pub struct TypeRef(MaybeUninit<&'static TypeRefKind>);
 
 impl TypeRef {
+    /// What a table's `DEFAULT` has, which every field and argument replaces.
+    const UNSET: Self = Self::new(&TypeRefKind::Code(|_| String::new()));
+
     /// Points at a description: a static or a promoted constant.
     #[inline]
     pub const fn new(kind: &'static TypeRefKind) -> Self {
@@ -98,13 +103,31 @@ pub struct ObjectDesc {
     pub cache_control: CacheControl,
     pub extends: bool,
     pub shareable: bool,
-    pub resolvable: bool,
+    pub not_resolvable: bool,
     pub keys: Option<&'static str>,
     pub visible: Option<MetaVisibleFn>,
     pub inaccessible: bool,
     pub interface_object: bool,
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
+}
+
+impl ObjectDesc {
+    /// What an object leaves out.
+    pub const DEFAULT: ObjectDesc = ObjectDesc {
+        fields: &[],
+        complex: None,
+        cache_control: FieldExtra::DEFAULT.cache_control,
+        extends: false,
+        shareable: false,
+        not_resolvable: false,
+        keys: None,
+        visible: None,
+        inaccessible: false,
+        interface_object: false,
+        tags: &[],
+        requires_scopes: &[],
+    };
 }
 
 /// An input object (`InputObject`, `OneofObject`).
@@ -117,6 +140,17 @@ pub struct InputObjectDesc {
     pub tags: &'static [&'static str],
 }
 
+impl InputObjectDesc {
+    /// What an input object leaves out.
+    pub const DEFAULT: InputObjectDesc = InputObjectDesc {
+        fields: &[],
+        oneof: false,
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+    };
+}
+
 /// An enum.
 #[doc(hidden)]
 pub struct EnumDesc {
@@ -127,6 +161,17 @@ pub struct EnumDesc {
     pub requires_scopes: &'static [&'static str],
 }
 
+impl EnumDesc {
+    /// What an enum leaves out.
+    pub const DEFAULT: EnumDesc = EnumDesc {
+        values: &[],
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+        requires_scopes: &[],
+    };
+}
+
 /// A union.
 #[doc(hidden)]
 pub struct UnionDesc {
@@ -134,6 +179,16 @@ pub struct UnionDesc {
     pub visible: Option<MetaVisibleFn>,
     pub inaccessible: bool,
     pub tags: &'static [&'static str],
+}
+
+impl UnionDesc {
+    /// What a union leaves out.
+    pub const DEFAULT: UnionDesc = UnionDesc {
+        possible_types: &[],
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+    };
 }
 
 /// A `ComplexObject`'s fields: a table, or its `fields` function when the
@@ -170,6 +225,17 @@ pub struct FieldDesc {
     pub ty: TypeRef,
     pub args: &'static [InputValueDesc],
     pub extra: Option<&'static FieldExtra>,
+}
+
+impl FieldDesc {
+    /// What a field leaves out. It always has a name and a type.
+    pub const DEFAULT: FieldDesc = FieldDesc {
+        name: "",
+        description: None,
+        ty: TypeRef::UNSET,
+        args: &[],
+        extra: None,
+    };
 }
 
 /// The rarely set parts of a [`FieldDesc`].
@@ -217,9 +283,34 @@ pub struct InputValueDesc {
     pub name: &'static str,
     pub description: Option<&'static str>,
     pub ty: TypeRef,
-    /// The default value as GraphQL, computed when the schema is built.
-    pub default_value: Option<fn() -> String>,
+    pub default_value: Option<DefaultValue>,
     pub extra: Option<&'static InputValueExtra>,
+}
+
+impl InputValueDesc {
+    /// What a value leaves out. It always has a name and a type.
+    pub const DEFAULT: InputValueDesc = InputValueDesc {
+        name: "",
+        description: None,
+        ty: TypeRef::UNSET,
+        default_value: None,
+        extra: None,
+    };
+}
+
+/// A default value as GraphQL.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum DefaultValue {
+    Text(&'static str),
+    /// It is computed when the schema is built.
+    Code(fn() -> String),
+}
+
+/// The text of a default value.
+#[doc(hidden)]
+pub fn default_text<T: InputType>(value: &T) -> String {
+    value.to_value().to_string()
 }
 
 /// The rarely set parts of an [`InputValueDesc`].
@@ -317,7 +408,7 @@ impl Registry {
                     cache_control: object.cache_control,
                     extends: object.extends,
                     shareable: object.shareable,
-                    resolvable: object.resolvable,
+                    resolvable: !object.not_resolvable,
                     keys: object.keys.map(|keys| vec![keys.to_string()]),
                     visible: object.visible,
                     inaccessible: object.inaccessible,
@@ -414,7 +505,10 @@ impl Registry {
         let ty = self.create_type_by_ref(desc.ty);
         let value = add_input_value(values, desc.name, ty);
         value.description = desc.description.map(str::to_string);
-        value.default_value = desc.default_value.map(|default_value| default_value());
+        value.default_value = desc.default_value.map(|value| match value {
+            DefaultValue::Text(text) => text.to_owned(),
+            DefaultValue::Code(code) => code(),
+        });
         if let Some(extra) = desc.extra {
             value.deprecation = deprecation(extra.deprecation);
             value.visible = extra.visible;

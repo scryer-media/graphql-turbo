@@ -85,10 +85,11 @@ fn collect_schema_field<'a>(
             let mut ctx_obj = ctx.with_selection_set(&ctx_field.item.node.selection_set);
             ctx_obj.is_for_introspection = true;
             let visible_types = ctx.schema_env.registry.find_visible_types(&ctx_field);
-            let value = crate::OutputType::resolve(
+            let value = crate::resolver_utils::resolve_output(
                 &crate::model::__Schema::new(&ctx.schema_env.registry, &visible_types),
                 &ctx_obj,
                 ctx_field.item,
+                Some("__Schema!"),
             )
             .await?;
             Ok((field.node.response_key().node.clone(), value))
@@ -110,7 +111,7 @@ fn collect_type_field<'a>(
             let mut ctx_obj = ctx.with_selection_set(&ctx_field.item.node.selection_set);
             ctx_obj.is_for_introspection = true;
             let visible_types = ctx.schema_env.registry.find_visible_types(&ctx_field);
-            let value = crate::OutputType::resolve(
+            let value = crate::resolver_utils::resolve_output(
                 &ctx.schema_env
                     .registry
                     .types
@@ -125,6 +126,7 @@ fn collect_type_field<'a>(
                     }),
                 &ctx_obj,
                 ctx_field.item,
+                Some("__Type"),
             )
             .await?;
             Ok((field.node.response_key().node.clone(), value))
@@ -145,7 +147,7 @@ fn collect_service_field<'a>(
             let mut ctx_obj = ctx.with_selection_set(&ctx_field.item.node.selection_set);
             ctx_obj.is_for_introspection = true;
 
-            let output_type = crate::OutputType::resolve(
+            let output_type = crate::resolver_utils::resolve_output(
                 &Service {
                     sdl: Some(
                         ctx.schema_env
@@ -155,6 +157,7 @@ fn collect_service_field<'a>(
                 },
                 &ctx_obj,
                 ctx_field.item,
+                Some("_Service!"),
             )
             .await?;
 

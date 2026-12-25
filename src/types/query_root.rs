@@ -1,15 +1,8 @@
-use std::borrow::Cow;
-
 use crate::{
-    Any, Context, ContextSelectionSet, JsonWriter, ObjectType, OutputType, Positioned, ServerError,
-    ServerResult, SimpleObject, Value,
+    Any, Context, ContextBase, ServerError, ServerResult, SimpleObject, Value,
     model::{__Schema, __Type},
-    parser::types::Field,
     registry::SDLExportOptions,
-    resolver_utils::{
-        BoxFieldResult, ContainerType, ErasedContainer, ErasedRoot, Fields, WriteScope,
-        resolve_boxed_field_with_hooks,
-    },
+    resolver_utils::{ContainerType, find_entity_params, resolve_entity, resolve_output},
     schema::IntrospectionMode,
 };
 
@@ -20,137 +13,22 @@ struct Service {
     sdl: Option<String>,
 }
 
-/// A query or mutation object, without its type. A schema holds its roots as
-/// these.
-pub(crate) trait RootObject: Send + Sync {
-    fn type_name(&self) -> Cow<'static, str>;
-
-    /// Calls [`ContainerType::collect_all_fields`].
-    fn collect<'a>(
-        &'a self,
-        ctx: &ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()>;
-
-    fn resolve_field<'a>(&'a self, ctx: Context<'a>) -> BoxFieldResult<'a>;
-
-    fn find_entity<'a>(&'a self, ctx: &'a Context<'a>, params: &'a Value) -> BoxFieldResult<'a>;
-}
-
-impl<T: ObjectType> RootObject for T {
-    fn type_name(&self) -> Cow<'static, str> {
-        T::type_name()
-    }
-
-    fn collect<'a>(
-        &'a self,
-        ctx: &ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()> {
-        self.collect_all_fields(ctx, fields)
-    }
-
-    fn resolve_field<'a>(&'a self, ctx: Context<'a>) -> BoxFieldResult<'a> {
-        self.resolve_field_boxed(ctx)
-    }
-
-    fn find_entity<'a>(&'a self, ctx: &'a Context<'a>, params: &'a Value) -> BoxFieldResult<'a> {
-        Box::pin(ContainerType::find_entity(self, ctx, params))
-    }
-}
-
-/// The mutation object, as a container to resolve.
-pub(crate) struct MutationRoot<'a>(pub &'a dyn RootObject);
-
-impl<'a> ErasedRoot<'a> for MutationRoot<'a> {
-    fn erased_add_to(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()> {
-        self.0.collect(ctx, fields)
-    }
-}
-
-/// The query object, with the fields that every schema has.
-pub(crate) struct QueryRoot<'a>(pub &'a dyn RootObject);
-
-impl<'a> ErasedRoot<'a> for QueryRoot<'a> {
-    fn erased_add_to(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()> {
-        fields.add_set_erased(ctx, self)
-    }
-}
-
-impl<'a> ErasedContainer<'a> for QueryRoot<'a> {
-    fn erased_resolve_field(&self, ctx: Context<'a>, hooks: bool) -> BoxFieldResult<'a> {
-        let root = self.0;
-        let future: BoxFieldResult<'a> = {
-            let ctx = ctx.clone();
-            match ctx.item.node.name.node.as_str() {
-                "__schema" | "__type" | "_entities" | "_service" => {
-                    Box::pin(async move { resolve_field(root, &ctx).await })
-                }
-                _ if introspection_only(&ctx) => Box::pin(std::future::ready(Ok(None))),
-                _ => root.resolve_field(ctx),
-            }
-        };
-        if hooks {
-            resolve_boxed_field_with_hooks(ctx, root.type_name(), future)
-        } else {
-            future
-        }
-    }
-
-    fn erased_is_abstract(&self) -> bool {
-        false
-    }
-
-    // Every field goes through `erased_resolve_field`, which may refuse it.
-    fn erased_now_fields(&self) -> &'static [&'static str] {
-        &[]
-    }
-
-    fn erased_batch_fields(&self) -> &'static [&'static str] {
-        &[]
-    }
-
-    fn erased_write_field_now(
-        &self,
-        _slot: u16,
-        _scope: WriteScope<'_>,
-        _field: &Positioned<Field>,
-        _out: &mut JsonWriter,
-    ) -> bool {
-        false
-    }
-
-    fn erased_type_name(&self) -> Cow<'static, str> {
-        self.0.type_name()
-    }
-
-    fn erased_introspection_type_name(&self) -> Cow<'static, str> {
-        self.0.type_name()
-    }
-
-    fn erased_collect_all_fields(
-        &self,
-        ctx: &ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()> {
-        fields.add_set_erased(ctx, self)
-    }
-}
-
-fn introspection_only(ctx: &Context<'_>) -> bool {
+pub(crate) fn introspection_only<T>(ctx: &ContextBase<'_, T>) -> bool {
     ctx.schema_env.registry.introspection_mode == IntrospectionMode::IntrospectionOnly
         || ctx.query_env.introspection_mode == IntrospectionMode::IntrospectionOnly
 }
 
-async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult<Option<Value>> {
+/// Resolves one of the fields that every query object has. `None` for any other.
+pub(crate) async fn resolve_meta_field(
+    root: &dyn ContainerType,
+    ctx: &Context<'_>,
+) -> ServerResult<Option<Value>> {
+    if !matches!(
+        ctx.item.node.name.node.as_str(),
+        "__schema" | "__type" | "_entities" | "_service"
+    ) {
+        return Ok(None);
+    }
     if matches!(
         ctx.schema_env.registry.introspection_mode,
         IntrospectionMode::Enabled | IntrospectionMode::IntrospectionOnly
@@ -162,10 +40,11 @@ async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult
             let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
             ctx_obj.is_for_introspection = true;
             let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
-            return OutputType::resolve(
+            return resolve_output(
                 &__Schema::new(&ctx.schema_env.registry, &visible_types),
                 &ctx_obj,
                 ctx.item,
+                Some("__Schema!"),
             )
             .await
             .map(Some);
@@ -174,7 +53,7 @@ async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult
             let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
             ctx_obj.is_for_introspection = true;
             let visible_types = ctx.schema_env.registry.find_visible_types(ctx);
-            return OutputType::resolve(
+            return resolve_output(
                 &ctx.schema_env
                     .registry
                     .types
@@ -183,6 +62,7 @@ async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult
                     .map(|ty| __Type::new_simple(&ctx.schema_env.registry, &visible_types, ty)),
                 &ctx_obj,
                 ctx.item,
+                Some("__Type"),
             )
             .await
             .map(Some);
@@ -198,16 +78,20 @@ async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
             let res =
                 futures_util::future::try_join_all(representations.iter().map(|item| async move {
-                    root.find_entity(ctx, &item.0)
-                        .await?
-                        .ok_or_else(|| ServerError::new("Entity not found.", Some(ctx.item.pos)))
+                    let entity = match find_entity_params(ctx, &item.0)? {
+                        Some((params, typename)) => {
+                            resolve_entity(root, ctx, typename, params).await?
+                        }
+                        None => None,
+                    };
+                    entity.ok_or_else(|| ServerError::new("Entity not found.", Some(ctx.item.pos)))
                 }))
                 .await?;
             return Ok(Some(Value::List(res)));
         } else if ctx.item.node.name.node == "_service" {
             let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
             ctx_obj.is_for_introspection = true;
-            return OutputType::resolve(
+            return resolve_output(
                 &Service {
                     sdl: Some(
                         ctx.schema_env
@@ -217,11 +101,12 @@ async fn resolve_field(root: &dyn RootObject, ctx: &Context<'_>) -> ServerResult
                 },
                 &ctx_obj,
                 ctx.item,
+                Some("_Service!"),
             )
             .await
             .map(Some);
         }
     }
 
-    root.resolve_field(ctx.clone()).await
+    Ok(None)
 }

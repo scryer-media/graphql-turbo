@@ -71,13 +71,11 @@ pub fn generate(
                 .rename_args
                 .rename(arg_ident.ident.unraw().to_string(), RenameTarget::Argument)
         });
-        let default = generate_default(&default, &default_with)?;
+        let default = generate_default(&default, &default_with, &arg_ty)?;
         let has_desc = desc.is_some();
         let schema_default = default.as_ref().map(|value| {
             quote! {
-                ::std::option::Option::Some(::std::string::ToString::to_string(
-                    &<#arg_ty as #crate_name::InputType>::to_value(&#value)
-                ))
+                ::std::option::Option::Some(#crate_name::registry::default_text::<#arg_ty>(&#value))
             }
         });
         let has_visible = visible.is_some();
@@ -123,7 +121,7 @@ pub fn generate(
         let validators = validator.clone().unwrap_or_default().create_validators(
             &crate_name,
             quote!(&#arg_ident),
-            Some(quote!(.map_err(|err| err.into_server_error(__pos)))),
+            |check| quote!(#check.map_err(|err| err.into_server_error(__pos))?;),
         )?;
 
         let default = match default {

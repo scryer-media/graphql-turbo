@@ -119,13 +119,11 @@ pub fn generate(
                         .rename(ident.ident.unraw().to_string(), RenameTarget::Argument)
                 });
                 let has_desc = desc.is_some();
-                let default = generate_default(default, default_with)?;
+                let default = generate_default(default, default_with, ty)?;
 
                 let schema_default = default.as_ref().map(|value| {
                     quote! {
-                        ::std::option::Option::Some(::std::string::ToString::to_string(
-                            &<#ty as #crate_name::InputType>::to_value(&#value)
-                        ))
+                        ::std::option::Option::Some(#crate_name::registry::default_text::<#ty>(&#value))
                     }
                 });
 
@@ -183,7 +181,7 @@ pub fn generate(
                 let validators = validator.clone().unwrap_or_default().create_validators(
                     &crate_name,
                     quote!(&#ident),
-                    Some(quote!(.map_err(|err| err.into_server_error(__pos)))),
+                    |check| quote!(#check.map_err(|err| err.into_server_error(__pos))?;),
                 )?;
 
                 let mut non_mut_ident = ident.clone();
@@ -254,7 +252,7 @@ pub fn generate(
                         .iter()
                         .find(|(pat_ident, _, _)| pat_ident.ident == variable)
                     {
-                        let default = match generate_default(default, default_with)? {
+                        let default = match generate_default(default, default_with, ty)? {
                             Some(default) => {
                                 quote! { ::std::option::Option::Some(|| -> #ty { #default }) }
                             }
@@ -376,17 +374,19 @@ pub fn generate(
 
                                     let parent_type = #gql_typename;
                                     #[allow(bare_trait_objects)]
+                                    let return_type = <<#stream_ty as #crate_name::futures_util::stream::Stream>::Item as #crate_name::OutputType>::qualified_type_name();
+                                    #[allow(bare_trait_objects)]
                                     let ri = #crate_name::extensions::ResolveInfo {
                                         path_node: ctx_selection_set.path_node.as_ref().unwrap(),
                                         parent_type: &parent_type,
-                                        return_type: &<<#stream_ty as #crate_name::futures_util::stream::Stream>::Item as #crate_name::OutputType>::qualified_type_name(),
+                                        return_type: &return_type,
                                         name: field.node.name.node.as_str(),
                                         alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
                                         is_for_introspection: false,
                                         field: &field.node,
                                     };
                                     let resolve_fut = async {
-                                        #crate_name::OutputType::resolve(&msg, &ctx_selection_set, &*field)
+                                        #crate_name::resolver_utils::resolve_output(&msg, &ctx_selection_set, &field, ::std::option::Option::Some(&return_type))
                                             .await
                                             .map(::std::option::Option::Some)
                                     };

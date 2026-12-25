@@ -1,4 +1,7 @@
-use crate::{InputValueError, InputValueResult, JsonWriter, Number, Scalar, ScalarType, Value};
+use crate::{
+    InputValueError, InputValueResult, JsonWriter, Number, Scalar, ScalarType, Value,
+    resolver_utils::View,
+};
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
 #[Scalar(internal, name = "Int")]
@@ -32,6 +35,10 @@ impl ScalarType for i8 {
 
     fn write_json(&self, out: &mut JsonWriter) {
         out.int(*self as i64);
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::int(*self as i64)
     }
 }
 
@@ -68,6 +75,10 @@ impl ScalarType for i16 {
     fn write_json(&self, out: &mut JsonWriter) {
         out.int(*self as i64);
     }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::int(*self as i64)
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -103,6 +114,10 @@ impl ScalarType for i32 {
     fn write_json(&self, out: &mut JsonWriter) {
         out.int(*self as i64);
     }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::int(*self as i64)
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -126,6 +141,10 @@ impl ScalarType for i64 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(*self))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::int(*self)
     }
 }
 
@@ -162,6 +181,10 @@ impl ScalarType for u8 {
     fn write_json(&self, out: &mut JsonWriter) {
         out.uint(*self as u64);
     }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::uint(*self as u64)
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -196,6 +219,10 @@ impl ScalarType for u16 {
 
     fn write_json(&self, out: &mut JsonWriter) {
         out.uint(*self as u64);
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::uint(*self as u64)
     }
 }
 
@@ -232,6 +259,10 @@ impl ScalarType for u32 {
     fn write_json(&self, out: &mut JsonWriter) {
         out.uint(*self as u64);
     }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::uint(*self as u64)
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -255,6 +286,10 @@ impl ScalarType for u64 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(*self))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::uint(*self)
     }
 }
 
@@ -291,6 +326,10 @@ impl ScalarType for usize {
     fn write_json(&self, out: &mut JsonWriter) {
         out.uint(*self as u64);
     }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::uint(*self as u64)
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -325,5 +364,9 @@ impl ScalarType for isize {
 
     fn write_json(&self, out: &mut JsonWriter) {
         out.int(*self as i64);
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::int(*self as i64)
     }
 }

@@ -24,6 +24,7 @@ mod scalar;
 mod simple_object;
 mod static_desc;
 mod subscription;
+mod table;
 mod type_directive;
 mod union;
 mod utils;

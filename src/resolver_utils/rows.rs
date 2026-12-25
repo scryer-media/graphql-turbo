@@ -8,43 +8,29 @@ use std::{
 use graphql_turbo_value::Mark;
 use rustc_hash::FxBuildHasher;
 
-use super::{
-    BoxFieldResult, ContainerType, GenericContainer, WriteScope,
-    container::{begin_field, note_entity_field, note_size},
-    turns::Turns,
-};
 use crate::{
-    Context, ContextBase, ContextSelectionSet, JsonWriter, MadeLate, MakeOutput, OutputType,
-    Positioned, QueryPathNode, QueryPathSegment, ServerError, ServerResult, Value,
+    Context, ContextBase, ContextSelectionSet, JsonWriter, Positioned, QueryPathNode,
+    QueryPathSegment, ServerError, ServerResult, Value,
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
     },
+    resolver_utils::{
+        WriteScope,
+        container::{ContainerType, Way, part_of, resolve_field},
+        fields::{begin_field, note_size, write_held},
+        list::Items,
+        output::{Kind, View},
+        turns::Turns,
+        value::{BoxValue, resolve_view, write_view},
+    },
 };
 
 /// A boxed future of a whole column.
-#[doc(hidden)]
-pub type BoxColumn<'a> = Pin<Box<dyn Future<Output = ServerResult<Column>> + Send + 'a>>;
-
-type BoxValue<'a> = Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>>;
+type BoxColumn<'a> = Pin<Box<dyn Future<Output = Column> + Send + 'a>>;
 
 /// Stands for `null` where a row says which value it has.
 const NONE: u32 = u32::MAX;
-
-/// The values one field has in many rows, to be resolved together.
-///
-/// Rows may share a value, which is then resolved and written once.
-#[doc(hidden)]
-pub struct Rows<'a, T: ?Sized> {
-    values: Vec<&'a T>,
-    /// The first row each value is in, whose path it is resolved with.
-    first: Vec<u32>,
-    /// Which value each row has.
-    picks: Vec<u32>,
-    /// Whether an error in a value turns it into `null`.
-    nullable: bool,
-    place: Place<'a>,
-}
 
 /// Where rows are in the query.
 #[derive(Clone)]
@@ -74,161 +60,134 @@ impl<'a> Place<'a> {
     }
 }
 
-impl<'a, T: ?Sized> Rows<'a, T> {
-    fn new(values: Vec<&'a T>, place: Place<'a>) -> Self {
-        let all = 0..values.len() as u32;
-        Self {
-            first: all.clone().collect(),
-            picks: all.collect(),
-            values,
-            nullable: false,
-            place,
+/// The values one field has in many rows. Rows may share an object, which is
+/// then resolved and written once.
+struct Rows {
+    /// The first row each value is in, whose path it is resolved with.
+    first: Vec<u32>,
+    /// Which value each row has.
+    picks: Vec<u32>,
+    /// Whether an error in a value turns it into `null`.
+    nullable: bool,
+}
+
+/// Resolves the values one field has in many rows together.
+fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
+    Box::pin(async move {
+        // What is made for a view has to be there at once, so all of it is made
+        // first.
+        if views.iter().any(|view| matches!(view.kind, Kind::Owned(_))) {
+            let made = views.iter().map(open).collect();
+            return resolve_rows(made, place).await;
         }
-    }
-
-    /// The same rows with what is inside their values.
-    pub(crate) fn map<U: ?Sized>(self, inner: impl Fn(&'a T) -> &'a U) -> Rows<'a, U> {
-        Rows {
-            values: self.values.into_iter().map(inner).collect(),
-            first: self.first,
-            picks: self.picks,
-            nullable: self.nullable,
-            place: self.place,
-        }
-    }
-
-    /// The same rows, those without a value `null`.
-    pub(crate) fn some<U: ?Sized>(self, inner: impl Fn(&'a T) -> Option<&'a U>) -> Rows<'a, U> {
-        self.pick_again(|value, next| inner(value).map(|value| (next, value)))
-    }
-
-    /// The same rows, with values at one address made one.
-    pub(crate) fn shared<U: ?Sized>(self, inner: impl Fn(&'a T) -> &'a U) -> Rows<'a, U> {
-        let mut seen = HashMap::with_capacity_and_hasher(self.values.len(), FxBuildHasher);
-        let nullable = self.nullable;
-        let mut rows = self.pick_again(|value, next| {
-            let value = inner(value);
-            let at = match seen.entry(std::ptr::from_ref(value).cast::<()>() as usize) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => *entry.insert(next),
-            };
-            Some((at, value))
-        });
-        rows.nullable = nullable;
-        rows
-    }
-
-    /// Goes over the values. `pick` is told which number a new value would get,
-    /// and says which one it is.
-    fn pick_again<U: ?Sized>(
-        self,
-        mut pick: impl FnMut(&'a T, u32) -> Option<(u32, &'a U)>,
-    ) -> Rows<'a, U> {
-        let mut values = Vec::with_capacity(self.values.len());
-        let mut first = Vec::with_capacity(self.values.len());
-        let mut now = Vec::with_capacity(self.values.len());
-        for (value, row) in self.values.into_iter().zip(self.first) {
+        let mut rows = Rows {
+            first: Vec::with_capacity(views.len()),
+            picks: Vec::with_capacity(views.len()),
+            nullable: views.iter().any(|view| view.nullable),
+        };
+        let mut values = Vec::with_capacity(views.len());
+        let mut objects: Vec<&dyn ContainerType> = Vec::with_capacity(views.len());
+        let mut seen = HashMap::with_capacity_and_hasher(views.len(), FxBuildHasher);
+        for (row, view) in (0..).zip(&views) {
+            if matches!(view.kind, Kind::Null) {
+                rows.picks.push(NONE);
+                continue;
+            }
             let next = values.len() as u32;
-            now.push(match pick(value, next) {
-                Some((at, value)) => {
-                    if at == next {
-                        values.push(value);
-                        first.push(row);
+            let object = view.as_object();
+            let at = match object.filter(|object| size_of_val(*object) > 0) {
+                Some(object) => {
+                    let address = std::ptr::from_ref(object).cast::<()>() as usize;
+                    match seen.entry((address, object.table().address())) {
+                        Entry::Occupied(entry) => *entry.get(),
+                        Entry::Vacant(entry) => *entry.insert(next),
                     }
-                    at
                 }
-                None => NONE,
-            });
+                None => next,
+            };
+            if at == next {
+                values.push(view);
+                objects.extend(object);
+                rows.first.push(row);
+            }
+            rows.picks.push(at);
         }
-        let mut picks = self.picks;
-        for pick in &mut picks {
-            // `NONE` is not in there.
-            *pick = now.get(*pick as usize).copied().unwrap_or(NONE);
+        if let Some(first) = objects.first()
+            && objects.len() == values.len()
+            && objects
+                .iter()
+                .all(|object| object.table().address() == first.table().address())
+            && selects_batch(*first, place.scope(), place.base.item)
+        {
+            return resolve_objects(&objects, rows, &place).await;
         }
-        Rows {
-            values,
-            first,
-            picks,
-            nullable: true,
-            place: self.place,
-        }
-    }
-
-    /// Resolves the values one by one, side by side: what types do that have no
-    /// fields to resolve for many objects at once.
-    #[doc(hidden)]
-    pub fn resolve_each(self) -> BoxColumn<'a>
-    where
-        T: OutputType,
-    {
-        let Self {
-            values,
-            first,
-            picks,
-            nullable,
-            place,
-        } = self;
         let each = EachValue {
             values,
-            first,
-            place,
+            first: &rows.first,
+            place: &place,
         };
-        Box::pin(async move {
-            let len = each.values.len();
-            let column = resolve_each(&each, len, 0).await;
-            Ok(column.with_picks(picks, nullable, &each.place))
-        })
-    }
+        let column = resolve_each(&each, rows.first.len(), 0).await;
+        column.with_picks(rows.picks, rows.nullable, &place)
+    })
+}
 
-    /// Resolves objects with the fields that are the same for all of them side
-    /// by side.
-    #[doc(hidden)]
-    pub fn resolve_objects(self) -> BoxColumn<'a>
-    where
-        T: ContainerType,
-    {
-        let Self {
-            values,
-            first,
-            picks,
-            nullable,
-            place,
-        } = self;
-        if values.is_empty() {
-            let column = Column::default().with_picks(picks, nullable, &place);
-            return Box::pin(std::future::ready(Ok(column)));
-        }
-        Box::pin(resolve_objects(
-            Box::new(Objects(values)),
-            first,
-            picks,
-            nullable,
-            place,
-        ))
+/// The same view, with what was made for it opened.
+fn open<'a>(view: &'a View<'a>) -> View<'a> {
+    let Kind::Owned(output) = &view.kind else {
+        return View::borrowed(view);
+    };
+    let inner = output.view();
+    View {
+        nullable: inner.nullable || view.nullable,
+        ..inner
     }
 }
 
-/// Resolves values that are made when they are written. Here they have to be
-/// there at once, so all of them are made first.
-pub(crate) fn resolve_made_rows<'a, M: MakeOutput>(rows: Rows<'a, MadeLate<M>>) -> BoxColumn<'a> {
-    let Rows {
-        values,
-        first,
-        picks,
-        nullable,
-        place,
-    } = rows;
-    Box::pin(async move {
-        let made: Vec<_> = values.into_iter().map(|value| value.0.make()).collect();
-        M::Output::resolve_rows(Rows {
-            values: made.iter().collect(),
-            first,
-            picks,
-            nullable,
-            place,
+/// Whether the query selects a field of an object that has a batch resolver.
+fn selects_batch(
+    object: &dyn ContainerType,
+    scope: WriteScope<'_>,
+    field: &Positioned<Field>,
+) -> bool {
+    scope
+        .plan(&field.node.selection_set.node, object)
+        .is_ok_and(|plan| plan.batches)
+}
+
+/// Whether the items of a list are to be resolved together. The first object
+/// tells.
+pub(super) fn may_batch(
+    items: Items<'_>,
+    scope: WriteScope<'_>,
+    field: &Positioned<Field>,
+) -> bool {
+    if field.node.selection_set.node.items.is_empty() {
+        return false;
+    }
+    (0..items.len())
+        .find_map(|index| item_batches(&items.at(index), scope, field))
+        .unwrap_or_default()
+}
+
+/// The same for one item. `None` if it does not tell.
+fn item_batches(item: &View<'_>, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
+    match &item.kind {
+        Kind::Null | Kind::Error(_) => None,
+        Kind::Owned(output) => item_batches(&output.view(), scope, field),
+        _ => Some(item.as_object().is_some_and(|object| {
+            // Most types have no such resolver, and need no plan yet.
+            has_batches(object) && selects_batch(object, scope, field)
+        })),
+    }
+}
+
+fn has_batches(object: &dyn ContainerType) -> bool {
+    let table = object.table();
+    table.has_batches()
+        || (0..table.parts).any(|part| {
+            let part = object.part(part).into_object();
+            part.is_ok_and(|part| part.is_some_and(has_batches))
         })
-        .await
-    })
 }
 
 /// What became of one value.
@@ -241,9 +200,8 @@ enum Cell {
 }
 
 /// The values of one field in many rows, as JSON.
-#[doc(hidden)]
 #[derive(Default)]
-pub struct Column {
+struct Column {
     out: JsonWriter,
     cells: Vec<Cell>,
     picks: Vec<u32>,
@@ -314,11 +272,10 @@ impl Column {
 }
 
 /// Resolves the items of a list together.
-#[doc(hidden)]
-pub fn resolve_list_rows<'a, T: OutputType + 'a>(
+pub(super) fn resolve_list_rows<'a>(
     ctx: &'a ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    items: Vec<T>,
+    items: Items<'a>,
 ) -> BoxValue<'a> {
     Box::pin(async move {
         let paths: Vec<_> = (0..items.len())
@@ -331,22 +288,9 @@ pub fn resolve_list_rows<'a, T: OutputType + 'a>(
             base: with_field(ctx, field),
             paths: &paths,
         };
-        T::resolve_rows(Rows::new(items.iter().collect(), place))
-            .await?
-            .into_list()
+        let views = (0..items.len()).map(|index| items.at(index)).collect();
+        resolve_rows(views, place).await.into_list()
     })
-}
-
-/// Whether the query selects a field of an object that has a batch resolver.
-#[doc(hidden)]
-pub fn selects_batch<T: ContainerType>(
-    object: &T,
-    scope: WriteScope<'_>,
-    field: &Positioned<Field>,
-) -> bool {
-    scope
-        .plan(&field.node.selection_set.node, &GenericContainer(object))
-        .is_ok_and(|plan| plan.batches)
 }
 
 fn with_field<'a, T>(
@@ -363,57 +307,83 @@ fn with_field<'a, T>(
     }
 }
 
-/// Resolves what a `#[graphql(batch)]` resolver returned: one value for each
-/// object it was called with. The derive macros call it.
-#[doc(hidden)]
-pub async fn resolve_batch_values<V: OutputType>(
-    ctx: &Context<'_>,
-    paths: &[QueryPathNode<'_>],
-    values: Vec<V>,
+/// Calls a resolver that takes many objects at once, and resolves what it
+/// returned: one value for each object. Its guard is asked once for all of them,
+/// with the first object, before anything else is done.
+async fn resolve_batch<'a>(
+    objects: Vec<&'a dyn ContainerType>,
+    slot: u16,
+    guard: Option<bool>,
+    ctx: Context<'a>,
+    paths: &'a [QueryPathNode<'a>],
 ) -> ServerResult<Column> {
-    check_batch_len(ctx, values.len(), paths.len())?;
+    let Some(first) = objects.first() else {
+        return Ok(Column::default());
+    };
+    if let Some(nullable) = guard
+        && !first
+            .guard(slot, &ctx)
+            .agrees(&ctx, nullable)
+            .await
+            .map_err(without_path)?
+    {
+        // There is one error, at the first object's path.
+        return Ok(Column {
+            out: JsonWriter::default(),
+            cells: vec![Cell::Null],
+            picks: vec![0; paths.len()],
+        });
+    }
+    let values = first
+        .batch(slot, &objects, &ctx)
+        .wait(&ctx)
+        .await
+        .map_err(without_path)?;
+    let values = values.as_view();
+    let values = batch_values(&ctx, &values, paths.len())?;
+    let views = (0..values.len()).map(|index| values.at(index)).collect();
     let place = Place {
         base: ctx.clone(),
         paths,
     };
-    V::resolve_rows(Rows::new(values.iter().collect(), place)).await
+    Ok(resolve_rows(views, place).await)
 }
 
-/// What a `#[graphql(batch)]` resolver gives when its guard refuses a field that
-/// may be null: `null` for each object. The guard is asked once for all of them,
-/// so there is one error, at the first one's path. The derive macros call it.
-#[doc(hidden)]
-pub fn null_batch_values(
-    ctx: &Context<'_>,
-    paths: &[QueryPathNode<'_>],
-    err: ServerError,
-) -> Column {
-    let ctx = ContextBase {
-        path_node: paths.first().copied().or(ctx.path_node),
-        ..ctx.clone()
-    };
-    ctx.add_error(ctx.set_error_path(err));
-    Column {
-        out: JsonWriter::default(),
-        cells: vec![Cell::Null],
-        picks: vec![0; paths.len()],
+/// An error all of the objects have. Each one reports it at its own path.
+fn without_path(err: ServerError) -> ServerError {
+    ServerError {
+        path: Vec::new(),
+        ..err
     }
 }
 
-/// Resolves the value a `#[graphql(batch)]` resolver returned for one object.
-/// The derive macros call it.
-#[doc(hidden)]
-pub fn single_batch_value<V>(ctx: &Context<'_>, mut values: Vec<V>) -> ServerResult<V> {
-    check_batch_len(ctx, values.len(), 1)?;
-    Ok(values.remove(0))
+/// The value such a resolver returned when it was called for one object.
+pub(super) fn single_batch_value<'a>(
+    ctx: &Context<'_>,
+    values: &'a View<'a>,
+) -> ServerResult<View<'a>> {
+    batch_values(ctx, values, 1).map(|values| values.at(0))
 }
 
-fn check_batch_len(ctx: &Context<'_>, values: usize, objects: usize) -> ServerResult<()> {
-    if values == objects {
-        return Ok(());
+fn batch_values<'a>(
+    ctx: &Context<'_>,
+    values: &'a View<'a>,
+    objects: usize,
+) -> ServerResult<Items<'a>> {
+    let values = match &values.kind {
+        Kind::List(list) => Items::List(*list),
+        Kind::Items(items) => Items::Views(items),
+        Kind::Borrowed(view) => return batch_values(ctx, view, objects),
+        _ => Items::Views(&[]),
+    };
+    if values.len() == objects {
+        return Ok(values);
     }
     Err(ServerError::new(
-        format!("The resolver returned {values} values for {objects} objects."),
+        format!(
+            "The resolver returned {} values for {objects} objects.",
+            values.len()
+        ),
         Some(ctx.item.pos),
     ))
 }
@@ -426,22 +396,27 @@ trait Each<'r>: Sync {
     fn start(&self, at: usize) -> BoxValue<'r>;
 }
 
-struct EachValue<'a, T: ?Sized> {
-    values: Vec<&'a T>,
-    first: Vec<u32>,
-    place: Place<'a>,
+struct EachValue<'a> {
+    values: Vec<&'a View<'a>>,
+    first: &'a [u32],
+    place: &'a Place<'a>,
 }
 
-impl<'a, T: OutputType + ?Sized> Each<'a> for EachValue<'a, T> {
+impl<'a> Each<'a> for EachValue<'a> {
     fn write_now(&self, at: usize, out: &mut JsonWriter) -> bool {
-        self.values[at].write_now(self.place.scope(), self.place.base.item, out)
+        write_view(
+            self.values[at],
+            self.place.scope(),
+            self.place.base.item,
+            out,
+        )
     }
 
     fn start(&self, at: usize) -> BoxValue<'a> {
         let (value, field) = (self.values[at], self.place.base.item);
         let ctx = self.place.context(self.first[at]);
         Box::pin(async move {
-            OutputType::resolve(value, &ctx, field)
+            resolve_view(value, &ctx, field, None)
                 .await
                 .map_err(|err| ctx.complete_error_path(err))
         })
@@ -534,70 +509,11 @@ impl<'r> Waiting<'r> {
     }
 }
 
-/// Objects of one type.
-trait ObjectSet: Send + Sync {
-    fn plan<'s>(
-        &self,
-        scope: WriteScope<'_>,
-        field: &'s Positioned<Field>,
-    ) -> ServerResult<&'s Plan>;
-    fn write_now(
-        &self,
-        at: usize,
-        slot: u16,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool;
-    fn resolve_field<'r>(&'r self, at: usize, ctx: Context<'r>, hooks: bool) -> BoxFieldResult<'r>;
-    fn resolve_batch<'r>(
-        &'r self,
-        slot: u16,
-        ctx: Context<'r>,
-        paths: &'r [QueryPathNode<'r>],
-    ) -> BoxColumn<'r>;
-}
-
-struct Objects<'a, T: ?Sized>(Vec<&'a T>);
-
-impl<T: ContainerType + ?Sized> ObjectSet for Objects<'_, T> {
-    fn plan<'s>(
-        &self,
-        scope: WriteScope<'_>,
-        field: &'s Positioned<Field>,
-    ) -> ServerResult<&'s Plan> {
-        scope.plan(&field.node.selection_set.node, &GenericContainer(self.0[0]))
-    }
-
-    fn write_now(
-        &self,
-        at: usize,
-        slot: u16,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        self.0[at].write_field_now(slot, scope, field, out)
-    }
-
-    fn resolve_field<'r>(&'r self, at: usize, ctx: Context<'r>, hooks: bool) -> BoxFieldResult<'r> {
-        super::ErasedContainer::erased_resolve_field(&GenericContainer(self.0[at]), ctx, hooks)
-    }
-
-    fn resolve_batch<'r>(
-        &'r self,
-        slot: u16,
-        ctx: Context<'r>,
-        paths: &'r [QueryPathNode<'r>],
-    ) -> BoxColumn<'r> {
-        T::resolve_batch(&self.0, slot, ctx, paths)
-    }
-}
-
 /// One field of many objects that is resolved for each on its own.
 struct EachField<'r> {
-    objects: &'r dyn ObjectSet,
+    objects: &'r [&'r dyn ContainerType],
     planned: &'r PlannedField,
+    way: Way<'r>,
     base: ContextBase<'r, &'r Positioned<Field>>,
     paths: &'r [QueryPathNode<'r>],
 }
@@ -605,11 +521,11 @@ struct EachField<'r> {
 impl<'r> Each<'r> for EachField<'r> {
     fn write_now(&self, at: usize, out: &mut JsonWriter) -> bool {
         match self.planned.source {
-            Source::Now(slot) | Source::Nested(slot) => self.objects.write_now(
-                at,
+            Source::Now(slot) | Source::Nested(slot) => write_held(
+                self.objects[at],
+                self.planned,
                 slot,
                 WriteScope::new(&self.base),
-                &self.planned.field,
                 out,
             ),
             _ => false,
@@ -621,8 +537,7 @@ impl<'r> Each<'r> for EachField<'r> {
             path_node: Some(self.paths[at]),
             ..self.base.clone()
         };
-        let hooks = !self.planned.field.node.directives.is_empty();
-        let future = self.objects.resolve_field(at, ctx, hooks);
+        let future = resolve_field(self.objects[at], self.planned, self.way, ctx);
         Box::pin(async move { future.await.map(Option::unwrap_or_default) })
     }
 }
@@ -630,17 +545,36 @@ impl<'r> Each<'r> for EachField<'r> {
 /// Resolves objects of one type field by field: each field for all of them at
 /// once, and then their text.
 async fn resolve_objects<'a>(
-    objects: Box<dyn ObjectSet + 'a>,
-    first: Vec<u32>,
-    picks: Vec<u32>,
-    nullable: bool,
-    place: Place<'a>,
-) -> ServerResult<Column> {
-    let objects = &*objects;
+    objects: &'a [&'a dyn ContainerType],
+    rows: Rows,
+    place: &'a Place<'a>,
+) -> Column {
+    let Rows {
+        first,
+        picks,
+        nullable,
+    } = rows;
     let scope = place.scope();
-    let plan = objects
-        .plan(scope, place.base.item)
-        .map_err(|err| place.error(0, err))?;
+    let selection_set = &place.base.item.node.selection_set.node;
+    let plan = match objects
+        .first()
+        .map(|first| scope.plan(selection_set, *first))
+    {
+        Some(Ok(plan)) => plan,
+        Some(Err(err)) => {
+            let column = Column {
+                cells: vec![Cell::Error(Box::new(place.error(0, err)))],
+                ..Column::default()
+            };
+            return column.with_picks(vec![0; picks.len()], nullable, place);
+        }
+        None => return Column::default(),
+    };
+    let way = Way {
+        type_name: &plan.type_name,
+        hooks: false,
+        query_root: false,
+    };
     let objects_at: Vec<_> = first.iter().map(|row| place.paths[*row as usize]).collect();
     let others: Vec<_> = plan
         .fields
@@ -658,7 +592,7 @@ async fn resolve_objects<'a>(
             (planned, paths)
         })
         .collect();
-    let columns = resolve_columns(objects, &place.base, &others).await;
+    let columns = resolve_columns(objects, way, &place.base, &others).await;
 
     let size = plan.size.load(std::sync::atomic::Ordering::Relaxed);
     let mut out = JsonWriter::with_capacity((size + 1) * first.len());
@@ -686,6 +620,7 @@ async fn resolve_objects<'a>(
     if !late.is_empty() {
         resolve_late(
             objects,
+            way,
             &place.base,
             &objects_at,
             late,
@@ -699,7 +634,7 @@ async fn resolve_objects<'a>(
         cells,
         picks: Vec::new(),
     };
-    Ok(column.with_picks(picks, nullable, &place))
+    column.with_picks(picks, nullable, place)
 }
 
 /// A field that could not be written with the others after all, most often
@@ -728,7 +663,8 @@ fn field_context<'a>(
 /// Resolves such fields. An error in one is the object's.
 #[cold]
 fn resolve_late<'r>(
-    objects: &'r dyn ObjectSet,
+    objects: &'r [&'r dyn ContainerType],
+    way: Way<'r>,
     base: &'r ContextBase<'r, &'r Positioned<Field>>,
     objects_at: &'r [QueryPathNode<'r>],
     late: Vec<LateField<'r>>,
@@ -738,7 +674,7 @@ fn resolve_late<'r>(
     Box::pin(async move {
         let futures = late.iter().map(|field| {
             let ctx = field_context(base, &objects_at[field.at], field.planned);
-            objects.resolve_field(field.at, ctx, false)
+            resolve_field(objects[field.at], field.planned, way, ctx)
         });
         let values = futures_util::future::join_all(futures).await;
         for (field, value) in late.iter().zip(values) {
@@ -753,21 +689,33 @@ fn resolve_late<'r>(
 
 /// Resolves the fields that objects do not simply hold, side by side.
 async fn resolve_columns<'r>(
-    objects: &'r dyn ObjectSet,
+    objects: &'r [&'r dyn ContainerType],
+    way: Way<'r>,
     base: &ContextBase<'r, &'r Positioned<Field>>,
     fields: &'r [(&'r PlannedField, Vec<QueryPathNode<'r>>)],
 ) -> Vec<ServerResult<Column>> {
-    let columns = fields.iter().map(|(planned, paths)| {
+    type BoxResult<'r> = Pin<Box<dyn Future<Output = ServerResult<Column>> + Send + 'r>>;
+    let columns = fields.iter().map(|(planned, paths)| -> BoxResult<'r> {
         let ctx = ContextBase {
             path_node: Some(paths[0]),
             ..with_field(base, &planned.field)
         };
         if let Source::Batch(slot) = planned.source {
-            return objects.resolve_batch(slot, ctx, paths);
+            // Objects of a type that cannot be told apart from others at run
+            // time are resolved one by one.
+            let same: Option<Vec<_>> = objects
+                .iter()
+                .map(|object| part_of(*object, planned))
+                .map(|object| object.filter(|object| object.as_any().is_some()))
+                .collect();
+            if let Some(objects) = same {
+                return Box::pin(resolve_batch(objects, slot, planned.guard, ctx, paths));
+            }
         }
         let each = EachField {
             objects,
             planned,
+            way,
             base: ctx,
             paths,
         };
@@ -782,7 +730,7 @@ async fn resolve_columns<'r>(
 
 /// Writes one of the objects. An error comes with the field it is in.
 fn write_object<'r>(
-    objects: &dyn ObjectSet,
+    objects: &[&dyn ContainerType],
     at: usize,
     plan: &'r Plan,
     scope: WriteScope<'_>,
@@ -790,17 +738,15 @@ fn write_object<'r>(
     out: &mut JsonWriter,
     wait: &mut dyn FnMut(&'r PlannedField, usize),
 ) -> Result<(), Box<(&'r PlannedField, ServerError)>> {
-    let entity = plan.entity.map(|kind| out.begin_entity(kind));
     out.raw("{");
     let mut columns = columns.iter();
     for planned in &plan.fields {
-        let start = begin_field(planned, out);
-        let value = out.len();
+        begin_field(planned, out);
         match planned.source {
             Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) => {
                 let mark = out.mark();
-                if !objects.write_now(at, slot, scope, &planned.field, out) {
+                if !write_held(objects[at], planned, slot, scope, out) {
                     out.rollback(mark);
                     wait(planned, out.hole());
                 }
@@ -813,13 +759,7 @@ fn write_object<'r>(
                 None => out.null(),
             },
         }
-        if let Some(entity) = entity {
-            note_entity_field(planned, entity, start, value, out);
-        }
     }
     out.raw("}");
-    if let Some(entity) = entity {
-        out.end_entity(entity);
-    }
     Ok(())
 }

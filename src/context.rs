@@ -18,8 +18,8 @@ use serde::{
 };
 
 use crate::{
-    Error, InputType, Lookahead, Name, OneofObjectType, PathSegment, Pos, Positioned, Result,
-    ServerError, ServerResult, UploadValue, Value,
+    Error, InputType, InputValueError, Lookahead, Name, OneofObjectType, PathSegment, Pos,
+    Positioned, Result, ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
     extensions::Extensions,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
@@ -703,6 +703,32 @@ impl<'a, T> ContextBase<'a, T> {
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
+    /// An argument of the field.
+    pub(crate) fn arg<T: InputType>(&self, name: &str) -> ServerResult<T> {
+        let (pos, value) = self
+            .find_param_value(&self.item.node.arguments, name)?
+            .unwrap_or_default();
+        T::parse(value).map_err(|err| err.into_server_error(pos))
+    }
+
+    /// An argument that has a default. `None` if the query leaves it out.
+    pub(crate) fn arg_or<T: InputType>(&self, name: &str) -> ServerResult<Option<T>> {
+        let Some((pos, value)) = self.find_param_value(&self.item.node.arguments, name)? else {
+            return Ok(None);
+        };
+        T::parse(value)
+            .map(Some)
+            .map_err(|err| err.into_server_error(pos))
+    }
+
+    /// What is wrong with the value of an argument.
+    #[doc(hidden)]
+    pub fn arg_error<T: InputType>(&self, name: &str, err: InputValueError<T>) -> ServerError {
+        let arguments = &self.item.node.arguments;
+        let argument = arguments.iter().find(|(it, _)| it.node.as_str() == name);
+        err.into_server_error(argument.map(|(_, value)| value.pos).unwrap_or_default())
+    }
+
     #[doc(hidden)]
     pub fn param_value<T: InputType>(
         &self,

@@ -56,10 +56,36 @@ Changes made to that work since are listed in the sections below.
   `graphql-turbo-derive`.
 - `registry::TypeRef::new` takes a `&'static TypeRefKind` instead of a raw
   pointer.
+- What the macros generate for an object is a table of its fields and, for each
+  field, a few lines that hand out what the object holds or call the resolver.
+  Guards, arguments, `null`, errors, lists and nested objects are left to the
+  library, which is compiled once. A crate with a large schema compiles about 40%
+  less LLVM IR than before.
+
+What a crate that implements the traits of the library itself has to change:
+
+- `OutputType` has no `resolve` any more, and is about the type only:
+  `type_name`, `qualified_type_name` and `create_type_info`. What a value looks
+  like is said by the new trait `resolver_utils::Output`, whose `view` returns a
+  `View`: a scalar, a list, an object, or another value.
+- `ContainerType` cannot be implemented by hand. Use the macros or a dynamic
+  schema.
+- `resolver_utils::resolve_container`, `resolve_container_serial`,
+  `resolve_list`, `resolve_simple_field_value`, `Fields` and
+  `OutputType::introspection_type_name` are removed.
 
 ### Memory
 
 - One huge object no longer makes the small ones after it reserve as much.
+
+### Guards
+
+- A guard on a resolver that finds an entity (`#[graphql(entity)]`) and on a
+  flattened object is asked. Both were ignored, as was the guard of the whole
+  object for them.
+- A guard is asked before the arguments are read that it does not use, so a
+  refusal is reported and not an error in such an argument.
+- An error that a resolver without `async` returns keeps its own path.
 
 ### Requests
 

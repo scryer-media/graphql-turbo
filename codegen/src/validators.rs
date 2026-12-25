@@ -57,11 +57,13 @@ pub struct Validators {
 }
 
 impl Validators {
+    /// The code that checks `value`. `on_check` gets each check, which is a
+    /// `Result`, and makes a statement of it.
     pub fn create_validators(
         &self,
         crate_name: &syn::Path,
         value: TokenStream,
-        map_err: Option<TokenStream>,
+        on_check: impl Fn(TokenStream) -> TokenStream,
     ) -> Result<TokenStream> {
         let mut list_validators = Vec::new();
         let mut elem_validators = Vec::new();
@@ -127,10 +129,12 @@ impl Validators {
             });
         }
 
+        let list_validators: Vec<_> = list_validators.into_iter().map(&on_check).collect();
+        let elem_validators: Vec<_> = elem_validators.into_iter().map(&on_check).collect();
         if !list_validators.is_empty() {
             codes.push(quote! {
                 if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(#value) {
-                    #(#list_validators #map_err ?;)*
+                    #(#list_validators)*
                 }
             });
         }
@@ -141,7 +145,7 @@ impl Validators {
                     if let ::std::option::Option::Some(value) = #crate_name::InputType::as_raw_value(#value) {
                         for __item in value {
                             if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(__item) {
-                                #(#elem_validators #map_err ?;)*
+                                #(#elem_validators)*
                             }
                         }
                     }
@@ -149,19 +153,22 @@ impl Validators {
             } else {
                 codes.push(quote! {
                     if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(#value) {
-                        #(#elem_validators #map_err ?;)*
+                        #(#elem_validators)*
                     }
                 });
             }
         }
 
         for expr in &self.custom {
+            let check = on_check(quote! {
+                #crate_name::CustomValidator::check(&(#expr), __raw_value)
+            });
             if self.list {
                 codes.push(quote! {
                     if let ::std::option::Option::Some(value) = #crate_name::InputType::as_raw_value(#value) {
                         for __item in value {
                             if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(__item) {
-                                #crate_name::CustomValidator::check(&(#expr), __raw_value) #map_err ?;
+                                #check
                             }
                         }
                     }
@@ -169,14 +176,10 @@ impl Validators {
             } else {
                 codes.push(quote! {
                     if let ::std::option::Option::Some(__raw_value) = #crate_name::InputType::as_raw_value(#value) {
-                        #crate_name::CustomValidator::check(&(#expr), __raw_value) #map_err ?;
+                        #check
                     }
                 });
             }
-        }
-
-        if codes.is_empty() {
-            return Ok(quote!());
         }
 
         Ok(quote!(#(#codes)*))

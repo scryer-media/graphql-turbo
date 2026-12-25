@@ -10,10 +10,10 @@ use crate::{
         self, RenameRuleExt, RenameTarget, Resolvability, SimpleObjectField, TypeDirectiveLocation,
     },
     static_desc,
+    table::{Guard, ObjectImpl, Table},
     utils::{
-        GeneratorResult, gen_deprecation, gen_directive_calls, gen_erased_container,
-        gen_resolve_field_value, generate_guards, get_crate_path, get_rustdoc, is_option_type,
-        parse_complexity_expr, visible_fn,
+        GeneratorResult, gen_deprecation, gen_directive_calls, get_crate_path, get_rustdoc,
+        is_option_type, parse_complexity_expr, visible_fn,
     },
 };
 
@@ -95,11 +95,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         }
     };
     let mut getters = Vec::new();
-    let mut resolvers = Vec::new();
-    let mut now_fields = Vec::new();
-    let mut now_writers = Vec::new();
-    let mut boxed_resolvers = Vec::new();
-    let mut flattened_resolvers = Vec::new();
+    let mut table = Table::new(&crate_name);
     let mut schema_fields = Vec::new();
 
     let mut processed_fields: Vec<SimpleObjectFieldGenerator> = vec![];
@@ -368,19 +364,14 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             });
         }
 
-        let guard_map_err = quote! {
-            .map_err(|err| ctx.set_error_path(err.into_server_error(ctx.item.pos)))
-        };
-        let field_nullable = is_option_type(ty);
-        let guard = match field.guard.as_ref().or(object_args.guard.as_ref()) {
-            Some(code) => Some(generate_guards(
-                &crate_name,
-                code,
-                guard_map_err,
-                field_nullable,
-            )?),
-            None => None,
-        };
+        let guard = field
+            .guard
+            .as_ref()
+            .or(object_args.guard.as_ref())
+            .map(|expr| Guard {
+                expr,
+                nullable: is_option_type(ty),
+            });
 
         let with_function = derived.as_ref().and_then(|x| x.with.as_ref());
 
@@ -424,52 +415,26 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                 });
             }
 
-            // A borrowed field is passed as is, so `&T` is resolved as `T`
-            // rather than through the blanket `OutputType for &T`.
-            let value = if owned { quote!(&obj) } else { quote!(obj) };
-            let resolve_value = gen_resolve_field_value(&crate_name, value, true);
-            // A plain borrowed field can skip its future when nothing in it has
-            // to wait. Guarded, owned and derived fields always take one.
-            if guard.is_none() && !owned && derived.is_none() {
-                let slot = now_fields.len() as u16;
-                now_writers.push(quote! {
-                    #slot => #crate_name::OutputType::write_now(&self.#base_ident, scope, field, out),
-                });
-                now_fields.push(field_name.clone());
-            }
-            resolvers.push(quote! {
-                #field_name => {
-                    #guard
-                    let obj: #ty = #block;
-                    return #resolve_value;
-                }
-            });
-            // The boxed resolver shares one future per field type for plain
-            // borrowed fields, and needs its own async block only for the rest.
-            boxed_resolvers.push(if guard.is_none() && !owned && derived.is_none() {
-                quote! {
-                    #field_name => #crate_name::resolver_utils::resolve_field_value(&self.#base_ident, ctx),
-                }
+            if owned || derived.is_some() {
+                let value = if derived.is_some() {
+                    quote!({ let value: #ty = #block; value })
+                } else {
+                    block
+                };
+                table.make(field_name, value, guard)?;
             } else {
-                quote! {
-                    #field_name => ::std::boxed::Box::pin(async move {
-                        let ctx = &ctx;
-                        #guard
-                        let obj: #ty = #block;
-                        return #resolve_value;
-                    }),
-                }
-            });
+                table.hold(field_name, block, guard)?;
+            }
         } else {
-            flattened_resolvers.push(quote! {
-                if let ::std::option::Option::Some(value) = #crate_name::ContainerType::resolve_field(&self.#ident, ctx).await? {
-                    return ::std::result::Result::Ok(std::option::Option::Some(value));
-                }
-            });
+            let part = quote!(&self.#base_ident);
+            match guard {
+                Some(guard) => table.guarded_part(part, guard.expr),
+                None => table.part(part),
+            }
         }
     }
 
-    if !object_args.fake && resolvers.is_empty() && flattened_resolvers.is_empty() {
+    if !object_args.fake && table.is_empty() {
         return Err(Error::new_spanned(
             ident,
             "A GraphQL Object type must define one or more fields.",
@@ -580,168 +545,32 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     let object_builder_concretes = object_builder_base;
 
     let mut concat_complex_fields = quote!();
-    let mut complex_resolver = quote!();
-
     if object_args.complex {
         concat_complex_fields = quote! {
             fields.extend(<Self as #crate_name::ComplexObject>::fields(registry));
         };
-        complex_resolver = quote! {
-            if let Some(value) = <Self as #crate_name::ComplexObject>::resolve_field(self, ctx).await? {
-                return Ok(Some(value));
-            }
-        };
     }
 
-    let write_field_now = if now_fields.is_empty() {
-        quote!()
+    let name = if object_args.name_type {
+        quote!(Code(<Self as #crate_name::TypeName>::type_name))
     } else {
-        quote! {
-            fn now_fields() -> &'static [&'static ::std::primitive::str] {
-                &[#(#now_fields),*]
-            }
-
-            fn write_field_now(
-                &self,
-                slot: ::std::primitive::u16,
-                scope: #crate_name::resolver_utils::WriteScope<'_>,
-                field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-                out: &mut #crate_name::JsonWriter,
-            ) -> bool {
-                match slot {
-                    #(#now_writers)*
-                    _ => false,
-                }
-            }
-        }
+        let name = object_args
+            .name
+            .clone()
+            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+        quote!(Static(#name))
     };
-    // An object can only be written whole if some of its fields can.
-    let write_now = if now_fields.is_empty() || object_args.serial {
-        quote!()
-    } else {
-        quote! {
-            fn write_now(
-                &self,
-                scope: #crate_name::resolver_utils::WriteScope<'_>,
-                field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-                out: &mut #crate_name::JsonWriter,
-            ) -> bool {
-                #crate_name::resolver_utils::write_container_now(&self, scope, field, out)
-            }
-        }
-    };
-
-    // Fields with a resolver for many objects at once, which are all in the
-    // `ComplexObject` impl.
-    let (container_batch, output_batch) = if object_args.complex && !object_args.serial {
-        (
+    // Only an object with a resolver for many objects at once is asked for its
+    // type, and those resolvers are all in the `ComplexObject` impl.
+    let as_any = |generics: bool| {
+        (object_args.complex && !object_args.serial && !generics).then(|| {
             quote! {
-                fn batch_fields() -> &'static [&'static ::std::primitive::str] {
-                    <Self as #crate_name::ComplexObject>::BATCH_FIELDS
+                fn as_any(&self) -> ::std::option::Option<&dyn ::std::any::Any> {
+                    ::std::option::Option::Some(self)
                 }
-
-                fn resolve_batch<'__batch>(
-                    objects: &'__batch [&'__batch Self],
-                    slot: ::std::primitive::u16,
-                    ctx: #crate_name::Context<'__batch>,
-                    paths: &'__batch [#crate_name::QueryPathNode<'__batch>],
-                ) -> #crate_name::resolver_utils::BoxColumn<'__batch> {
-                    <Self as #crate_name::ComplexObject>::resolve_batch(objects, slot, ctx, paths)
-                }
-            },
-            quote! {
-                const MAY_BATCH: ::std::primitive::bool =
-                    !<Self as #crate_name::ComplexObject>::BATCH_FIELDS.is_empty();
-
-                fn batches(
-                    &self,
-                    scope: #crate_name::resolver_utils::WriteScope<'_>,
-                    field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-                ) -> ::std::option::Option<bool> {
-                    ::std::option::Option::Some(
-                        Self::MAY_BATCH && #crate_name::resolver_utils::selects_batch(self, scope, field)
-                    )
-                }
-
-                fn resolve_rows<'__batch>(
-                    rows: #crate_name::resolver_utils::Rows<'__batch, Self>,
-                ) -> #crate_name::resolver_utils::BoxColumn<'__batch> {
-                    if Self::MAY_BATCH {
-                        rows.resolve_objects()
-                    } else {
-                        rows.resolve_each()
-                    }
-                }
-            },
-        )
-    } else {
-        (quote!(), quote!())
-    };
-
-    // Fields resolve through `resolve_field_boxed`, a plain function returning
-    // each field's boxed future, rather than through one `async fn` per type
-    // holding every field's future in its state machine.
-    let fallback = if flattened_resolvers.is_empty() && !object_args.complex {
-        quote!(::std::boxed::Box::pin(::std::future::ready(
-            ::std::result::Result::Ok(::std::option::Option::None)
-        )))
-    } else {
-        quote! {
-            ::std::boxed::Box::pin(async move {
-                let ctx = &ctx;
-                #(#flattened_resolvers)*
-                #complex_resolver
-                ::std::result::Result::Ok(::std::option::Option::None)
-            })
-        }
-    };
-    // Only hooks and code outside the executor call `resolve_field` itself.
-    let resolve_field_from_boxed = quote! {
-        fn resolve_field<'__field>(
-            &'__field self,
-            ctx: &'__field #crate_name::Context<'__field>,
-        ) -> impl ::std::future::Future<Output = #crate_name::ServerResult<::std::option::Option<#crate_name::Value>>> + ::std::marker::Send + '__field {
-            #crate_name::resolver_utils::ContainerType::resolve_field_boxed(self, ::std::clone::Clone::clone(ctx))
-        }
-    };
-    let resolve_field_boxed = quote! {
-        fn resolve_field_boxed<'__field>(
-            &'__field self,
-            ctx: #crate_name::Context<'__field>,
-        ) -> #crate_name::resolver_utils::BoxFieldResult<'__field> {
-            let item = ctx.item;
-            match item.node.name.node.as_str() {
-                #(#boxed_resolvers)*
-                _ => #fallback,
             }
-        }
-
-        #resolve_field_from_boxed
+        })
     };
-
-    let field_match = if resolvers.is_empty() {
-        quote!()
-    } else {
-        quote! {
-            match ctx.item.node.name.node.as_str() {
-                #(#resolvers)*
-                _ => {}
-            }
-        }
-    };
-
-    let resolve_container = if object_args.serial {
-        quote! { #crate_name::resolver_utils::resolve_container_serial(ctx, self).await }
-    } else {
-        quote! { #crate_name::resolver_utils::resolve_container(ctx, self).await }
-    };
-
-    let (erased_impl, resolve_erased, collect_erased) = gen_erased_container(
-        &crate_name,
-        &quote!(#ident #ty_generics),
-        &object_args.generics,
-        object_args.serial,
-    );
 
     let static_desc = static_fields.and_then(|fields| {
         let description = static_desc::doc_literal(&object_args.attrs).ok()?;
@@ -799,20 +628,31 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     };
 
     let expanded = if object_args.concretes.is_empty() {
+        let as_any = as_any(!object_args.generics.params.is_empty());
+        let impls = ObjectImpl {
+            crate_name: &crate_name,
+            generics: quote!(#impl_generics),
+            ty: quote!(#ident #ty_generics),
+            where_clause: quote!(#where_clause),
+            name,
+            serial: object_args.serial,
+            complex: object_args.complex,
+            is_dyn: false,
+            methods: quote!(#as_any),
+        }
+        .generate(&table);
+        let getters = (!getters.is_empty()).then(|| {
+            quote! {
+                #[allow(clippy::all, clippy::pedantic)]
+                impl #impl_generics #ident #ty_generics #where_clause {
+                    #(#getters)*
+                }
+            }
+        });
         quote! {
-            #[allow(clippy::all, clippy::pedantic)]
-            impl #impl_generics #ident #ty_generics #where_clause {
-                #(#getters)*
-            }
+            #getters
 
-            #[allow(clippy::all, clippy::pedantic)]
-            impl #impl_generics #crate_name::resolver_utils::ContainerType for #ident #ty_generics #where_clause {
-                #collect_erased
-                #write_field_now
-                #container_batch
-
-                #resolve_field_boxed
-            }
+            #impls
 
             #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
@@ -823,17 +663,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                 #static_desc
 
                 #create_type_info
-
-                #write_now
-
-                #output_batch
-
-                #resolve_erased
             }
-
-            #erased_impl
-
-            impl #impl_generics #crate_name::ObjectType for #ident #ty_generics #where_clause {}
         }
     } else {
         let mut code = Vec::new();
@@ -882,12 +712,6 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                         .build()
                     })
                 }
-
-                async fn __internal_resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> where Self: #crate_name::ContainerType {
-                    #field_match
-                    #(#flattened_resolvers)*
-                    ::std::result::Result::Ok(::std::option::Option::None)
-                }
             }
         });
 
@@ -906,16 +730,21 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                 None
             };
 
+            let as_any = as_any(def_bounds.is_some());
+            let impls = ObjectImpl {
+                crate_name: &crate_name,
+                generics: quote!(#def_bounds),
+                ty: concrete_type.clone(),
+                where_clause: TokenStream::new(),
+                name: quote!(Static(#gql_typename)),
+                serial: object_args.serial,
+                complex: object_args.complex,
+                is_dyn: false,
+                methods: quote!(#as_any),
+            }
+            .generate(&table);
             let expanded = quote! {
-                #[allow(clippy::all, clippy::pedantic)]
-                impl #def_bounds #crate_name::resolver_utils::ContainerType for #concrete_type {
-                    async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
-                        #complex_resolver
-                        self.__internal_resolve_field(ctx).await
-                    }
-
-                    #write_field_now
-                }
+                #impls
 
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
@@ -928,13 +757,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
                         #concat_complex_fields
                         Self::__internal_create_type_info_simple_object(registry, #gql_typename, fields)
                     }
-
-                    async fn resolve(&self, ctx: &#crate_name::ContextSelectionSet<'_>, _field: &#crate_name::Positioned<#crate_name::parser::types::Field>) -> #crate_name::ServerResult<#crate_name::Value> {
-                        #resolve_container
-                    }
                 }
-
-                impl #def_bounds #crate_name::ObjectType for #concrete_type {}
             };
             code.push(expanded);
         }

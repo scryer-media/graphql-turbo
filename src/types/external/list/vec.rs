@@ -1,13 +1,9 @@
 use std::borrow::Cow;
-use std::future::Future;
 
 use super::{list_qualified_type_name, list_type_info, list_type_name, parse_list};
 use crate::{
-    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
-    ServerResult, Value,
-    parser::types::Field,
-    registry,
-    resolver_utils::{WriteScope, resolve_list, write_list_now},
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{List, View},
 };
 
 impl<T: InputType> InputType for Vec<T> {
@@ -58,21 +54,20 @@ impl<T: OutputType> OutputType for Vec<T> {
     fn create_type_info(registry: &mut registry::Registry) -> String {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
+}
 
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        write_list_now(self, scope, field, out)
+impl<T: Output> List for Vec<T> {
+    fn len(&self) -> usize {
+        self.as_slice().len()
     }
 
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        resolve_list(ctx, field, self, Some(self.len()))
+    fn at(&self, index: usize) -> View<'_> {
+        self.get(index).map_or(View::null(), Output::view)
+    }
+}
+
+impl<T: Output> Output for Vec<T> {
+    fn view(&self) -> View<'_> {
+        View::list(self)
     }
 }

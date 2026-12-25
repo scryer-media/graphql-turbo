@@ -234,7 +234,7 @@ pub use parser::{Pos, Positioned};
 pub use registry::{CacheControl, SDLExportOptions};
 pub use request::{BatchRequest, Request};
 #[doc(no_inline)]
-pub use resolver_utils::{ContainerType, EnumType, ScalarType};
+pub use resolver_utils::{ContainerType, EnumType, Output, ScalarType};
 pub use response::{BatchResponse, Response};
 pub use schema::{IntrospectionMode, Schema, SchemaBuilder, SchemaEnv};
 #[doc(hidden)]

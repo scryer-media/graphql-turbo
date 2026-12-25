@@ -3,11 +3,11 @@ use std::{borrow::Cow, pin::Pin};
 use indexmap::IndexMap;
 
 use crate::{
-    CacheControl, ContainerType, Context, ContextSelectionSet, OutputType, Positioned, Response,
-    ServerResult, SimpleObject, SubscriptionType, Value,
+    CacheControl, ContainerType, Context, Output, OutputType, Response, SimpleObject,
+    SubscriptionType,
     futures_util::stream::Stream,
-    parser::types::Field,
     registry::{MetaType, MetaTypeId, Registry},
+    resolver_utils::{ObjectTable, View},
 };
 
 #[doc(hidden)]
@@ -15,23 +15,30 @@ pub struct MergedObject<A, B>(pub A, pub B);
 
 impl<A, B> ContainerType for MergedObject<A, B>
 where
-    A: ContainerType,
-    B: ContainerType,
+    A: Output,
+    B: Output,
 {
-    async fn resolve_field(&self, ctx: &Context<'_>) -> ServerResult<Option<Value>> {
-        match self.0.resolve_field(ctx).await {
-            Ok(Some(value)) => Ok(Some(value)),
-            Ok(None) => self.1.resolve_field(ctx).await,
-            Err(err) => Err(err),
+    fn table(&self) -> &'static ObjectTable {
+        const {
+            &ObjectTable {
+                parts: 2,
+                ..ObjectTable::EMPTY
+            }
         }
     }
 
-    async fn find_entity(&self, ctx: &Context<'_>, params: &Value) -> ServerResult<Option<Value>> {
-        match self.0.find_entity(ctx, params).await {
-            Ok(Some(value)) => Ok(Some(value)),
-            Ok(None) => self.1.find_entity(ctx, params).await,
-            Err(err) => Err(err),
+    fn part(&self, number: u16) -> View<'_> {
+        if number == 0 {
+            self.0.view()
+        } else {
+            self.1.view()
         }
+    }
+}
+
+impl<A: Output, B: Output> Output for MergedObject<A, B> {
+    fn view(&self) -> View<'_> {
+        View::object(self)
     }
 }
 
@@ -88,14 +95,6 @@ where
                 requires_scopes: Default::default(),
             }
         })
-    }
-
-    async fn resolve(
-        &self,
-        _ctx: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        unreachable!()
     }
 }
 

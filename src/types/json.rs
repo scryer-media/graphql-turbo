@@ -6,11 +6,9 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
-    ServerResult, Value, from_value, json,
-    parser::types::Field,
+    InputType, InputValueResult, JsonWriter, Output, OutputType, Value, from_value, json,
     registry::{MetaType, MetaTypeId, Registry},
-    resolver_utils::WriteScope,
+    resolver_utils::{Leaf, View},
     to_value,
 };
 
@@ -94,23 +92,21 @@ impl<T: Serialize + Send + Sync> OutputType for Json<T> {
             requires_scopes: Default::default(),
         })
     }
+}
 
-    fn write_now(
-        &self,
-        _scope: WriteScope<'_>,
-        _field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        out.value(&to_value(&self.0).ok().unwrap_or_default());
-        true
+impl<T: Serialize + Send + Sync> Output for Json<T> {
+    fn view(&self) -> View<'_> {
+        View::scalar(self)
+    }
+}
+
+impl<T: Serialize + Send + Sync> Leaf for Json<T> {
+    fn write(&self, out: &mut JsonWriter) {
+        out.value(&self.value());
     }
 
-    async fn resolve(
-        &self,
-        _ctx: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        Ok(to_value(&self.0).ok().unwrap_or_default())
+    fn value(&self) -> Value {
+        to_value(&self.0).unwrap_or_default()
     }
 }
 
@@ -172,23 +168,12 @@ impl OutputType for serde_json::Value {
             }
         })
     }
+}
 
-    fn write_now(
-        &self,
-        _scope: WriteScope<'_>,
-        _field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        out.value(&to_value(self).ok().unwrap_or_default());
-        true
-    }
-
-    async fn resolve(
-        &self,
-        _ctx: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        Ok(to_value(self).ok().unwrap_or_default())
+#[cfg(feature = "serde_json")]
+impl Output for serde_json::Value {
+    fn view(&self) -> View<'_> {
+        View::value(to_value(self).unwrap_or_default())
     }
 }
 

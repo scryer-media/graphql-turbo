@@ -140,7 +140,7 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
             .create_validators(
                 &crate_name,
                 quote!(&#ident),
-                Some(quote!(.map_err(#crate_name::InputValueError::propagate))),
+                |check| quote!(#check.map_err(#crate_name::InputValueError::propagate)?;),
             )?;
 
         if field.flatten {
@@ -182,12 +182,10 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
 
         let desc = get_rustdoc(&field.attrs)?;
         let has_desc = desc.is_some();
-        let default = generate_default(&field.default, &field.default_with)?;
+        let default = generate_default(&field.default, &field.default_with, ty)?;
         let schema_default = default.as_ref().map(|value| {
             quote! {
-                ::std::option::Option::Some(::std::string::ToString::to_string(
-                    &<#ty as #crate_name::InputType>::to_value(&#value)
-                ))
+                ::std::option::Option::Some(#crate_name::registry::default_text::<#ty>(&#value))
             }
         });
         let secret = field.secret;
@@ -275,7 +273,8 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
                 .then(|| {
                     let description = static_desc::doc_literal(&field.attrs).ok()?;
                     let ty = static_desc::static_type(ty, Some(&self_type))?;
-                    let default = generate_default(&field.default, &field.default_with).ok()?;
+                    let default =
+                        generate_default(&field.default, &field.default_with, &ty).ok()?;
                     static_desc::input_value(
                         &crate_name,
                         &static_desc::InputValue {
@@ -369,19 +368,23 @@ pub fn generate(object_args: &args::InputObject) -> GeneratorResult<TokenStream>
         let visible = static_desc::visible(&object_args.visible)?;
         let inaccessible = object_args.inaccessible;
         let tags = static_desc::str_slice(&object_args.tags);
+        let desc = static_desc::entry(
+            quote!(#crate_name::registry::InputObjectDesc),
+            &[
+                ("fields", quote!(&[ #(#values),* ])),
+                ("oneof", quote!(false)),
+                ("visible", quote!(#visible)),
+                ("inaccessible", quote!(#inaccessible)),
+                ("tags", quote!(#tags)),
+            ],
+        );
         Some(static_desc::type_ref_const(
             &crate_name,
             &ident.to_string(),
             quote! {
                 name: #name,
                 description: #description,
-                kind: #crate_name::registry::TypeDescKind::InputObject(#crate_name::registry::InputObjectDesc {
-                    fields: &[ #(#values),* ],
-                    oneof: false,
-                    visible: #visible,
-                    inaccessible: #inaccessible,
-                    tags: #tags,
-                }),
+                kind: #crate_name::registry::TypeDescKind::InputObject(#desc),
             },
         ))
     });

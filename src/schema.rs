@@ -15,9 +15,9 @@ use futures_util::{
 use graphql_turbo_parser::types::ExecutableDocument;
 
 use crate::{
-    BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, EmptySubscription,
-    Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response, ServerError,
-    ServerResult, SubscriptionType,
+    BatchRequest, BatchResponse, CacheControl, ContextBase, ContextSelectionSet, EmptyMutation,
+    EmptySubscription, Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response,
+    ServerError, ServerResult, SubscriptionType, Value,
     context::{Data, QueryEnvInner},
     custom_directive::CustomDirectiveFactory,
     document_cache::{DocumentCache, Prepared, PreparedOperation},
@@ -27,9 +27,8 @@ use crate::{
         types::{OperationType, Selection, SelectionSet},
     },
     registry::{Registry, SDLExportOptions},
-    resolver_utils::resolve_container_dyn,
+    resolver_utils::{Output, ResolveObject, Root},
     subscription::{RootSubscription, collect_subscription_streams},
-    types::{MutationRoot, QueryRoot, RootObject},
     validation::{ValidationMode, check_rules},
 };
 
@@ -58,8 +57,8 @@ type Roots<Query, Mutation, Subscription> = fn() -> (Query, Mutation, Subscripti
 /// neither does what is done with it.
 struct Parts {
     validation_mode: ValidationMode,
-    query: Box<dyn RootObject>,
-    mutation: Box<dyn RootObject>,
+    query: Box<dyn Output>,
+    mutation: Box<dyn Output>,
     subscription: Box<dyn RootSubscription>,
     registry: Registry,
     data: Data,
@@ -309,8 +308,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
 
 impl Parts {
     fn new(
-        query: Box<dyn RootObject>,
-        mutation: Box<dyn RootObject>,
+        query: Box<dyn Output>,
+        mutation: Box<dyn Output>,
         subscription: Box<dyn RootSubscription>,
         registry: Registry,
     ) -> Box<Self> {
@@ -382,8 +381,8 @@ impl Deref for SchemaEnv {
 /// roots: requests run in this crate, whatever the schema.
 pub(crate) struct SchemaInner {
     pub(crate) validation_mode: ValidationMode,
-    query: Box<dyn RootObject>,
-    mutation: Box<dyn RootObject>,
+    query: Box<dyn Output>,
+    mutation: Box<dyn Output>,
     subscription: Box<dyn RootSubscription>,
     pub(crate) complexity: Option<usize>,
     pub(crate) depth: Option<usize>,
@@ -671,16 +670,14 @@ impl SchemaInner {
         };
 
         let res = match &env.prepared.operation.node.ty {
-            OperationType::Query => {
-                resolve_container_dyn(&ctx, &QueryRoot(&*self.query), true).await
-            }
+            OperationType::Query => resolve_root(&ctx, &*self.query, Root::Query).await,
             OperationType::Mutation => {
                 let root = if self.introspection_only(&env) {
                     &EmptyMutation
                 } else {
                     &*self.mutation
                 };
-                resolve_container_dyn(&ctx, &MutationRoot(root), false).await
+                resolve_root(&ctx, root, Root::Mutation).await
             }
             OperationType::Subscription => Err(ServerError::new(
                 "Subscriptions are not supported on this transport.",
@@ -1148,6 +1145,19 @@ pub(crate) async fn prepare_request(
         errors: Default::default(),
     };
     Ok((QueryEnv::new(env), validation_result.cache_control))
+}
+
+/// Resolves one of the root objects, whose fields are those of the operation.
+async fn resolve_root(
+    ctx: &ContextSelectionSet<'_>,
+    root: &dyn Output,
+    which: Root,
+) -> ServerResult<Value> {
+    let view = root.view();
+    match view.as_object() {
+        Some(object) => ResolveObject::root(ctx, object, which).await,
+        None => Err(ServerError::new("A root is not an object.", None)),
+    }
 }
 
 #[cfg(test)]

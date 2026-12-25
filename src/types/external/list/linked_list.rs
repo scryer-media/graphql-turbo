@@ -1,12 +1,8 @@
-use std::{borrow::Cow, collections::LinkedList, future::Future};
+use std::{borrow::Cow, collections::LinkedList};
 
 use super::{list_qualified_type_name, list_type_info, list_type_name, parse_list};
 use crate::{
-    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
-    ServerResult, Value,
-    parser::types::Field,
-    registry,
-    resolver_utils::{WriteScope, resolve_list, write_list_now},
+    InputType, InputValueResult, Output, OutputType, Value, registry, resolver_utils::View,
 };
 
 impl<T: InputType> InputType for LinkedList<T> {
@@ -51,21 +47,10 @@ impl<T: OutputType> OutputType for LinkedList<T> {
     fn create_type_info(registry: &mut registry::Registry) -> String {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
+}
 
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        write_list_now(self, scope, field, out)
-    }
-
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        resolve_list(ctx, field, self, Some(self.len()))
+impl<T: Output> Output for LinkedList<T> {
+    fn view(&self) -> View<'_> {
+        View::items(self.iter().map(Output::view))
     }
 }

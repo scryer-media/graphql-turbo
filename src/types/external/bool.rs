@@ -1,4 +1,6 @@
-use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
+use crate::{
+    InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value, resolver_utils::View,
+};
 
 /// The `Boolean` scalar type represents `true` or `false`.
 #[Scalar(internal, name = "Boolean")]
@@ -20,5 +22,9 @@ impl ScalarType for bool {
 
     fn write_json(&self, out: &mut JsonWriter) {
         out.bool(*self);
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::bool(*self)
     }
 }

@@ -356,6 +356,18 @@ pub struct EnumValueDef {
     pub tags: &'static [&'static str],
 }
 
+impl EnumValueDef {
+    /// What a value leaves out. It always has a name.
+    pub const DEFAULT: EnumValueDef = EnumValueDef {
+        name: "",
+        description: None,
+        deprecation: None,
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+    };
+}
+
 /// Builds an enum's values from their [`EnumValueDef`]s.
 #[doc(hidden)]
 pub fn enum_values(defs: &[EnumValueDef]) -> IndexMap<String, MetaEnumValue> {

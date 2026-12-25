@@ -1,43 +1,14 @@
-use std::future::Future;
-
 use indexmap::IndexMap;
 
-use crate::{Context, Error, Name, OutputType, ServerError, ServerResult, Value};
+use crate::{
+    Context, InputType, Name, ServerError, ServerResult, Value, resolver_utils::ContainerType,
+};
 
-/// Helper used by proc-macro-generated object resolvers to reduce emitted code.
-#[doc(hidden)]
-#[allow(clippy::manual_async_fn)]
-// NOTE: this is important to prevent resolve_field methods from growing too large,
-// which can lead to stack overflows.
-#[inline(never)]
-pub fn resolve_field_async<'a, T, E, F>(
-    ctx: &'a Context<'a>,
-    fut: F,
-) -> impl Future<Output = ServerResult<Option<Value>>> + Send + 'a
-where
-    T: OutputType + Send,
-    E: Into<Error> + Send + Sync,
-    F: Future<Output = Result<T, E>> + Send + 'a,
-{
-    async move {
-        let obj: T = fut.await.map_err(|err| {
-            let err = ::std::convert::Into::<Error>::into(err).into_server_error(ctx.item.pos);
-            ctx.set_error_path(err)
-        })?;
-
-        let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
-        OutputType::resolve(&obj, &ctx_obj, ctx.item)
-            .await
-            .map(Option::Some)
-    }
-}
-
-/// Helper used by proc-macro-generated object resolvers to parse entity params.
-#[doc(hidden)]
-pub fn find_entity_params<'a>(
+/// The name and the keys in a representation of an entity.
+pub(crate) fn find_entity_params<'a>(
     ctx: &'a Context<'a>,
     params: &'a Value,
-) -> ServerResult<Option<(&'a IndexMap<Name, Value>, &'a String)>> {
+) -> ServerResult<Option<(&'a IndexMap<Name, Value>, &'a str)>> {
     let params = match params {
         Value::Object(params) => params,
         _ => return Ok(None),
@@ -50,27 +21,37 @@ pub fn find_entity_params<'a>(
             Some(ctx.item.pos),
         ));
     };
-    Ok(Some((params, typename)))
+    Ok(Some((params, typename.as_str())))
 }
 
-/// Resolve a SimpleObject field value using the current selection set.
-///
-/// This is a small helper used by derive codegen to keep emitted resolver code
-/// small.
+/// The value of one of an entity's keys, if it is there and of its type.
 #[doc(hidden)]
-// NOTE: this is important to prevent resolve_field methods from growing too large,
-// which can lead to stack overflows.
-#[inline(never)]
-pub async fn resolve_simple_field_value<T: OutputType + ?Sized>(
+pub fn entity_key<T: InputType>(params: &IndexMap<Name, Value>, name: &str) -> Option<T> {
+    T::parse(Some(params.get(name)?.clone())).ok()
+}
+
+/// A value that finding an entity needs beyond its keys.
+#[doc(hidden)]
+pub fn entity_requires<T: InputType>(
+    params: &IndexMap<Name, Value>,
+    name: &str,
     ctx: &Context<'_>,
-    value: &T,
-) -> ServerResult<Option<Value>> {
-    OutputType::resolve(
-        value,
-        &ctx.with_selection_set(&ctx.item.node.selection_set),
-        ctx.item,
-    )
-    .await
-    .map(Option::Some)
-    .map_err(|err| ctx.set_error_path(err))
+) -> ServerResult<T> {
+    T::parse(params.get(name).cloned()).map_err(|err| err.into_server_error(ctx.item.pos))
+}
+
+/// The objects a resolver for many of them is called with, with their type: all
+/// of `objects`, or only `object` when there are none.
+#[doc(hidden)]
+pub fn batch_objects<'a, T: 'static>(
+    object: &'a T,
+    objects: &'a [&'a dyn ContainerType],
+) -> Vec<&'a T> {
+    if objects.is_empty() {
+        return vec![object];
+    }
+    objects
+        .iter()
+        .filter_map(|object| object.as_any()?.downcast_ref())
+        .collect()
 }

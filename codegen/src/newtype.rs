@@ -5,7 +5,7 @@ use syn::Error;
 
 use crate::{
     args::{self, NewTypeName, RenameTarget},
-    utils::{GeneratorResult, gen_ready_resolve, get_crate_path, get_rustdoc, visible_fn},
+    utils::{GeneratorResult, get_crate_path, get_rustdoc, visible_fn},
 };
 
 pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
@@ -68,8 +68,6 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
         quote! { <#inner_ty as #crate_name::InputType>::create_type_info(registry) }
     };
 
-    let ready_resolve =
-        gen_ready_resolve(&crate_name, quote!(#crate_name::ScalarType::to_value(self)));
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::ScalarType for #ident #ty_generics #where_clause {
@@ -134,17 +132,20 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 #create_type_info
             }
 
-            fn write_now(
-                &self,
-                _: #crate_name::resolver_utils::WriteScope<'_>,
-                _: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-                out: &mut #crate_name::JsonWriter,
-            ) -> bool {
-                #crate_name::ScalarType::write_json(self, out);
-                true
+        }
+
+        #[allow(clippy::all, clippy::pedantic)]
+        impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
+            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                #crate_name::ScalarType::scalar_view(self)
             }
 
-            #ready_resolve
+            fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql>
+            where
+                Self: '__gql,
+            {
+                #crate_name::resolver_utils::Returned::value(#crate_name::ScalarType::into_scalar_value(self))
+            }
         }
     };
 

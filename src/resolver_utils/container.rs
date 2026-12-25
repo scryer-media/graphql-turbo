@@ -1,489 +1,536 @@
-use std::{
-    borrow::Cow,
-    future::Future,
-    pin::Pin,
-    sync::{Arc, atomic::Ordering},
-    task::Poll,
-};
+use std::{any::Any, borrow::Cow, future::Future, pin::Pin};
 
-use graphql_turbo_value::EntityMark;
+use indexmap::IndexMap;
 #[cfg(feature = "dynamic-schema")]
-use indexmap::{IndexMap, map::Entry};
+use indexmap::map::Entry;
 
-#[cfg(feature = "dynamic-schema")]
-use crate::Name;
 use crate::{
-    Context, ContextBase, ContextSelectionSet, Error, JsonWriter, OutputType, Positioned,
-    QueryPathNode, QueryPathSegment, ServerError, ServerResult, Value,
+    Context, ContextBase, ContextSelectionSet, Name, Positioned, ServerError, ServerResult, Value,
     extensions::{ResolveFut, ResolveInfo},
     parser::types::{
         Field,
-        plan::{Plan, PlannedField, Role, Source},
+        plan::{PlannedField, Source},
     },
-    resolver_utils::{BoxColumn, WriteScope, turns::Turns},
+    resolver_utils::{
+        list::item_of,
+        output::{Call, Output, Returned, View},
+        rows::single_batch_value,
+        value::resolve_view,
+    },
+    types::{introspection_only, resolve_meta_field},
 };
 
-/// Represents a GraphQL container object.
+/// A GraphQL object, without its type.
 ///
-/// This helper trait allows the type to call `resolve_container` on itself in
-/// its `OutputType::resolve` implementation.
-pub trait ContainerType: OutputType {
-    /// This function returns true of type `EmptyMutation` only.
+/// The derive macros implement it for the objects they generate. Its fields are
+/// in a table, and each one has a number in there: its slot. What a query does
+/// with an object is worked out from that table, and an object is only asked to
+/// do what needs its type.
+pub trait ContainerType: Send + Sync {
+    /// The object's fields.
     #[doc(hidden)]
-    fn is_empty() -> bool {
-        false
+    fn table(&self) -> &'static ObjectTable;
+
+    /// The value of a field that the object holds.
+    #[doc(hidden)]
+    fn held(&self, _slot: u16) -> View<'_> {
+        View::null()
     }
 
-    /// Resolves a field value and outputs it as a json value
-    /// `graphql_turbo::Value`.
-    ///
-    /// If the field was not found returns None.
-    ///
-    /// The container and the context share one lifetime, so an implementation
-    /// can return a field's future directly. An `async fn` with separate
-    /// lifetimes still implements it.
-    fn resolve_field<'a>(
+    /// Calls a field's resolver. The executor asks the field's guard before.
+    #[doc(hidden)]
+    fn call<'a>(&'a self, _slot: u16, _ctx: &'a Context<'a>) -> Call<'a> {
+        Call::none()
+    }
+
+    /// Asks the guard of a field.
+    #[doc(hidden)]
+    fn guard<'a>(&'a self, _slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        Call::refuse(ctx)
+    }
+
+    /// Calls a resolver that takes many objects at once: `objects`, which are
+    /// all of this type, or this one when there are none.
+    #[doc(hidden)]
+    fn batch<'a>(
         &'a self,
-        ctx: &'a Context<'a>,
-    ) -> impl Future<Output = ServerResult<Option<Value>>> + Send + 'a;
-
-    /// Resolves a field into a boxed future that owns its context. The erased
-    /// containers the derives generate resolve fields through this, so a
-    /// container can return a field's future without an `async fn` of its own.
-    #[doc(hidden)]
-    fn resolve_field_boxed<'a>(&'a self, ctx: Context<'a>) -> BoxFieldResult<'a> {
-        Box::pin(async move { self.resolve_field(&ctx).await })
-    }
-
-    /// Whether this is an interface or a union, which has no fields of its own:
-    /// `collect_all_fields` hands over to the object inside.
-    #[doc(hidden)]
-    fn is_abstract() -> bool {
-        false
-    }
-
-    /// The fields `write_field_now` may be asked for, such as those of a
-    /// `SimpleObject` without guards.
-    #[doc(hidden)]
-    fn now_fields() -> &'static [&'static str] {
-        &[]
-    }
-
-    /// Writes the field at `slot` of `now_fields`, if its value is there and
-    /// nothing in it has to wait. When it returns `false`, what was written is
-    /// taken back and the field goes through `resolve_field`.
-    #[doc(hidden)]
-    fn write_field_now(
-        &self,
         _slot: u16,
-        _scope: WriteScope<'_>,
-        _field: &Positioned<Field>,
-        _out: &mut JsonWriter,
-    ) -> bool {
-        false
+        _objects: &'a [&'a dyn ContainerType],
+        _ctx: &'a Context<'a>,
+    ) -> Call<'a> {
+        Call::none()
     }
 
-    /// The fields with a `#[graphql(batch)]` resolver.
+    /// The object with its type, if `batch` can take many of them.
     #[doc(hidden)]
-    fn batch_fields() -> &'static [&'static str] {
-        &[]
+    fn as_any(&self) -> Option<&dyn Any> {
+        None
     }
 
-    /// Resolves the field at `slot` of `batch_fields` for many objects at once.
-    /// `paths` are those of the field in each object, and `ctx` has the first.
+    /// An object whose fields are this one's as well.
     #[doc(hidden)]
-    fn resolve_batch<'a>(
-        _objects: &'a [&'a Self],
-        _slot: u16,
-        ctx: Context<'a>,
-        _paths: &'a [QueryPathNode<'a>],
-    ) -> BoxColumn<'a> {
-        Box::pin(std::future::ready(Err(ServerError::new(
-            "There is no such batch resolver.",
-            Some(ctx.item.pos),
-        ))))
+    fn part(&self, _number: u16) -> View<'_> {
+        View::null()
     }
 
-    /// Collect all the fields of the container that are queried in the
-    /// selection set.
-    ///
-    /// Objects do not have to override this, but interfaces and unions must
-    /// call it on their internal type.
-    fn collect_all_fields<'a>(
+    /// Calls a resolver that returns such an object.
+    #[doc(hidden)]
+    fn flattened<'a>(&'a self, _number: u16, _ctx: &'a Context<'a>) -> Call<'a> {
+        Call::none()
+    }
+
+    /// Finds the GraphQL entity with the given name from its keys.
+    #[doc(hidden)]
+    fn find_entity<'a>(
         &'a self,
-        ctx: &ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()>
-    where
-        Self: Send + Sync,
-    {
-        fields.add_set(ctx, self)
-    }
-
-    /// Find the GraphQL entity with the given name from the parameter.
-    ///
-    /// Objects should override this in case they are the query root.
-    fn find_entity(
-        &self,
-        _: &Context<'_>,
-        _params: &Value,
-    ) -> impl Future<Output = ServerResult<Option<Value>>> + Send {
-        async { Ok(None) }
+        _ctx: &'a Context<'a>,
+        _typename: &str,
+        _params: &'a IndexMap<Name, Value>,
+    ) -> Option<Call<'a>> {
+        None
     }
 }
 
 impl<T: ContainerType + ?Sized> ContainerType for &T {
-    fn resolve_field<'a>(
+    fn table(&self) -> &'static ObjectTable {
+        T::table(self)
+    }
+
+    fn held(&self, slot: u16) -> View<'_> {
+        T::held(self, slot)
+    }
+
+    fn call<'a>(&'a self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        T::call(self, slot, ctx)
+    }
+
+    fn guard<'a>(&'a self, slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        T::guard(self, slot, ctx)
+    }
+
+    fn batch<'a>(
+        &'a self,
+        slot: u16,
+        objects: &'a [&'a dyn ContainerType],
+        ctx: &'a Context<'a>,
+    ) -> Call<'a> {
+        T::batch(self, slot, objects, ctx)
+    }
+
+    fn as_any(&self) -> Option<&dyn Any> {
+        T::as_any(self)
+    }
+
+    fn part(&self, number: u16) -> View<'_> {
+        T::part(self, number)
+    }
+
+    fn flattened<'a>(&'a self, number: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        T::flattened(self, number, ctx)
+    }
+
+    fn find_entity<'a>(
         &'a self,
         ctx: &'a Context<'a>,
-    ) -> impl Future<Output = ServerResult<Option<Value>>> + Send + 'a {
-        T::resolve_field(*self, ctx)
-    }
-
-    fn resolve_field_boxed<'a>(&'a self, ctx: Context<'a>) -> BoxFieldResult<'a> {
-        T::resolve_field_boxed(self, ctx)
-    }
-
-    fn is_abstract() -> bool {
-        T::is_abstract()
-    }
-
-    fn now_fields() -> &'static [&'static str] {
-        T::now_fields()
-    }
-
-    fn batch_fields() -> &'static [&'static str] {
-        T::batch_fields()
-    }
-
-    fn write_field_now(
-        &self,
-        slot: u16,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        T::write_field_now(self, slot, scope, field, out)
-    }
-
-    fn collect_all_fields<'a>(
-        &'a self,
-        ctx: &ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()> {
-        T::collect_all_fields(self, ctx, fields)
-    }
-
-    async fn find_entity(&self, ctx: &Context<'_>, params: &Value) -> ServerResult<Option<Value>> {
-        T::find_entity(*self, ctx, params).await
+        typename: &str,
+        params: &'a IndexMap<Name, Value>,
+    ) -> Option<Call<'a>> {
+        T::find_entity(self, ctx, typename, params)
     }
 }
 
-impl<T: ContainerType + ?Sized> ContainerType for Arc<T> {
-    fn resolve_field<'a>(
-        &'a self,
-        ctx: &'a Context<'a>,
-    ) -> impl Future<Output = ServerResult<Option<Value>>> + Send + 'a {
-        T::resolve_field(self, ctx)
-    }
-
-    fn resolve_field_boxed<'a>(&'a self, ctx: Context<'a>) -> BoxFieldResult<'a> {
-        T::resolve_field_boxed(self, ctx)
-    }
-
-    fn is_abstract() -> bool {
-        T::is_abstract()
-    }
-
-    fn now_fields() -> &'static [&'static str] {
-        T::now_fields()
-    }
-
-    fn batch_fields() -> &'static [&'static str] {
-        T::batch_fields()
-    }
-
-    fn write_field_now(
-        &self,
-        slot: u16,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        T::write_field_now(self, slot, scope, field, out)
-    }
-
-    fn collect_all_fields<'a>(
-        &'a self,
-        ctx: &ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()> {
-        T::collect_all_fields(self, ctx, fields)
-    }
-
-    async fn find_entity(&self, ctx: &Context<'_>, params: &Value) -> ServerResult<Option<Value>> {
-        T::find_entity(self, ctx, params).await
-    }
+/// The fields of an object type, by how their values are had. The slots count
+/// through `held`, `calls` and `batches`, and go on with those of `complex`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ObjectTable {
+    pub name: ObjectName,
+    /// Whether a field may only be resolved once the one before it has.
+    pub serial: bool,
+    /// The fields [`ContainerType::held`] knows. A name that is empty is of a
+    /// field that is not compiled in.
+    pub held: &'static [&'static str],
+    /// The fields [`ContainerType::call`] knows.
+    pub calls: &'static [&'static str],
+    /// The fields [`ContainerType::batch`] knows.
+    pub batches: &'static [&'static str],
+    /// The slots of the fields with a guard, and whether the field is `null`
+    /// when it refuses.
+    pub guards: &'static [(u16, bool)],
+    /// How many parts [`ContainerType::part`] knows.
+    pub parts: u16,
+    /// How many resolvers [`ContainerType::flattened`] knows.
+    pub flattened: u16,
+    /// The fields of a `ComplexObject`.
+    pub complex: Option<&'static ObjectTable>,
 }
 
-impl<T: ContainerType + ?Sized> ContainerType for Box<T> {
-    fn resolve_field<'a>(
-        &'a self,
-        ctx: &'a Context<'a>,
-    ) -> impl Future<Output = ServerResult<Option<Value>>> + Send + 'a {
-        T::resolve_field(self, ctx)
-    }
-
-    fn resolve_field_boxed<'a>(&'a self, ctx: Context<'a>) -> BoxFieldResult<'a> {
-        T::resolve_field_boxed(self, ctx)
-    }
-
-    fn is_abstract() -> bool {
-        T::is_abstract()
-    }
-
-    fn now_fields() -> &'static [&'static str] {
-        T::now_fields()
-    }
-
-    fn batch_fields() -> &'static [&'static str] {
-        T::batch_fields()
-    }
-
-    fn write_field_now(
-        &self,
-        slot: u16,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        T::write_field_now(self, slot, scope, field, out)
-    }
-
-    fn collect_all_fields<'a>(
-        &'a self,
-        ctx: &ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()> {
-        T::collect_all_fields(self, ctx, fields)
-    }
-
-    async fn find_entity(&self, ctx: &Context<'_>, params: &Value) -> ServerResult<Option<Value>> {
-        T::find_entity(self, ctx, params).await
-    }
+/// The name of an object type.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum ObjectName {
+    Static(&'static str),
+    Code(fn() -> Cow<'static, str>),
 }
 
-impl<T: ContainerType, E: Into<Error> + Send + Sync + Clone> ContainerType for Result<T, E> {
-    fn resolve_field<'a>(
-        &'a self,
-        ctx: &'a Context<'a>,
-    ) -> impl Future<Output = ServerResult<Option<Value>>> + Send + 'a {
-        match self {
-            Ok(value) => futures_util::future::Either::Left(T::resolve_field(value, ctx)),
-            Err(err) => futures_util::future::Either::Right(std::future::ready(Err(
-                ctx.set_error_path(err.clone().into().into_server_error(ctx.item.pos))
-            ))),
+impl ObjectTable {
+    /// An object without fields.
+    pub const EMPTY: Self = Self {
+        name: ObjectName::Static(""),
+        serial: false,
+        held: &[],
+        calls: &[],
+        batches: &[],
+        guards: &[],
+        parts: 0,
+        flattened: 0,
+        complex: None,
+    };
+
+    pub(crate) fn type_name(&self) -> Cow<'static, str> {
+        match self.name {
+            ObjectName::Static(name) => Cow::Borrowed(name),
+            ObjectName::Code(name) => name(),
         }
     }
 
-    async fn find_entity(&self, ctx: &Context<'_>, params: &Value) -> ServerResult<Option<Value>> {
-        match self {
-            Ok(value) => T::find_entity(value, ctx, params).await,
-            Err(err) => Err(ctx.set_error_path(err.clone().into().into_server_error(ctx.item.pos))),
-        }
+    /// How many slots the table has without those of `complex`. The code the
+    /// macros generate counts the same.
+    const fn len(&self) -> usize {
+        self.held.len() + self.calls.len() + self.batches.len()
     }
+
+    /// Tells tables apart. One that is there twice may have two addresses, and
+    /// two that are the same may have one: neither matters.
+    pub(super) fn address(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    pub(super) fn has_batches(&self) -> bool {
+        !self.batches.is_empty() || self.complex.is_some_and(Self::has_batches)
+    }
+
+    pub(super) fn all_flattened(&self) -> u16 {
+        self.flattened + self.complex.map_or(0, Self::all_flattened)
+    }
+
+    fn find(&self, name: &str) -> Option<(Found, usize)> {
+        let slot = |names: &[&str]| names.iter().position(|it| *it == name);
+        if let Some(slot) = slot(self.held) {
+            return Some((Found::Held, slot));
+        }
+        if let Some(slot) = slot(self.calls) {
+            return Some((Found::Call, self.held.len() + slot));
+        }
+        slot(self.batches).map(|slot| (Found::Batch, self.held.len() + self.calls.len() + slot))
+    }
+
+    fn guard(&self, slot: usize) -> Option<bool> {
+        self.guards
+            .iter()
+            .find(|(it, _)| usize::from(*it) == slot)
+            .map(|(_, nullable)| *nullable)
+    }
+}
+
+/// How the value of a field is had.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Found {
+    Held,
+    Call,
+    Batch,
+}
+
+/// Where a field is.
+pub(super) struct Place {
+    pub parts: Vec<u16>,
+    pub table: usize,
+    pub found: Found,
+    pub slot: u16,
+    pub guard: Option<bool>,
+}
+
+/// Whether an object has a field.
+pub(super) enum Located {
+    Here(Place),
+    /// Not for sure: an object that would tell is not there yet.
+    Later,
+    Nowhere,
+}
+
+/// Looks for a field in an object and its parts.
+pub(super) fn locate(object: &dyn ContainerType, name: &str) -> Located {
+    let mut parts = Vec::new();
+    let mut later = false;
+    match locate_in(object, name, &mut parts, &mut later) {
+        Some(place) => Located::Here(place),
+        None if later => Located::Later,
+        None => Located::Nowhere,
+    }
+}
+
+fn locate_in(
+    object: &dyn ContainerType,
+    name: &str,
+    parts: &mut Vec<u16>,
+    later: &mut bool,
+) -> Option<Place> {
+    let table = object.table();
+    let place = |(found, slot), from: usize, of: &ObjectTable, parts: &[u16]| {
+        Some(Place {
+            parts: parts.to_vec(),
+            table: table.address(),
+            found,
+            slot: u16::try_from(from + slot).ok()?,
+            guard: of.guard(slot),
+        })
+    };
+    if let Some(found) = table.find(name) {
+        return place(found, 0, table, parts);
+    }
+    for number in 0..table.parts {
+        parts.push(number);
+        match object.part(number).into_object() {
+            Ok(Some(part)) => {
+                if let Some(place) = locate_in(part, name, parts, later) {
+                    return Some(place);
+                }
+            }
+            Ok(None) | Err(_) => *later = true,
+        }
+        parts.pop();
+    }
+    if let Some(complex) = table.complex
+        && let Some(found) = complex.find(name)
+    {
+        return place(found, table.len(), complex, parts);
+    }
+    *later |= table.all_flattened() > 0;
+    None
+}
+
+/// The part of an object that a planned field is in. `None` if this object is
+/// not like the one the plan was made with.
+pub(super) fn part_of<'a>(
+    mut object: &'a dyn ContainerType,
+    planned: &PlannedField,
+) -> Option<&'a dyn ContainerType> {
+    if planned.parts.is_empty() {
+        return Some(object);
+    }
+    for part in &planned.parts {
+        object = object.part(*part).into_object().ok()??;
+    }
+    (object.table().address() == planned.table).then_some(object)
 }
 
 #[doc(hidden)]
 pub type BoxFieldResult<'a> =
     Pin<Box<dyn Future<Output = ServerResult<Option<Value>>> + Send + 'a>>;
 
-/// Object-safe view of a borrowed [`ContainerType`], so field collection is
-/// compiled once instead of once per GraphQL type.
-///
-/// The derive macros implement it for `&Self` on every type they generate, so
-/// resolving one object type and then the next goes through no generic library
-/// code. Generic code instantiated once per type would otherwise nest once per
-/// type along a chain of object types and hit rustc's recursion limit.
-/// Hand-written containers go through [`GenericContainer`] instead.
-#[doc(hidden)]
-pub trait ErasedContainer<'a>: Send + Sync {
-    /// Resolves a field. With `hooks`, the field also runs through the
-    /// request's extensions and the field's custom directives.
-    fn erased_resolve_field(&self, ctx: Context<'a>, hooks: bool) -> BoxFieldResult<'a>;
-    /// See [`ContainerType::is_abstract`].
-    fn erased_is_abstract(&self) -> bool;
-    /// See [`ContainerType::now_fields`].
-    fn erased_now_fields(&self) -> &'static [&'static str];
-    /// See [`ContainerType::batch_fields`].
-    fn erased_batch_fields(&self) -> &'static [&'static str];
-    /// Writes a field without a future, if the container can. See
-    /// [`ContainerType::write_field_now`].
-    fn erased_write_field_now(
-        &self,
-        slot: u16,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool;
-    /// The container's GraphQL type name.
-    fn erased_type_name(&self) -> Cow<'static, str>;
-    /// The container's concrete type name for `__typename` and fragments.
-    fn erased_introspection_type_name(&self) -> Cow<'static, str>;
-    /// Collects the container's fields selected by `ctx`.
-    fn erased_collect_all_fields(
-        &self,
-        ctx: &ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()>;
+/// How the fields of an object are resolved, whichever they are.
+#[derive(Clone, Copy)]
+pub(super) struct Way<'a> {
+    pub type_name: &'a str,
+    /// Whether extensions want to see each field resolve.
+    pub hooks: bool,
+    /// Whether the object is the query root, which has more fields than those
+    /// in its table.
+    pub query_root: bool,
 }
 
-/// The generic [`ErasedContainer`] for containers the derive macros did not
-/// generate, such as hand-written `ContainerType` impls.
-#[doc(hidden)]
-pub struct GenericContainer<'a, T: ?Sized>(pub &'a T);
-
-impl<'a, T: ContainerType + ?Sized> ErasedContainer<'a> for GenericContainer<'a, T> {
-    fn erased_is_abstract(&self) -> bool {
-        T::is_abstract()
-    }
-
-    fn erased_now_fields(&self) -> &'static [&'static str] {
-        T::now_fields()
-    }
-
-    fn erased_batch_fields(&self) -> &'static [&'static str] {
-        T::batch_fields()
-    }
-
-    fn erased_write_field_now(
-        &self,
-        slot: u16,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        T::write_field_now(self.0, slot, scope, field, out)
-    }
-
-    fn erased_resolve_field(&self, ctx: Context<'a>, hooks: bool) -> BoxFieldResult<'a> {
-        let root = self.0;
-        if hooks {
-            Box::pin(async move {
-                let resolve_fut = root.resolve_field(&ctx);
-                futures_util::pin_mut!(resolve_fut);
-                resolve_field_with_hooks(&ctx, T::type_name(), &mut resolve_fut).await
-            })
-        } else {
-            Box::pin(async move { root.resolve_field(&ctx).await })
-        }
-    }
-
-    fn erased_type_name(&self) -> Cow<'static, str> {
-        T::type_name()
-    }
-
-    fn erased_introspection_type_name(&self) -> Cow<'static, str> {
-        T::introspection_type_name(self.0)
-    }
-
-    fn erased_collect_all_fields(
-        &self,
-        ctx: &ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()> {
-        T::collect_all_fields(self.0, ctx, fields)
-    }
-}
-
-/// The future for a field holding `value`, resolved with the field's
-/// selection set. Generic only over the field's type, so every field of that
-/// type, in any container, shares it.
-#[doc(hidden)]
-pub fn resolve_field_value<'a, T: OutputType + ?Sized>(
-    value: &'a T,
+/// The future of a field.
+pub(super) fn resolve_field<'a>(
+    object: &'a dyn ContainerType,
+    planned: &'a PlannedField,
+    way: Way<'a>,
     ctx: Context<'a>,
 ) -> BoxFieldResult<'a> {
+    if way.hooks || !planned.field.node.directives.is_empty() {
+        return Box::pin(async move {
+            let ty = item_type(&ctx, way);
+            let mut future = Box::pin(run_field(object, planned, way, &ctx, ty));
+            resolve_field_with_hooks(&ctx, Cow::Borrowed(way.type_name), &mut future).await
+        });
+    }
+    Box::pin(async move { run_field(object, planned, way, &ctx, None).await })
+}
+
+/// The type a field has in the schema, when extensions are to be told.
+fn item_type<'a>(ctx: &Context<'a>, way: Way<'_>) -> Option<&'a str> {
+    if !way.hooks {
+        return None;
+    }
+    let ty = ctx.schema_env.registry.types.get(way.type_name)?;
+    let field = ty.field_by_name(ctx.item.node.name.node.as_str())?;
+    Some(field.ty.as_str())
+}
+
+async fn run_field<'a>(
+    object: &'a dyn ContainerType,
+    planned: &'a PlannedField,
+    way: Way<'a>,
+    ctx: &'a Context<'a>,
+    ty: Option<&'a str>,
+) -> ServerResult<Option<Value>> {
+    if way.query_root {
+        if let Some(value) = resolve_meta_field(object, ctx).await? {
+            return Ok(Some(value));
+        }
+        if introspection_only(ctx) {
+            return Ok(None);
+        }
+    }
+    let value = match (planned.source, part_of(object, planned)) {
+        (Source::Unknown, _) => return Ok(None),
+        (Source::Typename, _) => return Ok(Some(Value::from(way.type_name))),
+        (Source::Flattened, _) | (_, None) => {
+            return run_named(object, ctx, ty)
+                .await
+                .map_err(|err| ctx.complete_error_path(err));
+        }
+        (Source::Now(slot) | Source::Nested(slot) | Source::Held(slot), Some(part)) => {
+            run_slot(part, Found::Held, slot, planned.guard, ctx, ty).await
+        }
+        (Source::Call(slot), Some(part)) => {
+            run_slot(part, Found::Call, slot, planned.guard, ctx, ty).await
+        }
+        (Source::Batch(slot) | Source::BatchOfOne(slot), Some(part)) => {
+            run_slot(part, Found::Batch, slot, planned.guard, ctx, ty).await
+        }
+    };
+    value.map(Some).map_err(|err| ctx.complete_error_path(err))
+}
+
+/// Resolves the field at a slot. Every guard of a field that is not resolved
+/// for many objects at once is asked here, before anything else is done.
+async fn run_slot<'a>(
+    object: &'a dyn ContainerType,
+    found: Found,
+    slot: u16,
+    guard: Option<bool>,
+    ctx: &'a Context<'a>,
+    ty: Option<&'a str>,
+) -> ServerResult<Value> {
+    if let Some(nullable) = guard
+        && !object.guard(slot, ctx).agrees(ctx, nullable).await?
+    {
+        return Ok(Value::Null);
+    }
+    let returned = match found {
+        Found::Held => Returned::view(object.held(slot)),
+        Found::Call => object.call(slot, ctx).wait(ctx).await?,
+        Found::Batch => {
+            let values = object.batch(slot, &[], ctx).wait(ctx).await?;
+            return resolve_view(
+                &single_batch_value(ctx, &values.as_view())?,
+                &ctx.with_selection_set(&ctx.item.node.selection_set),
+                ctx.item,
+                ty.map(item_of),
+            )
+            .await;
+        }
+    };
+    finish(returned, ctx, ty).await
+}
+
+/// Resolves what a resolver returned.
+async fn finish(
+    returned: Returned<'_>,
+    ctx: &Context<'_>,
+    ty: Option<&str>,
+) -> ServerResult<Value> {
+    let returned = match returned.into_value() {
+        Ok(value) => return Ok(value),
+        Err(returned) => returned,
+    };
+    resolve_view(
+        &returned.as_view(),
+        &ctx.with_selection_set(&ctx.item.node.selection_set),
+        ctx.item,
+        ty,
+    )
+    .await
+}
+
+/// Resolves the field an object has by the name in `ctx`, when the plan does not
+/// say where it is.
+fn run_named<'a>(
+    object: &'a dyn ContainerType,
+    ctx: &'a Context<'a>,
+    ty: Option<&'a str>,
+) -> BoxFieldResult<'a> {
     Box::pin(async move {
-        OutputType::resolve(
-            value,
-            &ctx.with_selection_set(&ctx.item.node.selection_set),
-            ctx.item,
-        )
-        .await
-        .map(Some)
-        .map_err(|err| ctx.set_error_path(err))
+        if let Located::Here(place) = locate(object, ctx.item.node.name.node.as_str()) {
+            let mut part = object;
+            for number in &place.parts {
+                match part.part(*number).into_object() {
+                    Ok(Some(next)) => part = next,
+                    Ok(None) | Err(_) => return Ok(None),
+                }
+            }
+            return run_slot(part, place.found, place.slot, place.guard, ctx, ty)
+                .await
+                .map(Some);
+        }
+        let table = object.table();
+        for number in 0..table.parts {
+            let part = object
+                .part(number)
+                .into_object()
+                .map_err(|err| err.into_server_error(ctx.item.pos))?;
+            if let Some(part) = part
+                && let Some(value) = run_named(part, ctx, ty).await?
+            {
+                return Ok(Some(value));
+            }
+        }
+        for number in 0..table.all_flattened() {
+            let returned = object.flattened(number, ctx).wait(ctx).await?;
+            let view = returned.as_view();
+            if let Some(part) = view.as_object()
+                && let Some(value) = run_named(part, ctx, ty).await?
+            {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
     })
 }
 
-/// Resolve an container by executing each of the fields concurrently.
-pub fn resolve_container<'a, T: ContainerType + ?Sized>(
-    ctx: &'a ContextSelectionSet<'a>,
-    root: &'a T,
-) -> impl Future<Output = ServerResult<Value>> + Send {
-    resolve_generic(ctx, root, true)
+/// Finds an entity in an object or its parts, and resolves it.
+pub(crate) fn resolve_entity<'a>(
+    object: &'a dyn ContainerType,
+    ctx: &'a Context<'a>,
+    typename: &'a str,
+    params: &'a IndexMap<Name, Value>,
+) -> BoxFieldResult<'a> {
+    Box::pin(async move {
+        if let Some(call) = object.find_entity(ctx, typename, params) {
+            let returned = call.wait(ctx).await?;
+            return finish(returned, ctx, None).await.map(Some);
+        }
+        for number in 0..object.table().parts {
+            if let Ok(Some(part)) = object.part(number).into_object()
+                && let Some(value) = resolve_entity(part, ctx, typename, params).await?
+            {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    })
 }
 
-/// Resolve an container by executing each of the fields serially.
-pub fn resolve_container_serial<'a, T: ContainerType + ?Sized>(
-    ctx: &'a ContextSelectionSet<'a>,
-    root: &'a T,
-) -> impl Future<Output = ServerResult<Value>> + Send {
-    resolve_generic(ctx, root, false)
-}
-
-fn resolve_generic<'a, T: ContainerType + ?Sized>(
-    ctx: &'a ContextSelectionSet<'a>,
-    root: &'a T,
-    parallel: bool,
-) -> impl Future<Output = ServerResult<Value>> + Send {
-    let mut fields = Fields::new(ctx, parallel);
-    std::future::poll_fn(move |cx| fields.poll(cx, &mut |fields| fields.add_set(ctx, root)))
-}
-
-/// A container that can say what its fields are, again and again. The derive
-/// macros implement it for every type they generate: unlike
-/// [`ErasedContainer`], a reference to the type itself is one of these.
+/// Resolves a value with the selection set of its field. `ty` is its type in
+/// the schema.
 #[doc(hidden)]
-pub trait ErasedRoot<'a>: Send + Sync {
-    /// Calls [`Fields::add_set_erased`] for the container.
-    fn erased_add_to(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        fields: &mut Fields<'a>,
-    ) -> ServerResult<()>;
-}
-
-/// Resolve an erased container, concurrently or serially. The derive macros
-/// call this with their generated [`ErasedRoot`] impl.
-#[doc(hidden)]
-pub fn resolve_container_dyn<'a>(
+pub fn resolve_output<'a>(
+    value: &'a dyn Output,
     ctx: &'a ContextSelectionSet<'a>,
-    root: &'a dyn ErasedRoot<'a>,
-    parallel: bool,
-) -> ResolveContainer<'a> {
-    ResolveContainer {
-        ctx,
-        root,
-        fields: Fields::new(ctx, parallel),
-    }
-}
-
-/// What [`resolve_container_dyn`] returns.
-#[doc(hidden)]
-pub struct ResolveContainer<'a> {
-    ctx: &'a ContextSelectionSet<'a>,
-    root: &'a dyn ErasedRoot<'a>,
-    fields: Fields<'a>,
-}
-
-impl Future for ResolveContainer<'_> {
-    type Output = ServerResult<Value>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
-        let Self { ctx, root, fields } = self.get_mut();
-        fields.poll(cx, &mut |fields| root.erased_add_to(ctx, fields))
-    }
+    field: &'a Positioned<Field>,
+    ty: Option<&'a str>,
+) -> Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>> {
+    Box::pin(async move { resolve_view(&value.view(), ctx, field, ty).await })
 }
 
 #[cfg(feature = "dynamic-schema")]
@@ -524,24 +571,11 @@ fn merge_value(prev_value: &mut Value, value: Value) {
     }
 }
 
-/// Wraps a field's boxed future so that it runs through the request's
-/// extensions and the field's custom directives. Not generic, so the derives
-/// share it for every container type.
-#[doc(hidden)]
-pub fn resolve_boxed_field_with_hooks<'a>(
-    ctx: Context<'a>,
-    type_name: Cow<'static, str>,
-    mut resolve_fut: BoxFieldResult<'a>,
-) -> BoxFieldResult<'a> {
-    Box::pin(async move { resolve_field_with_hooks(&ctx, type_name, &mut resolve_fut).await })
-}
-
 /// Runs a field's resolver through the request's extensions and the field's
 /// custom directives.
-#[doc(hidden)]
-pub async fn resolve_field_with_hooks(
+pub(crate) async fn resolve_field_with_hooks(
     ctx_field: &Context<'_>,
-    type_name: Cow<'static, str>,
+    type_name: Cow<'_, str>,
     resolve_fut: ResolveFut<'_>,
 ) -> ServerResult<Option<Value>> {
     let field = ctx_field.item;
@@ -607,474 +641,4 @@ pub async fn resolve_field_with_hooks(
     }
 
     extensions.resolve(resolve_info, &mut resolve_fut).await
-}
-
-/// A field that turned out to have to wait after the text around it was
-/// written: where it goes in the text, and the future that resolves it.
-struct LateField<'a> {
-    hole: usize,
-    value: BoxFieldResult<'a>,
-}
-
-/// A field that needs more than writing what the object holds.
-enum Slot<'a> {
-    /// Its resolver has not been polled yet.
-    New(BoxFieldResult<'a>),
-    /// Its resolver waits for something.
-    Waiting(BoxFieldResult<'a>),
-    /// Its value is there.
-    Done(Value),
-    /// The object holds it, and it is written with the rest unless something in
-    /// it has to wait.
-    Held,
-}
-
-/// How far a container is. Every step but the waiting goes over its fields.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
-    /// Make the futures of the fields with a resolver.
-    Start,
-    /// Wait for them.
-    Wait,
-    /// Something has to wait. So start on the objects this one holds as well,
-    /// which may have to wait too, rather than when the text is written.
-    StartHeld,
-    /// Every value is there: write the text.
-    Write,
-    /// The text is there but for a few fields.
-    WaitLate,
-}
-
-/// The fields of a container that are being selected.
-///
-/// Resolvers run first, and the text is only written once all of their values
-/// are there. Until then an object that waits is no more than their futures,
-/// and what it writes is still at hand when it is copied to where it belongs.
-pub struct Fields<'a> {
-    step: Step,
-    /// Whether the fields may run side by side. Otherwise a field must only
-    /// resolve once every field before it has.
-    parallel: bool,
-    slots: Vec<Slot<'a>>,
-    /// How many slots are `New` or `Waiting`.
-    unresolved: usize,
-    /// How many slots are `Held`.
-    held: usize,
-    /// The next slot, in the steps that go over the fields.
-    next: usize,
-    turns: Turns,
-    /// Path of the container. Every field context points at this node rather
-    /// than at the `ContextSelectionSet` it was collected from, because an
-    /// interface or a union collects through a temporary context that carries a
-    /// copy of the same path.
-    parent_path: Option<&'a QueryPathNode<'a>>,
-    /// The text, from the step that writes it.
-    out: Option<JsonWriter>,
-    late: Vec<LateField<'a>>,
-}
-
-impl<'a> Fields<'a> {
-    fn new(ctx: &'a ContextSelectionSet<'a>, parallel: bool) -> Self {
-        Fields {
-            step: Step::Start,
-            parallel,
-            slots: Vec::new(),
-            unresolved: 0,
-            held: 0,
-            next: 0,
-            turns: Turns::default(),
-            parent_path: ctx.path_node.as_ref(),
-            out: None,
-            late: Vec::new(),
-        }
-    }
-
-    /// Takes the container as far as it gets. `collect` adds its fields, the
-    /// same ones each time.
-    fn poll(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        collect: &mut dyn FnMut(&mut Self) -> ServerResult<()>,
-    ) -> Poll<ServerResult<Value>> {
-        if self.step == Step::Start {
-            collect(self)?;
-            self.step = Step::Wait;
-            self.poll_new(cx)?;
-        } else if self.step == Step::Wait {
-            self.poll_woken(cx)?;
-        }
-        if self.step == Step::Wait {
-            if self.unresolved > 0 && self.held > 0 {
-                self.go_over(Step::StartHeld, collect)?;
-                self.step = Step::Wait;
-                self.poll_new(cx)?;
-            }
-            if self.unresolved > 0 {
-                return Poll::Pending;
-            }
-            self.go_over(Step::Write, collect)?;
-            self.out.get_or_insert_with(start_object).close();
-            self.step = Step::WaitLate;
-        }
-        let out = self.out.get_or_insert_with(start_object);
-        let mut waiting = Vec::new();
-        for mut field in std::mem::take(&mut self.late) {
-            match field.value.as_mut().poll(cx)? {
-                Poll::Ready(value) => out.fill(field.hole, value.unwrap_or_default()),
-                Poll::Pending => waiting.push(field),
-            }
-        }
-        self.late = waiting;
-        if self.late.is_empty()
-            && let Some(out) = self.out.take()
-        {
-            Poll::Ready(Ok(out.finish()))
-        } else {
-            Poll::Pending
-        }
-    }
-
-    fn go_over(
-        &mut self,
-        step: Step,
-        collect: &mut dyn FnMut(&mut Self) -> ServerResult<()>,
-    ) -> ServerResult<()> {
-        self.step = step;
-        self.next = 0;
-        collect(self)
-    }
-
-    /// Polls the resolvers that were just made.
-    fn poll_new(&mut self, cx: &mut std::task::Context<'_>) -> ServerResult<()> {
-        if !self.parallel {
-            return self.poll_in_order(cx);
-        }
-        for (at, slot) in self.slots.iter_mut().enumerate() {
-            if let Slot::New(future) = slot {
-                let mut cx = std::task::Context::from_waker(self.turns.waker(at, cx.waker()));
-                match future.as_mut().poll(&mut cx)? {
-                    Poll::Ready(value) => {
-                        self.unresolved -= 1;
-                        *slot = Slot::Done(value.unwrap_or_default());
-                    }
-                    Poll::Pending => {
-                        if let Slot::New(future) = std::mem::replace(slot, Slot::Held) {
-                            *slot = Slot::Waiting(future);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Polls the resolvers that wait and may go on.
-    fn poll_woken(&mut self, cx: &mut std::task::Context<'_>) -> ServerResult<()> {
-        if !self.parallel {
-            return self.poll_in_order(cx);
-        }
-        let (slots, unresolved) = (&mut self.slots, &mut self.unresolved);
-        self.turns.begin(cx.waker());
-        self.turns.each(0, slots.len(), cx.waker(), |at, cx| {
-            if let Slot::Waiting(future) = &mut slots[at]
-                && let Poll::Ready(value) = future.as_mut().poll(cx)?
-            {
-                *unresolved -= 1;
-                slots[at] = Slot::Done(value.unwrap_or_default());
-            }
-            Ok(())
-        })
-    }
-
-    /// Polls the resolvers up to the first one that waits.
-    fn poll_in_order(&mut self, cx: &mut std::task::Context<'_>) -> ServerResult<()> {
-        for slot in &mut self.slots {
-            if let Slot::New(future) | Slot::Waiting(future) = slot {
-                match future.as_mut().poll(cx)? {
-                    Poll::Ready(value) => {
-                        self.unresolved -= 1;
-                        *slot = Slot::Done(value.unwrap_or_default());
-                    }
-                    Poll::Pending => break,
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Add another set of fields to this set of fields using the given
-    /// container.
-    pub fn add_set<T: ContainerType + ?Sized>(
-        &mut self,
-        ctx: &ContextSelectionSet<'a>,
-        root: &'a T,
-    ) -> ServerResult<()> {
-        self.add_set_erased(ctx, &GenericContainer(root))
-    }
-
-    /// Add another set of fields using an erased container. The derive macros
-    /// call this from their generated `collect_all_fields`.
-    ///
-    /// It is called once in each step, which decides what adding means.
-    #[doc(hidden)]
-    pub fn add_set_erased(
-        &mut self,
-        ctx: &ContextSelectionSet<'a>,
-        root: &dyn ErasedContainer<'a>,
-    ) -> ServerResult<()> {
-        if root.erased_is_abstract() {
-            return root.erased_collect_all_fields(ctx, self);
-        }
-        let set = Set {
-            scope: WriteScope::new(ctx),
-            plan: WriteScope::new(ctx).plan(&ctx.item.node, root)?,
-            hooks: ctx.query_env.extensions.has_resolve_hooks(),
-            ctx,
-            root,
-        };
-        match self.step {
-            Step::Start => self.start(&set),
-            Step::StartHeld => self.start_held(&set),
-            Step::Write => self.write(&set),
-            Step::Wait | Step::WaitLate => {}
-        }
-        Ok(())
-    }
-
-    fn start(&mut self, set: &Set<'_, 'a>) {
-        let hooks = set.hooks || !self.parallel;
-        self.slots.reserve_exact(if hooks {
-            set.plan.fields.len()
-        } else {
-            set.plan.slots
-        });
-        let start_held = set.plan.nested_waits.load(Ordering::Relaxed);
-        for planned in &set.plan.fields {
-            let slot = match planned.source {
-                Source::Typename => continue,
-                Source::Now(_) if !hooks => continue,
-                Source::Nested(slot) if !hooks => {
-                    if start_held {
-                        self.held_slot(set, planned, slot)
-                    } else {
-                        self.held += 1;
-                        Slot::Held
-                    }
-                }
-                _ => {
-                    self.unresolved += 1;
-                    Slot::New(self.resolve(set, planned))
-                }
-            };
-            self.slots.push(slot);
-        }
-    }
-
-    fn start_held(&mut self, set: &Set<'_, 'a>) {
-        for planned in &set.plan.fields {
-            if !self.has_slot(set, planned) {
-                continue;
-            }
-            if let (Source::Nested(slot), Slot::Held) = (planned.source, &self.slots[self.next]) {
-                self.held -= 1;
-                self.slots[self.next] = self.held_slot(set, planned, slot);
-            }
-            self.next += 1;
-        }
-    }
-
-    /// Writes a field the object holds beside the text, or starts its resolver
-    /// if it has to wait.
-    fn held_slot(&mut self, set: &Set<'_, 'a>, planned: &'a PlannedField, slot: u16) -> Slot<'a> {
-        let mut out = JsonWriter::default();
-        if set
-            .root
-            .erased_write_field_now(slot, set.scope, &planned.field, &mut out)
-        {
-            Slot::Done(out.finish())
-        } else {
-            self.unresolved += 1;
-            Slot::New(self.resolve(set, planned))
-        }
-    }
-
-    fn write(&mut self, set: &Set<'_, 'a>) {
-        let plan = set.plan;
-        let mut entity = None;
-        let mut out = self.out.take().unwrap_or_else(|| {
-            let mut out = JsonWriter::with_capacity(plan.size.load(Ordering::Relaxed));
-            entity = plan.entity.map(|kind| out.begin_entity(kind));
-            out.raw("{");
-            out
-        });
-        for planned in &plan.fields {
-            let start = begin_field(planned, &mut out);
-            let value = out.len();
-            let mut resolved = None;
-            if self.has_slot(set, planned) {
-                if let Slot::Done(value) = std::mem::replace(&mut self.slots[self.next], Slot::Held)
-                {
-                    resolved = Some(value);
-                }
-                self.next += 1;
-            }
-            match (resolved, planned.source) {
-                (Some(value), _) => out.put(value),
-                (None, Source::Typename) => out.string(&plan.type_name),
-                (None, source) => {
-                    let mark = out.mark();
-                    let written = match source {
-                        Source::Now(slot) | Source::Nested(slot) => set
-                            .root
-                            .erased_write_field_now(slot, set.scope, &planned.field, &mut out),
-                        _ => false,
-                    };
-                    if !written {
-                        out.rollback(mark);
-                        if matches!(source, Source::Nested(_)) {
-                            plan.nested_waits.store(true, Ordering::Relaxed);
-                        }
-                        self.late.push(LateField {
-                            hole: out.hole(),
-                            value: self.resolve(set, planned),
-                        });
-                    }
-                }
-            }
-            if let Some(entity) = entity {
-                note_entity_field(planned, entity, start, value, &mut out);
-            }
-        }
-        note_size(plan, out.len() + 1);
-        self.out = Some(out);
-    }
-
-    /// Whether [`Fields::start`] made a slot for the field.
-    fn has_slot(&self, set: &Set<'_, 'a>, planned: &PlannedField) -> bool {
-        match planned.source {
-            Source::Typename => false,
-            Source::Now(_) => set.hooks || !self.parallel,
-            Source::Nested(_) | Source::Resolver | Source::Batch(_) => true,
-        }
-    }
-
-    /// The future of a field's resolver.
-    fn resolve(&self, set: &Set<'_, 'a>, planned: &'a PlannedField) -> BoxFieldResult<'a> {
-        let field = &planned.field;
-        let ctx = ContextBase {
-            path_node: Some(QueryPathNode {
-                parent: self.parent_path,
-                segment: QueryPathSegment::Name(&field.node.response_key().node),
-            }),
-            is_for_introspection: set.ctx.is_for_introspection,
-            item: field,
-            schema_env: set.ctx.schema_env,
-            query_env: set.ctx.query_env,
-            execute_data: set.ctx.execute_data,
-        };
-        let hooks = set.hooks || !field.node.directives.is_empty();
-        set.root.erased_resolve_field(ctx, hooks)
-    }
-}
-
-/// An object and the fields that are asked of it.
-struct Set<'r, 'a> {
-    ctx: &'r ContextSelectionSet<'a>,
-    root: &'r dyn ErasedContainer<'a>,
-    scope: WriteScope<'a>,
-    plan: &'a Plan,
-    /// Whether extensions want to see each field resolve.
-    hooks: bool,
-}
-
-/// Notes how long the text of an object is, for the room the next one gets.
-///
-/// It follows what is typical. One huge object may at most double the room, as
-/// each of the many small ones that come after it would get that much, and may
-/// hold it until the whole response is written. A few large ones in a row reach
-/// their size soon enough.
-pub(super) fn note_size(plan: &Plan, len: usize) {
-    let before = plan.size.load(Ordering::Relaxed);
-    let next = if len < before {
-        before - (before - len) / 2
-    } else {
-        len.min((before * 2).max(512))
-    };
-    plan.size.store(next, Ordering::Relaxed);
-}
-
-/// The text of an object that has no fields yet.
-fn start_object() -> JsonWriter {
-    let mut out = JsonWriter::default();
-    out.raw("{");
-    out
-}
-
-/// Writes a field's key, and the comma before it unless it is the first.
-/// Returns where the key starts.
-pub(super) fn begin_field(planned: &PlannedField, out: &mut JsonWriter) -> usize {
-    if out.ends_with(b'{') {
-        out.raw(&planned.key[1..]);
-        out.len() - planned.key.len() + 1
-    } else {
-        out.raw(&planned.key);
-        out.len() - planned.key.len() + 1
-    }
-}
-
-/// Remembers where the two fields that identify an object are.
-pub(super) fn note_entity_field(
-    planned: &PlannedField,
-    entity: EntityMark,
-    start: usize,
-    value: usize,
-    out: &mut JsonWriter,
-) {
-    match planned.role {
-        Role::Typename => out.entity_typename(entity, start),
-        Role::Id => out.entity_id(entity, start, value),
-        Role::Other => {}
-    }
-}
-
-/// Writes a whole object if none of its fields has to wait. The derive macros
-/// call this for the types whose fields may all be there already. When it
-/// returns `false`, the caller takes back what was written.
-#[doc(hidden)]
-pub fn write_container_now<'a>(
-    root: &dyn ErasedContainer<'a>,
-    scope: WriteScope<'_>,
-    field: &Positioned<Field>,
-    out: &mut JsonWriter,
-) -> bool {
-    // An error is reported by the resolver that then runs instead.
-    let Ok(plan) = scope.plan(&field.node.selection_set.node, root) else {
-        return false;
-    };
-    if !plan.immediate.load(Ordering::Relaxed) {
-        return false;
-    }
-    let entity = plan.entity.map(|kind| out.begin_entity(kind));
-    out.raw("{");
-    for planned in &plan.fields {
-        let start = begin_field(planned, out);
-        let value = out.len();
-        match planned.source {
-            Source::Typename => out.string(&plan.type_name),
-            Source::Now(slot) | Source::Nested(slot)
-                if root.erased_write_field_now(slot, scope, &planned.field, out) => {}
-            _ => {
-                plan.immediate.store(false, Ordering::Relaxed);
-                return false;
-            }
-        }
-        if let Some(entity) = entity {
-            note_entity_field(planned, entity, start, value, out);
-        }
-    }
-    out.raw("}");
-    if let Some(entity) = entity {
-        out.end_entity(entity);
-    }
-    true
 }

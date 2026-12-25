@@ -210,7 +210,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 .create_validators(
                     &crate_name,
                     quote!(&value),
-                    Some(quote!(.map_err(#crate_name::InputValueError::propagate))),
+                    |check| quote!(#check.map_err(#crate_name::InputValueError::propagate)?;),
                 )?;
 
             parse_item.push(quote! {
@@ -241,19 +241,23 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
             .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
         let visible = static_desc::visible(&object_args.visible)?;
         let tags = static_desc::str_slice(&object_args.tags);
+        let desc = static_desc::entry(
+            quote!(#crate_name::registry::InputObjectDesc),
+            &[
+                ("fields", quote!(&[ #(#values),* ])),
+                ("oneof", quote!(true)),
+                ("visible", quote!(#visible)),
+                ("inaccessible", quote!(#inaccessible)),
+                ("tags", quote!(#tags)),
+            ],
+        );
         Some(static_desc::type_ref_const(
             &crate_name,
             &ident.to_string(),
             quote! {
                 name: #name,
                 description: #description,
-                kind: #crate_name::registry::TypeDescKind::InputObject(#crate_name::registry::InputObjectDesc {
-                    fields: &[ #(#values),* ],
-                    oneof: true,
-                    visible: #visible,
-                    inaccessible: #inaccessible,
-                    tags: #tags,
-                }),
+                kind: #crate_name::registry::TypeDescKind::InputObject(#desc),
             },
         ))
     });

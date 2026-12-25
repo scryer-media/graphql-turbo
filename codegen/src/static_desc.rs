@@ -5,7 +5,7 @@
 
 use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::quote;
-use syn::{Attribute, Expr, ExprLit, Lifetime, Lit, Meta, Type, visit_mut::VisitMut};
+use syn::{Attribute, Expr, ExprLit, Ident, Lifetime, Lit, Meta, Type, visit_mut::VisitMut};
 
 use crate::args::{self, CacheControl};
 
@@ -22,7 +22,8 @@ pub fn args<'a>(
                 return None;
             }
             let ty = static_type(ty, self_ty)?;
-            let default = crate::utils::generate_default(&arg.default, &arg.default_with).ok()?;
+            let default =
+                crate::utils::generate_default(&arg.default, &arg.default_with, &ty).ok()?;
             input_value(
                 crate_name,
                 &InputValue {
@@ -118,6 +119,26 @@ pub fn mentions_self(tokens: &TokenStream) -> bool {
         TokenTree::Group(group) => mentions_self(&group.stream()),
         _ => false,
     })
+}
+
+/// A table entry with only the parts that are not at their default, which the
+/// type's `DEFAULT` has.
+pub fn entry(ty: TokenStream, parts: &[(&str, TokenStream)]) -> TokenStream {
+    let mut left_out = false;
+    let set = parts.iter().filter_map(|(name, value)| {
+        if matches!(
+            &*value.to_string(),
+            ":: std :: option :: Option :: None" | "false" | "& []"
+        ) {
+            left_out = true;
+            return None;
+        }
+        let name = Ident::new(name, Span::call_site());
+        Some(quote!(#name: #value))
+    });
+    let set: Vec<_> = set.collect();
+    let rest = left_out.then(|| quote!(..#ty::DEFAULT));
+    quote!(#ty { #(#set,)* #rest })
 }
 
 pub fn opt_str(value: Option<&str>) -> TokenStream {
@@ -219,10 +240,15 @@ pub fn input_value(crate_name: &syn::Path, value: &InputValue<'_>) -> Option<Tok
             if mentions_self(value) {
                 return None;
             }
-            quote! {
-                ::std::option::Option::Some(|| ::std::string::ToString::to_string(
-                    &<#ty as #crate_name::InputType>::to_value(&#value)
-                ))
+            let text = value.to_string();
+            if text.parse::<i32>().is_ok() {
+                quote!(::std::option::Option::Some(#crate_name::registry::DefaultValue::Text(#text)))
+            } else {
+                quote! {
+                    ::std::option::Option::Some(#crate_name::registry::DefaultValue::Code(
+                        || #crate_name::registry::default_text::<#ty>(&#value)
+                    ))
+                }
             }
         }
         None => quote!(::std::option::Option::None),
@@ -236,27 +262,30 @@ pub fn input_value(crate_name: &syn::Path, value: &InputValue<'_>) -> Option<Tok
         let dep = deprecation(dep);
         let vis = visible(vis)?;
         let tags = str_slice(tags);
-        quote! {
-            ::std::option::Option::Some(&#crate_name::registry::InputValueExtra {
-                deprecation: #dep,
-                visible: #vis,
-                inaccessible: #inaccessible,
-                tags: #tags,
-                is_secret: #secret,
-            })
-        }
+        let extra = entry(
+            quote!(#crate_name::registry::InputValueExtra),
+            &[
+                ("deprecation", dep),
+                ("visible", vis),
+                ("inaccessible", quote!(#inaccessible)),
+                ("tags", tags),
+                ("is_secret", quote!(#secret)),
+            ],
+        );
+        quote!(::std::option::Option::Some(&#extra))
     } else {
         quote!(::std::option::Option::None)
     };
-    Some(quote! {
-        #crate_name::registry::InputValueDesc {
-            name: #name,
-            description: #description,
-            ty: #ty_ref,
-            default_value: #default_value,
-            extra: #extra,
-        }
-    })
+    Some(entry(
+        quote!(#crate_name::registry::InputValueDesc),
+        &[
+            ("name", quote!(#name)),
+            ("description", description),
+            ("ty", ty_ref),
+            ("default_value", default_value),
+            ("extra", extra),
+        ],
+    ))
 }
 
 /// One output field, from what the derive parsed.
@@ -314,41 +343,48 @@ pub fn field(crate_name: &syn::Path, field: &Field<'_>) -> Option<TokenStream> {
         || !requires_scopes.is_empty();
     let extra = if has_extra {
         let dep = deprecation(dep);
-        let cc = cache_control(crate_name, cc);
+        let cc = if has_cache_control {
+            cache_control(crate_name, cc)
+        } else {
+            opt_str(None)
+        };
         let requires = opt_str(*requires);
         let provides = opt_str(*provides);
         let vis = visible(vis)?;
         let tags = str_slice(tags);
         let override_from = opt_str(*override_from);
         let requires_scopes = str_slice(requires_scopes);
-        quote! {
-            ::std::option::Option::Some(&#crate_name::registry::FieldExtra {
-                deprecation: #dep,
-                cache_control: #cc,
-                external: #external,
-                requires: #requires,
-                provides: #provides,
-                visible: #vis,
-                shareable: #shareable,
-                inaccessible: #inaccessible,
-                tags: #tags,
-                override_from: #override_from,
-                compute_complexity: ::std::option::Option::None,
-                requires_scopes: #requires_scopes,
-            })
-        }
+        let extra = entry(
+            quote!(#crate_name::registry::FieldExtra),
+            &[
+                ("deprecation", dep),
+                ("cache_control", cc),
+                ("external", quote!(#external)),
+                ("requires", requires),
+                ("provides", provides),
+                ("visible", vis),
+                ("shareable", quote!(#shareable)),
+                ("inaccessible", quote!(#inaccessible)),
+                ("tags", tags),
+                ("override_from", override_from),
+                ("compute_complexity", opt_str(None)),
+                ("requires_scopes", requires_scopes),
+            ],
+        );
+        quote!(::std::option::Option::Some(&#extra))
     } else {
         quote!(::std::option::Option::None)
     };
-    Some(quote! {
-        #crate_name::registry::FieldDesc {
-            name: #name,
-            description: #description,
-            ty: #ty_ref,
-            args: &[ #(#args),* ],
-            extra: #extra,
-        }
-    })
+    Some(entry(
+        quote!(#crate_name::registry::FieldDesc),
+        &[
+            ("name", quote!(#name)),
+            ("description", description),
+            ("ty", ty_ref),
+            ("args", quote!(&[ #(#args),* ])),
+            ("extra", extra),
+        ],
+    ))
 }
 
 /// Object-level parts of an `ObjectDesc`.
@@ -393,28 +429,37 @@ pub fn object(
         Some(complex) => quote!(::std::option::Option::Some(#complex)),
         None => quote!(::std::option::Option::None),
     };
-    let cc = cache_control(crate_name, cc);
+    let cc = if cc.no_cache || cc.max_age != 0 || !cc.is_public() {
+        cache_control(crate_name, cc)
+    } else {
+        opt_str(None)
+    };
+    let not_resolvable = !resolvable;
     let keys = opt_str(keys.as_deref());
     let vis = visible(vis)?;
     let tags = str_slice(tags);
     let requires_scopes = str_slice(requires_scopes);
+    let desc = entry(
+        quote!(#crate_name::registry::ObjectDesc),
+        &[
+            ("fields", quote!(&[ #(#fields),* ])),
+            ("complex", complex),
+            ("cache_control", cc),
+            ("extends", quote!(#extends)),
+            ("shareable", quote!(#shareable)),
+            ("not_resolvable", quote!(#not_resolvable)),
+            ("keys", keys),
+            ("visible", vis),
+            ("inaccessible", quote!(#inaccessible)),
+            ("interface_object", quote!(#interface_object)),
+            ("tags", tags),
+            ("requires_scopes", requires_scopes),
+        ],
+    );
     Some(quote! {
         name: #name,
         description: #description,
-        kind: #crate_name::registry::TypeDescKind::Object(#crate_name::registry::ObjectDesc {
-            fields: &[ #(#fields),* ],
-            complex: #complex,
-            cache_control: #cc,
-            extends: #extends,
-            shareable: #shareable,
-            resolvable: #resolvable,
-            keys: #keys,
-            visible: #vis,
-            inaccessible: #inaccessible,
-            interface_object: #interface_object,
-            tags: #tags,
-            requires_scopes: #requires_scopes,
-        }),
+        kind: #crate_name::registry::TypeDescKind::Object(#desc),
     })
 }
 

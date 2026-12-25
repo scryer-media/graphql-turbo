@@ -1,24 +1,33 @@
-//! Utilities for implementing
-//! [`OutputType::resolve`](trait.OutputType.html#tymethod.resolve).
+//! How values are resolved, and what the types of a schema implement for it.
 
 mod container;
 mod r#enum;
 mod field_return;
+mod fields;
 mod list;
 mod object;
+mod output;
 mod plan;
 mod rows;
 mod scalar;
 mod turns;
+mod value;
 
-pub use container::*;
+pub use container::ContainerType;
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use container::create_value_object;
+pub(crate) use container::resolve_entity;
+#[doc(hidden)]
+pub use container::{ObjectName, ObjectTable, resolve_output};
 pub use r#enum::*;
 #[doc(hidden)]
 pub use field_return::*;
-pub use list::*;
-pub use object::*;
+pub(crate) use fields::{ResolveObject, Root};
+pub(crate) use object::find_entity_params;
 #[doc(hidden)]
-pub use plan::WriteScope;
+pub use object::{batch_objects, entity_key, entity_requires};
 #[doc(hidden)]
-pub use rows::*;
+pub use output::{Call, Leaf, List, arg, arg_or, later, now, object, try_later, try_now};
+pub use output::{Output, Returned, View};
+pub(crate) use plan::WriteScope;
 pub use scalar::*;

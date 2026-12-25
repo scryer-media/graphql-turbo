@@ -6,10 +6,8 @@ use syn::{Error, LitInt};
 
 use crate::{
     args::{self, RenameTarget, TypeDirectiveLocation},
-    utils::{
-        GeneratorResult, gen_directive_calls, gen_erased_container, get_crate_path, get_rustdoc,
-        visible_fn,
-    },
+    table::{ObjectImpl, Table},
+    utils::{GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, visible_fn},
 };
 
 /// Build a balanced binary tree of `MergedObject` type expressions.
@@ -98,64 +96,38 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
         build_merge_tree_type(&crate_name_tokens, &type_tokens)
     };
 
-    // Generate flat resolve_field: iterate members in reverse order (last-declared
-    // wins) to match the priority ordering of the MergedObject chain used in
-    // type registration. This avoids deeply nested async state machines that
-    // can hit the compiler's recursion limit when computing future layouts
-    // across crate boundaries.
-    let flat_resolve_field = {
-        let checks: Vec<_> = (0..types.len())
-            .rev()
-            .map(|i| {
-                let n = LitInt::new(&format!("{}", i), Span::call_site());
-                quote! {
-                    if let ::std::option::Option::Some(value) = self.#n.resolve_field(ctx).await? {
-                        return ::std::result::Result::Ok(::std::option::Option::Some(value));
-                    }
-                }
-            })
-            .collect();
-        quote! { #(#checks)* }
+    // The members are parts of the object, the last one first: of two fields with
+    // one name the later one counts, as in the type `merged_type` is.
+    let mut table = Table::new(&crate_name);
+    for number in (0..types.len()).rev() {
+        let number = LitInt::new(&number.to_string(), Span::call_site());
+        table.part(quote!(&self.#number));
+    }
+    let name = if object_args.name_type {
+        quote!(Code(<Self as #crate_name::TypeName>::type_name))
+    } else {
+        let name = object_args
+            .name
+            .clone()
+            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+        quote!(Static(#name))
     };
-
-    let flat_find_entity = {
-        let checks: Vec<_> = (0..types.len())
-            .rev()
-            .map(|i| {
-                let n = LitInt::new(&format!("{}", i), Span::call_site());
-                quote! {
-                    if let ::std::option::Option::Some(value) = self.#n.find_entity(ctx, params).await? {
-                        return ::std::result::Result::Ok(::std::option::Option::Some(value));
-                    }
-                }
-            })
-            .collect();
-        quote! { #(#checks)* }
-    };
+    let impls = ObjectImpl {
+        crate_name: &crate_name,
+        generics: quote!(#impl_generics),
+        ty: quote!(#ident #ty_generics),
+        where_clause: quote!(#where_clause),
+        name,
+        serial: object_args.serial,
+        complex: false,
+        is_dyn: false,
+        methods: TokenStream::new(),
+    }
+    .generate(&table);
 
     let visible = visible_fn(&object_args.visible);
-    let (erased_impl, resolve_container, collect_erased) = gen_erased_container(
-        &crate_name,
-        &quote!(#ident #ty_generics),
-        &object_args.generics,
-        object_args.serial,
-    );
-
     let expanded = quote! {
-        #[allow(clippy::all, clippy::pedantic)]
-        impl #impl_generics #crate_name::resolver_utils::ContainerType for #ident #ty_generics #where_clause {
-            #collect_erased
-
-            async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
-                #flat_resolve_field
-                ::std::result::Result::Ok(::std::option::Option::None)
-            }
-
-            async fn find_entity(&self, ctx: &#crate_name::Context<'_>, params: &#crate_name::Value) ->  #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
-                #flat_find_entity
-                ::std::result::Result::Ok(::std::option::Option::None)
-            }
-        }
+        #impls
 
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
@@ -197,13 +169,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
                     }
                 })
             }
-
-            #resolve_container
         }
-
-        #erased_impl
-
-        impl #impl_generics #crate_name::ObjectType for #ident #ty_generics #where_clause {}
     };
     Ok(expanded)
 }

@@ -1,9 +1,8 @@
 use std::borrow::Cow;
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
-    Positioned, Scalar, ScalarType, ServerResult, Value, parser::types::Field, registry,
-    registry::Registry, resolver_utils::WriteScope,
+    InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Scalar,
+    ScalarType, Value, registry, registry::Registry, resolver_utils::View,
 };
 
 /// The `String` scalar type represents textual data, represented as UTF-8
@@ -28,6 +27,14 @@ impl ScalarType for String {
 
     fn write_json(&self, out: &mut JsonWriter) {
         out.string(self);
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::string(self)
+    }
+
+    fn into_scalar_value(self) -> Value {
+        Value::String(self)
     }
 }
 
@@ -74,22 +81,10 @@ impl OutputType for str {
     fn create_type_info(registry: &mut registry::Registry) -> String {
         <String as OutputType>::create_type_info(registry)
     }
+}
 
-    fn write_now(
-        &self,
-        _scope: WriteScope<'_>,
-        _field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        out.string(self);
-        true
-    }
-
-    async fn resolve(
-        &self,
-        _: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        Ok(Value::String(self.to_string()))
+impl Output for str {
+    fn view(&self) -> View<'_> {
+        View::string(self)
     }
 }
