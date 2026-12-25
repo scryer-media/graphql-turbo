@@ -87,9 +87,6 @@ pub enum Mode {
 ///
 /// `crate_path` is asked for the path to graphql-turbo if the item does not
 /// say it. An error is the `compile_error!` calls that report it.
-///
-/// The types of graphql-turbo itself are always generated in full, since those of
-/// introspection work in either mode.
 pub fn expand(
     kind: MacroKind,
     mode: Mode,
@@ -104,7 +101,7 @@ pub fn expand(
             if args.crate_path.is_none() && !args.internal {
                 args.crate_path = Some(crate_path());
             }
-            $module::generate(&args $(, mode_of($mode, args.internal))?).map_err(GeneratorError::write_errors)
+            $module::generate(&args $(, $mode)?).map_err(GeneratorError::write_errors)
         }};
     }
     macro_rules! attribute {
@@ -115,7 +112,7 @@ pub fn expand(
             if args.crate_path.is_none() && !args.internal {
                 args.crate_path = Some(crate_path());
             }
-            $module::generate(&args, &mut $item $(, mode_of($mode, args.internal))?)
+            $module::generate(&args, &mut $item $(, $mode)?)
                 .map_err(GeneratorError::write_errors)?
         }};
     }
@@ -151,8 +148,4 @@ pub fn expand(
         MacroKind::SimpleObject => derive!(SimpleObject, simple_object, mode),
         MacroKind::Union => derive!(Union, union, mode),
     }
-}
-
-const fn mode_of(mode: Mode, internal: bool) -> Mode {
-    if internal { Mode::Full } else { mode }
 }

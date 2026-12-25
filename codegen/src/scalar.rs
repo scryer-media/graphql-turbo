@@ -76,7 +76,8 @@ pub fn generate(
         TypeDirectiveLocation::Scalar,
     );
 
-    if mode == Mode::SchemaOnly {
+    // Those of the library write the default values that are in the schema.
+    if mode == Mode::SchemaOnly && !scalar_args.internal {
         return Ok(
             code! {[generic, crate_name, self_ty, where_clause, gql_typename, desc, visible, inaccessible, specified_by_url, registered; tags, directives, requires_scopes]
                 impl #generic #crate_name::InputType for #self_ty #where_clause {

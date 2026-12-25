@@ -1,9 +1,10 @@
+#[cfg(feature = "resolvers")]
+use crate::registry::is_visible;
 use crate::{
     Context, Object,
     hash::HashSet,
     model::{__Directive, __Type},
     registry,
-    registry::is_visible,
 };
 
 pub struct __Schema<'a> {

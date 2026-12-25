@@ -11,7 +11,7 @@ use std::{
     alloc::{self, Layout},
     borrow::Cow,
     marker::PhantomData,
-    mem::{ManuallyDrop, MaybeUninit, offset_of},
+    mem::{ManuallyDrop, MaybeUninit},
     sync::Arc,
 };
 
@@ -139,6 +139,7 @@ impl HeldColumns {
 ///
 /// The compiler looks at one type and one call for all fields of a struct, and not at
 /// one for each.
+#[cfg(feature = "resolvers")]
 macro_rules! places {
     () => {
         #[doc(hidden)]
@@ -177,12 +178,14 @@ macro_rules! places {
     };
 }
 
-// The macros know how many there are at most.
+// The macros know how many there are at most, and use them with `resolvers` only.
+#[cfg(feature = "resolvers")]
 places!(
     Places16 A Places15 B Places14 C Places13 D Places12 E Places11 F Places10 G Places9 H
     Places8 I Places7 J Places6 K Places5 L Places4 M Places3 N Places2 O Places1 P
 );
 // Few structs have as many fields that are not in the schema.
+#[cfg(feature = "resolvers")]
 places!(Places1 A; Places2 A B; Places3 A B C; Places4 A B C D;);
 
 /// More places than there are in the largest of these: `A` is a full one.
@@ -2947,6 +2950,7 @@ pub unsafe trait Args: Sized {
 #[derive(Clone, Copy)]
 pub struct ArgPlace(Ops, usize);
 
+#[cfg(feature = "resolvers")]
 macro_rules! args {
     ($($name:ident $index:tt)*) => {
         args!(@ [] $($name $index)*);
@@ -2956,13 +2960,14 @@ macro_rules! args {
         // SAFETY: these are the types, and the compiler says where each one is.
         unsafe impl<$($done: InputType,)* $name: InputType> Args for ($($done,)* $name,) {
             const OF: &'static [ArgPlace] = &[
-                $(ArgPlace(Known::<$done>::OPS, offset_of!(Self, $at)),)*
-                ArgPlace(Known::<$name>::OPS, offset_of!(Self, $index)),
+                $(ArgPlace(Known::<$done>::OPS, std::mem::offset_of!(Self, $at)),)*
+                ArgPlace(Known::<$name>::OPS, std::mem::offset_of!(Self, $index)),
             ];
         }
         args!(@ [$($done $at)* $name $index] $($rest)*);
     };
 }
+#[cfg(feature = "resolvers")]
 args!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11);
 
 #[cfg(feature = "resolvers")]
