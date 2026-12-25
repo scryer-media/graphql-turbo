@@ -102,6 +102,12 @@ Changes made to that work since are listed in the sections below.
 - The future of a resolver that waits is boxed as it is, without another around it,
   and an argument that cannot be read gives a boxed error. Each such resolver
   compiles to less.
+- What the library adds to a crate for each argument, resolver and type that is
+  returned is fewer and shorter functions: 2,160 in place of 2,709 for the crate
+  of `benches/compile-schema`, and 258,289 lines of LLVM IR in place of 278,607.
+  An argument takes 23 to 32 instructions less to read. What a resolver returns
+  is kept in memory that the thread uses again, as its future is. `View::list`
+  takes the length of the list, which `List` has no method for any more.
 - The new feature `resolvers` is on by default. A build without it is for a program
   that writes the SDL to a file: the macros generate no resolvers, guards,
   validators or complexities, and give
@@ -109,6 +115,9 @@ Changes made to that work since are listed in the sections below.
   The LLVM IR of the crate of `benches/compile-schema` goes from 258,877 to 8,843
   lines, and the instructions that rustc 1.97.1 takes for it from 22.6 to 5.9
   billion on an Apple M5 Max. Everything but introspection is refused with the new
+  The LLVM IR of the crate of `benches/compile-schema` goes from 258,289 to 11,357
+  lines, and the instructions that rustc 1.97.1 takes for it from 22.8 to 6.0
+  billion on an Apple M5. Everything but introspection is refused with the new
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
   The integrations turn the feature on. A crate that uses `graphql-turbo` with
   `default-features = false` and without them has to name it.
@@ -250,6 +259,17 @@ What a crate that implements the traits of the library itself has to change:
 - `registry::MetaField` has a new hidden field, `sure`, which says whether that is
   known of a field, and `registry::TypeRefKind` the variants `Object` and `OneOf`.
 - What a resolver returns after it waited is written in place.
+- The fields of an object that are there at once, or before others in front of
+  them, share one text until the object is written. Each had a text of its own.
+- An `ID` that a resolver returns is no longer copied, and a selection set of up
+  to 16 different fields without fragments is planned without a map. With these,
+  the query of a shop in `benches/versus` takes about 2,200 allocations in place
+  of 3,046 and a sixth fewer instructions, and the smallest query 27 in place of 32.
+- An object with several fields that wait has one piece of memory for the futures
+  of all of them, of at most 4 KiB, and not one for each. What their resolvers
+  return goes straight into the text of the object if the fields before it are
+  there, without a `Value` in between. 100 objects with ten such fields each take
+  509 allocations in place of 1,786, and a fifth fewer instructions.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
 - `View::value` and `Returned::value` are no longer `const fn`.

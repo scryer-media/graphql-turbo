@@ -450,7 +450,6 @@ dependencies = [
  "indexmap",
  "lru",
  "mime",
- "num-traits",
  "pin-project-lite",
  "rustc-hash",
  "serde",
@@ -495,7 +494,7 @@ version = "8.0.0"
 dependencies = [
  "graphql-turbo-value",
  "indexmap",
- "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -506,7 +505,7 @@ dependencies = [
  "foldhash",
  "indexmap",
  "itoa",
- "serde",
+ "serde_core",
  "serde_json",
  "zmij",
 ]

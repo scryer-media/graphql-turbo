@@ -42,6 +42,8 @@ pub struct Plan {
     pub immediate: AtomicBool,
     /// How many bytes to make room for: about what the last objects took.
     pub size: AtomicUsize,
+    /// The same for the futures of its resolvers, if more than one had to wait.
+    pub futures: AtomicUsize,
     /// How many fields need more than writing what the object holds.
     pub slots: usize,
     /// How many fields are [plain](PlannedField::is_plain).
@@ -276,6 +278,7 @@ mod tests {
             fields: Vec::new(),
             immediate: AtomicBool::new(true),
             size: AtomicUsize::new(0),
+            futures: AtomicUsize::new(0),
             slots: 0,
             plain: 0,
             batches: false,

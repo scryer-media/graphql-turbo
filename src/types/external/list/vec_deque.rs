@@ -54,10 +54,6 @@ impl<T: OutputType> OutputType for VecDeque<T> {
 }
 
 impl<T: Output> List for VecDeque<T> {
-    fn count(&self) -> usize {
-        Self::len(self)
-    }
-
     fn at(&self, index: usize) -> View<'_> {
         match self.get(index) {
             Some(item) => item.view(),
@@ -68,6 +64,6 @@ impl<T: Output> List for VecDeque<T> {
 
 impl<T: Output> Output for VecDeque<T> {
     fn view(&self) -> View<'_> {
-        View::list(self)
+        View::list(self, self.len())
     }
 }

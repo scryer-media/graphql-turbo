@@ -19,7 +19,7 @@ use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, PathSegment,
     Pos, Positioned, Result, ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
-    error::input_server_error,
+    error::{InputErrorParts, input_server_error},
     extensions::Extensions,
     hash::IndexMap,
     int_width::InputRules,
@@ -640,7 +640,7 @@ impl<'a, T> ContextBase<'a, T> {
 type Arguments = [(Positioned<Name>, Positioned<InputValue>)];
 
 /// An argument that is not parsed yet. Generated code asks for arguments of a lot
-/// of types, and only [`Self::parse`] is compiled for each. It is long if it
+/// of types, and only [`arg`](crate::resolver_utils::arg) is compiled for each. It is long if it
 /// moves something out of `self`, as the compiler then notes what is left to drop.
 pub(crate) struct Argument {
     pos: Pos,
@@ -649,7 +649,7 @@ pub(crate) struct Argument {
     /// Whether the default of the argument stands for it.
     is_absent: bool,
     /// Why there is no value.
-    err: Option<ServerError>,
+    err: Option<Box<ServerError>>,
     rules: InputRules,
     /// The rules that were those of this thread before the value was parsed.
     before: Option<InputRules>,
@@ -667,7 +667,7 @@ impl Argument {
     pub(crate) fn new(pos: Pos, value: ServerResult<Option<Value>>, rules: InputRules) -> Self {
         let (value, err) = match value {
             Ok(value) => (value, None),
-            Err(err) => (None, Some(err)),
+            Err(err) => (None, Some(Box::new(err))),
         };
         Self {
             pos,
@@ -682,11 +682,28 @@ impl Argument {
     /// The value to parse. The rules of the schema are those of this thread until
     /// this is dropped. The default ones are there already, and asking for them
     /// takes less than the variable of a thread.
-    fn take(&mut self) -> Option<Value> {
+    pub(crate) fn take(&mut self) -> Option<Value> {
         if self.rules != InputRules::DEFAULT {
             self.before = Some(self.rules.enter());
         }
         self.value.take()
+    }
+
+    pub(crate) const fn is_absent(&self) -> bool {
+        self.is_absent
+    }
+
+    /// Why there is no value to parse.
+    #[inline]
+    pub(crate) fn failed(&mut self) -> Option<Box<ServerError>> {
+        self.err.take()
+    }
+
+    /// The value is not one of the type.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn refused(&self, parts: Box<InputErrorParts>) -> Box<ServerError> {
+        Box::new(input_server_error(*parts, self.pos))
     }
 
     /// The value that a query gives for an argument, if it names the argument.
@@ -716,12 +733,12 @@ impl Argument {
         {
             return Ok((self.pos, default()));
         }
-        if let Some(err) = self.err.take() {
-            return Err(err);
+        if let Some(err) = self.failed() {
+            return Err(*err);
         }
         match T::parse(self.take()) {
             Ok(value) => Ok((self.pos, value)),
-            Err(err) => Err(input_server_error(*err.parts, self.pos)),
+            Err(err) => Err(*self.refused(err.parts)),
         }
     }
 }
@@ -816,26 +833,10 @@ fn resolve_input_value(
 }
 
 impl<'a> ContextBase<'a, &'a Positioned<Field>> {
-    fn argument(&self, name: &str) -> Argument {
+    pub(crate) fn argument(&self, name: &str) -> Argument {
         let rules = self.schema_env.registry.input;
         self.query_env
             .argument(&self.item.node.arguments, name, rules)
-    }
-
-    /// An argument of the field.
-    pub(crate) fn arg<T: InputType>(&self, name: &str) -> ServerResult<T> {
-        let argument = self.argument(name);
-        argument.parse(None).map(|(_, value)| value)
-    }
-
-    /// An argument that has a default. `None` if the query
-    /// leaves it out, or the variable it is given.
-    pub(crate) fn arg_or<T: InputType>(&self, name: &str) -> ServerResult<Option<T>> {
-        let argument = self.argument(name);
-        if argument.is_absent {
-            return Ok(None);
-        }
-        argument.parse(None).map(|(_, value)| Some(value))
     }
 
     /// What is wrong with the value of an argument.
