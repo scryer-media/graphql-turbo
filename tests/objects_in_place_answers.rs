@@ -547,3 +547,132 @@ async fn two_types_with_one_name() {
         }
     }
 }
+
+// Entities of a federated schema.
+
+struct Parcel {
+    weight: Option<i32>,
+}
+
+object!(Parcel {
+    async fn id(&self) -> i32 {
+        1
+    }
+
+    #[graphql(external)]
+    async fn weight(&self) -> Option<i32> {
+        self.weight
+    }
+
+    #[graphql(requires = "weight")]
+    async fn cost(&self) -> Result<i32> {
+        self.weight.map(|weight| weight * 2).ok_or_else(|| "no weight".into())
+    }
+
+    #[graphql(requires = "weight")]
+    async fn cost_later(&self) -> Result<i32> {
+        tokio::task::yield_now().await;
+        self.weight.map(|weight| weight * 2).ok_or_else(|| "no weight".into())
+    }
+});
+
+struct Parcels;
+
+object!(Parcels {
+    #[graphql(entity)]
+    async fn find_parcel(&self, #[graphql(key)] id: i32, weight: Option<i32>) -> Option<Parcel> {
+        let _ = id;
+        Some(Parcel { weight })
+    }
+});
+
+#[tokio::test]
+async fn a_field_that_requires_another() {
+    let schema = schema(Parcels);
+    let query = |field: &str| {
+        format!(
+            "{{ _entities(representations: [{{__typename: \"Parcel\", id: 1, weight: 4}}, \
+             {{__typename: \"Parcel\", id: 1}}]) {{ ... on Parcel {{ id cost: {field} }} }} }}"
+        )
+    };
+    let now = answers(&schema, &query("cost")).await;
+    let later = answers(&schema, &query("costLater")).await;
+    assert_all_same(&now);
+    assert_eq!(now, later);
+    assert_eq!(now[0].matches("no weight").count(), 1, "{}", now[0]);
+    assert!(
+        now[0].ends_with(r#""data":{"_entities":[{"id":1,"cost":8},null]}}"#),
+        "{}",
+        now[0]
+    );
+}
+
+// A derived field whose value comes from a loader.
+
+#[cfg(all(feature = "dataloader", feature = "tokio"))]
+mod loaded {
+    use std::{collections::HashMap, convert::Infallible};
+
+    use graphql_turbo::{
+        dataloader::{DataLoader, Loader},
+        runtime::{TokioSpawner, TokioTimer},
+    };
+
+    use super::*;
+
+    struct Twice;
+
+    impl Loader<i32> for Twice {
+        type Value = i32;
+        type Error = Infallible;
+
+        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, i32>, Infallible> {
+            Ok(keys
+                .iter()
+                .filter(|key| **key != 2)
+                .map(|key| (*key, key * 2))
+                .collect())
+        }
+    }
+
+    struct Row(i32);
+
+    object!(Row {
+        async fn id(&self) -> i32 {
+            self.0
+        }
+
+        #[graphql(derived(name = "as_scalar", into = "Doubled"))]
+        async fn twice(&self, ctx: &Context<'_>) -> Result<i32> {
+            let loader = ctx.data_unchecked::<DataLoader<Twice>>();
+            loader.load_one(self.0).await?.ok_or_else(|| "no row".into())
+        }
+    });
+
+    struct Rows;
+
+    object!(Rows {
+        async fn rows(&self) -> Vec<Option<Row>> {
+            (1..4).map(|id| Some(Row(id))).collect()
+        }
+    });
+
+    #[tokio::test]
+    async fn a_derived_field_with_a_loader() {
+        let schema = Schema::build(Rows, EmptyMutation, EmptySubscription)
+            .document_cache(DocumentCacheOptions::default())
+            .data(DataLoader::new(
+                Twice,
+                TokioSpawner::current(),
+                TokioTimer::default(),
+            ))
+            .finish()
+            .unwrap();
+        for answer in answers(&schema, "{ rows { id asScalar } }").await {
+            assert_eq!(
+                answer,
+                r#"{"errors":[{"message":"no row","locations":[{"line":1,"column":13}],"path":["rows",1,"asScalar"]}],"data":{"rows":[{"id":1,"asScalar":2},null,{"id":3,"asScalar":6}]}}"#
+            );
+        }
+    }
+}
