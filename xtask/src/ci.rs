@@ -262,7 +262,7 @@ fn run(command: &mut Command, args: &[&[&str]]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{rust_version, tested_features};
+    use super::{SERDE_JSON_FEATURES, SONIC_FEATURES, rust_version, tested_features};
 
     const MANIFEST: &str = r#"[package]
 name = "graphql-turbo"
@@ -292,6 +292,21 @@ mime = "0.3.17"
             tested_features(MANIFEST, &["default"]),
             "graphql-turbo/tempfile,graphql-turbo/string_number"
         );
+    }
+
+    /// The code of multipart requests has kernels of its own for each processor.
+    #[test]
+    fn multipart_is_tested_with_each_json_library() {
+        let manifest = include_str!("../../Cargo.toml");
+        for without in [&[][..], SONIC_FEATURES, SERDE_JSON_FEATURES] {
+            let features = tested_features(manifest, without);
+            assert!(
+                features
+                    .split(',')
+                    .any(|name| name == "graphql-turbo/multipart"),
+                "{features}"
+            );
+        }
     }
 
     #[test]
