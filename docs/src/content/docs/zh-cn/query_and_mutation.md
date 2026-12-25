@@ -141,7 +141,7 @@ curl localhost:8000 \
   --form '0=@file.txt'
 ```
 
-这个请求头表明请求不是由其它网页让浏览器发出的：网页可以向任何服务器发送 multipart 请求，但只有在浏览器先询问过该服务器之后才能带上这个请求头。没有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 的 multipart 请求会被拒绝。
+这个请求头表明请求不是由其他网页让浏览器发出的：网页可以向任何服务器发送 multipart 请求，但只有在浏览器先询问过该服务器之后才能带上这个请求头。没有 `x-graphql-turbo-preflight` 或 `apollo-require-preflight` 的 multipart 请求会被拒绝。
 
 `http::MultipartOptions` 用于设置这类请求的限制。默认情况下，单个文件最大 256 MiB，每个请求最多 64 个文件，所有文件合计最大 1 GiB。没有启用 `tempfile` 特性时，文件保存在内存中，总大小最大 64 MiB。设为 `None` 可以取消其中的限制。其他限制见[限制](limits.md)。超过限制的请求会被拒绝；服务器无法保存文件时，状态码为 500，代码为 `UPLOAD_STORAGE_FAILED`。`MultipartOptions` 是 `http::RequestOptions` 的一部分，设置方法见 [axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 两页。
 

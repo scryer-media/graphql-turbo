@@ -1,20 +1,14 @@
 ---
-title: 查询上下文 (Context)
+title: 上下文 (Context)
 ---
 
-`Context`的主要目标是获取附加到`Schema`的全局数据或者与正在处理的实际查询相关的数据。
+Resolver 在 `Context` 中找到它与其他 Resolver 共享的内容：服务端的数据、请求的数据，以及客户端请求了什么。它是 `&self` 之后的第二个参数，可以省略。
 
-## 存储数据
+## 数据
 
-在`Context`中你可以存放全局数据，例如环境变量、数据库连接池，以及你在每个查询中可能需要的任何内容。
+数据中每种类型有一个值。`ctx.data::<T>()` 返回类型为 `T` 的值的引用，没有时返回错误。`data_opt` 返回 `Option`，`data_unchecked` 则会 panic。类型必须是 `Send`、`Sync` 和 `'static`。
 
-数据必须实现`Send`和`Sync`。
-
-你可以通过调用`ctx.data::<TypeOfYourData>()`来获取查询中的数据。
-
-**主意：如果 Resolver 函数的返回值是从`Context`中借用的，则需要明确说明参数的生命周期。**
-
-下面的例子展示了如何从`Context`中借用数据。
+要返回它的引用，请写出上下文的生命周期：
 
 ```rust
 # extern crate graphql_turbo;
@@ -33,9 +27,9 @@ impl Query {
 }
 ```
 
-### Schema 数据
+### 模式的数据
 
-你可以在创建`Schema`时将数据放入上下文中，这对于不会更改的数据非常有用，例如连接池。
+`SchemaBuilder::data` 用于不变的内容，例如连接池：
 
 ```rust
 # extern crate graphql_turbo;
@@ -55,11 +49,9 @@ let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
-### 请求数据
+### 请求的数据
 
-你可以在执行请求时将数据放入上下文中，它对于身份验证数据很有用。
-
-一个使用`axum`的小例子：
+`Request::data` 用于属于一个请求的内容，例如用户。它会代替模式中同一类型的数据。在 axum 的处理函数中：
 
 ```rust
 # extern crate graphql_turbo;
@@ -78,7 +70,6 @@ async fn graphql(
     headers: HeaderMap,
     request: GraphQLRequest,
 ) -> GraphQLResponse {
-    // Do something to get auth data from the header
     let token = headers
         .get("Authorization")
         .and_then(|value| value.to_str().ok())
@@ -96,9 +87,11 @@ let app: Router = Router::new()
     .with_state(schema);
 ```
 
-## HTTP 头
+[`GraphQL::request_data`](integrations_to_axum.md#http-请求中的数据)不需要处理函数就能做到。WebSocket 也有供它的所有操作使用的数据，由 `on_connection_init` 返回。
 
-使用`Context`你还可以插入或添加 HTTP 头。
+## 响应头
+
+`insert_http_header` 和 `append_http_header` 为通过 HTTP 发来的请求设置响应头：
 
 ```rust
 # extern crate graphql_turbo;
@@ -109,27 +102,21 @@ let app: Router = Router::new()
 #[Object]
 impl Query {
     async fn greet(&self, ctx: &Context<'_>) -> String {
-        // Headers can be inserted using the `http` constants
-        let was_in_headers = ctx.insert_http_header(ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+        // With one of the constants of the crate `http`, or with text.
+        ctx.insert_http_header(ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+        ctx.insert_http_header("Custom-Header", "1234");
 
-        // They can also be inserted using &str
-        let was_in_headers = ctx.insert_http_header("Custom-Header", "1234");
-
-        // If multiple headers with the same key are `inserted` then the most recent
-        // one overwrites the previous. If you want multiple headers for the same key, use
-        // `append_http_header` for subsequent headers
-        let was_in_headers = ctx.append_http_header("Custom-Header", "Hello World");
+        // A second `insert` takes the place of the first. `append` adds to it.
+        ctx.append_http_header("Custom-Header", "Hello World");
 
         String::from("Hello world")
     }
 }
 ```
 
-## Selection / LookAhead
+## 选择集和 LookAhead
 
-有时你想知道子查询中请求了哪些字段用于优化数据处理，则可以使用`ctx.field()`读取查询中的字段，它将提供一个`SelectionField`，允许你在当前字段和子字段之间导航。
-
-如果要跨查询或子查询执行搜索，则不必使用 `SelectionField` 手动执行此操作，可以使用 `ctx.look_ahead()` 来执行选择。
+Resolver 可以查看它的字段中选择了什么，并只加载这些内容。`ctx.look_ahead()` 回答关于它的问题，`ctx.field()` 返回 `SelectionField`，用来逐个查看字段。
 
 ```rust
 # extern crate graphql_turbo;
@@ -153,21 +140,23 @@ struct Query;
 #[Object]
 impl Query {
     async fn obj(&self, ctx: &Context<'_>) -> MyObj {
-        if ctx.look_ahead().field("a").exists() {
-            // This is a query like `obj { a }`
-        } else if ctx.look_ahead().field("detail").field("c").exists() {
-            // This is a query like `obj { detail { c } }`
+        let selected = ctx.look_ahead();
+        let detail = if selected.field("detail").exists() {
+            // Only now ask the database for it.
+            Detail { c: 3, d: 4 }
         } else {
-            // This query doesn't have `a`
-        }
-        unimplemented!()
+            Detail { c: 0, d: 0 }
+        };
+        // `obj { detail { c } }` has this one, and `obj { a }` has not.
+        let _has_c = selected.field("detail").field("c").exists();
+        MyObj { a: 1, b: 2, detail }
     }
 }
 ```
 
 ### 接口和联合
 
-返回接口或联合的字段可以包含只针对某一个类型的片段。`look_ahead()` 和 `field()` 对所有类型一起回答：只要字段对其中任何一个类型被选择，就算被选择。用 `on::<T>()` 或 `for_type("Name")` 询问某一个类型，后者也适用于动态模式：
+返回接口或联合的字段可以带有只针对一种类型的片段。`look_ahead()` 和 `field()` 对所有类型一起回答：只要有任何一种类型选择了某个字段，它就算被选择。用 `on::<T>()` 询问一种类型，或者用 `for_type("Name")`，后者也适用于动态模式：
 
 ```rust
 # extern crate graphql_turbo;
@@ -205,6 +194,6 @@ impl Query {
 }
 ```
 
-该类型只针对直接下一级的字段。`SelectionField::for_type` 对 `selection_set()` 起同样的作用。
+该类型是紧接在下面的字段的类型。`SelectionField::for_type` 对 `selection_set()` 做同样的事。
 
-`Lookahead::type_conditions()` 列出各片段所针对的类型，包括嵌套在其他片段中的片段。`SelectionField::selections()` 逐个给出片段，而 `selection_set()` 只给出其中的字段：每一项是 `Selected::Field` 或 `Selected::Fragment`，后者有自己的 `type_condition()` 和 `selections()`。
+`Lookahead::type_conditions()` 列出片段所针对的类型，包括片段中的片段。`SelectionField::selections()` 逐个给出片段，而 `selection_set()` 只有其中的字段：每一项是 `Selected::Field` 或 `Selected::Fragment`，后者有自己的 `type_condition()` 和 `selections()`。

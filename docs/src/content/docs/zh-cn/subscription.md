@@ -2,9 +2,9 @@
 title: 订阅
 ---
 
-订阅根对象和其它根对象定义稍有不同，它的 Resolver 函数总是返回一个 [Stream](https://docs.rs/futures-core/~0.3/futures_core/stream/trait.Stream.html) 或者`Result<Stream>`，而字段参数通常作为数据的筛选条件。
+订阅的字段返回 [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html)，或者包含它的 `Result`。流中的每一项是一个事件，客户端为它得到一个响应。参数通常说明客户端需要哪些事件。
 
-下面的例子订阅一个整数流，它每秒产生一个整数，参数`step`指定了整数的步长，默认为 1。
+下面的订阅每秒增加 `step`：
 
 ```rust
 # extern crate graphql_turbo;
@@ -32,9 +32,9 @@ impl Subscription {
 
 ## 错误
 
-流中的`Err`元素会结束订阅，这是[规范](https://spec.graphql.org/September2025/#sec-Source-Stream)的规定：客户端收到带有该错误的响应，之后不再有响应。事件的某个字段出错时，错误只属于该事件，其后的事件照常发送。
+流中的某一项是 `Err` 时，订阅按照[规范](https://spec.graphql.org/September2025/#sec-Source-Stream)结束：客户端得到带有该错误的响应，此后不再有内容。事件的某个字段中的错误只是该事件的错误，之后的事件仍会发送。
 
-如果某种失败不应该结束订阅，请返回一个以值的形式包含它的类型，例如联合：
+对于不应结束订阅的失败，请返回以值的形式包含它的类型，例如联合：
 
 ```rust
 # extern crate graphql_turbo;
@@ -88,3 +88,7 @@ assert_eq!(responses[1].data, value!({ "measurements": { "celsius": 21.5 } }));
 assert_eq!(responses[2].errors[0].message, "the sensor is gone");
 # }
 ```
+
+## 提供订阅
+
+客户端通过 [WebSocket](websockets.md) 订阅，或者通过 HTTP 以多个部分的流订阅，[axum](integrations_to_axum.md) 和 [actix-web](integrations_to_actix_web.md) 都支持两者。在程序中，`Schema::execute_stream` 返回各个响应。
