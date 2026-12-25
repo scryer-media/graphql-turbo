@@ -1806,6 +1806,9 @@ Documents that are read differently:
   out of date.
 - `cargo xtask ci miri` runs the tests of the modules with `unsafe` code in Miri,
   and is a check of CI.
+- The book is a site made with Astro and Starlight, in `docs/`, with a search, in place
+  of two mdBooks. `cargo xtask ci docs` runs its examples and builds it, and is a check
+  of CI. A link in it to a page or a heading that is not there fails the build.
 - Releases are made by `.github/workflows/release.yml`, which publishes to
   crates.io through trusted publishing.
 - `cargo xtask compile-bench` measures what a crate with a large schema costs to
