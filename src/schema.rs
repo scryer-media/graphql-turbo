@@ -30,7 +30,10 @@ use crate::{
     resolver_utils::resolve_container_dyn,
     subscription::{RootSubscription, collect_subscription_streams},
     types::{MutationRoot, QueryRoot, RootObject},
-    validation::{Input, Limits, MAX_ERRORS, ValidationMode, check_rules, is_valid_input_value},
+    validation::{
+        Input, Limits, MAX_COMPARISONS, MAX_ERRORS, ValidationMode, check_rules,
+        is_valid_input_value,
+    },
 };
 
 /// Introspection mode
@@ -72,6 +75,7 @@ struct Parts {
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
     max_errors: usize,
+    max_comparisons: usize,
     document_cache: Option<DocumentCache>,
     error_mapper: Option<ErrorMapper>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
@@ -150,8 +154,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// passed validation, so that the same query text is not parsed and checked
     /// against the schema again.
     ///
-    /// The limits, and the rule that checks the values of variables, still run
-    /// for every request. An [`Extension`](crate::extensions::Extension) still
+    /// The limits, and the checks of the values of variables, still run for every
+    /// request. An [`Extension`](crate::extensions::Extension) still
     /// sees the document of every request in `parse_query`. If it returns another
     /// one, that one is checked in full and not remembered. Neither is a document
     /// for which an extension's `validation` did not call the next one. By
@@ -194,6 +198,19 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     #[must_use]
     pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
         self.parts.max_errors = max_errors;
+        self
+    }
+
+    /// Set how much fields may be compared with each other. (default: 1,000,000)
+    ///
+    /// Fields with one name in the response have to be the same, also those of
+    /// different fragments. That takes a few steps for each selection, but there
+    /// are documents that merge ever new combinations of them. Validation refuses
+    /// what takes more steps than this, with the code
+    /// [`ErrorCode::TooManyFieldComparisons`](crate::ErrorCode::TooManyFieldComparisons).
+    #[must_use]
+    pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
+        self.parts.max_comparisons = max_comparisons;
         self
     }
 
@@ -419,6 +436,7 @@ impl Parts {
             max_directives: None,
             max_aliases: None,
             max_errors: MAX_ERRORS,
+            max_comparisons: MAX_COMPARISONS,
             document_cache: None,
             error_mapper: None,
             extensions: Default::default(),
@@ -447,6 +465,7 @@ impl Parts {
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
             max_errors: self.max_errors,
+            max_comparisons: self.max_comparisons,
             document_cache: self.document_cache,
             error_mapper: self.error_mapper,
             extensions: self.extensions,
@@ -491,6 +510,7 @@ pub(crate) struct SchemaInner {
     pub(crate) max_directives: Option<usize>,
     pub(crate) max_aliases: Option<usize>,
     max_errors: usize,
+    max_comparisons: usize,
     pub(crate) document_cache: Option<DocumentCache>,
     error_mapper: Option<ErrorMapper>,
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
@@ -746,6 +766,7 @@ impl SchemaInner {
             self.complexity,
             self.depth,
             self.max_errors,
+            self.max_comparisons,
             self.document_cache.as_ref(),
         )
         .await
@@ -1042,6 +1063,7 @@ pub(crate) async fn prepare_request(
     complexity: Option<usize>,
     depth: Option<usize>,
     max_errors: usize,
+    max_comparisons: usize,
     documents: Option<&DocumentCache>,
 ) -> Result<(QueryEnv, CacheControl), Refusal> {
     let mut request = extensions.prepare_request(request).await?;
@@ -1106,13 +1128,15 @@ pub(crate) async fn prepare_request(
     // check rules
     let limits = Limits {
         errors: max_errors,
+        comparisons: max_comparisons,
         recursive_depth,
         directives: max_directives,
         aliases: max_aliases,
         complexity,
         depth,
     };
-    let mut passed = false;
+    // What to look for in the variables of one that passed.
+    let mut passed = None;
     let validation_result = {
         let validation_fut = async {
             let result = check_rules(
@@ -1125,18 +1149,19 @@ pub(crate) async fn prepare_request(
                 &limits,
                 known.as_deref(),
             );
-            passed = result.is_ok();
-            if passed && let Err(err) = &variables_checked {
+            passed = result.as_ref().ok().map(|checked| checked.misfits);
+            if passed.is_some()
+                && let Err(err) = &variables_checked
+            {
                 return Err(vec![err.clone()]);
             }
-            result
+            result.map(|checked| checked.costs)
         };
         futures_util::pin_mut!(validation_fut);
         extensions.validation(&mut validation_fut).await?
     };
     // An extension may also have answered without running the rules.
-    let parsed = parsed.filter(|_| passed);
-    let known = known.or_else(|| Some(documents?.insert(&request.query, parsed?)));
+    let known = known.or_else(|| Some(documents?.insert(&request.query, parsed?, passed?)));
 
     variables_checked?;
     let prepared = match known {

@@ -22,6 +22,7 @@ use crate::{
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Limits {
     pub(crate) errors: usize,
+    pub(crate) comparisons: usize,
     pub(crate) recursive_depth: usize,
     pub(crate) directives: Option<usize>,
     pub(crate) aliases: Option<usize>,
@@ -31,8 +32,11 @@ pub(crate) struct Limits {
 
 impl Limits {
     /// Checks what is known when the walk is done.
-    pub(super) fn check(&self, costs: &ValidationResult) -> ServerResult<()> {
+    ///
+    /// `is_exact` is `false` if the complexity depends on variables that are wrong.
+    pub(super) fn check(&self, costs: &ValidationResult, is_exact: bool) -> ServerResult<()> {
         if let Some(limit) = self.complexity
+            && is_exact
             && costs.complexity > limit
         {
             let err = ServerError::coded(ErrorCode::QueryTooComplex, "Query is too complex.", None);
@@ -507,6 +511,7 @@ mod tests {
 
     const NO_LIMITS: Limits = Limits {
         errors: MAX_ERRORS,
+        comparisons: usize::MAX,
         recursive_depth: 1000,
         directives: None,
         aliases: None,
@@ -700,6 +705,7 @@ mod tests {
     fn a_selection_is_visited_once_for_all_limits() {
         let limits = Limits {
             errors: MAX_ERRORS,
+            comparisons: usize::MAX,
             recursive_depth: 32,
             directives: Some(1),
             aliases: Some(1 << 9),
@@ -739,6 +745,7 @@ mod tests {
     fn recursive_depth_of_chained_fragments() {
         let limits = Limits {
             errors: MAX_ERRORS,
+            comparisons: usize::MAX,
             recursive_depth: 41,
             ..NO_LIMITS
         };
@@ -756,6 +763,7 @@ mod tests {
     fn a_cycle_ends_at_the_limit() {
         let limits = Limits {
             errors: MAX_ERRORS,
+            comparisons: usize::MAX,
             recursive_depth: 32,
             ..NO_LIMITS
         };

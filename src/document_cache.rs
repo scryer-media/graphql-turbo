@@ -17,7 +17,7 @@ use crate::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
         Selection, SelectionSet, VariableDefinition,
     },
-    validation::ValidationResult,
+    validation::{Misfits, ValidationResult},
 };
 
 /// The longest query text kept, in bytes, so a few huge ones cannot fill the
@@ -55,8 +55,9 @@ impl DocumentCache {
         &self,
         query: &str,
         document: Arc<ExecutableDocument>,
+        misfits: Misfits,
     ) -> Arc<KnownDocument> {
-        let known = Arc::new(KnownDocument::new(document));
+        let known = Arc::new(KnownDocument::new(document, misfits));
         if query.len() <= MAX_QUERY_LEN {
             lock(&self.0).put(query.to_string(), known.clone());
         }
@@ -68,8 +69,8 @@ impl DocumentCache {
 /// the plans the executor made for them.
 pub(crate) struct KnownDocument {
     pub(crate) document: Arc<ExecutableDocument>,
-    /// Whether any of its operations takes variables.
-    pub(crate) has_variables: bool,
+    /// Which values of its variables have to be looked for.
+    pub(crate) misfits: Misfits,
     /// What each operation costs that was run, by where it is, unless a field works
     /// that out from its arguments.
     costs: Mutex<HashMap<Pos, ValidationResult>>,
@@ -88,7 +89,7 @@ struct PreparedKey {
 }
 
 impl KnownDocument {
-    fn new(document: Arc<ExecutableDocument>) -> Self {
+    fn new(document: Arc<ExecutableDocument>, misfits: Misfits) -> Self {
         let mut conditions = Vec::new();
         for (_, operation) in document.operations.iter() {
             collect_conditions(&operation.node.selection_set.node, &mut conditions);
@@ -97,10 +98,7 @@ impl KnownDocument {
             collect_conditions(&fragment.node.selection_set.node, &mut conditions);
         }
         Self {
-            has_variables: document
-                .operations
-                .iter()
-                .any(|(_, operation)| !operation.node.variable_definitions.is_empty()),
+            misfits,
             costs: Mutex::default(),
             document,
             conditions,

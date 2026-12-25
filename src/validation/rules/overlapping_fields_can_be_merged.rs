@@ -1,5 +1,7 @@
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
+    ops::Range,
     slice,
 };
 
@@ -13,85 +15,121 @@ use crate::{
     },
 };
 
-type Items<'a> = slice::Iter<'a, Positioned<Selection>>;
+/// How many steps the comparison of fields takes at most, unless the schema says
+/// otherwise. A document takes a few for each selection.
+pub(crate) const MAX_COMPARISONS: usize = 1_000_000;
 
 /// Checks that the fields with one name in a response can be one field.
 ///
 /// This is `FieldsInSetCanBeMerged` of the
 /// [specification](https://spec.graphql.org/September2025/#sec-Field-Selection-Merging),
-/// for all fields with the same path at a time instead of for each pair of them.
-/// Selection sets that are merged with each other are looked at once, wherever in
-/// the document they meet.
+/// for all fields with one name at a time instead of for each pair of them.
+///
+/// The fields of each selection set, and those that a fragment leads to, are
+/// collected once. What is in one of them is compared once, wherever in the
+/// document it is used. Where several meet, only the names that the smaller ones
+/// have are looked for in the largest one, and sets of them that met before are
+/// not compared again.
+///
+/// The selections of fields that are equal are one selection set from then on.
 #[derive(Default)]
 pub struct OverlappingFieldsCanBeMerged<'a> {
-    /// What is left to look at.
-    ///
-    /// Each has the sources from an index on, up to those of the next one.
+    /// How many there are in the document.
+    selection_set_count: usize,
+    selection_count: usize,
+    /// Those of the fragments are first, with the indices of these.
+    parts: Vec<Part<'a>>,
+    /// The selection sets of the parts.
+    selection_sets: Vec<&'a SelectionSet>,
+    /// The fields of the parts, by name.
+    fields: Vec<FieldUse<'a>>,
+    /// The fragments that the parts spread.
+    spreads: Vec<usize>,
+    /// For each fragment the last part that was found to spread it, counted from 1.
+    found: Vec<usize>,
+    /// For each fragment the last search for all fields that reached it.
+    reached: Vec<usize>,
+    searches: usize,
+    /// What is left to look at: the merged selections of fields, as the parts from
+    /// an index of `pending_parts` on, up to those of the next one.
     pending: Vec<(Check, usize)>,
-    sources: Vec<Source<'a>>,
-    /// The sets of one source that were looked at.
-    seen: HashSet<(Check, SourceKey)>,
-    /// The sets of several.
-    seen_merged: HashSet<(Check, Vec<SourceKey>)>,
-    /// For each fragment the last set that it was found in, counted from 1.
-    fragments: Vec<usize>,
-    /// How many sets were looked at.
-    sets: usize,
+    pending_parts: Vec<usize>,
+    /// The sets of members that were compared, each found from the one without its
+    /// last member. The empty one is 0.
+    compared: HashMap<(Check, usize, Member), usize>,
     errors: Vec<RuleError>,
     /// The pairs of fields in `errors`.
     reported: HashSet<(usize, usize)>,
-    /// How many more fields may be looked at.
+    /// Room that is used again.
+    stack: Vec<(slice::Iter<'a, Positioned<Selection>>, Option<&'a MetaType>)>,
+    group: Vec<FieldUse<'a>>,
+    ranges: Vec<Fields>,
+    /// How many more steps may be taken.
     steps: usize,
     is_exhausted: bool,
 }
-
-/// A bound for documents whose selection sets meet in ever new combinations, the
-/// number of which doubles with each level. Others need a few steps for a
-/// selection.
-const MIN_STEPS: usize = 1_000_000;
-const STEPS_PER_SELECTION: usize = 8;
 
 /// What the fields with one name in a response have to agree on.
 #[derive(Copy, Clone, Eq, PartialEq, Hash)]
 enum Check {
     /// The shape of what they return, `SameResponseShape`. All fields have to.
-    Shape,
+    Shape = 1,
     /// The field and its arguments. Those that one object can have have to.
-    Field,
-    Both,
+    Field = 2,
+    Both = 3,
 }
 
-/// The addresses of a source.
-type SourceKey = (usize, usize);
-
-/// A selection set, and the type it is on.
-#[derive(Copy, Clone)]
-struct Source<'a> {
-    selection_set: &'a SelectionSet,
+/// The selections of a field, or of equal fields, or of a fragment.
+struct Part<'a> {
+    selection_sets: Range<usize>,
     on_type: Option<&'a MetaType>,
+    /// Which checks its fields were compared for, as the bits of [`Check`].
+    checked: u8,
+    /// What is in the selection sets, once it was collected.
+    own: Option<Own>,
+    /// The fields with those of the fragments it leads to, once they were
+    /// collected.
+    all: Option<Range<usize>>,
 }
 
-impl Source<'_> {
-    fn key(&self) -> SourceKey {
-        (
-            std::ptr::from_ref(self.selection_set).addr(),
-            self.on_type.map_or(0, |ty| std::ptr::from_ref(ty).addr()),
-        )
-    }
+/// Fields, and the fragments that are spread next to them.
+#[derive(Clone)]
+struct Own {
+    fields: Range<usize>,
+    spreads: Range<usize>,
 }
+
+/// Fields that meet others.
+#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
+struct Member {
+    part: usize,
+    /// Whether those of the fragments it leads to are with them.
+    is_all: bool,
+}
+
+/// The fields of a member, by how many these are, and where they start.
+type Fields = (Reverse<usize>, Member, usize);
 
 #[derive(Copy, Clone)]
 struct FieldUse<'a> {
     name: &'a str,
     /// The first bytes of the name, which most names differ in.
     start: u64,
-    /// Where it is among the fields that are looked at.
-    index: usize,
     field: &'a Positioned<Field>,
     parent: Option<&'a MetaType>,
+    /// What it selects, if it does.
+    part: Option<usize>,
 }
 
 impl<'a> FieldUse<'a> {
+    fn key(&self) -> (u64, &'a str) {
+        (self.start, self.name)
+    }
+
+    fn parent_addr(&self) -> usize {
+        self.parent.map_or(0, |ty| std::ptr::from_ref(ty).addr())
+    }
+
     /// The type that the field returns, if it is known.
     fn ty(&self, ctx: &VisitorContext<'a>) -> Option<&'a str> {
         let name = self.field.node.name.node.as_str();
@@ -100,6 +138,15 @@ impl<'a> FieldUse<'a> {
         }
         let field = ctx.field_by_name(self.parent?, name)?;
         Some(&field.ty)
+    }
+
+    /// Whether the two only differ in what they select.
+    fn is_same(&self, other: &Self) -> bool {
+        let (a, b) = (&self.field.node, &other.field.node);
+        self.name == other.name
+            && self.parent_addr() == other.parent_addr()
+            && a.name.node == b.name.node
+            && same_arguments(a, b)
     }
 }
 
@@ -111,34 +158,67 @@ fn start_of(name: &str) -> u64 {
     u64::from_be_bytes(start)
 }
 
+/// Puts equal fields next to each other, the first one in the document first.
+fn sort_equal(fields: &mut [FieldUse<'_>]) {
+    fields.sort_unstable_by(|a, b| {
+        (a.key(), a.parent_addr(), a.field.pos).cmp(&(b.key(), b.parent_addr(), b.field.pos))
+    });
+}
+
 impl<'a> Visitor<'a> for OverlappingFieldsCanBeMerged<'a> {
     fn enter_selection_set(
         &mut self,
         _ctx: &mut VisitorContext<'a>,
         selection_set: &'a Positioned<SelectionSet>,
     ) {
-        self.steps += STEPS_PER_SELECTION * selection_set.node.items.len();
+        self.selection_set_count += 1;
+        self.selection_count += selection_set.node.items.len();
     }
 
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
-        self.steps += MIN_STEPS;
-        self.fragments = vec![0; ctx.usage.fragments().len()];
+        self.steps = ctx.max_comparisons;
+        self.parts.reserve(self.selection_set_count);
+        self.selection_sets.reserve(self.selection_set_count);
+        self.fields.reserve(self.selection_count);
+        let fragments = ctx.usage.fragments();
+        self.found = vec![0; fragments.len()];
+        self.reached = vec![0; fragments.len()];
+        for index in fragments.clone() {
+            if let Definition::Fragment(_, fragment) = ctx.usage.definition(index) {
+                let on_type = ctx.type_by_name(&fragment.node.type_condition.node.on.node);
+                self.add_part(&fragment.node.selection_set.node, on_type);
+            }
+        }
         for index in ctx.usage.operations() {
             let (_, operation) = ctx.usage.operation(index);
             let on_type = ctx.root_type(operation.node.ty);
-            self.check(ctx, &operation.node.selection_set, on_type);
+            let part = self.add_part(&operation.node.selection_set.node, on_type);
+            self.check(ctx, part);
         }
-        // Those that no operation leads to.
-        for index in ctx.usage.fragments() {
-            if self.fragments[index] == 0
-                && let Definition::Fragment(_, fragment) = ctx.usage.definition(index)
-            {
-                let on_type = &fragment.node.type_condition.node.on.node;
-                let on_type = ctx.type_by_name(on_type);
-                self.check(ctx, &fragment.node.selection_set, on_type);
+        // Those that no operation leads to. The ones that lead to others are first,
+        // so that these are checked with them.
+        let mut is_spread = vec![false; fragments.len()];
+        for index in fragments
+            .clone()
+            .filter(|index| self.parts[*index].checked == 0)
+        {
+            for spread in ctx.usage.spreads(index) {
+                if let Some(spread) = spread.fragment {
+                    is_spread[spread] = true;
+                }
             }
         }
+        for index in fragments.clone().filter(|index| !is_spread[*index]) {
+            self.check(ctx, index);
+        }
+        for index in fragments {
+            self.check(ctx, index);
+        }
 
+        if self.is_exhausted {
+            ctx.too_many_comparisons = true;
+            return;
+        }
         let mut errors = std::mem::take(&mut self.errors);
         errors.sort_by(|a, b| a.locations.cmp(&b.locations));
         ctx.append_errors(errors);
@@ -146,139 +226,368 @@ impl<'a> Visitor<'a> for OverlappingFieldsCanBeMerged<'a> {
 }
 
 impl<'a> OverlappingFieldsCanBeMerged<'a> {
-    fn check(
+    fn add_part(
         &mut self,
-        ctx: &VisitorContext<'a>,
-        selection_set: &'a Positioned<SelectionSet>,
+        selection_set: &'a SelectionSet,
         on_type: Option<&'a MetaType>,
-    ) {
-        if self.is_exhausted || self.errors.len() > ctx.max_errors {
-            return;
-        }
-        self.sources.push(Source {
-            selection_set: &selection_set.node,
+    ) -> usize {
+        let start = self.selection_sets.len();
+        self.selection_sets.push(selection_set);
+        self.parts.push(Part {
+            selection_sets: start..start + 1,
             on_type,
+            checked: 0,
+            own: None,
+            all: None,
         });
-        self.push(Check::Both, 0);
+        self.parts.len() - 1
+    }
+
+    /// Checks a part and all that it leads to.
+    fn check(&mut self, ctx: &VisitorContext<'a>, part: usize) {
+        self.push_part(Check::Both, part);
+        let mut parts = Vec::new();
         let mut fields = Vec::new();
-        let mut stack = Vec::new();
+        let mut members = Vec::new();
         while let Some((check, start)) = self.pending.pop() {
-            fields.clear();
-            self.collect(ctx, start, &mut stack, &mut fields);
-            // Keeps the fields with one name in the order of the document.
-            fields.sort_unstable_by(|a, b| {
-                (a.start, a.name, a.index).cmp(&(b.start, b.name, b.index))
-            });
-            for group in fields.chunk_by(|a, b| a.name == b.name) {
-                self.check_group(ctx, check, group);
-                if self.errors.len() > ctx.max_errors {
-                    self.pending.clear();
-                    self.sources.clear();
-                    return;
-                }
-            }
-            if self.is_exhausted {
+            parts.clear();
+            parts.extend(self.pending_parts.drain(start..));
+            if self.is_exhausted || self.errors.len() > ctx.max_errors {
                 self.pending.clear();
-                self.sources.clear();
-                self.errors = vec![RuleError::new(
-                    vec![selection_set.pos],
-                    "Too many combinations of fields that are merged with each other.",
-                )];
+                self.pending_parts.clear();
                 return;
             }
-        }
-    }
-
-    /// Adds the sources from `start` on as a set to look at, if that was not done
-    /// yet.
-    fn push(&mut self, check: Check, start: usize) {
-        let is_new = match &self.sources[start..] {
-            [] => false,
-            [source] => self.seen.insert((check, source.key())),
-            [first, others @ ..] if others.iter().all(|source| source.key() == first.key()) => {
-                self.sources.truncate(start + 1);
-                self.seen.insert((check, self.sources[start].key()))
-            }
-            sources => {
-                let mut keys = sources.iter().map(Source::key).collect::<Vec<_>>();
-                keys.sort_unstable();
-                keys.dedup();
-                if keys.len() < sources.len() {
-                    // Stays in the order of the document.
-                    let mut seen = HashSet::with_capacity(keys.len());
-                    let sources = self.sources.split_off(start);
-                    let sources = sources.into_iter();
-                    self.sources
-                        .extend(sources.filter(|source| seen.insert(source.key())));
+            fields.clear();
+            members.clear();
+            if let [part] = parts[..] {
+                self.expand(ctx, check, part, &mut fields, &mut members);
+            } else {
+                for part in parts.iter().copied() {
+                    self.push_part(check, part);
+                    let own = self.own(ctx, part);
+                    if !own.fields.is_empty() {
+                        members.push(Member {
+                            part,
+                            is_all: false,
+                        });
+                    }
+                    for at in own.spreads {
+                        let part = self.spreads[at];
+                        self.push_part(check, part);
+                        members.push(Member { part, is_all: true });
+                    }
                 }
-                self.seen_merged.insert((check, keys))
             }
-        };
-        if is_new {
-            self.pending.push((check, start));
-        } else {
-            self.sources.truncate(start);
+            self.check_members(ctx, check, &mut fields, &members);
         }
     }
 
-    /// Finds the fields of the selection sets from `start` on, also those of their
-    /// fragments, and takes these off the sources.
-    fn collect(
+    /// Finds the fields of a part with those of the fragments it leads to that were
+    /// not checked yet. All of these are checked with it. The others are members.
+    ///
+    /// So a long chain of fragments is gone through once, and not again from each of
+    /// them.
+    fn expand(
         &mut self,
         ctx: &VisitorContext<'a>,
-        start: usize,
-        stack: &mut Vec<(Items<'a>, Option<&'a MetaType>)>,
+        check: Check,
+        part: usize,
         fields: &mut Vec<FieldUse<'a>>,
+        members: &mut Vec<Member>,
     ) {
-        self.sets += 1;
-        stack.clear();
-        // The last one is on top.
-        let sources = self.sources.drain(start..).rev();
-        stack.extend(sources.map(|source| (source.selection_set.items.iter(), source.on_type)));
-        while let Some((items, on_type)) = stack.last_mut() {
-            let on_type = *on_type;
-            let Some(item) = items.next() else {
-                stack.pop();
-                continue;
-            };
-            if !self.spend(1) {
-                return;
+        let bits = check as u8;
+        self.searches += 1;
+        let search = self.searches;
+        if let Some(reached) = self.reached.get_mut(part) {
+            *reached = search;
+        }
+        let mut left = vec![part];
+        while let Some(part) = left.pop() {
+            let own = self.own(ctx, part);
+            fields.extend_from_slice(&self.fields[own.fields]);
+            for at in own.spreads {
+                let part = self.spreads[at];
+                if std::mem::replace(&mut self.reached[part], search) == search {
+                    continue;
+                }
+                let checked = &mut self.parts[part].checked;
+                if *checked & bits == bits {
+                    members.push(Member { part, is_all: true });
+                } else {
+                    *checked |= bits;
+                    left.push(part);
+                }
             }
-            match &item.node {
-                Selection::Field(field) => {
-                    let name = field.node.response_key().node.as_str();
-                    fields.push(FieldUse {
-                        name,
-                        start: start_of(name),
-                        index: fields.len(),
-                        field,
-                        parent: on_type,
-                    });
+        }
+    }
+
+    /// Notes to look at a part alone, if that was not done yet.
+    fn push_part(&mut self, check: Check, part: usize) {
+        let bits = check as u8;
+        let checked = &mut self.parts[part].checked;
+        if *checked & bits != bits {
+            *checked |= bits;
+            self.pending.push((check, self.pending_parts.len()));
+            self.pending_parts.push(part);
+        }
+    }
+
+    /// Collects the fields of a part, without those of its fragments.
+    fn own(&mut self, ctx: &VisitorContext<'a>, part: usize) -> Own {
+        if let Some(own) = &self.parts[part].own {
+            return own.clone();
+        }
+        let (fields, spreads) = (self.fields.len(), self.spreads.len());
+        let on_type = self.parts[part].on_type;
+        let mut stack = std::mem::take(&mut self.stack);
+        stack.clear();
+        for selection_set in self.parts[part].selection_sets.clone() {
+            stack.push((self.selection_sets[selection_set].items.iter(), on_type));
+            while let Some((items, on_type)) = stack.last_mut() {
+                let on_type = *on_type;
+                let Some(item) = items.next() else {
+                    stack.pop();
+                    continue;
+                };
+                if !self.spend(1) {
+                    break;
                 }
-                Selection::InlineFragment(fragment) => {
-                    let on_type = match &fragment.node.type_condition {
-                        Some(condition) => ctx.type_by_name(&condition.node.on.node),
-                        None => on_type,
-                    };
-                    stack.push((fragment.node.selection_set.node.items.iter(), on_type));
-                }
-                Selection::FragmentSpread(spread) => {
-                    if let Some(index) = ctx.usage.fragment(&spread.node.fragment_name.node)
-                        && std::mem::replace(&mut self.fragments[index], self.sets) != self.sets
-                        && let Definition::Fragment(_, fragment) = ctx.usage.definition(index)
-                    {
-                        let on_type = ctx.type_by_name(&fragment.node.type_condition.node.on.node);
+                match &item.node {
+                    Selection::Field(field) => {
+                        let name = field.node.response_key().node.as_str();
+                        self.fields.push(FieldUse {
+                            name,
+                            start: start_of(name),
+                            field,
+                            parent: on_type,
+                            part: None,
+                        });
+                    }
+                    Selection::InlineFragment(fragment) => {
+                        let on_type = match &fragment.node.type_condition {
+                            Some(condition) => ctx.type_by_name(&condition.node.on.node),
+                            None => on_type,
+                        };
                         stack.push((fragment.node.selection_set.node.items.iter(), on_type));
+                    }
+                    Selection::FragmentSpread(spread) => {
+                        if let Some(index) = ctx.usage.fragment(&spread.node.fragment_name.node)
+                            && std::mem::replace(&mut self.found[index], part + 1) != part + 1
+                        {
+                            self.spreads.push(index);
+                        }
                     }
                 }
             }
         }
+        self.stack = stack;
+        self.merge_equal(ctx, fields);
+        let own = Own {
+            fields: fields..self.fields.len(),
+            spreads: spreads..self.spreads.len(),
+        };
+        self.parts[part].own = Some(own.clone());
+        own
     }
 
-    /// Checks fields that have one name in the response.
-    fn check_group(&mut self, ctx: &VisitorContext<'a>, check: Check, group: &[FieldUse<'a>]) {
+    /// Makes one of each of the equal fields from `start` on. That has the
+    /// selections of all of them.
+    fn merge_equal(&mut self, ctx: &VisitorContext<'a>, start: usize) {
+        sort_equal(&mut self.fields[start..]);
+        let mut end = start;
+        for at in start..self.fields.len() {
+            let mut field = self.fields[at];
+            let selection_set = &field.field.node.selection_set.node;
+            let last = self.fields[start..end].last();
+            if let Some(last) = last.filter(|last| last.is_same(&field)) {
+                if let Some(part) = last.part
+                    && !selection_set.items.is_empty()
+                {
+                    self.selection_sets.push(selection_set);
+                    self.parts[part].selection_sets.end += 1;
+                }
+                continue;
+            }
+            if !selection_set.items.is_empty() {
+                let on_type = field.ty(ctx).and_then(|ty| ctx.concrete_type_by_name(ty));
+                field.part = Some(self.add_part(selection_set, on_type));
+            }
+            self.fields[end] = field;
+            end += 1;
+        }
+        self.fields.truncate(end);
+    }
+
+    /// Collects the fields of a fragment and of those that it leads to.
+    fn all(&mut self, ctx: &VisitorContext<'a>, part: usize) -> Range<usize> {
+        if let Some(all) = &self.parts[part].all {
+            return all.clone();
+        }
+        let own = self.own(ctx, part);
+        let all = if own.spreads.is_empty() {
+            own.fields
+        } else {
+            self.searches += 1;
+            self.reached[part] = self.searches;
+            let mut found = vec![part];
+            let mut next = 0;
+            while let Some(part) = found.get(next).copied() {
+                next += 1;
+                for at in self.own(ctx, part).spreads {
+                    let part = self.spreads[at];
+                    if std::mem::replace(&mut self.reached[part], self.searches) != self.searches {
+                        found.push(part);
+                    }
+                }
+            }
+            let start = self.fields.len();
+            for part in found {
+                let fields = self.own(ctx, part).fields;
+                if !self.spend(fields.len()) {
+                    break;
+                }
+                self.fields.extend_from_within(fields);
+            }
+            sort_equal(&mut self.fields[start..]);
+            let mut end = start;
+            for at in start..self.fields.len() {
+                let field = self.fields[at];
+                let last = self.fields[start..end].last();
+                if last.is_none_or(|last| {
+                    last.part.is_some() || field.part.is_some() || !last.is_same(&field)
+                }) {
+                    self.fields[end] = field;
+                    end += 1;
+                }
+            }
+            self.fields.truncate(end);
+            start..end
+        };
+        self.parts[part].all = Some(all.clone());
+        all
+    }
+
+    /// Compares fields with each other and with those of members, and these with
+    /// each other. Those of one member are, or will be, compared elsewhere.
+    fn check_members(
+        &mut self,
+        ctx: &VisitorContext<'a>,
+        check: Check,
+        fields: &mut Vec<FieldUse<'a>>,
+        members: &[Member],
+    ) {
+        if !self.spend(members.len()) || fields.is_empty() && members.len() < 2 {
+            return;
+        }
+        let mut ranges = std::mem::take(&mut self.ranges);
+        ranges.clear();
+        for member in members {
+            let fields = if member.is_all {
+                self.all(ctx, member.part)
+            } else {
+                self.own(ctx, member.part).fields
+            };
+            ranges.push((Reverse(fields.len()), *member, fields.start));
+        }
+        self.compare(ctx, check, fields, &mut ranges);
+        self.ranges = ranges;
+    }
+
+    fn compare(
+        &mut self,
+        ctx: &VisitorContext<'a>,
+        check: Check,
+        fields: &mut Vec<FieldUse<'a>>,
+        members: &mut Vec<Fields>,
+    ) {
+        if self.is_exhausted {
+            return;
+        }
+        // Sets that share the large ones begin with the same.
+        members.sort_unstable();
+        members.dedup();
+
+        let mut set = 0;
+        let mut known = 0;
+        for (_, member, _) in members.iter() {
+            match self.compared.get(&(check, set, *member)) {
+                Some(next) => set = *next,
+                None => break,
+            }
+            known += 1;
+        }
+        if known == members.len() && fields.is_empty() {
+            return;
+        }
+        for (_, member, _) in &members[known..] {
+            let next = self.compared.len() + 1;
+            self.compared.insert((check, set, *member), next);
+            set = next;
+        }
+
+        // The names of the others are looked for either in each of those that were
+        // compared with each other, or only in the largest.
+        let count = |members: &[Fields]| -> usize {
+            members.iter().map(|(Reverse(count), ..)| count).sum()
+        };
+        let first = members.len().min(1);
+        let mut split = known.max(first);
+        let looked_for = fields.len() + count(&members[split..]);
+        if looked_for.saturating_mul(split) > fields.len() + count(&members[first..]) {
+            split = first;
+        }
+        let (bases, others) = members.split_at_mut(split);
+        if !self.spend(count(others)) {
+            return;
+        }
+        fields.reserve(count(others));
+        for (Reverse(count), _, start) in others.iter() {
+            fields.extend_from_slice(&self.fields[*start..start + count]);
+        }
+        fields.sort_unstable_by_key(FieldUse::key);
+        let mut group = std::mem::take(&mut self.group);
+        for same in fields.chunk_by(|a, b| a.name == b.name) {
+            group.clear();
+            group.extend_from_slice(same);
+            let key = same[0].key();
+            for (Reverse(count), _, start) in bases.iter_mut() {
+                // The names before this one are done.
+                let left = &self.fields[*start..*start + *count];
+                let done = left.partition_point(|field| field.key() < key);
+                group.extend(left[done..].iter().take_while(|field| field.key() == key));
+                *start += done;
+                *count -= done;
+            }
+            if !self.spend(bases.len()) || !self.check_group(ctx, check, &mut group) {
+                break;
+            }
+        }
+        self.group = group;
+    }
+
+    /// Checks fields that have one name in the response. Returns `false` if there
+    /// is no use to go on.
+    fn check_group(
+        &mut self,
+        ctx: &VisitorContext<'a>,
+        check: Check,
+        group: &mut Vec<FieldUse<'a>>,
+    ) -> bool {
+        if group.len() > 1 {
+            if !self.spend(group.len()) {
+                return false;
+            }
+            // The first one in the document is the one that is right.
+            group.sort_unstable_by_key(|field| field.field.pos);
+            group.dedup_by(|a, b| std::ptr::eq(a.field, b.field));
+        }
+        self.check_fields(ctx, check, group);
+        !self.is_exhausted && self.errors.len() <= ctx.max_errors
+    }
+
+    fn check_fields(&mut self, ctx: &VisitorContext<'a>, check: Check, group: &[FieldUse<'a>]) {
         if group.len() == 1 {
-            return self.push_selections(ctx, check, group);
+            return self.push_selections(check, group);
         }
         let object = |field: &FieldUse<'a>| {
             field
@@ -316,7 +625,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
                 }
                 fields.extend_from_slice(&of_any);
                 self.check_same_field(&fields);
-                self.push_selections(ctx, Check::Field, &fields);
+                self.push_selections(Check::Field, &fields);
             }
         }
         if check != Check::Field {
@@ -324,25 +633,36 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         }
 
         match check {
-            Check::Both if !is_one_object => self.push_selections(ctx, Check::Shape, group),
+            Check::Both if !is_one_object => self.push_selections(Check::Shape, group),
             Check::Field if !is_one_object => {}
-            _ => self.push_selections(ctx, check, group),
+            _ => self.push_selections(check, group),
         }
     }
 
     /// Notes to look at the merged selections of fields.
-    fn push_selections(&mut self, ctx: &VisitorContext<'a>, check: Check, fields: &[FieldUse<'a>]) {
-        let start = self.sources.len();
-        for field in fields {
-            let selection_set = &field.field.node.selection_set.node;
-            if !selection_set.items.is_empty() {
-                self.sources.push(Source {
-                    selection_set,
-                    on_type: field.ty(ctx).and_then(|ty| ctx.concrete_type_by_name(ty)),
-                });
+    fn push_selections(&mut self, check: Check, fields: &[FieldUse<'a>]) {
+        let start = self.pending_parts.len();
+        let parts = fields.iter().filter_map(|field| field.part);
+        self.pending_parts.extend(parts);
+        self.pending_parts[start..].sort_unstable();
+        let (mut end, all) = (start, self.pending_parts.len());
+        for at in start..all {
+            let part = self.pending_parts[at];
+            if end == start || self.pending_parts[end - 1] != part {
+                self.pending_parts[end] = part;
+                end += 1;
             }
         }
-        self.push(check, start);
+        self.pending_parts.truncate(end);
+        match end - start {
+            0 => {}
+            1 => {
+                if let Some(part) = self.pending_parts.pop() {
+                    self.push_part(check, part);
+                }
+            }
+            _ => self.pending.push((check, start)),
+        }
     }
 
     /// Uses up some of the steps. Returns `false` if there are too few left.
@@ -504,5 +824,355 @@ mod tests {
           }
         "#,
         );
+    }
+
+    struct Query;
+
+    #[crate::Object(internal)]
+    impl Query {
+        async fn a(&self) -> Query {
+            Query
+        }
+
+        async fn value(&self, number: Option<i32>) -> i32 {
+            number.unwrap_or_default()
+        }
+    }
+
+    /// How many steps the document takes, and how many conflicts it has.
+    fn steps(query: &str) -> (usize, usize) {
+        let schema =
+            crate::Schema::new(Query, crate::EmptyMutation, crate::EmptySubscription).unwrap();
+        let document = crate::parser::parse_query(query).unwrap();
+        let mut ctx = VisitorContext::new(&schema.0.env.registry, &document, None, None);
+        let mut rule = OverlappingFieldsCanBeMerged::default();
+        crate::validation::visitor::visit(&mut rule, &mut ctx, &document);
+        assert!(!ctx.too_many_comparisons);
+        (ctx.max_comparisons - rule.steps, ctx.errors.len())
+    }
+
+    fn many(count: usize, text: impl Fn(usize) -> String) -> String {
+        (0..count).map(text).collect()
+    }
+
+    /// Documents that use a large fragment many times.
+    #[test]
+    fn the_steps_grow_with_the_document() {
+        let values = |n| many(n, |i| format!("f{i}: value "));
+        let shapes: [(&str, &dyn Fn(usize) -> String); 10] = [
+            ("alone", &|n| {
+                let uses = many(n, |i| format!("a{i}: a {{ ...F }} "));
+                format!("{{ {uses} }} fragment F on Query {{ {} }}", values(n))
+            }),
+            ("next to a field", &|n| {
+                let uses = many(n, |i| format!("a{i}: a {{ f{i}: value x: value ...F }} "));
+                format!("{{ {uses} }} fragment F on Query {{ {} }}", values(n))
+            }),
+            ("next to two others", &|n| {
+                let uses = many(n, |i| format!("a{i}: a {{ ...F ...G ...H{i} }} "));
+                let small = many(n, |i| format!("fragment H{i} on Query {{ f{i}: value }} "));
+                format!(
+                    "{{ {uses} }} fragment F on Query {{ {0} x: value }} fragment G on Query {{ {0} }} {small}",
+                    values(n)
+                )
+            }),
+            ("in the selections of a field of both", &|n| {
+                let uses = many(n, |i| format!("a{i}: a {{ a {{ y{i}: value }} ...F }} "));
+                format!(
+                    "{{ {uses} }} fragment F on Query {{ a {{ {} }} }}",
+                    values(n)
+                )
+            }),
+            ("in equal fields", &|n| {
+                let uses = many(n, |i| format!("a {{ y{i}: value ...F }} "));
+                format!("{{ {uses} }} fragment F on Query {{ {} }}", values(n))
+            }),
+            ("with equal fields", &|n| {
+                let uses = many(n, |i| format!("a{i}: a {{ a {{ y{i}: value }} ...F }} "));
+                let equal = "a { value } ".repeat(n);
+                format!("{{ {uses} }} fragment F on Query {{ {equal} }}")
+            }),
+            ("over nested ones", &|n| {
+                let uses = many(n, |i| format!("a{i}: a {{ ...N0 }} "));
+                let nested = many(20, |i| {
+                    let next = i + 1;
+                    format!(
+                        "fragment N{i} on Query {{ a {{ ...N{next} }} b: a {{ value ...N{next} }} }} "
+                    )
+                });
+                format!(
+                    "{{ {uses} }} {nested} fragment N20 on Query {{ {} }}",
+                    values(n)
+                )
+            }),
+            ("over fragments that spread each other", &|n| {
+                let uses = many(n, |i| format!("a{i}: a {{ x: value ...N0 }} "));
+                let nested = many(20, |i| {
+                    let next = i + 1;
+                    format!("fragment N{i} on Query {{ n{i}: value ...N{next} ...F }} ")
+                });
+                format!(
+                    "{{ {uses} }} {nested} fragment N20 on Query {{ value }} fragment F on Query {{ {} }}",
+                    values(n)
+                )
+            }),
+            ("many in one set", &|n| {
+                let uses = many(n, |i| format!("...F{i} "));
+                let small = many(n, |i| {
+                    format!("fragment F{i} on Query {{ f{i}: value value }} ")
+                });
+                format!("{{ {uses} {} }} {small}", values(n))
+            }),
+            ("not at all", &|n| {
+                format!("{{ {} }}", "a { a { value } } ".repeat(n))
+            }),
+        ];
+        for (name, shape) in shapes {
+            let (small, medium, large) = (shape(50), shape(250), shape(1000));
+            let [a, b, c] = [&small, &medium, &large].map(|query| steps(query));
+            println!("{name}: {} {} {}", a.0, b.0, c.0);
+            assert_eq!((a.1, b.1, c.1), (0, 0, 0), "{name}");
+            // Five times, and then four times as much.
+            assert!(b.0 <= 6 * a.0, "{name}: {} and {}", a.0, b.0);
+            assert!(c.0 <= 5 * b.0, "{name}: {} and {}", b.0, c.0);
+        }
+    }
+
+    struct X;
+
+    #[crate::Object(internal)]
+    impl X {
+        async fn node(&self) -> Option<Node> {
+            None
+        }
+
+        async fn value(&self, number: Option<i32>) -> i32 {
+            number.unwrap_or_default()
+        }
+
+        async fn kind(&self) -> i32 {
+            1
+        }
+    }
+
+    struct Y;
+
+    #[crate::Object(internal)]
+    impl Y {
+        async fn node(&self) -> Option<Node> {
+            None
+        }
+
+        async fn value(&self, number: Option<i32>) -> i32 {
+            number.unwrap_or_default()
+        }
+
+        async fn kind(&self) -> String {
+            String::new()
+        }
+    }
+
+    #[derive(crate::Interface)]
+    #[graphql(
+        internal,
+        field(name = "node", ty = "Option<Node>"),
+        field(name = "value", ty = "i32", arg(name = "number", ty = "Option<i32>"))
+    )]
+    enum Node {
+        X(X),
+        Y(Y),
+    }
+
+    type Fields<'a> = Vec<(Option<&'a MetaType>, &'a Field)>;
+
+    /// The rule word for word, for each pair of fields and each way to them.
+    struct Spec<'a, 'c>(&'c VisitorContext<'a>);
+
+    impl<'a> Spec<'a, '_> {
+        fn collect(
+            &self,
+            selection_set: &'a SelectionSet,
+            on_type: Option<&'a MetaType>,
+            visited: &mut Vec<&'a str>,
+            fields: &mut Fields<'a>,
+        ) {
+            for item in &selection_set.items {
+                match &item.node {
+                    Selection::Field(field) => fields.push((on_type, &field.node)),
+                    Selection::InlineFragment(fragment) => {
+                        let on_type = match &fragment.node.type_condition {
+                            Some(condition) => self.0.type_by_name(&condition.node.on.node),
+                            None => on_type,
+                        };
+                        let selection_set = &fragment.node.selection_set.node;
+                        self.collect(selection_set, on_type, visited, fields);
+                    }
+                    Selection::FragmentSpread(spread) => {
+                        let name = spread.node.fragment_name.node.as_str();
+                        if !visited.contains(&name) {
+                            visited.push(name);
+                            let fragment = &self.0.fragment(name).unwrap().node;
+                            let on_type =
+                                self.0.type_by_name(&fragment.type_condition.node.on.node);
+                            self.collect(&fragment.selection_set.node, on_type, visited, fields);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn ty(&self, (parent, field): (Option<&'a MetaType>, &'a Field)) -> &'a str {
+            let field = parent.unwrap().field_by_name(&field.name.node);
+            &field.unwrap().ty
+        }
+
+        fn merged(&self, fields: [(Option<&'a MetaType>, &'a Field); 2]) -> Fields<'a> {
+            let (mut merged, mut visited) = (Vec::new(), Vec::new());
+            for field in fields {
+                let on_type = self.0.concrete_type_by_name(self.ty(field));
+                let selection_set = &field.1.selection_set.node;
+                self.collect(selection_set, on_type, &mut visited, &mut merged);
+            }
+            merged
+        }
+
+        fn same_response_shape(
+            &self,
+            a: (Option<&'a MetaType>, &'a Field),
+            b: (Option<&'a MetaType>, &'a Field),
+        ) -> bool {
+            let merged = self.merged([a, b]);
+            same_shape(self.0.registry, self.ty(a), self.ty(b))
+                && merged.iter().enumerate().all(|(at, a)| {
+                    merged[at + 1..].iter().all(|b| {
+                        a.1.response_key().node != b.1.response_key().node
+                            || self.same_response_shape(*a, *b)
+                    })
+                })
+        }
+
+        fn fields_in_set_can_be_merged(&self, fields: &Fields<'a>) -> bool {
+            fields.iter().enumerate().all(|(at, a)| {
+                fields[at..].iter().enumerate().all(|(distance, b)| {
+                    if distance == 0 {
+                        // What it selects has to merge as well.
+                        let mut own = Vec::new();
+                        if !a.1.selection_set.node.items.is_empty() {
+                            let on_type = self.0.concrete_type_by_name(self.ty(*a));
+                            let selection_set = &a.1.selection_set.node;
+                            self.collect(selection_set, on_type, &mut Vec::new(), &mut own);
+                        }
+                        return self.fields_in_set_can_be_merged(&own);
+                    }
+                    if a.1.response_key().node != b.1.response_key().node {
+                        return true;
+                    }
+                    let is_object =
+                        |ty: Option<&MetaType>| matches!(ty, Some(MetaType::Object { .. }));
+                    let is_same_parent = std::ptr::eq(a.0.unwrap(), b.0.unwrap());
+                    self.same_response_shape(*a, *b)
+                        && (!is_same_parent && is_object(a.0) && is_object(b.0)
+                            || a.1.name.node == b.1.name.node
+                                && same_arguments(a.1, b.1)
+                                && self.fields_in_set_can_be_merged(&self.merged([*a, *b])))
+                })
+            })
+        }
+    }
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, limit: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as usize % limit
+        }
+
+        /// Selections on a type, which spread fragments from `first` on.
+        fn selections(&mut self, on: &str, first: usize, depth: usize) -> String {
+            const FRAGMENTS: usize = 4;
+            let mut text = String::new();
+            for _ in 0..1 + self.below(3) {
+                text += &match self.below(9) {
+                    0 | 1 if depth > 0 => {
+                        let alias = ["node", "m: node"][self.below(2)];
+                        format!(
+                            "{alias} {{ {}}} ",
+                            self.selections("Node", first, depth - 1)
+                        )
+                    }
+                    2 | 3 if depth > 0 && on == "Node" => {
+                        let on = ["X", "Y"][self.below(2)];
+                        format!(
+                            "... on {on} {{ {}}} ",
+                            self.selections(on, first, depth - 1)
+                        )
+                    }
+                    4 | 5 if first < FRAGMENTS => {
+                        format!("...F{} ", first + self.below(FRAGMENTS - first))
+                    }
+                    6 if on != "Node" => "k: kind ".to_string(),
+                    // Few of them differ, or nearly all documents have a conflict.
+                    7 if self.below(3) == 0 => "value(number: 1) ".to_string(),
+                    8 if self.below(3) == 0 => "k: value ".to_string(),
+                    _ => "value ".to_string(),
+                };
+            }
+            text
+        }
+    }
+
+    #[test]
+    fn as_the_specification_says() {
+        struct Root;
+
+        #[crate::Object(internal)]
+        impl Root {
+            async fn node(&self) -> Option<Node> {
+                None
+            }
+        }
+
+        let schema =
+            crate::Schema::new(Root, crate::EmptyMutation, crate::EmptySubscription).unwrap();
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        let mut conflicts = 0;
+        const COUNT: usize = 5_000;
+        for _ in 0..COUNT {
+            let mut query = format!("{{ node {{ {}}} }}", random.selections("Node", 0, 3));
+            for i in 0..4 {
+                let on = ["Node", "X", "Y"][random.below(3)];
+                let selections = random.selections(on, i + 1, 2);
+                query += &format!(" fragment F{i} on {on} {{ {selections}}}");
+            }
+            let document = crate::parser::parse_query(&query).unwrap();
+            let registry = &schema.0.env.registry;
+            let mut ctx = VisitorContext::new(registry, &document, None, None);
+            let mut rule = OverlappingFieldsCanBeMerged::default();
+            crate::validation::visitor::visit(&mut rule, &mut ctx, &document);
+
+            let spec = Spec(&ctx);
+            let roots = document
+                .operations
+                .iter()
+                .map(|(_, operation)| (&operation.node.selection_set, registry.types.get("Root")))
+                .chain(document.fragments.values().map(|fragment| {
+                    let on_type = &fragment.node.type_condition.node.on.node;
+                    let on_type = registry.types.get(on_type.as_str());
+                    (&fragment.node.selection_set, on_type)
+                }));
+            let is_right = roots.into_iter().all(|(selection_set, on_type)| {
+                let mut fields = Vec::new();
+                spec.collect(&selection_set.node, on_type, &mut Vec::new(), &mut fields);
+                spec.fields_in_set_can_be_merged(&fields)
+            });
+            assert_eq!(ctx.errors.is_empty(), is_right, "{query}\n{:?}", ctx.errors);
+            conflicts += usize::from(!is_right);
+        }
+        // Both have to be common for this to say something.
+        println!("{conflicts} of {COUNT} have a conflict");
+        assert!((COUNT / 5..COUNT / 5 * 4).contains(&conflicts));
     }
 }

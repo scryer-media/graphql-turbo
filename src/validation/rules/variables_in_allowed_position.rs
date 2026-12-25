@@ -5,7 +5,7 @@ use crate::{
     registry::MetaTypeName,
     validation::{
         usage::Variables,
-        visitor::{RuleError, Visitor, VisitorContext},
+        visitor::{Misfits, RuleError, Visitor, VisitorContext},
     },
 };
 
@@ -16,6 +16,7 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
         let mut reached = std::mem::take(&mut ctx.reached);
         let (usage, registry) = (&ctx.usage, ctx.registry);
         let mut errors = Vec::new();
+        let mut is_null_wrong = false;
         for index in usage.operations() {
             if errors.len() > ctx.max_errors {
                 break;
@@ -40,6 +41,8 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
                         MetaTypeName::NonNull(ty) if has_value => MetaTypeName::create(ty),
                         ty => ty,
                     };
+                    // It can be null all the same.
+                    is_null_wrong |= used.ty.is_non_null() && ty.nullable;
                     let message = if registry.concrete_type_by_parsed_type(ty).is_none() {
                         // Reported for the definition.
                         continue;
@@ -71,6 +74,13 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
         }
         ctx.append_errors(errors);
         ctx.reached = reached;
+        ctx.misfits = if ctx.usage.has_untyped_variables() {
+            Misfits::Any
+        } else if is_null_wrong {
+            Misfits::Null
+        } else {
+            Misfits::None
+        };
     }
 }
 

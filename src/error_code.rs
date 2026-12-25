@@ -79,6 +79,9 @@ error_codes! {
     /// comes after those that were found by then, and the rest of the document was
     /// not checked. The extensions have the `limit`.
     TooManyValidationErrors = "TOO_MANY_VALIDATION_ERRORS",
+    /// The selections of fields with one name are merged in more combinations than
+    /// `limit_field_comparisons` allows. The extensions have the `limit`.
+    TooManyFieldComparisons = "TOO_MANY_FIELD_COMPARISONS",
     /// An argument or a variable has a value that its type or a validator does
     /// not allow.
     BadUserInput = "BAD_USER_INPUT",
@@ -195,6 +198,7 @@ impl ErrorCode {
             | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
             Self::ValidationFailed
             | Self::TooManyValidationErrors
+            | Self::TooManyFieldComparisons
             | Self::BadUserInput
             | Self::OperationResolutionFailure
             | Self::OperationNotSupported

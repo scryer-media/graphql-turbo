@@ -5,7 +5,7 @@ use std::{
     sync::LazyLock,
 };
 
-use graphql_turbo_value::Value;
+use graphql_turbo_value::{ConstValue, Value};
 use indexmap::IndexMap;
 
 use crate::{
@@ -24,6 +24,29 @@ use crate::{
 /// The field that every object, interface and union has without a definition.
 static TYPENAME: LazyLock<MetaField> = LazyLock::new(|| MetaField::new("__typename", "String!"));
 
+/// Which values of variables, that are right for the types of these, may not fit
+/// where the variables are used in a document that passed.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Misfits {
+    None,
+    /// Null, for a variable that is nullable where its position is not. There is a
+    /// default for one of them.
+    Null,
+    /// Any, for a variable in a scalar, which has no type there.
+    Any,
+}
+
+impl Misfits {
+    /// Whether one of these may be among the variables.
+    pub(super) fn may_include(self, variables: &Variables) -> bool {
+        match self {
+            Misfits::None => false,
+            Misfits::Null => variables.values().any(|value| *value == ConstValue::Null),
+            Misfits::Any => true,
+        }
+    }
+}
+
 #[doc(hidden)]
 pub struct VisitorContext<'a> {
     pub(crate) registry: &'a registry::Registry,
@@ -34,6 +57,12 @@ pub struct VisitorContext<'a> {
     pub(crate) max_errors: usize,
     /// Whether there was one more.
     stopped: bool,
+    /// How many steps the comparison of fields may take.
+    pub(crate) max_comparisons: usize,
+    /// Whether it would have taken more.
+    pub(crate) too_many_comparisons: bool,
+    /// Which right values of variables may still not fit where they are used.
+    pub(crate) misfits: Misfits,
     /// What the definitions that were visited use.
     pub(crate) usage: Usage<'a>,
     /// The fragments that the operation looked at last leads to.
@@ -116,6 +145,9 @@ impl<'a> VisitorContext<'a> {
             errors: Default::default(),
             max_errors: super::MAX_ERRORS,
             stopped: false,
+            max_comparisons: super::MAX_COMPARISONS,
+            too_many_comparisons: false,
+            misfits: Misfits::None,
             usage: Default::default(),
             reached: Default::default(),
             field: None,

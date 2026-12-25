@@ -331,14 +331,40 @@ async fn validation_stops_at_a_number_of_errors() {
     }
     check(schema.execute(query(101)).await, 100);
     check(schema.execute(query(5000)).await, 100);
-    // Those come first, whatever a part of the document costs.
-    let schema = build().limit_validation_errors(3).limit_complexity(1);
+    let schema = build().limit_validation_errors(3);
     check(schema.finish().unwrap().execute(query(5000)).await, 3);
     let schema = build()
         .limit_validation_errors(usize::MAX)
         .finish()
         .unwrap();
     assert_eq!(schema.execute(query(5000)).await.errors.len(), 5000);
+}
+
+/// What is refused by a limit is not looked at by the rules, or for its variables.
+#[tokio::test]
+async fn limits_come_before_the_rules() {
+    let query = "query($n: Int!) { a: value(n: $n) b: missing c: missing }";
+    for (schema, code) in [
+        (build().limit_aliases(2), ErrorCode::AliasLimitExceeded),
+        (build().limit_complexity(2), ErrorCode::QueryTooComplex),
+        (build().limit_depth(0), ErrorCode::QueryTooDeep),
+        (
+            build().limit_recursive_depth(0),
+            ErrorCode::ValidationFailed,
+        ),
+    ] {
+        let errors = schema.finish().unwrap().execute(query).await.errors;
+        assert!(
+            errors.iter().all(|err| err.code == Some(code)),
+            "{errors:?}"
+        );
+        let count = if code == ErrorCode::ValidationFailed {
+            2
+        } else {
+            1
+        };
+        assert_eq!(errors.len(), count, "{errors:?}");
+    }
 }
 
 #[cfg(feature = "dynamic-schema")]

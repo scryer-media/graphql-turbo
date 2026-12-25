@@ -10,7 +10,9 @@ mod utils;
 mod visitor;
 
 pub(crate) use costs::Limits;
+pub(crate) use rules::MAX_COMPARISONS;
 pub(crate) use utils::{Input, invalid_default, is_valid_input_value};
+pub(crate) use visitor::Misfits;
 pub use visitor::VisitorContext;
 use visitor::{VisitorNil, visit};
 
@@ -50,15 +52,24 @@ pub enum ValidationMode {
 /// and a fragment.
 pub(crate) const MAX_ERRORS: usize = 100;
 
-/// Checks a document against the schema, and the operation that is to run against
-/// the limits.
+/// What is known of a document that passed.
+#[derive(Debug)]
+pub(crate) struct Checked {
+    pub(crate) costs: ValidationResult,
+    /// Which values of variables have to be looked for when it is used again.
+    pub(crate) misfits: Misfits,
+}
+
+/// Checks the operation that is to run against the limits, and then the document
+/// against the schema. The first takes one short walk, so a document that is too
+/// large for the limits costs little.
 ///
 /// `known` is for when `doc` is a document that passed before (see
 /// [`SchemaBuilder::document_cache`](crate::SchemaBuilder::document_cache)):
 /// only what depends on the values of variables, and the limits, run.
 ///
 /// `variables` is `None` if they are wrong, so that the request is refused in any
-/// case. Then only the document is checked, and not what it costs.
+/// case. Then a complexity that depends on them is not checked.
 pub(crate) fn check_rules(
     registry: &Registry,
     doc: &ExecutableDocument,
@@ -67,17 +78,31 @@ pub(crate) fn check_rules(
     mode: ValidationMode,
     limits: &Limits,
     known: Option<&KnownDocument>,
-) -> Result<ValidationResult, Vec<ServerError>> {
-    let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
-    ctx.max_errors = limits.errors;
-
+) -> Result<Checked, Vec<ServerError>> {
     // Without an operation there is an error once it is to be prepared.
     let operation = selected_operation(doc, operation_name);
     let costs_known = known
         .zip(operation)
         .and_then(|(known, operation)| known.costs(operation));
-    let (costs, cost_errors) = match (costs_known, operation) {
-        (Some(costs), _) => (costs, Vec::new()),
+    // Whether what passed before passes again.
+    let is_sure = known.is_some_and(|known| {
+        variables.is_none_or(|variables| !known.misfits.may_include(variables))
+    });
+    if let Some(costs) = costs_known
+        && is_sure
+    {
+        limits.check(&costs, true).map_err(|err| vec![err])?;
+        return Ok(Checked {
+            costs,
+            misfits: Misfits::None,
+        });
+    }
+
+    let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
+    ctx.max_errors = limits.errors;
+    ctx.max_comparisons = limits.comparisons;
+    let (costs, is_exact, cost_errors) = match (costs_known, operation) {
+        (Some(costs), _) => (costs, true, Vec::new()),
         (None, Some(operation)) => {
             let costs = costs::calculate(&ctx, operation, limits).map_err(|err| vec![err])?;
             if let Some(known) = known
@@ -86,18 +111,20 @@ pub(crate) fn check_rules(
             {
                 known.set_costs(operation, costs.result);
             }
-            (costs.result, costs.errors)
+            let is_exact = variables.is_some() || !costs.computed;
+            (costs.result, is_exact, costs.errors)
         }
         (None, None) => Default::default(),
     };
+    limits.check(&costs, is_exact).map_err(|err| vec![err])?;
 
     match (mode, known) {
-        (ValidationMode::Strict, Some(known)) if known.has_variables && variables.is_some() => {
+        (_, Some(_)) if is_sure => {}
+        (_, Some(_)) => {
             // The one rule that reads the values of variables.
             let mut visitor = VisitorNil.with(rules::ArgumentsOfCorrectType::default());
             visit(&mut visitor, &mut ctx, doc);
         }
-        (_, Some(_)) => {}
         (ValidationMode::Strict, None) => {
             let mut visitor = VisitorNil
                 .with(rules::ArgumentsOfCorrectType::default())
@@ -141,6 +168,16 @@ pub(crate) fn check_rules(
             None,
         )]);
     }
+    if ctx.too_many_comparisons {
+        return Err(vec![
+            ServerError::coded(
+                ErrorCode::TooManyFieldComparisons,
+                "Too many combinations of fields that are merged with each other.",
+                None,
+            )
+            .with_limit(limits.comparisons, None),
+        ]);
+    }
     if variables.is_some() {
         ctx.append_errors(cost_errors);
     }
@@ -159,10 +196,10 @@ pub(crate) fn check_rules(
     if !errors.is_empty() {
         return Err(errors);
     }
-    if variables.is_some() {
-        limits.check(&costs).map_err(|err| vec![err])?;
-    }
-    Ok(costs)
+    Ok(Checked {
+        costs,
+        misfits: ctx.misfits,
+    })
 }
 
 #[cfg(test)]

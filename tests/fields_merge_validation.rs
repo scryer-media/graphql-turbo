@@ -165,12 +165,20 @@ async fn different_fields() {
     let reason = "\"name\" and \"tags\" are different fields";
     for query in [
         "{ pet { ... on Cat { x: name x: tags } } }",
+        "{ dog { x: name ... on Dog { x: tags } } }",
+        "{ dog { x: name ... { x: tags } } }",
         "{ pet { x: name ... on Cat { x: tags } } }",
         "{ pet { ... on Pet { x: name } ... on Cat { x: tags } } }",
         "{ pet { ...A ...B } } fragment A on Pet { x: name } fragment B on Cat { x: tags }",
         // In the selections of two fields that are merged.
         "{ pet { ... on Cat { friend { x: name } friend { ... on Cat { x: tags } } } } }",
         "{ pet { ...A } pet { ...B } } fragment A on Pet { x: name } fragment B on Cat { x: tags }",
+        "{ dog { ...A friend { x: name } } }
+         fragment A on Dog { ...B } fragment B on Dog { friend { ...C } }
+         fragment C on Cat { x: tags }",
+        // Met first where there is no conflict.
+        "{ a: dog { ...A } b: dog { ...B } c: dog { ...A ...B } }
+         fragment A on Dog { x: name } fragment B on Dog { x: tags }",
     ] {
         assert_conflict(errors(query).await, "x", reason);
     }
@@ -256,6 +264,18 @@ async fn many_paths_to_a_fragment() {
 /// The sets of selections that are merged with each other double at each level.
 #[tokio::test]
 async fn many_sets_of_fields() {
+    fn check(err: &ServerError, limit: usize) {
+        assert_eq!(
+            err.message,
+            "Too many combinations of fields that are merged with each other."
+        );
+        assert_eq!(err.code, Some(ErrorCode::TooManyFieldComparisons));
+        assert_eq!(
+            serde_json::to_value(err).unwrap()["extensions"],
+            serde_json::json!({"code": "TOO_MANY_FIELD_COMPARISONS", "limit": limit})
+        );
+    }
+
     const DEPTH: usize = 40;
     let mut query = "{ dog { ...S0 } }".to_string();
     for i in 0..DEPTH {
@@ -274,8 +294,18 @@ async fn many_sets_of_fields() {
     for k in 0..DEPTH {
         query += &format!(" fragment N{k}x{DEPTH} on Dog {{ name }}");
     }
-    assert_eq!(
-        assert_quick(query).await,
-        ["Too many combinations of fields that are merged with each other."]
-    );
+    let build =
+        || Schema::build(Query, EmptyMutation, EmptySubscription).limit_recursive_depth(100);
+    let schema = build().finish().unwrap();
+    let response = schema.execute(&*query).await;
+    assert_eq!(response.errors.len(), 1);
+    check(&response.errors[0], 1_000_000);
+
+    let schema = build().limit_field_comparisons(20).finish().unwrap();
+    assert_eq!(schema.execute("{ dog { name } }").await.errors, []);
+    let response = schema
+        .execute("{ dog { name size tags color } }".replace("tags", &"name ".repeat(20)))
+        .await;
+    assert_eq!(response.errors.len(), 1);
+    check(&response.errors[0], 20);
 }

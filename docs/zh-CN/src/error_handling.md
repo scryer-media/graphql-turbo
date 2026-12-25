@@ -33,6 +33,8 @@ impl Query {
 
 一个响应最多包含 100 个验证错误。再遇到一个时验证就会停止，这时最后一个错误的代码是 `TOO_MANY_VALIDATION_ERRORS`。可以用 `SchemaBuilder::limit_validation_errors` 更改这个数量。
 
+递归深度、指令、别名、复杂度和深度的限制会最先检查。超出其中一项的请求只会得到这一个错误。
+
 `SchemaBuilder::map_errors` 在每个错误发送之前调用一次，并且可以修改它：
 
 ```rust

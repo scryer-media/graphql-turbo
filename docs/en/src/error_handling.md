@@ -43,6 +43,8 @@ An error that the library itself makes has an `ErrorCode`, which is sent as `ext
 
 A response has at most 100 validation errors. The validation stops at the next one, and the last error then has the code `TOO_MANY_VALIDATION_ERRORS`. `SchemaBuilder::limit_validation_errors` changes the number.
 
+The limits on recursion depth, directives, aliases, complexity and depth are checked before anything else. A request that exceeds one has only that error.
+
 `SchemaBuilder::map_errors` sees each error once before it is sent, and can change it:
 
 ```rust

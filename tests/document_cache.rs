@@ -267,3 +267,101 @@ async fn test_repeated_query_uses_variable_defaults() {
         assert_eq!(&data, expected);
     }
 }
+
+/// The value of a variable fits its type, and then the type fits where it is used.
+/// Only null may not, and what is in a scalar.
+#[tokio::test]
+async fn test_repeated_query_with_a_value_that_does_not_fit() {
+    struct Even;
+
+    #[Scalar]
+    impl ScalarType for Even {
+        fn parse(_: Value) -> InputValueResult<Self> {
+            Ok(Even)
+        }
+
+        fn is_valid(value: &Value) -> bool {
+            value != &value!({ "n": 1 })
+        }
+
+        fn to_value(&self) -> Value {
+            Value::Null
+        }
+    }
+
+    #[derive(InputObject)]
+    struct Input {
+        n: i32,
+        #[graphql(default = 7)]
+        m: i32,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn n(&self, n: i32) -> i32 {
+            n
+        }
+
+        async fn sum(&self, input: Input) -> i32 {
+            input.n + input.m
+        }
+
+        async fn len(&self, list: Vec<i32>) -> usize {
+            list.len()
+        }
+
+        async fn even(&self, even: Even) -> bool {
+            let _ = even;
+            true
+        }
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .document_cache(NonZeroUsize::new(9).unwrap())
+        .finish()
+        .unwrap();
+    for (query, good, bad) in [
+        ("query($n: Int = 1) { n(n: $n) }", value!(2), Value::Null),
+        (
+            "query($n: Int = 1) { sum(input: { n: $n }) }",
+            value!(2),
+            Value::Null,
+        ),
+        (
+            "query($n: Int) { sum(input: { n: 1, m: $n }) }",
+            value!(2),
+            Value::Null,
+        ),
+        (
+            "query($n: Int = 1) { len(list: [1, $n]) }",
+            value!(2),
+            Value::Null,
+        ),
+        (
+            "query($n: Int = 1) { ...F } fragment F on Query { n(n: $n) }",
+            value!(2),
+            Value::Null,
+        ),
+        (
+            "query($n: Int!) { even(even: { n: $n }) }",
+            value!(2),
+            value!(1),
+        ),
+    ] {
+        let ask = |value: &Value| {
+            let variables = Variables::from_value(value!({ "n": (value.clone()) }));
+            schema.execute(Request::new(query).variables(variables))
+        };
+        for _ in 0..3 {
+            assert_eq!(ask(&good).await.errors, [], "{query}");
+            let errors = ask(&bad).await.errors;
+            assert_eq!(errors.len(), 1, "{query}");
+            assert!(
+                errors[0].message.starts_with("Invalid value for argument"),
+                "{query}: {errors:?}"
+            );
+        }
+    }
+}

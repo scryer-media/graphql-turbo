@@ -118,10 +118,12 @@ Changes made to that work since are listed in the sections below.
   field, an argument or a directive is looked up once for all of them.
 - An argument of a field that does not exist is no longer reported as an unknown
   argument of the field around it.
-- The limits on recursion depth, directives and aliases are checked before the
-  rules of validation, whose errors are not reported for a request that exceeds
-  one. Those on complexity and depth are checked last, after the values of the
-  variables. All of them are checked in `Extension::validation`, where the ones on recursion depth, directives and
+- The limits on recursion depth, directives, aliases, complexity and depth are
+  checked in this order, in one short walk, before the rules of validation and the
+  values of the variables. A request that exceeds one has that error and no
+  others, and costs little however large it is. A complexity that is computed from
+  variables is not checked if these are wrong. All limits are checked in
+  `Extension::validation`, where the ones on recursion depth, directives and
   aliases were part of `Extension::parse_query`: an extension that answers for
   validation answers for these too, and a document that an extension puts in the
   place of the parsed one is checked for them.
@@ -424,8 +426,15 @@ follows the specification now:
   if only one of the two is under a type condition, or if they are in the
   selections of two fields that are merged; and fields of different objects that
   return other scalars, enums, lists or nullabilities, such as `Int` and `Int!`.
-  A document whose selections are merged in millions of combinations is refused,
-  and so is one with thousands of operations that all use thousands of fragments.
+  One with thousands of operations that all use thousands of fragments is refused.
+- The fields of a fragment are compared with each other once, and not for each
+  selection set that spreads it: a document of 20 KB with 1,000 spreads of a
+  fragment of 1,000 fields takes about a hundredth of the time there. `limit_field_comparisons` of the
+  schema builders, 1,000,000 by default, is for documents that merge ever new
+  combinations of selections. The error has the code
+  `ErrorCode::TooManyFieldComparisons` and the `limit`.
+- The arguments of a document in the cache are only checked again if a variable is
+  null where that may not fit, or is part of the literal of a scalar.
 - Suggestions for the arguments of directives are not made with
   `SchemaBuilder::disable_suggestions`. There are at most five for a name.
 - A subscription has exactly one field at its root, counted after fragments. Two

@@ -15,7 +15,7 @@ use crate::{
     extensions::{ExtensionFactory, Extensions},
     registry::{MetaType, Registry},
     schema::{ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
-    validation::MAX_ERRORS,
+    validation::{MAX_COMPARISONS, MAX_ERRORS},
 };
 
 /// Dynamic schema builder
@@ -34,6 +34,7 @@ pub struct SchemaBuilder {
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
     max_errors: usize,
+    max_comparisons: usize,
     complexity: Option<usize>,
     depth: Option<usize>,
     error_mapper: Option<ErrorMapper>,
@@ -135,6 +136,19 @@ impl SchemaBuilder {
     #[must_use]
     pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
         self.max_errors = max_errors;
+        self
+    }
+
+    /// Set how much fields may be compared with each other. (default: 1,000,000)
+    ///
+    /// Fields with one name in the response have to be the same, also those of
+    /// different fragments. That takes a few steps for each selection, but there
+    /// are documents that merge ever new combinations of them. Validation refuses
+    /// what takes more steps than this, with the code
+    /// [`ErrorCode::TooManyFieldComparisons`](crate::ErrorCode::TooManyFieldComparisons).
+    #[must_use]
+    pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
+        self.max_comparisons = max_comparisons;
         self
     }
 
@@ -283,6 +297,7 @@ impl SchemaBuilder {
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
             max_errors: self.max_errors,
+            max_comparisons: self.max_comparisons,
             complexity: self.complexity,
             depth: self.depth,
             error_mapper: self.error_mapper,
@@ -313,6 +328,7 @@ pub struct SchemaInner {
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
     max_errors: usize,
+    max_comparisons: usize,
     complexity: Option<usize>,
     depth: Option<usize>,
     error_mapper: Option<ErrorMapper>,
@@ -337,6 +353,7 @@ impl Schema {
             max_directives: None,
             max_aliases: None,
             max_errors: MAX_ERRORS,
+            max_comparisons: MAX_COMPARISONS,
             complexity: None,
             depth: None,
             error_mapper: None,
@@ -471,6 +488,7 @@ impl Schema {
                     self.0.complexity,
                     self.0.depth,
                     self.0.max_errors,
+                    self.0.max_comparisons,
                     None,
                 )
                 .await
@@ -537,6 +555,7 @@ impl Schema {
                     schema.0.complexity,
                     schema.0.depth,
                     schema.0.max_errors,
+                    schema.0.max_comparisons,
                     None,
                 )
                 .await

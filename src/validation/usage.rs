@@ -183,6 +183,12 @@ impl<'a> Usage<'a> {
         self.positions.push(position);
     }
 
+    /// Whether a variable is in the literal of a scalar, or anywhere else that has
+    /// no type for it.
+    pub(crate) fn has_untyped_variables(&self) -> bool {
+        self.positions.len() < self.variables.len()
+    }
+
     fn ends(&self) -> Starts {
         Starts {
             spreads: self.spreads.len(),
