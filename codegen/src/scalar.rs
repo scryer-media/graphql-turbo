@@ -88,7 +88,7 @@ pub fn generate(
                     }
 
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                        registry.create_input_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |_| {
+                        registry.create_input_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |registry| {
                             #crate_name::registry::MetaType::scalar(
                                 #gql_typename,
                                 #desc,
