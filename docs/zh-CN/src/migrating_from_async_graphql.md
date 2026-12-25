@@ -874,6 +874,8 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 
 库产生的每个错误在 `extensions.code` 中都有错误码，例如 `GRAPHQL_PARSE_FAILED`、`GRAPHQL_VALIDATION_FAILED`、`BAD_USER_INPUT` 或 `QUERY_TOO_DEEP`。许多消息的文字与以前不同，其中来自请求的值会被截短。请匹配错误码，而不是消息。`ErrorCode` 列出了所有错误码。解析函数的错误保留你给出的错误码，没有时不会添加。
 
+`maximum` 等校验器的错误有[自己的错误码](input_value_validators.md#客户端得到什么)，例如 `VALUE_TOO_LARGE`，扩展中带有限制和实际值。无效的 `regex` 模式以前会拒绝所有值，现在是 `finish` 的错误。
+
 关闭内省时，查询模式的字段是错误码为 `INTROSPECTION_DISABLED` 的错误。以前它们是 `null`。
 
 ### 持久化查询

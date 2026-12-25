@@ -91,27 +91,27 @@ impl<'a> Usage<'a> {
     pub(crate) fn new(doc: &'a ExecutableDocument) -> Self {
         let fragments = doc.fragments.iter();
         let operations = doc.operations.iter();
-        let mut definitions = Vec::with_capacity(fragments.len() + 1);
-        definitions.extend(fragments.map(|(name, fragment)| Definition::Fragment(name, fragment)));
-        let count = definitions.len();
+        let count = fragments.len();
+        let unread = |definition| (definition, Starts::default());
+        let mut definitions = Vec::with_capacity(count + 1);
         definitions
-            .extend(operations.map(|(name, operation)| Definition::Operation(name, operation)));
-        definitions[..count].sort_by_key(Definition::pos);
-        definitions[count..].sort_by_key(Definition::pos);
+            .extend(fragments.map(|(name, fragment)| unread(Definition::Fragment(name, fragment))));
+        definitions.extend(
+            operations.map(|(name, operation)| unread(Definition::Operation(name, operation))),
+        );
+        definitions[..count].sort_by_key(|(definition, _)| definition.pos());
+        definitions[count..].sort_by_key(|(definition, _)| definition.pos());
 
         Self {
             fragments: definitions[..count]
                 .iter()
                 .enumerate()
-                .filter_map(|(index, definition)| match definition {
+                .filter_map(|(index, (definition, _))| match definition {
                     Definition::Fragment(name, _) => Some((name.as_str(), index)),
                     Definition::Operation(..) => None,
                 })
                 .collect(),
-            definitions: definitions
-                .into_iter()
-                .map(|definition| (definition, Starts::default()))
-                .collect(),
+            definitions,
             ..Self::default()
         }
     }

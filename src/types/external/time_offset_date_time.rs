@@ -2,9 +2,12 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::text_view;
 use crate::{
-    DateTimeError, Error, InputValueResult, ScalarType, Value,
+    DateTimeError, Error, InputValueResult, JsonWriter, ScalarType, Value,
     resolver_utils::{Returned, View},
-    types::native::{native_scalar, parse_as},
+    types::{
+        ShortScalar, ShortText,
+        native::{native_scalar, parse_as},
+    },
 };
 
 /// The RFC3339 text, for years that it has four digits for.
@@ -13,6 +16,16 @@ fn format(time: OffsetDateTime) -> Result<String, Error> {
         .ok_or("The time is out of range.")?
         .format(&Rfc3339)
         .map_err(Error::from)
+}
+
+/// The time itself, or why it has no text.
+fn view(time: OffsetDateTime) -> View<'static> {
+    match time.checked_to_offset(UtcOffset::UTC) {
+        Some(utc) if (0..10_000).contains(&utc.year()) => {
+            View::short(ShortScalar::OffsetDateTime(utc))
+        }
+        _ => text_view(format(time)),
+    }
 }
 
 native_scalar!(OffsetDateTime as crate::DateTime);
@@ -31,12 +44,40 @@ impl ScalarType for OffsetDateTime {
         Ok(Value::String(format(*self)?))
     }
 
+    fn write_json(&self, out: &mut JsonWriter) {
+        let mut text = ShortText::new();
+        let utc = self.checked_to_offset(UtcOffset::UTC);
+        let written = utc.and_then(|utc| {
+            text.year_month_day(
+                u32::try_from(utc.year()).ok()?,
+                u8::from(utc.month()).into(),
+                utc.day().into(),
+            );
+            text.push(b'T');
+            text.hour_minute_second(
+                utc.hour().into(),
+                utc.minute().into(),
+                utc.second().into(),
+                0,
+            );
+            if utc.nanosecond() > 0 {
+                text.shortest_fraction(utc.nanosecond());
+            }
+            text.push(b'Z');
+            text.as_str()
+        });
+        match written {
+            Some(text) => out.raw(text),
+            None => out.value(&self.to_value()),
+        }
+    }
+
     fn scalar_view(&self) -> View<'_> {
-        text_view(format(*self))
+        view(*self)
     }
 
     fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
-        Returned::view(text_view(format(self)))
+        Returned::view(view(self))
     }
 }
 
@@ -44,8 +85,8 @@ impl TryFrom<OffsetDateTime> for crate::DateTime {
     type Error = DateTimeError;
 
     fn try_from(value: OffsetDateTime) -> Result<Self, Self::Error> {
-        Self::from_unix(value.unix_timestamp(), value.nanosecond())?
-            .with_offset(value.offset().whole_seconds())
+        let offset = value.offset().whole_seconds();
+        Self::new(value.unix_timestamp(), value.nanosecond(), offset)
     }
 }
 
@@ -55,11 +96,11 @@ impl TryFrom<crate::DateTime> for OffsetDateTime {
     fn try_from(value: crate::DateTime) -> Result<Self, Self::Error> {
         let offset = UtcOffset::from_whole_seconds(value.offset_seconds())
             .map_err(|_| DateTimeError::Offset)?;
-        Self::from_unix_timestamp(value.unix_seconds())
-            .and_then(|time| time.replace_nanosecond(value.subsec_nanos()))
-            .ok()
-            .and_then(|time| time.checked_to_offset(offset))
-            .ok_or(DateTimeError::OutOfRange)
+        // In UTC it may be in a year that the type does not have.
+        Self::from_unix_timestamp(value.unix_seconds() + i64::from(value.offset_seconds()))
+            .and_then(|local| local.replace_nanosecond(value.subsec_nanos()))
+            .map(|local| local.replace_offset(offset))
+            .map_err(|_| DateTimeError::OutOfRange)
     }
 }
 

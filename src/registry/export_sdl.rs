@@ -983,6 +983,7 @@ extend schema @link(
                         inaccessible: false,
                         tags: vec![],
                         is_secret: false,
+                        pattern: None,
                         directive_invocations: vec![],
                     },
                 ),
@@ -998,6 +999,7 @@ extend schema @link(
                         inaccessible: false,
                         tags: vec![],
                         is_secret: false,
+                        pattern: None,
                         directive_invocations: vec![],
                     },
                 ),
@@ -1179,6 +1181,7 @@ schema {
                     inaccessible: false,
                     tags: vec![],
                     is_secret: false,
+                    pattern: None,
                     directive_invocations: invocations(&value.directives),
                 };
                 (text_of(&value.name), input)

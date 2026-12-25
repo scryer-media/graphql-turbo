@@ -203,6 +203,8 @@ pub struct MetaInputValue {
     pub tags: Vec<Text>,
     /// Indicate that an input object is secret
     pub is_secret: bool,
+    /// The pattern of its `regex` validator, which the check of the schema compiles
+    pub pattern: Option<Text>,
     /// Custom directive invocations
     pub directive_invocations: Vec<MetaDirectiveInvocation>,
 }
@@ -219,6 +221,7 @@ impl MetaInputValue {
             inaccessible: false,
             tags: Vec::new(),
             is_secret: false,
+            pattern: None,
             directive_invocations: Vec::new(),
         }
     }
@@ -1361,6 +1364,7 @@ impl Registry {
                     inaccessible: false,
                     tags: Default::default(),
                     is_secret: false,
+                    pattern: None,
                     directive_invocations: vec![]
                 });
                 args
@@ -1390,6 +1394,7 @@ impl Registry {
                     inaccessible: false,
                     tags: Default::default(),
                     is_secret: false,
+                    pattern: None,
                     directive_invocations: vec![]
                 });
                 args
@@ -1427,6 +1432,7 @@ impl Registry {
                         inaccessible: false,
                         tags: Default::default(),
                         is_secret: false,
+                        pattern: None,
                         directive_invocations: vec![],
                     },
                 );
@@ -1455,6 +1461,7 @@ impl Registry {
                         inaccessible: false,
                         tags: Default::default(),
                         is_secret: false,
+                        pattern: None,
                         directive_invocations: vec![],
                     },
                 );
@@ -2096,6 +2103,7 @@ impl Registry {
                                     inaccessible: false,
                                     tags: Default::default(),
                                     is_secret: false,
+                                    pattern: None,
                                     directive_invocations: vec![],
                                 },
                             );
@@ -2173,6 +2181,7 @@ impl Registry {
                                 inaccessible: false,
                                 tags: Default::default(),
                                 is_secret: false,
+                                pattern: None,
                                 directive_invocations: vec![],
                             },
                         );

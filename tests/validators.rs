@@ -8,6 +8,23 @@ use std::sync::Arc;
 use futures_util::{Stream, StreamExt};
 use graphql_turbo::*;
 
+/// The error of a validator with a limit. A length is one in bytes.
+fn limited(
+    code: ErrorCode,
+    actual: i32,
+    limit: i32,
+    message: &str,
+    pos: Option<Pos>,
+) -> ServerError {
+    let mut facts = ErrorExtensionValues::default();
+    facts.set("limit", limit);
+    facts.set("actual", actual);
+    if matches!(code, ErrorCode::ValueTooLong | ErrorCode::ValueTooShort) {
+        facts.set("unit", "BYTES");
+    }
+    ServerError::coded(code, message, pos).with_extensions(facts)
+}
+
 #[tokio::test]
 pub async fn test_all_validator() {
     struct Query;
@@ -129,8 +146,10 @@ pub async fn test_validator_on_object_field_args() {
             .into_result()
             .unwrap_err(),
         vec![
-            ServerError::coded(
-                ErrorCode::BadUserInput,
+            limited(
+                ErrorCode::ValueTooLarge,
+                11,
+                10,
                 r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#,
                 Some(Pos {
                     line: 1,
@@ -189,7 +208,7 @@ pub async fn test_validator_on_input_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "Int": the value is 11, must be less than or equal to 10 (occurred while parsing "MyInput")"#
+        vec![limited(ErrorCode::ValueTooLarge, 11, 10, r#"Failed to parse "Int": the value is 11, must be less than or equal to 10 (occurred while parsing "MyInput")"#
                 , Some(Pos {
                 line: 1,
                 column: 16
@@ -202,7 +221,7 @@ pub async fn test_validator_on_input_object_field() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "Int": the value is 20, must be less than or equal to 10 (occurred while parsing "MyInput")"#
+        vec![limited(ErrorCode::ValueTooLarge, 20, 10, r#"Failed to parse "Int": the value is 20, must be less than or equal to 10 (occurred while parsing "MyInput")"#
                 , Some(Pos {
                 line: 1,
                 column: 16
@@ -243,8 +262,10 @@ pub async fn test_validator_on_complex_object_field_args() {
             .into_result()
             .unwrap_err(),
         vec![
-            ServerError::coded(
-                ErrorCode::BadUserInput,
+            limited(
+                ErrorCode::ValueTooLarge,
+                11,
+                10,
                 r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#,
                 Some(Pos {
                     line: 1,
@@ -301,8 +322,10 @@ pub async fn test_validator_on_subscription_field_args() {
             .into_result()
             .unwrap_err(),
         vec![
-            ServerError::coded(
-                ErrorCode::BadUserInput,
+            limited(
+                ErrorCode::ValueTooLarge,
+                11,
+                10,
                 r#"Failed to parse "Int": the value is 11, must be less than or equal to 10"#,
                 Some(Pos {
                     line: 1,
@@ -673,8 +696,10 @@ pub async fn test_list_validator() {
             .into_result()
             .unwrap_err(),
         vec![
-            ServerError::coded(
-                ErrorCode::BadUserInput,
+            limited(
+                ErrorCode::ValueTooLarge,
+                4,
+                3,
                 r#"Failed to parse "Int": the value is 4, must be less than or equal to 3"#,
                 Some(Pos {
                     line: 1,
@@ -762,8 +787,10 @@ pub async fn test_validate_wrapper_types() {
             .into_result()
             .unwrap_err(),
         vec![
-            ServerError::coded(
-                ErrorCode::BadUserInput,
+            limited(
+                ErrorCode::ValueTooLarge,
+                20,
+                10,
                 r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#,
                 Some(Pos { line: 1, column: 7 })
             )
@@ -778,8 +805,10 @@ pub async fn test_validate_wrapper_types() {
             .into_result()
             .unwrap_err(),
         vec![
-            ServerError::coded(
-                ErrorCode::BadUserInput,
+            limited(
+                ErrorCode::ValueTooLarge,
+                20,
+                10,
                 r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#,
                 Some(Pos { line: 1, column: 7 })
             )
@@ -794,8 +823,10 @@ pub async fn test_validate_wrapper_types() {
             .into_result()
             .unwrap_err(),
         vec![
-            ServerError::coded(
-                ErrorCode::BadUserInput,
+            limited(
+                ErrorCode::ValueTooLarge,
+                20,
+                10,
                 r#"Failed to parse "Int": the value is 20, must be less than or equal to 10"#,
                 Some(Pos { line: 1, column: 7 })
             )
@@ -832,7 +863,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#, Some(Pos { column: 17, line: 1})).with_path(vec![PathSegment::Field("value".to_string())])]
+        vec![limited(ErrorCode::TooManyItems, 3, 2, r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#, Some(Pos { column: 17, line: 1})).with_path(vec![PathSegment::Field("value".to_string())])]
     );
 
     assert_eq!(
@@ -841,7 +872,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 17, line: 1})).with_path(vec![PathSegment::Field("value".to_string())])]
+        vec![limited(ErrorCode::ValueTooLong, 4, 3, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 17, line: 1})).with_path(vec![PathSegment::Field("value".to_string())])]
     );
 
     assert_eq!(
@@ -862,7 +893,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
+        vec![limited(ErrorCode::TooManyItems, 3, 2, r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
     );
 
     assert_eq!(
@@ -871,7 +902,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
+        vec![limited(ErrorCode::ValueTooLong, 4, 3, r#"Failed to parse "String": the string length is 4, must be less than or equal to 3"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
     );
 
     assert_eq!(
@@ -880,7 +911,7 @@ pub async fn test_list_both_max_items_and_max_length() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
+        vec![limited(ErrorCode::TooManyItems, 3, 2, r#"Failed to parse "[String!]": the value length is 3, must be less than or equal to 2"#, Some(Pos { column: 18, line: 1})).with_path(vec![PathSegment::Field("value2".to_string())])]
     );
 
     assert_eq!(
@@ -952,7 +983,7 @@ pub async fn test_issue_1164() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "String": the string length is 3, must be greater than or equal to 6"#, Some(Pos { column: 12, line: 1})).with_path(vec![PathSegment::Field("a".to_string())])]
+        vec![limited(ErrorCode::ValueTooShort, 3, 6, r#"Failed to parse "String": the string length is 3, must be greater than or equal to 6"#, Some(Pos { column: 12, line: 1})).with_path(vec![PathSegment::Field("a".to_string())])]
     );
 
     assert_eq!(
@@ -961,7 +992,7 @@ pub async fn test_issue_1164() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "String": the string length is 18, must be less than or equal to 16"#, Some(Pos { column: 12, line: 1})).with_path(vec![PathSegment::Field("a".to_string())])]
+        vec![limited(ErrorCode::ValueTooLong, 18, 16, r#"Failed to parse "String": the string length is 18, must be less than or equal to 16"#, Some(Pos { column: 12, line: 1})).with_path(vec![PathSegment::Field("a".to_string())])]
     );
 
     assert_eq!(
@@ -984,47 +1015,276 @@ pub async fn test_issue_1164() {
     );
 }
 
+/// The extensions of the first error.
+async fn facts<Q: ObjectType + 'static>(
+    schema: &Schema<Q, EmptyMutation, EmptySubscription>,
+    query: &str,
+) -> Value {
+    let errors = schema.execute(query).await.errors;
+    assert_eq!(errors.len(), 1, "{query}: {errors:?}");
+    let error = to_value(&errors[0]).unwrap();
+    let Value::Object(mut error) = error else {
+        panic!("an error is an object");
+    };
+    error.swap_remove("extensions").unwrap_or_default()
+}
+
 #[tokio::test]
-pub async fn test_numbers_are_checked_as_they_are() {
+pub async fn errors_have_a_code_the_limit_and_the_actual_value() {
     struct Query;
 
     #[Object]
     impl Query {
-        async fn most(&self, #[graphql(validator(maximum = 10))] n: f64) -> f64 {
-            n
+        async fn number(
+            &self,
+            #[graphql(validator(minimum = -5, maximum = 10))] n: Option<i64>,
+            #[graphql(validator(maximum = 1))] float: Option<f64>,
+            #[graphql(validator(multiple_of = 3))] three: Option<i32>,
+        ) -> bool {
+            n.is_some() || float.is_some() || three.is_some()
         }
 
-        async fn least(&self, #[graphql(validator(minimum = 0.5))] n: i32) -> i32 {
-            n
+        async fn text(
+            &self,
+            #[graphql(validator(min_length = 2, max_length = 4))] bytes: Option<String>,
+            #[graphql(validator(chars_min_length = 2, chars_max_length = 4))] chars: Option<String>,
+        ) -> bool {
+            bytes.is_some() || chars.is_some()
         }
 
-        async fn step(&self, #[graphql(validator(multiple_of = 5))] n: f64) -> f64 {
-            n
+        async fn list(
+            &self,
+            #[graphql(validator(min_items = 1, max_items = 2, list, maximum = 9))] items: Vec<i32>,
+        ) -> bool {
+            items.is_empty()
         }
     }
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
-    for (query, message) in [
-        ("{ most(n: 10) }", None),
+    for (query, expected) in [
         (
-            "{ most(n: 10.9) }",
-            Some("the value is 10.9, must be less than or equal to 10"),
+            "{ number(n: 11) }",
+            value!({ "limit": 10, "actual": 11, "code": "VALUE_TOO_LARGE" }),
         ),
-        ("{ least(n: 1) }", None),
         (
-            "{ least(n: 0) }",
-            Some("the value is 0, must be greater than or equal to 0.5"),
+            "{ number(n: -6) }",
+            value!({ "limit": -5, "actual": -6, "code": "VALUE_TOO_SMALL" }),
         ),
-        ("{ step(n: 10.0) }", None),
         (
-            "{ step(n: 10.5) }",
-            Some("the value must be a multiple of 5."),
+            "{ number(float: 1.5) }",
+            value!({ "limit": 1, "actual": 1.5, "code": "VALUE_TOO_LARGE" }),
+        ),
+        (
+            "{ number(three: 4) }",
+            value!({ "limit": 3, "actual": 4, "code": "VALUE_NOT_MULTIPLE" }),
+        ),
+        (
+            "{ text(bytes: \"ééé\") }",
+            value!({ "limit": 4, "actual": 6, "unit": "BYTES", "code": "VALUE_TOO_LONG" }),
+        ),
+        (
+            "{ text(bytes: \"a\") }",
+            value!({ "limit": 2, "actual": 1, "unit": "BYTES", "code": "VALUE_TOO_SHORT" }),
+        ),
+        (
+            "{ text(chars: \"ééééé\") }",
+            value!({ "limit": 4, "actual": 5, "unit": "CHARACTERS", "code": "VALUE_TOO_LONG" }),
+        ),
+        (
+            "{ text(chars: \"é\") }",
+            value!({ "limit": 2, "actual": 1, "unit": "CHARACTERS", "code": "VALUE_TOO_SHORT" }),
+        ),
+        (
+            "{ list(items: [1, 2, 3]) }",
+            value!({ "limit": 2, "actual": 3, "code": "TOO_MANY_ITEMS" }),
+        ),
+        (
+            "{ list(items: []) }",
+            value!({ "limit": 1, "actual": 0, "code": "TOO_FEW_ITEMS" }),
+        ),
+        (
+            "{ list(items: [1, 10]) }",
+            value!({ "limit": 9, "actual": 10, "code": "VALUE_TOO_LARGE" }),
         ),
     ] {
-        let errors = schema.execute(query).await.errors;
-        assert_eq!(errors.is_empty(), message.is_none(), "{query}: {errors:?}");
-        for error in errors {
-            assert!(error.message.ends_with(message.unwrap()), "{error:?}");
+        assert_eq!(facts(&schema, query).await, expected, "{query}");
+    }
+    for query in [
+        "{ number(n: 10, float: 1, three: 3) }",
+        "{ number(n: -5) }",
+        "{ text(bytes: \"éé\", chars: \"éééé\") }",
+        "{ list(items: [1, 9]) }",
+    ] {
+        assert_eq!(schema.execute(query).await.errors, [], "{query}");
+    }
+}
+
+#[cfg(feature = "regex")]
+mod patterns {
+    use graphql_turbo::{registry::SchemaError, validators::PatternErrorKind};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_part_of_the_value_is_enough_and_the_error_has_the_pattern() {
+        #[derive(InputObject)]
+        struct Input {
+            #[graphql(validator(regex = "[0-9]+"))]
+            digits: String,
         }
+
+        struct Query;
+
+        #[Object]
+        impl Query {
+            async fn input(&self, input: Input) -> String {
+                input.digits
+            }
+        }
+
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+        let query = r#"{ input(input: { digits: "abc123xyz" }) }"#;
+        assert_eq!(schema.execute(query).await.errors, []);
+        assert_eq!(
+            facts(&schema, r#"{ input(input: { digits: "abc" }) }"#).await,
+            value!({ "pattern": "[0-9]+", "code": "VALUE_PATTERN_MISMATCH" })
+        );
+    }
+
+    /// Where the pattern is, and at which byte it is wrong.
+    fn refused<Q: ObjectType + 'static, S: SubscriptionType + 'static>(
+        query: Q,
+        subscription: S,
+    ) -> (String, String, Option<usize>) {
+        match Schema::new(query, EmptyMutation, subscription).map(drop) {
+            Err(SchemaError::InvalidPattern { at, pattern, error }) => {
+                assert_eq!(error.kind, PatternErrorKind::Syntax);
+                (at, pattern, error.offset)
+            }
+            other => panic!("the pattern is not valid: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_wrong_one_is_an_error_of_the_schema() {
+        #[derive(InputObject)]
+        struct Input {
+            #[graphql(validator(regex = "ab["))]
+            text: String,
+        }
+
+        // It has no static table.
+        #[derive(InputObject)]
+        struct Generic<T: InputType> {
+            #[graphql(validator(regex = "a)"))]
+            text: String,
+            other: T,
+        }
+
+        #[derive(OneofObject)]
+        enum Either {
+            #[graphql(validator(regex = "a{2,1}"))]
+            Text(String),
+            Number(i32),
+        }
+
+        struct Plain;
+
+        #[Object]
+        impl Plain {
+            async fn field(&self) -> bool {
+                true
+            }
+        }
+
+        struct OfArgument;
+
+        #[Object]
+        impl OfArgument {
+            async fn field(&self, #[graphql(validator(regex = "("))] text: String) -> String {
+                text
+            }
+        }
+
+        struct OfList;
+
+        #[Object]
+        impl OfList {
+            async fn field(
+                &self,
+                #[graphql(validator(list, regex = "x("))] texts: Vec<String>,
+            ) -> usize {
+                texts.len()
+            }
+        }
+
+        struct OfInput;
+
+        #[Object]
+        impl OfInput {
+            async fn field(&self, input: Input) -> String {
+                input.text
+            }
+        }
+
+        struct OfGeneric;
+
+        #[Object]
+        impl OfGeneric {
+            async fn field(&self, input: Generic<i32>) -> String {
+                input.text
+            }
+        }
+
+        struct OfEither;
+
+        #[Object]
+        impl OfEither {
+            async fn field(&self, input: Either) -> bool {
+                matches!(input, Either::Text(_))
+            }
+        }
+
+        struct Updates;
+
+        #[Subscription]
+        impl Updates {
+            async fn field(
+                &self,
+                #[graphql(validator(regex = "+"))] text: String,
+            ) -> impl Stream<Item = String> {
+                futures_util::stream::iter(vec![text])
+            }
+        }
+
+        let error = |at: &str, pattern: &str, offset| (at.to_owned(), pattern.to_owned(), offset);
+        let none = EmptySubscription;
+        assert_eq!(
+            refused(OfArgument, none),
+            error("OfArgument.field(text:)", "(", Some(0))
+        );
+        assert_eq!(
+            refused(OfList, none),
+            error("OfList.field(texts:)", "x(", Some(1))
+        );
+        assert_eq!(refused(OfInput, none), error("Input.text", "ab[", Some(2)));
+        assert_eq!(refused(OfGeneric, none).1, "a)");
+        assert_eq!(
+            refused(OfEither, none),
+            error("Either.text", "a{2,1}", Some(1))
+        );
+        assert_eq!(
+            refused(Plain, Updates),
+            error("Updates.field(text:)", "+", Some(0))
+        );
+
+        let message = Schema::new(OfArgument, EmptyMutation, none)
+            .map(drop)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            r#"The pattern '(' of "OfArgument.field(text:)" is not valid at byte 0: unclosed group"#
+        );
     }
 }

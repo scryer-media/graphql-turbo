@@ -70,6 +70,7 @@ impl InputValue {
             inaccessible: self.inaccessible,
             tags: self.tags.clone(),
             is_secret: false,
+            pattern: None,
             directive_invocations: to_meta_directive_invocation(self.directives.clone()),
         }
     }

@@ -130,6 +130,7 @@ impl InputObject {
                     inaccessible: self.inaccessible,
                     tags: self.tags.clone(),
                     is_secret: false,
+                    pattern: None,
                     directive_invocations: to_meta_directive_invocation(field.directives.clone()),
                 },
             );

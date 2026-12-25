@@ -4,14 +4,14 @@
 
 - **maximum=N** the number cannot be greater than `N`.
 - **minimum=N** the number cannot be less than `N`.
-- **multiple_of=N** the number must be a multiple of `N`.
+- **multiple_of=N** the number must be a multiple of `N`, and not 0.
 - **max_items=N** the length of the list cannot be greater than `N`.
 - **min_items=N** the length of the list cannot be less than `N`.
-- **max_length=N** the length of the string cannot be greater than `N`.
-- **min_length=N** the length of the string cannot be less than `N`.
+- **max_length=N** the length of the string, in bytes of UTF-8, cannot be greater than `N`.
+- **min_length=N** the length of the string, in bytes of UTF-8, cannot be less than `N`.
 - **chars_max_length=N** the count of the unicode chars cannot be greater than `N`.
 - **chars_min_length=N** the count of the unicode chars cannot be less than `N`.
-- **regex=RE** is match for the regex. It needs the `regex` feature, which is off by default.
+- **regex=RE** a part of the string must match `RE`. For all of it, begin the pattern with `^` and end it with `$`. It needs the `regex` feature, which is off by default.
 - **custom=EXPR** the validator of your own that `EXPR` makes, [as below](#custom-validator).
 
 For an email address, a URL, an IP address or a UUID, use a type that only holds valid ones: `EmailAddress` of `graphql-turbo-extras`, `url::Url`, `std::net::IpAddr` or `uuid::Uuid`.
@@ -48,6 +48,30 @@ impl Query {
     }
 }
 ```
+
+## What a client gets
+
+The error of a validator has a code, and the facts it is about in its extensions:
+
+| Validator | `code` | Extensions |
+| --- | --- | --- |
+| `maximum` | `VALUE_TOO_LARGE` | `limit`, `actual` |
+| `minimum` | `VALUE_TOO_SMALL` | `limit`, `actual` |
+| `multiple_of` | `VALUE_NOT_MULTIPLE` | `limit`, `actual` |
+| `max_length`, `chars_max_length` | `VALUE_TOO_LONG` | `limit`, `actual`, `unit` |
+| `min_length`, `chars_min_length` | `VALUE_TOO_SHORT` | `limit`, `actual`, `unit` |
+| `max_items` | `TOO_MANY_ITEMS` | `limit`, `actual` |
+| `min_items` | `TOO_FEW_ITEMS` | `limit`, `actual` |
+| `regex` | `VALUE_PATTERN_MISMATCH` | `pattern` |
+| `custom` | `BAD_USER_INPUT` | those you set |
+
+The `unit` is `BYTES` or `CHARACTERS`.
+
+## Mistakes in a validator
+
+A validator that can refuse nothing, or everything, is an error of the macro: `min_length = 5, max_length = 3`, `multiple_of = 0`, or `list` with no validator for the items. So is one for a type it cannot check. For `minimum`, `maximum` and `multiple_of` on a scalar of your own, implement `validators::Number`.
+
+A pattern that is not a regular expression is a `SchemaError::InvalidPattern` when the schema is built. It names the argument and the place in the pattern.
 
 ## Custom validator
 

@@ -144,7 +144,8 @@ impl DateTime {
         Self::new(self.seconds, self.nanos, seconds)
     }
 
-    fn new(seconds: i64, nanos: u32, offset: i32) -> Result<Self, DateTimeError> {
+    /// Only where the offset puts it does the year have to be one of 0000 to 9999.
+    pub(super) fn new(seconds: i64, nanos: u32, offset: i32) -> Result<Self, DateTimeError> {
         if nanos >= 1_000_000_000 {
             return Err(DateTimeError::Nanoseconds);
         }

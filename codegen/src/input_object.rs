@@ -162,6 +162,7 @@ fn expand(
             inaccessible: field.inaccessible,
             tags: &field.tags,
             secret: field.secret,
+            pattern: crate::validators::pattern(&field.validator),
         };
         if tabled && !field.directives.is_empty() {
             return Ok(None);

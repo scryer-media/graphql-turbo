@@ -98,9 +98,9 @@ impl ShortText {
         self.offset_seconds(offset.local_minus_utc());
     }
 
-    /// The offset from UTC, to the nearest minute.
+    /// The offset from UTC, of whole minutes.
     pub(crate) fn offset_seconds(&mut self, seconds: i32) {
-        let minutes = (seconds.unsigned_abs() + 30) / 60;
+        let minutes = seconds.unsigned_abs() / 60;
         let sign = if seconds < 0 { b'-' } else { b'+' };
         let ([a, b], [c, d]) = (digits(minutes / 60), digits(minutes % 60));
         self.put([sign, a, b, b':', c, d]);
@@ -111,6 +111,21 @@ impl ShortText {
             self.number(value / 10);
         }
         self.push(b'0' + (value % 10) as u8);
+    }
+
+    /// A point and the digits up to the last that is not zero, one at least.
+    #[cfg(feature = "time")]
+    pub(crate) fn shortest_fraction(&mut self, nanos: u32) {
+        self.push(b'.');
+        let (mut rest, mut unit) = (nanos, 100_000_000);
+        loop {
+            self.push(b'0' + (rest / unit % 10) as u8);
+            rest %= unit;
+            if rest == 0 {
+                break;
+            }
+            unit /= 10;
+        }
     }
 
     fn thousands(&mut self, value: u32) {

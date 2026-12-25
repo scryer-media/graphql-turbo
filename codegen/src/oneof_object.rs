@@ -116,6 +116,7 @@ fn expand(
                 inaccessible: variant.inaccessible,
                 tags: &variant.tags,
                 secret: variant.secret,
+                pattern: crate::validators::pattern(&variant.validator),
             };
             let option_ty: Type = syn::parse_quote!(::std::option::Option<#ty>);
             if tabled && !variant.directives.is_empty() {

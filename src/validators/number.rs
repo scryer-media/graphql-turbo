@@ -1,130 +1,213 @@
-use std::{
-    cmp::Ordering,
-    fmt::{self, Display},
-};
+use std::{cmp::Ordering, fmt::Display, num::NonZero};
 
-/// A number that `minimum`, `maximum` and `multiple_of` can check.
-///
-/// It is compared as it is, without a conversion that could change it.
-pub trait Number: Display {
-    /// How this number compares to `limit`. There is no answer for a number or a
-    /// limit that is not a number.
-    fn compare(&self, limit: Limit) -> Option<Ordering>;
+use super::refuse;
+use crate::{ErrorCode, InputType, InputValueError, Value, error::InputErrorParts};
 
-    /// Whether this number is `step` times an integer other than zero.
-    fn multiple_of(&self, step: Limit) -> bool;
-}
-
-/// What a number is checked against.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Limit {
+/// A number as the validators compare it. No integer or float that
+/// [`Number`] is implemented for loses anything in it.
+#[derive(Debug, Clone, Copy)]
+pub enum Num {
     /// An integer.
-    Int(i64),
-    /// A number with a fraction.
+    Int(i128),
+    /// A number that may have a fraction.
     Float(f64),
 }
 
-impl Display for Limit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Int(n) => n.fmt(f),
-            Self::Float(n) => n.fmt(f),
-        }
-    }
+/// A type that `minimum`, `maximum` and `multiple_of` can check.
+///
+/// Implement it for a scalar of your own to use them on it.
+#[diagnostic::on_unimplemented(
+    message = "the validators `minimum`, `maximum` and `multiple_of` check numbers, and `{Self}` is not one",
+    label = "not a number",
+    note = "implement `graphql_turbo::validators::Number` for it, or use `validator(custom = ...)`"
+)]
+pub trait Number: Display {
+    /// The value.
+    fn number(&self) -> Num;
 }
 
-macro_rules! limits {
-    ($($variant:ident: $($ty:ty)*;)*) => {
-        $($(impl From<$ty> for Limit {
-            fn from(n: $ty) -> Self {
-                Self::$variant(n.into())
-            }
-        })*)*
-    };
-}
-
-limits! {
-    Int: i8 i16 i32 i64 u8 u16 u32;
-    Float: f32 f64;
-}
-
-fn compare_int(n: i128, limit: Limit) -> Option<Ordering> {
-    match limit {
-        Limit::Int(limit) => Some(n.cmp(&limit.into())),
-        Limit::Float(limit) => compare_float(limit, n).map(Ordering::reverse),
-    }
-}
-
-/// `n` as a float could be another number, so this compares the integer part of
-/// the float, and then what is left of it.
-fn compare_float(float: f64, n: i128) -> Option<Ordering> {
-    // The conversion gives the nearest `i128` for a float that is out of range,
-    // and there are floats that are exactly the least one.
-    let whole = float.trunc() as i128;
-    match whole.cmp(&n) {
-        _ if float.is_nan() => None,
-        // The greatest `i128` is not a float.
-        Ordering::Equal if whole == i128::MAX => Some(Ordering::Greater),
-        Ordering::Equal if float < i128::MIN as f64 => Some(Ordering::Less),
-        Ordering::Equal => float.fract().partial_cmp(&0.0),
-        other => Some(other),
-    }
-}
-
-macro_rules! integers {
-    ($($ty:ty)*) => {
-        $(impl Number for $ty {
-            fn compare(&self, limit: Limit) -> Option<Ordering> {
-                match i128::try_from(*self) {
-                    Ok(n) => compare_int(n, limit),
-                    // Only a `u128` does not fit.
-                    Err(_) => match limit {
-                        Limit::Float(limit) => (*self as f64).partial_cmp(&limit),
-                        Limit::Int(_) => Some(Ordering::Greater),
-                    },
+macro_rules! numbers {
+    ($($ty:ident)*) => {
+        $(
+            impl Number for $ty {
+                fn number(&self) -> Num {
+                    // `isize` and `usize` have no `From`, and at most 64 bits.
+                    Num::Int(*self as i128)
                 }
             }
 
-            fn multiple_of(&self, step: Limit) -> bool {
-                match (step, i128::try_from(*self)) {
-                    (Limit::Int(step), Ok(n)) => {
-                        n != 0 && n.checked_rem(i128::from(step).abs()) == Some(0)
-                    }
-                    _ => (*self as f64).multiple_of(step),
+            impl Number for NonZero<$ty> {
+                fn number(&self) -> Num {
+                    self.get().number()
                 }
             }
-        })*
+        )*
     };
 }
 
-integers!(i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize);
+numbers!(i8 i16 i32 i64 isize u8 u16 u32 u64 usize);
 
-impl Number for f64 {
-    fn compare(&self, limit: Limit) -> Option<Ordering> {
-        match limit {
-            Limit::Int(limit) => compare_float(*self, limit.into()),
-            Limit::Float(limit) => self.partial_cmp(&limit),
-        }
-    }
-
-    fn multiple_of(&self, step: Limit) -> bool {
-        let step = match step {
-            Limit::Int(step) => step as f64,
-            Limit::Float(step) => step,
-        };
-        // The rest is not a number if the step is zero.
-        *self != 0.0 && *self % step == 0.0
+impl Number for crate::Long {
+    fn number(&self) -> Num {
+        self.0.number()
     }
 }
 
 impl Number for f32 {
-    fn compare(&self, limit: Limit) -> Option<Ordering> {
-        f64::from(*self).compare(limit)
+    fn number(&self) -> Num {
+        Num::Float(f64::from(*self))
+    }
+}
+
+impl Number for f64 {
+    fn number(&self) -> Num {
+        Num::Float(*self)
+    }
+}
+
+impl Num {
+    /// How it compares with `other`. Nothing is rounded for it. `None` if one of
+    /// them is not a number.
+    fn compare(self, other: Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => Some(a.cmp(&b)),
+            (Self::Float(a), Self::Float(b)) => a.partial_cmp(&b),
+            (Self::Int(a), Self::Float(b)) => compare_int(a, b),
+            (Self::Float(a), Self::Int(b)) => compare_int(b, a).map(Ordering::reverse),
+        }
     }
 
-    fn multiple_of(&self, step: Limit) -> bool {
-        f64::from(*self).multiple_of(step)
+    fn is_zero(self) -> bool {
+        match self {
+            Self::Int(value) => value == 0,
+            Self::Float(value) => value == 0.0,
+        }
     }
+
+    fn is_multiple_of(self, of: Self) -> bool {
+        match (self, of) {
+            (Self::Int(value), Self::Int(of)) => value.checked_rem(of) == Some(0),
+            (value, of) => value.float() % of.float() == 0.0,
+        }
+    }
+
+    fn float(self) -> f64 {
+        match self {
+            Self::Int(value) => value as f64,
+            Self::Float(value) => value,
+        }
+    }
+
+    fn value(self) -> Value {
+        match self {
+            Self::Int(value) => i64::try_from(value)
+                .map(Value::from)
+                .or_else(|_| u64::try_from(value).map(Value::from))
+                .unwrap_or_else(|_| float(value as f64)),
+            Self::Float(value) => float(value),
+        }
+    }
+}
+
+/// `null` for what is not finite, which JSON has no number for.
+fn float(value: f64) -> Value {
+    crate::Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+fn compare_int(a: i128, b: f64) -> Option<Ordering> {
+    // 2^127, the first number that `i128` does not have.
+    const END: f64 = -(i128::MIN as f64);
+    if b.is_nan() {
+        None
+    } else if b >= END {
+        Some(Ordering::Less)
+    } else if b < -END {
+        Some(Ordering::Greater)
+    } else {
+        // Without its fraction it is an integer that `i128` has.
+        let whole = b.trunc();
+        let fraction = 0.0_f64.partial_cmp(&(b - whole))?;
+        Some(a.cmp(&(whole as i128)).then(fraction))
+    }
+}
+
+/// Which side of its limit a number has to be on.
+#[derive(Clone, Copy)]
+enum Side {
+    AtMost,
+    AtLeast,
+}
+
+fn check_side(
+    value: &dyn Number,
+    side: Side,
+    limit: &dyn Number,
+    type_name: super::TypeName,
+) -> Result<(), Box<InputErrorParts>> {
+    let (number, bound) = (value.number(), limit.number());
+    let (wrong, code, words) = match side {
+        Side::AtMost => (Ordering::Greater, ErrorCode::ValueTooLarge, "less"),
+        Side::AtLeast => (Ordering::Less, ErrorCode::ValueTooSmall, "greater"),
+    };
+    match number.compare(bound) {
+        Some(order) if order != wrong => Ok(()),
+        _ => Err(refuse(
+            type_name,
+            code,
+            &format_args!("the value is {value}, must be {words} than or equal to {limit}"),
+            [("limit", bound.value()), ("actual", number.value())],
+        )),
+    }
+}
+
+fn check_multiple(
+    value: &dyn Number,
+    of: &dyn Number,
+    type_name: super::TypeName,
+) -> Result<(), Box<InputErrorParts>> {
+    let (number, limit) = (value.number(), of.number());
+    if !number.is_zero() && number.is_multiple_of(limit) {
+        return Ok(());
+    }
+    Err(refuse(
+        type_name,
+        ErrorCode::ValueNotMultiple,
+        &format_args!("the value is {value}, must be a multiple of {of} and not 0"),
+        [("limit", limit.value()), ("actual", number.value())],
+    ))
+}
+
+/// Checks that a number is not greater than `n`.
+///
+/// # Errors
+///
+/// [`ErrorCode::ValueTooLarge`] if it is, or is not a number.
+pub fn maximum<T: Number + InputType>(value: &T, n: impl Number) -> Result<(), InputValueError<T>> {
+    check_side(value, Side::AtMost, &n, T::type_name).map_err(InputValueError::from_parts)
+}
+
+/// Checks that a number is not less than `n`.
+///
+/// # Errors
+///
+/// [`ErrorCode::ValueTooSmall`] if it is, or is not a number.
+pub fn minimum<T: Number + InputType>(value: &T, n: impl Number) -> Result<(), InputValueError<T>> {
+    check_side(value, Side::AtLeast, &n, T::type_name).map_err(InputValueError::from_parts)
+}
+
+/// Checks that a number is a multiple of `n`, and not 0.
+///
+/// With a fraction in one of them it is the remainder of the two binary numbers
+/// that has to be 0, and 0.3 is no multiple of 0.1 then.
+///
+/// # Errors
+///
+/// [`ErrorCode::ValueNotMultiple`] if it is not. Nothing is a multiple of 0.
+pub fn multiple_of<T: Number + InputType>(
+    value: &T,
+    n: impl Number,
+) -> Result<(), InputValueError<T>> {
+    check_multiple(value, &n, T::type_name).map_err(InputValueError::from_parts)
 }
 
 #[cfg(test)]
@@ -132,65 +215,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compares_without_loss() {
-        use Ordering::{Equal, Greater, Less};
-
-        let int = Limit::Int;
-        let float = Limit::Float;
-        for (order, expected) in [
-            (u64::MAX.compare(int(10)), Greater),
-            (u128::MAX.compare(int(10)), Greater),
-            (u128::MAX.compare(float(1e10)), Greater),
-            (i128::MIN.compare(int(i64::MIN)), Less),
-            (10.9.compare(int(10)), Greater),
-            ((-10.9).compare(int(-10)), Less),
-            (10.0.compare(int(10)), Equal),
-            (0.5f32.compare(int(0)), Greater),
-            (10i32.compare(float(10.5)), Less),
-            ((-10i32).compare(float(-10.5)), Greater),
-            (11u8.compare(float(10.5)), Greater),
-            // The next number up is not a float.
-            (
-                9_007_199_254_740_993i64.compare(float(9_007_199_254_740_992.0)),
-                Greater,
-            ),
-            (i64::MAX.compare(float(i64::MAX as f64)), Less),
-            (i128::MAX.compare(float(2f64.powi(127))), Less),
-            (i128::MIN.compare(float(-(2f64.powi(127)))), Equal),
-            (i128::MAX.compare(float(f64::INFINITY)), Less),
-            (i128::MIN.compare(float(f64::NEG_INFINITY)), Greater),
-            (f64::INFINITY.compare(int(i64::MAX)), Greater),
-            (f64::NEG_INFINITY.compare(int(i64::MIN)), Less),
-            (i128::MIN.compare(float(-(2f64.powi(128)))), Greater),
-        ] {
-            assert_eq!(order, Some(expected));
-        }
-        assert_eq!(f64::NAN.compare(int(0)), None);
-        assert_eq!(0.0.compare(float(f64::NAN)), None);
-        assert_eq!(0i32.compare(float(f64::NAN)), None);
+    fn integers() {
+        assert!(maximum(&5, 5_i64).is_ok());
+        assert!(maximum(&6, 5_i64).is_err());
+        assert!(minimum(&5, 5_i64).is_ok());
+        assert!(minimum(&4, 5_i64).is_err());
+        assert!(minimum(&-4, -5_i64).is_ok());
+        assert!(multiple_of(&15, 5_i64).is_ok());
+        assert!(multiple_of(&-15, 5_i64).is_ok());
+        assert!(multiple_of(&14, 5_i64).is_err());
+        assert!(multiple_of(&0, 5_i64).is_err());
     }
 
     #[test]
-    fn multiples() {
-        let int = Limit::Int;
-        let float = Limit::Float;
-        assert!(6i32.multiple_of(int(3)));
-        assert!(6i32.multiple_of(int(-3)));
-        assert!(6i32.multiple_of(float(1.5)));
-        assert!(4.5.multiple_of(float(1.5)));
-        assert!((u64::MAX - 5).multiple_of(int(10)));
-        for none in [
-            0i32.multiple_of(int(3)),
-            5i32.multiple_of(int(3)),
-            10.5.multiple_of(int(5)),
-            // This has no multiples, and is no reason to panic.
-            5i32.multiple_of(int(0)),
-            5.0.multiple_of(int(0)),
-            f64::NAN.multiple_of(int(1)),
-            f64::INFINITY.multiple_of(int(1)),
-        ] {
-            assert!(!none);
-        }
-        assert!(i128::MIN.multiple_of(int(-1)));
+    fn a_fraction_is_not_cut_off() {
+        assert!(maximum(&1.9_f64, 1_i64).is_err());
+        assert!(maximum(&1.0_f64, 1_i64).is_ok());
+        assert!(minimum(&-1.9_f64, -1_i64).is_err());
+        assert!(minimum(&2, 1.5_f64).is_ok());
+        assert!(minimum(&1, 1.5_f64).is_err());
+        assert!(maximum(&-1, -1.5_f64).is_err());
+        assert!(maximum(&-2, -1.5_f64).is_ok());
+        assert!(multiple_of(&4.5_f64, 2_i64).is_err());
+        assert!(multiple_of(&4.0_f64, 2_i64).is_ok());
+        assert!(multiple_of(&4.5_f64, 1.5_f64).is_ok());
+    }
+
+    #[test]
+    fn large_numbers_keep_their_sign_and_digits() {
+        assert!(maximum(&u64::MAX, 10_i64).is_err());
+        assert!(minimum(&u64::MAX, 10_i64).is_ok());
+        assert!(maximum(&1e300_f64, i64::MAX).is_err());
+        assert!(minimum(&-1e300_f64, i64::MIN).is_err());
+        assert!(maximum(&i64::MAX, 1e300_f64).is_ok());
+        // 2^53 + 1, which `f64` does not have.
+        assert!(maximum(&9_007_199_254_740_993_i64, 9_007_199_254_740_992.0_f64).is_err());
+    }
+
+    #[test]
+    fn what_is_no_number_is_refused() {
+        assert!(maximum(&f64::NAN, 5_i64).is_err());
+        assert!(minimum(&f64::NAN, 5_i64).is_err());
+        assert!(minimum(&f64::NAN, 5.0_f64).is_err());
+        assert!(multiple_of(&f64::NAN, 5_i64).is_err());
+        assert!(maximum(&f64::INFINITY, 5_i64).is_err());
+        assert!(minimum(&f64::NEG_INFINITY, 5_i64).is_err());
+    }
+
+    #[test]
+    fn nothing_is_a_multiple_of_zero() {
+        assert!(multiple_of(&5, 0_i64).is_err());
+        assert!(multiple_of(&5.0_f64, 0.0_f64).is_err());
+        assert!(multiple_of(&5, 0.0_f64).is_err());
+    }
+
+    #[test]
+    fn numbers_that_are_not_zero() {
+        let five = NonZero::new(5_i32).expect("5 is not 0");
+        assert!(maximum(&five, 5_i64).is_ok());
+        assert!(maximum(&five, 4_i64).is_err());
     }
 }

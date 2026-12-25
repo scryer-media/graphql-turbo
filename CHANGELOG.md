@@ -176,10 +176,8 @@ What a crate that implements the traits of the library itself has to change:
 - `tempfile` needs no `blocking` any more, which brought ten other crates. Files are
   written and read on the threads that tokio has for this. Outside of a tokio
   runtime, `UploadValue::into_async_read` reads in the task that polls it.
-- `num-traits` is only built with `string_number`. A number type of your own needs
-  the trait `validators::Number` in place of `num_traits::AsPrimitive` for the
-  validators `minimum`, `maximum` and `multiple_of`.
 - The `regex` validator needs the `regex` feature, which is off by default.
+- `num-traits` is only built with the feature `string_number`.
 - `dynamic-schema` and `graphiql` are off by default.
 - Uploads need the new `multipart` feature, which is off by default. `tempfile`
   turns it on and is off by default as well. Without it a multipart request is
@@ -248,6 +246,14 @@ What a crate that implements the traits of the library itself has to change:
 - `View::value` and `Returned::value` are no longer `const fn`.
 - Strings of less than 16 bytes and numbers of up to three digits are written with
   fewer instructions: a list of 1,000 numbers takes a tenth fewer.
+- An argument sets the width of integers and the limits of its schema for the
+  thread only where they are not the default ones, which takes 54 instructions
+  less for each argument.
+- A document in which no selection set has a fragment or a name twice is not
+  compared for fields that cannot be merged, and does not count towards
+  `limit_field_comparisons`. A document without `@skip` and `@include` is not
+  copied. The smallest query takes a fifth fewer instructions and 32 allocations
+  in place of 45.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   and `request_stages` those of each stage.
 
@@ -257,6 +263,10 @@ What a crate that implements the traits of the library itself has to change:
   memory of those that are gone for the next ones of about the same size, 4 KiB at
   most, until it ends. A future that waits long holds nothing but its own memory. A
   field whose resolver waits takes a third fewer instructions.
+- The dates and times of `time` and `jiff` that a resolver returns are written
+  into the response without a `String` for each, as those of `chrono` are. A
+  `jiff::Zoned` and a `jiff::Span` still take one when a resolver returns them,
+  and none in a field without a resolver.
 - What a query run keeps to run again is stored at its size, and all of it counts
   toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
@@ -442,6 +452,12 @@ What a crate that implements the traits of the library itself has to change:
   `BAD_USER_INPUT`, `OPERATION_RESOLUTION_FAILURE`, `QUERY_TOO_DEEP` and others.
   An error about a limit also has the `limit` and, where it is known, the
   `actual` value. An error of a resolver keeps the code that it has, and gets none.
+- An error of a validator of the library has a code that says which limit was not
+  met, instead of `BAD_USER_INPUT`: `VALUE_TOO_LARGE`, `VALUE_TOO_SMALL`,
+  `VALUE_NOT_MULTIPLE`, `VALUE_TOO_LONG`, `VALUE_TOO_SHORT`, `TOO_MANY_ITEMS`,
+  `TOO_FEW_ITEMS` or `VALUE_PATTERN_MISMATCH`. Its extensions have the `limit` and
+  the `actual` value, the `unit` of a length, or the `pattern`. That of a `custom`
+  validator keeps `BAD_USER_INPUT`.
 - A response has at most 100 validation errors, which
   `SchemaBuilder::limit_validation_errors` changes, also for dynamic schemas. The
   validation stops at the next one, and the last error is then
@@ -743,6 +759,10 @@ What a crate that uses the library has to change:
 - A `NewType` can be made of another `NewType`.
 - `View::int` takes an `i32`. `View::wide_int` and `View::wide_uint` check that a
   number fits, and `View::long` and `View::ulong` are for scalars of 64 bits.
+- `EmailAddress` of `graphql-turbo-extras` is specified by RFC 5322, section 3.4,
+  in place of an article, and has a description. An error of it has a `reason` in
+  its extensions, such as `MISSING_SEPARATOR` or `LOCAL_PART_TOO_LONG`.
+- The `@specifiedBy` of `Url` is an `https` address.
 - A value of the `time` crate that has no text, such as a year before 0 as
   RFC3339, is an error at its field. It used to panic.
 - `Decimal` keeps all digits of a whole number in its input.
@@ -808,11 +828,25 @@ What a crate that uses the library has to change:
 - The GraphiQL page writes its values as the script reads them: an endpoint with
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
-- The `regex` validator compiles each pattern once instead of for every value.
-- `minimum`, `maximum` and `multiple_of` check a number as it is. Before, it was
-  converted to the type of the limit first: 10.9 passed `maximum = 10`, a `u64`
-  beyond an `i64` was taken for a negative number, and 10.5 was a multiple of 5.
-  `multiple_of = 0` refuses every number; it used to panic for an integer.
+- `minimum`, `maximum` and `multiple_of` compare a number as it is. It was
+  converted to the type of the limit first, so `maximum = 1` let 1.9 and
+  `maximum = 10` let 18446744073709551615 pass, and `multiple_of = 2` let 4.5 pass.
+  A number that is not finite is refused as well.
+- `multiple_of = 0` is an error of the macro. A request made it panic. The message
+  of `multiple_of` says that 0 is refused too, which has not changed.
+- A `validator` that can refuse nothing or everything is an error of the macro: an
+  empty one, `list` without a validator for the items, and a minimum that is
+  greater than its maximum.
+- The pattern of a `regex` validator that is not valid is an error of `finish`,
+  `SchemaError::InvalidPattern`, which says where in the pattern it is wrong. Such
+  a pattern refused every value.
+- The `regex` validator compiles a pattern once for each place it is written in,
+  and takes no lock for a value. `validators::regex` takes a `validators::Pattern`
+  in place of a `&'static str`. `Pattern::compile` makes one for a scalar of a
+  dynamic schema.
+- `validators::minimum`, `maximum` and `multiple_of` take types that implement
+  `validators::Number` in place of `num_traits::AsPrimitive`. The integers of
+  `NonZero` and `Long` do.
 - `ExtensionContext::stringify_execute_doc`, which the logger, tracing and
   OpenTelemetry extensions record, writes a valid document: with directives, with
   the variables of an operation without a name, and with fragments that have one
@@ -1143,6 +1177,9 @@ Documents that are read differently:
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
+- `benches/versus` runs one schema with this library and with async-graphql
+  8.0.0-rc.5, and compares instructions, allocations and time, also over HTTP. It
+  is a workspace of its own, which no other command builds.
 - `cargo bench --bench request_stages` measures what each stage of a request
   takes, and how much it allocates.
 

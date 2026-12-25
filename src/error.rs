@@ -471,6 +471,7 @@ pub(crate) struct InputErrorParts {
     /// Where in the message it says why. From there to the end, unless it says
     /// no more than which type was expected.
     reason: Option<usize>,
+    code: ErrorCode,
     extensions: ErrorExtensionValues,
 }
 
@@ -479,6 +480,7 @@ impl InputErrorParts {
         Box::new(Self {
             message,
             reason,
+            code: ErrorCode::BadUserInput,
             extensions: ErrorExtensionValues::default(),
         })
     }
@@ -489,6 +491,14 @@ impl InputErrorParts {
 
     pub(crate) fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<Self> {
         custom(type_name, msg)
+    }
+
+    pub(crate) fn set_code(&mut self, code: ErrorCode) {
+        self.code = code;
+    }
+
+    pub(crate) fn set_extension(&mut self, name: &str, value: Value) {
+        self.extensions.set(name, value);
     }
 
     /// Why the value was refused, if it says that, and the extensions.
@@ -599,8 +609,7 @@ fn custom(type_name: fn() -> Cow<'static, str>, msg: &dyn Display) -> Box<InputE
 
 #[inline(never)]
 pub(crate) fn input_server_error(parts: InputErrorParts, pos: Pos) -> ServerError {
-    ServerError::coded(ErrorCode::BadUserInput, parts.message, Some(pos))
-        .with_extensions(parts.extensions)
+    ServerError::coded(parts.code, parts.message, Some(pos)).with_extensions(parts.extensions)
 }
 
 impl<T: InputType, E: Display> From<E> for InputValueError<T> {

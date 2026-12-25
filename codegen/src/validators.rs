@@ -1,6 +1,6 @@
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
-use syn::{Expr, Lit};
+use syn::{Expr, Lit, Meta};
 
 use crate::attrs::{self, Error, FromMeta, attributes};
 
@@ -29,9 +29,55 @@ impl ToTokens for Number {
     }
 }
 
+impl Number {
+    fn is_finite(&self) -> bool {
+        match self {
+            Number::F64(n) => n.is_finite(),
+            Number::I64(_) => true,
+        }
+    }
+
+    fn is_zero(&self) -> bool {
+        match self {
+            Number::F64(n) => *n == 0.0,
+            Number::I64(n) => *n == 0,
+        }
+    }
+
+    fn is_above(&self, other: &Self) -> bool {
+        let float = |number: &Self| match number {
+            Number::F64(n) => *n,
+            Number::I64(n) => *n as f64,
+        };
+        match (self, other) {
+            (Number::I64(a), Number::I64(b)) => a > b,
+            _ => float(self) > float(other),
+        }
+    }
+}
+
+/// The arguments of `validator(..)`, which make sense together.
+#[derive(Default, Clone)]
+pub struct Validators(Args);
+
+impl FromMeta for Validators {
+    fn from_meta(item: &Meta) -> attrs::Result<Self> {
+        let args = Args::from_meta(item)?;
+        match args.problem() {
+            Some(problem) => Err(Error::list(problem).with_span(item)),
+            None => Ok(Self(args)),
+        }
+    }
+}
+
+/// The pattern that the check of the schema compiles.
+pub fn pattern(validators: &Option<Validators>) -> Option<&str> {
+    validators.as_ref()?.0.regex.as_deref()
+}
+
 attributes! {
     #[derive(Default, Clone)]
-    pub struct Validators from list
+    pub struct Args from list
     one {
         multiple_of: Option<Number>,
         maximum: Option<Number>,
@@ -50,6 +96,42 @@ attributes! {
     }
 }
 
+impl Args {
+    /// Why no value, or every value, would pass.
+    fn problem(&self) -> Option<&'static str> {
+        let limits = [&self.minimum, &self.maximum, &self.multiple_of];
+        let of_items = limits.iter().any(|limit| limit.is_some())
+            || self.max_length.is_some()
+            || self.min_length.is_some()
+            || self.chars_max_length.is_some()
+            || self.chars_min_length.is_some()
+            || self.regex.is_some()
+            || !self.custom.is_empty();
+        let is_above = |min: Option<usize>, max: Option<usize>| min > max && max.is_some();
+        if !of_items && self.list {
+            Some("`list` needs a validator for the items")
+        } else if !of_items && self.max_items.is_none() && self.min_items.is_none() {
+            Some("There is no validator here")
+        } else if limits.into_iter().flatten().any(|limit| !limit.is_finite()) {
+            Some("A limit is too large for a number")
+        } else if self.multiple_of.as_ref().is_some_and(Number::is_zero) {
+            Some("Nothing is a multiple of 0")
+        } else if let (Some(minimum), Some(maximum)) = (&self.minimum, &self.maximum)
+            && minimum.is_above(maximum)
+        {
+            Some("`minimum` is greater than `maximum`")
+        } else if is_above(self.min_length, self.max_length) {
+            Some("`min_length` is greater than `max_length`")
+        } else if is_above(self.chars_min_length, self.chars_max_length) {
+            Some("`chars_min_length` is greater than `chars_max_length`")
+        } else if is_above(self.min_items, self.max_items) {
+            Some("`min_items` is greater than `max_items`")
+        } else {
+            None
+        }
+    }
+}
+
 impl Validators {
     /// The code that checks `value`. `on_check` gets each check, which is a
     /// `Result`, and makes a statement of it.
@@ -59,6 +141,7 @@ impl Validators {
         value: TokenStream,
         on_check: &dyn Fn(TokenStream) -> TokenStream,
     ) -> TokenStream {
+        let this = &self.0;
         let checks = |checks: &[(&str, Option<TokenStream>)]| -> TokenStream {
             let present = checks.iter().filter_map(|(name, limit)| {
                 let name = Ident::new(name, Span::call_site());
@@ -72,18 +155,27 @@ impl Validators {
         let size = |value: Option<usize>| value.map(ToTokens::into_token_stream);
 
         let of_list = checks(&[
-            ("max_items", size(self.max_items)),
-            ("min_items", size(self.min_items)),
+            ("max_items", size(this.max_items)),
+            ("min_items", size(this.min_items)),
         ]);
         let of_elem = checks(&[
-            ("multiple_of", number(&self.multiple_of)),
-            ("maximum", number(&self.maximum)),
-            ("minimum", number(&self.minimum)),
-            ("max_length", size(self.max_length)),
-            ("min_length", size(self.min_length)),
-            ("chars_max_length", size(self.chars_max_length)),
-            ("chars_min_length", size(self.chars_min_length)),
-            ("regex", self.regex.as_ref().map(ToTokens::to_token_stream)),
+            ("multiple_of", number(&this.multiple_of)),
+            ("maximum", number(&this.maximum)),
+            ("minimum", number(&this.minimum)),
+            ("max_length", size(this.max_length)),
+            ("min_length", size(this.min_length)),
+            ("chars_max_length", size(this.chars_max_length)),
+            ("chars_min_length", size(this.chars_min_length)),
+            (
+                "regex",
+                this.regex.as_ref().map(|pattern| {
+                    quote!({
+                        static PATTERN: #crate_name::validators::Pattern =
+                            #crate_name::validators::Pattern::new(#pattern);
+                        &PATTERN
+                    })
+                }),
+            ),
         ]);
 
         // Runs the checks of a list or a value that is not `null`.
@@ -95,7 +187,7 @@ impl Validators {
             }
         };
         let of_elems = |checks: &TokenStream| {
-            if !self.list {
+            if !this.list {
                 return of_value(checks);
             }
             quote! {
@@ -115,7 +207,7 @@ impl Validators {
         if !of_elem.is_empty() {
             codes.extend(of_elems(&of_elem));
         }
-        for expr in &self.custom {
+        for expr in &this.custom {
             codes.extend(of_elems(&on_check(quote! {
                 #crate_name::CustomValidator::check(&(#expr), __raw_value)
             })));

@@ -4,7 +4,10 @@ use super::text_view;
 use crate::{
     DateError, InputValueResult, ScalarType, Value,
     resolver_utils::{Returned, View},
-    types::native::{native_scalar, parse_as},
+    types::{
+        ShortScalar,
+        native::{native_scalar, parse_as},
+    },
 };
 
 const DATE_FORMAT: &[FormatItem<'_>] = format_description!("[year]-[month]-[day]");
@@ -30,6 +33,14 @@ impl TryFrom<crate::Date> for Date {
     }
 }
 
+/// The date itself, or its text if it has a year of more than four digits.
+fn view(date: Date) -> View<'static> {
+    match date.try_into() {
+        Ok(date) => View::short(ShortScalar::Date(date)),
+        Err(_) => text_view(date.format(&DATE_FORMAT)),
+    }
+}
+
 native_scalar!(Date as crate::Date);
 
 impl ScalarType for Date {
@@ -46,11 +57,11 @@ impl ScalarType for Date {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        text_view(self.format(&DATE_FORMAT))
+        view(*self)
     }
 
     fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
-        Returned::view(text_view(self.format(&DATE_FORMAT)))
+        Returned::view(view(self))
     }
 }
 
