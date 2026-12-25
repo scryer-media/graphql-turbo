@@ -338,7 +338,7 @@ What a crate that implements the traits of the library itself has to change:
   What it adds to a resolver takes a seventh fewer instructions. One without a cache
   no longer goes through the values that it loaded.
 - The values of a `Loader` are not hashed: each is at the place of its key. A
-  `load_each` of 100 keys takes 114,159 instructions, and a `load_many` 123,773;
+  `load_each` of 100 keys takes 108,293 instructions, and a `load_many` 118,018;
   it was 147,266 and 176,527.
 - A `DataLoader` loads once the resolvers of all fields that are there have asked,
   and waits for no time. It waited for a millisecond at every level of a query.
@@ -350,6 +350,8 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Memory
 
+- The future of `DataLoader::load_one` takes 24 bytes for a number as the key, and
+  does not have to be pinned.
 - `HashMapCache` holds at most 100,000 entries for each type of keys of a
   `DataLoader`, and `max_entries` sets another number. It grew without a limit.
   Once it is full, it forgets entries that nobody asked for in a while.
@@ -872,7 +874,8 @@ What a crate that uses the library has to change:
   sampler sees the span of a subscription under the name `request`, which becomes
   `subscribe` when it starts.
 - With the feature `tracing`, the spans of the methods of `DataLoader` are at the
-  level `DEBUG`, and a load is not put into a span that nobody takes.
+  level `DEBUG`, and a load is not put into a span that nobody takes. `load_one`
+  has no span of its own: the load of the batch has one.
 - The macros say what is wrong with an argument that is a reference to something
   other than text, such as `&[u8]`, and with a `&Context` that does not come right
   after `&self`. Both were errors in the generated code.

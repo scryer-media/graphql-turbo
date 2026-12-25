@@ -62,7 +62,7 @@ mod order;
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
-    future::Future,
+    future::{Future, poll_fn},
     hash::{BuildHasher, Hash},
     marker::PhantomData,
     pin::Pin,
@@ -70,7 +70,7 @@ use std::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    task::{Context, Poll, Waker},
+    task::{Context, Poll, Waker, ready},
     time::{Duration, Instant},
 };
 
@@ -308,31 +308,35 @@ impl Answer {
         }
     }
 
-    /// Waits for the end.
-    fn wait(&self) -> Wait<'_> {
-        Wait {
-            answer: self,
-            at: None,
+    /// Waits for the end. `waker_at` is where the last call for the same future put
+    /// its waker, [`u32::MAX`] at first.
+    fn poll(&self, cx: &mut Context<'_>, waker_at: &mut u32) -> Poll<MutexGuard<'_, AnswerState>> {
+        let mut state = lock(&self.state);
+        if state.ended {
+            return Poll::Ready(state);
         }
+        state.add_waker(cx.waker(), waker_at);
+        Poll::Pending
     }
 }
 
 impl AnswerState {
     /// Makes sure `waker` is woken. Futures of one task mostly share a waker,
-    /// which is kept once. `at` is where the last call for the same future put
-    /// it.
-    fn add_waker(&mut self, waker: &Waker, at: &mut Option<usize>) {
+    /// which is kept once.
+    fn add_waker(&mut self, waker: &Waker, at: &mut u32) {
         let known = |at: usize| self.wakers.get(at).is_some_and(|it| it.will_wake(waker));
-        if at.is_some_and(known) {
+        if known(place(*at)) {
             return;
         }
         let last = self.wakers.len().wrapping_sub(1);
-        if known(last) {
-            *at = Some(last);
+        let kept = if known(last) {
+            last
         } else {
-            *at = Some(self.wakers.len());
             self.wakers.push(waker.clone());
-        }
+            self.wakers.len() - 1
+        };
+        // Where it does not fit, the waker is searched for again.
+        *at = u32::try_from(kept).unwrap_or(u32::MAX);
     }
 
     /// The values, once it has ended.
@@ -349,23 +353,9 @@ impl AnswerState {
     }
 }
 
-/// See [`Answer::wait`].
-struct Wait<'a> {
-    answer: &'a Answer,
-    at: Option<usize>,
-}
-
-impl<'a> Future for Wait<'a> {
-    type Output = MutexGuard<'a, AnswerState>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut state = lock(&self.answer.state);
-        if state.ended {
-            return Poll::Ready(state);
-        }
-        state.add_waker(cx.waker(), &mut self.at);
-        Poll::Pending
-    }
+/// The place in a list that a `u32` stands for.
+fn place(at: u32) -> usize {
+    usize::try_from(at).unwrap_or(usize::MAX)
 }
 
 /// The values of an answer.
@@ -376,7 +366,8 @@ struct Values<'a, V> {
 
 impl<V: Clone> Values<'_, V> {
     /// Takes the value of the key at `at` out, or copies it if others need it too.
-    fn take(&mut self, at: usize) -> Option<V> {
+    fn take(&mut self, at: u32) -> Option<V> {
+        let at = place(at);
         let value = self.values.get_mut(at)?;
         match self.waiting.get_mut(at) {
             Some(waiting @ 2..) => {
@@ -421,7 +412,7 @@ struct SlotState {
 
 /// Where the value of a key will be: the answer, and the place of the key in its
 /// list.
-type Place = (Arc<Answer>, usize);
+type Place = (Arc<Answer>, u32);
 
 impl Slot {
     fn new(
@@ -464,6 +455,12 @@ impl Slot {
     }
 }
 
+/// A place in a list of keys. One that does not fit has no value: there is no batch
+/// of four billion keys.
+fn in_list(at: usize) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
+}
+
 impl SlotState {
     /// Adds a key to the next batch unless a load that is running has it, one
     /// that is no older than `share`. Returns where its value will be, and
@@ -478,7 +475,7 @@ impl SlotState {
             });
             if let Some((answer, at)) = running {
                 answer.repeat(at);
-                return ((answer.clone(), at), false);
+                return ((answer.clone(), in_list(at)), false);
             }
         }
         let answer = self.answer.get_or_insert_default();
@@ -494,7 +491,7 @@ impl SlotState {
             key.push_to(&mut *self.keys);
             at
         };
-        ((answer.clone(), at), true)
+        ((answer.clone(), in_list(at)), true)
     }
 
     /// The answer of the next batch, with its keys, if there are any.
@@ -800,16 +797,21 @@ impl Schedule {
         &self,
         slot: &Arc<Slot>,
         mut state: MutexGuard<'_, SlotState>,
-        keys: &mut dyn Iterator<Item = &dyn Key>,
+        keys: &mut dyn ExactSizeIterator<Item = &dyn Key>,
         disable_cache: bool,
         cached: &mut dyn FnMut(&mut SlotState, usize) -> bool,
     ) -> Asked {
-        let mut asked = Asked::default();
+        let mut asked = Asked {
+            answers: Vec::new(),
+            within: Vec::with_capacity(keys.len()),
+            waker_at: u32::MAX,
+        };
+        let has_cache = state.cache.is_some();
         let first_of_batch = state.waiting.is_empty();
         let mut any_added = false;
         for (at, key) in keys.enumerate() {
-            if cached(&mut state, at) {
-                asked.within.push(None);
+            if has_cache && cached(&mut state, at) {
+                asked.within.push(CACHED);
                 continue;
             }
             let (place, added) = state.ask(key, slot.share);
@@ -824,13 +826,17 @@ impl Schedule {
 }
 
 /// Where the values of several keys will be.
-#[derive(Default)]
 struct Asked {
+    /// Without those that have ended.
     answers: Vec<Arc<Answer>>,
     /// For each key, which of the answers it is, and where the key is in that.
-    /// `None` if its value was in the cache.
-    within: Vec<Option<(usize, usize)>>,
+    within: Vec<(u32, u32)>,
+    /// See [`Answer::poll`], for the last of the answers.
+    waker_at: u32,
 }
+
+/// In place of an answer for a key whose value was in the cache.
+const CACHED: (u32, u32) = (u32::MAX, 0);
 
 impl Asked {
     fn wait_for(&mut self, (answer, at): Place) {
@@ -839,7 +845,79 @@ impl Asked {
             self.answers.push(answer);
             self.answers.len() - 1
         });
-        self.within.push(Some((which, at)));
+        self.within.push((in_list(which), at));
+    }
+
+    /// Waits for the answers, the last one first, and gives each of them to `take`
+    /// with the places of its keys.
+    fn poll<E>(
+        &mut self,
+        cx: &mut Context<'_>,
+        take: &mut dyn FnMut(
+            &mut AnswerState,
+            &mut dyn Iterator<Item = (usize, u32)>,
+        ) -> Result<(), E>,
+    ) -> Poll<Result<(), E>> {
+        while let Some(answer) = self.answers.last() {
+            let mut state = ready!(answer.poll(cx, &mut self.waker_at));
+            let which = in_list(self.answers.len() - 1);
+            let mut places = self
+                .within
+                .iter()
+                .enumerate()
+                .filter(|(_, (answer, _))| *answer == which)
+                .map(|(key, (_, at))| (key, *at));
+            take(&mut state, &mut places)?;
+            drop(state);
+            self.answers.pop();
+            self.waker_at = u32::MAX;
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// The future of [`DataLoader::load_one`].
+///
+/// This is no `async fn`: each object of a list has one of these for each field that
+/// loads, and that would keep the key next to what it waits for.
+enum One<'a, K, T, C> {
+    /// Nobody has polled it.
+    New(&'a DataLoader<T, C>, K),
+    Waits(Arc<Answer>, u32, u32),
+    Done,
+}
+
+/// The key is not pinned: it is moved out in the first poll.
+impl<K, T, C> Unpin for One<'_, K, T, C> {}
+
+impl<K, T, C> Future for One<'_, K, T, C>
+where
+    K: Send + Sync + Hash + Eq + Clone + 'static,
+    T: Loader<K>,
+    C: CacheFactory,
+{
+    type Output = Result<Option<T::Value>, LoadError<T::Error>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Self::New(loader, key) = &*self {
+            match loader.submit_one(key) {
+                Ok(cached) => {
+                    *self = Self::Done;
+                    return Poll::Ready(Ok(Some(cached)));
+                }
+                Err((answer, at)) => *self = Self::Waits(answer, at, u32::MAX),
+            }
+        }
+        let Self::Waits(answer, at, waker_at) = &mut *self else {
+            // It has given its value.
+            return Poll::Pending;
+        };
+        let value = {
+            let mut state = ready!(answer.poll(cx, waker_at));
+            state.values().map(|mut values| values.take(*at))
+        };
+        *self = Self::Done;
+        Poll::Ready(value)
     }
 }
 
@@ -978,22 +1056,25 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         }
     }
 
-    /// Use this `DataLoader` load a data.
-    #[cfg_attr(feature = "tracing", instrument(level = "debug", skip_all))]
-    pub async fn load_one<K>(&self, key: K) -> Result<Option<T::Value>, LoadError<T::Error>>
+    /// Loads the value of a key, or `None` if it has none.
+    ///
+    /// The key is asked for in the first poll of the future. That is a few words
+    /// large, without a box, and does not have to be pinned.
+    pub fn load_one<K>(
+        &self,
+        key: K,
+    ) -> impl Future<Output = Result<Option<T::Value>, LoadError<T::Error>>> + Send + Unpin
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let (answer, at) = match self.submit_one(&key) {
-            Ok(cached) => return Ok(Some(cached)),
-            Err(place) => place,
-        };
-        let mut state = answer.wait().await;
-        Ok(state.values()?.take(at))
+        One::New(self, key)
     }
 
-    /// Use this `DataLoader` to load some data.
+    /// Loads the values of several keys, without those that have none.
+    ///
+    /// All keys are asked for at once: that takes one lock, and one waker waits for
+    /// their batch.
     #[cfg_attr(feature = "tracing", instrument(level = "debug", skip_all))]
     pub async fn load_many<K, I>(
         &self,
@@ -1063,7 +1144,8 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     {
         let disable_cache = self.schedule.cache_is_disabled();
         let slot = self.slot::<K>();
-        let mut found = Vec::with_capacity(keys.len());
+        let mut found = Vec::new();
+        found.resize_with(keys.len(), || None);
         let asked = self.schedule.ask_all(
             slot,
             lock(&slot.state),
@@ -1074,7 +1156,9 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
                     .get(at)
                     .and_then(|key| state.cached::<K, T>(key, disable_cache));
                 let is_there = value.is_some();
-                found.push(value);
+                if let Some(found) = found.get_mut(at) {
+                    *found = value;
+                }
                 is_there
             },
         );
@@ -1178,17 +1262,19 @@ struct Submitted<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> {
 impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Submitted<K, T> {
     /// Waits for the batches, and finds the values of the other keys.
     async fn values(mut self) -> Result<Self, LoadError<T::Error>> {
-        for (which, answer) in self.asked.answers.iter().enumerate() {
-            let mut state = answer.wait().await;
-            let mut values = state.values()?;
-            for (within, found) in self.asked.within.iter().zip(&mut self.found) {
-                if let Some((answer, at)) = *within
-                    && answer == which
-                {
-                    *found = values.take(at);
+        let Self { found, asked, .. } = &mut self;
+        poll_fn(|cx| {
+            asked.poll(cx, &mut |answer, places| {
+                let mut values = answer.values()?;
+                for (key, at) in places {
+                    if let Some(found) = found.get_mut(key) {
+                        *found = values.take(at);
+                    }
                 }
-            }
-        }
+                Ok(())
+            })
+        })
+        .await?;
         Ok(self)
     }
 }
@@ -1916,6 +2002,47 @@ mod tests {
         assert!(loader.get_cached_values::<i32>().await.is_empty());
         let each = loader.load_each([Some(2), Some(5)]).await;
         assert_eq!(each, Ok(vec![Some(2); 2]));
+    }
+
+    /// Each object of a list has one of these for each field that loads.
+    #[test]
+    fn test_the_future_of_a_load_is_small() {
+        fn size<F: Future + Unpin>(_: &F) -> usize {
+            size_of::<F>()
+        }
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let (spawner, timer) = (TokioSpawner::current(), TokioTimer::default());
+        let loader = DataLoader::with_cache(MyLoader, spawner, timer, HashMapCache::default());
+        assert!(size(&loader.load_one(1_i32)) <= 24);
+        assert!(size(&loader.load_one(1_i64)) <= 24);
+    }
+
+    struct Woken;
+
+    impl std::task::Wake for Woken {
+        fn wake(self: Arc<Self>) {}
+    }
+
+    #[tokio::test]
+    async fn test_one_waker_waits_for_many_keys() {
+        let loader = DataLoader::new(MyLoader, TokioSpawner::current(), TokioTimer::default());
+        let waker = Waker::from(Arc::new(Woken));
+        let mut cx = Context::from_waker(&waker);
+        let mut many = Box::pin(loader.load_many(0..10_i32));
+        let mut one = loader.load_one(3_i32);
+        for _ in 0..3 {
+            assert!(many.as_mut().poll(&mut cx).is_pending());
+            assert!(Pin::new(&mut one).poll(&mut cx).is_pending());
+        }
+        {
+            let state = lock(&loader.slot::<i32>().state);
+            let answer = state.answer.as_ref().unwrap();
+            assert_eq!(lock(&answer.state).wakers.len(), 1);
+        }
+        assert_eq!(many.await.unwrap().len(), 10);
+        assert_eq!(one.await, Ok(Some(3)));
     }
 
     /// A key whose hash says nothing.
