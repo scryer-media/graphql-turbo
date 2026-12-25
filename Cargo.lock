@@ -1190,6 +1190,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphql-turbo-consumer"
+version = "0.0.0"
+dependencies = [
+ "graphql-turbo",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "graphql-turbo-derive"
 version = "8.0.0"
 dependencies = [

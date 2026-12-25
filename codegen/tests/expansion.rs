@@ -115,14 +115,14 @@ fn expansions_stay_small() {
     let mut over = Vec::new();
     for (kind, item, limit) in [
         (MacroKind::SimpleObject, &*simple_object(), 4_185),
-        (MacroKind::Object, OBJECT, 13_214),
-        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_277),
+        (MacroKind::Object, OBJECT, 13_411),
+        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_402),
         (MacroKind::InputObject, &*input_object(), 4_917),
         (MacroKind::Enum, &*enumeration(), 4_065),
         (MacroKind::Interface, INTERFACE, 5_789),
         (MacroKind::Union, UNION, 2_376),
         (MacroKind::MergedObject, MERGED_OBJECT, 2_716),
-        (MacroKind::Subscription, SUBSCRIPTION, 2_486),
+        (MacroKind::Subscription, SUBSCRIPTION, 2_576),
     ] {
         let size = size(kind, item);
         println!("{kind:?}: {size} bytes, limit {limit}");

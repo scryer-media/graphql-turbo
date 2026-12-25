@@ -165,6 +165,7 @@ members = [
   "integrations/axum",
   "extras",
   "docs/book-tests",
+  "tests/consumer",
   "tests/merge_recursion_depth/member_types",
   "tests/merge_recursion_depth/merged_schema",
   "xtask",

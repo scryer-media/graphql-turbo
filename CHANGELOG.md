@@ -782,6 +782,16 @@ What a crate that uses the library has to change:
 - The macros say what is wrong with an argument that is a reference to something
   other than text, such as `&[u8]`, and with a `&Context` that does not come right
   after `&self`. Both were errors in the generated code.
+- What the macros write does not depend on the names around it. An argument may be
+  called `ctx`, `err`, `objects`, `params` or `directive`, a type `bool`, `i64`,
+  `str` or `Some`, and a macro `vec`. A `derived` field works without an import of
+  `Context` and in an impl with type parameters. An attribute such as `guard` has
+  no variable `ctx`: `Guard::check` gets the context.
+- `#[Directive]` and `#[TypeDirective]` keep the documentation of the function on
+  the type they make of it, and a function like `r#final` is the directive
+  `@final`.
+- Clippy does not object to the signatures of resolvers, nor to a `OneofObject`,
+  when a crate has its pedantic lints on.
 - An error in a field that may be `null` makes that field `null`, and nothing
   else, as the specification has it: also when the resolver itself fails, an
   argument is not accepted, or an extension or a directive returns the error. The

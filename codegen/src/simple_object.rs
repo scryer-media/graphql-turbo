@@ -334,7 +334,10 @@ fn expand(
     let mut concat_complex_fields = quote!();
     if object_args.complex {
         concat_complex_fields = quote! {
-            fields.extend(<Self as #crate_name::ComplexObject>::fields(registry));
+            {
+                use ::std::iter::Extend as _;
+                fields.extend(<Self as #crate_name::ComplexObject>::fields(registry));
+            }
         };
     }
 
@@ -463,7 +466,7 @@ fn expand(
 
                 fn __internal_create_type_info_simple_object(
                     registry: &mut #crate_name::registry::Registry,
-                    name: &'static str,
+                    name: &'static ::std::primitive::str,
                     add_complex: fn(
                         &mut #crate_name::registry::Registry,
                         &mut #crate_name::hash::IndexMap<#crate_name::registry::Text, #crate_name::registry::MetaField>,

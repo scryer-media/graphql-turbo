@@ -41,16 +41,16 @@ impl Arg<'_> {
             secret,
             ..
         } = self;
-        let stop = quote!(return #crate_name::resolver_utils::#outcome::stop(err));
+        let stop = quote!(return #crate_name::resolver_utils::#outcome::stop(__err));
         let fail = if *secret {
             quote! {
-                ::std::result::Result::Err(mut err) => {
-                    err.hide_value();
+                ::std::result::Result::Err(mut __err) => {
+                    __err.hide_value();
                     #stop
                 }
             }
         } else {
-            quote!(::std::result::Result::Err(err) => #stop,)
+            quote!(::std::result::Result::Err(__err) => #stop,)
         };
         let borrowed = |text: Text| {
             let name = match (text.is_optional, default.is_some()) {
@@ -81,14 +81,14 @@ impl Arg<'_> {
         };
         match default {
             Some(default) => quote! {
-                match #crate_name::resolver_utils::#function (ctx, #name) {
+                match #crate_name::resolver_utils::#function (__ctx, #name) {
                     ::std::result::Result::Ok(::std::option::Option::Some(value)) => #value,
                     ::std::result::Result::Ok(::std::option::Option::None) => #default,
                     #fail
                 }
             },
             None => quote! {
-                match #crate_name::resolver_utils::#function (ctx, #name) {
+                match #crate_name::resolver_utils::#function (__ctx, #name) {
                     ::std::result::Result::Ok(value) => #value,
                     #fail
                 }
@@ -128,8 +128,8 @@ impl Arg<'_> {
                 create(validators, crate_name, quote!(&#ident), *secret, &|check| {
                     let Check { result, complete } = check;
                     quote! {
-                        if let ::std::result::Result::Err(err) = #result {
-                            return #crate_name::resolver_utils::#outcome::fail(ctx.arg_error(#name, err #complete));
+                        if let ::std::result::Result::Err(__err) = #result {
+                            return #crate_name::resolver_utils::#outcome::fail(__ctx.arg_error(#name, __err #complete));
                         }
                     }
                 })
@@ -292,7 +292,7 @@ impl Table {
         let guard = self.guard(guard, &method.args);
         let (ident, constructor) = (method.ident, method.constructor());
         let body = if method.args.is_empty() {
-            quote!(#crate_name::resolver_utils::#constructor(self.#ident(ctx)))
+            quote!(#crate_name::resolver_utils::#constructor(self.#ident(__ctx)))
         } else {
             let shim = method.shim();
             let cfg = &method.cfg;
@@ -319,12 +319,12 @@ impl Table {
             };
             self.shims.push(quote! {
                 #(#cfg)*
-                fn #shim<'__gql>(&'__gql self, ctx: &'__gql #crate_name::Context<'__gql>) -> #crate_name::resolver_utils::Call<'__gql> {
+                fn #shim<'__gql>(&'__gql self, __ctx: &'__gql #crate_name::Context<'__gql>) -> #crate_name::resolver_utils::Call<'__gql> {
                     #read
-                    #crate_name::resolver_utils::#constructor(self.#ident(ctx, #args))
+                    #crate_name::resolver_utils::#constructor(self.#ident(__ctx, #args))
                 }
             });
-            quote!(self.#shim(ctx))
+            quote!(self.#shim(__ctx))
         };
         let waits = method.is_async;
         self.add_call(
@@ -348,20 +348,20 @@ impl Table {
         self.shims.push(quote! {
             fn #shim<'__gql>(
                 &'__gql self,
-                objects: &'__gql [&'__gql dyn #crate_name::resolver_utils::ContainerType],
-                ctx: &'__gql #crate_name::Context<'__gql>,
+                __objects: &'__gql [&'__gql dyn #crate_name::resolver_utils::ContainerType],
+                __ctx: &'__gql #crate_name::Context<'__gql>,
             ) -> #crate_name::resolver_utils::Call<'__gql> {
                 #read
-                let objects = #crate_name::resolver_utils::batch_objects(self, objects);
+                let __objects = #crate_name::resolver_utils::batch_objects(self, __objects);
                 #crate_name::resolver_utils::#constructor(async move {
-                    Self::#ident(&objects, ctx, #(#args),*).await
+                    Self::#ident(&__objects, __ctx, #(#args),*).await
                 })
             }
         });
         self.batches.push(Slot {
             cfg: method.cfg,
             name,
-            body: quote!(self.#shim(objects, ctx)),
+            body: quote!(self.#shim(__objects, __ctx)),
             guard,
         });
     }
@@ -392,7 +392,7 @@ impl Table {
     /// Adds a resolver that returns such an object.
     pub fn flatten(&mut self, method: Method<'_>, guard: Option<&Expr>) {
         let ident = method.ident;
-        let call = method.guarded_call(&self.crate_name, quote!(self.#ident(ctx)), guard);
+        let call = method.guarded_call(&self.crate_name, quote!(self.#ident(__ctx)), guard);
         self.flattened.push((method.cfg, call));
     }
 
@@ -410,13 +410,13 @@ impl Table {
             #expr
         });
         if args.is_empty() {
-            return Some(quote!(#crate_name::resolver_utils::Call::guard(#guard, ctx)));
+            return Some(quote!(#crate_name::resolver_utils::Call::guard(#guard, __ctx)));
         }
         let read = read_args(crate_name, "Call", args.into_iter());
         Some(quote!({
             #read
             #crate_name::resolver_utils::Call::check(async move {
-                #crate_name::Guard::check(&#guard, ctx).await
+                #crate_name::Guard::check(&#guard, __ctx).await
             })
         }))
     }
@@ -484,7 +484,7 @@ impl Table {
     /// after these if there is one.
     pub fn methods(&self, complex: bool) -> TokenStream {
         let crate_name = &self.crate_name;
-        let context = quote!(ctx: &'__gql #crate_name::Context<'__gql>);
+        let context = quote!(__ctx: &'__gql #crate_name::Context<'__gql>);
         let call = quote!(#crate_name::resolver_utils::Call<'__gql>);
         let next = |method: TokenStream, from: usize, args: TokenStream| {
             let slot = if from == 0 {
@@ -511,7 +511,7 @@ impl Table {
         }
 
         let other = if complex {
-            next(quote!(call), len, quote!(ctx))
+            next(quote!(call), len, quote!(__ctx))
         } else {
             quote!(#crate_name::resolver_utils::Call::none())
         };
@@ -526,9 +526,9 @@ impl Table {
         );
 
         let other = if complex {
-            next(quote!(guard), len, quote!(ctx))
+            next(quote!(guard), len, quote!(__ctx))
         } else {
-            quote!(#crate_name::resolver_utils::Call::refuse(ctx))
+            quote!(#crate_name::resolver_utils::Call::refuse(__ctx))
         };
         methods.extend(choose(self.guard_arms(), other, complex).map(|body| {
             quote! {
@@ -539,7 +539,7 @@ impl Table {
         }));
 
         let other = if complex {
-            next(quote!(batch), len, quote!(objects, ctx))
+            next(quote!(batch), len, quote!(__objects, __ctx))
         } else {
             quote!(#crate_name::resolver_utils::Call::none())
         };
@@ -550,7 +550,7 @@ impl Table {
                     fn batch<'__gql>(
                         &'__gql self,
                         slot: ::std::primitive::u16,
-                        objects: &'__gql [&'__gql dyn #crate_name::resolver_utils::ContainerType],
+                        __objects: &'__gql [&'__gql dyn #crate_name::resolver_utils::ContainerType],
                         #context,
                     ) -> #call {
                         #body
@@ -584,7 +584,7 @@ impl Table {
             })
             .collect();
         let other = if complex {
-            next(quote!(flattened), self.flattened.len(), quote!(ctx))
+            next(quote!(flattened), self.flattened.len(), quote!(__ctx))
         } else {
             quote!(#crate_name::resolver_utils::Call::none())
         };
@@ -715,7 +715,7 @@ pub fn check(crate_name: &syn::Path, guard: &Expr) -> TokenStream {
         #crate_name::Guard::check(&{
             use #crate_name::GuardExt as _;
             #guard
-        }, ctx).await?;
+        }, __ctx).await?;
     }
 }
 

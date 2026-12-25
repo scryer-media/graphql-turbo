@@ -53,7 +53,8 @@ const CRATES: &[&str] = &[
 ];
 
 /// What `test` runs in one build: `CRATES`, with the schema that guards against
-/// overflowing the compiler's recursion limit, and with the tests of this task.
+/// overflowing the compiler's recursion limit, the crate that uses every macro, and
+/// the tests of this task.
 const TESTED: &[&str] = &[
     "-p",
     "graphql-turbo",
@@ -71,6 +72,8 @@ const TESTED: &[&str] = &[
     "graphql-turbo-actix-web",
     "-p",
     "merge-recursion-merged-schema",
+    "-p",
+    "graphql-turbo-consumer",
     "-p",
     "xtask",
 ];
@@ -150,7 +153,9 @@ fn clippy() -> bool {
     cargo(&[
         &["clippy", "--locked"],
         CRATES,
-        &["-p", "xtask", "--no-deps", "--", "-D", "warnings"],
+        // What the macros write has to pass the lints of the crates that use them.
+        &["-p", "graphql-turbo-consumer", "-p", "xtask"],
+        &["--no-deps", "--", "-D", "warnings"],
     ])
 }
 
@@ -181,6 +186,8 @@ fn build() -> bool {
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-value", "--no-default-features"]])
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-parser", "--no-default-features"]])
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-derive"]])
+        // Every macro without `resolvers`.
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-consumer", "--no-default-features"]])
 }
 
 fn test() -> bool {

@@ -146,7 +146,7 @@ fn expand(
                 <#ty as  #crate_name::InputType>::create_type_info(registry);
                 if let #crate_name::registry::MetaType::InputObject { input_fields, .. } =
                     registry.create_fake_input_type::<#ty>() {
-                    fields.extend(input_fields);
+                    ::std::iter::Extend::extend(&mut fields, input_fields);
                 }
             });
 
@@ -375,7 +375,7 @@ fn expand(
         code.push(quote! {
             #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
             impl #impl_generics #ident #ty_generics #where_clause {
-                fn __internal_create_type_info_input_object(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
+                fn __internal_create_type_info_input_object(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
                         #crate_name::registry::InputObjectBuilder::new(
                             ::std::borrow::Cow::Borrowed(name),

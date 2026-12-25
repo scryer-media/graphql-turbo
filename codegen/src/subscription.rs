@@ -11,9 +11,10 @@ use crate::{
     schema_only,
     table::{check, read_args},
     utils::{
-        GeneratorResult, description, extract_input_args, gen_complexity, gen_directive_calls,
-        get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name, parse_graphql_attrs,
-        remove_graphql_attrs, some_text, type_name_of, visible_fn, without_lifetimes,
+        GeneratorResult, allow_async, allow_signatures, description, extract_input_args,
+        gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc,
+        get_type_path_and_name, parse_graphql_attrs, remove_graphql_attrs, some_text, type_name_of,
+        visible_fn, without_lifetimes,
     },
 };
 
@@ -53,6 +54,7 @@ pub fn generate(
     if mode == Mode::SchemaOnly {
         schema_only::allow_unused(&mut item_impl.attrs);
     }
+    allow_signatures(&mut item_impl.attrs);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: SubscriptionField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
@@ -77,6 +79,7 @@ pub fn generate(
                 .into());
             }
 
+            allow_async(method);
             let args = extract_input_args(&crate_name, method)?;
             let arguments = Arguments::new(
                 &crate_name,
@@ -148,7 +151,7 @@ pub fn generate(
             let params = arguments.params;
             let read_args = read_args(&crate_name, "Subscribed", params.iter());
             let use_params = params.iter().map(|arg| &arg.ident.ident);
-            let call = quote!(self.#ident(ctx, #(#use_params),*));
+            let call = quote!(self.#ident(__ctx, #(#use_params),*));
             let fallible = matches!(ty, OutputType::Result(_));
             // It is where the method is, so that errors about what it returns are
             // too.
@@ -204,7 +207,7 @@ pub fn generate(
 
     let subscribe = match mode {
         Mode::Full => quote! {
-            match ctx.item.node.name.node.as_str() {
+            match __ctx.item.node.name.node.as_str() {
                 #(#subscribes)*
                 _ => #crate_name::resolver_utils::Subscribed::none(),
             }
@@ -249,7 +252,7 @@ pub fn generate(
             #[allow(non_snake_case, unused_mut)]
             fn subscribe<'__gql>(
                 &'__gql self,
-                ctx: &'__gql #crate_name::Context<'__gql>,
+                __ctx: &'__gql #crate_name::Context<'__gql>,
             ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
                 #subscribe
             }

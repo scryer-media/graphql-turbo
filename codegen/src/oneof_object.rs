@@ -160,14 +160,21 @@ fn expand(
                 });
             let hide = variant.secret.then(|| quote!(__fields.hide_value();));
 
-            parse_item.push(quote! {
-                if __fields.only(#field_name) {
-                    let ::std::option::Option::Some(value): ::std::option::Option<#ty> =
-                        #crate_name::resolver_utils::input_field(__fields, #field_name)
-                    else {
+            let read = quote! {
+                #crate_name::resolver_utils::input_field::<#ty>(__fields, #field_name)
+            };
+            let read = match hide {
+                Some(hide) => quote! {
+                    let ::std::option::Option::Some(value) = #read else {
                         #hide
                         return ::std::option::Option::None;
                     };
+                },
+                None => quote!(let value = #read?;),
+            };
+            parse_item.push(quote! {
+                if __fields.only(#field_name) {
+                    #read
                     #validators
                     return ::std::option::Option::Some(Self::#enum_name(value));
                 }
@@ -281,7 +288,7 @@ fn expand(
         code.push(quote! {
             #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #ident #ty_generics #where_clause {
-                fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
+                fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static ::std::primitive::str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
                         name: ::std::borrow::Cow::Borrowed(name),
                         description: #desc,

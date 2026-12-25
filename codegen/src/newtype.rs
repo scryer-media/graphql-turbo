@@ -198,7 +198,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
                 <#inner_ty as #crate_name::ScalarType>::write_json(&self.0, out)
             }
 
-            fn try_write_json(&self, out: &mut #crate_name::JsonWriter) -> bool {
+            fn try_write_json(&self, out: &mut #crate_name::JsonWriter) -> ::std::primitive::bool {
                 <#inner_ty as #crate_name::ScalarType>::try_write_json(&self.0, out)
             }
 
@@ -246,7 +246,7 @@ pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<Tok
             }
 
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
-                self.0.as_raw_value()
+                #crate_name::InputType::as_raw_value(&self.0)
             }
         }
 

@@ -23,11 +23,11 @@ impl FromMeta for Number {
 impl ToTokens for Number {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         match self {
-            Number::F64(n) => tokens.extend(quote!(#n as f64)),
+            Number::F64(n) => tokens.extend(quote!(#n)),
             // The check of an `i64` is compiled once for most of them.
             Number::Int(n) => tokens.extend(match i64::try_from(*n) {
-                Ok(n) => quote!(#n as i64),
-                Err(_) => quote!(#n as i128),
+                Ok(n) => quote!(#n),
+                Err(_) => quote!(#n),
             }),
         }
     }
@@ -173,7 +173,9 @@ impl Validators {
     ) -> TokenStream {
         let raw =
             |value: &TokenStream| quote!(#crate_name::resolver_utils::BorrowedText::text(#value));
-        let custom = quote!(&::std::string::String::from(__raw_value));
+        let custom = quote!(&<::std::string::String as ::std::convert::From<
+            &::std::primitive::str,
+        >>::from(__raw_value));
         let of_text = quote!(#crate_name::validators::borrowed);
         let parts = [value, TokenStream::new(), custom, of_text];
         self.checks(crate_name, parts, secret, &raw, on_check)

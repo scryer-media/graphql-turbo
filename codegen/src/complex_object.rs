@@ -8,8 +8,8 @@ use crate::{
     schema_only,
     table::Table,
     utils::{
-        GeneratorResult, get_crate_path, get_type_path_and_name, parse_graphql_attrs,
-        remove_graphql_attrs,
+        GeneratorResult, allow_signatures, get_crate_path, get_type_path_and_name,
+        parse_graphql_attrs, remove_graphql_attrs,
     },
 };
 
@@ -42,11 +42,12 @@ pub fn generate(
         entries,
     };
 
-    add_derived(&crate_name, self_ty, &mut item_impl.items)?;
+    add_derived(&crate_name, &mut item_impl.items)?;
 
     if mode == Mode::SchemaOnly {
         schema_only::allow_unused(&mut item_impl.attrs);
     }
+    allow_signatures(&mut item_impl.attrs);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let field: args::ObjectField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();

@@ -22,9 +22,9 @@ use crate::{
     static_desc,
     table::{Arg, Method, Table},
     utils::{
-        GeneratorResult, InputArg, Text, default_text, extract_input_args, gen_complexity,
-        gen_directive_calls, generate_default, get_cfg_attrs, get_rustdoc, parse_graphql_attrs,
-        schema_type,
+        GeneratorResult, InputArg, Text, allow_async, default_text, extract_input_args,
+        gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs, get_rustdoc,
+        parse_graphql_attrs, schema_type,
     },
     wait,
 };
@@ -282,6 +282,7 @@ impl Resolvers<'_> {
         let args = extract_input_args(crate_name, method)?;
         if let Some(objects) = objects {
             method.sig.inputs[0] = objects;
+            allow_async(method);
         }
         if !cfg.is_empty() || !field.directives.is_empty() || self.complexity(&field).is_some() {
             self.entries = None;
@@ -395,23 +396,20 @@ pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream) -> TokenStre
         <#ty as #crate_name::OutputType>::create_type_info(registry);
         if let #crate_name::registry::MetaType::Object { fields: obj_fields, .. } =
             registry.create_fake_output_type::<#ty>() {
+            use ::std::iter::Extend as _;
             fields.extend(obj_fields);
         }
     }
 }
 
 /// Adds the methods for the derived fields of the others.
-pub fn add_derived(
-    crate_name: &syn::Path,
-    self_ty: &Type,
-    items: &mut Vec<ImplItem>,
-) -> GeneratorResult<()> {
+pub fn add_derived(crate_name: &syn::Path, items: &mut Vec<ImplItem>) -> GeneratorResult<()> {
     let mut all = Vec::new();
     for item in items.iter() {
         if let ImplItem::Fn(method) = item {
             let field: ObjectField = parse_graphql_attrs(&method.attrs)?.unwrap_or_default();
             for derived in &field.derived {
-                if let Some(method) = derive(crate_name, self_ty, method, derived)? {
+                if let Some(method) = derive(crate_name, method, derived)? {
                     all.push(ImplItem::Fn(method));
                 }
             }
@@ -423,7 +421,6 @@ pub fn add_derived(
 
 fn derive(
     crate_name: &syn::Path,
-    self_ty: &Type,
     base: &ImplItemFn,
     derived: &DerivedField,
 ) -> GeneratorResult<Option<ImplItemFn>> {
@@ -438,7 +435,7 @@ fn derive(
     let inputs = &mut method.sig.inputs;
     let has_context = matches!(inputs.get(1), Some(FnArg::Typed(pat)) if is_context(&pat.ty));
     if !has_context && !inputs.is_empty() {
-        inputs.insert(1, parse_quote!(ctx: &Context<'_>));
+        inputs.insert(1, parse_quote!(__ctx: &#crate_name::Context<'_>));
     }
 
     let mut params: Vec<&Ident> = Vec::new();
@@ -461,12 +458,12 @@ fn derive(
     let base = &base.sig.ident;
     let value = quote! {{
         use #crate_name::resolver_utils::{FieldReturnResult as _, FieldReturnValue as _};
-        let value = #self_ty::#base(&#receiver, #(#params),*).await;
+        let value = Self::#base(&#receiver, #(#params),*).await;
         (&value).field_return_kind().convert(value)?
     }};
     let value = match &derived.with {
         Some(with) => quote!(#with(#value)),
-        None => quote!(#value.into()),
+        None => quote!(::std::convert::Into::into(#value)),
     };
     method.block = parse_quote!({ ::std::result::Result::Ok(#value) });
     Ok(Some(method))

@@ -138,6 +138,21 @@ pub fn description(attrs: &[Attribute]) -> GeneratorResult<TokenStream> {
     Ok(some_text(docs.as_ref().map(|docs| docs as &dyn ToTokens)))
 }
 
+/// Silences what Clippy has against the signatures of resolvers, which the library
+/// or the schema asks for.
+pub fn allow_signatures(attrs: &mut Vec<Attribute>) {
+    attrs.push(parse_quote! {
+        #[allow(clippy::trivially_copy_pass_by_ref, clippy::unnecessary_wraps, clippy::unused_self)]
+    });
+}
+
+/// The same for a method that has to be `async`.
+pub fn allow_async(method: &mut ImplItemFn) {
+    method
+        .attrs
+        .push(parse_quote!(#[allow(clippy::unused_async)]));
+}
+
 /// The expression for the name of a type: `name`, unless the type says it.
 pub fn type_name_of(crate_name: &syn::Path, name_type: bool, name: &str) -> TokenStream {
     if name_type {
@@ -342,13 +357,22 @@ pub fn generate_default(
         (Some(args::DefaultValue::Value(lit)), _) => Ok(Some(generate_default_value(lit, ty)?)),
         (None, Some(lit)) => {
             let value = generate_default_with(lit)?;
-            Ok(Some(match Text::of(ty) {
-                Some(Text {
-                    is_optional: true, ..
-                }) => quote!(::std::option::Option::map(#value, ::std::string::String::from)),
-                Some(_) => quote!(::std::string::String::from(#value)),
-                None => value,
-            }))
+            let Some(text) = Text::of(ty) else {
+                return Ok(Some(value));
+            };
+            // What is written says little of a type when it is `None`.
+            let ty = without_lifetimes(ty);
+            let owned = if text.is_optional {
+                quote!(::std::option::Option::map(value, |value| {
+                    ::std::string::ToString::to_string(&value)
+                }))
+            } else {
+                quote!(::std::string::ToString::to_string(&value))
+            };
+            Ok(Some(quote!({
+                let value: #ty = #value;
+                #owned
+            })))
         }
         (None, None) => Ok(None),
     }

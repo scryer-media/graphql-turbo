@@ -163,7 +163,7 @@ pub fn generate(union_args: &args::Union, mode: Mode) -> GeneratorResult<TokenSt
             quote! {
                 if let #crate_name::registry::MetaType::Union { possible_types: possible_types2, .. } =
                     registry.create_fake_output_type::<#ty>() {
-                    possible_types.extend(possible_types2);
+                    ::std::iter::Extend::extend(&mut possible_types, possible_types2);
                 }
             }
         }
