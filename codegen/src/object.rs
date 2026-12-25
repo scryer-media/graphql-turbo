@@ -256,28 +256,34 @@ pub fn generate(
         )?;
         Some(static_desc::type_ref_const(&crate_name, &self_name, desc))
     });
-    let create_type_info = match &static_desc {
-        Some(_) => static_desc::create_type_info(&crate_name, quote!(OutputType)),
-        None => quote! {
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
-                let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                    #crate_name::registry::ObjectBuilder::new(
-                        #gql_typename,
-                        {
-                            let mut fields = #crate_name::hash::map_for(#field_count);
-                            #(#schema_fields)*
-                            fields
-                        },
-                    )
-                    #object_builder
-                    .build()
-                });
-                #(#create_entity_types)*
-                #(#add_keys)*
-                ty
+    let type_info = static_desc::type_info(
+        &crate_name,
+        mode,
+        quote!(OutputType),
+        &gql_typename,
+        static_desc,
+        || {
+            quote! {
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    let ty = registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
+                        #crate_name::registry::ObjectBuilder::new(
+                            #gql_typename,
+                            {
+                                let mut fields = #crate_name::hash::map_for(#field_count);
+                                #(#schema_fields)*
+                                fields
+                            },
+                        )
+                        #object_builder
+                        .build()
+                    });
+                    #(#create_entity_types)*
+                    #(#add_keys)*
+                    ty
+                }
             }
         },
-    };
+    );
 
     let expanded = if object_args.concretes.is_empty() {
         let impls = ObjectImpl {
@@ -302,13 +308,7 @@ pub fn generate(
 
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics #crate_name::OutputType for #self_ty #where_clause {
-                    fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                        #gql_typename
-                    }
-
-                    #static_desc
-
-                    #create_type_info
+                    #type_info
                 }
             };
         }

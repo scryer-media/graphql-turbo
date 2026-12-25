@@ -266,6 +266,33 @@ fn a_schema_alone_has_no_resolvers() {
         assert!(!schema.contains("app ::"), "{kind:?}: {schema}");
     }
 
+    // A type only says what is in the schema.
+    let input = "pub struct Filter { pub text: String }";
+    let one = "pub enum By { Id(i32) }";
+    let whole = "pub enum Any { A(A), B(B) }";
+    let node = "#[graphql(field(name = \"id\", ty = \"i32\"))] pub enum Node { A(A) }";
+    let getters = "#[graphql(getters)] pub struct Film { pub title: String }";
+    for (kind, item, dropped) in [
+        (MacroKind::InputObject, input, "fn parse"),
+        (MacroKind::InputObject, input, "fn create_type_info"),
+        (MacroKind::OneofObject, one, "fn parse"),
+        (MacroKind::Union, whole, "From <"),
+        (MacroKind::Union, whole, "fn view"),
+        (MacroKind::Interface, node, "From <"),
+        (MacroKind::Interface, node, "fn r#id"),
+        (MacroKind::SimpleObject, getters, "fn title"),
+        (MacroKind::Enum, "pub enum Kind { A }", "fn parse"),
+        (
+            MacroKind::NewType,
+            "pub struct Name(String);",
+            "Into < String > for Name",
+        ),
+    ] {
+        assert!(text(kind, item).contains(dropped), "{kind:?} {dropped}");
+        let schema = text_in(Mode::SchemaOnly, kind, item);
+        assert!(!schema.contains(dropped), "{kind:?} {dropped}: {schema}");
+    }
+
     // The types of the library itself are not part of this.
     let internal = "#[graphql(internal)] pub struct Known { pub a: i32 }";
     assert_eq!(

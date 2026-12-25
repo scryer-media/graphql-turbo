@@ -89,11 +89,18 @@
 //! ### Writing the schema to a file
 //!
 //! A program that writes [`Schema::sdl`] to a file needs no resolvers. They are not
-//! compiled in a build without the default feature `resolvers`. The text is the same. The macros give each resolver an empty
-//! body, and leave out guards, validators and complexities. Nor do they name what else
-//! only resolvers need: the type of `remote` of an enum, and the functions of
-//! `process_with` and of `with` of a derived field. What is in the schema stays, such
-//! as `default_with` and the types of fields, arguments and variants.
+//! compiled in a build without the default feature `resolvers`. The text is the same.
+//! The macros give each resolver an empty body, and leave out guards, validators and
+//! complexities. Nor do they name what else only resolvers need: the type of `remote`
+//! of an enum, and the functions of `process_with` and of `with` of a derived field.
+//! What is in the schema stays, such as `default_with` and the types of fields,
+//! arguments and variants.
+//!
+//! For a type they write what is in the schema and nothing else. There are no `From`
+//! impls for the variants of a union or an interface and for the `remote` type of an
+//! enum, no methods of an interface, no getters, and a `NewType` does not turn into
+//! what it holds. Code outside of the resolvers that uses them needs a
+//! `#[cfg(feature = "resolvers")]` too.
 //!
 //! Give your crate a feature of the same name, which the export does without. The
 //! crates that only resolvers use can be optional, and are not built then either:

@@ -11,7 +11,6 @@ use crate::{
     assertion::{TypeKind, assert_kind},
     entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
-    schema_only,
     utils::{
         GeneratorResult, description, gen_directive_calls, generate_default, get_crate_path, texts,
         type_name_of, visible_fn, without_lifetimes,
@@ -258,8 +257,8 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
         let schema_ty = oty.value_type();
 
         let returned = quote!(#crate_name::Result<#ty>);
-        methods.push(match mode {
-            Mode::Full => quote! {
+        if mode == Mode::Full {
+            methods.push(quote! {
                 #[allow(missing_docs)]
                 #[inline]
                 pub async fn #method_name<'ctx>(&self, #(#decl_params),*) -> #returned {
@@ -267,17 +266,8 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
                         #(#calls,)*
                     }
                 }
-            },
-            Mode::SchemaOnly => {
-                let body = schema_only::refuse(&crate_name);
-                quote! {
-                    #[allow(missing_docs, unused)]
-                    pub fn #method_name<'ctx>(&self, #(#decl_params),*) -> ::std::future::Ready<#returned> {
-                        #body
-                    }
-                }
-            }
-        });
+            });
+        }
 
         let entry = Field {
             name: &name,
@@ -311,23 +301,33 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 
     let visible = visible_fn(&interface_args.visible);
     let field_count = schema_fields.len();
-    let view = match mode {
-        Mode::Full => quote!(match self { #(#views),* }),
-        Mode::SchemaOnly => quote!(#crate_name::resolver_utils::View::null()),
-    };
+    // Without resolvers no value is made or looked at.
+    let view = (mode == Mode::Full).then(|| {
+        quote! {
+            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                match self { #(#views),* }
+            }
+        }
+    });
+    if mode == Mode::SchemaOnly {
+        type_into_impls.clear();
+    }
+    let methods = (!methods.is_empty()).then(|| {
+        quote! {
+            #[allow(clippy::all, clippy::pedantic)]
+            impl #impl_generics #ident #ty_generics #where_clause {
+                #(#methods)*
+            }
+        }
+    });
     let expanded = quote! {
         #(#type_into_impls)*
 
-        #[allow(clippy::all, clippy::pedantic)]
-        impl #impl_generics #ident #ty_generics #where_clause {
-            #(#methods)*
-        }
+        #methods
 
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
-            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                #view
-            }
+            #view
         }
 
         #[allow(clippy::all, clippy::pedantic)]

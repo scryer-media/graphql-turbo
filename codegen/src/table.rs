@@ -667,11 +667,7 @@ impl ObjectImpl<'_> {
         if table.mode == Mode::SchemaOnly {
             return quote! {
                 #[allow(clippy::all, clippy::pedantic)]
-                impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {
-                    fn view(&self) -> #crate_name::resolver_utils::View<'_> {
-                        #crate_name::resolver_utils::View::null()
-                    }
-                }
+                impl #generics #crate_name::resolver_utils::Output for #ty #where_clause {}
 
                 impl #generics #crate_name::ObjectType for #ty #where_clause {}
             };

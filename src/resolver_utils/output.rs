@@ -15,7 +15,14 @@ use crate::{
 /// A value that can go into a response. The derive macros implement it.
 pub trait Output: Send + Sync {
     /// What the value is.
+    #[cfg(feature = "resolvers")]
     fn view(&self) -> View<'_>;
+
+    #[cfg(not(feature = "resolvers"))]
+    #[allow(missing_docs)]
+    fn view(&self) -> View<'_> {
+        View::null()
+    }
 
     /// The value, to be kept until it is in the response.
     #[doc(hidden)]

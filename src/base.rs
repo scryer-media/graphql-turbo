@@ -41,7 +41,17 @@ pub trait InputType: Send + Sync + Sized {
     type RawValueType: ?Sized;
 
     /// Type the name.
+    #[cfg(feature = "resolvers")]
     fn type_name() -> Cow<'static, str>;
+
+    // The defaults of this method and others are for the macros, which write only
+    // what the schema needs without `resolvers`. Code by hand has to have them, or
+    // it does not compile with `resolvers`.
+    #[cfg(not(feature = "resolvers"))]
+    #[allow(missing_docs)]
+    fn type_name() -> Cow<'static, str> {
+        Self::TYPE_REF.type_name()
+    }
 
     /// Qualified typename.
     fn qualified_type_name() -> registry::Text {
@@ -49,7 +59,14 @@ pub trait InputType: Send + Sync + Sized {
     }
 
     /// Create type information in the registry and return qualified typename.
+    #[cfg(feature = "resolvers")]
     fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
+
+    #[cfg(not(feature = "resolvers"))]
+    #[allow(missing_docs)]
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
+        registry.create_type_by_ref(Self::TYPE_REF)
+    }
 
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.
@@ -59,7 +76,14 @@ pub trait InputType: Send + Sync + Sized {
     ));
 
     /// Parse from `Value`. None represents undefined.
+    #[cfg(feature = "resolvers")]
     fn parse(value: Option<Value>) -> InputValueResult<Self>;
+
+    #[cfg(not(feature = "resolvers"))]
+    #[allow(missing_docs)]
+    fn parse(_value: Option<Value>) -> InputValueResult<Self> {
+        crate::resolver_utils::schema_only_input()
+    }
 
     /// Convert to a `Value`, for defaults and the arguments of directives.
     ///
@@ -69,13 +93,27 @@ pub trait InputType: Send + Sync + Sized {
     fn to_value(&self) -> crate::Result<Value>;
 
     /// Returns a reference to the raw value.
+    #[cfg(feature = "resolvers")]
     fn as_raw_value(&self) -> Option<&Self::RawValueType>;
+
+    #[cfg(not(feature = "resolvers"))]
+    #[allow(missing_docs)]
+    fn as_raw_value(&self) -> Option<&Self::RawValueType> {
+        None
+    }
 }
 
 /// Represents a GraphQL output type. What a value of it is, [`Output`] says.
 pub trait OutputType: Output {
     /// Type the name.
+    #[cfg(feature = "resolvers")]
     fn type_name() -> Cow<'static, str>;
+
+    #[cfg(not(feature = "resolvers"))]
+    #[allow(missing_docs)]
+    fn type_name() -> Cow<'static, str> {
+        Self::TYPE_REF.type_name()
+    }
 
     /// Qualified typename.
     fn qualified_type_name() -> registry::Text {
@@ -83,7 +121,14 @@ pub trait OutputType: Output {
     }
 
     /// Create type information in the registry and return qualified typename.
+    #[cfg(feature = "resolvers")]
     fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
+
+    #[cfg(not(feature = "resolvers"))]
+    #[allow(missing_docs)]
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
+        registry.create_type_by_ref(Self::TYPE_REF)
+    }
 
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.

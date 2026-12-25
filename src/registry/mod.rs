@@ -426,6 +426,16 @@ impl EnumValueDef {
     };
 }
 
+/// A value of an enum that has nothing but these.
+#[doc(hidden)]
+pub const fn enum_value(name: &'static str, description: &'static str) -> EnumValueDef {
+    EnumValueDef {
+        name,
+        description: static_desc::text(description),
+        ..EnumValueDef::DEFAULT
+    }
+}
+
 /// Builds an enum's values from their [`EnumValueDef`]s.
 #[doc(hidden)]
 pub fn enum_values(defs: &[EnumValueDef]) -> IndexMap<Text, MetaEnumValue> {
@@ -1121,6 +1131,31 @@ impl InputObjectBuilder {
 }
 
 impl MetaType {
+    /// A scalar whose values are never looked at, for a build without `resolvers`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scalar(
+        name: Text,
+        description: Option<Text>,
+        visible: Option<MetaVisibleFn>,
+        inaccessible: bool,
+        tags: Vec<Text>,
+        specified_by_url: Option<Text>,
+        directive_invocations: Vec<MetaDirectiveInvocation>,
+        requires_scopes: Vec<Text>,
+    ) -> Self {
+        MetaType::Scalar {
+            name,
+            description,
+            is_valid: None,
+            visible,
+            inaccessible,
+            tags,
+            specified_by_url,
+            directive_invocations,
+            requires_scopes,
+        }
+    }
+
     #[inline]
     pub fn type_id(&self) -> MetaTypeId {
         match self {

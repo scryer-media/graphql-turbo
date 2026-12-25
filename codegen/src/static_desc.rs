@@ -8,9 +8,10 @@ use quote::{ToTokens, quote};
 use syn::{Attribute, Expr, ExprLit, Ident, Lit, Meta, Type};
 
 use crate::{
+    Mode,
     args::{self, CacheControl},
     entry::{Field, InputObject, InputValue, Object, has_visible},
-    utils::with_lifetimes,
+    utils::{GeneratorResult, with_lifetimes},
 };
 
 /// The doc comment as one literal, trimmed exactly as `get_rustdoc` trims it
@@ -193,7 +194,6 @@ pub fn input_value(
         secret,
     } = value;
     let ty_ref = type_ref(crate_name, ty, true);
-    let description = opt_str(description);
     let default_value = match default {
         Some(value) => {
             if mentions_self(value) {
@@ -235,6 +235,15 @@ pub fn input_value(
     } else {
         quote!(::std::option::Option::None)
     };
+    if !has_extra && default.is_none() && description != Some("") {
+        return Some(plain_entry(
+            quote!(#crate_name::registry::input_value),
+            name,
+            description,
+            Some(ty_ref),
+        ));
+    }
+    let description = opt_str(description);
     Some(entry(
         quote!(#crate_name::registry::InputValueDesc),
         &[
@@ -245,6 +254,22 @@ pub fn input_value(
             ("extra", extra),
         ],
     ))
+}
+
+/// An entry that has a name, a description and maybe a type and nothing else, made
+/// by a function: one call costs the compiler less than a struct that takes what
+/// it leaves out from another. Every other entry is written by [`entry`].
+pub fn plain_entry(
+    function: TokenStream,
+    name: &str,
+    description: Option<&str>,
+    ty: Option<TokenStream>,
+) -> TokenStream {
+    let description = description.unwrap_or_default();
+    match ty {
+        Some(ty) => quote!(#function(#name, #description, #ty)),
+        None => quote!(#function(#name, #description)),
+    }
 }
 
 /// A `FieldDesc`, or `None` when it cannot be static. `ty` is already
@@ -271,7 +296,6 @@ pub fn field(
         requires_scopes,
     } = field;
     let ty_ref = type_ref(crate_name, ty, false);
-    let description = opt_str(description);
     let cc = cache_control(crate_name, cc);
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
         || cc.is_some()
@@ -314,6 +338,15 @@ pub fn field(
     } else {
         quote!(::std::option::Option::None)
     };
+    if !has_extra && args.is_empty() && description != Some("") {
+        return Some(plain_entry(
+            quote!(#crate_name::registry::field),
+            name,
+            description,
+            Some(ty_ref),
+        ));
+    }
+    let description = opt_str(description);
     Some(entry(
         quote!(#crate_name::registry::FieldDesc),
         &[
@@ -415,11 +448,58 @@ pub fn input_object(
     ))
 }
 
+/// What `expand` makes with a table for the type or, if a table cannot describe
+/// it, with code. Hardly any type needs the code, and writing both for each and
+/// dropping one is most of what a macro does.
+pub fn table_or_code(
+    expand: impl Fn(bool) -> GeneratorResult<Option<TokenStream>>,
+) -> GeneratorResult<TokenStream> {
+    match expand(true)? {
+        Some(expanded) => Ok(expanded),
+        None => Ok(expand(false)?.unwrap_or_default()),
+    }
+}
+
+/// Without `resolvers` a value is only written for a default, so that most types
+/// never need to. A function that can be inlined is compiled where it is called.
+pub fn lazily(mode: Mode) -> Option<TokenStream> {
+    (mode == Mode::SchemaOnly).then(|| quote!(#[inline]))
+}
+
 /// `create_type_info` for a type with a table.
-pub fn create_type_info(crate_name: &syn::Path, trait_name: TokenStream) -> TokenStream {
+fn create_type_info(crate_name: &syn::Path, trait_name: &TokenStream) -> TokenStream {
     quote! {
         fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
             registry.create_type_by_ref(<Self as #crate_name::#trait_name>::TYPE_REF)
         }
+    }
+}
+
+/// What `trait_name`, `InputType` or `OutputType`, says of the type itself: the
+/// table if there is one and `code`, which is `create_type_info`, if not. The
+/// library finds all of it in the table without `resolvers`.
+pub fn type_info(
+    crate_name: &syn::Path,
+    mode: Mode,
+    trait_name: TokenStream,
+    name: &TokenStream,
+    table: Option<TokenStream>,
+    code: impl FnOnce() -> TokenStream,
+) -> TokenStream {
+    if mode == Mode::SchemaOnly && table.is_some() {
+        return quote!(#table);
+    }
+    let create = match table {
+        Some(_) => create_type_info(crate_name, &trait_name),
+        None => code(),
+    };
+    quote! {
+        fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+            #name
+        }
+
+        #table
+
+        #create
     }
 }

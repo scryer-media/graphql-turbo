@@ -78,12 +78,52 @@ impl ScalarType for Minutes {
 }
 
 /// The key of a film.
-#[derive(NewType)]
+#[derive(NewType, Default)]
 #[graphql(name)]
 struct FilmId(i32);
 
 #[derive(NewType)]
 struct Stars(i32);
+
+/// Where it was filmed.
+#[derive(NewType)]
+#[graphql(name = "Place", specified_by_url = "https://example.com/place")]
+struct Location(String);
+
+#[derive(Enum, Copy, Clone, Eq, PartialEq)]
+enum Order {
+    Up = 1,
+    Down = -1,
+}
+
+/// How films are sorted.
+#[derive(InputObject)]
+struct Sort {
+    order: Order,
+    #[graphql(default_with = "Location(\"somewhere\".to_owned())")]
+    near: Location,
+    #[graphql(default = 3)]
+    after: FilmId,
+    #[graphql(name = "then")]
+    second: Option<Box<Sort>>,
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        Self {
+            order: Order::Down,
+            near: Location("here".to_owned()),
+            after: FilmId(1),
+            second: None,
+        }
+    }
+}
+
+#[derive(OneofObject)]
+enum Limit {
+    First(i32),
+    Last(i32),
+}
 
 #[derive(InputObject)]
 struct Page {
@@ -238,6 +278,17 @@ impl Films {
             items: vec![film()],
             length: Minutes(service::count()),
         })
+    }
+
+    // The defaults are in the schema, for which their types have to be written.
+    async fn sorted(
+        &self,
+        #[graphql(default)] sort: Sort,
+        #[graphql(default_with = "Limit::Last(5)")] limit: Limit,
+        #[graphql(default_with = "Order::Up")] order: Order,
+    ) -> Vec<Location> {
+        let _ = (sort, limit, order, service::count());
+        Vec::new()
     }
 
     fn stars(&self) -> Stars {

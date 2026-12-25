@@ -3,6 +3,7 @@ use quote::quote;
 use syn::ItemImpl;
 
 use crate::{
+    Mode,
     args::{self, RenameTarget, TypeDirectiveLocation},
     utils::{
         GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, get_type_path_and_name,
@@ -13,6 +14,7 @@ use crate::{
 pub fn generate(
     scalar_args: &args::Scalar,
     item_impl: &mut ItemImpl,
+    mode: Mode,
 ) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&scalar_args.crate_path, scalar_args.internal);
     let self_name = get_type_path_and_name(item_impl.self_ty.as_ref())?.1;
@@ -65,6 +67,51 @@ pub fn generate(
         &scalar_args.directives,
         TypeDirectiveLocation::Scalar,
     );
+
+    if mode == Mode::SchemaOnly {
+        return Ok(quote! {
+            #[allow(clippy::all, clippy::pedantic)]
+            impl #generic #crate_name::InputType for #self_ty #where_clause {
+                type RawValueType = Self;
+
+                fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+                    #gql_typename
+                }
+
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    registry.create_input_type::<#self_ty, _>(#crate_name::registry::MetaTypeId::Scalar, |_| {
+                        #crate_name::registry::MetaType::scalar(
+                            #gql_typename,
+                            #desc,
+                            #visible,
+                            #inaccessible,
+                            ::std::vec![ #(#tags),* ],
+                            #specified_by_url,
+                            ::std::vec![ #(#directives),* ],
+                            ::std::vec![ #(#requires_scopes),* ],
+                        )
+                    })
+                }
+
+                #[inline]
+                fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                    <#self_ty as #crate_name::ScalarType>::try_to_value(self, ::std::option::Option::None)
+                }
+            }
+
+            impl #generic #crate_name::OutputType for #self_ty #where_clause {
+                fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+                    <Self as #crate_name::InputType>::type_name()
+                }
+
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    <Self as #crate_name::InputType>::create_type_info(registry)
+                }
+            }
+
+            impl #generic #crate_name::resolver_utils::Output for #self_ty #where_clause {}
+        });
+    }
 
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]

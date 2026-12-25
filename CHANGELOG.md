@@ -111,7 +111,11 @@ Changes made to that work since are listed in the sections below.
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
   The integrations turn the feature on. A crate that uses `graphql-turbo` with
   `default-features = false` and without them has to name it.
-  An enum with `remote` has no conversions then, and the type is not named.
+  An enum with `remote` has no conversions then, and the type is not named. Nor
+  has a union, an interface or an enum its other `From` impls, an interface its
+  methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
+  enums, 100 input objects and 200 simple objects of 10 fields takes 8.6 billion
+  instructions of rustc 1.97.1 without `resolvers` and 21.1 billion with it.
 - Enums are read from tables, and the code for the fields of an input object is
   shorter. A crate of 100 enums and 100 input objects of 8 fields compiles to
   369,408 bytes instead of 467,340 in a debug build with rustc 1.97.1. Requests

@@ -54,6 +54,16 @@ impl TypeRef {
         matches!(self.kind(), TypeRefKind::Desc(_))
     }
 
+    /// The name in the table, and nothing for a type without one, which has to say
+    /// it itself.
+    #[cfg(not(feature = "resolvers"))]
+    pub(crate) fn type_name(self) -> Text {
+        Text::Borrowed(match self.kind() {
+            TypeRefKind::Desc(desc) => desc.name(),
+            _ => "",
+        })
+    }
+
     #[inline]
     fn kind(self) -> &'static TypeRefKind {
         // SAFETY: `new` is the only place that makes a `TypeRef`, and it puts a
@@ -239,6 +249,23 @@ impl FieldDesc {
     };
 }
 
+/// A text that is there unless it is empty.
+pub(super) const fn text(text: &'static str) -> Option<&'static str> {
+    if text.is_empty() { None } else { Some(text) }
+}
+
+/// A field that has nothing but these.
+#[doc(hidden)]
+pub const fn field(name: &'static str, description: &'static str, ty: TypeRef) -> FieldDesc {
+    FieldDesc {
+        name,
+        description: text(description),
+        ty,
+        args: &[],
+        extra: None,
+    }
+}
+
 /// The rarely set parts of a [`FieldDesc`].
 #[doc(hidden)]
 pub struct FieldExtra {
@@ -320,6 +347,22 @@ fn default_of(value: crate::Result<crate::Value>) -> Text {
         // Not a value in GraphQL, so the check of the schema refuses it.
         Err(err) => format!("({})", err.message),
     })
+}
+
+/// An argument or a field of an input object that has nothing but these.
+#[doc(hidden)]
+pub const fn input_value(
+    name: &'static str,
+    description: &'static str,
+    ty: TypeRef,
+) -> InputValueDesc {
+    InputValueDesc {
+        name,
+        description: text(description),
+        ty,
+        default_value: None,
+        extra: None,
+    }
 }
 
 /// The rarely set parts of an [`InputValueDesc`].
