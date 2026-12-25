@@ -1318,6 +1318,8 @@ pub struct MetaDirective {
     pub locations: Vec<__DirectiveLocation>,
     pub args: IndexMap<Text, MetaInputValue>,
     pub is_repeatable: bool,
+    /// Whether it should not be used any longer, and why.
+    pub deprecation: Deprecation,
     pub visible: Option<MetaVisibleFn>,
     pub composable: Option<Text>,
 }
@@ -1385,6 +1387,7 @@ impl Registry {
                 args
             },
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1415,6 +1418,7 @@ impl Registry {
                 args
             },
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1429,6 +1433,7 @@ impl Registry {
                 __DirectiveLocation::ARGUMENT_DEFINITION,
                 __DirectiveLocation::INPUT_FIELD_DEFINITION,
                 __DirectiveLocation::ENUM_VALUE,
+                __DirectiveLocation::DIRECTIVE_DEFINITION,
             ],
             args: {
                 let mut args = IndexMap::default();
@@ -1454,6 +1459,7 @@ impl Registry {
                 args
             },
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1483,6 +1489,7 @@ impl Registry {
                 args
             },
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1497,6 +1504,7 @@ impl Registry {
             locations: vec![__DirectiveLocation::INPUT_OBJECT],
             args: Default::default(),
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });
@@ -1756,6 +1764,7 @@ impl Registry {
             locations: Vec::new(),
             args: IndexMap::default(),
             is_repeatable: false,
+            deprecation: Deprecation::NoDeprecated,
             visible: None,
             composable: None,
         });

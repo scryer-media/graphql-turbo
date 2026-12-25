@@ -340,7 +340,7 @@ directive @deprecated(
 	A reason for why it is deprecated, formatted using Markdown syntax
 	"""
 	reason: String! = "No longer supported"
-) on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE"#,
+) on FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE | DIRECTIVE_DEFINITION"#,
     ))
 }
 

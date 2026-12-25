@@ -180,7 +180,7 @@ pub struct InputValueDefinition {
 
 /// The definition of a directive in a service.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#DirectiveDefinition).
+/// [Reference](https://spec.graphql.org/draft/#DirectiveDefinition).
 #[derive(Debug, Clone)]
 pub struct DirectiveDefinition {
     /// The description of the directive.
@@ -189,6 +189,8 @@ pub struct DirectiveDefinition {
     pub name: Positioned<Name>,
     /// The arguments of the directive.
     pub arguments: Vec<Positioned<InputValueDefinition>>,
+    /// The directives of the directive, such as `@deprecated`.
+    pub directives: Vec<Positioned<ConstDirective>>,
     /// Whether the directive can be repeated.
     pub is_repeatable: bool,
     /// The locations the directive applies to.
@@ -197,7 +199,7 @@ pub struct DirectiveDefinition {
 
 /// Where a directive can apply to.
 ///
-/// [Reference](https://spec.graphql.org/October2021/#DirectiveLocation).
+/// [Reference](https://spec.graphql.org/draft/#DirectiveLocation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectiveLocation {
     /// A [query](enum.OperationType.html#variant.Query)
@@ -241,6 +243,8 @@ pub enum DirectiveLocation {
     /// An [input value definition](struct.InputValueDefinition.html) on an
     /// input object but not a field.
     InputFieldDefinition,
+    /// A [directive definition](struct.DirectiveDefinition.html).
+    DirectiveDefinition,
     /// An [variable definition](struct.VariableDefinition.html).
     VariableDefinition,
 }

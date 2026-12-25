@@ -1066,6 +1066,18 @@ follows the specification now:
   specification.
 - `Int`, `Float` and `ID` are in introspection only if the schema uses them.
 - `reason` of `@deprecated` is a `String!`.
+- A directive can be deprecated, as the draft of the specification has it:
+  `deprecation` of `#[Directive]` and `#[TypeDirective]`. The SDL has it, except
+  that for federation, and `__Directive` has `isDeprecated` and
+  `deprecationReason`. `__Schema.directives` takes `includeDeprecated`, without
+  which a deprecated one is not listed. `@deprecated` and `__DirectiveLocation`
+  have the location `DIRECTIVE_DEFINITION`, which a client that knows all the
+  locations by name has to add. `registry::MetaDirective` has a `deprecation`.
+- `parse_schema` reads directives on the definition of a directive.
+  `DirectiveDefinition` has `directives`, and `DirectiveLocation` has
+  `DirectiveDefinition`.
+- `dynamic::SchemaBuilder::type_directive` adds the definition of a directive to a
+  dynamic schema, which had only the uses of it.
 - The definitions of the directives that every schema has, which are `@skip`,
   `@include`, `@deprecated`, `@specifiedBy` and `@oneOf`, are no longer in the SDL.
   `SDLExportOptions::include_builtin_directives` writes all of them, for tools that
