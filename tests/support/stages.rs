@@ -361,6 +361,8 @@ pub fn schema(records: Records, documents: Option<NonZeroUsize>) -> BenchSchema 
         EmptySubscription,
     )
     .data(common::Store)
+    // The sizes in the answer are those of files.
+    .int_width(IntWidth::Bits64)
     .extension(Stages);
     #[cfg(feature = "persisted-queries")]
     let schema = if documents.is_some() {
