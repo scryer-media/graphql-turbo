@@ -489,7 +489,6 @@ dependencies = [
 name = "graphql-turbo"
 version = "8.0.0"
 dependencies = [
- "asynk-strim",
  "base64-simd",
  "bytes",
  "chrono",

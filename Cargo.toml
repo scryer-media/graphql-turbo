@@ -53,7 +53,6 @@ persisted-queries = ["dep:sha2"]
 resolvers = [
   "bytes",
   "chrono?/clock",
-  "dep:asynk-strim",
   "dep:base64-simd",
   "dep:futures-util",
   "dep:http",
@@ -88,7 +87,6 @@ graphql-turbo-parser.workspace = true
 graphql-turbo-value.workspace = true
 
 
-asynk-strim = { version = "0.1.5", optional = true }
 bytes = { workspace = true, optional = true }
 futures-core = "0.3.30"
 futures-util = { workspace = true, features = ["std", "io"], optional = true }

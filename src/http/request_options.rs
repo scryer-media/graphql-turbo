@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use mime::Mime;
 
-use super::MultipartOptions;
+use super::{MultipartOptions, json_values::MAX_JSON_VALUES};
 use crate::ParseRequestError;
 
 static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
@@ -40,6 +40,13 @@ pub struct RequestOptions {
     /// server decoded the body, so a small body that is large when it is
     /// decompressed is refused as well. No more than this is read.
     pub max_json_size: usize,
+    /// The maximum number of values in the JSON of a request, 1,000,000 by default.
+    ///
+    /// It holds for what [`max_json_size`](RequestOptions::max_json_size) holds for, and
+    /// counts each value, list and object. One takes up to about 180 bytes of memory,
+    /// however short its text is, so this is what bounds the memory for a text of small
+    /// values.
+    pub max_json_values: usize,
     /// Whether several requests can come in one body, as a list. They can by
     /// default.
     pub allow_batch: bool,
@@ -53,11 +60,16 @@ pub struct RequestOptions {
     /// request, unless a request has nothing in it that a form could not send. A
     /// multipart request and a `GET` request do not have to have anything like
     /// that, so one of the
-    /// [`preflight_headers`](RequestOptions::preflight_headers) has to be there.
+    /// [`preflight_headers`](RequestOptions#structfield.preflight_headers) has to be there.
     /// For a `GET` request a JSON content type does as well.
     pub preflight_check: bool,
     /// The headers of which a request needs one that is not empty.
     /// `x-graphql-turbo-preflight` and `apollo-require-preflight` by default.
+    ///
+    /// [`also_preflight_headers`](RequestOptions::also_preflight_headers) adds to
+    /// these, and
+    /// [`only_preflight_headers`](RequestOptions::only_preflight_headers) replaces
+    /// them.
     pub preflight_headers: Cow<'static, [Cow<'static, str>]>,
     /// Whether to refuse a client that accepts none of the content types of a
     /// GraphQL response, before anything is executed. Such a client is refused
@@ -120,6 +132,7 @@ impl Default for RequestOptions {
         Self {
             multipart: MultipartOptions::default(),
             max_json_size: 16 * 1024 * 1024,
+            max_json_values: MAX_JSON_VALUES,
             allow_batch: true,
             max_batch_size: 1_000,
             preflight_check: true,
@@ -148,6 +161,15 @@ impl RequestOptions {
     pub fn max_json_size(self, size: usize) -> Self {
         Self {
             max_json_size: size,
+            ..self
+        }
+    }
+
+    /// Set the maximum number of values in the JSON of a request.
+    #[must_use]
+    pub fn max_json_values(self, n: usize) -> Self {
+        Self {
+            max_json_values: n,
             ..self
         }
     }
@@ -183,11 +205,36 @@ impl RequestOptions {
         }
     }
 
-    /// Set the headers of which a request needs one that is not empty.
+    /// Add headers to the
+    /// [`preflight_headers`](RequestOptions#structfield.preflight_headers), of which a
+    /// request needs one that is not empty.
     ///
     /// A header that browsers send by themselves protects from nothing.
+    ///
+    /// ```
+    /// use graphql_turbo::http::{RequestOptions, check_request};
+    ///
+    /// let options = RequestOptions::default().also_preflight_headers(["x-own"]);
+    /// for header in ["x-own", "x-graphql-turbo-preflight"] {
+    ///     assert!(check_request("GET", [(header, &b"1"[..])], &options).is_ok());
+    /// }
+    /// ```
     #[must_use]
-    pub fn preflight_headers<H: Into<Cow<'static, str>>>(
+    pub fn also_preflight_headers<H: Into<Cow<'static, str>>>(
+        mut self,
+        headers: impl IntoIterator<Item = H>,
+    ) -> Self {
+        add_headers(&mut self.preflight_headers, headers);
+        self
+    }
+
+    /// Replace the
+    /// [`preflight_headers`](RequestOptions#structfield.preflight_headers).
+    ///
+    /// Clients that send `x-graphql-turbo-preflight` or `apollo-require-preflight`
+    /// are refused then, unless these are named here again.
+    #[must_use]
+    pub fn only_preflight_headers<H: Into<Cow<'static, str>>>(
         self,
         headers: impl IntoIterator<Item = H>,
     ) -> Self {
@@ -220,6 +267,31 @@ impl RequestOptions {
     /// Set whether the response to a `GET` request has an `ETag`, and is
     /// `304 Not Modified` for a client that has it already. See
     /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    ///
+    /// The integrations do what this example does with the request and the response.
+    ///
+    /// ```
+    /// use graphql_turbo::{http::RequestOptions, *};
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let options = RequestOptions::default().conditional_get(true);
+    ///
+    /// let request = Request::new("{ value }").conditional([], &options);
+    /// let response = BatchResponse::from(schema.execute(request).await).into_http();
+    /// let tag = response.headers()["etag"].as_bytes();
+    ///
+    /// let headers = [("if-none-match", tag)];
+    /// let request = Request::new("{ value }").conditional(headers, &options);
+    /// let response = BatchResponse::from(schema.execute(request).await).into_http();
+    /// assert_eq!(response.status(), 304);
+    /// # });
+    /// ```
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
@@ -233,6 +305,18 @@ impl RequestOptions {
     /// Add headers that say who the client is to the
     /// [`credential_headers`](RequestOptions#structfield.credential_headers), which
     /// are `authorization` and `cookie` by default.
+    ///
+    /// ```
+    /// use graphql_turbo::http::RequestOptions;
+    ///
+    /// let options = RequestOptions::default()
+    ///     .conditional_get(true)
+    ///     .also_credential_headers(["x-api-key"]);
+    /// assert_eq!(
+    ///     options.credential_headers.as_ref(),
+    ///     ["authorization", "cookie", "x-api-key"]
+    /// );
+    /// ```
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
@@ -240,13 +324,7 @@ impl RequestOptions {
         mut self,
         headers: impl IntoIterator<Item = H>,
     ) -> Self {
-        let all = self.credential_headers.to_mut();
-        for header in headers {
-            let header = header.into();
-            if !all.iter().any(|it| it.eq_ignore_ascii_case(&header)) {
-                all.push(header);
-            }
-        }
+        add_headers(&mut self.credential_headers, headers);
         self
     }
 
@@ -256,6 +334,16 @@ impl RequestOptions {
     /// `authorization` and `cookie` no longer make a response `private` unless they
     /// are named here again. A cache in front of the server can then give one client
     /// the response of another, if a resolver reads them.
+    ///
+    /// ```
+    /// use graphql_turbo::http::RequestOptions;
+    ///
+    /// // The proxy in front of the server takes the other two out.
+    /// let options = RequestOptions::default()
+    ///     .conditional_get(true)
+    ///     .only_credential_headers(["x-api-key"]);
+    /// assert_eq!(options.credential_headers.as_ref(), ["x-api-key"]);
+    /// ```
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     #[must_use]
@@ -287,6 +375,20 @@ impl RequestOptions {
         Self {
             etag_seed: Some(EtagSeed(seed)),
             ..self
+        }
+    }
+}
+
+/// Adds the names that are not among the others yet.
+fn add_headers<H: Into<Cow<'static, str>>>(
+    names: &mut Cow<'static, [Cow<'static, str>]>,
+    more: impl IntoIterator<Item = H>,
+) {
+    let names = names.to_mut();
+    for name in more {
+        let name = name.into();
+        if !names.iter().any(|it| it.eq_ignore_ascii_case(&name)) {
+            names.push(name);
         }
     }
 }
@@ -512,7 +614,13 @@ mod tests {
             );
         }
 
-        let own = RequestOptions::default().preflight_headers(["x-own"]);
+        let also = RequestOptions::default().also_preflight_headers(["x-own", "X-Own"]);
+        assert_eq!(also.preflight_headers.len(), 3);
+        for header in ["x-own", "x-graphql-turbo-preflight"] {
+            assert!(check("GET", None, header, &also).is_ok(), "{header}");
+        }
+
+        let own = RequestOptions::default().only_preflight_headers(["x-own"]);
         assert!(check("GET", None, "x-own", &own).is_ok());
         assert_eq!(
             check("GET", None, "x-graphql-turbo-preflight", &own),

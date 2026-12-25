@@ -7,12 +7,13 @@
 use std::{sync::Arc, time::Duration};
 
 use graphql_turbo::{
-    And, BatchResponse, BoxFuture, BoxStream, ConstValue, Context, Data, EmptyMutation,
-    EmptySubscription, Executor, Guard, GuardExt, Name, Number, Or, ParseNumberError,
+    BatchResponse, BoxFuture, BoxStream, ConstValue, Context, Data, EmptyMutation,
+    EmptySubscription, Executor, Guard, GuardExt, Name, Number, ParseNumberError,
     ParseRequestError, Pos, Positioned, Request, Response, Result, Schema, SelectionField,
     ServerResult, Value, Variables,
     dataloader::{DataLoader, Loader, NoCache},
     extensions::{Extension, ExtensionContext, NextParseQuery, NextSubscribe},
+    guard::{And, Or},
     http::{Bytes, HeaderMap, HeaderName, HeaderValue, HttpResponse, StatusCode},
     parser::{
         self,

@@ -243,12 +243,10 @@ unsafe fn grow(out: &mut Vec<u8>, to: *mut u8, more: usize) -> *mut u8 {
 fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
     let len = bytes.len();
     assert!(len < 16);
-    // For all of them escaped. The quotes come to two, and two bytes are written
-    // after the last one that do not count.
-    out.reserve(6 * len + 4);
-    // SAFETY: the bytes written go up to `len` after the first quote, or if they
-    // are written each on its own up to `6 * len + 2`, and there is room for
-    // these and a quote on both sides. All of them are written, as the two
+    // With both quotes.
+    out.reserve(len + 2);
+    // SAFETY: the bytes written go up to `len` after the first quote, and there is
+    // room for these and a quote on both sides. All of them are written, as the two
     // numbers cover `len` bytes, or three single ones do.
     unsafe {
         let start = out.as_mut_ptr().add(out.len());
@@ -279,11 +277,38 @@ fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
                 out.set_len(out.len() + 2);
                 return;
             };
-        let to = if baseline::has_escape(first, last) {
-            write_each(bytes.as_ptr(), len, to)
-        } else {
-            to.add(len)
-        };
+        if baseline::has_escape(first, last) {
+            write_short_escaped(out, bytes);
+            return;
+        }
+        to.add(len).write(b'"');
+        out.set_len(out.len() + len + 2);
+    }
+}
+
+/// The same for one that has an escape in it. This one needs more room, which the
+/// others do not ask for: text that has as much as it needs would move for that.
+#[cfg(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    all(target_arch = "x86_64", target_feature = "sse2"),
+))]
+#[inline(never)]
+fn write_short_escaped(out: &mut Vec<u8>, bytes: &[u8]) {
+    let len = bytes.len();
+    // For all of them escaped. The quotes come to two, and two bytes are written
+    // after the last one that do not count.
+    out.reserve(6 * len + 4);
+    // SAFETY: the bytes written go up to `6 * len + 2` after the first quote, and
+    // there is room for these and the quote before them. The last one goes to where
+    // one of those that do not count is.
+    unsafe {
+        let start = out.as_mut_ptr().add(out.len());
+        start.write(b'"');
+        let to = write_each(bytes.as_ptr(), len, start.add(1));
         to.write(b'"');
         out.set_len(to.add(1).offset_from_unsigned(out.as_ptr()));
     }
@@ -713,6 +738,18 @@ mod tests {
             }
         }
         kernels
+    }
+
+    #[test]
+    fn a_short_string_asks_for_what_it_takes() {
+        for len in 0..=32 {
+            let value = "a".repeat(len);
+            let mut out = Vec::with_capacity(len + 2);
+            let (at, room) = (out.as_ptr(), out.capacity());
+            write_string(&mut out, &value);
+            assert_eq!(out, format!("\"{value}\"").as_bytes());
+            assert_eq!((out.as_ptr(), out.capacity()), (at, room), "{len}");
+        }
     }
 
     #[track_caller]

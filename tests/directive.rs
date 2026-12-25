@@ -413,3 +413,53 @@ fn sdl(schema: &Schema<impl ObjectType + 'static, EmptyMutation, EmptySubscripti
     }
     with
 }
+
+/// The resolver is polled inside of the directive, so it finds what that has set for the
+/// time of the poll, as the span of a trace.
+#[tokio::test]
+pub async fn a_resolver_runs_in_the_scope_of_a_directive() {
+    tokio::task_local! {
+        static TENANT: i32;
+    }
+
+    struct Tenant(i32);
+
+    impl CustomDirective for Tenant {
+        fn resolve_field<'a>(
+            &'a self,
+            _ctx: &'a Context<'_>,
+            resolve: ResolveFut<'a>,
+        ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+            Box::pin(TENANT.scope(self.0, resolve))
+        }
+    }
+
+    #[Directive(location = "Field")]
+    fn tenant(id: i32) -> impl CustomDirective {
+        Tenant(id)
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn tenant(&self) -> i32 {
+            tokio::task::yield_now().await;
+            TENANT.get()
+        }
+
+        async fn inner(&self) -> Query {
+            Query
+        }
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .directive(tenant)
+        .finish()
+        .unwrap();
+    let query = "{ inner @tenant(id: 1) { tenant other: tenant @tenant(id: 2) } }";
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "inner": { "tenant": 1, "other": 2 } })
+    );
+}

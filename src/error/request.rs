@@ -215,10 +215,17 @@ pub enum ParseRequestError {
     /// [`RequestOptions::max_json_size`](crate::http::RequestOptions::max_json_size),
     /// a file is larger than
     /// [`MultipartOptions::max_file_size`](crate::http::MultipartOptions::max_file_size),
-    /// or the files that are kept in memory are larger together than
+    /// or the files are larger together than
+    /// [`MultipartOptions::max_upload_size`](crate::http::MultipartOptions::max_upload_size)
+    /// or, where they are kept in memory, than
     /// [`MultipartOptions::max_upload_memory`](crate::http::MultipartOptions::max_upload_memory).
     /// The limit is in here.
     PayloadTooLarge(usize),
+
+    /// The JSON of the request has more values than
+    /// [`RequestOptions::max_json_values`](crate::http::RequestOptions::max_json_values),
+    /// which is in here.
+    TooManyValues(usize),
 
     /// The body is larger than a limit that something in front of this library
     /// has. It sends this in the [`io::Error`](std::io::Error) of the body.
@@ -256,7 +263,7 @@ pub enum ParseRequestError {
     UnsupportedMethod,
 
     /// Any web page could have made a browser send this request, and none of
-    /// the [`RequestOptions::preflight_headers`](crate::http::RequestOptions::preflight_headers)
+    /// the [`RequestOptions::preflight_headers`](crate::http::RequestOptions#structfield.preflight_headers)
     /// shows that it was not so.
     MissingPreflightHeader,
 
@@ -274,9 +281,10 @@ impl ParseRequestError {
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         match self {
-            Self::PayloadTooLarge(_) | Self::BodyTooLarge | Self::TooManyFiles(_) => {
-                http::StatusCode::PAYLOAD_TOO_LARGE
-            }
+            Self::PayloadTooLarge(_)
+            | Self::TooManyValues(_)
+            | Self::BodyTooLarge
+            | Self::TooManyFiles(_) => http::StatusCode::PAYLOAD_TOO_LARGE,
             Self::NotAcceptable => http::StatusCode::NOT_ACCEPTABLE,
             Self::UnsupportedMultipart
             | Self::UnsupportedContentType
@@ -333,6 +341,7 @@ impl ParseRequestError {
             Self::UploadStorage(_) => ErrorCode::UploadStorageFailed,
             Self::InvalidBodyEncoding => ErrorCode::InvalidBodyEncoding,
             Self::PayloadTooLarge(_) | Self::BodyTooLarge => ErrorCode::PayloadTooLarge,
+            Self::TooManyValues(_) => ErrorCode::TooManyInputValues,
             Self::TooManyFiles(_) => ErrorCode::UploadLimitExceeded,
             Self::UnsupportedBatch => ErrorCode::BatchNotSupported,
             Self::BatchTooLarge(_) => ErrorCode::BatchTooLarge,
@@ -350,6 +359,7 @@ impl ParseRequestError {
     fn limit(&self) -> Option<usize> {
         match self {
             Self::PayloadTooLarge(limit)
+            | Self::TooManyValues(limit)
             | Self::TooManyFiles(limit)
             | Self::BatchTooLarge(limit) => Some(*limit),
             #[cfg(feature = "multipart")]
@@ -441,6 +451,7 @@ impl Display for ParseRequestError {
             #[cfg(feature = "tempfile")]
             Self::UploadStorage(_) => "The server could not store the files",
             Self::PayloadTooLarge(_) | Self::BodyTooLarge => "Payload too large",
+            Self::TooManyValues(_) => "The JSON of the request has too many values",
             Self::InvalidBodyEncoding => "The body is not encoded the way its headers say",
             Self::TooManyFiles(_) => "Too many files",
             Self::UnsupportedBatch => "Batch requests are not supported",

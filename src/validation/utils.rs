@@ -82,6 +82,9 @@ impl<'a> UniqueNames<'a> {
         if self.names.len() < Self::FEW {
             let is_new = !self.names.contains(&name);
             if is_new {
+                if self.names.capacity() == 0 {
+                    self.names.reserve(Self::FEW);
+                }
                 self.names.push(name);
             }
             return is_new;

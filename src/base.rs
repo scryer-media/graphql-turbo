@@ -523,7 +523,7 @@ pub trait ComplexObject: Send + Sync + HasComplex {
         registry::FieldList::Code(<Self as ComplexObject>::fields);
 
     /// The fields, whose slots the methods below take. They are those of
-    /// [`ContainerType`](crate::ContainerType).
+    /// `ContainerType`.
     const TABLE: &'static ObjectTable;
 
     fn call<'a>(&'a self, _slot: u16, _ctx: &'a Context<'a>) -> Call<'a> {

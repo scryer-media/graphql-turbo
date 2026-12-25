@@ -23,6 +23,7 @@ mod kept;
 mod size;
 
 pub(crate) use kept::DocumentCache;
+pub(crate) use size::request as size_of_request;
 
 /// How many ways to run one document are kept. A client picks between a few
 /// with the variables of its `@skip` and `@include`.
@@ -106,7 +107,8 @@ struct Account {
 /// What decides how a document runs: the operation asked for, and which of the
 /// conditions hold: `None` is one that is null.
 struct PreparedKey {
-    operation_name: Option<String>,
+    /// Shared with the document, as a client may make it long.
+    operation_name: Option<Name>,
     skipped: Vec<Option<bool>>,
 }
 
@@ -222,7 +224,7 @@ impl KnownDocument {
             prepared.remove(0);
         }
         let key = PreparedKey {
-            operation_name: operation_name.map(ToString::to_string),
+            operation_name: operation_name.and(operation.name.clone()),
             skipped,
         };
         prepared.push((key, operation.clone()));
@@ -296,7 +298,7 @@ impl Drop for Prepared {
 #[doc(hidden)]
 pub struct PreparedOperation {
     /// Its name in the document, also when the request did not say it.
-    pub name: Option<String>,
+    pub name: Option<Name>,
     pub operation: Positioned<OperationDefinition>,
     pub fragments: IndexMap<Name, Positioned<FragmentDefinition>>,
     /// Where its variables are, if there are many.
@@ -316,8 +318,8 @@ impl PreparedOperation {
             match document.operations {
                 DocumentOperations::Single(_) => None,
                 DocumentOperations::Multiple(mut operations) => operations
-                    .swap_remove(name)
-                    .map(|operation| (Some(name.to_string()), operation)),
+                    .swap_remove_entry(name)
+                    .map(|(name, operation)| (Some(name), operation)),
             }
             .ok_or_else(|| {
                 ServerError::coded(
@@ -331,7 +333,7 @@ impl PreparedOperation {
                 DocumentOperations::Single(operation) => (None, operation),
                 DocumentOperations::Multiple(map) if map.len() == 1 => {
                     let (name, operation) = map.into_iter().next().unwrap();
-                    (Some(name.to_string()), operation)
+                    (Some(name), operation)
                 }
                 DocumentOperations::Multiple(_) => {
                     return Err(ServerError::coded(
@@ -452,6 +454,7 @@ fn collect_conditions(selection_set: &SelectionSet, conditions: &mut Vec<Directi
 
 /// The operation a request asks for. None if there is no such operation, or more
 /// than one, which is an error once it is to be prepared.
+#[inline]
 pub(crate) fn selected_operation<'a>(
     document: &'a ExecutableDocument,
     operation_name: Option<&str>,

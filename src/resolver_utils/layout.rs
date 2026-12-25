@@ -1327,7 +1327,7 @@ impl Given {
 
 macro_rules! given_one {
     ($($name:ident $([$kind:ident])? ($($arg:ident: $ty:ty),*) $([$($bounds:tt)+])?;)*) => {
-        /// Each with one of the calls on [`Options`], see [`__given!`].
+        /// Each with one of the calls on [`Options`], see `__given!`.
         impl Given {$(
             #[must_use]
             pub const fn $name<T $(, $kind)?>(slot: &*mut T $(, $arg: $ty)*) -> Self

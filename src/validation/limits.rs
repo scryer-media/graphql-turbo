@@ -30,9 +30,15 @@ const MAX_SELECTIONS: usize = 250_000;
 const MAX_INTROSPECTION_DEPTH: usize = 2;
 
 /// How many directives there are in one place at most, unless the schema says
-/// otherwise. The resolver of a field runs inside of each of its own ones, so this
-/// bounds the stack that they take.
+/// otherwise.
 const MAX_DIRECTIVES: usize = 32;
+
+/// How many custom directives of fields run inside of each other at most, unless the
+/// schema says otherwise. Each polls what it is around, so they are on the stack
+/// together. Without optimizations that is about 0.6 KiB for one that does nothing, 24
+/// KiB for each field that has any, and 21 KiB for each selection set. In 32 of these
+/// that leaves 13 KiB for each of 64 directives, in the 2 MiB of a thread.
+const MAX_NESTED_DIRECTIVES: usize = 64;
 
 /// How many errors of fields a response has at most, unless the schema says
 /// otherwise. There can be one for each field in each item of a list.
@@ -58,6 +64,7 @@ pub(crate) struct Limits {
     pub(crate) input_values: usize,
     pub(crate) response_bytes: usize,
     pub(crate) directives: usize,
+    pub(crate) nested_directives: usize,
     pub(crate) aliases: Option<usize>,
     pub(crate) complexity: Option<usize>,
     pub(crate) depth: Option<usize>,
@@ -75,6 +82,7 @@ impl Default for Limits {
             input_values: MAX_INPUT_VALUES,
             response_bytes: MAX_RESPONSE_BYTES,
             directives: MAX_DIRECTIVES,
+            nested_directives: MAX_NESTED_DIRECTIVES,
             aliases: None,
             complexity: None,
             depth: None,

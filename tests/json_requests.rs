@@ -514,6 +514,31 @@ pub async fn test_batch_limits() {
 }
 
 #[tokio::test]
+pub async fn test_values_limit() {
+    let options = RequestOptions::default;
+    // Two objects, the key and the value of each entry, and the list with its values.
+    let body = |n| {
+        let list = vec!["[]"; n].join(",");
+        format!(r#"{{"query":"{{a}}","variables":{{"v":[{list}]}}}}"#)
+    };
+    assert!(receive(&body(400_000), options()).await.is_ok());
+    let past = receive(&body(1_000_000), options()).await.unwrap_err();
+    assert!(matches!(past, ParseRequestError::TooManyValues(1_000_000)));
+    let refusal = http::RequestRefusal::from(past);
+    let response = refusal.to_response().format(http::ResponseFormat::Json);
+    assert_eq!(response.http_status(), 413);
+    let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+    assert_eq!(
+        json["errors"][0]["extensions"],
+        serde_json::json!({ "code": "TOO_MANY_INPUT_VALUES", "limit": 1_000_000 })
+    );
+    for (max, fits) in [(100, false), (10_000_000, true)] {
+        let received = receive(&body(1_000_000), options().max_json_values(max)).await;
+        assert_eq!(received.is_ok(), fits, "{max}");
+    }
+}
+
+#[tokio::test]
 pub async fn test_content_types() {
     for content_type in [None, Some("text/plain"), Some("x"), Some("multipart/mixed")] {
         let received = receive_batch_body(content_type, &b"{}"[..], RequestOptions::default());

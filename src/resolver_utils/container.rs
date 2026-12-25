@@ -18,7 +18,7 @@ use crate::{
         output::{Call, Kind, Returned, View, Viewed},
         pinned::{Pinned, pin},
         rows::single_batch_value,
-        value::resolve_view,
+        value::{resolve_inside, resolve_view},
     },
     types::{introspection_only, resolve_meta_field},
 };
@@ -29,6 +29,7 @@ use crate::{
 /// in a table, and each one has a number in there: its slot. What a query does
 /// with an object is worked out from that table, and an object is only asked to
 /// do what needs its type.
+#[doc(hidden)]
 pub trait ContainerType: Send + Sync {
     /// The object's fields.
     #[doc(hidden)]
@@ -498,6 +499,35 @@ impl Way<'_> {
     }
 }
 
+/// Resolves what a resolver returned, or the one value in it if `$batch` says that it
+/// was asked for many objects at once. This is no function for the same reason as
+/// `resolve_inside`.
+macro_rules! resolve_called {
+    ($returned:expr, $batch:expr, $ctx:expr, $told:expr) => {{
+        let (returned, batch, ctx, told) = ($returned, $batch, $ctx, $told);
+        let returned = if batch {
+            Err(returned)
+        } else {
+            returned.into_value()
+        };
+        match returned {
+            Ok(value) => Ok(value),
+            Err(returned) => {
+                let all = returned.as_view();
+                let one = batch.then(|| single_batch_value(ctx, &all)).transpose();
+                match one {
+                    Ok(one) => {
+                        let view = one.as_ref().unwrap_or(&all);
+                        let inside = ctx.with_selection_set(&ctx.item.node.selection_set);
+                        resolve_inside!(view, &inside, ctx.item, told)
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+        }
+    }};
+}
+
 /// The same for what stays in here.
 pub(super) type FieldFuture<'a> =
     Pinned<dyn Future<Output = ServerResult<Option<Value>>> + Send + 'a>;
@@ -515,13 +545,14 @@ pub(super) fn resolve_field<'a>(
             let told = tells.then(|| told_of(&ctx, planned, way)).flatten();
             let mut future = Box::pin(run_field(object, planned, way, &ctx, told.as_ref()));
             let type_name = Cow::Borrowed(way.type_name);
-            resolve_field_with_hooks(&ctx, type_name, &planned.unwanted, &mut future)
+            let hooks = resolve_field_with_hooks(&ctx, type_name, &planned.unwanted, &mut future);
+            std::pin::pin!(hooks)
                 .await
                 .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
         });
     }
     pin(async move {
-        run_field(object, planned, way, &ctx, None)
+        std::pin::pin!(run_field(object, planned, way, &ctx, None))
             .await
             .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
     })
@@ -558,63 +589,73 @@ async fn run_field<'a>(
     ctx: &'a Context<'a>,
     told: Option<&'a Told<'a>>,
 ) -> ServerResult<Option<Value>> {
-    if way.query_root {
-        if let Some(value) = resolve_meta_field(object, ctx).await? {
-            return Ok(Some(value));
-        }
-        if introspection_only(ctx) {
-            return Ok(None);
-        }
+    match std::pin::pin!(call_field(object, planned, way, ctx, told)).await {
+        Ok(Called::Done(value)) => return Ok(value),
+        Ok(Called::Returned(returned, batch)) => resolve_called!(returned, batch, ctx, told),
+        Err(err) => Err(err),
     }
-    let value = match (planned.source, part_of(object, planned)) {
-        (Source::Unknown, _) => return Ok(None),
-        (Source::Typename, _) => return Ok(Some(Value::from(way.type_name))),
-        (Source::Flattened, _) | (_, None) => {
-            return run_named(object, ctx, told)
-                .await
-                .map_err(|err| ctx.complete_error_path(err));
-        }
-        (Source::Now(slot) | Source::Nested(slot) | Source::Held(slot), Some(part)) => {
-            run_slot(part, Found::Held, slot, planned.guard, ctx, told).await
-        }
-        (Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot), Some(part)) => {
-            run_slot(part, Found::Call, slot, planned.guard, ctx, told).await
-        }
-        (Source::Batch(slot) | Source::BatchOfOne(slot), Some(part)) => {
-            run_slot(part, Found::Batch, slot, planned.guard, ctx, told).await
-        }
-    };
-    value.map(Some).map_err(|err| ctx.complete_error_path(err))
+    .map(Some)
+    .map_err(|err| ctx.complete_error_path(err))
 }
 
-/// Resolves the field at a slot. Every guard of a field that is not resolved
+/// What became of a field once its resolver returned.
+enum Called<'a> {
+    Done(Option<Value>),
+    /// Something in it may have to be resolved. The other says whether it is what a
+    /// resolver for many objects gave.
+    Returned(Returned<'a>, bool),
+}
+
+/// Calls the resolver of a field, or finds the value otherwise.
+async fn call_field<'a>(
+    object: ObjectRef<'a>,
+    planned: &'a PlannedField,
+    way: Way<'a>,
+    ctx: &'a Context<'a>,
+    told: Option<&'a Told<'a>>,
+) -> ServerResult<Called<'a>> {
+    if way.query_root {
+        if planned.field.node.name.node.starts_with('_')
+            && let Some(value) = Box::pin(resolve_meta_field(object, ctx)).await?
+        {
+            return Ok(Called::Done(Some(value)));
+        }
+        if introspection_only(ctx) {
+            return Ok(Called::Done(None));
+        }
+    }
+    let (found, slot) = match planned.source {
+        Source::Unknown => return Ok(Called::Done(None)),
+        Source::Typename => return Ok(Called::Done(Some(Value::from(way.type_name)))),
+        Source::Flattened => return run_named(object, ctx, told).await.map(Called::Done),
+        Source::Now(slot) | Source::Nested(slot) | Source::Held(slot) => (Found::Held, slot),
+        Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot) => (Found::Call, slot),
+        Source::Batch(slot) | Source::BatchOfOne(slot) => (Found::Batch, slot),
+    };
+    let Some(part) = part_of(object, planned) else {
+        return run_named(object, ctx, told).await.map(Called::Done);
+    };
+    let returned = call_slot(part, found, slot, planned.guard, ctx).await?;
+    Ok(Called::Returned(returned, matches!(found, Found::Batch)))
+}
+
+/// Calls what gives the field at a slot. Every guard of a field that is not resolved
 /// for many objects at once is asked here, before anything else is done.
-async fn run_slot<'a>(
+async fn call_slot<'a>(
     object: ObjectRef<'a>,
     found: Found,
     slot: u16,
     guard: bool,
     ctx: &'a Context<'a>,
-    told: Option<&'a Told<'a>>,
-) -> ServerResult<Value> {
+) -> ServerResult<Returned<'a>> {
     if guard {
         object.guard(slot, ctx).wait(ctx).await?;
     }
-    let returned = match found {
-        Found::Held => Returned::view(object.held(slot)),
-        Found::Quick | Found::Call => object.call(slot, ctx).wait(ctx).await?,
-        Found::Batch => {
-            let values = object.batch(slot, &[], ctx).wait(ctx).await?;
-            return resolve_view(
-                &single_batch_value(ctx, &values.as_view())?,
-                &ctx.with_selection_set(&ctx.item.node.selection_set),
-                ctx.item,
-                told,
-            )
-            .await;
-        }
-    };
-    finish(returned, ctx, told).await
+    match found {
+        Found::Held => Ok(Returned::view(object.held(slot))),
+        Found::Quick | Found::Call => object.call(slot, ctx).wait(ctx).await,
+        Found::Batch => object.batch(slot, &[], ctx).wait(ctx).await,
+    }
 }
 
 /// Resolves what a resolver returned.
@@ -623,17 +664,7 @@ pub(super) async fn finish(
     ctx: &Context<'_>,
     told: Option<&Told<'_>>,
 ) -> ServerResult<Value> {
-    let returned = match returned.into_value() {
-        Ok(value) => return Ok(value),
-        Err(returned) => returned,
-    };
-    resolve_view(
-        &returned.as_view(),
-        &ctx.with_selection_set(&ctx.item.node.selection_set),
-        ctx.item,
-        told,
-    )
-    .await
+    resolve_called!(returned, false, ctx, told)
 }
 
 /// Resolves what the resolver of a plain field returned.
@@ -643,8 +674,7 @@ pub(super) fn finish_field<'a>(
     nullable: bool,
 ) -> FieldFuture<'a> {
     pin(async move {
-        finish(returned, ctx, None)
-            .await
+        resolve_called!(returned, false, ctx, None)
             .or_else(|err| failed(ctx, nullable, err))
             .map(Some)
     })
@@ -664,10 +694,16 @@ pub(super) fn finish_list<'a>(
         };
         let nullable = nullable || view.nullable;
         let ctx_items = ctx.with_selection_set(&ctx.item.node.selection_set);
-        resolve_items(items, Some(begun), &ctx_items, ctx.item, None)
-            .await
-            .or_else(|err| failed(ctx, nullable, err))
-            .map(Some)
+        std::pin::pin!(resolve_items(
+            items,
+            Some(begun),
+            &ctx_items,
+            ctx.item,
+            None
+        ))
+        .await
+        .or_else(|err| failed(ctx, nullable, err))
+        .map(Some)
     })
 }
 
@@ -687,9 +723,9 @@ fn run_named<'a>(
                     Ok(None) | Err(_) => return Ok(None),
                 }
             }
-            return run_slot(part, place.found, place.slot, place.guard, ctx, told)
-                .await
-                .map(Some);
+            let returned = call_slot(part, place.found, place.slot, place.guard, ctx).await?;
+            let batch = matches!(place.found, Found::Batch);
+            return resolve_called!(returned, batch, ctx, told).map(Some);
         }
         let table = object.table();
         for number in 0..table.parts {
@@ -798,20 +834,12 @@ pub(crate) async fn resolve_field_with_hooks(
     resolve_fut: ResolveFut<'_>,
 ) -> ServerResult<Option<Value>> {
     let field = ctx_field.item;
-    let field_name = &field.node.response_key().node;
     let extensions = &ctx_field.query_env.extensions;
     let registry = &ctx_field.schema_env.registry;
     let ty = registry.types.get(type_name.as_ref());
     let meta = ty.and_then(|ty| ty.field_by_name(field.node.name.node.as_str()));
     let Some(meta) = meta else {
-        return Err(ServerError::coded(
-            ErrorCode::ValidationFailed,
-            format!(
-                r#"Cannot query field "{}" on type "{}"."#,
-                field_name, type_name
-            ),
-            Some(ctx_field.item.pos),
-        ));
+        return Err(unknown_field(ctx_field, &type_name));
     };
     let is_for_introspection = ctx_field.is_for_introspection;
     let unwanted = extensions.unwanted(known, &type_name, &meta.name, is_for_introspection);
@@ -826,13 +854,21 @@ pub(crate) async fn resolve_field_with_hooks(
     };
 
     if field.node.directives.is_empty() {
-        return extensions
-            .resolve(unwanted, resolve_info, resolve_fut)
-            .await;
+        return std::pin::pin!(extensions.resolve(unwanted, resolve_info, resolve_fut)).await;
     }
 
-    let mut resolve_fut: BoxFieldResult<'_> = Box::pin(resolve_fut);
-    for directive in &field.node.directives {
+    let mut resolve_fut = in_directives(ctx_field, resolve_fut)?;
+    std::pin::pin!(extensions.resolve(unwanted, resolve_info, &mut resolve_fut)).await
+}
+
+/// Puts the custom directives of a field around its future. This is apart so that
+/// nothing it makes is on the stack below the field.
+fn in_directives<'a>(
+    ctx_field: &'a Context<'a>,
+    resolve_fut: ResolveFut<'a>,
+) -> ServerResult<BoxFieldResult<'a>> {
+    let mut resolve_fut: BoxFieldResult<'a> = Box::pin(resolve_fut);
+    for directive in &ctx_field.item.node.directives {
         if let Some(directive_factory) = ctx_field
             .schema_env
             .custom_directives
@@ -847,18 +883,20 @@ pub(crate) async fn resolve_field_with_hooks(
                 execute_data: ctx_field.execute_data,
             };
             let directive_instance = directive_factory.create(&ctx_directive, &directive.node)?;
-            resolve_fut = Box::pin({
-                let ctx_field = ctx_field.clone();
-                async move {
-                    directive_instance
-                        .resolve_field(&ctx_field, &mut resolve_fut)
-                        .await
-                }
+            resolve_fut = Box::pin(async move {
+                directive_instance
+                    .resolve_field(ctx_field, &mut resolve_fut)
+                    .await
             });
         }
     }
+    Ok(resolve_fut)
+}
 
-    extensions
-        .resolve(unwanted, resolve_info, &mut resolve_fut)
-        .await
+#[cold]
+#[inline(never)]
+fn unknown_field(ctx: &Context<'_>, type_name: &str) -> ServerError {
+    let name = &ctx.item.node.response_key().node;
+    let message = format!(r#"Cannot query field "{name}" on type "{type_name}"."#);
+    ServerError::coded(ErrorCode::ValidationFailed, message, Some(ctx.item.pos))
 }

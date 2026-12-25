@@ -100,6 +100,7 @@ pub(crate) mod output {
 }
 
 /// What a resolver returned.
+#[doc(hidden)]
 pub struct Returned<'a>(PhantomData<&'a ()>);
 
 /// What became of calling a resolver.
@@ -184,6 +185,7 @@ impl<'a> View<'a> {
         Self::null()
     }
 
+    #[doc(hidden)]
     #[must_use]
     pub const fn scalar<T: ?Sized>(_value: &'a T) -> Self {
         Self::null()
@@ -193,6 +195,7 @@ impl<'a> View<'a> {
         Self::null()
     }
 
+    #[doc(hidden)]
     #[must_use]
     pub const fn object<T: ?Sized>(_value: &'a T) -> Self {
         Self::null()
@@ -427,6 +430,7 @@ pub fn batch_objects<'a, T: 'static>(object: &'a T, _objects: &'a [ObjectRef<'a>
 }
 
 /// A GraphQL object, without its type.
+#[doc(hidden)]
 pub trait ContainerType: Send + Sync {
     #[doc(hidden)]
     fn table(&self) -> &'static ObjectTable {

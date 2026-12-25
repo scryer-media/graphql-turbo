@@ -42,26 +42,9 @@ impl FromStr for QueryHash {
     type Err = PersistedQueryError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let text: &[u8; 64] = text
-            .as_bytes()
-            .try_into()
-            .map_err(|_| PersistedQueryError::Invalid)?;
-        let mut bytes = [0; 32];
-        for (byte, digits) in bytes.iter_mut().zip(text.as_chunks::<2>().0) {
-            let [high, low] = digits.map(digit);
-            *byte = high.ok_or(PersistedQueryError::Invalid)? << 4
-                | low.ok_or(PersistedQueryError::Invalid)?;
-        }
-        Ok(Self(bytes))
-    }
-}
-
-fn digit(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        b'A'..=b'F' => Some(digit - b'A' + 10),
-        _ => None,
+        crate::hex::bytes(text.as_bytes())
+            .map(Self)
+            .ok_or(PersistedQueryError::Invalid)
     }
 }
 

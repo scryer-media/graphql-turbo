@@ -28,6 +28,7 @@ use crate::{
     registry::Registry,
     request::share_limits,
     resolver_utils::{Root, Viewed, resolve_object},
+    response_stream::ResponseStream,
     spent::{Answer, Spent, Values},
     subscription::{Begun, Responses, run_subscription},
     validation::{Input, check_rules, is_valid_input_value},
@@ -325,8 +326,8 @@ impl SchemaInner {
                 return Begun::Answered(Response::from_request_errors(vec![err]));
             }
             Begun::Subscribed(
-                asynk_strim::stream_fn(|yielder| async move {
-                    run_subscription(&self.env, &env, &*self.objects.subscription, yielder).await;
+                ResponseStream::new(async move {
+                    run_subscription(&self.env, &env, &*self.objects.subscription).await;
                 })
                 .boxed(),
             )
@@ -345,6 +346,7 @@ pub(crate) fn no_stream() -> Response {
 }
 
 /// The last thing that is done with a response before a transport gets it.
+#[inline]
 pub(crate) fn complete(
     mut response: Response,
     format: ResponseFormat,
@@ -494,7 +496,9 @@ impl Request {
 const MANY_FIELDS: usize = 256;
 
 /// Calls a function that is not needed again. If it were called where it is, an
-/// `async` block would keep room for it.
+/// `async` block would keep room for it. Inlined, as each function has one caller, which
+/// LLVM does not see when the two are in different codegen units.
+#[inline(always)]
 fn call<T>(f: impl FnOnce() -> T) -> T {
     f()
 }

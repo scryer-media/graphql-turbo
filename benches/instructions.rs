@@ -533,6 +533,24 @@ mod loads {
     }
 }
 
+/// What a subscription costs, and what each message of it does.
+struct Messages;
+
+#[Subscription]
+impl Messages {
+    async fn numbers(&self, count: i32) -> impl Stream<Item = i32> {
+        stream::iter(0..count)
+    }
+
+    async fn rows(&self, count: i32) -> impl Stream<Item = Row> {
+        stream::iter(0..count).map(|_| Row {
+            text: "hello world".to_owned(),
+            texts: Vec::new(),
+            numbers: Vec::new(),
+        })
+    }
+}
+
 struct Lists {
     rows: Vec<Row>,
     held: Vec<Held>,
@@ -825,6 +843,27 @@ fn main() {
         measure(name, 1000, || {
             let response = schema.execute(&*query).now_or_never().unwrap();
             assert!(response.is_ok());
+        });
+    }
+
+    let messages = Schema::build(star_wars::QueryRoot, EmptyMutation, Messages)
+        .document_cache(cache())
+        .finish()
+        .unwrap();
+    for (name, count, query) in [
+        ("subscribe", 1, "subscription { numbers(count: 1) }"),
+        ("messages", 100, "subscription { numbers(count: 100) }"),
+        (
+            "messages-rows",
+            100,
+            "subscription { rows(count: 100) { text } }",
+        ),
+    ] {
+        measure(name, 1000, || {
+            let responses = messages.execute_stream(query);
+            let is_ok = |response: Response| assert!(response.is_ok());
+            let responses = responses.map(is_ok).count().now_or_never().unwrap();
+            assert_eq!(responses, count);
         });
     }
 

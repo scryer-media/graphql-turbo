@@ -2,6 +2,9 @@
 //! (`registry::TypeDesc`), and the schema built from them is the same as the
 //! one built by the generated `create_type_info` functions they replace.
 
+// Only the resolvers read the fields.
+#![cfg_attr(not(feature = "resolvers"), allow(dead_code))]
+
 use graphql_turbo::*;
 
 /// An enum.

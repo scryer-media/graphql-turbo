@@ -104,7 +104,7 @@ impl<'a> ValueAccessor<'a> {
     /// Returns the object accessor
     pub fn object(&self) -> Result<ObjectAccessor<'a>> {
         if let Value::Object(obj) = self.0 {
-            Ok(ObjectAccessor(Cow::Borrowed(obj)))
+            Ok(ObjectAccessor(Members::Object(obj)))
         } else {
             Err(Error::coded(
                 ErrorCode::InternalServerError,
@@ -146,20 +146,47 @@ impl<'a> ValueAccessor<'a> {
 }
 
 /// A object accessor
-pub struct ObjectAccessor<'a>(pub(crate) Cow<'a, IndexMap<Name, Value>>);
+pub struct ObjectAccessor<'a>(Members<'a>);
+
+enum Members<'a> {
+    Object(&'a IndexMap<Name, Value>),
+    /// Those of a field. The value of a variable stays where the request has it.
+    Arguments(IndexMap<Name, Cow<'a, Value>>),
+}
 
 impl<'a> ObjectAccessor<'a> {
+    pub(crate) fn arguments(arguments: IndexMap<Name, Cow<'a, Value>>) -> Self {
+        Self(Members::Arguments(arguments))
+    }
+
+    fn member(&self, name: &str) -> Option<&Value> {
+        match &self.0 {
+            Members::Object(object) => object.get(name),
+            Members::Arguments(arguments) => arguments.get(name).map(AsRef::as_ref),
+        }
+    }
+
+    fn members(&self) -> impl Iterator<Item = (&Name, &Value)> {
+        let (object, arguments) = match &self.0 {
+            Members::Object(object) => (Some(object.iter()), None),
+            Members::Arguments(arguments) => (None, Some(arguments.iter())),
+        };
+        let arguments = arguments.into_iter().flatten();
+        let object = object.into_iter().flatten();
+        object.chain(arguments.map(|(name, value)| (name, value.as_ref())))
+    }
+
     /// Return a reference to the value stored for `key`, if it is present,
     /// else `None`.
     #[inline]
     pub fn get(&self, name: &str) -> Option<ValueAccessor<'_>> {
-        self.0.get(name).map(ValueAccessor)
+        self.member(name).map(ValueAccessor)
     }
 
     /// Like [`ObjectAccessor::get`], returns `Err` if the index does not exist
     #[inline]
     pub fn try_get(&self, name: &str) -> Result<ValueAccessor<'_>> {
-        self.0.get(name).map(ValueAccessor).ok_or_else(|| {
+        self.get(name).ok_or_else(|| {
             Error::coded(
                 ErrorCode::InternalServerError,
                 format!("internal: key \"{}\" not found", name),
@@ -171,27 +198,29 @@ impl<'a> ObjectAccessor<'a> {
     /// order
     #[inline]
     pub fn iter(&self) -> impl Iterator<Item = (&Name, ValueAccessor<'_>)> + '_ {
-        self.0
-            .iter()
+        self.members()
             .map(|(name, value)| (name, ValueAccessor(value)))
     }
 
     /// Return an iterator over the keys of the object, in their order
     #[inline]
     pub fn keys(&self) -> impl Iterator<Item = &Name> + '_ {
-        self.0.keys()
+        self.members().map(|(name, _)| name)
     }
 
     /// Return an iterator over the values of the object, in their order
     #[inline]
     pub fn values(&self) -> impl Iterator<Item = ValueAccessor<'_>> + '_ {
-        self.0.values().map(ValueAccessor)
+        self.members().map(|(_, value)| ValueAccessor(value))
     }
 
     /// Returns the number of elements in the object
     #[inline]
     pub fn len(&self) -> usize {
-        self.0.len()
+        match &self.0 {
+            Members::Object(object) => object.len(),
+            Members::Arguments(arguments) => arguments.len(),
+        }
     }
 
     /// Returns `true` if the object has no members
@@ -200,10 +229,18 @@ impl<'a> ObjectAccessor<'a> {
         self.len() == 0
     }
 
-    /// Returns a reference to the underlying IndexMap
-    #[inline]
-    pub fn as_index_map(&'a self) -> &'a IndexMap<Name, Value> {
-        &self.0
+    /// Returns the members as an IndexMap. That of the arguments of a field is made
+    /// for it, with a copy of each value.
+    #[must_use]
+    pub fn to_index_map(&self) -> Cow<'_, IndexMap<Name, Value>> {
+        match &self.0 {
+            Members::Object(object) => Cow::Borrowed(object),
+            Members::Arguments(_) => Cow::Owned(
+                self.members()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            ),
+        }
     }
 }
 

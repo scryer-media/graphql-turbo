@@ -23,7 +23,7 @@ use crate::{
         output::{Kind, View},
         pinned::pin,
         turns::Turns,
-        value::{BoxValue, Wrote, resolve_view, room_for, write_view},
+        value::{BoxValue, Room, Wrote, resolve_view, write_view},
     },
 };
 
@@ -124,7 +124,7 @@ fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
             first: &rows.first,
             place: &place,
         };
-        let column = resolve_each(&each, &place.scope(), rows.first.len(), 0).await;
+        let column = resolve_each(&each, &place.scope(), rows.first.len()).await;
         column.with_picks(rows.picks, rows.nullable, &place)
     })
 }
@@ -444,15 +444,9 @@ impl<'a> Each<'a> for EachValue<'a> {
     }
 }
 
-/// Resolves values one by one, side by side. `size` is about how long the text
-/// of one is.
-async fn resolve_each<'r>(
-    each: &dyn Each<'r>,
-    scope: &WriteScope<'_>,
-    len: usize,
-    size: usize,
-) -> Column {
-    let mut out = JsonWriter::with_capacity(room_for(size, len));
+/// Resolves values one by one, side by side.
+async fn resolve_each<'r>(each: &dyn Each<'r>, scope: &WriteScope<'_>, len: usize) -> Column {
+    let mut out = JsonWriter::default();
     let mut cells = Vec::with_capacity(len);
     let mut waiting: Vec<(usize, BoxValue<'r>)> = Vec::new();
     for at in 0..len {
@@ -652,11 +646,14 @@ async fn resolve_objects<'a>(
         .collect();
     let mut columns = resolve_columns(objects, way, &place.base, &others).await;
 
-    let size = plan.size.load(std::sync::atomic::Ordering::Relaxed);
-    let mut out = JsonWriter::with_capacity(room_for(size + 1, first.len()));
+    let mut out = JsonWriter::default();
+    let mut room = Room::new(0, first.len());
     let mut cells = Vec::with_capacity(first.len());
     let mut late = Vec::new();
     for (at, path) in objects_at.iter().enumerate() {
+        if room.make(&mut out, at, &scope).is_err() {
+            return Column::nulls(picks.len());
+        }
         let before = out.mark();
         out.raw(",");
         let from = out.mark();
@@ -789,7 +786,7 @@ async fn resolve_columns<'r>(
         };
         Box::pin(async move {
             let scope = WriteScope::new(&each.base);
-            let mut column = resolve_each(&each, &scope, paths.len(), 0).await;
+            let mut column = resolve_each(&each, &scope, paths.len()).await;
             column.picks = (0..paths.len() as u32).collect();
             Ok(column)
         })

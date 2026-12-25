@@ -351,10 +351,10 @@ pub(crate) fn compute_complexity(
         for (name, default) in &arguments {
             let value = ctx.argument_value(variables, field, name)?;
             if let Some(value) = value.or_else(|| default.clone()) {
-                values.insert(Name::new(name), value);
+                values.insert(Name::new(name), Cow::Owned(value));
             }
         }
-        Ok(complexity(&ObjectAccessor(Cow::Owned(values)), child))
+        Ok(complexity(&ObjectAccessor::arguments(values), child))
     }))
 }
 

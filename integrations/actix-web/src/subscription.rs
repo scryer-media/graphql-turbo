@@ -12,8 +12,8 @@ use futures_util::{Stream, StreamExt, future::BoxFuture};
 use graphql_turbo::{
     AnyExecutor, Data, Executor, Result, Value,
     http::{
-        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS, WebSocket, WebSocketProtocols,
-        WsMessage,
+        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS, DEFAULT_MAX_OPERATIONS_SIZE,
+        WebSocket, WebSocketProtocols, WsMessage,
     },
     runtime::TokioTimer,
 };
@@ -71,6 +71,7 @@ struct Settings {
     keepalive_timeout: Option<Duration>,
     connection_init_timeout: Option<Duration>,
     max_operations: usize,
+    max_operations_size: usize,
 }
 
 type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
@@ -102,6 +103,7 @@ impl GraphQLSubscription {
                 keepalive_timeout: None,
                 connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
                 max_operations: DEFAULT_MAX_OPERATIONS,
+                max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
             }),
         }
     }
@@ -116,6 +118,30 @@ impl GraphQLSubscription {
     ///
     /// The data of [`on_connection_init`](Self::on_connection_init) is added to it, and
     /// takes the place of what has the same type.
+    ///
+    /// ```
+    /// use actix_web::{App, HttpRequest, web};
+    /// use graphql_turbo::*;
+    /// use graphql_turbo_actix_web::GraphQLSubscription;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// struct Token(String);
+    ///
+    /// fn token(request: &HttpRequest, data: &mut Data) {
+    ///     let token = request.headers().get("authorization");
+    ///     if let Some(Ok(token)) = token.map(|value| value.to_str()) {
+    ///         data.insert(Token(token.to_owned()));
+    ///     }
+    /// }
+    ///
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let subscriptions = GraphQLSubscription::new(schema).request_data(token);
+    /// let app = App::new().route("/ws", web::get().to(subscriptions));
+    /// ```
     #[must_use]
     pub fn request_data(
         mut self,
@@ -179,6 +205,15 @@ impl GraphQLSubscription {
         self
     }
 
+    /// Sets about how many bytes the requests of the operations of a connection hold
+    /// together. The default is [`DEFAULT_MAX_OPERATIONS_SIZE`], and one more is
+    /// answered with an `error` message.
+    #[must_use]
+    pub fn max_operations_size(mut self, max: usize) -> Self {
+        self.settings().max_operations_size = max;
+        self
+    }
+
     /// Sets how a connection that is no longer used is noticed.
     ///
     /// With the `graphql-transport-ws` protocol the connection is closed if no
@@ -206,6 +241,24 @@ impl GraphQLSubscription {
 
     /// Starts a connection with data that the handler has, like that of a session
     /// it waited for. That of [`request_data`](Self::request_data) is added to it.
+    ///
+    /// ```
+    /// use actix_web::{HttpRequest, HttpResponse, web};
+    /// use graphql_turbo::Data;
+    /// use graphql_turbo_actix_web::GraphQLSubscription;
+    /// # struct Session;
+    /// # async fn session(_: &HttpRequest) -> actix_web::Result<Session> { Ok(Session) }
+    ///
+    /// async fn index_ws(
+    ///     subscriptions: web::Data<GraphQLSubscription>,
+    ///     request: HttpRequest,
+    ///     payload: web::Payload,
+    /// ) -> actix_web::Result<HttpResponse> {
+    ///     let mut data = Data::default();
+    ///     data.insert(session(&request).await?);
+    ///     subscriptions.start_with_data(&request, payload, data)
+    /// }
+    /// ```
     pub fn start_with_data(
         &self,
         request: &HttpRequest,
@@ -222,7 +275,9 @@ impl GraphQLSubscription {
             .connection_data(data)
             .keepalive_timeout(TokioTimer::default(), settings.keepalive_timeout)
             .connection_init_timeout(TokioTimer::default(), settings.connection_init_timeout)
-            .max_operations(settings.max_operations);
+            .max_operations(settings.max_operations)
+            .max_operations_size(settings.max_operations_size)
+            .max_json_values(crate::request::options(request).max_json_values);
         if let Some(callback) = settings.on_connection_init.clone() {
             connection = connection.on_connection_init(move |payload| callback(payload));
         }

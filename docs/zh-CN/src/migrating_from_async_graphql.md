@@ -124,6 +124,7 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | --- | --- |
 | ``enable the feature `serde_json` or `sonic-rs` `` | [特性](#特性) |
 | ``unresolved import `async_graphql::dynamic` ``，或 `GraphiQLSource`、`GraphQLSubscription` 等需要特性的名称 | [特性](#特性) |
+| ``cannot find type `FieldResult` in crate `async_graphql` ``，或 `FieldError` | [不再导出的内容](#不再导出的内容) |
 | ``cannot find `async_trait` in `async_graphql` ``、``unresolved import `async_graphql::static_assertions_next` `` | [不再导出的内容](#不再导出的内容) |
 | ``method `resolve` is not a member of trait `OutputType` `` | [手写的类型](#手写的类型) |
 | ``lifetime parameters do not match the trait definition``（使用 `#[async_trait]` 时）、``method `request` has an incompatible type for trait``（不使用时） | [扩展和指令](#扩展和指令) |
@@ -131,6 +132,7 @@ futures-util = { version = "0.3", features = ["sink", "async-await-macro"] }
 | ``no method named `execute` found for enum `Result` `` | [`finish` 返回 `Result`](#finish-返回-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [直接调用解析函数](#直接调用解析函数)、[上传](#上传) |
 | ``method `is_valid` is not a member of trait `ScalarType` `` | [自定义标量](#自定义标量) |
+| ``no method named `only_introspection` found for struct `Request` `` | `Request::introspection_only`，与 `BatchRequest` 和 `SchemaBuilder` 一致 |
 | ``no function or associated item named `items` found for enum`` | [枚举的成员](#枚举的成员) |
 | ``the validators `minimum`, `maximum` and `multiple_of` check numbers`` | [你自己的数字类型](#你自己的数字类型) |
 | ``expected `&Pattern`, found `&str` `` | [正则表达式的模式](#正则表达式的模式) |
@@ -395,6 +397,8 @@ let even = Scalar::new("Even").validator(|value| match value {
     _ => Err("only even numbers"),
 });
 ```
+
+`ObjectAccessor::to_index_map` 取代了 `as_index_map`，返回 `Cow`：字段的参数会为此复制到一个映射中。`get`、`iter`、`keys` 和 `values` 读取参数时不复制。
 
 ### 文档缓存
 
@@ -994,7 +998,7 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 
 ### DataLoader 的缓存
 
-`HashMapCache` 对每种键最多保存 100,000 个条目，超过之后会丢弃一段时间内没有使用的条目。以前没有限制。需要保存更多条目的加载器可以指定数量：
+`HashMapCache` 对每种键最多保存 10,000 个条目，超过之后会丢弃一段时间内没有使用的条目。以前没有限制。需要保存更多条目的加载器可以指定数量：
 
 以前：
 
@@ -2012,7 +2016,7 @@ impl CustomDirective for Upper {
 | [限制只计算要执行的操作](#查询的限制) | 含有多个操作的文档 | 无需处理 |
 | [查询和响应有限制](#查询的限制) | 使用很深的内省查询的工具、超过 256 MiB 的响应 | 设置 `SchemaBuilder` 的限制 |
 | [加载器不再等待一段时间](#dataloader-的延迟) | 在加载之前等待的解析函数，以及解析函数中的 `block_on` | 设置延迟 |
-| [`HashMapCache` 有上限](#dataloader-的缓存) | 保存超过 100,000 个条目的加载器 | 设置 `max_entries` |
+| [`HashMapCache` 有上限](#dataloader-的缓存) | 保存超过 10,000 个条目的加载器 | 设置 `max_entries` |
 | [span 不含个人数据](#tracing-扩展) | 从 `Tracing` 或 `OpenTelemetry` 读取文档或消息的监控 | 重新开启，或使用错误码 |
 | [actix-web 的 `GraphQL` 会回答批量请求](#actix-web-的批量请求) | 依赖其拒绝批量请求的服务器 | `allow_batch(false)` |
 | [`Cache-Control` 更严格](#cache-control) | 缓存 | 为每个可以缓存的字段设置最大时间 |
@@ -2449,10 +2453,11 @@ subscription Tick { tick { __typename } }
 
 - 带有 `#[graphql(entity)]` 的解析函数的守卫，以及带有 `#[graphql(flatten)]` 的字段的守卫，都会执行。以前两者都被忽略，整个对象的守卫对它们也不起作用。
 - 守卫在读取它不使用的参数之前执行，因此无权查看某个字段的客户端得到的是拒绝，而不是这些参数的错误。
+- `GuardExt::and` 和 `GuardExt::or` 返回的类型有了名称：`guard::And` 和 `guard::Or`。它们只在模块 `guard` 中，不在 crate 的根中。
 
 ### 查询的限制
 
-`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其它操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其它操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
 
 有些限制现在带有默认值，见[查询的深度和复杂度](depth_and_complexity.md#始终存在的限制)。
 
@@ -2934,7 +2939,7 @@ curl https://example.com/graphql \
   -F 0=@picture.png
 ```
 
-`GET` 请求也可以改用内容类型 `application/json`。`GraphiQLSource` 的页面发送 `POST` 请求，不需要任何处理。如果你在其它来源的页面会发送这样的请求，请在服务器的 CORS 设置中允许该请求头。`RequestOptions::preflight_headers` 可以指定其它请求头，`RequestOptions::preflight_check(false)` 会关闭检查。只有在服务器不依赖 cookie、不依赖浏览器自动添加的其它凭据，也不依赖自己处于内部网络时，才应关闭。
+`GET` 请求也可以改用内容类型 `application/json`。`GraphiQLSource` 的页面发送 `POST` 请求，不需要任何处理。如果你在其它来源的页面会发送这样的请求，请在服务器的 CORS 设置中允许该请求头。`RequestOptions::also_preflight_headers` 添加其它请求头，`only_preflight_headers` 替换这两个，`RequestOptions::preflight_check(false)` 会关闭检查。只有在服务器不依赖 cookie、不依赖浏览器自动添加的其它凭据，也不依赖自己处于内部网络时，才应关闭。
 
 ### 限制
 
@@ -2943,9 +2948,11 @@ curl https://example.com/graphql \
 | 限制 | 默认值 | 设置方法 |
 | --- | --- | --- |
 | 请求的 JSON，以及上传的 `operations` 和 `map` | 16 MiB | `RequestOptions::max_json_size` |
+| 该 JSON 中的值的数量 | 1,000,000 | `RequestOptions::max_json_values` |
 | 一个批次中的请求数 | 1,000 | `RequestOptions::max_batch_size`、`RequestOptions::allow_batch` |
 | 一个上传的文件 | 256 MiB | `MultipartOptions::max_file_size` |
 | 一个请求的文件数 | 64 | `MultipartOptions::max_num_files` |
+| 一个请求的所有文件 | 1 GiB | `MultipartOptions::max_upload_size` |
 | 没有 `tempfile` 时一个请求的所有文件，它们保存在内存中 | 64 MiB | `MultipartOptions::max_upload_memory` |
 
 ```rust
@@ -2971,6 +2978,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 
 | 关闭码 | 情况 | 以前 |
 | --- | --- | --- |
+| 1009 | 一条消息中的值超过 `max_json_values` | |
 | 3008 | 客户端在 `keepalive_timeout` 的时间内没有发送任何内容 | 可能保持连接 |
 | 4400 | 不属于该协议、没有 `query`，或 id 超过 1,024 字节的消息 | 1002 |
 | 4401 | 连接被接受之前的 `subscribe` | 1011 |
@@ -2982,6 +2990,7 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 - 在两个集成和两种协议中，等待 `connection_init` 的时间都是 3 秒。用 `GraphQLSubscription` 的 `connection_init_timeout` 更改，在 axum 中也可以用 `GraphQLWebSocket` 的。
 - 被拒绝的操作以一条 `error` 消息结束，不再是一条 `next` 和一条 `complete`。
 - 一个连接最多同时有 10,000 个操作，用 `max_operations` 更改。超出的操作以一条代码为 `TOO_MANY_OPERATIONS` 的 `error` 消息结束。
+- 这些操作的请求合计最多占用约 64 MiB，用 `max_operations_size` 更改。超出的操作以同样的方式结束，其错误的 `unit` 为 `BYTES`。查询的每个字节按 40 字节计算，因为它的文档会保留到操作结束。
 - 使用 `GraphQLSubscription` 时，一条消息最多为 `RequestOptions` 的 `max_json_size`，即 16 MiB。
 - 使用较旧的协议 `graphql-ws` 时，`keepalive_timeout` 是两条 `ka` 消息之间的时间。以前它会关闭客户端没有发送任何内容的连接。
 
@@ -3107,6 +3116,7 @@ trait Store: Send + Sync {
 
 | 已移除 | 改用 |
 | --- | --- |
+| `FieldError`、`FieldResult` | `Error`、`Result` |
 | 类型 `MergedObject` 和 `MergedObjectTail` | 与以前一样的 `#[derive(MergedObject)]` |
 | `resolver_utils::EnumItem`、`enum_name_of` | [`EnumType::NAMES` 和 `VALUES`](#枚举的成员) |
 | `RAW_VALUE_TOKEN` | 特性 `raw_value`，它会启用 `serde_json` |

@@ -4,7 +4,6 @@ use std::{
     sync::{Arc, atomic::AtomicU64},
 };
 
-use asynk_strim::Yielder;
 use futures_util::{
     Future, FutureExt, Stream, StreamExt, TryStreamExt,
     future::{BoxFuture, Either},
@@ -32,6 +31,7 @@ use crate::{
     registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
     resolver_utils::pin,
+    response_stream::{ResponseStream, send},
 };
 
 type BoxResolveFut<'a> = BoxFuture<'a, Result<BoxStream<'a, Result<FieldValue<'a>>>>>;
@@ -262,7 +262,6 @@ impl Subscription {
         schema: &'a Schema,
         env: &'a QueryEnv,
         root_value: &'a FieldValue<'static>,
-        yielder: Yielder<Response>,
     ) -> impl Future<Output = ()> + Send + 'a {
         let mut fields = self.root_fields(schema, env);
         // An operation that passed the checks has one field.
@@ -271,10 +270,10 @@ impl Subscription {
             _ => None,
         };
         match single {
-            Some((definition, field)) => Either::Left(run_field(
-                schema, env, definition, field, root_value, yielder,
-            )),
-            None => Either::Right(pin(run_together(schema, env, fields, root_value, yielder))),
+            Some((definition, field)) => {
+                Either::Left(run_field(schema, env, definition, field, root_value))
+            }
+            None => Either::Right(pin(run_together(schema, env, fields, root_value))),
         }
     }
 
@@ -298,22 +297,21 @@ async fn run_together(
     env: &QueryEnv,
     fields: ServerResult<RootFields<'_>>,
     root_value: &FieldValue<'static>,
-    mut yielder: Yielder<Response>,
 ) {
     let fields = match fields {
         Ok(fields) => fields,
         Err(err) => {
             let response = Response::from_request_errors(vec![err]);
-            return yielder.yield_item(response).await;
+            return send(response).await;
         }
     };
     let mut responses = select_all(fields.into_iter().map(|(definition, field)| {
-        Box::pin(asynk_strim::stream_fn(move |yielder| {
-            run_field(schema, env, definition, field, root_value, yielder)
-        }))
+        Box::pin(ResponseStream::new(run_field(
+            schema, env, definition, field, root_value,
+        )))
     }));
     while let Some(response) = responses.next().await {
-        yielder.yield_item(response).await;
+        send(response).await;
     }
 }
 
@@ -330,7 +328,6 @@ fn run_field<'a>(
     definition: &'a SubscriptionField,
     field: Box<Positioned<Field>>,
     root_value: &'a FieldValue<'static>,
-    mut yielder: Yielder<Response>,
 ) -> impl Future<Output = ()> + Send + 'a {
     async move {
         let path = QueryPathNode {
@@ -346,7 +343,7 @@ fn run_field<'a>(
                     // There is no stream, so this is the only response.
                     let send = pin(async {
                         let response = Response::from_request_errors(vec![err]);
-                        yielder.yield_item(response).await;
+                        send(response).await;
                     });
                     return send.await;
                 }
@@ -360,13 +357,13 @@ fn run_field<'a>(
                 // The stream ends with an error of its own.
                 let is_last = value.is_err();
                 let value = value.map_err(|err| place(&ctx, err));
-                let (ctx, yielder) = (&ctx, &mut yielder);
+                let ctx = &ctx;
                 let field = MessageField {
                     schema,
                     ctx,
                     definition,
                 };
-                (is_last, pin(field.respond(value, yielder)))
+                (is_last, pin(field.respond(value)))
             };
             respond.await;
             if is_last {
@@ -407,7 +404,7 @@ struct MessageField<'a> {
 
 impl<'a> MessageField<'a> {
     /// The response to a message, which is executed like a query of its own.
-    async fn respond(self, message: ServerResult<FieldValue<'a>>, yielder: &mut Yielder<Response>) {
+    async fn respond(self, message: ServerResult<FieldValue<'a>>) {
         let (field, message) = (&self, &message);
         let run = |data: Option<Data>| async move { field.execute(message, data.as_ref()).await };
         let env = self.ctx.query_env;
@@ -415,7 +412,7 @@ impl<'a> MessageField<'a> {
             .extensions
             .execute(env.prepared.name.as_deref(), run)
             .await;
-        yielder.yield_item(response).await;
+        send(response).await;
     }
 
     async fn execute(
@@ -480,7 +477,7 @@ impl<'a> MessageField<'a> {
 mod tests {
     use std::time::Duration;
 
-    use futures_util::StreamExt;
+    use futures_util::{StreamExt, stream};
 
     use crate::{Value, dynamic::*, value};
 
@@ -513,15 +510,9 @@ mod tests {
             TypeRef::named_nn(my_obj.type_name()),
             |_| {
                 SubscriptionFieldFuture::new(async {
-                    Ok(asynk_strim::try_stream_fn(|mut yielder| async move {
-                        for i in 0..10 {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                            yielder
-                                .yield_ok(FieldValue::owned_any(MyObjData { value: i }))
-                                .await;
-                        }
-
-                        Ok(())
+                    Ok(stream::iter(0..10).then(move |i| async move {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Ok(FieldValue::owned_any(MyObjData { value: i }))
                     }))
                 })
             },
@@ -560,18 +551,11 @@ mod tests {
             "values",
             TypeRef::named_nn(TypeRef::INT),
             |ctx| {
+                let ctx = ctx.ctx;
                 SubscriptionFieldFuture::new(async move {
-                    Ok(asynk_strim::try_stream_fn(|mut yielder| async move {
-                        for i in 0..10 {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                            yielder
-                                .yield_ok(FieldValue::value(
-                                    ctx.data_unchecked::<State>().value + i,
-                                ))
-                                .await;
-                        }
-
-                        Ok(())
+                    Ok(stream::iter(0..10).then(move |i| async move {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Ok(FieldValue::value(ctx.data_unchecked::<State>().value + i))
                     }))
                 })
             },

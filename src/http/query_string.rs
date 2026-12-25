@@ -5,6 +5,8 @@ use std::{
 
 use graphql_turbo_value::json;
 
+use crate::hex;
+
 /// The parameters of a request that are in the query of its URL, as they are
 /// there: [`decode`] gives their values.
 #[derive(Debug, Default, PartialEq)]
@@ -78,7 +80,6 @@ impl<'a> Parameters<'a> {
 /// can use the same memory one after the other.
 pub(super) fn decode<'a>(text: &'a str, decoded: &'a mut Vec<u8>) -> Cow<'a, str> {
     let mut bytes = text.as_bytes();
-    let escape = |bytes: &[u8]| bytes.iter().position(|byte| matches!(byte, b'+' | b'%'));
     let Some(mut plain) = escape(bytes) else {
         return Cow::Borrowed(text);
     };
@@ -89,7 +90,7 @@ pub(super) fn decode<'a>(text: &'a str, decoded: &'a mut Vec<u8>) -> Cow<'a, str
         decoded.extend_from_slice(run);
         bytes = match rest {
             [] => break,
-            [b'%', high, low, rest @ ..] if let Some(byte) = byte_of(*high, *low) => {
+            [b'%', high, low, rest @ ..] if let Some(byte) = hex::byte([*high, *low]) => {
                 decoded.push(byte);
                 rest
             }
@@ -106,15 +107,21 @@ pub(super) fn decode<'a>(text: &'a str, decoded: &'a mut Vec<u8>) -> Cow<'a, str
     }
 }
 
-/// What two hexadecimal digits stand for.
-fn byte_of(high: u8, low: u8) -> Option<u8> {
-    let digit = |digit: u8| match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        b'A'..=b'F' => Some(digit - b'A' + 10),
-        _ => None,
-    };
-    Some(digit(high)? << 4 | digit(low)?)
+/// Where the first `+` or `%` is.
+///
+/// Most text up to one is short. Where it is not, as in a hash, a block of bytes is
+/// looked at with a few instructions.
+fn escape(bytes: &[u8]) -> Option<usize> {
+    let is_escape = |byte: &u8| matches!(byte, b'+' | b'%');
+    let (start, rest) = bytes.split_at_checked(16).unwrap_or((bytes, &[]));
+    if let Some(at) = start.iter().position(is_escape) {
+        return Some(at);
+    }
+    let blocks = rest.as_chunks::<16>().0.iter();
+    let is_plain = |block: &&[u8; 16]| !block.iter().fold(false, |any, byte| any | is_escape(byte));
+    let plain = start.len() + 16 * blocks.take_while(is_plain).count();
+    let at = bytes[plain..].iter().position(is_escape)?;
+    Some(plain + at)
 }
 
 #[cfg(test)]
@@ -136,6 +143,12 @@ mod tests {
             ("%+1", "% 1"),
             ("%\u{e9}", "%\u{e9}"),
             ("a%FFb", "a\u{fffd}b"),
+            ("0123456789abcdef", "0123456789abcdef"),
+            ("0123456789abcde+", "0123456789abcde "),
+            (
+                "0123456789abcdef0123456789abcdef%22012+",
+                "0123456789abcdef0123456789abcdef\"012 ",
+            ),
         ] {
             assert_eq!(decode(text, &mut Vec::new()), decoded, "{text}");
         }

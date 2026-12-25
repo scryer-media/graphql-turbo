@@ -124,6 +124,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | --- | --- |
 | ``enable the feature `serde_json` or `sonic-rs` `` | [Features](#features) |
 | ``unresolved import `async_graphql::dynamic` ``, or `GraphiQLSource`, `GraphQLSubscription` and others that need a feature | [Features](#features) |
+| ``cannot find type `FieldResult` in crate `async_graphql` ``, or `FieldError` | [Exports that are gone](#exports-that-are-gone) |
 | ``cannot find `async_trait` in `async_graphql` ``, ``unresolved import `async_graphql::static_assertions_next` `` | [Exports that are gone](#exports-that-are-gone) |
 | ``method `resolve` is not a member of trait `OutputType` `` | [Types by hand](#types-by-hand) |
 | ``lifetime parameters do not match the trait definition`` (with `#[async_trait]`), ``method `request` has an incompatible type for trait`` (without) | [Extensions and directives](#extensions-and-directives) |
@@ -131,6 +132,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``no method named `execute` found for enum `Result` `` | [`finish` returns a `Result`](#finish-returns-a-result) |
 | ``the `?` operator can only be applied to values that implement `Try` `` | [A resolver that is called directly](#a-resolver-that-is-called-directly), [Uploads](#uploads) |
 | ``method `is_valid` is not a member of trait `ScalarType` `` | [Scalars of your own](#scalars-of-your-own) |
+| ``no method named `only_introspection` found for struct `Request` `` | `Request::introspection_only`, as `BatchRequest` and `SchemaBuilder` have it |
 | ``no function or associated item named `items` found for enum`` | [The items of an enum](#the-items-of-an-enum) |
 | ``the validators `minimum`, `maximum` and `multiple_of` check numbers`` | [Numbers of your own](#numbers-of-your-own) |
 | ``expected `&Pattern`, found `&str` `` | [Patterns](#patterns) |
@@ -395,6 +397,8 @@ let even = Scalar::new("Even").validator(|value| match value {
     _ => Err("only even numbers"),
 });
 ```
+
+`ObjectAccessor::to_index_map` takes the place of `as_index_map` and returns a `Cow`: the arguments of a field are copied into a map for it. `get`, `iter`, `keys` and `values` read them without a copy.
 
 ### The document cache
 
@@ -994,7 +998,7 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 
 ### DataLoader cache
 
-A `HashMapCache` holds at most 100,000 entries for each type of keys, and then forgets those that nobody asked for in a while. It had no limit. A loader that has to keep more says how many:
+A `HashMapCache` holds at most 10,000 entries for each type of keys, and then forgets those that nobody asked for in a while. It had no limit. A loader that has to keep more says how many:
 
 Before:
 
@@ -2012,7 +2016,7 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [Limits count the operation that runs](#limits-on-queries) | Documents with several operations | Nothing |
 | [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 256 MiB | Set the limits of `SchemaBuilder` |
 | [Loaders wait for no time](#dataloader-delay) | Resolvers that wait before they load, and `block_on` in a resolver | Set a delay |
-| [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 100,000 entries | Set `max_entries` |
+| [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 10,000 entries | Set `max_entries` |
 | [Spans have no personal data](#the-extension-tracing) | Dashboards that read the document or messages in `Tracing` or `OpenTelemetry` | Turn them on, or use the codes |
 | [`GraphQL` for actix-web answers batches](#batches-with-actix-web) | Servers that relied on a refusal | `allow_batch(false)` |
 | [`Cache-Control` is stricter](#cache-control) | Caches | Give a max age to every field that may be cached |
@@ -2449,10 +2453,11 @@ subscription Tick { tick { __typename } }
 
 - The guard of a resolver with `#[graphql(entity)]`, and that of a field with `#[graphql(flatten)]`, are asked. Both were ignored, and so was the guard of the whole object for them.
 - A guard is asked before the arguments it does not use are read, so a client that is not allowed to see a field gets the refusal, and not an error in such an argument.
+- What `GuardExt::and` and `GuardExt::or` return has a name: `guard::And` and `guard::Or`. They are only in the module `guard`, not in the root of the crate.
 
 ### Limits on queries
 
-`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
+`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives`, `limit_nested_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
 
 Some limits have a default now, see [Query complexity and depth](depth_and_complexity.md#limits-that-are-always-there).
 
@@ -2934,7 +2939,7 @@ curl https://example.com/graphql \
   -F 0=@picture.png
 ```
 
-A `GET` request may have the content type `application/json` instead. The page of `GraphiQLSource` sends `POST` requests and needs nothing. If a page of yours on another origin sends such requests, allow the header in the CORS settings of the server. `RequestOptions::preflight_headers` names other headers, and `RequestOptions::preflight_check(false)` turns the check off. Do that only if the server does not rely on cookies, on other credentials that a browser adds by itself, or on being in a private network.
+A `GET` request may have the content type `application/json` instead. The page of `GraphiQLSource` sends `POST` requests and needs nothing. If a page of yours on another origin sends such requests, allow the header in the CORS settings of the server. `RequestOptions::also_preflight_headers` adds other headers, `only_preflight_headers` replaces the two, and `RequestOptions::preflight_check(false)` turns the check off. Do that only if the server does not rely on cookies, on other credentials that a browser adds by itself, or on being in a private network.
 
 ### Limits
 
@@ -2943,9 +2948,11 @@ These had no limit unless you set one:
 | Limit | Default | Setter |
 | --- | --- | --- |
 | JSON of a request, and the `operations` and the `map` of an upload | 16 MiB | `RequestOptions::max_json_size` |
+| Values in that JSON | 1,000,000 | `RequestOptions::max_json_values` |
 | Requests in a batch | 1,000 | `RequestOptions::max_batch_size`, `RequestOptions::allow_batch` |
 | One uploaded file | 256 MiB | `MultipartOptions::max_file_size` |
 | Files of a request | 64 | `MultipartOptions::max_num_files` |
+| All files of a request | 1 GiB | `MultipartOptions::max_upload_size` |
 | All files of a request without `tempfile`, which are in memory | 64 MiB | `MultipartOptions::max_upload_memory` |
 
 ```rust
@@ -2971,6 +2978,7 @@ With the protocol `graphql-transport-ws`:
 
 | Close code | When | Before |
 | --- | --- | --- |
+| 1009 | A message with more than `max_json_values` values | |
 | 3008 | Nothing from the client in the time of `keepalive_timeout` | It could stay connected |
 | 4400 | A message that is not of the protocol, has no `query`, or has an id of more than 1,024 bytes | 1002 |
 | 4401 | `subscribe` before the connection is accepted | 1011 |
@@ -2982,6 +2990,7 @@ With the protocol `graphql-transport-ws`:
 - The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLSubscription`, or of `GraphQLWebSocket` in axum, changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
 - A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
+- The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, and its error has the `unit` `BYTES`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB.
 - With the older protocol `graphql-ws`, `keepalive_timeout` is the time between two `ka` messages. It closed the connection of a client that sent nothing.
 
@@ -3107,6 +3116,7 @@ These are gone as well, and only matter to code that named them:
 
 | Gone | Use |
 | --- | --- |
+| `FieldError`, `FieldResult` | `Error`, `Result` |
 | `MergedObject` and `MergedObjectTail`, the types | `#[derive(MergedObject)]` as before |
 | `resolver_utils::EnumItem`, `enum_name_of` | [`EnumType::NAMES` and `VALUES`](#the-items-of-an-enum) |
 | `RAW_VALUE_TOKEN` | The feature `raw_value`, which turns on `serde_json` |

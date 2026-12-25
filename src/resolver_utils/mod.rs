@@ -24,9 +24,8 @@ mod text;
 mod turns;
 mod value;
 
-pub use container::ContainerType;
 #[doc(hidden)]
-pub use container::{ObjectName, ObjectRef, ObjectTable};
+pub use container::{ContainerType, ObjectName, ObjectRef, ObjectTable};
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use container::{create_value_object, resolve_field_with_hooks};
 pub(crate) use container::{resolve_entity, resolve_output};

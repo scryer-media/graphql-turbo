@@ -71,6 +71,10 @@ impl Steps {
         })));
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Takes the steps for a value that is not null.
     pub(crate) fn run(&self, value: &mut Value) -> Result<(), InputValueError<Any>> {
         for step in &self.0 {

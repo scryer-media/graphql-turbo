@@ -16,6 +16,10 @@ pub struct MultipartOptions {
     /// The maximum number of files, 64 by default. `None` is no limit, but a file
     /// is a part.
     pub max_num_files: Option<usize>,
+    /// The maximum size of all files of a request together, in bytes. With the
+    /// `tempfile` feature this is what a request can take on the disk. 1 GiB by
+    /// default, and `None` is no limit.
+    pub max_upload_size: Option<usize>,
     /// The maximum size of all files of a request together, in bytes, where they
     /// are kept in memory: without the `tempfile` feature. With it this does
     /// nothing. 64 MiB by default, and `None` is no limit.
@@ -42,6 +46,7 @@ impl Default for MultipartOptions {
         Self {
             max_file_size: Some(256 * 1024 * 1024),
             max_num_files: Some(64),
+            max_upload_size: Some(1024 * 1024 * 1024),
             max_upload_memory: Some(64 * 1024 * 1024),
             max_num_parts: 10_000,
             max_header_size: 64 * 1024,
@@ -68,6 +73,15 @@ impl MultipartOptions {
     pub fn max_num_files(self, n: impl Into<Option<usize>>) -> Self {
         MultipartOptions {
             max_num_files: n.into(),
+            ..self
+        }
+    }
+
+    /// Set maximum size of all files together, or `None` for no limit.
+    #[must_use]
+    pub fn max_upload_size(self, size: impl Into<Option<usize>>) -> Self {
+        MultipartOptions {
+            max_upload_size: size.into(),
             ..self
         }
     }

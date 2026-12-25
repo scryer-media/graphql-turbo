@@ -453,8 +453,10 @@ fn the_text_of_a_list_is_made_once() {
     let (_, few) = run(&schema, fields, 1);
     let (_, many) = run(&schema, fields, 400);
     assert!(text > 30_000, "{text}");
+    // It grows twice, to four times what there is. By doubling it would take more than
+    // two times the text.
     assert!(
-        many - few < text + text / 2,
+        many - few < 7 * text / 4,
         "{few} for 1, {many} for 400, which are {text} long"
     );
 }

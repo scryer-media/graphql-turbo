@@ -59,6 +59,14 @@ impl<'a> Supplied<'a> {
         }
     }
 
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn into_cow(mut self) -> Option<Cow<'a, Value>> {
+        match self {
+            Self::Lent(value) => Some(Cow::Borrowed(value)),
+            _ => self.take().map(Cow::Owned),
+        }
+    }
+
     /// The value for one that needs it whole, which copies what is lent. Nothing is
     /// left of it.
     pub fn take(&mut self) -> Option<Value> {

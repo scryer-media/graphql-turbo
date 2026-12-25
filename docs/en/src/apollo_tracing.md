@@ -2,6 +2,8 @@
 
 Apollo Tracing provides performance analysis results for each step of query. This is an extension to `Schema`, and the performance analysis results are stored in `QueryResponse`.
 
+A response has the first 10,000 resolvers that ran. The rest are not measured.
+
 To enable the Apollo Tracing extension, add the extension when the `Schema` is created.
 
 ```rust
