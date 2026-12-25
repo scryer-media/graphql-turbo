@@ -25,6 +25,8 @@ pub trait CacheStorage: Send + Sync + Clone + 'static {
 }
 ```
 
+A query is saved once it passed the validation. A hash without a saved query is answered with an error that has the code `PERSISTED_QUERY_NOT_FOUND` in its extensions, and the client sends the query again. A server without this extension answers with `PERSISTED_QUERY_NOT_SUPPORTED`.
+
 References: [Apollo doc - Persisted Queries](https://www.apollographql.com/docs/react/api/link/persisted-queries/)
 
 ## Apollo Tracing

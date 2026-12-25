@@ -167,6 +167,14 @@ impl ServerError {
         self.source.as_ref().map(|err| err.downcast_ref()).flatten()
     }
 
+    /// Sets `extensions.code`.
+    pub(crate) fn with_code(mut self, code: &str) -> Self {
+        self.extensions
+            .get_or_insert_with(ErrorExtensionValues::default)
+            .set("code", code);
+        self
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn with_path(self, path: Vec<PathSegment>) -> Self {

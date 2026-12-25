@@ -1079,6 +1079,16 @@ pub(crate) async fn prepare_request(
     documents: Option<&DocumentCache>,
 ) -> Result<(QueryEnv, CacheControl), Refusal> {
     let mut request = extensions.prepare_request(request).await?;
+    // An extension that knows such queries has taken this out, or has put a
+    // query there.
+    if request.query.is_empty()
+        && request.parsed_query.is_none()
+        && request.extensions.contains_key("persistedQuery")
+    {
+        return Err(ServerError::new("PersistedQueryNotSupported", None)
+            .with_code("PERSISTED_QUERY_NOT_SUPPORTED")
+            .into());
+    }
     let query_data = Arc::new(std::mem::take(&mut request.data));
     extensions.attach_query_data(query_data.clone());
 

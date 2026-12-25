@@ -25,6 +25,8 @@ pub trait CacheStorage: Send + Sync + Clone + 'static {
 }
 ```
 
+查询通过验证之后才会保存。如果没有与哈希对应的已保存查询，错误的扩展信息中会有代码 `PERSISTED_QUERY_NOT_FOUND`，客户端随后会重新发送查询。没有启用此扩展的服务器会返回 `PERSISTED_QUERY_NOT_SUPPORTED`。
+
 References: [Apollo doc - Persisted Queries](https://www.apollographql.com/docs/react/api/link/persisted-queries/)
 
 ## Apollo Tracing

@@ -258,6 +258,11 @@ Documents that are read differently:
   `data` stays `null` for an error of a field that takes everything with it.
 - A `Response` cannot be written as a literal any more, as it has a field that is
   not public. `Response::new` and `Response::default` make one.
+- With `ApolloPersistedQueries`, a query is saved only after it passed the
+  validation. Its error for an unknown hash has the code
+  `PERSISTED_QUERY_NOT_FOUND`. A server without the extension answers a request
+  that only has a hash with `PERSISTED_QUERY_NOT_SUPPORTED`; it was a syntax
+  error.
 
 ### WebSockets
 
