@@ -2,51 +2,68 @@
 title: How extensions are defined
 ---
 
-An `graphql-turbo` extension is defined by implementing the trait `Extension` associated. The `Extension` trait allows you to insert custom code to some several steps used to respond to GraphQL's queries through `graphql-turbo`. With `Extensions`, your application can hook into the GraphQL's requests lifecycle to add behaviors about incoming requests or outgoing response.
+An extension is a type that implements the trait `Extension`. Each of its methods is a hook around one step of a request. A hook gets the `ExtensionContext`, and `next`, which is the rest of that step: what stands before `next.run` happens before it, and what stands after it, after it. All hooks have a default that does nothing, so write only those you need.
 
-`Extensions` are a lot like middleware from other frameworks, be careful when using those: when you use an extension **it'll be run for every GraphQL request**.
+An `ExtensionFactory` makes one extension for each request, so the extension can hold what belongs to the request:
 
-Across every step, you'll have the `ExtensionContext` supplied with data about your current request execution. Feel free to check how it's constructed in the code, documentation about it will soon come.
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::{*, extensions::*};
+use std::{sync::Arc, time::Instant};
 
-The hooks return a `BoxFuture`, so an extension needs no `async_trait`: write the body of a hook as `Box::pin(async move { ... })`.
+struct Slow;
 
-## A word about middleware
-
-For those who don't know, let's dig deeper into what is a middleware:
-
-```rust,ignore
-async fn middleware(&self, ctx: &ExtensionContext<'_>, next: NextMiddleware<'_>) -> MiddlewareResult {
-  // Logic to your middleware.
-
-  /*
-   * Final step to your middleware, we call the next function which will trigger
-   * the execution of the next middleware. It's like a `callback` in JavaScript.
-   */
-  next.run(ctx).await
+impl ExtensionFactory for Slow {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(SlowRequest)
+    }
 }
+
+struct SlowRequest;
+
+impl Extension for SlowRequest {
+    fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
+        Box::pin(async move {
+            let start = Instant::now();
+            let response = next.run(ctx).await;
+            if start.elapsed().as_millis() > 500 {
+                eprintln!("a slow request: {:?}", start.elapsed());
+            }
+            response
+        })
+    }
+
+    // This one has no hook for fields.
+    fn has_resolve(&self) -> bool {
+        false
+    }
+}
+
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .extension(Slow)
+    .finish()
+    .unwrap();
 ```
 
-As you have seen, a `Middleware` is only a function calling the next function at the end, but we could also do a middleware with the `next.run` function at the start. This is where it's becoming tricky: depending on where you put your logic and where is the `next.run` call, your logic won't have the same execution order.
+The hooks return a `BoxFuture`, so an extension needs no `async_trait`. With several extensions, the one that was added first is the outermost. `ExtensionContext::data` finds the data of the request and of the schema.
 
+A request has no extension at all if `ExtensionFactory::is_enabled` returns `false`, which is asked when the request starts. That is for an extension that can be turned off while the server runs.
 
-Depending on your logic code, you'll want to process it before or after the `next.run` call. If you need more information about middlewares, there are a lot of things on the web.
-
-## Processing of a query
-
-There are several steps to go to process a query to completion, you'll be able to create extension based on these hooks.
+## The steps of a request
 
 ### request
 
-First, when we receive a request, if it's not a subscription, the first function to be called will be `request`, it's the first step, it's the function called at the incoming request, and it's also the function which will output the response to the user.
-
-Default implementation for `request`:
+The whole request, if it is not a subscription. What it returns is the response.
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
     Box::pin(async move {
         next.run(ctx).await
@@ -55,37 +72,16 @@ fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -
 # }
 ```
 
-Depending on where you put your logic code, it'll be executed at the beginning or at the end of the query being processed.
-
-
-```rust
-# extern crate graphql_turbo;
-# use graphql_turbo::*;
-# use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
-fn request<'a>(&'a self, ctx: &'a ExtensionContext<'_>, next: NextRequest<'a>) -> BoxFuture<'a, Response> {
-    Box::pin(async move {
-        // The code here will be run before the prepare_request is executed.
-        let result = next.run(ctx).await;
-        // The code after the completion of this future will be after the processing, just before sending the result to the user.
-        result
-    })
-}
-# }
-```
-
 ### prepare_request
 
-Just after the `request`, we will have the `prepare_request` lifecycle, which will be hooked. 
+It gets the `Request` before anything is done with it, and can change it or refuse it.
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
-# use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 fn prepare_request<'a>(
     &'a self,
     ctx: &'a ExtensionContext<'_>,
@@ -93,26 +89,27 @@ fn prepare_request<'a>(
     next: NextPrepareRequest<'a>,
 ) -> BoxFuture<'a, ServerResult<Request>> {
     Box::pin(async move {
-        // The code here will be run before the prepare_request is executed, just after the request lifecycle hook.
-        let result = next.run(ctx, request).await;
-        // The code here will be run just after the prepare_request
-        result
+        next.run(ctx, request).await
     })
 }
 # }
 ```
 
+### persisted_query
+
+It is told what became of a request for a [persisted query](persisted_queries.md#counting), and changes nothing.
+
 ### parse_query
 
-The `parse_query` will create a GraphQL `ExecutableDocument` on your query, it'll check if the query is valid for the GraphQL Spec. Usually the implemented spec in `graphql-turbo` tends to be the last stable one (October2021).
+It makes the `ExecutableDocument` of the text. It is called for a document that the schema has [kept](run_time.md#keep-the-documents) too: `next` returns that one then.
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # use graphql_turbo::parser::types::ExecutableDocument;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 /// Called at parse query.
 fn parse_query<'a>(
     &'a self,
@@ -132,14 +129,14 @@ fn parse_query<'a>(
 
 ### validation
 
-The `validation` step will check (depending on your `validation_mode`) rules the query should abide to and give the client data about why the query is not valid.
+It checks the document against the schema, by the rules of the `validation_mode`, and against the limits. The `ValidationResult` has the complexity and the depth.
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 /// Called at validation query.
 fn validation<'a>(
   &'a self,
@@ -155,14 +152,14 @@ fn validation<'a>(
 
 ### execute
 
-The `execution` step is a huge one, it'll start the execution of the query by calling each resolver concurrently for a `Query` and serially for a `Mutation`.
+It runs the operation: the fields of a query side by side, and those of a mutation one after the other. For a subscription it is called for each event.
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 /// Called at execute query.
 fn execute<'a>(
     &'a self,
@@ -171,25 +168,22 @@ fn execute<'a>(
     next: NextExecute<'a>,
 ) -> BoxFuture<'a, Response> {
     Box::pin(async move {
-        // Before starting resolving the whole query
-        let result = next.run(ctx, operation_name).await;
-        // After resolving the whole query
-        result
+        next.run(ctx, operation_name).await
     })
 }
 # }
-````
+```
 
 ### resolve
 
-The `resolve` step is launched for each field.
+It is called for each field, and for each item of a list.
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware { 
+# struct MyExtension;
+# impl Extension for MyExtension { 
 /// Called at resolve field.
 fn resolve<'a>(
     &'a self,
@@ -198,22 +192,19 @@ fn resolve<'a>(
     next: NextResolve<'a>,
 ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
     Box::pin(async move {
-        // Logic before resolving the field
-        let result = next.run(ctx, info).await;
-        // Logic after resolving the field
-        result
+        next.run(ctx, info).await
     })
 }
 # }
 ```
 
-Being told of a field takes time, and most fields are scalars. With `wants` an extension says which fields it is for. The answer is kept with the document of the query, so it may depend on the schema and on how the extension was set up, and not on the request:
+Being told of a field takes time, and most fields are scalars. With `has_resolve` an extension says for a request that it is for no field at all, and with `wants` which fields it is for. The answer of `wants` is kept with the document of the query, so it may depend on the schema and on how the extension was set up, and not on the request:
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::extensions::*;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 /// `resolve` is not called for scalars and enums.
 fn wants(&self, field: &FieldInfo<'_>) -> bool {
     !field.is_leaf()
@@ -223,15 +214,15 @@ fn wants(&self, field: &FieldInfo<'_>) -> bool {
 
 ### subscribe
 
-The `subscribe` lifecycle has the same behavior as the `request` but for a `Subscription`.
+It is what `request` is, for a subscription, and gets the stream of responses.
 
 ```rust
 # extern crate graphql_turbo;
 # use graphql_turbo::*;
 # use graphql_turbo::extensions::*;
 # use futures_util::stream::BoxStream;
-# struct MyMiddleware;
-# impl Extension for MyMiddleware {
+# struct MyExtension;
+# impl Extension for MyExtension {
 /// Called at subscribe request.
 fn subscribe<'s>(
     &self,

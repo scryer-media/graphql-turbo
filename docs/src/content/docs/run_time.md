@@ -2,10 +2,33 @@
 title: Run time
 ---
 
+## Keep the documents
+
+Clients send the same queries again and again. By default each one is parsed, checked and planned for every request. With `document_cache`, the schema keeps the documents that were valid:
+
+```rust
+# extern crate graphql_turbo;
+# use graphql_turbo::*;
+# struct Query;
+# #[Object]
+# impl Query { async fn version(&self) -> &str { "1.0" } }
+let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    .document_cache(DocumentCacheOptions::default())
+    .finish()
+    .unwrap();
+```
+
+It keeps at most 1,024 documents and 32 MiB with everything that belongs to them, and no text of more than 128 KiB. A document that would take more than an eighth of the memory is not kept, and one that was not used for the longest time makes room for others. `DocumentCacheOptions` changes these numbers and can set a time after which a document is checked again.
+
+Clients should send what changes as variables and not as part of the text, so that the text stays the same. With [persisted queries](persisted_queries.md) they send only a hash. Automatic ones turn this cache on by themselves.
+
+## Load once for many objects
+
+Most of the time of a request usually goes into waiting for a database. A [DataLoader](dataloader.md) or a [batch resolver](define_complex_object.md#resolve-a-field-for-many-objects-at-once) loads what the items of a list need with one call, and [look-ahead](context.md#selection--lookahead) tells a resolver what it need not load at all.
+
 ## Settings of the release profile
 
-A release build splits each crate into 16 parts that are compiled side by side (`codegen-units`), and optimises across the
-parts of one crate but not across crates. Two settings change that:
+A release build splits each crate into 16 parts that are compiled side by side (`codegen-units`), and optimises across the parts of one crate but not across crates. Two settings change that:
 
 ```toml
 [profile.release]
@@ -13,30 +36,13 @@ lto = "thin"
 codegen-units = 1
 ```
 
-`lto = "thin"` optimises across all crates of the program, so small functions of this library are inlined into your resolvers
-and the other way around. `codegen-units = 1` compiles each crate in one piece. What both do to the instructions that a
-request takes, against a build without them, with rustc 1.97.1 on an Apple M5 Max:
+`lto = "thin"` optimises across all crates of the program, so small functions of this library are inlined into your resolvers and the other way around. `codegen-units = 1` compiles each crate in one piece. Both make the build longer. They are settings of the program: what a library has in its `Cargo.toml` is not used.
 
-| Request                             | `codegen-units = 1` | `lto = "thin"` |  Both |
-|-------------------------------------|--------------------:|---------------:|------:|
-| 100 fields without arguments        |               -0.3% |          -1.6% | -2.2% |
-| 100 fields with an `Int` argument   |               +1.2% |          -0.9% | +0.1% |
-| 100 fields with a `String` argument |               +3.1% |          -2.4% | -2.2% |
-| 100 objects of a `MergedObject`     |               -0.5% |          -4.1% | -4.0% |
-| 100 plain structs, `__typename` each |               +0.1% |          -0.5% |  0.0% |
-| Parsing a query                     |               +0.7% |          -3.8% | -5.1% |
-
-So `codegen-units = 1` alone does little here. Thin LTO is worth its longer build for a server, and adding the other to it
-changes little. They are settings of the program: what a library has in its `Cargo.toml` is not used. Your own resolvers may
-gain more or less, so measure your program.
-
-`cargo xtask run-bench` in the repository counts the instructions of some 30 requests with and without
-`codegen-units = 1`.
+How much they bring depends on your resolvers, so measure your program. `cargo xtask run-bench` in the repository counts the instructions of the benchmarks of the library with and without `codegen-units = 1`, on macOS.
 
 ## Building the schema
 
-A schema is built once, when the server starts, and a clone of it shares everything. `finish` does more there than that of
-`async-graphql`, which takes the types as they are:
+A schema is built once, when the server starts, and a clone of it shares everything. `finish` does what no request then has to do:
 
 - It checks the schema, and returns a [`SchemaError`](migrating_from_async_graphql.md#the-schema-is-checked) for what a
   client could not use: a type that is missing or of the wrong kind, a name that is not valid or is there twice, an object
@@ -44,6 +50,4 @@ A schema is built once, when the server starts, and a clone of it shares everyth
   directives that need themselves without an end.
 - It sorts the types by name, and notes for each field and argument where its type is, so that no request looks it up.
 
-For the schema of `benches/versus` in the repository that is about a fifth of the instructions that building it takes. All
-of it together takes 0.54 million instructions, and 0.91 million with `async-graphql`. No request pays for it, so there is
-nothing to turn off. A test that builds the schema finds the same errors before a server starts.
+A test that builds the schema finds the same errors before a server starts. [Testing](testing.md) shows one.

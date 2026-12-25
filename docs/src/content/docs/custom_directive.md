@@ -2,14 +2,13 @@
 title: Custom directive
 ---
 
-There are two types of directives in GraphQL: executable and type system. Executable directives are used by the client within an operation to modify the behavior (like the built-in `@include` and `@skip` directives). Type system directives provide additional information about the types, potentially modifying how the server behaves (like `@deprecated` and `@oneOf`). `graphql-turbo` allows you to declare both types of custom directives, with different limitations on each. 
+A directive is either executable or of the type system. A client writes the first in its query to change what a field answers, as with `@include` and `@skip`. The second stands in the schema and says something about a type or a field, as `@deprecated` does. You can add both kinds.
 
 ## Executable directives
 
-To create a custom executable directive, you need to implement the `CustomDirective` trait, and then use the `Directive` macro to 
-generate a factory function that receives the parameters of the directive and returns an instance of the directive.
+Implement `CustomDirective`, whose `resolve_field` runs in place of the resolver and gets it as a future. The macro `Directive` makes the directive of a function: its arguments are those of the directive, and what it returns is the `CustomDirective`.
 
-Currently `graphql-turbo` only supports custom executable directives located at `FIELD`.
+The only location is `Field`.
 
 ```rust
 # extern crate graphql_turbo;
@@ -70,7 +69,7 @@ To create a custom type system directive, you can use the `#[TypeDirective]` mac
 fn testDirective(scope: String, input: u32, opt: Option<u64>) {}
 ```
 
-The locations are `ArgumentDefinition`, `Enum`, `EnumValue`, `FieldDefinition`, `InputFieldDefinition`, `InputObject`, `Interface`, `Object` and `Scalar`, one or more of them. After declaring the directive, you can apply it to a relevant location (after importing the function) like this:
+The locations are `ArgumentDefinition`, `Enum`, `EnumValue`, `FieldDefinition`, `InputFieldDefinition`, `InputObject`, `Interface`, `Object`, `Scalar` and `Union`, one or more of them. After declaring the directive, you can apply it to a relevant location (after importing the function) like this:
 
 ```rust
 # extern crate graphql_turbo;
@@ -99,7 +98,7 @@ type SimpleValue @testDirective(scope: "simple object type", input: 1, opt: 3) {
 	someData: String! @testDirective(scope: "field and param with \" symbol", input: 2, opt: 3)
 }
 
-directive @testDirective(scope: String!, input: Int!, opt: Long) on FIELD_DEFINITION | OBJECT
+directive @testDirective(scope: String!, input: Int!, opt: Int) on FIELD_DEFINITION | OBJECT
 ```
 
 A directive can be on one thing once. With `repeatable` in the macro it can be there
@@ -118,4 +117,4 @@ and presence of the arguments. One without a definition is an error. For
 `@deprecated`, `@specifiedBy` and `@oneOf` use the methods `deprecation`,
 `specified_by_url` and `oneof`.
 
-Note: To use a type-system directive with Apollo Federation's `@composeDirective`, see [the federation docs](apollo_federation.md#composedirective)
+For `@composeDirective` of Apollo Federation, see [the page about it](apollo_federation.md#composedirective).

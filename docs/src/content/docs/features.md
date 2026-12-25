@@ -1,0 +1,75 @@
+---
+title: Cargo features
+---
+
+`resolvers` and `serde_json` are on by default. Turn on what you use:
+
+```toml
+[dependencies]
+graphql-turbo = { version = "8.0.0", features = ["dataloader", "graphiql", "uuid"] }
+```
+
+## Requests
+
+| Feature | |
+| --- | --- |
+| `multipart` | Accept [uploaded files](query_and_mutation.md#file-uploads), and keep them in memory. |
+| `tempfile` | The same, with the files in temporary files. Includes `multipart`. |
+| `persisted-queries` | [Persisted queries](persisted_queries.md), and [`ETag` for `GET` requests](cache_control.md#requests-for-what-has-changed). |
+| `graphiql` | The page of [GraphiQL](graphiql.md). |
+
+## The schema
+
+| Feature | |
+| --- | --- |
+| `resolvers` | All that executes a request. On by default. A build without it [only writes the schema](sdl_export.md#a-build-without-the-resolvers). |
+| `dynamic-schema` | [Schemas that are built at run time](dynamic_schema.md). |
+| `dataloader` | [DataLoader](dataloader.md). |
+| `regex` | The [validator](input_value_validators.md) `regex`. |
+
+## Scalars
+
+[Scalars](scalars.md) has their formats.
+
+| Feature | |
+| --- | --- |
+| `chrono`, `chrono-duration`, `chrono-local`, `chrono-tz` | The types of `chrono` and `chrono-tz`. |
+| `time`, `jiff` | The types of these crates. |
+| `uuid`, `url`, `bytes`, `secrecy` | The types of these crates. `resolvers` turns on `bytes`. |
+| `decimal` | `Decimal` of the crate `rust_decimal`. |
+| `big-numbers` | `BigInt` and `BigDecimal`. |
+| `string_number` | `StringNumber`. |
+
+## Extensions
+
+| Feature | |
+| --- | --- |
+| `apollo_tracing`, `log`, `tracing` | One [extension](extensions_available.md) each. |
+
+## JSON
+
+| Feature | |
+| --- | --- |
+| `serde_json` | Read and write JSON with `serde_json`, and convert from and to its types. On by default. |
+| `sonic-rs` | Read and write JSON with `sonic-rs`, also when `serde_json` is on. |
+| `raw_value` | Write a `RawValue` of `serde_json` as it is. |
+
+To build without `serde_json`:
+
+```toml
+[dependencies]
+graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs"] }
+graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs"] }
+```
+
+## Hash tables
+
+The tables use `foldhash`. `hash-rapidhash` takes `rapidhash` for them, and `hash-siphash` the hash of the standard library, also when both are on.
+
+## The other crates
+
+| Crate | Features |
+| --- | --- |
+| `graphql-turbo-axum` | `serde_json` (default), `sonic-rs`, `ws` |
+| `graphql-turbo-actix-web` | `http2` and `serde_json` (default), `sonic-rs`, `ws` |
+| `graphql-turbo-extras` | `email-address` and `serde_json` (default), `sonic-rs`, `opentelemetry` |

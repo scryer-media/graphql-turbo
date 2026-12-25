@@ -2,36 +2,33 @@
 title: Extensions available
 ---
 
-There are a lot of available extensions in the `graphql-turbo` to empower your GraphQL Server, some of these documentations are documented here.
+| Extension | Feature |
+| --- | --- |
+| `extensions::Analyzer` | always there |
+| `extensions::ApolloTracing` | `apollo_tracing` |
+| `extensions::Logger` | `log` |
+| `extensions::Tracing` | `tracing` |
+| `graphql_turbo_extras::OpenTelemetry` | `opentelemetry` of the crate `graphql-turbo-extras` |
 
 ## Analyzer
-*Available in the repository*
 
-The `analyzer` extension will output a field containing `complexity` and `depth` in the response extension field of each query.
+It adds `analyzer` to the extensions of the response, with the `complexity` and the `depth` of the query.
 
 ## Apollo Tracing
-*Available in the repository*
 
-Apollo Tracing is an extension which includes analytics data for your queries. This extension works to follow the old and now deprecated [Apollo Tracing Spec](https://github.com/apollographql/apollo-tracing).
+It adds the time that each resolver took to the extensions of the response, in the [format of Apollo Tracing](https://github.com/apollographql/apollo-tracing), which its authors no longer develop. [Apollo Tracing](apollo_tracing.md) has an example.
 
 ## Logger
-*Available in the repository*
 
-Logger is a simple extension allowing you to add some logging feature to `graphql-turbo`. It's also a good example to learn how to create your own extension. 
+It writes each query and each error to the crate [log](https://crates.io/crates/log), at the level `info` with the target `graphql-turbo`. A query is there with its arguments and the values of its variables, except for those that are marked [`secret`](define_input_object.md#redacting-sensitive-data), so think of who can read the log.
 
 ## OpenTelemetry
-*Available in the `graphql-turbo-extras` crate*
-
-OpenTelemetry is an extension providing an integration with the [opentelemetry crate](https://crates.io/crates/opentelemetry) to allow your application to capture distributed traces and metrics from `graphql-turbo`. 
-
-This extension is available in the [`graphql-turbo-extras`](https://crates.io/crates/graphql-turbo-extras) crate. See the [extras crate README](https://github.com/scryer-media/graphql-turbo/tree/main/extras) for installation instructions and usage examples.
+It makes the spans of a request, its steps and its resolvers for the crate [opentelemetry](https://crates.io/crates/opentelemetry). The [README of `graphql-turbo-extras`](https://github.com/scryer-media/graphql-turbo/tree/main/extras) shows how to set it up.
 
 Its spans have no values of a client or a resolver, as those can be personal data. `with_document`, `with_variables` and `with_error_messages` add them. If the span of a request does not record, because the request is not sampled, there are no other spans.
 
 ## Tracing
-*Available in the repository*
-
-Tracing is an extension that tells the subscriber of the [tracing crate](https://crates.io/crates/tracing) what a request does. It needs the feature `tracing`. All of it has the target `graphql_turbo::graphql`:
+It is an extension that tells the subscriber of the [tracing crate](https://crates.io/crates/tracing) what a request does. It needs the feature `tracing`. All of it has the target `graphql_turbo::graphql`:
 
 | Level | What |
 |---|---|
