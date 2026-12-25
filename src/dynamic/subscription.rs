@@ -4,11 +4,17 @@ use futures_util::{
     Future, FutureExt, Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream,
 };
 
-use super::insert;
+use super::{
+    Directive,
+    checks::Guards,
+    directive::to_meta_directive_invocation,
+    field::{BoxComplexityFn, compute_complexity},
+    insert,
+};
 use crate::{
     ContextSelectionSet, Data, QueryPathNode, QueryPathSegment, Response, Result, Value,
     dynamic::{
-        FieldValue, InputValue, ResolverContext, Schema, SchemaError, TypeRef,
+        FieldValue, InputValue, ObjectAccessor, ResolverContext, Schema, SchemaError, TypeRef,
         input_value::coerce_arguments,
         resolve::{collect_fields, resolve},
     },
@@ -54,6 +60,7 @@ type BoxResolverFn =
 
 /// A GraphQL subscription field
 pub struct SubscriptionField {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) arguments: IndexMap<Text, InputValue>,
@@ -62,6 +69,9 @@ pub struct SubscriptionField {
     pub(crate) ty: TypeRef,
     pub(crate) resolver_fn: BoxResolverFn,
     pub(crate) deprecation: Deprecation,
+    directives: Vec<Directive>,
+    guards: Guards,
+    complexity: Option<BoxComplexityFn>,
 }
 
 impl SubscriptionField {
@@ -73,6 +83,7 @@ impl SubscriptionField {
         F: for<'a> Fn(ResolverContext<'a>) -> SubscriptionFieldFuture<'a> + Send + Sync + 'static,
     {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
@@ -80,11 +91,18 @@ impl SubscriptionField {
             ty: ty.into(),
             resolver_fn: Arc::new(resolver_fn),
             deprecation: Deprecation::NoDeprecated,
+            directives: Vec::new(),
+            guards: Guards::default(),
+            complexity: None,
         }
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_deprecation!();
+    impl_directive!();
+    impl_guard!();
+    impl_set_complexity!();
 
     /// Add an argument to the subscription field
     #[inline]
@@ -110,11 +128,13 @@ impl Debug for SubscriptionField {
 /// A GraphQL subscription type
 #[derive(Debug)]
 pub struct Subscription {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) fields: IndexMap<Text, SubscriptionField>,
     /// The first name that was added twice.
     duplicate: Option<Text>,
+    directives: Vec<Directive>,
 }
 
 impl Subscription {
@@ -122,14 +142,18 @@ impl Subscription {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
             duplicate: None,
+            directives: Vec::new(),
         }
     }
 
     impl_set_description!();
+    impl_set_visible!();
+    impl_directive!();
 
     /// Add an field to the object
     #[inline]
@@ -180,13 +204,17 @@ impl Subscription {
                     external: false,
                     requires: None,
                     provides: None,
-                    visible: None,
+                    visible: field.visible,
                     shareable: false,
                     inaccessible: false,
                     tags: vec![],
                     override_from: None,
                     compute_complexity: None,
-                    directive_invocations: vec![],
+                    dynamic_complexity: compute_complexity(
+                        field.complexity.as_ref(),
+                        &field.arguments,
+                    ),
+                    directive_invocations: to_meta_directive_invocation(field.directives.clone()),
                     requires_scopes: vec![],
                     sure: false,
                 },
@@ -204,13 +232,13 @@ impl Subscription {
                 shareable: false,
                 resolvable: true,
                 keys: None,
-                visible: None,
+                visible: self.visible,
                 inaccessible: false,
                 interface_object: false,
                 tags: vec![],
                 is_subscription: true,
                 rust_typename: None,
-                directive_invocations: vec![],
+                directive_invocations: to_meta_directive_invocation(self.directives.clone()),
                 requires_scopes: vec![],
             },
         );
@@ -244,6 +272,7 @@ impl Subscription {
                 let field_type = field_def.ty.clone();
                 let resolver_fn = field_def.resolver_fn.clone();
                 let arguments = &field_def.arguments;
+                let guards = &field_def.guards;
                 let ctx = ctx.clone();
 
                 streams.push(
@@ -251,6 +280,9 @@ impl Subscription {
                         let field = &field;
                         let ctx_field = ctx.with_field(field);
                         let field_name = ctx_field.item.node.response_key().node.clone();
+                        guards.check(&ctx_field).await.map_err(|err| {
+                            ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
+                        })?;
                         let arguments = coerce_arguments(&schema, &ctx_field, &arguments)?;
 
                         let mut stream = resolver_fn(ResolverContext {

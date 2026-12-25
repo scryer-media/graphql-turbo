@@ -114,7 +114,7 @@ impl<T: ScalarType + Sync> Leaf for T {
 /// A list whose items can be asked for in any order.
 #[doc(hidden)]
 pub trait List: Send + Sync {
-    /// One of them, or `null` if there are not that many.
+    /// One of them. `index` is less than the length that [`View::list`] was given.
     fn at(&self, index: usize) -> View<'_>;
 }
 

@@ -80,6 +80,7 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct Union {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) possible_types: IndexSet<Text>,
@@ -95,6 +96,7 @@ impl Union {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             possible_types: Default::default(),
@@ -106,6 +108,7 @@ impl Union {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_inaccessible!();
     impl_set_tags!();
     impl_directive!();
@@ -139,7 +142,7 @@ impl Union {
                 name: self.name.clone(),
                 description: self.description.clone(),
                 possible_types: self.possible_types.clone(),
-                visible: None,
+                visible: self.visible,
                 inaccessible: self.inaccessible,
                 tags: self.tags.clone(),
                 rust_typename: None,

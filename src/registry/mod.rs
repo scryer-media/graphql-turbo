@@ -238,6 +238,18 @@ type ComputeComplexityFn = fn(
     usize,
 ) -> ServerResult<usize>;
 
+#[cfg(feature = "dynamic-schema")]
+pub(crate) type DynamicComplexityFn = Arc<
+    dyn Fn(
+            &VisitorContext<'_>,
+            &[Positioned<VariableDefinition>],
+            &Field,
+            usize,
+        ) -> ServerResult<usize>
+        + Send
+        + Sync,
+>;
+
 #[derive(Debug, Clone, Default)]
 pub enum Deprecation {
     #[default]
@@ -311,6 +323,9 @@ pub struct MetaField {
     pub override_from: Option<Text>,
     /// A constant or function to get the complexity
     pub compute_complexity: Option<ComputeComplexityFn>,
+    /// The same, for a field of a dynamic schema.
+    #[cfg(feature = "dynamic-schema")]
+    pub dynamic_complexity: Option<DynamicComplexityFn>,
     /// Custom directive invocations
     pub directive_invocations: Vec<MetaDirectiveInvocation>,
     /// Indicates to composition that the target element is accessible only to
@@ -375,6 +390,8 @@ impl MetaField {
             tags: Vec::new(),
             override_from: None,
             compute_complexity: None,
+            #[cfg(feature = "dynamic-schema")]
+            dynamic_complexity: None,
             directive_invocations: Vec::new(),
             requires_scopes: Vec::new(),
             sure: false,
@@ -2138,6 +2155,8 @@ impl Registry {
                     override_from: None,
                     visible: None,
                     compute_complexity: None,
+                    #[cfg(feature = "dynamic-schema")]
+                    dynamic_complexity: None,
                     directive_invocations: vec![],
                     requires_scopes: vec![],
                     sure: false,
@@ -2198,6 +2217,8 @@ impl Registry {
                         tags: Default::default(),
                         override_from: None,
                         compute_complexity: None,
+                        #[cfg(feature = "dynamic-schema")]
+                        dynamic_complexity: None,
                         directive_invocations: vec![],
                         requires_scopes: vec![],
                         sure: false,
@@ -2230,6 +2251,8 @@ impl Registry {
                     tags: Default::default(),
                     visible: None,
                     compute_complexity: None,
+                    #[cfg(feature = "dynamic-schema")]
+                    dynamic_complexity: None,
                     override_from: None,
                     directive_invocations: vec![],
                     requires_scopes: vec![],
@@ -2276,6 +2299,8 @@ impl Registry {
                     override_from: None,
                     visible: None,
                     compute_complexity: None,
+                    #[cfg(feature = "dynamic-schema")]
+                    dynamic_complexity: None,
                     directive_invocations: vec![],
                     requires_scopes: vec![],
                     sure: false,
@@ -2312,6 +2337,8 @@ impl Registry {
                             tags: Default::default(),
                             override_from: None,
                             compute_complexity: None,
+                            #[cfg(feature = "dynamic-schema")]
+                            dynamic_complexity: None,
                             directive_invocations: vec![],
                             requires_scopes: vec![],
                             sure: false,

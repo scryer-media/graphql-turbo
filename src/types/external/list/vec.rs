@@ -1,8 +1,12 @@
 use std::borrow::Cow;
 
-use super::{for_each_item, list_qualified_type_name, list_type_info, list_type_name, list_value};
+use super::{
+    Items, for_each_item, list_qualified_type_name, list_type_info, list_type_name, list_value,
+};
 use crate::{
-    InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
+    InputType, InputValueError, InputValueResult, Output, OutputType, Value,
+    error::InputErrorParts,
+    registry,
     resolver_utils::{List, View},
 };
 
@@ -26,14 +30,7 @@ impl<T: InputType> InputType for Vec<T> {
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
         let mut items = Self::new();
-        let mut each = |value| match T::parse(Some(value)) {
-            Ok(item) => {
-                items.push(item);
-                Ok(())
-            }
-            Err(err) => Err(err.parts.propagated(T::type_name, Self::type_name)),
-        };
-        match for_each_item(value, Self::type_name, &mut each) {
+        match for_each_item(value, Self::type_name, &mut items) {
             Ok(()) => Ok(items),
             Err(parts) => Err(InputValueError::from_parts(parts)),
         }
@@ -45,6 +42,20 @@ impl<T: InputType> InputType for Vec<T> {
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
         Some(self)
+    }
+}
+
+impl<T: InputType> Items for Vec<T> {
+    fn add(&mut self, value: Value) -> Result<(), Box<InputErrorParts>> {
+        match T::parse(Some(value)) {
+            Ok(item) => {
+                self.push(item);
+                Ok(())
+            }
+            Err(err) => Err(err
+                .parts
+                .propagated(T::type_name, <Self as InputType>::type_name)),
+        }
     }
 }
 
@@ -68,12 +79,7 @@ impl<T: OutputType> OutputType for Vec<T> {
 impl<T: Output> List for Vec<T> {
     fn at(&self, index: usize) -> View<'_> {
         // Not `get`, which is two more functions for each type.
-        let items = self.as_slice();
-        if index < items.len() {
-            items[index].view()
-        } else {
-            View::null()
-        }
+        self.as_slice()[index].view()
     }
 }
 

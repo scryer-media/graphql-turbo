@@ -6,9 +6,9 @@ use graphql_turbo::{
     EmptyMutation, EmptySubscription, InputObject as StaticInputObject, Interface as Shape, Name,
     Object as StaticObject, SchemaError, Value,
     dynamic::{
-        Directive, Enum, EnumItem, Field, FieldFuture, InputObject, InputValue, Interface,
-        InterfaceField, Object, Scalar, Schema, SchemaBuilder, Subscription, SubscriptionField,
-        SubscriptionFieldFuture, Type, TypeRef, Union,
+        Directive, DirectiveDefinition, DirectiveLocation, Enum, EnumItem, Field, FieldFuture,
+        InputObject, InputValue, Interface, InterfaceField, Object, Scalar, Schema, SchemaBuilder,
+        Subscription, SubscriptionField, SubscriptionFieldFuture, Type, TypeRef, Union,
     },
     parser::types::OperationType,
     value,
@@ -658,16 +658,6 @@ fn long_chains_of_input_objects() {
     assert!(builder(types).finish().is_ok());
 }
 
-#[test]
-fn directives_on_a_type_are_kept() {
-    let types = types![
-        Object::new("A")
-            .field(field("a", "Int"))
-            .directive(Directive::new("mine"))
-    ];
-    assert!(builder(types).finish().is_ok());
-}
-
 struct Square {
     side: i32,
 }
@@ -825,7 +815,8 @@ mod directives {
         location = "InputObject",
         location = "Interface",
         location = "Object",
-        location = "Scalar"
+        location = "Scalar",
+        location = "Union"
     )]
     fn once(note: Option<String>) {}
 
@@ -847,7 +838,6 @@ mod directives {
         let a = || Directive::new("once");
         let b = || Directive::new("once").argument("note", value!("b"));
         let number = || field("a", "Int");
-        let old = || Directive::new("deprecated");
         for (ty, expected) in [
             (
                 Object::new("A")
@@ -882,13 +872,6 @@ mod directives {
                 "@once A",
             ),
             (
-                Scalar::new("A")
-                    .specified_by_url("https://example.com/")
-                    .directive(Directive::new("specifiedBy"))
-                    .into(),
-                "@specifiedBy A",
-            ),
-            (
                 Enum::new("A")
                     .item("B")
                     .directive(a())
@@ -917,20 +900,14 @@ mod directives {
                 "@once A.a",
             ),
             (
-                InputObject::new("A")
-                    .oneof()
-                    .field(input("a", "Int"))
-                    .directive(Directive::new("oneOf"))
+                Union::new("A")
+                    .possible_type("Query")
+                    .directive(a())
+                    .directive(b())
                     .into(),
-                "@oneOf A",
+                "@once A",
             ),
-            (
-                Object::new("A")
-                    .field(number().deprecation(None).directive(old()))
-                    .into(),
-                "@deprecated A.a",
-            ),
-        ] as [(Type, &str); 12]
+        ] as [(Type, &str); 10]
         {
             assert_eq!(refused(ty), expected);
         }
@@ -938,25 +915,200 @@ mod directives {
 
     #[test]
     fn another_one_can_be_used_twice() {
-        let of = |name: &str| {
-            let directive = || Directive::new(name);
-            Object::new("A")
-                .directive(directive())
-                .directive(directive())
-                .field(
-                    field("a", "Int")
-                        .directive(Directive::new("once"))
-                        .directive(directive())
-                        .directive(directive()),
-                )
+        let directive = || Directive::new("often");
+        let of = Object::new("A")
+            .directive(directive())
+            .directive(directive())
+            .field(
+                field("a", "Int")
+                    .directive(Directive::new("once"))
+                    .directive(directive())
+                    .directive(directive()),
+            );
+        let schema = builder([of.into()])
+            .type_directive(once)
+            .type_directive(often);
+        let sdl = schema.finish().unwrap().sdl();
+        assert!(sdl.contains("type A @often @often {"), "{sdl}");
+    }
+
+    #[test]
+    fn a_use_is_checked_against_the_definition() {
+        use DirectiveLocation as At;
+
+        let error = |directive: Directive| {
+            let unit = DirectiveDefinition::new("unit")
+                .location(At::OBJECT)
+                .argument(input("name", "String!"))
+                .argument(input("power", "Int!").default_value(1))
+                .argument(input("kind", "Kind"));
+            builder(types![
+                Object::new("A")
+                    .field(field("a", "Int"))
+                    .directive(directive),
+                Enum::new("Kind").item("SI")
+            ])
+            .type_directive(unit)
+            .type_directive(DirectiveDefinition::new("field").location(At::FIELD_DEFINITION))
+            .finish()
+            .map(drop)
         };
-        for name in ["often", "notDefined"] {
-            let schema = builder([of(name).into()])
-                .type_directive(once)
-                .type_directive(often);
-            let sdl = schema.finish().unwrap().sdl();
-            assert!(sdl.contains(&format!("type A @{name} @{name} {{")), "{sdl}");
+        let unit = || Directive::new("unit").argument("name", value!("m"));
+        let at = || "A".to_owned();
+        assert_eq!(error(unit()), Ok(()));
+        assert_eq!(
+            error(unit().argument("kind", Value::Enum(Name::new("SI")))),
+            Ok(())
+        );
+        assert_eq!(error(unit().argument("kind", Value::Null)), Ok(()));
+        for (name, value) in [
+            ("name", Value::Null),
+            ("name", value!(1)),
+            ("power", value!("m")),
+            ("power", Value::Null),
+            ("kind", value!("SI")),
+            ("kind", Value::Enum(Name::new("OTHER"))),
+        ] {
+            let expected = SchemaError::InvalidDirectiveValue {
+                at: at(),
+                argument: format!("@unit({name}:)"),
+                value: value.to_string(),
+            };
+            assert_eq!(error(unit().argument(name, value)), Err(expected));
         }
+        assert_eq!(
+            error(unit().argument("size", value!(1))),
+            Err(SchemaError::UnknownDirectiveArgument {
+                at: at(),
+                argument: "@unit(size:)".into()
+            })
+        );
+        assert_eq!(
+            error(Directive::new("unit")),
+            Err(SchemaError::MissingDirectiveArgument {
+                at: at(),
+                argument: "@unit(name:)".into()
+            })
+        );
+        assert_eq!(
+            error(Directive::new("Unit")),
+            Err(SchemaError::UnknownDirective {
+                at: at(),
+                directive: "@Unit".into()
+            })
+        );
+        assert_eq!(
+            error(Directive::new("field")),
+            Err(SchemaError::MisplacedDirective {
+                at: at(),
+                directive: "@field".into(),
+                location: At::OBJECT
+            })
+        );
+    }
+
+    #[test]
+    fn on_a_union_in_rust() {
+        #[derive(graphql_turbo::Union)]
+        #[graphql(directive = once::apply(Some("a".into())))]
+        enum Either {
+            Square(Square),
+        }
+
+        struct Query;
+
+        #[StaticObject]
+        impl Query {
+            async fn either(&self) -> Either {
+                Either::Square(Square { side: 1 })
+            }
+        }
+
+        let sdl = graphql_turbo::Schema::new(Query, EmptyMutation, EmptySubscription)
+            .unwrap()
+            .sdl();
+        assert!(
+            sdl.contains(r#"union Either @once(note: "a") = Square"#),
+            "{sdl}"
+        );
+    }
+
+    /// Those of the specification have their own methods, which do what they say.
+    #[test]
+    fn those_of_the_schema_itself_are_not_used() {
+        for name in ["deprecated", "specifiedBy", "oneOf", "skip"] {
+            let ty = Object::new("A")
+                .field(field("a", "Int"))
+                .directive(Directive::new(name));
+            let error = builder([ty.into()]).finish().map(drop).unwrap_err();
+            let (at, directive) = ("A".into(), format!("@{name}"));
+            let expected = match name {
+                "skip" => SchemaError::MisplacedDirective {
+                    at,
+                    directive,
+                    location: DirectiveLocation::OBJECT,
+                },
+                _ => SchemaError::BuiltinDirective { at, directive },
+            };
+            assert_eq!(error, expected);
+        }
+    }
+
+    /// The SDL for federation imports the definitions.
+    #[test]
+    fn those_of_federation_need_no_definition() {
+        let build = || {
+            builder(types![
+                Object::new("A")
+                    .field(field("a", "Int"))
+                    .directive(Directive::new("shareable"))
+            ])
+        };
+        assert!(build().enable_federation().finish().is_ok());
+        assert_eq!(
+            build().finish().map(drop),
+            Err(SchemaError::UnknownDirective {
+                at: "A".into(),
+                directive: "@shareable".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_definition_is_checked() {
+        let error = |definition: DirectiveDefinition| {
+            let schema = builder([]).type_directive(definition).finish();
+            schema.map(drop)
+        };
+        let mine = || DirectiveDefinition::new("mine").location(DirectiveLocation::OBJECT);
+        let twice = mine()
+            .argument(input("a", "Int"))
+            .argument(input("a", "Int"));
+        assert_eq!(error(mine().argument(input("a", "Int"))), Ok(()));
+        assert_eq!(
+            error(twice),
+            Err(SchemaError::Duplicate {
+                at: "@mine(a:)".into()
+            })
+        );
+        assert!(error(mine().argument(input("a", "Missing"))).is_err());
+        assert!(error(DirectiveDefinition::new("mine")).is_err());
+    }
+
+    #[test]
+    fn a_definition_in_the_sdl() {
+        let mine = DirectiveDefinition::new("mine")
+            .description("What it says.")
+            .argument(input("a", "Int").default_value(1))
+            .location(DirectiveLocation::OBJECT)
+            .location(DirectiveLocation::UNION)
+            .location(DirectiveLocation::OBJECT)
+            .repeatable()
+            .deprecation(Some("old"));
+        let sdl = builder([]).type_directive(mine).finish().unwrap().sdl();
+        let expected =
+            "directive @mine(a: Int = 1) @deprecated(reason: \"old\") repeatable on OBJECT | UNION";
+        assert!(sdl.contains(expected), "{sdl}");
     }
 
     #[test]

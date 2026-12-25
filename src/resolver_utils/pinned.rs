@@ -1079,6 +1079,70 @@ mod tests {
     }
 
     #[test]
+    fn futures_side_by_side_on_other_threads() {
+        let shared = Arc::new(());
+        let make = |together: &mut Together, at: usize| {
+            let shared = shared.clone();
+            let future = together.adopt(Fresh(pin(async move {
+                ready(()).await;
+                drop(shared);
+                at
+            })));
+            assert!(is_adopted(&future));
+            future
+        };
+        let mut together = Together::new(1024);
+        let (first, second) = (make(&mut together, 0), make(&mut together, 1));
+        thread::scope(|scope| {
+            // One is dropped where it is, and one is polled first, while more go
+            // to the same memory.
+            scope.spawn(move || drop(first));
+            scope.spawn(move || {
+                let mut second = second;
+                assert_eq!(poll(&mut second), 1);
+            });
+            let more: Vec<_> = (2..6).map(|at| make(&mut together, at)).collect();
+            // It goes on elsewhere, where it may be the last that uses the memory.
+            scope.spawn(move || {
+                let mut last = make(&mut together, 6);
+                drop(together);
+                assert_eq!(poll(&mut last), 6);
+            });
+            for (at, mut future) in more.into_iter().enumerate() {
+                scope.spawn(move || assert_eq!(poll(&mut future), at + 2));
+            }
+        });
+        assert_eq!(Arc::strong_count(&shared), 1);
+    }
+
+    #[test]
+    fn one_of_them_that_panics_leaves_the_others() {
+        struct Panics(Arc<()>);
+
+        impl Drop for Panics {
+            fn drop(&mut self) {
+                panic!("on purpose");
+            }
+        }
+
+        let shared = Arc::new(());
+        let mut together = Together::new(1024);
+        let panics = Panics(shared.clone());
+        let panics = together.adopt(Fresh(pin(async move {
+            pending::<()>().await;
+            drop(panics.0.clone());
+            0
+        })));
+        let mut other = together.adopt(Fresh(number::<20>(1)));
+        assert!(is_adopted(&panics) && is_adopted(&other));
+        drop(together);
+        let dropped = thread::spawn(move || drop(panics)).join();
+        assert!(dropped.is_err());
+        assert_eq!(Arc::strong_count(&shared), 1);
+        assert_eq!(poll(&mut other), 1);
+    }
+
+    #[test]
     fn some_do_not_go_side_by_side() {
         #[repr(align(16))]
         struct Sixteen {

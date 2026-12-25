@@ -1,0 +1,80 @@
+//! What runs before a resolver of a dynamic schema does.
+
+use std::{
+    fmt::{self, Debug, Formatter},
+    sync::Arc,
+};
+
+use futures_util::future::BoxFuture;
+
+use crate::{Any, Context, CustomValidator, Guard, InputType, InputValueError, Result, Value};
+
+type AskGuard = dyn for<'a> Fn(&'a Context<'a>) -> BoxFuture<'a, Result<()>> + Send + Sync;
+
+/// The guards of a field.
+#[derive(Clone, Default)]
+pub(crate) struct Guards(Vec<Arc<AskGuard>>);
+
+impl Guards {
+    pub(crate) fn push(&mut self, guard: impl Guard + Send + Sync + 'static) {
+        let guard = Arc::new(guard);
+        self.0.push(Arc::new(move |ctx| {
+            let guard = guard.clone();
+            Box::pin(async move { guard.check(ctx).await })
+        }));
+    }
+
+    /// Fails if one of them does not agree.
+    pub(crate) async fn check(&self, ctx: &Context<'_>) -> Result<()> {
+        for ask in &self.0 {
+            ask(ctx).await?;
+        }
+        Ok(())
+    }
+}
+
+enum Step {
+    Process(Box<dyn Fn(&mut Value) + Send + Sync>),
+    Validate(Box<dyn Fn(&Value) -> Result<(), InputValueError<Any>> + Send + Sync>),
+}
+
+/// What is done with a value that is of its type, in this order.
+#[derive(Default)]
+pub(crate) struct Steps(Vec<Step>);
+
+impl Debug for Steps {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Steps").finish_non_exhaustive()
+    }
+}
+
+impl Steps {
+    pub(crate) fn process(&mut self, process: impl Fn(&mut Value) + Send + Sync + 'static) {
+        self.0.push(Step::Process(Box::new(process)));
+    }
+
+    pub(crate) fn validate<T: InputType>(
+        &mut self,
+        validator: impl CustomValidator<T> + Send + Sync + 'static,
+    ) {
+        self.0.push(Step::Validate(Box::new(move |value| {
+            let checked = T::parse(Some(value.clone())).and_then(|value| {
+                let checked = validator.check(&value);
+                checked.map_err(|err| err.hide_if_secret(&value))
+            });
+            checked.map_err(InputValueError::retyped)
+        })));
+    }
+
+    /// Takes the steps for a value that is not null.
+    pub(crate) fn run(&self, value: &mut Value) -> Result<(), InputValueError<Any>> {
+        for step in &self.0 {
+            match step {
+                _ if *value == Value::Null => {}
+                Step::Process(process) => process(value),
+                Step::Validate(validate) => validate(value)?,
+            }
+        }
+        Ok(())
+    }
+}

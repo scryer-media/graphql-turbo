@@ -1,4 +1,9 @@
-use std::{any::Any, fmt::Debug, sync::Arc};
+use std::{
+    any::{Any, TypeId},
+    fmt::Debug,
+    pin::pin,
+    sync::Arc,
+};
 
 use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
 use graphql_turbo_parser::types::OperationType;
@@ -6,9 +11,9 @@ use graphql_turbo_parser::types::OperationType;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::{LoadError, PersistedQueries, PersistedQueryManifest};
 use crate::{
-    Data, ErrorCode, Executor, ID, InputValueError, IntWidth, IntrospectionMode, QueryEnv, Request,
-    Response, SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, TypeDirective,
-    ValidationMode, Value,
+    CustomDirectiveFactory, Data, ErrorCode, Executor, ID, InputValueError, IntWidth,
+    IntrospectionMode, QueryEnv, Request, Response, SDLExportOptions, SchemaEnv, ServerError,
+    ServerResult, SharedData, TypeDirective, ValidationMode, Value,
     document_cache::{DocumentCache, DocumentCacheOptions},
     dynamic::{
         DynamicRequest, FieldFuture, FieldValue, Object, ResolverContext, Scalar, SchemaError,
@@ -17,7 +22,7 @@ use crate::{
     },
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet, IndexMap},
-    int_width::InputRules,
+    int_width::{InputRules, OwnRules, OwnRulesStream},
     registry::{
         MetaType, Registry, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
         Text, scalar_check,
@@ -44,6 +49,8 @@ pub struct SchemaBuilder {
     introspection_mode: IntrospectionMode,
     enable_federation: bool,
     entity_resolver: Option<BoxResolverFn>,
+    custom_directives: Vec<Box<dyn CustomDirectiveFactory>>,
+    default_max_age: Option<u32>,
 }
 
 impl SchemaBuilder {
@@ -65,14 +72,37 @@ impl SchemaBuilder {
         self
     }
 
-    /// Register the definition of a directive for the types, made with
-    /// `#[TypeDirective]`. A [`Directive`](super::Directive) is where one is used.
+    /// Register the definition of a directive for the types: a
+    /// [`DirectiveDefinition`](super::DirectiveDefinition), or what is made with
+    /// `#[TypeDirective]`. A [`Directive`](super::Directive) is where one is used,
+    /// and needs its definition.
     ///
     /// The schema can have only one of a name: [`finish`](Self::finish) returns
     /// the error.
     #[must_use]
     pub fn type_directive(mut self, directive: impl TypeDirective + Send + Sync + 'static) -> Self {
         self.directives.push(Box::new(directive));
+        self
+    }
+
+    /// Register a directive that queries can use, which runs around the resolvers
+    /// of the fields that have it. See [`CustomDirective`](crate::CustomDirective).
+    ///
+    /// The schema can have only one of a name: [`finish`](Self::finish) returns
+    /// the error.
+    #[must_use]
+    pub fn directive(mut self, directive: impl CustomDirectiveFactory) -> Self {
+        self.custom_directives.push(Box::new(directive));
+        self
+    }
+
+    /// Sets how many seconds a field may be cached that has to say so and does
+    /// not: one of a root object, or one with an object, an interface or a union.
+    /// Without it the response is not to be cached. See
+    /// [`CacheControl`](crate::CacheControl).
+    #[must_use]
+    pub fn default_max_age(mut self, seconds: u32) -> Self {
+        self.default_max_age = Some(seconds);
         self
     }
 
@@ -355,7 +385,7 @@ impl SchemaBuilder {
     pub fn finish(mut self) -> Result<Schema, SchemaError> {
         let mut registry = Registry {
             description: self.description,
-            default_max_age: None,
+            default_max_age: self.default_max_age,
             int_width: self.input.int_width,
             input: self.input,
             uses_cache_control: false,
@@ -400,6 +430,17 @@ impl SchemaBuilder {
                     at: SchemaCoordinate::Directive(&name).to_string(),
                 });
             }
+        }
+        let mut custom_directives = HashMap::default();
+        for directive in self.custom_directives {
+            let name = directive.name();
+            directive.register(&mut registry);
+            if name == "skip" || name == "include" || !names.insert(name.clone()) {
+                return Err(SchemaError::Duplicate {
+                    at: SchemaCoordinate::Directive(&name).to_string(),
+                });
+            }
+            custom_directives.insert(name.into_owned(), directive);
         }
         update_interface_possible_types(&mut self.types, &mut registry);
 
@@ -452,12 +493,13 @@ impl SchemaBuilder {
         }
 
         registry.check()?;
+        registry.find_cache_control();
 
         let inner = SchemaInner {
             env: SchemaEnv(Arc::new(SchemaEnvInner {
                 registry,
                 data: self.data,
-                custom_directives: Default::default(),
+                custom_directives,
             })),
             extensions: self.extensions,
             types: self.types,
@@ -491,6 +533,18 @@ pub struct SchemaInner {
 }
 
 impl Schema {
+    /// Get all names in this schema, such as for a dictionary that compresses
+    /// them in a protocol of your own.
+    pub fn names(&self) -> Vec<String> {
+        self.0.env.registry.names()
+    }
+
+    /// Access global data stored in the Schema
+    pub fn data<D: Any + Send + Sync>(&self) -> Option<&D> {
+        let data = self.0.env.data.get(&TypeId::of::<D>())?;
+        data.downcast_ref()
+    }
+
     /// Create a schema builder
     pub fn build(query: &str, mutation: Option<&str>, subscription: Option<&str>) -> SchemaBuilder {
         SchemaBuilder {
@@ -499,6 +553,8 @@ impl Schema {
             mutation_type: mutation.map(|it| Text::Owned(it.to_string())),
             subscription_type: subscription.map(|it| Text::Owned(it.to_string())),
             types: Default::default(),
+            custom_directives: Vec::new(),
+            default_max_age: None,
             duplicate: None,
             directives: Vec::new(),
             data: Default::default(),
@@ -640,9 +696,9 @@ impl Schema {
         let format = request.inner.response_format;
         Box::pin(async move {
             let response = if self.0.extensions.is_empty() {
-                self.answer(None, &mut request).await
+                OwnRules(pin!(self.answer(None, &mut request))).await
             } else {
-                self.answer_with_hooks(&mut request).await
+                OwnRules(self.answer_with_hooks(&mut request)).await
             };
             complete(response, format, self.0.error_mapper.as_ref())
         })
@@ -762,8 +818,7 @@ impl Schema {
                 }
             })
         };
-        extensions
-            .subscribe(stream.boxed())
+        OwnRulesStream(extensions.subscribe(stream.boxed()))
             .map(move |response| complete(response, format, schema.0.error_mapper.as_ref()))
             .boxed()
     }
@@ -861,9 +916,9 @@ mod tests {
             .register(query)
             .finish()
             .unwrap();
-        // The bound is the one of a schema of types.
+        // The bound is the one of a schema of types, and the root value.
         let size = size_of_val(&*schema.execute("{ value }"));
-        assert!(size <= 512, "{size} bytes");
+        assert!(size <= 520, "{size} bytes");
     }
 
     #[tokio::test]

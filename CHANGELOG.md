@@ -73,6 +73,9 @@ Changes made to that work since are listed in the sections below.
 
 ### Compile time
 
+- A list that is read from a request, a `Vec` that a resolver returns and
+  `Context::data_opt` are fewer functions for each type. rustc takes 1.5% fewer
+  instructions for a crate with a large schema.
 - The code generator is a library crate, `graphql-turbo-codegen`, wrapped by
   `graphql-turbo-derive`.
 - `registry::TypeRef::new` takes a `&'static TypeRefKind` instead of a raw
@@ -291,8 +294,12 @@ What a crate that implements the traits of the library itself has to change:
   An argument of a directive or an entity resolver cannot be borrowed.
 - The futures of resolvers no longer take an allocation each. A thread keeps the
   memory of those that are gone for the next ones of about the same size, 4 KiB at
-  most, until it ends. A future that waits long holds nothing but its own memory. A
-  field whose resolver waits takes a third fewer instructions.
+  most, until it ends. A future that waits alone in its object holds nothing but
+  its own memory. A field whose resolver waits takes a third fewer instructions.
+- The memory that the futures of one object share is freed with the last of them.
+  Its size follows what those of earlier objects of the same selection needed, and
+  is never over 4 KiB. A request holds at most that for each object with fields that
+  wait, besides the futures that have memory of their own.
 - The dates and times of `time` and `jiff` that a resolver returns are written
   into the response without a `String` for each, as those of `chrono` are. A
   `jiff::Zoned`, and a `jiff::Span` whose text is longer than 22 bytes, still take
@@ -815,6 +822,9 @@ What a crate that uses the library has to change:
   need a scalar of their own. A `NewType` with a name of its own accepts and
   returns all numbers of the type in it, through the new
   `ScalarType::parse_long` and `check_long`.
+- A schema that a scalar runs while it is parsed has its own `int_width` and limits
+  of `Bytes`, `BigInt` and `BigDecimal`. With `ValidationMode::Fast` and the default
+  ones it had those of the schema whose scalar it was.
 - `SchemaBuilder::int_width`, for static and dynamic schemas, sets how many bits
   an `Int` has: `IntWidth::Bits32`, the default, or `IntWidth::Bits64`. The latter
   accepts and returns all numbers of the Rust type behind an `Int`, up to
@@ -878,7 +888,10 @@ What a crate that uses the library has to change:
   `NotLoaded`. A load whose task the runtime refuses or drops ends with
   `NotLoaded`; it used to wait forever, along with every later load of the same
   key type. A load whose loader panicked ends with it as well, where it used to
-  panic. `?` in a resolver works as before.
+  panic. `?` in a resolver works for each loader whose error it works for: the
+  source of the GraphQL error is the error of the loader, and `NotLoaded` has the
+  code `DATA_NOT_LOADED`. `LoadError` implements neither `Display` nor
+  `std::error::Error`: match on it for the error of the loader.
 - `Loader::load` gets each key once, in the order they were first asked for. The
   order was random.
 - `qualified_type_name` of a reference, `Box`, `Arc`, `Weak` or `Result` is that of
@@ -950,6 +963,23 @@ What a crate that uses the library has to change:
   number in hexadecimal. It was in decimal, which stands for another character.
 - "Variable of type X used in position expecting type Y" names the two types the
   right way round.
+- The types of a dynamic schema have what attributes say in a static one:
+  - `InputValue::validator`, with the functions of `validators` and their codes, or
+    a function of your own. `InputObject::validator` checks an object as a whole.
+  - `InputValue::process_with` and `InputValue::secret`.
+  - `guard` and `complexity` of `Field` and `SubscriptionField`.
+  - `cache_control` of `Object` and `Field`, and `SchemaBuilder::default_max_age`.
+  - `visible` of each type, field, argument, input field, enum value and
+    `DirectiveDefinition`.
+  - `directive` of `Subscription` and `SubscriptionField`.
+  - `SchemaBuilder::directive`, for the directives of queries that `#[Directive]`
+    makes.
+  - `Schema::names` and `Schema::data`.
+- The fields of an object in a dynamic schema run at the same time, as they do in a
+  static one. Only those of the query root did, and all others ran one after
+  another.
+- The fields of a `dynamic::InputObject` have their own `inaccessible` and `tags` in
+  the SDL for federation. They had those of the object.
 
 ### GraphQL specification
 
@@ -1142,13 +1172,22 @@ follows the specification now:
   have the location `DIRECTIVE_DEFINITION`, which a client that knows all the
   locations by name has to add. `registry::MetaDirective` has a `deprecation`.
 - A directive that is on something twice without being `repeatable` is
-  `SchemaError::RepeatedDirective`. So is `@deprecated`, `@specifiedBy` or `@oneOf`
-  on something that is already deprecated and so on by its own attribute.
-- `parse_schema` reads directives on the definition of a directive.
-  `DirectiveDefinition` has `directives`, and `DirectiveLocation` has
-  `DirectiveDefinition`.
-- `dynamic::SchemaBuilder::type_directive` adds the definition of a directive to a
-  dynamic schema, which had only the uses of it.
+  `SchemaError::RepeatedDirective`.
+- `finish()` checks each use of a type-system directive against its definition. A
+  `dynamic::Directive` without a definition was only written to the SDL, and is now
+  `SchemaError::UnknownDirective`: `dynamic::SchemaBuilder::type_directive` adds the
+  definition, which is a `dynamic::DirectiveDefinition` or made with
+  `#[TypeDirective]`. The other errors are `MisplacedDirective`,
+  `UnknownDirectiveArgument`, `MissingDirectiveArgument` and
+  `InvalidDirectiveValue`. The directives that the SDL for federation imports need
+  no definition with `enable_federation`.
+- A directive of your own that is named `deprecated`, `specifiedBy` or `oneOf` is
+  `SchemaError::BuiltinDirective`. The method or attribute for it, such as
+  `deprecation`, does what it says.
+- `#[derive(Union)]` takes `directive`, and `#[TypeDirective]` the location `Union`.
+- `parse_schema` reads directives on the definition of a directive, and
+  `extend directive @a @b`. `DirectiveDefinition` has `directives` and `extend`, and
+  `DirectiveLocation` has `DirectiveDefinition`.
 - The definitions of the directives that every schema has, which are `@skip`,
   `@include`, `@deprecated`, `@specifiedBy` and `@oneOf`, are no longer in the SDL.
   `SDLExportOptions::include_builtin_directives` writes all of them, for tools that

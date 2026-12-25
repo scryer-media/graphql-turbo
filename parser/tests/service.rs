@@ -155,6 +155,12 @@ fn directives() {
          repeatable |DirectiveDefinition@1:55",
     );
     check(
+        "extend directive @a @deprecated @b(c: 1) directive @b(c: Int) on DIRECTIVE_DEFINITION",
+        "extend directive@1:1 a@1:19 directive@1:21 deprecated@1:22 \
+         directive@1:33 b@1:34(c@1:36:1@1:39) \
+         directive@1:42 b@1:53 (input@1:55 c@1:55 :Int@1:58) |DirectiveDefinition@1:66",
+    );
+    check(
         "directive @a on
          QUERY | MUTATION | SUBSCRIPTION | FIELD |
          FRAGMENT_DEFINITION | FRAGMENT_SPREAD | INLINE_FRAGMENT | VARIABLE_DEFINITION |
