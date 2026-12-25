@@ -7,7 +7,7 @@ use crate::{
     parser::types::{Directive, Field},
     registry::MetaInputValue,
     validation::{
-        utils::is_valid_input_value,
+        utils::{Input, is_valid_input_value},
         visitor::{Visitor, VisitorContext},
     },
 };
@@ -62,32 +62,18 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
             .current_args
             .and_then(|args| args.get(name.node.as_str()))
         {
-            let value = value
-                .node
-                .clone()
-                .into_const_with(|var_name| {
-                    // Don't check variables if we're in an unselected operation, since the
-                    // variables don't apply to this operation.
-                    (!self.in_unselected_operation)
-                        .then_some(ctx.variables)
-                        .flatten()
-                        .and_then(|variables| variables.get(&var_name))
-                        .cloned()
-                        .ok_or(())
-                })
-                .ok();
-
-            if let Some(reason) = value.and_then(|value| {
-                is_valid_input_value(
-                    ctx.registry,
-                    &arg.ty,
-                    &value,
-                    QueryPathNode {
-                        parent: None,
-                        segment: QueryPathSegment::Name(&arg.name),
-                    },
-                )
-            }) {
+            // The variables are for the operation that is selected.
+            let variables = ctx.variables.filter(|_| !self.in_unselected_operation);
+            if let Some(reason) = is_valid_input_value(
+                ctx.registry,
+                variables,
+                &arg.ty,
+                Input::Literal(&value.node),
+                QueryPathNode {
+                    parent: None,
+                    segment: QueryPathSegment::Name(&arg.name),
+                },
+            ) {
                 ctx.report_error(
                     vec![name.pos],
                     format!("Invalid value for argument {}", reason),

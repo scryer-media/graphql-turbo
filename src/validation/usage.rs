@@ -66,6 +66,8 @@ pub(crate) struct VariablePosition<'a> {
     pub(crate) ty: MetaTypeName<'a>,
     /// Whether the position has a default, which stands for an omitted variable.
     pub(crate) has_default: bool,
+    /// The name of the OneOf input object that the position is a field of.
+    pub(crate) one_of: Option<&'a str>,
 }
 
 #[derive(Default)]

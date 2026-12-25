@@ -647,57 +647,54 @@ fn visit_input_position<'a>(
     let expected_ty = expected.map(|expected| MetaTypeName::create(&expected.ty));
     ctx.has_default = expected.is_some_and(|expected| expected.default_value.is_some());
     ctx.with_input_type(expected_ty, |ctx| {
-        visit_input_value(ctx, pos, expected_ty, value)
+        visit_input_value(ctx, pos, expected_ty, None, value)
     });
 }
 
+/// `one_of` is the OneOf input object that has the value in a field.
 fn visit_input_value<'a>(
     ctx: &mut VisitorContext<'a>,
     pos: Pos,
     expected_ty: Option<MetaTypeName<'a>>,
+    one_of: Option<&'a str>,
     value: &'a Value,
 ) {
+    let Some(ty) = expected_ty else {
+        return;
+    };
     match value {
-        Value::Variable(name) => {
-            if let Some(ty) = expected_ty {
-                ctx.usage.note_position(VariablePosition {
-                    name,
-                    pos,
-                    ty,
-                    has_default: ctx.has_default,
-                });
-            }
-        }
+        Value::Variable(name) => ctx.usage.note_position(VariablePosition {
+            name,
+            pos,
+            ty,
+            has_default: ctx.has_default,
+            one_of,
+        }),
         Value::List(values) => {
-            if let Some(expected_ty) = expected_ty {
-                let elem_ty = expected_ty.unwrap_non_null();
-                if let MetaTypeName::List(expected_ty) = elem_ty {
-                    values.iter().for_each(|value| {
-                        ctx.has_default = false;
-                        visit_input_value(ctx, pos, Some(MetaTypeName::create(expected_ty)), value)
-                    });
+            if let MetaTypeName::List(ty) = ty.unwrap_non_null() {
+                let ty = MetaTypeName::create(ty);
+                for value in values {
+                    ctx.has_default = false;
+                    visit_input_value(ctx, pos, Some(ty), None, value);
                 }
             }
         }
         Value::Object(values) => {
-            if let Some(expected_ty) = expected_ty {
-                let expected_ty = expected_ty.unwrap_non_null();
-                if let MetaTypeName::Named(expected_ty) = expected_ty
-                    && let Some(MetaType::InputObject { input_fields, .. }) = ctx
-                        .registry
-                        .types
-                        .get(MetaTypeName::concrete_typename(expected_ty))
-                {
-                    for (item_key, item_value) in values {
-                        if let Some(input_value) = input_fields.get(item_key.as_str()) {
-                            ctx.has_default = input_value.default_value.is_some();
-                            visit_input_value(
-                                ctx,
-                                pos,
-                                Some(MetaTypeName::create(&input_value.ty)),
-                                item_value,
-                            );
-                        }
+            // One object may stand for a list of them.
+            let (MetaTypeName::List(ty) | MetaTypeName::NonNull(ty) | MetaTypeName::Named(ty)) = ty;
+            if let Some(MetaType::InputObject {
+                name,
+                input_fields,
+                oneof,
+                ..
+            }) = ctx.registry.types.get(MetaTypeName::concrete_typename(ty))
+            {
+                let one_of = oneof.then_some(name.as_str());
+                for (name, value) in values {
+                    if let Some(field) = input_fields.get(name.as_str()) {
+                        ctx.has_default = field.default_value.is_some();
+                        let ty = MetaTypeName::create(&field.ty);
+                        visit_input_value(ctx, pos, Some(ty), one_of, value);
                     }
                 }
             }

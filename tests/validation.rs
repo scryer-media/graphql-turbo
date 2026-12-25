@@ -275,3 +275,120 @@ async fn fragments_on_an_object_of_an_interface() {
     let schema = schema().limit_complexity(7);
     assert_eq!(run(schema, query, &["A", "B", "C"]).await, expected);
 }
+
+#[derive(OneofObject)]
+enum By {
+    Id(i32),
+    Name(String),
+}
+
+#[derive(InputObject)]
+struct Filter {
+    by: By,
+    limit: Option<i32>,
+}
+
+struct Search;
+
+#[Object]
+impl Search {
+    async fn find(&self, by: By) -> String {
+        match by {
+            By::Id(id) => format!("id {id}"),
+            By::Name(name) => format!("name {name}"),
+        }
+    }
+
+    async fn filter(&self, filters: Vec<Filter>) -> usize {
+        filters
+            .iter()
+            .filter(|filter| matches!(filter.by, By::Id(_)) && filter.limit.is_none())
+            .count()
+    }
+}
+
+async fn search(query: &str, variables: Value) -> Vec<String> {
+    let schema = Schema::new(Search, EmptyMutation, EmptySubscription);
+    let request = Request::new(query).variables(Variables::from_value(variables));
+    messages(schema.execute(request).await)
+}
+
+#[tokio::test]
+async fn a_variable_in_a_one_of_is_not_nullable() {
+    let none = || value!({});
+    let id = || value!({ "id": 1 });
+    let message = |ty: &str| {
+        format!(
+            "Variable \"id\" of type \"{ty}\" must be non-nullable to be used for OneOf Input Object \"By\""
+        )
+    };
+
+    let query = "query($id: Int!) { find(by: { id: $id }) }";
+    assert!(search(query, id()).await.is_empty());
+
+    // It is refused whether or not it has a value, and with a default too.
+    let query = "query($id: Int) { find(by: { id: $id }) }";
+    let expected = [format!("1:7 1:19 {}", message("Int"))];
+    assert_eq!(search(query, id()).await, expected);
+    assert_eq!(search(query, none()).await, expected);
+    let query = "query($id: Int = 1) { find(by: { id: $id }) }";
+    let expected = [format!("1:7 1:23 {}", message("Int"))];
+    assert_eq!(search(query, none()).await, expected);
+
+    // In a list, in one object that stands for a list, and through a fragment.
+    let query = "query($id: Int) { filter(filters: [{ by: { id: $id } }]) }";
+    let expected = [format!("1:7 1:19 {}", message("Int"))];
+    assert_eq!(search(query, id()).await, expected);
+    let query = "query($id: Int) { filter(filters: { by: { id: $id } }) }";
+    assert_eq!(search(query, id()).await, expected);
+    let query = "query($id: Int) { ...F } fragment F on Search { find(by: { id: $id }) }";
+    let expected = [format!("1:7 1:49 {}", message("Int"))];
+    assert_eq!(search(query, id()).await, expected);
+
+    // Another type is all that is said about a variable that has it.
+    let query = "query($id: String) { find(by: { id: $id }) }";
+    assert_eq!(
+        search(query, none()).await,
+        ["1:7 1:22 Variable \"id\" of type \"String\" used in position expecting type \"Int\""]
+    );
+}
+
+#[tokio::test]
+async fn a_one_of_has_one_field_whatever_the_variables_are() {
+    let one = "\"by\", Oneof input objects requires have exactly one field";
+    let null = "\"by\", Oneof Input Objects require that exactly one field must be supplied and that field must not be null";
+
+    for (query, message) in [
+        ("{ find(by: {}) }", one),
+        ("{ find(by: { id: 1, name: \"a\" }) }", one),
+        ("{ find(by: { id: 1, name: null }) }", one),
+        ("{ find(by: { id: null }) }", null),
+    ] {
+        let expected = [format!("1:8 Invalid value for argument {message}")];
+        assert_eq!(search(query, value!({})).await, expected);
+    }
+
+    // The variable is left out, so nothing else is known to be wrong before the
+    // operation runs.
+    let query = "query($id: Int!) { find(by: { id: $id, name: \"a\" }) }";
+    let expected = [format!("1:25 Invalid value for argument {one}")];
+    assert_eq!(search(query, value!({})).await, expected);
+    assert_eq!(search(query, value!({ "id": 1 })).await, expected);
+}
+
+#[tokio::test]
+async fn literals_are_checked_around_variables() {
+    let query = "query($by: By!) { filter(filters: { by: $by, limit: 1, b: 1, a: 1 }) }";
+    let expected =
+        ["1:26 Invalid value for argument \"filters\", unknown field \"b\" of type \"Filter\""];
+    assert_eq!(search(query, value!({})).await, expected);
+    assert_eq!(search(query, value!({ "by": { "id": 1 } })).await, expected);
+
+    let query = "query($by: By!) { filter(filters: { by: $by }) }";
+    assert_eq!(
+        search(query, value!({ "by": { "id": 1, "name": "a" } })).await,
+        [
+            "1:26 Invalid value for argument \"filters.by\", Oneof input objects requires have exactly one field"
+        ]
+    );
+}

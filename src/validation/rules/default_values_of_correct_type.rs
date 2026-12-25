@@ -5,7 +5,7 @@ use crate::{
     context::QueryPathNode,
     parser::types::VariableDefinition,
     validation::{
-        utils::is_valid_input_value,
+        utils::{Input, is_valid_input_value},
         visitor::{Visitor, VisitorContext},
     },
 };
@@ -31,8 +31,9 @@ impl<'a> Visitor<'a> for DefaultValuesOfCorrectType {
         if let Some(value) = &variable_definition.node.default_value
             && let Some(reason) = is_valid_input_value(
                 ctx.registry,
+                None,
                 &variable_definition.node.var_type.to_string(),
-                &value.node,
+                Input::Const(&value.node),
                 QueryPathNode {
                     parent: None,
                     segment: QueryPathSegment::Name(&variable_definition.node.name.node),

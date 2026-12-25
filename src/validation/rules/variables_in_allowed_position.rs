@@ -37,15 +37,24 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
                         MetaTypeName::NonNull(ty) if has_value => MetaTypeName::create(ty),
                         ty => ty,
                     };
-                    if !accepts(position, ty) {
-                        errors.push(RuleError::new(
-                            vec![definition.pos, used.pos],
-                            format!(
-                                "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
-                                used.name, ty, used.ty
-                            ),
-                        ));
-                    }
+                    let message = if !accepts(position, ty) {
+                        format!(
+                            "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
+                            used.name, ty, used.ty
+                        )
+                    } else if let Some(one_of) = used.one_of
+                        && ty.nullable
+                    {
+                        // Its one field may be neither null nor left out. A default
+                        // does not keep null from being given.
+                        format!(
+                            "Variable \"{}\" of type \"{}\" must be non-nullable to be used for OneOf Input Object \"{}\"",
+                            used.name, ty, one_of
+                        )
+                    } else {
+                        continue;
+                    };
+                    errors.push(RuleError::new(vec![definition.pos, used.pos], message));
                 }
             }
         }
@@ -430,6 +439,55 @@ mod tests {
             complicatedArgs {
               nonNullIntArgField(nonNullIntArg: $int)
             }
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn non_null_variable_in_one_of() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query Query($a: Int!, $b: String!) {
+            oneofArg(arg: { a: $a })
+            oneofOpt(arg: { b: $b })
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn nullable_variable_in_one_of() {
+        expect_fails_rule!(
+            factory,
+            r#"
+          query Query($a: Int) {
+            oneofArg(arg: { a: $a })
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn nullable_variable_with_default_in_one_of() {
+        expect_fails_rule!(
+            factory,
+            r#"
+          query Query($b: String = "b") {
+            oneofOpt(arg: { b: $b })
+          }
+        "#,
+        );
+    }
+
+    #[test]
+    fn nullable_variable_for_one_of() {
+        expect_passes_rule!(
+            factory,
+            r#"
+          query Query($arg: OneofArg) {
+            oneofOpt(arg: $arg)
           }
         "#,
         );

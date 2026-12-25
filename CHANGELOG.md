@@ -216,6 +216,13 @@ follows the specification now:
   refused for an argument of type `Int!`, and a `$v: String` for one of type `ID`.
   The rule was there, but did not run. Clients that declare such a variable have
   to declare it with the type of the argument.
+- A variable in the field of a oneof input object has to be of a non-null type,
+  even if it has a default or a value: `$id: Int!` and not `$id: Int` for
+  `{ id: $id }`.
+- What is written in an argument is checked also if it has a variable that the
+  request leaves out. Two fields in a oneof input object, a field that its type
+  does not have, or a value of the wrong type passed validation then. Of several
+  unknown fields, the first one is reported.
 - Fields with one name in a response are checked as `FieldsInSetCanBeMerged`
   says. Refused now, where one was picked before: different fields or arguments
   if only one of the two is under a type condition, or if they are in the
