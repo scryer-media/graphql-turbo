@@ -2,13 +2,13 @@
 title: 对象 (Object)
 ---
 
-和简单对象不同，对象必须为所有的字段定义 Resolver 函数，Resolver 函数定义在 impl 块中。
+`Object` 的每个字段对应一个方法，称为该字段的 Resolver。它从值所在的地方取得值，例如数据库。
 
-**一个 Resolver 函数必须是异步的，它的第一个参数必须是`&self`，第二个参数是可选的`Context`，接下来是字段的参数。**
+- 它是 `async` 的；如果没有需要等待的内容，也可以是普通的 `fn`。
+- 第一个参数是 `&self`。其后可以是 `&Context`，然后是字段的参数。
+- 返回类型就是字段的类型。返回 [`Result`](error_handling.md) 时，字段可以失败。
 
-Resolver 函数用于计算字段的值，你可以执行一个数据库查询，并返回查询结果。**函数的返回值是字段的类型**，你也可以返回一个`graphql_turbo::Result`类型，这样能够返回一个错误，这个错误信息将输出到查询结果中。
-
-在查询数据库时，你可能需要一个数据库连接池对象，这个对象是个全局的，你可以在创建 Schema 的时候，用`SchemaBuilder::data`函数设置`Schema`数据，用`Context::data`函数设置`Context`数据。下面的`value_from_db`字段展示了如何从`Context`中获取一个数据库连接。
+所有 Resolver 共享的内容（例如连接池）用 `SchemaBuilder::data` 设置，属于一个请求的内容用 `Request::data` 设置。Resolver 用 `Context::data` 取得两者，如这里的 `value_from_db`。详见[上下文](context.md)。
 
 ```rust
 # extern crate graphql_turbo;
@@ -48,7 +48,7 @@ impl MyObject {
 
 Resolver 会对每个对象运行一次。加上 `#[graphql(batch)]` 后，它对整个列表只运行一次：它得到列表中请求了该字段的所有对象，并按相同的顺序为每个对象返回一个值。
 
-它适用于长列表中每一项都要等待的字段。Resolver 可以用一次调用加载所有需要的内容，不必为每一项创建和唤醒 future，各项也是一次写入一个字段。
+它适用于长列表中每一项都要等待的字段。Resolver 可以用一次调用加载所有需要的内容。
 
 ```rust
 # extern crate graphql_turbo;
@@ -79,7 +79,7 @@ impl Book {
 
 模式与使用 `async fn author(&self) -> Result<Option<Author>>` 时相同，响应也相同。
 
-- 第一个参数是这些对象，而不是 `&self`。`&Context` 和其它参数照常跟在后面，守卫的作用也相同。
+- 第一个参数是这些对象，而不是 `&self`。`&Context` 和其他参数照常跟在后面，守卫的作用也相同。
 - 它必须是 `async` 的，并返回 `Vec` 或包含 `Vec` 的 `Result`，值的数量必须与对象的数量完全一致。
 - `Vec<Result<T>>` 可以让单个对象得到错误。如果 Resolver 本身失败，每个对象的该字段都会失败。
 - 使用 [`DataLoader`](dataloader.md) 时，`load_each` 按键的顺序返回值，这正是该 Resolver 需要返回的。

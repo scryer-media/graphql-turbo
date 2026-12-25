@@ -2,10 +2,7 @@
 title: OneofObject
 ---
 
-`OneofObject` 是一种特殊的 `InputObject`：它的字段中必须恰好设置一个，并且该字段不能为空。
-当您希望用户在几种可能的输入类型中选择一种时，它特别有用。
-
-该功能仍是一个 [RFC](https://github.com/graphql/graphql-spec/pull/825)，因此还不是 GraphQL 规范的正式内容，但 `Async-graphql` 已经支持它！
+`OneofObject` 是恰好设置一个字段、并且该字段不为 `null` 的输入对象。它用于可以用几种方式之一给出的参数。在模式中它带有[规范](https://spec.graphql.org/September2025/#sec-OneOf-Input-Objects)中的指令 `@oneOf`。
 
 ```rust
 # extern crate graphql_turbo;
@@ -39,4 +36,4 @@ impl Query {
 }
 ```
 
-如您所见，`OneofObject` 用一个 `enum` 表示，每个成员包含另一个 `InputType`。这意味着成员也可以使用 [`InputObject`](define_input_object.md)。
+每个成员是一个字段，这里是 `email`、`registrationNumber` 和 `address`，其中的值就是该字段的值，它也可以是[输入对象](define_input_object.md)。客户端这样写：`searchUsers(by: [{ email: "a@example.com" }])`。没有字段或有两个字段的对象会被拒绝，错误码是 `BAD_USER_INPUT`。

@@ -96,9 +96,9 @@ graphql-turbo = { version = "8.0.0", features = ["dynamic-schema", "graphiql", "
 graphql-turbo-axum = { version = "8.0.0", features = ["ws"] }
 ```
 
-### 其它 crate 的特性
+### 其他 crate 的特性
 
-有些其它 crate 的特性以前因为 async-graphql 需要而处于启用状态。你自己的 crate 如果用到，必须自行启用：
+有些其他 crate 的特性以前因为 async-graphql 需要而处于启用状态。你自己的 crate 如果用到，必须自行启用：
 
 | 你使用了 | 启用 |
 | --- | --- |
@@ -186,7 +186,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish()?;
 # Ok::<_, SchemaError>(())
 ```
 
-请从构建模式的函数返回这个错误，不要使用 `expect`：这样启动服务器的程序会说明模式有什么问题，并像遇到其它错误时一样结束。
+请从构建模式的函数返回这个错误，不要使用 `expect`：这样启动服务器的程序会说明模式有什么问题，并像遇到其他错误时一样结束。
 
 ```rust
 # extern crate graphql_turbo;
@@ -428,7 +428,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 # Ok::<_, SchemaError>(())
 ```
 
-其它限制是 `bytes`（32 MiB）、`query_bytes`（128 KiB，更长的文档不会保留）和 `time_to_live`（无）。
+其他限制是 `bytes`（32 MiB）、`query_bytes`（128 KiB，更长的文档不会保留）和 `time_to_live`（无）。
 
 ### SDL 和内省
 
@@ -442,7 +442,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 在内省中，没有给出原因时 `deprecationReason` 是 `No longer supported`，`possibleTypes` 只有对象，`Int`、`Float` 和 `ID` 只在模式使用它们时出现。
 
-在联邦图中，`_entities` 对每个表示分别回应：找不到或失败的为 `null`，其它的照常返回。以前会全部丢失。
+在联邦图中，`_entities` 对每个表示分别回应：找不到或失败的为 `null`，其他的照常返回。以前会全部丢失。
 
 以前：
 
@@ -665,7 +665,7 @@ assert!(at("2024-02-29 12:30:00Z").await.is_err());
 # }
 ```
 
-### 其它只有一种格式的标量
+### 其他只有一种格式的标量
 
 | Rust 类型 | 以前 | 现在 |
 | --- | --- | --- |
@@ -735,7 +735,7 @@ struct Filter {
 
 ### 标量和 ID
 
-`ID` 可以由字符串、字符、整数和 UUID 创建，不再接受所有实现了 `Display` 的类型。其它类型请写 `ID(value.to_string())`。
+`ID` 可以由字符串、字符、整数和 UUID 创建，不再接受所有实现了 `Display` 的类型。其他类型请写 `ID(value.to_string())`。
 
 `#[graphql(default = ..)]` 中的整数字面量必须在参数类型的范围内。
 
@@ -842,7 +842,7 @@ assert_eq!(sent.get("code"), Some(&Value::from("BAD_USER_INPUT")));
 
 ### 错误的文字
 
-`Error` 没有实现 `Display`，因为所有实现了它的类型都能通过 `?` 变成 `Error`。它的文字是 `err.message`。库的其它错误都实现了 `Display` 和 `std::error::Error`，只有 `InputValueError` 因同样的原因除外，另外还有 [`LoadError`](#dataloader)。
+`Error` 没有实现 `Display`，因为所有实现了它的类型都能通过 `?` 变成 `Error`。它的文字是 `err.message`。库的其他错误都实现了 `Display` 和 `std::error::Error`，只有 `InputValueError` 因同样的原因除外，另外还有 [`LoadError`](#dataloader)。
 
 ### 错误码
 
@@ -1020,7 +1020,7 @@ let cache = HashMapCache::default().max_entries(1_000_000);
 
 `Loader::load` 按键的顺序为每个键返回一个值，没有值的键返回 `None`。以前返回的是映射。本库直接按位置取得每个值，不再查找。
 
-由键直接得出值的加载器按顺序返回即可。从数据库或其它服务读取数据的加载器得到的行顺序不定，可以把它们连同键交给 `in_order`：
+由键直接得出值的加载器按顺序返回即可。从数据库或其他服务读取数据的加载器得到的行顺序不定，可以把它们连同键交给 `in_order`：
 
 以前：
 
@@ -1161,7 +1161,7 @@ let users: graphql_turbo::hash::HashMap<u64, User> = loader.load_many(ids).await
 
 ### DataLoader 的延迟
 
-在请求中，加载器不再等待一毫秒。所有已有字段的解析器请求键之后，它就立即加载，因此三层的查询会少用三毫秒。如果解析器在加载之前等待了其它内容，即使不到一毫秒，它的键现在也在后面的批次中；碰巧同时运行的请求各有自己的批次。Resolver 不能阻塞线程来等待加载器（例如在其中调用 `block_on`）：这样请求的轮询永远不会结束，也就不会加载任何内容。设置延迟并使用多线程运行时，仍然可以这样做。如果批次因此变多，可以设置以前的默认延迟：
+在请求中，加载器不再等待一毫秒。所有已有字段的解析器请求键之后，它就立即加载，因此三层的查询会少用三毫秒。如果解析器在加载之前等待了其他内容，即使不到一毫秒，它的键现在也在后面的批次中；碰巧同时运行的请求各有自己的批次。Resolver 不能阻塞线程来等待加载器（例如在其中调用 `block_on`）：这样请求的轮询永远不会结束，也就不会加载任何内容。设置延迟并使用多线程运行时，仍然可以这样做。如果批次因此变多，可以设置以前的默认延迟：
 
 以前：
 
@@ -1697,7 +1697,7 @@ assert_eq!(first, Some(5));
 
 ### 映射
 
-`Value::Object`、`Extensions` 和库的其它映射使用库自己的哈希类型。别名在模块 `hash` 中。由于 `new` 只适用于标准库的哈希类型，请用 `default` 创建映射：
+`Value::Object`、`Extensions` 和库的其他映射使用库自己的哈希类型。别名在模块 `hash` 中。由于 `new` 只适用于标准库的哈希类型，请用 `default` 创建映射：
 
 以前：
 
@@ -1917,7 +1917,7 @@ impl Extension for Timing {
 }
 ```
 
-其它钩子：
+其他钩子：
 
 ```rust
 # extern crate graphql_turbo;
@@ -2004,7 +2004,7 @@ impl CustomDirective for Upper {
 修改扩展时，还要检查两点：
 
 - 对递归、指令和别名的限制从 `parse_query` 移到了 `validation`。在 `validation` 中不调用 `next` 就给出结果的扩展会跳过这些限制。
-- 用下文的 `ServerError::coded` 返回拒绝，让客户端能把它和其它错误区分开。
+- 用下文的 `ServerError::coded` 返回拒绝，让客户端能把它和其他错误区分开。
 
 ## 不会报错的变化
 
@@ -2020,7 +2020,7 @@ impl CustomDirective for Upper {
 | [被拒绝的请求没有 `data`](#被拒绝的请求没有-data) | 把 `data` 与 `null` 比较的客户端 | 同时读取 `errors` |
 | [被拒绝的请求状态码为 400 或 422](#http-状态码和内容类型) | 期待 200 的客户端和监控 | 对任何状态码都读取响应体，或设置 `legacy_status` |
 | [上传和 `GET` 需要请求头](#上传和-get-需要请求头) | 上传文件的客户端、指向 `GET` 查询的链接 | 发送 `x-graphql-turbo-preflight` |
-| [日期和其它标量只有一种格式](#日期只有一种格式) | 以其它格式发送日期、UUID、时长或字节的客户端 | 发送标量规定的格式 |
+| [日期和其他标量只有一种格式](#日期只有一种格式) | 以其他格式发送日期、UUID、时长或字节的客户端 | 发送标量规定的格式 |
 | [超出范围的日期是错误](#超出范围的日期) | 用日期表示“永不”的数据 | 返回 `null` |
 | [错误按查询的顺序排列](#错误的顺序) | 比较错误的测试 | 无需处理 |
 | [限制有默认值](#限制) | 超过 256 MiB 的上传、超过 16 MiB 的请求 | 设置 `RequestOptions` |
@@ -2213,7 +2213,7 @@ for body in ["[]", "{}", r#"{"query":null}"#] {
 | 写在默认值之前的变量指令，或不适用于变量的指令 | `($a: Int = 1 @dir)` |
 | `query () { .. }` | `query { .. }` |
 
-`ValidationMode::Fast` 以同样的方式检查变量的值和订阅的根部，省略其它大部分规则。
+`ValidationMode::Fast` 以同样的方式检查变量的值和订阅的根部，省略其他大部分规则。
 
 一个响应最多有 100 个校验错误，可用 `SchemaBuilder::limit_validation_errors` 更改。如果一个文档的字段为了响应名称的规则需要比较超过 1,000,000 次，它会被拒绝，可用 `SchemaBuilder::limit_field_comparisons` 更改。
 
@@ -2473,7 +2473,7 @@ subscription Tick { tick { __typename } }
 
 ### 查询的限制
 
-`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其它操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
+`limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives`、`limit_nested_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其他操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。`limit_directives` 适用于每个可以写指令的位置：字段、片段、片段展开、变量和操作本身，而不仅是字段；不设置时为 32。关于限制的错误在扩展中带有 `limit`。
 
 有些限制现在带有默认值，见[限制](limits.md)。
 
@@ -2956,7 +2956,7 @@ curl https://example.com/graphql \
   -F 0=@picture.png
 ```
 
-`GET` 请求也可以改用内容类型 `application/json`。`GraphiQLSource` 的页面发送 `POST` 请求，不需要任何处理。如果你在其它来源的页面会发送这样的请求，请在服务器的 CORS 设置中允许该请求头。`RequestOptions::also_preflight_headers` 添加其它请求头，`only_preflight_headers` 替换这两个，`RequestOptions::preflight_check(false)` 会关闭检查。只有在服务器不依赖 cookie、不依赖浏览器自动添加的其它凭据，也不依赖自己处于内部网络时，才应关闭。
+`GET` 请求也可以改用内容类型 `application/json`。`GraphiQLSource` 的页面发送 `POST` 请求，不需要任何处理。如果你在其他来源的页面会发送这样的请求，请在服务器的 CORS 设置中允许该请求头。`RequestOptions::also_preflight_headers` 添加其他请求头，`only_preflight_headers` 替换这两个，`RequestOptions::preflight_check(false)` 会关闭检查。只有在服务器不依赖 cookie、不依赖浏览器自动添加的其他凭据，也不依赖自己处于内部网络时，才应关闭。
 
 ### 限制
 
@@ -3286,7 +3286,7 @@ impl Query {
 }
 ```
 
-### 其它 crate 的标量
+### 其他 crate 的标量
 
 特性 `big-numbers` 的 `BigDecimal` 取代了 crate `bigdecimal` 的类型。它没有算术运算：把它的文本交给你用来计算的库。客户端发送 `"1.5"`，因为带小数点的 JSON 数字不精确。
 
@@ -3315,7 +3315,7 @@ assert!(schema.execute("{ price(net: 1.5) }").await.is_err());
 # }
 ```
 
-对 `bson`、`smol_str` 或其它 crate 的类型，请编写包装它的标量：
+对 `bson`、`smol_str` 或其他 crate 的类型，请编写包装它的标量：
 
 ```rust
 # extern crate graphql_turbo;
@@ -3340,7 +3340,7 @@ impl ScalarType for Text {
 }
 ```
 
-### 其它类型的错误
+### 其他类型的错误
 
 特性 `custom-error-conversion` 允许编写 `From<MyError> for Error`。现在所有实现了 `Display` 的类型都能通过 `?` 变成 `Error`。如果需要错误码，请实现 `ErrorExtensions` 并调用 `extend`：
 

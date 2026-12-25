@@ -2,9 +2,15 @@
 title: 默认值
 ---
 
-你可以为输入值类型定义默认值，下面展示了在不同类型上默认值的定义方法。
+参数或输入对象的字段可以有默认值。它写在模式中，在客户端省略该值时使用。有三种写法，对象、接口和输入对象的字段都相同：
 
-## 对象字段参数
+- `default` 是类型的 `Default`。
+- `default = 10` 是这个值。
+- `default_with = "my_default()"` 是该表达式返回的值。
+
+`null` 不算省略：如果类型不是 `Option`，它就是错误。
+
+## 对象的字段
 
 ```rust
 # extern crate graphql_turbo;
@@ -18,18 +24,18 @@ fn my_default() -> i32 {
 
 #[Object]
 impl Query {
-    // value 参数的默认值为 0，它会调用 i32::default()
+    // 0
     async fn test1(&self, #[graphql(default)] value: i32) -> i32 { todo!() }
 
-    // value 参数的默认值为 10
+    // 10
     async fn test2(&self, #[graphql(default = 10)] value: i32) -> i32 { todo!() }
-
-    // value 参数的默认值使用 my_default 函数的返回结果，值为 30
+    
+    // 30
     async fn test3(&self, #[graphql(default_with = "my_default()")] value: i32) -> i32 { todo!() }
 }
 ```
 
-## 接口字段参数
+## 接口的字段
 
 ```rust
 # extern crate graphql_turbo;
@@ -54,7 +60,7 @@ enum MyInterface {
 }
 ```
 
-## 输入对象 (InputObject)
+## 输入对象的字段
 
 ```rust
 # extern crate graphql_turbo;
