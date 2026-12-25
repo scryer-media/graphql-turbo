@@ -37,7 +37,7 @@ const MAX_DIRECTIVES: usize = 32;
 /// schema says otherwise. Each polls what it is around, so they are on the stack
 /// together. Without optimizations that is about 0.6 KiB for one that does nothing, 24
 /// KiB for each field that has any, and 21 KiB for each selection set. In 32 of these
-/// that leaves 13 KiB for each of 64 directives, in the 2 MiB of a thread.
+/// that leaves 9 KiB for each of 64 directives, in the 2 MiB of a thread.
 const MAX_NESTED_DIRECTIVES: usize = 64;
 
 /// How many errors of fields a response has at most, unless the schema says

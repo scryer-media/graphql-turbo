@@ -16,7 +16,8 @@ cargo xtask ci <check>...
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
           with all of them, and the root crate and the actix-web integration
-          with sonic-rs in place of their default features, and the root,
+          with sonic-rs in place of their default features, and the root crate as
+          for a release, and the root,
           value, parser and derive crates by themselves with no features, and
           two crates that name the types of other crates in the public signatures
           of these
@@ -200,6 +201,17 @@ fn build() -> bool {
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-derive"]])
         // Every macro without `resolvers`.
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-consumer", "--no-default-features"]])
+        // With optimizations a dynamic schema has other futures. Nothing else here is
+        // compiled that way.
+        & cargo(&[&[
+            "check",
+            "--locked",
+            "--release",
+            "-p",
+            "graphql-turbo",
+            "--features",
+            "dynamic-schema",
+        ]])
         // What is in public signatures has a name without a dependency on where it is from.
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-names"]])
         & cargo(&[&["build", "--locked", "-p", "graphql-turbo-names-integrations"]])

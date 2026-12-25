@@ -607,6 +607,11 @@ What a crate that implements the traits of the library itself has to change:
   each other, unless the schema says otherwise. The resolver of a field runs inside of
   each of its custom directives, and there was no limit on what stack that takes. The
   code is `ErrorCode::TooManyNestedDirectives`.
+- A query on a dynamic schema takes less than half as much stack for each level that it
+  is deep, and lists take fewer instructions. In a build without optimizations a
+  query of nested lists 32 levels deep, with an extension that has `resolve`, took 1.5 of
+  the 2 MiB of a thread. Such a build makes 7 more allocations for each object in a
+  list. With optimizations there are no more than before.
 - The complexity and cache control of the fields of an object are its own in a
   named fragment that is spread on an interface or a union, and under the type
   condition of an interface or a union. Those of the interface, or none, were
