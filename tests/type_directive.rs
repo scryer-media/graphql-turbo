@@ -313,3 +313,38 @@ pub mod test_type_directive_docs {
     )]
     pub fn testDirectiveDocLints() {}
 }
+
+#[test]
+fn directives_of_the_arguments_of_a_directive() {
+    #[TypeDirective(location = "ArgumentDefinition")]
+    fn note(text: String) {}
+
+    #[TypeDirective(location = "Object")]
+    fn owned_by(#[graphql(directive = note::apply("A team.".to_string()))] team: String) {}
+
+    // These two go round, which only the names can tell.
+    #[TypeDirective(location = "ArgumentDefinition", location = "Object")]
+    fn left(#[graphql(directive = right::apply(None))] a: Option<i32>) {}
+
+    #[TypeDirective(location = "ArgumentDefinition")]
+    fn right(#[graphql(directive = left::apply(Some(1)))] b: Option<i32>) {}
+
+    struct Query;
+
+    #[Object(directive = owned_by::apply("core".to_string()), directive = left::apply(None))]
+    impl Query {
+        async fn value(&self) -> i32 {
+            1
+        }
+    }
+
+    let sdl = Schema::new(Query, EmptyMutation, EmptySubscription).sdl();
+    for line in [
+        r#"directive @note(text: String!) on ARGUMENT_DEFINITION"#,
+        r#"directive @owned_by(team: String! @note(text: "A team.")) on OBJECT"#,
+        r#"directive @left(a: Int @right) on ARGUMENT_DEFINITION | OBJECT"#,
+        r#"directive @right(b: Int @left(a: 1)) on ARGUMENT_DEFINITION"#,
+    ] {
+        assert!(sdl.lines().any(|is| is == line), "{line} is not in:\n{sdl}");
+    }
+}

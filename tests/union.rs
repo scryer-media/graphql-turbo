@@ -628,3 +628,30 @@ pub async fn test_union_with_sub_generic() {
 
     println!("{}", schema.sdl());
 }
+
+#[test]
+fn a_concrete_union_is_a_union() {
+    #[derive(SimpleObject)]
+    struct One {
+        a: i32,
+    }
+
+    #[derive(SimpleObject)]
+    struct Two {
+        b: i32,
+    }
+
+    #[allow(dead_code)]
+    #[derive(Union)]
+    #[graphql(concrete(name = "OneOrTwo", params(Two)))]
+    enum Either<T: OutputType> {
+        One(One),
+        Other(T),
+    }
+
+    fn is_union<T: UnionType>() -> String {
+        T::type_name().into_owned()
+    }
+
+    assert_eq!(is_union::<Either<Two>>(), "OneOrTwo");
+}

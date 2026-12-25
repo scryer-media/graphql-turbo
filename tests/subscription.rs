@@ -487,3 +487,21 @@ pub async fn test_errors_stay_with_their_message() {
     assert_eq!(waiting.errors.len(), 1);
     assert_eq!(waiting.errors[0].message, "failed");
 }
+
+#[tokio::test]
+async fn a_reference_is_as_empty_as_what_it_refers_to() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            1
+        }
+    }
+
+    static NONE: EmptySubscription = EmptySubscription;
+
+    assert!(<&EmptySubscription as SubscriptionType>::is_empty());
+    let schema = Schema::new(Query, EmptyMutation, &NONE);
+    assert!(!schema.sdl().contains("subscription"), "{}", schema.sdl());
+}

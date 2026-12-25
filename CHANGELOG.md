@@ -223,6 +223,13 @@ What a crate that uses the library has to change:
 - A value of the `time` crate that has no text, such as a year before 0 as
   RFC3339, is an error at its field. It used to panic.
 - `Decimal` keeps all digits of a whole number in its input.
+- The directives of the arguments of a `TypeDirective` are part of the schema, and
+  must be for `ARGUMENT_DEFINITION`. They were left out, and any was accepted. A
+  directive that is applied to its own argument does not compile.
+- The concrete types of a generic union implement `UnionType`. They implemented
+  `ObjectType`.
+- A reference to a subscription without fields is left out of the schema, as the
+  subscription itself is.
 - When a batch resolver or its guard fails, every field that is `null` for it has
   an error with its own path. A guard used to report only the first.
 - `requires`, `provides` and `override_from` of a field of an `Interface` are in

@@ -248,8 +248,16 @@ impl<T: SubscriptionType> SubscriptionType for &T {
         T::type_name()
     }
 
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
     fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
+    }
+
+    fn is_empty() -> bool {
+        T::is_empty()
     }
 
     fn subscribe<'a>(&'a self, ctx: &'a Context<'a>) -> Subscribed<'a> {

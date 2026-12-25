@@ -3,12 +3,12 @@ use quote::{ToTokens, quote};
 use syn::{FnArg, ItemFn, Pat};
 
 use crate::{
-    args::{self, Argument},
+    args::{self, Argument, TypeDirectiveLocation},
     entry::{InputMap, InputValue},
     resolver::arg_name,
     utils::{
-        GeneratorResult, description, get_crate_path, parse_graphql_attrs, remove_graphql_attrs,
-        visible_fn,
+        GeneratorResult, description, extract_directive_call_path, gen_directive_calls,
+        get_crate_path, parse_graphql_attrs, remove_graphql_attrs, visible_fn,
     },
 };
 
@@ -40,6 +40,7 @@ pub fn generate(
     let mut schema_args = Vec::new();
     let mut input_args = Vec::new();
     let mut directive_input_args = Vec::new();
+    let mut uses_directives = false;
 
     for arg in item_fn.sig.inputs.iter_mut() {
         let mut arg_info = None;
@@ -61,11 +62,21 @@ pub fn generate(
         let marks: Argument = parse_graphql_attrs(&arg_attrs)?.unwrap_or_default();
         let name = arg_name(&arg_ident, &marks, directive_args.rename_args);
         let value = InputValue::argument(&name, &arg_ty, &marks)?;
-        let directives: Vec<_> = marks
-            .directives
-            .iter()
-            .map(ToTokens::to_token_stream)
-            .collect();
+        for directive in &marks.directives {
+            if extract_directive_call_path(directive).is_some_and(|path| path.is_ident(ident)) {
+                return Err(syn::Error::new_spanned(
+                    directive,
+                    "A directive must not be applied to its own arguments.",
+                )
+                .into());
+            }
+        }
+        uses_directives |= !marks.directives.is_empty();
+        let directives = gen_directive_calls(
+            &crate_name,
+            &marks.directives,
+            TypeDirectiveLocation::ArgumentDefinition,
+        );
         schema_args.push(value.register(
             &crate_name,
             InputMap::Directive,
@@ -106,6 +117,15 @@ pub fn generate(
         .map(|loc| loc.location_trait_identifier())
         .collect::<Vec<_>>();
 
+    // Directives that are applied to each other's arguments must not go round.
+    let first = uses_directives.then(|| {
+        quote! {
+            if !registry.starts_directive(&#directive_name) {
+                return;
+            }
+        }
+    });
+
     let expanded = quote! {
         #[allow(missing_docs)]
         #[allow(non_camel_case_types)]
@@ -117,6 +137,7 @@ pub fn generate(
             }
 
             fn register(&self, registry: &mut #crate_name::registry::Registry) {
+                #first
                 let meta = #crate_name::registry::MetaDirective {
                     name: #directive_name,
                     description: #desc,

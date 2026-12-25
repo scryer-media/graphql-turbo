@@ -462,7 +462,7 @@ pub fn gen_directive_calls(
         .collect::<Vec<_>>()
 }
 
-fn extract_directive_call_path(directive: &Expr) -> Option<syn::Path> {
+pub fn extract_directive_call_path(directive: &Expr) -> Option<syn::Path> {
     if let Expr::Call(expr) = directive
         && let Expr::Path(ref expr) = *expr.func
     {

@@ -1270,7 +1270,11 @@ impl MetaDirective {
             None => String::new(),
         };
 
-        format!("{}: {}{}", argument.name, argument.ty, argument_default)
+        let mut sdl = format!("{}: {}{}", argument.name, argument.ty, argument_default);
+        for directive in &argument.directive_invocations {
+            write!(sdl, " {}", directive.sdl()).ok();
+        }
+        sdl
     }
 }
 
@@ -1596,6 +1600,25 @@ impl Registry {
             .get(&*T::type_name())
             .cloned()
             .expect("You definitely encountered a bug!")
+    }
+
+    /// Whether a directive is not there yet. From then on it is, until
+    /// [`add_directive`](Self::add_directive) says what it looks like.
+    #[doc(hidden)]
+    pub fn starts_directive(&mut self, name: &str) -> bool {
+        if self.directives.contains_key(name) {
+            return false;
+        }
+        self.add_directive(MetaDirective {
+            name: Cow::Owned(name.to_owned()),
+            description: None,
+            locations: Vec::new(),
+            args: IndexMap::new(),
+            is_repeatable: false,
+            visible: None,
+            composable: None,
+        });
+        true
     }
 
     pub fn add_directive(&mut self, directive: MetaDirective) {

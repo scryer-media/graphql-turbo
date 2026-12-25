@@ -376,7 +376,7 @@ pub fn generate(union_args: &args::Union) -> GeneratorResult<TokenStream> {
                     }
                 }
 
-                impl #def_bounds #crate_name::ObjectType for #concrete_type {}
+                impl #def_bounds #crate_name::UnionType for #concrete_type {}
             };
             code.push(expanded);
         }
