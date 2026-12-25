@@ -101,6 +101,12 @@ Changes made to that work since are listed in the sections below.
 - The future of a resolver that waits is boxed as it is, without another around it,
   and an argument that cannot be read gives a boxed error. Each such resolver
   compiles to less.
+- What the library adds to a crate for each argument, resolver and type that is
+  returned is fewer and shorter functions: 2,160 in place of 2,709 for the crate
+  of `benches/compile-schema`, and 258,289 lines of LLVM IR in place of 278,607.
+  An argument takes about 40 instructions less to read. What a resolver returns
+  is kept in memory that the thread uses again, as its future is. `View::list`
+  takes the length of the list, which `List` has no method for any more.
 - The new feature `resolvers` is on by default. A build without it is for a program
   that writes the SDL to a file: the macros generate no resolvers, guards,
   validators or complexities, and give

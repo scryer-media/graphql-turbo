@@ -39,18 +39,14 @@ fn parse_list<T: InputType, L: InputType>(
     value: Option<Value>,
     mut add: impl FnMut(T),
 ) -> Result<(), InputValueError<L>> {
-    let result = for_each_item(
-        value,
-        L::type_name,
-        &mut |value| match T::parse(Some(value)) {
-            Ok(item) => {
-                add(item);
-                Ok(())
-            }
-            Err(err) => Err(err.propagate::<L>().parts),
-        },
-    );
-    match result {
+    let mut each = |value| match T::parse(Some(value)) {
+        Ok(item) => {
+            add(item);
+            Ok(())
+        }
+        Err(err) => Err(err.parts.propagated(T::type_name, L::type_name)),
+    };
+    match for_each_item(value, L::type_name, &mut each) {
         Ok(()) => Ok(()),
         Err(parts) => Err(InputValueError::from_parts(parts)),
     }

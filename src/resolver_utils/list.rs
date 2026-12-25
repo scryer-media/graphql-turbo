@@ -23,14 +23,14 @@ use crate::{
 /// The items of a list, however it keeps them.
 #[derive(Clone, Copy)]
 pub(super) enum Items<'a> {
-    List(&'a dyn List),
+    List(&'a dyn List, usize),
     Views(&'a [View<'a>]),
 }
 
 impl<'a> Items<'a> {
     pub(super) fn len(self) -> usize {
         match self {
-            Self::List(list) => list.count(),
+            Self::List(_, len) => len,
             Self::Views(views) => views.len(),
         }
     }
@@ -38,7 +38,7 @@ impl<'a> Items<'a> {
     /// The item at `index`, which is less than `len`.
     pub(super) fn at(self, index: usize) -> View<'a> {
         match self {
-            Self::List(list) => list.at(index),
+            Self::List(list, _) => list.at(index),
             Self::Views(views) => match views.get(index) {
                 Some(view) => View::borrowed(view),
                 None => View::null(),

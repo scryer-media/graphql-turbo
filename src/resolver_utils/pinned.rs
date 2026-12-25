@@ -1,4 +1,4 @@
-//! Memory for the futures of a request.
+//! Memory for the futures of a request, and for what resolvers returned.
 //!
 //! A request makes a future for every resolver that may wait, and most of them
 //! are small and gone at once. Asking the allocator for each takes longer than
@@ -21,7 +21,8 @@ use std::{
     task::{Context, Poll},
 };
 
-use super::output::Wait;
+use super::output::{Call, Output, Returned, Wait};
+use crate::{Error, OutputType};
 
 /// The most bytes that a thread keeps for the next futures.
 const KEPT: usize = 4 * 1024;
@@ -448,6 +449,12 @@ impl<T: ?Sized> Pinned<T> {
         // this, and does not move before it is dropped.
         unsafe { Pin::new_unchecked(self.at.as_mut()) }
     }
+
+    pub(super) fn get(&self) -> &T {
+        // SAFETY: the value is there until this is dropped, and nothing changes it
+        // while this is borrowed.
+        unsafe { self.at.as_ref() }
+    }
 }
 
 impl<T: ?Sized> Drop for Pinned<T> {
@@ -503,18 +510,60 @@ where
     }
 }
 
-/// Puts the future of a resolver in its place.
-// This is there once per resolver, and so is every generic function it calls. A
-// future that is not dropped in here needs no code for when something panics.
-pub(super) fn pin_wait<'a, Kind, F>(future: F) -> Fresh<dyn Wait<'a, Kind> + 'a>
+// These are there once per resolver, or once per type, and so is every generic
+// function they call. A value that is not dropped in here needs no code for when
+// something panics.
+
+/// The resolver returned a future.
+#[doc(hidden)]
+pub fn later<'a, T, F>(future: F) -> Call<'a>
 where
-    F: Wait<'a, Kind> + 'a,
+    T: OutputType + 'a,
+    F: Future<Output = T> + Send + 'a,
 {
     let future = ManuallyDrop::new(future);
     let from = &raw const future;
     // SAFETY: `future` is not used after this, and there is a value of its type
     // where it was moved to.
-    unsafe { own(moved(from as *const u8, const { Layout::new::<F>() }) as *mut F) }
+    Call::waits_sure(unsafe {
+        own(moved(from as *const u8, const { Layout::new::<F>() }) as *mut F)
+    })
+}
+
+/// The resolver returned a future that may fail.
+#[doc(hidden)]
+pub fn try_later<'a, T, E, F>(future: F) -> Call<'a>
+where
+    T: OutputType + 'a,
+    E: Into<Error>,
+    F: Future<Output = Result<T, E>> + Send + 'a,
+{
+    let future = ManuallyDrop::new(future);
+    let from = &raw const future;
+    // SAFETY: as in `later`.
+    Call::waits_fallible(unsafe {
+        own(moved(from as *const u8, const { Layout::new::<F>() }) as *mut F)
+    })
+}
+
+/// Keeps what a resolver returned until it is in the response.
+pub(super) fn keep<'a, T: Output + 'a>(value: T) -> Returned<'a> {
+    let value = ManuallyDrop::new(value);
+    let from = &raw const value;
+    // SAFETY: as in `later`, for `value`.
+    unsafe { kept(moved(from as *const u8, const { Layout::new::<T>() }) as *mut T) }
+}
+
+/// # Safety
+///
+/// As for [`own`].
+#[inline]
+unsafe fn kept<'a>(at: *mut (dyn Output + 'a)) -> Returned<'a> {
+    Returned::owned(Pinned {
+        // SAFETY: memory that was given is not at null.
+        at: unsafe { NonNull::new_unchecked(at) },
+        owns: PhantomData,
+    })
 }
 
 /// Moves a value to memory for it.
@@ -552,7 +601,10 @@ mod tests {
         thread,
     };
 
-    use super::*;
+    use super::{
+        super::output::{Kind, View},
+        *,
+    };
 
     type Number = Pinned<dyn Future<Output = usize> + Send>;
 
@@ -598,6 +650,47 @@ mod tests {
             assert_eq!(bytes, blocks.bytes.get());
             bytes
         })
+    }
+
+    #[test]
+    fn what_is_kept_is_there_until_it_is_dropped() {
+        struct Text<const SIZE: usize>(Arc<str>, [u8; SIZE]);
+
+        impl<const SIZE: usize> Output for Text<SIZE> {
+            fn view(&self) -> View<'_> {
+                View::string(&self.0)
+            }
+        }
+
+        /// Of no size.
+        struct Nothing;
+
+        impl Output for Nothing {
+            fn view(&self) -> View<'_> {
+                View::null()
+            }
+        }
+
+        fn check<const SIZE: usize>() {
+            let text: Arc<str> = Arc::from("kept");
+            let kept = keep(Text(text.clone(), [7; SIZE]));
+            let other = keep(Text(Arc::from("other"), [8; SIZE]));
+            assert_eq!(Arc::strong_count(&text), 2);
+            // It goes to another thread, and its memory with it.
+            thread::spawn(move || {
+                let view = kept.as_view();
+                assert!(matches!(view.kind, Kind::Str("kept")));
+            })
+            .join()
+            .unwrap();
+            assert_eq!(Arc::strong_count(&text), 1);
+            assert!(matches!(other.as_view().kind, Kind::Str("other")));
+        }
+
+        check::<0>();
+        check::<100>();
+        check::<5000>();
+        assert!(matches!(keep(Nothing).as_view().kind, Kind::Null));
     }
 
     #[test]

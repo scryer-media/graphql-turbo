@@ -32,10 +32,12 @@ pub(super) async fn resolve_view<'a>(
     let result = match &view.kind {
         Kind::Object(object) => resolve_object(ctx, *object, None).await,
         Kind::OwnedObject(object) => resolve_object(ctx, &**object, None).await,
-        Kind::List(list) => resolve_items(Items::List(*list), None, ctx, field, ty).await,
+        Kind::List(list, len) => {
+            resolve_items(Items::List(*list, *len), None, ctx, field, ty).await
+        }
         Kind::Items(items) => resolve_items(Items::Views(items), None, ctx, field, ty).await,
         // There may be another one of these in it, and so on.
-        Kind::Owned(output) => resolve_output(&**output, ctx, field, ty).await,
+        Kind::Owned(output) => resolve_output(output.get(), ctx, field, ty).await,
         Kind::Error(err) => {
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
@@ -155,10 +157,10 @@ pub(super) fn write_inner(
         Kind::OwnedObject(object) => {
             return write_in(&**object, view.nullable, scope, at, field, out);
         }
-        Kind::List(list) => return write_items(Items::List(*list), scope, field, out),
+        Kind::List(list, len) => return write_items(Items::List(*list, *len), scope, field, out),
         Kind::Items(items) => return write_items(Items::Views(items), scope, field, out),
         Kind::Owned(output) => {
-            let inner = output.view();
+            let inner = output.get().view();
             let nullable = view.nullable || inner.nullable;
             return write_view(&View { nullable, ..inner }, scope, at, field, out);
         }
@@ -196,7 +198,7 @@ fn write_now_inner(
     let wrote = match view.kind {
         // These two are most of them, and have nothing to drop either.
         Kind::Object(object) => write_in(object, view.nullable, scope, None, field, out),
-        Kind::List(list) => write_items(Items::List(list), scope, field, out),
+        Kind::List(list, len) => write_items(Items::List(list, len), scope, field, out),
         _ => write_inner(&view, scope, None, field, out),
     };
     matches!(wrote, Wrote::Done)

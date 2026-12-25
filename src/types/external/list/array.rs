@@ -60,10 +60,6 @@ impl<T: OutputType, const N: usize> OutputType for [T; N] {
 }
 
 impl<T: Output, const N: usize> List for [T; N] {
-    fn count(&self) -> usize {
-        N
-    }
-
     fn at(&self, index: usize) -> View<'_> {
         match self.get(index) {
             Some(item) => item.view(),
@@ -74,6 +70,6 @@ impl<T: Output, const N: usize> List for [T; N] {
 
 impl<T: Output, const N: usize> Output for [T; N] {
     fn view(&self) -> View<'_> {
-        View::list(self)
+        View::list(self, N)
     }
 }
