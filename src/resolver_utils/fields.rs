@@ -1102,7 +1102,7 @@ impl<'a> Fields<'a> {
 
     /// Makes the slot of a field, if it is to have one, and calls its resolver.
     // This is apart for the reason that `Set::write_or_start` is.
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[inline]
     fn start_slot(
         &mut self,
         lender: Lender<'_>,
@@ -1311,9 +1311,9 @@ impl<'a> Set<'a> {
     }
 
     /// Writes a field, or its key and gives what resolves it.
-    // Without optimizations it would have a large frame for all that is in a field if
-    // it was a part of its caller. With them it is.
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    // Not always inlined: without optimizations its caller would have a large frame then,
+    // for all that is in a field.
+    #[inline]
     fn write_or_start(
         &self,
         planned: &'a PlannedField,
