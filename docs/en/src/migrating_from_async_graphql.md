@@ -878,7 +878,7 @@ Now:
 
 ```rust
 # extern crate graphql_turbo;
-# use std::{collections::HashMap, fmt};
+# use std::fmt;
 # use graphql_turbo::{Result, dataloader::{DataLoader, Loader}};
 # #[derive(Debug, Clone)]
 # enum MyError { Offline, Broken }
@@ -889,7 +889,7 @@ Now:
 # impl Loader<u64> for UserLoader {
 #     type Value = String;
 #     type Error = MyError;
-#     async fn load(&self, _: &[u64]) -> Result<HashMap<u64, String>, MyError> { Ok(HashMap::new()) }
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, MyError> { Ok(vec![None; ids.len()]) }
 # }
 use graphql_turbo::dataloader::LoadError;
 
@@ -940,13 +940,12 @@ Now:
 
 ```rust
 # extern crate graphql_turbo;
-# use std::collections::HashMap;
 # use graphql_turbo::{Error, Result, dataloader::{DataLoader, Loader}};
 # struct UserLoader;
 # impl Loader<u64> for UserLoader {
 #     type Value = String;
 #     type Error = Error;
-#     async fn load(&self, _: &[u64]) -> Result<HashMap<u64, String>> { Ok(HashMap::new()) }
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>> { Ok(vec![None; ids.len()]) }
 # }
 async fn user(loader: &DataLoader<UserLoader>, id: u64) -> Result<Option<String>> {
     Ok(loader.load_one(id).await?)
@@ -958,13 +957,13 @@ From 7.x, `DataLoader::new` also takes a timer, and a spawner in place of a func
 ```rust
 # extern crate graphql_turbo;
 # extern crate tokio;
-# use std::{collections::HashMap, convert::Infallible};
+# use std::convert::Infallible;
 # use graphql_turbo::dataloader::*;
 # struct UserLoader;
 # impl Loader<u64> for UserLoader {
 #     type Value = String;
 #     type Error = Infallible;
-#     async fn load(&self, _: &[u64]) -> Result<HashMap<u64, String>, Infallible> { Ok(HashMap::new()) }
+#     async fn load(&self, ids: &[u64]) -> Result<Vec<Option<String>>, Infallible> { Ok(vec![None; ids.len()]) }
 # }
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
@@ -994,6 +993,80 @@ Now:
 let cache = HashMapCache::default().max_entries(1_000_000);
 ```
 
+### DataLoader values
+
+`Loader::load` returns one value for each key, in the order of the keys, and `None` for a key that has none. It returned a map. The library takes each value from its place and searches for none.
+
+A loader that makes a value of each key returns them as they come. One that asks a database or another service gets the rows in an order of their own, and gives them to `in_order` with their keys:
+
+Before:
+
+```rust,ignore
+impl Loader<u64> for UserLoader {
+    type Value = User;
+    type Error = StoreError;
+
+    async fn load(&self, ids: &[u64]) -> Result<HashMap<u64, User>, StoreError> {
+        // SELECT id, name FROM users WHERE id = ANY ($1)
+        let users = self.store.users(ids).await?;
+        Ok(users.into_iter().map(|user| (user.id, user)).collect())
+    }
+}
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use graphql_turbo::{dataloader::{DataLoader, Loader}, runtime::{TokioSpawner, TokioTimer}};
+# #[derive(Clone, Debug, PartialEq)]
+# struct User { id: u64 }
+# #[derive(Clone, Debug, PartialEq)]
+# struct StoreError;
+# struct Store;
+# impl Store {
+#     async fn users(&self, ids: &[u64]) -> Result<Vec<User>, StoreError> {
+#         Ok(ids.iter().rev().filter(|id| **id != 7).map(|id| User { id: *id }).collect())
+#     }
+# }
+# struct UserLoader { store: Store }
+use graphql_turbo::dataloader::in_order;
+
+impl Loader<u64> for UserLoader {
+    type Value = User;
+    type Error = StoreError;
+
+    async fn load(&self, ids: &[u64]) -> Result<Vec<Option<User>>, StoreError> {
+        // SELECT id, name FROM users WHERE id = ANY ($1)
+        let users = self.store.users(ids).await?;
+        Ok(in_order(ids, users.into_iter().map(|user| (user.id, user))))
+    }
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# let loader = DataLoader::new(UserLoader { store: Store }, TokioSpawner::current(), TokioTimer::default());
+# let users = loader.load_each([3, 7, 1].map(Some)).await;
+# assert_eq!(users, Ok(vec![Some(User { id: 3 }), None, Some(User { id: 1 })]));
+# }
+```
+
+A loader that already has a map passes that: `in_order(keys, map)`. If `load` returns more or fewer values than there are keys, all who wait for it get `LoadError::NotLoaded`, and with the feature `tracing` the log says which loader it was.
+
+`load_many` and `get_cached_values` return a `graphql_turbo::hash::HashMap`, which is the map of the standard library with the hash function of this library. Code that names the type changes, and code that has to have the one of the standard library collects it again. `load_each` returns the values in the order of the keys, without a map:
+
+Before:
+
+```rust,ignore
+let users: std::collections::HashMap<u64, User> = loader.load_many(ids).await?;
+```
+
+Now:
+
+```rust,ignore
+let users: graphql_turbo::hash::HashMap<u64, User> = loader.load_many(ids).await?;
+```
+
 ### DataLoader keys
 
 `Loader::load` gets each key once, in the order in which they were asked for. The order was random. A loader that panics gives `LoadError::NotLoaded` to all who wait for it, and the panic does not go on into the resolvers.
@@ -1015,7 +1088,7 @@ Now:
 ```rust
 # extern crate graphql_turbo;
 # extern crate tokio;
-# use std::{collections::HashMap, convert::Infallible, sync::{Arc, Mutex}};
+# use std::{convert::Infallible, sync::{Arc, Mutex}};
 # use graphql_turbo::{dataloader::*, runtime::{TokioSpawner, TokioTimer}};
 # #[derive(Clone, Default)]
 # struct Names(Arc<Mutex<Vec<u64>>>);
@@ -1023,9 +1096,9 @@ impl Loader<u64> for Names {
     type Value = String;
     type Error = Infallible;
 
-    async fn load(&self, keys: &[u64]) -> Result<HashMap<u64, String>, Infallible> {
+    async fn load(&self, keys: &[u64]) -> Result<Vec<Option<String>>, Infallible> {
 #         self.0.lock().unwrap().extend(keys);
-        Ok(keys.iter().map(|key| (*key, format!("user {key}"))).collect())
+        Ok(keys.iter().map(|key| Some(format!("user {key}"))).collect())
     }
 }
 # #[tokio::main(flavor = "current_thread")]

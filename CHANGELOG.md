@@ -337,6 +337,9 @@ What a crate that implements the traits of the library itself has to change:
   for its key: a key that was asked for twice made it copy all values of the batch.
   What it adds to a resolver takes a seventh fewer instructions. One without a cache
   no longer goes through the values that it loaded.
+- The values of a `Loader` are not hashed: each is at the place of its key. A
+  `load_each` of 100 keys takes 114,159 instructions, and a `load_many` 123,773;
+  it was 147,266 and 176,527.
 - `DataLoader::without_delay` loads once the resolvers of all fields that are there
   have asked, and waits for no time. `delay` works as before, and the default is
   still one millisecond.
@@ -990,6 +993,13 @@ What a crate that uses the library has to change:
   source of the GraphQL error is the error of the loader, and `NotLoaded` has the
   code `DATA_NOT_LOADED`. `LoadError` implements neither `Display` nor
   `std::error::Error`: match on it for the error of the loader.
+- `Loader::load` returns a `Vec` with one value for each key, in the order of the
+  keys, and `None` for a key without a value. It returned a `HashMap`. The new
+  function `dataloader::in_order` makes the one from the other, or from the rows
+  of a database with their keys. With more or fewer values than keys the load ends
+  with `LoadError::NotLoaded`.
+- `DataLoader::load_many` and `get_cached_values` return a `hash::HashMap`, which
+  has the hash function of this library.
 - `Loader::load` gets each key once, in the order they were first asked for. The
   order was random.
 - `qualified_type_name` of a reference, `Box`, `Arc`, `Weak` or `Result` is that of

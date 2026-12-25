@@ -12,7 +12,7 @@
 
 ```rust
 # extern crate graphql_turbo;
-use std::{collections::HashMap, future::Future};
+use std::future::Future;
 
 use graphql_turbo::{dataloader::Loader, *};
 
@@ -39,7 +39,7 @@ impl Loader<u64> for UserNames {
     type Value = String;
     type Error = Error;
 
-    fn load(&self, keys: &[u64]) -> impl Future<Output = Result<HashMap<u64, String>>> + Send {
+    fn load(&self, keys: &[u64]) -> impl Future<Output = Result<Vec<Option<String>>>> + Send {
         body::user_names(keys)
     }
 }
@@ -56,8 +56,8 @@ mod body {
         user.map(drop).ok_or_else(|| "sign in first".into())
     }
 
-    pub async fn user_names(keys: &[u64]) -> Result<HashMap<u64, String>> {
-        Ok(keys.iter().map(|id| (*id, format!("user {id}"))).collect())
+    pub async fn user_names(keys: &[u64]) -> Result<Vec<Option<String>>> {
+        Ok(keys.iter().map(|id| Some(format!("user {id}"))).collect())
     }
 }
 # fn main() {}

@@ -440,7 +440,7 @@ pub async fn execute(schema: &AppSchema, request: Request) -> Response {
     out
 }
 
-const COMMON: &str = r#"use std::{collections::HashMap, fmt};
+const COMMON: &str = r#"use std::fmt;
 
 use graphql_turbo::{
     dataloader::Loader,
@@ -503,8 +503,8 @@ impl Loader<i32> for NameLoader {
     type Value = String;
     type Error = StoreError;
 
-    async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, String>, StoreError> {
-        Ok(keys.iter().map(|key| (*key, key.to_string())).collect())
+    async fn load(&self, keys: &[i32]) -> Result<Vec<Option<String>>, StoreError> {
+        Ok(keys.iter().map(|key| Some(key.to_string())).collect())
     }
 }
 

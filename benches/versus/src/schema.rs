@@ -230,8 +230,8 @@ impl library::dataloader::Loader<i32> for Names {
     async fn load(
         &self,
         keys: &[i32],
-    ) -> std::result::Result<std::collections::HashMap<i32, String>, Self::Error> {
-        Ok(keys.iter().map(|key| (*key, format!("Name {key}"))).collect())
+    ) -> std::result::Result<Loaded<String>, Self::Error> {
+        Ok(loaded(keys, |key| format!("Name {key}")))
     }
 }
 

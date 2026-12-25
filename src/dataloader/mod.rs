@@ -5,7 +5,6 @@
 //! ```rust
 //! use graphql_turbo::*;
 //! use graphql_turbo::dataloader::*;
-//! use std::collections::{HashSet, HashMap};
 //! use std::convert::Infallible;
 //! use graphql_turbo::dataloader::Loader;
 //! use graphql_turbo::runtime::{TokioSpawner, TokioTimer};
@@ -17,9 +16,9 @@
 //!     type Value = String;
 //!     type Error = Infallible;
 //!
-//!     async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, Self::Value>, Self::Error> {
+//!     async fn load(&self, keys: &[i32]) -> Result<Vec<Option<String>>, Infallible> {
 //!         // Use `MyLoader` to load data.
-//!         Ok(keys.iter().copied().map(|n| (n, n.to_string())).collect())
+//!         Ok(keys.iter().map(|n| Some(n.to_string())).collect())
 //!     }
 //! }
 //!
@@ -58,11 +57,11 @@
 
 mod cache;
 mod error;
+mod order;
 
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
-    collections::HashMap,
     future::Future,
     hash::{BuildHasher, Hash},
     marker::PhantomData,
@@ -81,13 +80,14 @@ use futures_util::{
     future::BoxFuture,
     task::{FutureObj, Spawn},
 };
+pub use order::in_order;
 use rustc_hash::FxBuildHasher;
 #[cfg(feature = "tracing")]
 use tracing::{Instrument, Span, info_span, instrument};
 
 use crate::{
     after_poll,
-    hash::{self, HashState},
+    hash::{self, HashMap, HashState},
     runtime::Timer,
 };
 
@@ -107,7 +107,7 @@ fn traced(task: BoxFuture<'static, ()>, span: Span) -> BoxFuture<'static, ()> {
 }
 
 /// The answer to one call of [`Loader::load`].
-type LoadResult<K, T> = Result<HashMap<K, <T as Loader<K>>::Value>, <T as Loader<K>>::Error>;
+type LoadResult<V, E> = Result<Vec<Option<V>>, E>;
 
 /// The keys of a load: a `Vec` of the key type.
 type Keys = dyn Any + Send + Sync;
@@ -159,10 +159,11 @@ trait LoadKeys: Send + Sync {
     /// A list for keys, with none in it and room for some.
     fn no_keys(&self, room: usize) -> Box<Keys>;
 
-    fn load<'a>(&'a self, keys: &'a Keys) -> BoxFuture<'a, AnyResult>;
+    /// `None` if it is not known which value is whose.
+    fn load<'a>(&'a self, keys: &'a Keys) -> BoxFuture<'a, Option<AnyResult>>;
 
     /// Puts the values of a result into the cache.
-    fn remember(&self, cache: &mut AnyCache, result: &AnyResult);
+    fn remember(&self, cache: &mut AnyCache, keys: &Keys, result: &AnyResult);
 }
 
 struct Typed<K, T> {
@@ -175,20 +176,45 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> LoadKeys for Ty
         Box::new(Vec::<K>::with_capacity(room))
     }
 
-    fn load<'a>(&'a self, keys: &'a Keys) -> BoxFuture<'a, AnyResult> {
+    fn load<'a>(&'a self, keys: &'a Keys) -> BoxFuture<'a, Option<AnyResult>> {
         let keys = keys.downcast_ref::<Vec<K>>().map_or(&[][..], Vec::as_slice);
-        Box::pin(async move { Box::new(self.loader.load(keys).await) as AnyResult })
+        Box::pin(async move {
+            let result = self.loader.load(keys).await;
+            if let Ok(values) = &result
+                && values.len() != keys.len()
+            {
+                wrong_length(std::any::type_name::<T>(), keys.len(), values.len());
+                return None;
+            }
+            Some(Box::new(result) as AnyResult)
+        })
     }
 
-    fn remember(&self, cache: &mut AnyCache, result: &AnyResult) {
-        if let Some(Ok(values)) = result.downcast_ref::<LoadResult<K, T>>()
+    fn remember(&self, cache: &mut AnyCache, keys: &Keys, result: &AnyResult) {
+        if let Some(Ok(values)) = result.downcast_ref::<LoadResult<T::Value, T::Error>>()
+            && let Some(keys) = keys.downcast_ref::<Vec<K>>()
             && let Some(cache) = cache.downcast_mut::<Cache<K, T>>()
         {
-            for (key, value) in values {
-                cache.insert(Cow::Borrowed(key), Cow::Borrowed(value));
+            for (key, value) in keys.iter().zip(values) {
+                if let Some(value) = value {
+                    cache.insert(Cow::Borrowed(key), Cow::Borrowed(value));
+                }
             }
         }
     }
+}
+
+/// Says what is wrong with a loader, which its callers cannot see.
+fn wrong_length(loader: &str, keys: usize, values: usize) {
+    #[cfg(feature = "tracing")]
+    tracing::error!(
+        loader,
+        keys,
+        values,
+        "a loader has to return one value for each key"
+    );
+    #[cfg(not(feature = "tracing"))]
+    let _ = (loader, keys, values);
 }
 
 /// Where each key is in its list, by the hash of the key.
@@ -310,14 +336,9 @@ impl AnswerState {
     }
 
     /// The values, once it has ended.
-    fn values<K, V: 'static, E: Clone + 'static>(
-        &mut self,
-    ) -> Result<Values<'_, K, V>, LoadError<E>>
-    where
-        K: 'static,
-    {
+    fn values<V: 'static, E: Clone + 'static>(&mut self) -> Result<Values<'_, V>, LoadError<E>> {
         let result = self.result.as_mut();
-        match result.and_then(|it| it.downcast_mut::<Result<HashMap<K, V>, E>>()) {
+        match result.and_then(|it| it.downcast_mut::<LoadResult<V, E>>()) {
             Some(Ok(values)) => Ok(Values {
                 values,
                 waiting: &mut self.waiting,
@@ -348,21 +369,21 @@ impl<'a> Future for Wait<'a> {
 }
 
 /// The values of an answer.
-struct Values<'a, K, V> {
-    values: &'a mut HashMap<K, V>,
+struct Values<'a, V> {
+    values: &'a mut [Option<V>],
     waiting: &'a mut [u32],
 }
 
-impl<K: Hash + Eq, V: Clone> Values<'_, K, V> {
-    /// Takes the value of a key out, or copies it if others need it too. `at` is
-    /// where the key is in the list of keys.
-    fn take(&mut self, key: &K, at: usize) -> Option<V> {
+impl<V: Clone> Values<'_, V> {
+    /// Takes the value of the key at `at` out, or copies it if others need it too.
+    fn take(&mut self, at: usize) -> Option<V> {
+        let value = self.values.get_mut(at)?;
         match self.waiting.get_mut(at) {
             Some(waiting @ 2..) => {
                 *waiting -= 1;
-                self.values.get(key).cloned()
+                value.clone()
             }
-            _ => self.values.remove(key),
+            _ => value.take(),
         }
     }
 }
@@ -523,7 +544,7 @@ impl Loading {
     }
 
     /// Hands the result to the cache and to everyone waiting for it.
-    fn finish(mut self, disable_cache: bool, result: AnyResult) {
+    fn finish(mut self, disable_cache: bool, result: Option<AnyResult>) {
         {
             let mut state = lock(&self.slot.state);
             // Before there is an answer: values that were taken are gone.
@@ -533,11 +554,12 @@ impl Loading {
             if !state.disable_cache
                 && !disable_cache
                 && let Some(cache) = &mut state.cache
+                && let Some(result) = &result
             {
-                self.slot.loader.remember(cache, &result);
+                self.slot.loader.remember(cache, self.answer.keys(), result);
             }
         }
-        self.answer.end(Some(result));
+        self.answer.end(result);
     }
 }
 
@@ -627,8 +649,14 @@ pub trait Loader<K: Send + Sync + Hash + Eq + Clone + 'static>: Send + Sync + 's
     /// one request ask for at slightly different moments.
     const SHARE_RUNNING: Option<Duration> = None;
 
-    /// Load the data set specified by the `keys`. Each is there once, in the
-    /// order they were first asked for.
+    /// Loads the values of the `keys`: one for each of them, in their order, and
+    /// `None` for a key that has no value. Each key is there once, in the order
+    /// they were first asked for.
+    ///
+    /// [`in_order`] makes this of values that come with their keys, as from a
+    /// database or in a map. The library does not search for a value, it takes the
+    /// one at the place of the key: if there are more or fewer values than keys,
+    /// all calls end with [`LoadError::NotLoaded`].
     ///
     /// The compiler copies an `async fn load` into each crate that loads with it. To
     /// compile it once, return the future of a `pub async fn` that is not in an
@@ -636,7 +664,7 @@ pub trait Loader<K: Send + Sync + Hash + Eq + Clone + 'static>: Send + Sync + 's
     fn load(
         &self,
         keys: &[K],
-    ) -> impl Future<Output = Result<HashMap<K, Self::Value>, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Vec<Option<Self::Value>>, Self::Error>> + Send;
 }
 
 /// The requests of every key type that a loader has been asked for. Each stays
@@ -950,7 +978,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
             Err(place) => place,
         };
         let mut state = answer.wait().await;
-        Ok(state.values()?.take(&key, at))
+        Ok(state.values()?.take(at))
     }
 
     /// Use this `DataLoader` to load some data.
@@ -1104,7 +1132,7 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let mut values = HashMap::new();
+        let mut values = HashMap::default();
         self.with_cache_of::<K>(|cache| {
             values.extend(cache.iter().map(|(k, v)| (k.clone(), v.clone())));
         });
@@ -1141,12 +1169,11 @@ impl<K: Send + Sync + Hash + Eq + Clone + 'static, T: Loader<K>> Submitted<K, T>
         for (which, answer) in self.asked.answers.iter().enumerate() {
             let mut state = answer.wait().await;
             let mut values = state.values()?;
-            let keys = self.keys.iter().zip(&self.asked.within);
-            for ((key, within), found) in keys.zip(&mut self.found) {
+            for (within, found) in self.asked.within.iter().zip(&mut self.found) {
                 if let Some((answer, at)) = *within
                     && answer == which
                 {
-                    *found = values.take(key, at);
+                    *found = values.take(at);
                 }
             }
         }
@@ -1165,9 +1192,9 @@ mod tests {
         type Value = i32;
         type Error = ();
 
-        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, Self::Value>, Self::Error> {
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<i32>>, Self::Error> {
             assert!(keys.len() <= 10);
-            Ok(keys.iter().copied().map(|k| (k, k)).collect())
+            Ok(keys.iter().copied().map(Some).collect())
         }
     }
 
@@ -1175,9 +1202,9 @@ mod tests {
         type Value = i64;
         type Error = ();
 
-        async fn load(&self, keys: &[i64]) -> Result<HashMap<i64, Self::Value>, Self::Error> {
+        async fn load(&self, keys: &[i64]) -> Result<Vec<Option<i64>>, Self::Error> {
             assert!(keys.len() <= 10);
-            Ok(keys.iter().copied().map(|k| (k, k)).collect())
+            Ok(keys.iter().copied().map(Some).collect())
         }
     }
 
@@ -1562,9 +1589,9 @@ mod tests {
             type Value = i32;
             type Error = ();
 
-            async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, Self::Value>, Self::Error> {
+            async fn load(&self, keys: &[i32]) -> Result<Vec<Option<i32>>, Self::Error> {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                Ok(keys.iter().copied().map(|k| (k, k)).collect())
+                Ok(keys.iter().copied().map(Some).collect())
             }
         }
 
@@ -1603,7 +1630,7 @@ mod tests {
             None
         };
 
-        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, Self::Value>, Self::Error> {
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<i32>>, Self::Error> {
             let mut sorted = keys.to_vec();
             sorted.sort_unstable();
             lock(&self.0).push(sorted);
@@ -1612,7 +1639,7 @@ mod tests {
             if keys.contains(&0) {
                 return Err("zero".to_string());
             }
-            Ok(keys.iter().copied().map(|k| (k, k * 10)).collect())
+            Ok(keys.iter().map(|k| Some(k * 10)).collect())
         }
     }
 
@@ -1640,8 +1667,14 @@ mod tests {
             after(30, loader.load_many(vec![2, 3, 4])),
             after(30, loader.load_one(1)),
         );
-        assert_eq!(first.unwrap(), HashMap::from([(1, 10), (2, 20), (3, 30)]));
-        assert_eq!(second.unwrap(), HashMap::from([(2, 20), (3, 30), (4, 40)]));
+        assert_eq!(
+            first.unwrap(),
+            HashMap::from_iter([(1, 10), (2, 20), (3, 30)])
+        );
+        assert_eq!(
+            second.unwrap(),
+            HashMap::from_iter([(2, 20), (3, 30), (4, 40)])
+        );
         assert_eq!(third.unwrap(), Some(10));
         // Only the key nobody was loading yet is asked for again.
         assert_eq!(*lock(&loads), vec![vec![1, 2, 3], vec![4]]);
@@ -1713,8 +1746,8 @@ mod tests {
         type Value = Row;
         type Error = ();
 
-        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, Row>, ()> {
-            Ok(keys.iter().map(|key| (*key, Row(self.0.clone()))).collect())
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<Row>>, ()> {
+            Ok(keys.iter().map(|_| Some(Row(self.0.clone()))).collect())
         }
     }
 
@@ -1750,8 +1783,8 @@ mod tests {
                     type Value = $key;
                     type Error = ();
 
-                    async fn load(&self, keys: &[$key]) -> Result<HashMap<$key, $key>, ()> {
-                        Ok(keys.iter().map(|key| (key.clone(), key.clone())).collect())
+                    async fn load(&self, keys: &[$key]) -> Result<Vec<Option<$key>>, ()> {
+                        Ok(keys.iter().cloned().map(Some).collect())
                     }
                 }
             )*};
@@ -1785,15 +1818,14 @@ mod tests {
         type Value = i32;
         type Error = &'static str;
 
-        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, i32>, &'static str> {
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<i32>>, &'static str> {
             self.0.lock().unwrap().push(keys.len());
             if keys.contains(&-1) {
                 return Err("no such key");
             }
             Ok(keys
                 .iter()
-                .filter(|key| *key % 3 != 0)
-                .map(|key| (*key, key * 10))
+                .map(|key| (key % 3 != 0).then_some(key * 10))
                 .collect())
         }
     }
@@ -1847,6 +1879,33 @@ mod tests {
         assert_eq!(*loads.lock().unwrap(), [3]);
     }
 
+    /// Has as many values as the first key says.
+    struct Miscounts;
+
+    impl Loader<i32> for Miscounts {
+        type Value = i32;
+        type Error = ();
+
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<i32>>, ()> {
+            let first = keys.first().copied().unwrap_or_default();
+            Ok((0..first).map(|_| Some(first)).collect())
+        }
+    }
+
+    /// No one gets the value of someone else.
+    #[tokio::test]
+    async fn test_values_without_a_place_are_not_used() {
+        let (spawner, timer) = (TokioSpawner::current(), TokioTimer::default());
+        let loader = DataLoader::with_cache(Miscounts, spawner, timer, HashMapCache::default());
+        for wrong in [[1, 5], [3, 5], [0, 5]] {
+            assert_eq!(loader.load_many(wrong).await, Err(LoadError::NotLoaded));
+        }
+        assert_eq!(loader.load_one(9).await, Err(LoadError::NotLoaded));
+        assert!(loader.get_cached_values::<i32>().await.is_empty());
+        let each = loader.load_each([Some(2), Some(5)]).await;
+        assert_eq!(each, Ok(vec![Some(2); 2]));
+    }
+
     /// A key whose hash says nothing.
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct SameHash(i32);
@@ -1861,9 +1920,9 @@ mod tests {
         type Value = i32;
         type Error = ();
 
-        async fn load(&self, keys: &[SameHash]) -> Result<HashMap<SameHash, i32>, ()> {
+        async fn load(&self, keys: &[SameHash]) -> Result<Vec<Option<i32>>, ()> {
             lock(&self.0).push(keys.iter().map(|key| key.0).collect());
-            Ok(keys.iter().map(|key| (key.clone(), key.0 * 10)).collect())
+            Ok(keys.iter().map(|key| Some(key.0 * 10)).collect())
         }
     }
 

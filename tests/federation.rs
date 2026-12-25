@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 #![allow(clippy::diverging_sub_expression)]
 
-use std::{collections::HashMap, convert::Infallible};
+use std::convert::Infallible;
 
 use graphql_turbo::{
     dataloader::{DataLoader, Loader},
@@ -211,18 +211,14 @@ pub async fn test_find_entity_with_context() {
         type Value = MyObj;
         type Error = Infallible;
 
-        async fn load(&self, keys: &[ID]) -> Result<HashMap<ID, Self::Value>, Self::Error> {
+        async fn load(&self, keys: &[ID]) -> Result<Vec<Option<MyObj>>, Infallible> {
             Ok(keys
                 .iter()
-                .filter(|id| id.as_str() != "999")
                 .map(|id| {
-                    (
-                        id.clone(),
-                        MyObj {
-                            id: id.clone(),
-                            value: 999,
-                        },
-                    )
+                    (id.as_str() != "999").then(|| MyObj {
+                        id: id.clone(),
+                        value: 999,
+                    })
                 })
                 .collect())
         }

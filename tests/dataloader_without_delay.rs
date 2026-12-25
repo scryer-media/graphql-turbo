@@ -2,7 +2,6 @@
 #![cfg(all(feature = "dataloader", feature = "tokio"))]
 
 use std::{
-    collections::HashMap,
     future::pending,
     sync::{Arc, Mutex},
     time::Duration,
@@ -41,10 +40,10 @@ impl Loader<i32> for Rows {
     type Value = i32;
     type Error = ();
 
-    async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, i32>, ()> {
+    async fn load(&self, keys: &[i32]) -> Result<Vec<Option<i32>>, ()> {
         self.0.lock().unwrap().push(keys.len());
         tokio::task::yield_now().await;
-        Ok(keys.iter().map(|key| (*key, key * 10)).collect())
+        Ok(keys.iter().map(|key| Some(key * 10)).collect())
     }
 }
 

@@ -212,7 +212,6 @@ impl Asked {
 #[cfg(feature = "dataloader")]
 mod loads {
     use std::{
-        collections::HashMap,
         convert::Infallible,
         pin::pin,
         sync::{Arc, Mutex},
@@ -269,9 +268,9 @@ mod loads {
         type Value = Arc<str>;
         type Error = Infallible;
 
-        async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, Arc<str>>, Infallible> {
-            assert_eq!(keys.len(), 10);
-            Ok(keys.iter().map(|key| (*key, "a name".into())).collect())
+        async fn load(&self, keys: &[i32]) -> Result<Vec<Option<Arc<str>>>, Infallible> {
+            assert!(keys.len() % 10 == 0);
+            Ok(keys.iter().map(|_| Some("a name".into())).collect())
         }
     }
 
@@ -279,9 +278,9 @@ mod loads {
         type Value = i64;
         type Error = Infallible;
 
-        async fn load(&self, keys: &[i64]) -> Result<HashMap<i64, i64>, Infallible> {
+        async fn load(&self, keys: &[i64]) -> Result<Vec<Option<i64>>, Infallible> {
             assert_eq!(keys.len(), 10);
-            Ok(keys.iter().map(|key| (*key, key * 1000)).collect())
+            Ok(keys.iter().map(|key| Some(key * 1000)).collect())
         }
     }
 
@@ -306,6 +305,23 @@ mod loads {
             Ok(names.load_one(self.0 % 10).await?)
         }
 
+        /// 100 keys.
+        async fn own(&self, ctx: &Context<'_>) -> Result<Option<Arc<str>>> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_one(self.0).await?)
+        }
+
+        /// A load of 100 keys, in one call.
+        async fn many(&self, ctx: &Context<'_>) -> Result<usize> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_many(0..100_i32).await?.len())
+        }
+
+        async fn each(&self, ctx: &Context<'_>) -> Result<usize> {
+            let names = ctx.data_unchecked::<DataLoader<Names>>();
+            Ok(names.load_each((0..100_i32).map(Some)).await?.len())
+        }
+
         async fn size(&self, ctx: &Context<'_>) -> Result<Option<i64>> {
             let names = ctx.data_unchecked::<DataLoader<Names>>();
             Ok(names.load_one(i64::from(self.0) % 10).await?)
@@ -321,6 +337,10 @@ mod loads {
 
     #[Object]
     impl Objects {
+        async fn one(&self) -> Loading {
+            Loading(0)
+        }
+
         async fn objects(&self) -> Vec<Loading> {
             (0..100).map(Loading).collect()
         }
@@ -353,6 +373,9 @@ mod loads {
         super::measure("load-at-once", 1000, || {
             run_with(&at_once, "{ objects { name } }");
         });
+        super::measure("load-own", 1000, || run("{ objects { own } }"));
+        super::measure("load-many", 1000, || run("{ one { many } }"));
+        super::measure("load-each", 1000, || run("{ one { each } }"));
         super::measure("load-two", 1000, || run("{ objects { name size } }"));
         let kept = schema.data::<DataLoader<Names, HashMapCache>>().unwrap();
         super::measure("load-miss", 1000, || {

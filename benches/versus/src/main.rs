@@ -36,6 +36,13 @@ mod turbo {
         builder(rows).finish().unwrap()
     }
 
+    /// What a loader returns.
+    type Loaded<V> = Vec<Option<V>>;
+
+    fn loaded<V>(keys: &[i32], value: impl Fn(i32) -> V) -> Loaded<V> {
+        keys.iter().map(|key| Some(value(*key))).collect()
+    }
+
     /// With the option to keep the queries that ran.
     pub fn schema_with_cache() -> Orders {
         let cache = DocumentCacheOptions {
@@ -58,6 +65,13 @@ mod upstream {
 
     pub fn schema(rows: bool) -> Orders {
         builder(rows).finish()
+    }
+
+    /// What a loader returns.
+    type Loaded<V> = std::collections::HashMap<i32, V>;
+
+    fn loaded<V>(keys: &[i32], value: impl Fn(i32) -> V) -> Loaded<V> {
+        keys.iter().map(|key| (*key, value(*key))).collect()
     }
 
     /// As its integration for axum writes one.

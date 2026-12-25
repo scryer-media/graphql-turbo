@@ -9,7 +9,7 @@ pub enum LoadError<E> {
     /// The [`Loader`](super::Loader) returned this error.
     Loader(E),
     /// The load ended without a result: the runtime refused or dropped its
-    /// task, or the loader panicked.
+    /// task, the loader panicked, or it did not return one value for each key.
     NotLoaded,
 }
 

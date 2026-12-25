@@ -36,11 +36,10 @@ impl Loader<i32> for Owners {
     type Value = String;
     type Error = Infallible;
 
-    async fn load(&self, keys: &[i32]) -> Result<HashMap<i32, String>, Infallible> {
+    async fn load(&self, keys: &[i32]) -> Result<Vec<Option<String>>, Infallible> {
         Ok(keys
             .iter()
-            .filter(|key| **key != 5)
-            .map(|key| (*key, format!("owner {key}")))
+            .map(|key| (*key != 5).then(|| format!("owner {key}")))
             .collect())
     }
 }
