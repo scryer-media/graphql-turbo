@@ -495,7 +495,9 @@ What a crate that implements the traits of the library itself has to change:
   the message has `<secret>` in its place, and there is no `actual`.
 - `SecretString` and `SecretBox` are secret without the `secret` attribute, also in
   what the extensions `Logger` and `Tracing` write of a document. The validators of
-  strings check a `SecretString`.
+  strings check a `SecretString`, and a `custom` one gets it as a `SecretString`:
+  its `RawValueType` is not `str` any longer. `validators::Text` is an `InputType`
+  and has no `Input`.
 - `validator`, `default`, `default_with`, `process_with` or `secret` on a field of a
   `SimpleObject` that is no input type is an error. Nothing read them there.
 - The validators `minimum`, `maximum` and `multiple_of` check a `BigInt` and a
@@ -1057,6 +1059,10 @@ follows the specification now:
   was in the response before. A number for an `ID` is written as text.
 - The resolvers of a dynamic schema get a list for a single value that is given
   for one, and text for an `ID` that is given as a number.
+- Schema coordinates such as `Type.field(argument:)` and `@directive` are read,
+  written and looked up in a schema: `registry::SchemaCoordinate`, and
+  `resolve_coordinate` of `Schema`, `dynamic::Schema` and `Registry`. The places
+  that a `SchemaError` names are written by it.
 - `SchemaError` is an enum with a variant for each cause, whose fields say where in
   the schema it is. It was a text.
 - `SchemaBuilder::finish` and `Schema::new` of a schema of Rust types check it in
@@ -1090,6 +1096,21 @@ follows the specification now:
   specification.
 - `Int`, `Float` and `ID` are in introspection only if the schema uses them.
 - `reason` of `@deprecated` is a `String!`.
+- A directive can be deprecated, as the draft of the specification has it:
+  `deprecation` of `#[Directive]` and `#[TypeDirective]`. The SDL has it, except
+  that for federation, and `__Directive` has `isDeprecated` and
+  `deprecationReason`. `__Schema.directives` takes `includeDeprecated`, without
+  which a deprecated one is not listed. `@deprecated` and `__DirectiveLocation`
+  have the location `DIRECTIVE_DEFINITION`, which a client that knows all the
+  locations by name has to add. `registry::MetaDirective` has a `deprecation`.
+- A directive that is on something twice without being `repeatable` is
+  `SchemaError::RepeatedDirective`. So is `@deprecated`, `@specifiedBy` or `@oneOf`
+  on something that is already deprecated and so on by its own attribute.
+- `parse_schema` reads directives on the definition of a directive.
+  `DirectiveDefinition` has `directives`, and `DirectiveLocation` has
+  `DirectiveDefinition`.
+- `dynamic::SchemaBuilder::type_directive` adds the definition of a directive to a
+  dynamic schema, which had only the uses of it.
 - The definitions of the directives that every schema has, which are `@skip`,
   `@include`, `@deprecated`, `@specifiedBy` and `@oneOf`, are no longer in the SDL.
   `SDLExportOptions::include_builtin_directives` writes all of them, for tools that

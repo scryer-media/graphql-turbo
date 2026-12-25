@@ -96,11 +96,16 @@ impl<'a> __Schema<'a> {
     }
 
     /// A list of all directives supported by this server.
-    async fn directives(&self, ctx: &Context<'_>) -> Vec<__Directive<'a>> {
+    async fn directives(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(default = false)] include_deprecated: bool,
+    ) -> Vec<__Directive<'a>> {
         let mut directives: Vec<_> = self
             .registry
             .directives
             .values()
+            .filter(|directive| include_deprecated || !directive.deprecation.is_deprecated())
             .filter(|directive| is_visible(ctx, &directive.visible))
             .map(|directive| __Directive {
                 registry: self.registry,

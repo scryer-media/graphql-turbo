@@ -125,10 +125,10 @@ macro_rules! schema {
 
             #[derive(Interface)]
             #[graphql(field(
-                                                name = "joined",
-                                                ty = "String",
-                                                arg(name = "text", ty = $written)
-                                            ))]
+                                                        name = "joined",
+                                                        ty = "String",
+                                                        arg(name = "text", ty = $written)
+                                                    ))]
             pub enum Node {
                 Part(Part),
             }

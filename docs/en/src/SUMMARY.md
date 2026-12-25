@@ -15,6 +15,7 @@
   - [Union](define_union.md)
   - [InputObject](define_input_object.md)
   - [OneofObject](define_one_of_object.md)
+  - [Scalars and error codes](scalars.md)
   - [Default value](default_value.md)
   - [Generics](generic.md)
 - [Schema](define_schema.md)

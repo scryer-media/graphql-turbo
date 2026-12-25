@@ -55,25 +55,13 @@ impl Query {
 
 ## What a client gets
 
-The error of a validator has a code, and the facts it is about in its extensions:
-
-| Validator | `code` | Extensions |
-| --- | --- | --- |
-| `maximum` | `VALUE_TOO_LARGE` | `limit`, `actual` |
-| `minimum` | `VALUE_TOO_SMALL` | `limit`, `actual` |
-| `multiple_of` | `VALUE_NOT_MULTIPLE` | `limit`, `actual` |
-| `max_length`, `chars_max_length` | `VALUE_TOO_LONG` | `limit`, `actual`, `unit` |
-| `min_length`, `chars_min_length` | `VALUE_TOO_SHORT` | `limit`, `actual`, `unit` |
-| `max_items` | `TOO_MANY_ITEMS` | `limit`, `actual` |
-| `min_items` | `TOO_FEW_ITEMS` | `limit`, `actual` |
-| `regex` | `VALUE_PATTERN_MISMATCH` | `pattern` |
-| `custom` | `BAD_USER_INPUT` | those you set |
+The error of a validator has a code, and the facts it is about in its extensions. The [reference of scalars and error codes](scalars.md#a-value-that-is-refused) has all of them. That of a `custom` validator is `BAD_USER_INPUT`, unless you set another.
 
 The `unit` is `BYTES` or `CHARACTERS`.
 
 If the value is inside of the argument, the extensions have the `path` to it, such as `["rows", 2, "name"]`. The error of a `list` validator also has the `index` of the item, unless the type is a set. The `path` beside the `message` is that of the field, as the specification says.
 
-The value of an argument or input field that is marked `secret` is not in the error: `<secret>` stands for it in the message, and there is no `actual`. This holds for all that is inside of it. A `SecretString` or `SecretBox` is secret without the mark. What a `custom` validator says is up to you.
+The value of an argument or input field that is marked `secret` is not in the error: `<secret>` stands for it in the message, and there is no `actual`. This holds for all that is inside of it. A `SecretString` or `SecretBox` is secret without the mark. What a `custom` validator says is up to you. It gets a `SecretString` as it is: `{:?}` of it has no text, and what you make of `expose_secret()` should not be in the error. For a `SecretBox<T>` it gets the `T`.
 
 ## Mistakes in a validator
 

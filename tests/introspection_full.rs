@@ -14,12 +14,14 @@ query IntrospectionQuery {
     mutationType { name kind }
     subscriptionType { name kind }
     types { ...FullType }
-    directives {
+    directives(includeDeprecated: true) {
       name
       description
       isRepeatable
       locations
       args(includeDeprecated: true) { ...InputValue }
+      isDeprecated
+      deprecationReason
     }
   }
 }
@@ -70,6 +72,8 @@ OBJECT __Directive
   isRepeatable: Boolean!
   locations: [__DirectiveLocation!]!
   args(includeDeprecated: Boolean! = false): [__InputValue!]!
+  isDeprecated: Boolean!
+  deprecationReason: String
 ENUM __DirectiveLocation
   QUERY
   MUTATION
@@ -90,6 +94,7 @@ ENUM __DirectiveLocation
   ENUM_VALUE
   INPUT_OBJECT
   INPUT_FIELD_DEFINITION
+  DIRECTIVE_DEFINITION
 OBJECT __EnumValue
   name: String!
   description: String
@@ -115,7 +120,7 @@ OBJECT __Schema
   queryType: __Type!
   mutationType: __Type
   subscriptionType: __Type
-  directives: [__Directive!]!
+  directives(includeDeprecated: Boolean! = false): [__Directive!]!
 OBJECT __Type
   kind: __TypeKind!
   name: String
@@ -304,7 +309,7 @@ struct Traced;
 
 impl CustomDirective for Traced {}
 
-#[Directive(location = "Field")]
+#[Directive(location = "Field", deprecation = "use @tagged")]
 fn traced(#[graphql(default = 1)] level: i32) -> impl CustomDirective {
     let _ = level;
     Traced
@@ -586,6 +591,8 @@ fn directives() -> Json {
             "isRepeatable": repeatable,
             "locations": locations,
             "args": args,
+            "isDeprecated": false,
+            "deprecationReason": null,
         })
     };
     let selections = ["FIELD", "FRAGMENT_SPREAD", "INLINE_FRAGMENT"];
@@ -599,7 +606,8 @@ fn directives() -> Json {
                 "FIELD_DEFINITION",
                 "ARGUMENT_DEFINITION",
                 "INPUT_FIELD_DEFINITION",
-                "ENUM_VALUE"
+                "ENUM_VALUE",
+                "DIRECTIVE_DEFINITION"
             ],
             vec![input(
                 "reason",
@@ -659,12 +667,15 @@ fn directives() -> Json {
                 deprecated(input("note", None, scalar("String"), None), "none"),
             ],
         ),
-        directive(
-            "traced",
-            None,
-            false,
-            &["FIELD"],
-            vec![input("level", None, non_null(scalar("Int")), Some("1"))],
+        deprecated(
+            directive(
+                "traced",
+                None,
+                false,
+                &["FIELD"],
+                vec![input("level", None, non_null(scalar("Int")), Some("1"))],
+            ),
+            "use @tagged"
         ),
     ])
 }
@@ -767,7 +778,6 @@ async fn deprecated_is_left_out() {
                 { "args": [name("if")] },
                 { "args": [name("url")] },
                 { "args": [name("name")] },
-                { "args": [name("level")] },
             ] },
         } })
     );

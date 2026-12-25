@@ -34,7 +34,10 @@ use crate::{
         types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
     },
     persisted_queries::{Lookup, Origin, Persisted, PersistedQueryError},
-    registry::{MetaTypeName, Registry, SDLExportOptions, SchemaError},
+    registry::{
+        MetaTypeName, Registry, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError,
+        SchemaElement, SchemaError,
+    },
     resolver_utils::{Output, Root, resolve_object},
     schema_only::{self, SCHEMA_ONLY},
     subscription::RootSubscription,
@@ -460,7 +463,7 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
                 .registry
                 .error
                 .get_or_insert_with(|| SchemaError::Duplicate {
-                    at: format!("@{name}"),
+                    at: SchemaCoordinate::Directive(&name).to_string(),
                 });
         }
 
@@ -698,6 +701,19 @@ where
     #[allow(unused)]
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.env.registry
+    }
+
+    /// What a coordinate such as `Type.field` names, or `None` if the type is there
+    /// and the field is not.
+    ///
+    /// # Errors
+    ///
+    /// If what the element would be in is not there, or cannot have it.
+    pub fn resolve_coordinate(
+        &self,
+        coordinate: SchemaCoordinate<'_>,
+    ) -> Result<Option<SchemaElement<'_>>, SchemaCoordinateError> {
+        self.registry().resolve_coordinate(coordinate)
     }
 
     /// Returns SDL(Schema Definition Language) of this schema.

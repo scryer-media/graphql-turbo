@@ -68,7 +68,7 @@ To create a custom type system directive, you can use the `#[TypeDirective]` mac
 fn testDirective(scope: String, input: u32, opt: Option<u64>) {}
 ```
 
-Current only the `FieldDefinition` and `Object` locations are supported, you can select one or both. After declaring the directive, you can apply it to a relevant location (after importing the function) like this:
+The locations are `ArgumentDefinition`, `Enum`, `EnumValue`, `FieldDefinition`, `InputFieldDefinition`, `InputObject`, `Interface`, `Object` and `Scalar`, one or more of them. After declaring the directive, you can apply it to a relevant location (after importing the function) like this:
 
 ```rust
 # extern crate graphql_turbo;
@@ -97,7 +97,18 @@ type SimpleValue @testDirective(scope: "simple object type", input: 1, opt: 3) {
 	someData: String! @testDirective(scope: "field and param with \" symbol", input: 2, opt: 3)
 }
 
-directive @testDirective(scope: String!, input: Int!, opt: Int) on FIELD_DEFINITION | OBJECT
+directive @testDirective(scope: String!, input: Int!, opt: Long) on FIELD_DEFINITION | OBJECT
 ```
+
+A directive can be on one thing once. With `repeatable` in the macro it can be there
+more often; without it the second is an error of `finish()`.
+
+Both macros take `deprecation`, or `deprecation = "the reason"`. The directive has
+`@deprecated` in the SDL then, and introspection lists it only for
+`directives(includeDeprecated: true)`. The SDL for federation leaves the
+`@deprecated` out, as the tools that read it do not know it there.
+
+A dynamic schema gets the definition of a directive with
+`dynamic::SchemaBuilder::type_directive(testDirective)`.
 
 Note: To use a type-system directive with Apollo Federation's `@composeDirective`, see [the federation docs](./apollo_federation#composeDirective)

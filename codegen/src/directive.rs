@@ -8,7 +8,7 @@ use crate::{
     entry::{InputMap, InputValue},
     resolver::arg_name,
     utils::{
-        GeneratorResult, Text, description, get_crate_path, parse_graphql_attrs,
+        GeneratorResult, Text, description, gen_deprecation, get_crate_path, parse_graphql_attrs,
         remove_graphql_attrs, visible_fn,
     },
     validators::Check,
@@ -34,6 +34,7 @@ pub fn generate(
     let desc = description(&item_fn.attrs)?;
     let visible = visible_fn(&directive_args.visible);
     let repeatable = directive_args.repeatable;
+    let deprecation = gen_deprecation(&directive_args.deprecation, &crate_name);
 
     let mut get_params = Vec::new();
     let mut use_params = Vec::new();
@@ -164,6 +165,7 @@ pub fn generate(
                         args
                     },
                     is_repeatable: #repeatable,
+                    deprecation: #deprecation,
                     visible: #visible,
                     composable: None,
                 };
