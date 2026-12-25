@@ -235,6 +235,61 @@ pub async fn test_custom_directive() {
 }
 
 #[tokio::test]
+pub async fn an_argument_of_a_directive_is_processed_and_checked() {
+    struct Suffix(String);
+
+    impl CustomDirective for Suffix {
+        fn resolve_field<'a>(
+            &'a self,
+            _ctx: &'a Context<'_>,
+            resolve: ResolveFut<'a>,
+        ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
+            Box::pin(async move {
+                Ok(resolve.await?.map(|value| match value {
+                    Value::String(text) => Value::String(text + &self.0),
+                    value => value,
+                }))
+            })
+        }
+    }
+
+    fn trim(text: &mut String) {
+        *text = text.trim().to_owned();
+    }
+
+    #[Directive(location = "Field")]
+    fn suffix(
+        #[graphql(process_with = "trim", validator(max_length = 2))] text: String,
+    ) -> impl CustomDirective {
+        Suffix(text)
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> &'static str {
+            "a"
+        }
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .directive(suffix)
+        .finish()
+        .unwrap();
+    let response = schema.execute(r#"{ value @suffix(text: " bc ") }"#).await;
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({ "value": "abc" })
+    );
+    let errors = schema
+        .execute(r#"{ value @suffix(text: " bcd") }"#)
+        .await
+        .errors;
+    assert_eq!(errors[0].code, Some(ErrorCode::ValueTooLong));
+}
+
+#[tokio::test]
 pub async fn test_no_unused_directives() {
     struct Query;
 

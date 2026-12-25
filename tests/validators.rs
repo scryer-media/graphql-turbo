@@ -1118,6 +1118,45 @@ pub async fn errors_have_a_code_the_limit_and_the_actual_value() {
     }
 }
 
+/// The arguments of a resolver for an entity come from a `representations`.
+#[tokio::test]
+pub async fn arguments_of_an_entity_are_checked() {
+    fn trim(text: &mut String) {
+        *text = text.trim().to_owned();
+    }
+
+    #[derive(SimpleObject)]
+    struct User {
+        id: String,
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        #[graphql(entity)]
+        async fn find_user(
+            &self,
+            #[graphql(validator(max_length = 3), process_with = "trim")] id: String,
+        ) -> User {
+            User { id }
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let query = |id: &str| {
+        format!(
+            r#"{{ _entities(representations: [{{ __typename: "User", id: "{id}" }}]) {{ ... on User {{ id }} }} }}"#
+        )
+    };
+    let data = schema.execute(query(" abc ")).await.into_result().unwrap();
+    assert_eq!(data.data, value!({ "_entities": [{ "id": "abc" }] }));
+    assert_eq!(
+        facts(&schema, &query("abcd")).await,
+        value!({ "limit": 3, "actual": 4, "unit": "BYTES", "code": "VALUE_TOO_LONG" })
+    );
+}
+
 /// An `f32` is not the number that it was made of, and neither is its limit.
 #[tokio::test]
 pub async fn a_limit_of_an_f32_is_one_of_its_values() {
@@ -1314,6 +1353,26 @@ mod patterns {
         assert_eq!(
             refused(Plain, Updates),
             error("Updates.field(text:)", "+", Some(0))
+        );
+
+        #[derive(SimpleObject)]
+        struct User {
+            id: String,
+        }
+
+        struct OfEntity;
+
+        #[Object]
+        impl OfEntity {
+            #[graphql(entity)]
+            async fn find_user(&self, #[graphql(validator(regex = "a("))] id: String) -> User {
+                User { id }
+            }
+        }
+
+        assert_eq!(
+            refused(OfEntity, none),
+            error("User: find_user(id:)", "a(", Some(1))
         );
 
         let message = Schema::new(OfArgument, EmptyMutation, none)

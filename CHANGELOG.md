@@ -832,6 +832,9 @@ What a crate that uses the library has to change:
 - A `validator` that can refuse nothing or everything is an error of the macro: an
   empty one, `list` without a validator for the items, and a minimum that is
   greater than its maximum.
+- `validator` and `process_with` on an argument of an entity resolver, and
+  `process_with` on an argument of a directive, do what they say. They were ignored,
+  and any value got to the resolver.
 - The pattern of a `regex` validator that is not valid is an error of `finish`,
   `SchemaError::InvalidPattern`, which says where in the pattern it is wrong. Such
   a pattern refused every value.
