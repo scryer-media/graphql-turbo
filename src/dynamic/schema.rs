@@ -1,4 +1,4 @@
-use std::{any::Any, fmt::Debug, sync::Arc};
+use std::{any::Any, fmt::Debug, pin::pin, sync::Arc};
 
 use futures_util::{StreamExt, future::BoxFuture, stream::BoxStream};
 use graphql_turbo_parser::types::OperationType;
@@ -18,7 +18,7 @@ use crate::{
     error_order::sort_errors,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet, IndexMap},
-    int_width::InputRules,
+    int_width::{InputRules, OwnRules, OwnRulesStream},
     registry::{
         MetaType, Registry, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
         Text, scalar_check,
@@ -588,9 +588,9 @@ impl Schema {
         let format = request.inner.response_format;
         Box::pin(async move {
             let response = if self.0.extensions.is_empty() {
-                self.answer(None, &mut request).await
+                OwnRules(pin!(self.answer(None, &mut request))).await
             } else {
-                self.answer_with_hooks(&mut request).await
+                OwnRules(self.answer_with_hooks(&mut request)).await
             };
             complete(response, format, self.0.error_mapper.as_ref())
         })
@@ -710,8 +710,7 @@ impl Schema {
                 }
             })
         };
-        extensions
-            .subscribe(stream.boxed())
+        OwnRulesStream(extensions.subscribe(stream.boxed()))
             .map(move |response| complete(response, format, schema.0.error_mapper.as_ref()))
             .boxed()
     }

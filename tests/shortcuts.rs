@@ -8,6 +8,7 @@ use std::{
     task::{Context as TaskContext, Poll, Waker},
 };
 
+use futures_util::StreamExt;
 use graphql_turbo::*;
 
 #[derive(InputObject, Debug)]
@@ -75,15 +76,22 @@ impl ScalarType for Runs {
         let Value::String(query) = value else {
             return Err(InputValueError::expected_type(value));
         };
-        let run = |mode| {
+        let mut runs = Vec::new();
+        for mode in MODES {
             let schema = build(IntWidth::Bits32, mode).finish().unwrap();
             let mut context = TaskContext::from_waker(Waker::noop());
             match pin!(schema.execute(query.as_str())).poll(&mut context) {
-                Poll::Ready(response) => response.is_ok(),
+                Poll::Ready(response) => runs.push(response.is_ok()),
                 Poll::Pending => panic!("nothing in it waits"),
             }
-        };
-        Ok(Self(MODES.map(run).to_vec()))
+            match pin!(schema.execute_stream(query.as_str()).next()).poll(&mut context) {
+                Poll::Ready(response) => runs.push(response.unwrap().is_ok()),
+                Poll::Pending => panic!("nothing in it waits"),
+            }
+        }
+        // The rules of the schema that this is a scalar of are as they were.
+        runs.push(<i64 as InputType>::parse(Some(value!(3_000_000_000_i64))).is_ok());
+        Ok(Self(runs))
     }
 
     fn to_value(&self) -> Value {
@@ -267,7 +275,6 @@ async fn a_schema_in_a_resolver_of_another_has_its_own_rules() {
 }
 
 #[tokio::test]
-#[ignore = "the inner schema has the rules of the outer one with ValidationMode::Fast"]
 async fn a_schema_in_a_scalar_of_another_has_its_own_rules() {
     for width in WIDTHS {
         let schema = build(width, ValidationMode::Strict).finish().unwrap();
@@ -276,7 +283,7 @@ async fn a_schema_in_a_scalar_of_another_has_its_own_rules() {
             .await;
         assert_eq!(
             response.into_result().unwrap().data,
-            value!({ "runs": [false, false] }),
+            value!({ "runs": [false, false, false, false, width == IntWidth::Bits64] }),
             "{width:?}"
         );
     }

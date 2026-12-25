@@ -3,6 +3,7 @@ use std::{
     borrow::Cow,
     marker::PhantomData,
     ops::Deref,
+    pin::pin,
     sync::Arc,
 };
 
@@ -28,7 +29,7 @@ use crate::{
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet},
     http::ResponseFormat,
-    int_width::InputRules,
+    int_width::{InputRules, OwnRules, OwnRulesStream},
     parser::{
         Positioned, parse_query,
         types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
@@ -932,9 +933,9 @@ impl SchemaInner {
         let format = request.response_format;
         Box::pin(async move {
             let response = if self.extensions.is_empty() {
-                self.answer(None, &mut request).await
+                OwnRules(pin!(self.answer(None, &mut request))).await
             } else {
-                self.answer_with_hooks(&mut request).await
+                OwnRules(self.answer_with_hooks(&mut request)).await
             };
             complete(response, format, self.error_mapper.as_ref())
         })
@@ -1011,8 +1012,7 @@ impl SchemaInner {
 
         let stream = self.clone().responses(extensions.clone(), request);
         let schema = self.clone();
-        extensions
-            .subscribe(stream)
+        OwnRulesStream(extensions.subscribe(stream))
             .map(move |response| complete(response, format, schema.error_mapper.as_ref()))
             .boxed()
     }

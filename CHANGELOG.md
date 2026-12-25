@@ -805,6 +805,9 @@ What a crate that uses the library has to change:
   need a scalar of their own. A `NewType` with a name of its own accepts and
   returns all numbers of the type in it, through the new
   `ScalarType::parse_long` and `check_long`.
+- A schema that a scalar runs while it is parsed has its own `int_width` and limits
+  of `Bytes`, `BigInt` and `BigDecimal`. With `ValidationMode::Fast` and the default
+  ones it had those of the schema whose scalar it was.
 - `SchemaBuilder::int_width`, for static and dynamic schemas, sets how many bits
   an `Int` has: `IntWidth::Bits32`, the default, or `IntWidth::Bits64`. The latter
   accepts and returns all numbers of the Rust type behind an `Int`, up to
