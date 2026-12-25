@@ -137,6 +137,7 @@ impl<'a> WriteScope<'a> {
             calls,
             settled: AtomicU8::new(0),
             size: AtomicUsize::new(0),
+            futures: AtomicUsize::new(0),
             slots: fields
                 .iter()
                 .filter(|field| !matches!(field.source, Source::Typename | Source::Now(_)))

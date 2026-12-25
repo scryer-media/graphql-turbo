@@ -312,3 +312,121 @@ async fn a_long_list_is_not_polled_all_over() {
     // All of them each time would be two million.
     assert!(polls < 2000 * 100, "{polls} polls");
 }
+
+/// An object in which each field takes as many turns as the query says.
+struct Turns;
+
+async fn turns(turns: usize) {
+    for _ in 0..turns {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[Object]
+impl Turns {
+    async fn number(&self, turns: usize) -> usize {
+        self::turns(turns).await;
+        turns
+    }
+
+    async fn text(&self, turns: usize) -> String {
+        self::turns(turns).await;
+        "\"é\n".repeat(turns)
+    }
+
+    /// Something in it waits once it is there.
+    async fn more(&self, turns: usize) -> Vec<Turns> {
+        self::turns(turns).await;
+        vec![Turns, Turns]
+    }
+
+    async fn fails(&self, turns: usize) -> Option<Fails> {
+        self::turns(turns).await;
+        Some(Fails)
+    }
+
+    async fn now(&self) -> bool {
+        true
+    }
+}
+
+struct Fails;
+
+#[Object]
+impl Fails {
+    async fn always(&self) -> Result<usize> {
+        turns(1).await;
+        Err("no".into())
+    }
+}
+
+struct TurnsQuery;
+
+#[Object]
+impl TurnsQuery {
+    async fn turns(&self) -> Vec<Turns> {
+        // The second one runs with what the first one told of the query.
+        vec![Turns, Turns]
+    }
+}
+
+struct TurnsMutation;
+
+#[Object]
+impl TurnsMutation {
+    async fn turns(&self, turns: usize) -> usize {
+        self::turns(turns).await;
+        turns
+    }
+}
+
+/// The text of the data, as it is sent.
+fn data(response: &Response) -> String {
+    let data = Response::new(response.data.clone());
+    let text = String::from_utf8(data.to_json()).unwrap();
+    let text = text.strip_prefix(r#"{"data":"#).unwrap();
+    text.strip_suffix('}').unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn fields_of_one_object_are_done_in_any_order() {
+    let schema = Schema::new(TurnsQuery, TurnsMutation, EmptySubscription).unwrap();
+    for order in 0..4_usize.pow(4) {
+        let [a, b, c, d] = [order % 4, order / 4 % 4, order / 16 % 4, order / 64];
+        let query = format!(
+            "{{ turns {{ __typename a: number(turns: {a}) now b: text(turns: {b})
+                c: more(turns: {c}) {{ now n: number(turns: 1) }}
+                d: fails(turns: {d}) {{ always }} last: __typename }} }}"
+        );
+        let response = schema.execute(&query).await;
+        let text = "\\\"é\\n".repeat(b);
+        let more = r#"{"now":true,"n":1}"#;
+        let object = format!(
+            r#"{{"__typename":"Turns","a":{a},"now":true,"b":"{text}","c":[{more},{more}],"d":null,"last":"Turns"}}"#
+        );
+        assert_eq!(
+            data(&response),
+            format!(r#"{{"turns":[{object},{object}]}}"#),
+            "{query}"
+        );
+        let mut paths: Vec<_> = response
+            .errors
+            .iter()
+            .map(|err| serde_json::to_string(err.path()).unwrap())
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [r#"["turns",0,"d","always"]"#, r#"["turns",1,"d","always"]"#],
+            "{query}"
+        );
+    }
+
+    let response = schema
+        .execute("mutation { a: turns(turns: 3) __typename b: turns(turns: 0) c: turns(turns: 1) }")
+        .await;
+    assert_eq!(
+        data(&response),
+        r#"{"a":3,"__typename":"TurnsMutation","b":0,"c":1}"#
+    );
+}

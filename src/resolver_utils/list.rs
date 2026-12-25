@@ -3,6 +3,8 @@ use std::{
     task::{Poll, Waker},
 };
 
+use graphql_turbo_value::Mark;
+
 use crate::{
     ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerError,
     ServerResult, Value,
@@ -268,6 +270,8 @@ pub(super) async fn resolve_items<'a>(
         }
         started = true;
         let len = items.len();
+        // For the text of one that has to go beside, until there is some.
+        let mut beside = None;
         for index in begun.items..len {
             let item = items.at(index);
             // The first of these is known to wait.
@@ -289,14 +293,17 @@ pub(super) async fn resolve_items<'a>(
                         Wrote::Waits => texts.out.rollback(mark),
                     }
                 } else {
-                    let mut out = JsonWriter::default();
+                    let mut out = beside.take().unwrap_or_default();
                     match write_view(&item, &scope, Some(&at), field, &mut out) {
                         Wrote::Done => {
                             texts.items.push(Item::Done(out.finish()));
                             continue;
                         }
                         Wrote::Failed(err) => return Poll::Ready(Err(*err)),
-                        Wrote::Waits => {}
+                        Wrote::Waits => {
+                            out.rollback(Mark::default());
+                            beside = Some(out);
+                        }
                     }
                 }
             }

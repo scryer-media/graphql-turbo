@@ -214,6 +214,11 @@ What a crate that implements the traits of the library itself has to change:
 - `registry::MetaField` has a new hidden field, `sure`, which says whether that is
   known of a field, and `registry::TypeRefKind` the variants `Library` and `OneOf`.
 - What a resolver returns after it waited is written in place.
+- An object with several fields that wait has one piece of memory for the futures
+  of all of them, of at most 4 KiB, and not one for each. What their resolvers
+  return goes straight into the text of the object if the fields before it are
+  there, without a `Value` in between. 100 objects with ten such fields each take
+  509 allocations in place of 1,786, and a fifth fewer instructions.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
 - `View::value` and `Returned::value` are no longer `const fn`.
