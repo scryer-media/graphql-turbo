@@ -121,8 +121,8 @@ Changes made to that work since are listed in the sections below.
   An enum with `remote` has no conversions then, and the type is not named. Nor
   has a union, an interface or an enum its other `From` impls, an interface its
   methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
-  enums, 100 input objects and 200 simple objects of 10 fields takes 3.9 billion
-  instructions of rustc 1.97.1 without `resolvers` and 10.2 billion with it.
+  enums, 100 input objects and 200 simple objects of 10 fields takes 3.7 billion
+  instructions of rustc 1.97.1 without `resolvers` and 10.1 billion with it.
   The module `http` only has `ResponseFormat` then, no documents are kept, and
   `asynk-strim`, `lru` and `mime` are not built.
 - `Object` and `ComplexObject` make the code that registers a type only when a
@@ -146,7 +146,7 @@ Changes made to that work since are listed in the sections below.
   concrete types of a generic object are described by tables too. The crate of 100
   enums, 100 input objects and 200 simple objects above took 20.0 billion
   instructions and 187,890 lines of LLVM IR in a debug build with rustc 1.97.1 on an
-  Apple M5, and takes 10.2 billion and 16,265. The requests of `cargo bench --bench
+  Apple M5, and takes 10.1 billion and 16,265. The requests of `cargo bench --bench
   instructions` take between 5.4% fewer and 2.1% more instructions.
 - What is known of a type is one static item, and most of the code around it comes
   from macros of the library in place of the derive macros. Where a field has a type
@@ -163,6 +163,11 @@ Changes made to that work since are listed in the sections below.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
   are gone.
+- The derive macros keep the parts of a type that they only repeat as they are
+  written, where `syn` read all of them. What the macros generate is written as
+  text that is compiled once, not as a call for each token. The crate
+  `graphql-turbo-codegen` takes 16.6 billion instructions of rustc 1.97.1 to build
+  in place of 23.2.
 - The macros find the name that a crate has for `graphql-turbo` in the arguments
   of the compiler, no longer in its manifest. A crate that renames the dependency
   has to change nothing. Where a language server runs the macros without these
@@ -968,6 +973,11 @@ What a crate that uses the library has to change:
   number in hexadecimal. It was in decimal, which stands for another character.
 - "Variable of type X used in position expecting type Y" names the two types the
   right way round.
+
+- A function for `validator(custom = ..)` or `process_with` can have the name of the
+  field or the argument it is for.
+- The documentation of a type or a field that another macro puts in, such as
+  `#[doc = $doc]` with an expression, is in the schema. It was left out.
 
 ### GraphQL specification
 

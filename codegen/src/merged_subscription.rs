@@ -1,11 +1,11 @@
 use crate::attrs::Data;
 use proc_macro2::TokenStream;
-use quote::quote;
 use syn::Error;
 
 use crate::{
     Mode,
     args::{self, RenameTarget},
+    code::code,
     entry::Object,
     static_desc,
     utils::{GeneratorResult, description, get_crate_path, type_name_of, visible_fn},
@@ -40,17 +40,17 @@ pub fn generate(
 
     let types: Vec<_> = s.fields.iter().map(|field| &field.ty).collect();
 
-    let members = match mode {
+    let members: Vec<_> = match mode {
         Mode::Full => 0..types.len(),
         Mode::SchemaOnly => 0..0,
     }
-    .map(syn::Index::from);
+    .map(syn::Index::from)
+    .collect();
 
     let visible = visible_fn(&object_args.visible);
     let table = (object_args.generics.params.is_empty() && !object_args.name_type)
         .then(|| {
-            let self_ty = syn::parse_quote!(#ident);
-            let fields = static_desc::merged(&crate_name, &self_ty, &types, "SubscriptionType")?;
+            let fields = static_desc::merged(&crate_name, ident, &types, "SubscriptionType")?;
             static_desc::object(
                 &crate_name,
                 [&ident.to_string(), &type_name],
@@ -64,7 +64,7 @@ pub fn generate(
         })
         .flatten();
     let type_info = static_desc::type_info(&gql_typename, table, || {
-        quote! {
+        code! {[crate_name, gql_typename, desc, extends, visible; types]
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                     registry.create_subscription_type::<Self, _>(|registry| {
                         let (fields, _) = registry.merged_fields(&[
@@ -93,7 +93,7 @@ pub fn generate(
 
         }
     });
-    let expanded = quote! {
+    let expanded = code! {[impl_generics, crate_name, ident, ty_generics, where_clause, type_info; members]
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::SubscriptionType for #ident #ty_generics #where_clause {
             #type_info

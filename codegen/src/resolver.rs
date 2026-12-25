@@ -17,7 +17,9 @@ use crate::{
         TypeDirectiveLocation,
     },
     assertion::{TypeKind, assert_kind},
+    code::code,
     entry::{Field, FieldCode, InputMap, InputValue},
+    item::Docs,
     output_type::OutputType,
     static_desc::{self, Column},
     table::{Arg, Method, Table},
@@ -57,7 +59,10 @@ impl<'a> Arguments<'a> {
                     .directives
                     .is_empty()
                     .then(|| {
-                        let ty = static_desc::static_type(&schema_type(ty), self_type)?;
+                        let ty = static_desc::static_type(
+                            &*schema_type(ty),
+                            self_type.map(|ty| ty as _),
+                        )?;
                         static_desc::input_value(crate_name, &value, &ty, arg.desc.as_deref())
                     })
                     .flatten();
@@ -301,16 +306,16 @@ impl Resolvers<'_> {
             false => ty.value_type(),
         };
 
-        let (literal, description) = match static_desc::doc_literal(&method.attrs) {
+        let (literal, description) = match static_desc::doc_literal(&Docs::of(&method.attrs)) {
             Ok(text) => {
                 let tokens = text.as_ref().map(ToTokens::to_token_stream);
                 (Some(text), tokens)
             }
-            Err(()) => (None, get_rustdoc(&method.attrs)?),
+            Err(()) => (None, get_rustdoc(&Docs::of(&method.attrs))?),
         };
         if let Some(entries) = &mut self.entries {
             let entry = arguments.entries.as_ref().and_then(|args| {
-                let ty = static_desc::static_type(&schema_ty, self.self_type)?;
+                let ty = static_desc::static_type(&schema_ty, self.self_type.map(|ty| ty as _))?;
                 static_desc::field(
                     crate_name,
                     &field.entry(&name),
@@ -391,7 +396,7 @@ impl ObjectField {
 
 /// The statements that add the fields of another object, to a map or a list.
 pub fn register_flattened(crate_name: &syn::Path, ty: &TokenStream) -> TokenStream {
-    quote! {
+    code! {[ty, crate_name]
         <#ty as #crate_name::OutputType>::create_type_info(registry);
         if let #crate_name::registry::MetaType::Object { fields: obj_fields, .. } =
             registry.create_fake_output_type::<#ty>() {
@@ -459,7 +464,7 @@ fn derive(
         .map_or_else(Default::default, |it| it.self_token);
     // The base method returns a plain value or a `Result`, as written.
     let base = &base.sig.ident;
-    let value = quote! {
+    let value = code! {[crate_name, self_ty, base, receiver; params]
         #crate_name::__returned!(#self_ty::#base(&#receiver, #(#params),*).await)?
     };
     let value = match &derived.with {

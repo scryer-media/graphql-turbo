@@ -4,6 +4,7 @@ use syn::{ImplItem, ItemImpl, Type};
 
 use crate::{
     Mode, args,
+    code::code,
     resolver::{Resolvers, add_derived, refuse_unknown},
     schema_only, static_desc,
     table::Table,
@@ -67,14 +68,14 @@ pub fn generate(
     let field_list = match &resolvers.entries {
         Some(fields) => {
             let fields = static_desc::complex(&crate_name, fields);
-            quote! {
+            code! {[crate_name, fields]
             const FIELD_LIST: #crate_name::registry::FieldList =
                 #crate_name::registry::FieldList::Static(#fields);
             }
         }
         None => {
             let schema_fields = resolvers.register()?;
-            quote! {
+            code! {[crate_name; schema_fields]
                 fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
                     let mut fields = ::std::vec::Vec::new();
                     #(#schema_fields)*
@@ -93,7 +94,7 @@ pub fn generate(
         ),
     };
     let shims = table.shims(quote!(impl #generics #self_ty), quote!(#where_clause));
-    let expanded = quote! {
+    let expanded = code! {[shims, generics, crate_name, self_ty, where_clause, field_list, table_entries, slots]
         #shims
 
         #[allow(clippy::all, clippy::pedantic, unused_variables, unused_braces, unused_parens)]

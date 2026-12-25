@@ -5,11 +5,13 @@ use syn::{Error, FnArg, ItemFn, Pat};
 use crate::{
     Mode,
     args::{self, Argument},
+    code::code,
     entry::{InputMap, InputValue},
+    item::Docs,
     resolver::arg_name,
     utils::{
         GeneratorResult, Text, description, gen_deprecation, get_crate_path, parse_graphql_attrs,
-        remove_graphql_attrs, visible_fn,
+        remove_graphql_attrs, visible_fn, while_checked,
     },
     validators::Check,
 };
@@ -31,7 +33,7 @@ pub fn generate(
     } else {
         quote!(<Self as #crate_name::TypeName>::type_name())
     };
-    let desc = description(&item_fn.attrs)?;
+    let desc = description(&Docs::of(&item_fn.attrs))?;
     let visible = visible_fn(&directive_args.visible);
     let repeatable = directive_args.repeatable;
     let deprecation = gen_deprecation(&directive_args.deprecation, &crate_name);
@@ -74,27 +76,29 @@ pub fn generate(
             &directives,
         ));
 
+        let has_code = marks.process_with.is_some() || marks.validator.is_some();
+        let (read, named) = while_checked(&arg_ident.ident, &arg_ty, has_code);
         let validators = marks
             .validator
             .clone()
             .unwrap_or_default()
             .create_validators(
                 &crate_name,
-                quote!(&#arg_ident),
+                quote!(&#read),
                 marks.secret,
                 &|Check { result, complete }| {
-                    quote!(#result.map_err(|err| err #complete .into_server_error(__pos))?;)
+                    code!([result, complete] #result.map_err(|err| err #complete .into_server_error(__pos))?;)
                 },
             );
 
         let default = match value.default {
             Some(default) => {
-                quote! { ::std::option::Option::Some(|| -> #arg_ty { #default }) }
+                code! {[arg_ty, default] ::std::option::Option::Some(|| -> #arg_ty { #default }) }
             }
             None => quote! { ::std::option::Option::None },
         };
         let hide = marks.secret.then(|| {
-            quote! {
+            code! {[]
                 .map_err(|mut err| {
                     err.hide_value();
                     err
@@ -105,15 +109,18 @@ pub fn generate(
         let process = marks
             .process_with
             .as_ref()
-            .map(|process| quote!(#process(&mut #arg_ident);));
-        get_params.push(quote! {
-            let (__pos, #mutable #arg_ident) =
-                ctx.param_value::<#arg_ty>(#name, #default)#hide?;
-            #process
-            #validators
-        });
+            .map(|process| quote!(#process(&mut #read);));
+        get_params.push(
+            code! {[mutable, read, arg_ty, name, default, hide, process, validators, named]
+                let (__pos, #mutable #read) =
+                    ctx.param_value::<#arg_ty>(#name, #default)#hide?;
+                #process
+                #validators
+                #named
+            },
+        );
 
-        use_params.push(quote! { #arg_ident });
+        use_params.push(arg_ident.ident.to_token_stream());
     }
 
     let locations = directive_args
@@ -134,17 +141,17 @@ pub fn generate(
     }
 
     let create = match mode {
-        Mode::Full => quote! {
+        Mode::Full => code! {[item_fn, ident; get_params, use_params]
             #item_fn
 
             #(#get_params)*
             Ok(::std::boxed::Box::new(#ident(#(#use_params),*)))
         },
-        Mode::SchemaOnly => quote! {
+        Mode::SchemaOnly => code! {[crate_name]
             ::std::result::Result::Err(#crate_name::resolver_utils::schema_only_error())
         },
     };
-    let expanded = quote! {
+    let expanded = code! {[vis, ident, crate_name, directive_name, desc, repeatable, deprecation, visible, create; locations, schema_args]
         #[allow(non_camel_case_types)]
         #vis struct #ident;
 

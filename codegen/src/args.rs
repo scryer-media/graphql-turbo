@@ -1,18 +1,13 @@
-#![allow(dead_code)]
-
 use std::fmt;
 
+use proc_macro2::TokenStream;
 use quote::format_ident;
-use syn::{
-    Attribute, Expr, GenericParam, Generics, Ident, Lit, LitBool, LitStr, Meta, Path, Type,
-    Visibility,
-};
+use syn::{Expr, GenericParam, Generics, Ident, Lit, LitBool, LitStr, Meta, Path, Type};
 
 use crate::{
-    attrs::{
-        Data, Error, Fields, FromMeta, Ignored, NestedMeta, Result, attributes, docs, read_choice,
-    },
+    attrs::{Data, Error, Fields, FromMeta, Ignored, NestedMeta, Result, attributes, read_choice},
     case,
+    item::{self, Docs, Item, Ty},
     validators::Validators,
 };
 
@@ -169,11 +164,11 @@ impl FromMeta for Resolvability {
 }
 
 attributes! {
-    pub struct SimpleObjectField from field: syn::Field {
-        ident: Option<Ident> = field.ident.clone(),
-        ty: Type = field.ty.clone(),
-        vis: Visibility = field.vis.clone(),
-        attrs: Vec<Attribute> = docs(&field.attrs),
+    pub struct SimpleObjectField from field: item::Field {
+        ident: Option<Ident> = field.ident,
+        ty: Ty = field.ty,
+        vis: TokenStream = field.vis,
+        attrs: Docs = field.attrs.docs,
     }
     one {
         skip: bool,
@@ -222,12 +217,12 @@ impl SimpleObjectField {
 }
 
 attributes! {
-    pub struct SimpleObject from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct SimpleObject from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, SimpleObjectField> = &input.data }
+    body { data: Data<Ignored, SimpleObjectField> = input.body }
     one {
         internal: bool,
         /// Generates a getter per field, `fn field(&self, ctx) -> impl Future`,
@@ -238,6 +233,7 @@ attributes! {
         name: Option<String>,
         name_type: bool,
         rename_fields: Option<RenameRule>,
+        #[allow(dead_code)]
         rename_args: Option<RenameRule>,
         cache_control: CacheControl,
         extends: bool,
@@ -248,6 +244,7 @@ attributes! {
         serial: bool,
         resolvability("unresolvable"): Resolvability,
         // for InputObject
+        #[allow(dead_code)]
         input_name: Option<String>,
         guard: Option<Expr>,
         crate_path("crate"): Option<Path>,
@@ -356,12 +353,11 @@ attributes! {
 }
 
 attributes! {
-    pub struct Enum from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct Enum from input: Item {
+        ident: Ident = input.ident,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<EnumItem, Ignored> = &input.data }
+    body { data: Data<EnumItem, Ignored> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -381,12 +377,12 @@ attributes! {
 }
 
 attributes! {
-    pub struct EnumItem from variant: syn::Variant {
-        ident: Ident = variant.ident.clone(),
-        attrs: Vec<Attribute> = docs(&variant.attrs),
-        numbered: bool = variant.discriminant.is_some(),
+    pub struct EnumItem from variant: item::Variant {
+        ident: Ident = variant.ident,
+        attrs: Docs = variant.attrs.docs,
+        numbered: bool = variant.numbered,
     }
-    body { fields: Fields<Ignored> = &variant.fields }
+    body { fields: Fields<Ignored> = variant.fields }
     one {
         name: Option<String>,
         deprecation: Deprecation,
@@ -400,12 +396,12 @@ attributes! {
 }
 
 attributes! {
-    pub struct Union from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct Union from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<UnionItem, Ignored> = &input.data }
+    body { data: Data<UnionItem, Ignored> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -413,6 +409,7 @@ attributes! {
         visible: Option<Visible>,
         inaccessible: bool,
         // for OneofObject
+        #[allow(dead_code)]
         input_name: Option<String>,
         crate_path("crate"): Option<Path>,
     }
@@ -423,10 +420,10 @@ attributes! {
 }
 
 attributes! {
-    pub struct UnionItem from variant: syn::Variant {
-        ident: Ident = variant.ident.clone(),
+    pub struct UnionItem from variant: item::Variant {
+        ident: Ident = variant.ident,
     }
-    body { fields: Fields<syn::Type> = &variant.fields }
+    body { fields: Fields<Ty> = variant.fields }
     one {
         flatten: bool,
     }
@@ -434,11 +431,10 @@ attributes! {
 }
 
 attributes! {
-    pub struct InputObjectField from field: syn::Field {
-        ident: Option<Ident> = field.ident.clone(),
-        ty: Type = field.ty.clone(),
-        vis: Visibility = field.vis.clone(),
-        attrs: Vec<Attribute> = docs(&field.attrs),
+    pub struct InputObjectField from field: item::Field {
+        ident: Option<Ident> = field.ident,
+        ty: Ty = field.ty,
+        attrs: Docs = field.attrs.docs,
     }
     one {
         name: Option<String>,
@@ -450,10 +446,12 @@ attributes! {
         skip_input: bool,
         process_with: Option<Expr>,
         // for SimpleObject
+        #[allow(dead_code)]
         skip_output: bool,
         visible: Option<Visible>,
         inaccessible: bool,
         secret: bool,
+        #[allow(dead_code)]
         shareable: bool,
         deprecation: Deprecation,
     }
@@ -464,12 +462,12 @@ attributes! {
 }
 
 attributes! {
-    pub struct InputObject from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct InputObject from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, InputObjectField> = &input.data }
+    body { data: Data<Ignored, InputObjectField> = input.body }
     one {
         internal: bool,
         /// Belongs to `SimpleObject`, accepted here so a type can derive both.
@@ -483,7 +481,9 @@ attributes! {
         inaccessible: bool,
         validator: Option<Expr>,
         // for SimpleObject
+        #[allow(dead_code)]
         complex: bool,
+        #[allow(dead_code)]
         shareable: bool,
         crate_path("crate"): Option<Path>,
     }
@@ -495,11 +495,11 @@ attributes! {
 }
 
 attributes! {
-    pub struct OneofObjectField from variant: syn::Variant {
-        ident: Ident = variant.ident.clone(),
-        attrs: Vec<Attribute> = docs(&variant.attrs),
+    pub struct OneofObjectField from variant: item::Variant {
+        ident: Ident = variant.ident,
+        attrs: Docs = variant.attrs.docs,
     }
-    body { fields: Fields<syn::Type> = &variant.fields }
+    body { fields: Fields<Ty> = variant.fields }
     one {
         name: Option<String>,
         validator: Option<Validators>,
@@ -515,12 +515,12 @@ attributes! {
 }
 
 attributes! {
-    pub struct OneofObject from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct OneofObject from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<OneofObjectField, Ignored> = &input.data }
+    body { data: Data<OneofObjectField, Ignored> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -536,6 +536,7 @@ attributes! {
         concretes("concrete"): ConcreteType,
         directives("directive"): Expr,
         // for Interface
+        #[allow(dead_code)]
         fields("field"): InterfaceField,
     }
 }
@@ -611,19 +612,19 @@ attributes! {
 }
 
 attributes! {
-    pub struct InterfaceMember from variant: syn::Variant {
-        ident: Ident = variant.ident.clone(),
+    pub struct InterfaceMember from variant: item::Variant {
+        ident: Ident = variant.ident,
     }
-    body { fields: Fields<syn::Type> = &variant.fields }
+    body { fields: Fields<Ty> = variant.fields }
 }
 
 attributes! {
-    pub struct Interface from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct Interface from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<InterfaceMember, Ignored> = &input.data }
+    body { data: Data<InterfaceMember, Ignored> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -634,6 +635,7 @@ attributes! {
         visible: Option<Visible>,
         inaccessible: bool,
         // for OneofObject
+        #[allow(dead_code)]
         input_name: Option<String>,
         crate_path("crate"): Option<Path>,
     }
@@ -702,22 +704,23 @@ attributes! {
 }
 
 attributes! {
-    pub struct MergedObjectField from field: syn::Field {
-        ty: Type = field.ty.clone(),
+    pub struct MergedObjectField from field: item::Field {
+        ty: Ty = field.ty,
     }
 }
 
 attributes! {
-    pub struct MergedObject from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct MergedObject from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, MergedObjectField> = &input.data }
+    body { data: Data<Ignored, MergedObjectField> = input.body }
     one {
         internal: bool,
         name: Option<String>,
         name_type: bool,
+        #[allow(dead_code)]
         cache_control: CacheControl,
         extends: bool,
         shareable: bool,
@@ -734,18 +737,18 @@ attributes! {
 }
 
 attributes! {
-    pub struct MergedSubscriptionField from field: syn::Field {
-        ty: Type = field.ty.clone(),
+    pub struct MergedSubscriptionField from field: item::Field {
+        ty: Ty = field.ty,
     }
 }
 
 attributes! {
-    pub struct MergedSubscription from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct MergedSubscription from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, MergedSubscriptionField> = &input.data }
+    body { data: Data<Ignored, MergedSubscriptionField> = input.body }
     one {
         internal: bool,
         name: Option<String>,
@@ -843,10 +846,10 @@ impl RenameRuleExt for Option<RenameRule> {
 }
 
 attributes! {
-    pub struct Description from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct Description from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
     one {
         internal: bool,
@@ -882,12 +885,12 @@ impl FromMeta for NewTypeName {
 }
 
 attributes! {
-    pub struct NewType from input: syn::DeriveInput {
-        ident: Ident = input.ident.clone(),
-        generics: Generics = input.generics.clone(),
-        attrs: Vec<Attribute> = docs(&input.attrs),
+    pub struct NewType from input: Item {
+        ident: Ident = input.ident,
+        generics: Generics = input.generics,
+        attrs: Docs = input.attrs.docs,
     }
-    body { data: Data<Ignored, syn::Type> = &input.data }
+    body { data: Data<Ignored, Ty> = input.body }
     one {
         internal: bool,
         name: NewTypeName,

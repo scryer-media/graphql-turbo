@@ -4,7 +4,9 @@ use syn::{FnArg, ItemFn, Pat};
 
 use crate::{
     args::{self, Argument, TypeDirectiveLocation},
+    code::code,
     entry::{InputMap, InputValue},
+    item::Docs,
     resolver::arg_name,
     utils::{
         GeneratorResult, Text, description, extract_directive_call_path, gen_deprecation,
@@ -28,13 +30,13 @@ pub fn generate(
     } else {
         quote!(<Self as #crate_name::TypeName>::type_name())
     };
-    let desc = description(&item_fn.attrs)?;
+    let desc = description(&Docs::of(&item_fn.attrs))?;
     let visible = visible_fn(&directive_args.visible);
     let repeatable = directive_args.repeatable;
     let deprecation = gen_deprecation(&directive_args.deprecation, &crate_name);
 
     let composable = match directive_args.composable.as_ref() {
-        Some(url) => quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#url))),
+        Some(url) => code!([url] ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#url))),
         None => quote!(::std::option::Option::None),
     };
 
@@ -89,7 +91,7 @@ pub fn generate(
 
         input_args.push(quote! { #arg });
 
-        directive_input_args.push(quote! {
+        directive_input_args.push(code! {[crate_name, arg_ident, name]
             if let Some(val) = #crate_name::InputType::as_raw_value(&#arg_ident) {
                 #crate_name::registry::add_directive_argument(&mut directive, #name, val)?;
             }
@@ -121,14 +123,14 @@ pub fn generate(
 
     // Directives that are applied to each other's arguments must not go round.
     let first = uses_directives.then(|| {
-        quote! {
+        code! {[directive_name]
             if !registry.starts_directive(&#directive_name) {
                 return;
             }
         }
     });
 
-    let expanded = quote! {
+    let expanded = code! {[vis, ident, crate_name, directive_name, first, desc, repeatable, deprecation, visible, composable; locations, schema_args, location_traits, input_args, directive_input_args]
         #[allow(missing_docs)]
         #[allow(non_camel_case_types)]
         #vis struct #ident;

@@ -7,6 +7,7 @@ use syn::{Error, LitInt};
 use crate::{
     Mode,
     args::{self, RenameTarget, TypeDirectiveLocation},
+    code::code,
     entry::Object,
     static_desc,
     table::{ObjectImpl, Table, object_name},
@@ -82,8 +83,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
         && !object_args.name_type
         && object_args.directives.is_empty())
     .then(|| {
-        let self_ty = syn::parse_quote!(#ident);
-        let fields = static_desc::merged(&crate_name, &self_ty, &types, "OutputType")?;
+        let fields = static_desc::merged(&crate_name, ident, &types, "OutputType")?;
         static_desc::object(
             &crate_name,
             [&ident.to_string(), &type_name],
@@ -110,7 +110,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
     .flatten();
     let type_ref = static_desc::object_ref(&crate_name);
     let type_info = static_desc::type_info(&gql_typename, table, || {
-        quote! {
+        code! {[type_ref, crate_name, gql_typename, desc, extends, shareable, inaccessible, interface_object, visible; types, tags, directives]
                 #type_ref
 
                 fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
@@ -140,7 +140,7 @@ pub fn generate(object_args: &args::MergedObject, mode: Mode) -> GeneratorResult
                 }
         }
     });
-    let expanded = quote! {
+    let expanded = code! {[impls, impl_generics, crate_name, ident, ty_generics, where_clause, type_info]
         #impls
 
         #[allow(clippy::all, clippy::pedantic)]

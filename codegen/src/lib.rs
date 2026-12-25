@@ -11,6 +11,7 @@ mod args;
 mod assertion;
 mod attrs;
 mod case;
+mod code;
 mod complex_object;
 mod description;
 mod directive;
@@ -18,6 +19,7 @@ mod entry;
 mod r#enum;
 mod input_object;
 mod interface;
+mod item;
 mod merged_object;
 mod merged_subscription;
 mod newtype;
@@ -39,10 +41,11 @@ mod wait;
 
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{DeriveInput, ItemFn, ItemImpl};
+use syn::{ItemFn, ItemImpl};
 
 use crate::{
     attrs::{FromItem, FromMeta, NestedMeta},
+    item::Item,
     utils::GeneratorError,
 };
 
@@ -95,8 +98,8 @@ pub fn expand(
 ) -> Result<TokenStream, TokenStream> {
     macro_rules! derive {
         ($args:ident, $module:ident $(, $mode:ident)?) => {{
-            let input = parse::<DeriveInput>(item)?;
-            let mut args = args::$args::from_item(&input).map_err(attrs::Error::write_errors)?;
+            let input = Item::parse(item).map_err(|err| err.to_compile_error())?;
+            let mut args = args::$args::from_item(input).map_err(attrs::Error::write_errors)?;
             if args.crate_path.is_none() && !args.internal {
                 args.crate_path = Some(crate_path());
             }

@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use crate::attrs::Data;
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::{Error, Ident, Path, Type, ext::IdentExt};
 
 use crate::{
@@ -11,6 +11,7 @@ use crate::{
         self, RenameRuleExt, RenameTarget, Resolvability, SimpleObjectField, TypeDirectiveLocation,
     },
     assertion::assert_also_input,
+    code::code,
     entry::{Field, FieldCode, Object},
     resolver::register_flattened,
     static_desc::{self, FieldTable},
@@ -76,7 +77,6 @@ fn expand(
     let mut processed_fields: Vec<SimpleObjectFieldGenerator> = vec![];
 
     // The table of the fields, `None` once something needs code.
-    let self_type: Type = syn::parse_quote!(#ident);
     let mut static_fields = Some(Vec::new());
     if tabled
         && !(object_args.generics.params.is_empty()
@@ -149,7 +149,7 @@ fn expand(
                 .rename_fields
                 .rename(ident.unraw().to_string(), RenameTarget::Field)
         });
-        let ty = if let Some(derived) = derived {
+        let ty: &dyn ToTokens = if let Some(derived) = derived {
             &derived.into
         } else {
             &field.ty
@@ -182,7 +182,7 @@ fn expand(
         let parts = (|| {
             let description = static_desc::doc_literal(&field.attrs).ok()?;
             let ty = if tabled {
-                static_desc::static_type(ty, Some(&self_type))?
+                static_desc::static_type(ty, Some(&object_args.ident))?
             } else {
                 quote!(#ty)
             };
@@ -244,7 +244,7 @@ fn expand(
             true => quote! {
                 &self.#base_ident
             },
-            false => quote! {
+            false => code! {[base_ident]
                 ::std::clone::Clone::clone(&self.#base_ident)
             },
         };
@@ -271,7 +271,7 @@ fn expand(
             // types implementing them. A plain function returning a ready
             // future, called the same way as an `async fn`.
             if object_args.getters && mode == Mode::Full {
-                getters.push(quote! {
+                getters.push(code! {[vis, ident, crate_name, ty, block]
                  #[inline]
                  #[allow(missing_docs)]
                  #vis fn #ident(&self, ctx: &#crate_name::Context<'_>) -> ::std::future::Ready<#crate_name::Result<#ty>> {
@@ -318,7 +318,7 @@ fn expand(
 
     let own_getters = |getters: &[TokenStream]| {
         (!getters.is_empty()).then(|| {
-            quote! {
+            code! {[impl_generics, ident, ty_generics, where_clause; getters]
                 #[allow(clippy::all, clippy::pedantic)]
                 impl #impl_generics #ident #ty_generics #where_clause {
                     #(#getters)*
@@ -411,7 +411,7 @@ fn expand(
 
     let mut concat_complex_fields = quote!();
     if object_args.complex {
-        concat_complex_fields = quote! {
+        concat_complex_fields = code! {[crate_name]
             fields.extend(<Self as #crate_name::ComplexObject>::fields(registry));
         };
     }
@@ -421,7 +421,7 @@ fn expand(
     // type, and those resolvers are all in the `ComplexObject` impl.
     let as_any = |generics: bool| {
         (object_args.complex && !object_args.serial && !generics).then(|| {
-            quote! {
+            code! {[]
                 fn as_any(&self) -> ::std::option::Option<&dyn ::std::any::Any> {
                     ::std::option::Option::Some(self)
                 }
@@ -444,7 +444,7 @@ fn expand(
     });
     let map = match &fields {
         Some(fields) => quote!(registry.described_fields(const { #fields })),
-        None => quote!({
+        None => code!([crate_name, field_count; schema_fields] {
             let mut fields = #crate_name::hash::map_for(#field_count);
             #(#schema_fields)*
             fields
@@ -488,7 +488,7 @@ fn expand(
     }
     let type_ref = static_desc::object_ref(&crate_name);
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
-        quote! {
+        code! {[type_ref, crate_name, gql_typename, map, concat_complex_fields, object_builder]
             #type_ref
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
@@ -536,7 +536,7 @@ fn expand(
         }
         .generate(&table);
         let getters = own_getters(&getters);
-        quote! {
+        code! {[getters, assertion, held_fields, impls, impl_generics, crate_name, ident, ty_generics, where_clause, type_info]
             #getters
 
             #assertion
@@ -586,14 +586,14 @@ fn expand(
         };
         if object_args.concretes.iter().any(has_table) {
             let where_clause = where_self(where_clause, Some(quote!(#crate_name::OutputType)));
-            code.push(quote! {
+            code.push(code! {[impl_generics, ident, ty_generics, where_clause, crate_name, fields]
                 impl #impl_generics #ident #ty_generics #where_clause {
                     const __INTERNAL_OBJECT_FIELDS: #crate_name::registry::ObjectFields = #fields;
                 }
             });
         }
         let create = (!object_args.concretes.iter().all(has_table)).then(|| {
-            quote! {
+            code! {[crate_name, map, object_builder]
                 fn __internal_create_type_info_simple_object(
                     registry: &mut #crate_name::registry::Registry,
                     name: &'static str,
@@ -617,15 +617,17 @@ fn expand(
                 }
             }
         });
-        code.push(quote! {
-            #held_fields
+        code.push(
+            code! {[held_fields, impl_generics, ident, ty_generics, where_clause, create; getters]
+                #held_fields
 
-            impl #impl_generics #ident #ty_generics #where_clause {
-                #(#getters)*
+                impl #impl_generics #ident #ty_generics #where_clause {
+                    #(#getters)*
 
-                #create
-            }
-        });
+                    #create
+                }
+            },
+        );
 
         for concrete in &object_args.concretes {
             let gql_typename = &concrete.name;
@@ -670,7 +672,7 @@ fn expand(
             .generate(&table);
             let name = quote!(::std::borrow::Cow::Borrowed(#gql_typename));
             let type_info = static_desc::type_info(&name, desc, || {
-                quote! {
+                code! {[type_ref, crate_name, gql_typename, concat_complex_fields]
                     #type_ref
 
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
@@ -680,7 +682,7 @@ fn expand(
                     }
                 }
             });
-            let expanded = quote! {
+            let expanded = code! {[impls, def_bounds, crate_name, concrete_type, type_info]
                 #impls
 
                 #[allow(clippy::all, clippy::pedantic)]

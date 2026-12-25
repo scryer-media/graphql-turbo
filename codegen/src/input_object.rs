@@ -7,7 +7,9 @@ use crate::{
     Mode,
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{TypeKind, assert_kind},
+    code::code,
     entry::{InputMap, InputObject, InputValue},
+    item::Ty,
     static_desc::{self, FieldTable},
     table::{allow_unsafe, fields_impl, places, slot, where_self},
     utils::{
@@ -74,7 +76,6 @@ fn expand(
     let mut flatten_fields = Vec::new();
     let mut empty_description = false;
     // The table of the fields for the schema, `None` once one needs code.
-    let self_type: syn::Type = syn::parse_quote!(#ident);
     let mut static_fields = Some(Vec::new());
     if tabled
         && !(object_args.generics.params.is_empty()
@@ -101,11 +102,14 @@ fn expand(
             continue;
         }
 
-        let input_value = |ty: &syn::Type| -> GeneratorResult<_> {
+        let input_value = |ty: &Ty| -> GeneratorResult<_> {
+            // Only a default depends on what the type is.
+            let ty = (field.default.is_some() || field.default_with.is_some()).then(|| ty.parsed());
+            let default = ty.map(|ty| generate_default(&field.default, &field.default_with, ty));
             Ok(InputValue {
                 name: &name,
-                default: generate_default(&field.default, &field.default_with, ty)?,
-                default_text: default_text(&field.default, ty),
+                default: default.transpose()?.flatten(),
+                default_text: ty.and_then(|ty| default_text(&field.default, ty)),
                 deprecation: &field.deprecation,
                 visible: &field.visible,
                 inaccessible: field.inaccessible,
@@ -119,7 +123,7 @@ fn expand(
             let entry = (!field.flatten && field.directives.is_empty())
                 .then(|| {
                     let description = static_desc::doc_literal(&field.attrs).ok()?;
-                    let ty = static_desc::static_type(ty, Some(&self_type))?;
+                    let ty = static_desc::static_type(ty, Some(ident))?;
                     static_desc::input_value(&crate_name, &value, &ty, description.as_deref())
                 })
                 .flatten();
@@ -135,15 +139,15 @@ fn expand(
         let process_with = field
             .process_with
             .as_ref()
-            .map(|fn_path| quote!(if __given { #fn_path(&mut *#ident); }));
+            .map(|fn_path| quote!(if __given { #fn_path(&mut *__gql_value); }));
         let validators = field
             .validator
             .clone()
             .filter(|_| mode == Mode::Full)
             .unwrap_or_default()
-            .create_validators(&crate_name, quote!(#ident), field.secret, &|check| {
+            .create_validators(&crate_name, quote!(__gql_value), field.secret, &|check| {
                 let Check { result, complete } = check;
-                quote! {
+                code! {[result, crate_name, complete]
                     if let ::std::result::Result::Err(error) = #result {
                         return #crate_name::resolver_utils::refusal(error #complete);
                     }
@@ -151,7 +155,7 @@ fn expand(
             });
         let checked = (!validators.is_empty()).then(|| {
             quote! {
-                let #ident: &#ty = #ident;
+                let __gql_value: &#ty = __gql_value;
                 #validators
             }
         });
@@ -159,14 +163,14 @@ fn expand(
         // function has not, but that knows neither `Self` nor the type's parameters.
         let named = tabled && !static_desc::mentions_self(&quote!(#ty #checked #process_with));
         let check = (process_with.is_some() || checked.is_some()).then(|| {
-            let params = quote!(#ident: &mut #ty, __given: ::std::primitive::bool);
+            let params = code!([ty] __gql_value: &mut #ty, __given: ::std::primitive::bool);
             let body = quote! {
                 #process_with
                 #checked
                 ::std::option::Option::None
             };
             if named {
-                quote! {
+                code! {[params, crate_name, body]
                     .check({
                         fn __gql_check(#params) -> ::std::option::Option<#crate_name::resolver_utils::Refusal> {
                             #body
@@ -194,7 +198,7 @@ fn expand(
                 TypeKind::InputObject,
             );
 
-            schema_fields.push(quote! {
+            schema_fields.push(code! {[assertion, ty, crate_name]
                 #assertion
                 <#ty as  #crate_name::InputType>::create_type_info(registry);
                 if let #crate_name::registry::MetaType::InputObject { input_fields, .. } =
@@ -219,7 +223,7 @@ fn expand(
         let parts = (|| {
             let description = static_desc::doc_literal(&field.attrs).ok()?;
             let ty = if tabled {
-                static_desc::static_type(ty, Some(&self_type))?
+                static_desc::static_type(ty, Some(ident))?
             } else {
                 quote!(#ty)
             };
@@ -248,16 +252,16 @@ fn expand(
         let extra = extra.map(|extra| quote!(.extra(const { &#extra })));
         let default = value.default.as_ref().map(|default| {
             let text = default_text.unwrap_or_else(|| static_desc::opt_str(None));
-            if let Some(value) = plain_default(&field.default, ty) {
+            if let Some(value) = plain_default(&field.default, ty.parsed()) {
                 let text = value.to_string();
                 quote!(.is(#text, &#value))
             } else if named && !static_desc::mentions_self(default) {
-                quote!(.or(#text, {
+                code!([text, ty, default] .or(#text, {
                     fn __gql_default() -> #ty { #default }
                     __gql_default
                 }))
             } else {
-                quote!(.or(#text, || -> #ty { #default }))
+                code!([text, ty, default] .or(#text, || -> #ty { #default }))
             }
         });
         let options = quote!(#default #check #secret #extra);
@@ -318,7 +322,7 @@ fn expand(
 
     let read_object = quote!(#crate_name::resolver_utils::read_object(value));
     let read_object = match &object_args.validator {
-        Some(expr) => quote! {
+        Some(expr) => code! {[read_object, crate_name, expr]
             let object: Self = #read_object?;
             match #crate_name::CustomValidator::check(&#expr, &object) {
                 ::std::result::Result::Ok(()) => ::std::result::Result::Ok(object),
@@ -351,7 +355,7 @@ fn expand(
         && object_args.generics.params.is_empty()
         && !static_desc::mentions_self(&entries);
     let read = (mode == Mode::Full).then(|| {
-        quote! {
+        code! {[crate_name, read_object, lazily]
             #[inline]
             fn parse(mut value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
                 #crate_name::resolver_utils::from_read(Self::read_value(&mut value))
@@ -372,7 +376,7 @@ fn expand(
     let value_names = value_names.join("\0");
     let to_value_body = match mode {
         Mode::Full => quote!(#crate_name::resolver_utils::write_object(self)),
-        Mode::SchemaOnly => quote! {
+        Mode::SchemaOnly => code! {[crate_name, value_names; value_fields]
             #crate_name::resolver_utils::input_object_value(
                 #value_names,
                 &[ #(&self.#value_fields),* ],
@@ -398,7 +402,7 @@ fn expand(
     let fields = static_fields.map(|fields| {
         if mode == Mode::Full && !empty_description {
             let ty = if tabled { quote!(#ident) } else { quote!(Self) };
-            FieldTable::Other(quote! {
+            FieldTable::Other(code! {[crate_name, ty]
                 #crate_name::registry::InputFields::Read(
                     <#ty as #crate_name::resolver_utils::ReadFields>::FIELDS.entries()
                 )
@@ -409,7 +413,7 @@ fn expand(
     });
     let map = match &fields {
         Some(fields) => quote!(registry.described_inputs(const { #fields })),
-        None => quote!({
+        None => code!([crate_name; schema_fields] {
             let mut fields = #crate_name::hash::map();
             #(#schema_fields)*
             fields
@@ -417,7 +421,7 @@ fn expand(
     };
 
     let mut input_object_builder = Vec::new();
-    input_object_builder.push(quote!(.rust_typename(::std::any::type_name::<Self>())));
+    input_object_builder.push(code!([].rust_typename(::std::any::type_name::<Self>())));
     if let Some(desc) = desc {
         input_object_builder.push(quote!(.description(#desc)));
     }
@@ -428,10 +432,11 @@ fn expand(
         input_object_builder.push(quote!(.inaccessible(true)));
     }
     if !object_args.tags.is_empty() {
-        input_object_builder.push(quote!(.tags(::std::vec![ #(#tags),* ])));
+        input_object_builder.push(code!([; tags] .tags(::std::vec![ #(#tags),* ])));
     }
     if !object_args.directives.is_empty() {
-        input_object_builder.push(quote!(.directive_invocations(::std::vec![ #(#directives),* ])));
+        input_object_builder
+            .push(code!([; directives] .directive_invocations(::std::vec![ #(#directives),* ])));
     }
 
     let static_desc = fields.as_ref().filter(|_| tabled).and_then(|fields| {
@@ -443,9 +448,11 @@ fn expand(
         let (qualified, description) = (&desc.qualified, &desc.description);
         let more = desc.more_or(&crate_name, false);
         let allow = allow_unsafe(object_args.internal);
-        Some(quote! {
-            #crate_name::__read_object! { #allow #ident #qualified #description #entries #more }
-        })
+        Some(
+            code! {[crate_name, allow, ident, qualified, description, entries, more]
+                #crate_name::__read_object! { #allow #ident #qualified #description #entries #more }
+            },
+        )
     });
     if tabled && static_desc.is_none() {
         return Ok(None);
@@ -454,7 +461,7 @@ fn expand(
         return Ok(static_desc);
     }
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
-        quote! {
+        code! {[crate_name, gql_typename, map; input_object_builder]
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
                     #crate_name::registry::InputObjectBuilder::new(
@@ -468,14 +475,14 @@ fn expand(
         }
     });
 
-    let to_value = quote! {
+    let to_value = code! {[lazily, crate_name, to_value_body]
         #lazily
         fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
             #to_value_body
         }
     };
     let expanded = if object_args.concretes.is_empty() {
-        quote! {
+        code! {[table, impl_generics, crate_name, ident, ty_generics, where_clause, type_info, read, to_value]
             #table
 
             #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
@@ -509,14 +516,16 @@ fn expand(
         };
         if object_args.concretes.iter().any(has_table) {
             let where_clause = where_self(where_clause, Some(quote!(#crate_name::InputType)));
-            code.push(quote! {
-                impl #impl_generics #ident #ty_generics #where_clause {
-                    const __INTERNAL_INPUT_FIELDS: #crate_name::registry::InputFields = #fields;
-                }
-            });
+            code.push(
+                code! {[impl_generics, ident, ty_generics, where_clause, crate_name, fields]
+                    impl #impl_generics #ident #ty_generics #where_clause {
+                        const __INTERNAL_INPUT_FIELDS: #crate_name::registry::InputFields = #fields;
+                    }
+                },
+            );
         }
         let create = (!object_args.concretes.iter().all(has_table)).then(|| {
-            quote! {
+            code! {[crate_name, map; input_object_builder]
                 fn __internal_create_type_info_input_object(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| {
                         #crate_name::registry::InputObjectBuilder::new(
@@ -529,7 +538,7 @@ fn expand(
                 }
             }
         });
-        code.push(quote! {
+        code.push(code! {[table, impl_generics, ident, ty_generics, where_clause, create, crate_name, to_value_body]
             #table
 
             #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
@@ -559,14 +568,14 @@ fn expand(
                 .flatten();
             let name = quote!(::std::borrow::Cow::Borrowed(#gql_typename));
             let type_info = static_desc::type_info(&name, desc, || {
-                quote! {
+                code! {[crate_name, gql_typename]
                     fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         Self::__internal_create_type_info_input_object(registry, #gql_typename)
                     }
                 }
             });
 
-            let expanded = quote! {
+            let expanded = code! {[def_bounds, crate_name, concrete_type, type_info, read, lazily]
                 #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
                 impl #def_bounds #crate_name::InputType for #concrete_type {
                     type RawValueType = Self;

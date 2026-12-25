@@ -1,11 +1,11 @@
 use std::{borrow::Cow, fmt};
 
-use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
+use proc_macro2::{Group, Literal, TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::{
-    Attribute, Error, Expr, ExprLit, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit,
-    LitStr, Meta, Pat, PatIdent, PathArguments, Type, TypeGroup, TypeParamBound, TypeReference,
-    ext::IdentExt, parse_quote,
+    Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Pat,
+    PatIdent, PathArguments, Type, TypeGroup, TypeParamBound, TypeReference, ext::IdentExt,
+    parse_quote,
 };
 
 use crate::{
@@ -14,6 +14,8 @@ use crate::{
         TypeDirectiveLocation, Visible,
     },
     attrs::{self, FromMeta},
+    code::code,
+    item::{Doc, Docs},
     validators::Check,
 };
 
@@ -69,46 +71,33 @@ pub fn get_crate_path(crate_path: &Option<syn::Path>, internal: bool) -> syn::Pa
     }
 }
 
-pub fn get_rustdoc(attrs: &[Attribute]) -> GeneratorResult<Option<TokenStream>> {
+pub fn get_rustdoc(docs: &Docs) -> GeneratorResult<Option<TokenStream>> {
     let mut full_docs: Vec<TokenStream> = vec![];
     let mut combined_docs_literal = String::new();
-    for attr in attrs {
-        if let Meta::NameValue(nv) = &attr.meta
-            && nv.path.is_ident("doc")
-        {
-            match &nv.value {
-                Expr::Lit(ExprLit {
-                    lit: Lit::Str(doc), ..
-                }) => {
-                    let doc = doc.value();
-                    let doc_str = doc.trim();
+    for doc in &docs.0 {
+        match doc {
+            Doc::Text(text) => {
+                combined_docs_literal += "\n";
+                combined_docs_literal += text.trim();
+            }
+            Doc::Code(code) => {
+                if !combined_docs_literal.is_empty() {
                     combined_docs_literal += "\n";
-                    combined_docs_literal += doc_str;
+                    full_docs.push(combined_docs_literal.to_token_stream());
+                    combined_docs_literal.clear();
                 }
-                Expr::Macro(include_macro) => {
-                    if !combined_docs_literal.is_empty() {
-                        combined_docs_literal += "\n";
-                        let lit = LitStr::new(&combined_docs_literal, Span::call_site());
-                        full_docs.push(quote!( #lit ));
-                        combined_docs_literal.clear();
-                    }
-                    full_docs.push(quote!( #include_macro ));
-                }
-                _ => (),
+                full_docs.push(code.clone());
             }
         }
     }
-
     if !combined_docs_literal.is_empty() {
-        let lit = LitStr::new(&combined_docs_literal, Span::call_site());
-        full_docs.push(quote!( #lit ));
-        combined_docs_literal.clear();
+        full_docs.push(combined_docs_literal.to_token_stream());
     }
 
     Ok(if full_docs.is_empty() {
         None
     } else {
-        Some(quote!(::core::primitive::str::trim(
+        Some(code!([; full_docs] ::core::primitive::str::trim(
             ::std::concat!( #( #full_docs ),* )
         )))
     })
@@ -118,7 +107,7 @@ pub fn get_rustdoc(attrs: &[Attribute]) -> GeneratorResult<Option<TokenStream>> 
 pub fn some_text(value: Option<&dyn ToTokens>) -> TokenStream {
     match value {
         Some(value) => {
-            quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#value)))
+            code!([value] ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#value)))
         }
         None => quote!(::std::option::Option::None),
     }
@@ -133,8 +122,8 @@ pub fn texts(values: &[String]) -> Vec<TokenStream> {
 }
 
 /// The description of an item: its docs.
-pub fn description(attrs: &[Attribute]) -> GeneratorResult<TokenStream> {
-    let docs = get_rustdoc(attrs)?;
+pub fn description(docs: &Docs) -> GeneratorResult<TokenStream> {
+    let docs = get_rustdoc(docs)?;
     Ok(some_text(docs.as_ref().map(|docs| docs as &dyn ToTokens)))
 }
 
@@ -288,7 +277,7 @@ fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> 
     match lit {
         Lit::Str(value) =>{
             let value = value.value();
-            Ok(quote!({ ::std::borrow::ToOwned::to_owned(#value) }))
+            Ok(code!([value] { ::std::borrow::ToOwned::to_owned(#value) }))
         }
         Lit::Int(value) => {
             let number = value.base10_parse::<i128>()?;
@@ -304,12 +293,12 @@ fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> 
                     Ok(Literal::f64_unsuffixed(number as f64).into_token_stream())
                 }
                 // What the type is made from tells. It is `i32` if there is a choice.
-                _ => Ok(quote!({ ::std::convert::TryInto::try_into(#literal).unwrap_or_default() })),
+                _ => Ok(code!([literal] { ::std::convert::TryInto::try_into(#literal).unwrap_or_default() })),
             }
         }
         Lit::Float(value) => {
             let value = value.base10_parse::<f64>()?;
-            Ok(quote!({ ::std::convert::TryInto::try_into(#value).unwrap_or_default() }))
+            Ok(code!([value] { ::std::convert::TryInto::try_into(#value).unwrap_or_default() }))
         }
         Lit::Bool(value) => {
             let value = value.value;
@@ -345,7 +334,9 @@ pub fn generate_default(
             Ok(Some(match Text::of(ty) {
                 Some(Text {
                     is_optional: true, ..
-                }) => quote!(::std::option::Option::map(#value, ::std::string::String::from)),
+                }) => {
+                    code!([value] ::std::option::Option::map(#value, ::std::string::String::from))
+                }
                 Some(_) => quote!(::std::string::String::from(#value)),
                 None => value,
             }))
@@ -457,7 +448,7 @@ pub fn get_type_path_and_name(ty: &Type) -> GeneratorResult<(&Type, String)> {
 pub fn visible_fn(visible: &Option<Visible>) -> TokenStream {
     match visible {
         None | Some(Visible::None) => quote! { ::std::option::Option::None },
-        Some(Visible::HiddenAlways) => quote! { ::std::option::Option::Some(|_| false) },
+        Some(Visible::HiddenAlways) => code! {[] ::std::option::Option::Some(|_| false) },
         Some(Visible::FnName(name)) => {
             quote! { ::std::option::Option::Some(#name) }
         }
@@ -496,17 +487,19 @@ pub fn gen_complexity(
         let default = generate_default(&arg.default, &arg.default_with, ty)?;
         let ty = schema_type(ty);
         let default = match default {
-            Some(default) => quote!(::std::option::Option::Some(|| -> #ty { #default })),
+            Some(default) => {
+                code!([ty, default] ::std::option::Option::Some(|| -> #ty { #default }))
+            }
             None => quote!(::std::option::Option::None),
         };
         let name = arg.name.clone().unwrap_or_else(|| {
             rename_args.rename(ident.unraw().to_string(), RenameTarget::Argument)
         });
-        read_args.push(quote! {
+        read_args.push(code! {[ident, ty, name, default]
             let #ident: #ty = __ctx.param_value(__variables_definition, __field, #name, #default)?;
         });
     }
-    Ok(Some(quote! {
+    Ok(Some(code! {[complexity; read_args]
         ::std::option::Option::Some(|__ctx, __variables_definition, __field, child_complexity| {
             #(#read_args)*
             ::std::result::Result::Ok(#complexity)
@@ -522,10 +515,10 @@ pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> Tok
         Deprecation::Deprecated {
             reason: Some(reason),
         } => {
-            quote! { #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#reason)) } }
+            code! {[crate_name, reason] #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#reason)) } }
         }
         Deprecation::Deprecated { reason: None } => {
-            quote! { #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::None } }
+            code! {[crate_name] #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::None } }
         }
     }
 }
@@ -647,7 +640,7 @@ pub fn gen_directive_calls(
                 "Directive invocation expression format must be [<directive_path>::]<directive_name>::apply(<args>)",
             );
             let identifier = location.location_trait_identifier();
-            quote!({
+            code!([directive_path, crate_name, identifier, directive] {
                 <#directive_path as #crate_name::registry::location_traits::#identifier>::check();
                 <#directive_path as #crate_name::TypeDirective>::register(&#directive_path, registry);
                 registry.directive_call(#directive)
@@ -688,10 +681,25 @@ pub fn is_trait_object(ty: &Type) -> bool {
 pub fn refuse(check: Check, field: Option<&str>) -> TokenStream {
     let Check { result, complete } = check;
     let field = field.map(|name| quote!(.at_field(#name)));
-    quote! {
+    code! {[result, complete, field]
         if let ::std::result::Result::Err(error) = #result {
             __fields.refuse(error #complete #field);
             return ::std::option::Option::None;
         }
     }
+}
+
+/// The variable that an argument is read into, and what gives it its own name. Code of
+/// the user that looks at it may call a function of that name.
+pub fn while_checked<'a>(
+    ident: &'a Ident,
+    ty: &dyn ToTokens,
+    has_code: bool,
+) -> (std::borrow::Cow<'a, Ident>, Option<TokenStream>) {
+    if !has_code {
+        return (std::borrow::Cow::Borrowed(ident), None);
+    }
+    let read = Ident::new("__gql_value", proc_macro2::Span::call_site());
+    let named = quote!(let #ident: #ty = #read;);
+    (std::borrow::Cow::Owned(read), Some(named))
 }

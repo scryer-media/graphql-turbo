@@ -1,5 +1,6 @@
 //! Items that only compile if a type is what the generated code needs.
 
+use crate::code::code;
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -28,9 +29,9 @@ pub fn assert_kind(
         TypeKind::InterfaceMember => quote!(interface_member::<#ty, _>),
     };
     if generics.is_empty() {
-        quote!(const _: fn() = #crate_name::assertions::#assertion;)
+        code!([crate_name, assertion] const _: fn() = #crate_name::assertions::#assertion;)
     } else {
-        quote! {
+        code! {[generics, crate_name, assertion]
             const _: () = {
                 fn _assert<#generics>() {
                     #crate_name::assertions::#assertion();
@@ -48,7 +49,7 @@ pub fn assert_also_input(
     ty: &TokenStream,
     where_clause: &TokenStream,
 ) -> TokenStream {
-    quote! {
+    code! {[generics, where_clause, crate_name, ty]
         const _: () = {
             fn _assert #generics () #where_clause {
                 #crate_name::assertions::also_input::<#ty>();

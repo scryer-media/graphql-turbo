@@ -9,6 +9,7 @@ use crate::{
     Mode,
     args::{self, InterfaceField, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     assertion::{TypeKind, assert_kind},
+    code::code,
     entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
     static_desc,
@@ -118,7 +119,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
             }
         };
 
-        if let Type::Path(p) = ty {
+        if let Type::Path(p) = ty.parsed() {
             // This validates that the field type wasn't already used
             if !enum_items.insert(quote!(#p).to_string()) {
                 return Err(
@@ -133,7 +134,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
                 TypeKind::InterfaceMember,
             );
 
-            type_into_impls.push(quote! {
+            type_into_impls.push(code! {[assertion, impl_generics, p, ident, ty_generics, where_clause, enum_name]
                 #assertion
 
                 #[allow(clippy::all, clippy::pedantic)]
@@ -145,18 +146,18 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
             });
             enum_names.push(enum_name);
 
-            registry_types.push(quote! {
+            registry_types.push(code! {[p, crate_name, gql_typename]
                 <#p as #crate_name::OutputType>::create_type_info(registry);
                 registry.add_implements(<#p as #crate_name::OutputType>::type_name(), #gql_typename);
             });
 
             members.push(quote!(#p));
 
-            possible_types.push(quote! {
+            possible_types.push(code! {[p, crate_name]
                 possible_types.insert(<#p as #crate_name::OutputType>::type_name());
             });
 
-            views.push(quote! {
+            views.push(code! {[ident, enum_name, crate_name]
                 #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
             });
         } else {
@@ -246,12 +247,14 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
         }
 
         for enum_name in enum_names.iter().filter(|_| mode == Mode::Full) {
-            calls.push(quote! {
-                #ident::#enum_name(obj) => {
-                    #crate_name::__returned!(obj.#method_name(#(#use_params),*).await)
-                        .map(::std::convert::Into::into)
-                }
-            });
+            calls.push(
+                code! {[ident, enum_name, crate_name, method_name; use_params]
+                    #ident::#enum_name(obj) => {
+                        #crate_name::__returned!(obj.#method_name(#(#use_params),*).await)
+                            .map(::std::convert::Into::into)
+                    }
+                },
+            );
         }
 
         let oty = OutputType::parse(ty)?;
@@ -263,7 +266,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
 
         let returned = quote!(#crate_name::Result<#ty>);
         if mode == Mode::Full {
-            methods.push(quote! {
+            methods.push(code! {[method_name, returned; decl_params, calls]
                 #[allow(missing_docs)]
                 #[inline]
                 pub async fn #method_name<'ctx>(&self, #(#decl_params),*) -> #returned {
@@ -308,7 +311,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
     let field_count = schema_fields.len();
     // Without resolvers no value is made or looked at.
     let view = (mode == Mode::Full).then(|| {
-        quote! {
+        code! {[crate_name; views]
             fn view(&self) -> #crate_name::resolver_utils::View<'_> {
                 match self { #(#views),* }
             }
@@ -318,7 +321,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
         type_into_impls.clear();
     }
     let methods = (!methods.is_empty()).then(|| {
-        quote! {
+        code! {[impl_generics, ident, ty_generics, where_clause; methods]
             #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #ident #ty_generics #where_clause {
                 #(#methods)*
@@ -326,7 +329,7 @@ pub fn generate(interface_args: &args::Interface, mode: Mode) -> GeneratorResult
         }
     });
     let type_ref = static_desc::one_of_ref(&crate_name, &members);
-    let expanded = quote! {
+    let expanded = code! {[methods, impl_generics, crate_name, ident, ty_generics, where_clause, view, type_ref, gql_typename, desc, field_count, extends, visible, inaccessible; type_into_impls, registry_types, schema_fields, possible_types, tags, directives, requires_scopes]
         #(#type_into_impls)*
 
         #methods

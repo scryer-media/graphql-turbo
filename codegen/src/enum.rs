@@ -6,6 +6,7 @@ use syn::{Error, ext::IdentExt};
 use crate::{
     Mode,
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
+    code::code,
     entry::has_visible,
     static_desc,
     utils::{
@@ -112,7 +113,7 @@ fn expand(
                 Some(desc) => quote!(::std::option::Option::Some(#desc)),
                 None => quote!(::std::option::Option::None),
             };
-            schema_enum_items.push(quote! {
+            schema_enum_items.push(code! {[crate_name, gql_item_name, description, deprecation, visible, inaccessible; tags]
                 #crate_name::registry::EnumValueDef {
                     name: #gql_item_name,
                     description: #description,
@@ -124,7 +125,7 @@ fn expand(
             });
         }
         if !variant.directives.is_empty() {
-            schema_enum_directives.push(quote! {
+            schema_enum_directives.push(code! {[gql_item_name; directives]
                 enum_items[#gql_item_name].directive_invocations = ::std::vec![ #(#directives),* ];
             });
         }
@@ -133,33 +134,41 @@ fn expand(
     // The remote type is often one of the crates that resolvers alone need.
     let remote = enum_args.remote.as_ref().filter(|_| mode == Mode::Full);
     let remote_conversion = if let Some(remote_ty) = remote {
-        let local_to_remote_items = enum_items.iter().map(|item| {
-            quote! {
-                #ident::#item => #remote_ty::#item,
-            }
-        });
-        let remote_to_local_items = enum_items.iter().map(|item| {
-            quote! {
-                #remote_ty::#item => #ident::#item,
-            }
-        });
-        Some(quote! {
-            impl ::std::convert::From<#ident> for #remote_ty {
-                fn from(value: #ident) -> Self {
-                    match value {
-                        #(#local_to_remote_items)*
+        let local_to_remote_items = enum_items
+            .iter()
+            .map(|item| {
+                quote! {
+                    #ident::#item => #remote_ty::#item,
+                }
+            })
+            .collect::<Vec<_>>();
+        let remote_to_local_items = enum_items
+            .iter()
+            .map(|item| {
+                quote! {
+                    #remote_ty::#item => #ident::#item,
+                }
+            })
+            .collect::<Vec<_>>();
+        Some(
+            code! {[ident, remote_ty; local_to_remote_items, remote_to_local_items]
+                impl ::std::convert::From<#ident> for #remote_ty {
+                    fn from(value: #ident) -> Self {
+                        match value {
+                            #(#local_to_remote_items)*
+                        }
                     }
                 }
-            }
 
-            impl ::std::convert::From<#remote_ty> for #ident {
-                fn from(value: #remote_ty) -> Self {
-                    match value {
-                        #(#remote_to_local_items)*
+                impl ::std::convert::From<#remote_ty> for #ident {
+                    fn from(value: #remote_ty) -> Self {
+                        match value {
+                            #(#remote_to_local_items)*
+                        }
                     }
                 }
-            }
-        })
+            },
+        )
     } else {
         None
     };
@@ -173,12 +182,16 @@ fn expand(
     }
 
     let display = if enum_args.display {
-        let items = enum_items.iter().zip(&enum_names).map(|(item, name)| {
-            quote! {
-                #ident::#item => #name,
-            }
-        });
-        Some(quote! {
+        let items = enum_items
+            .iter()
+            .zip(&enum_names)
+            .map(|(item, name)| {
+                quote! {
+                    #ident::#item => #name,
+                }
+            })
+            .collect::<Vec<_>>();
+        Some(code! {[ident; items]
             impl ::std::fmt::Display for #ident {
                 fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                     f.write_str(match self {
@@ -211,11 +224,13 @@ fn expand(
             Mode::SchemaOnly => quote!(__schema_enum!),
             Mode::Full => quote!(__enum!),
         };
-        return Ok(Some(quote! {
-            #crate_name::#make { [#numbered] #table }
-            #remote_conversion
-            #display
-        }));
+        return Ok(Some(
+            code! {[crate_name, make, numbered, table, remote_conversion, display]
+                #crate_name::#make { [#numbered] #table }
+                #remote_conversion
+                #display
+            },
+        ));
     }
 
     let visible = visible_fn(&enum_args.visible);
@@ -226,7 +241,7 @@ fn expand(
     let mut enum_builder_calls = Vec::new();
     if has_desc {
         let desc = desc.as_ref().expect("checked desc");
-        enum_builder_calls.push(quote! {
+        enum_builder_calls.push(code! {[desc]
             .description(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc)))
         });
     }
@@ -237,16 +252,19 @@ fn expand(
         enum_builder_calls.push(quote!(.inaccessible(true)));
     }
     if has_tags {
-        enum_builder_calls.push(quote!(.tags(::std::vec![ #(#tags),* ])));
+        enum_builder_calls.push(code!([; tags] .tags(::std::vec![ #(#tags),* ])));
     }
-    enum_builder_calls.push(quote!(.rust_typename(::std::any::type_name::<Self>())));
+    enum_builder_calls.push(code!([].rust_typename(::std::any::type_name::<Self>())));
     if has_directives {
-        enum_builder_calls.push(quote!(.directive_invocations(::std::vec![ #(#directives),* ])));
+        enum_builder_calls
+            .push(code!([; directives] .directive_invocations(::std::vec![ #(#directives),* ])));
     }
     if has_requires_scopes {
-        enum_builder_calls.push(quote!(.requires_scopes(::std::vec![ #(#requires_scopes),* ])));
+        enum_builder_calls.push(
+            code!([; requires_scopes] .requires_scopes(::std::vec![ #(#requires_scopes),* ])),
+        );
     }
-    let type_info = quote! {
+    let type_info = code! {[gql_typename, crate_name; schema_enum_items, schema_enum_directives, enum_builder_calls]
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #gql_typename
             }
@@ -268,7 +286,7 @@ fn expand(
             }
     };
     // Both traits say the same.
-    let output_info = quote! {
+    let output_info = code! {[lazily, crate_name]
         #lazily
         fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
             <Self as #crate_name::InputType>::type_name()
@@ -282,13 +300,13 @@ fn expand(
 
     // Without numbers of their own, the variants count from 0 like the names.
     let name = if e.iter().any(|variant| variant.numbered) {
-        quote! {
+        code! {[ident; enum_items, enum_names]
             match self {
                 #(#ident::#enum_items => #enum_names,)*
             }
         }
     } else {
-        quote!(#crate_name::resolver_utils::enum_name(
+        code!([crate_name] #crate_name::resolver_utils::enum_name(
             <Self as #crate_name::resolver_utils::EnumType>::NAMES,
             self as ::std::primitive::usize,
         ))
@@ -298,7 +316,7 @@ fn expand(
         // The name is only needed for a default, and is found in the tables.
         Mode::SchemaOnly => (
             TokenStream::new(),
-            quote! {
+            code! {[lazily, crate_name]
                 #lazily
                 fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                     ::std::result::Result::Ok(#crate_name::resolver_utils::enum_value(*self))
@@ -308,17 +326,17 @@ fn expand(
             TokenStream::new(),
         ),
         Mode::Full => (
-            quote! {
+            code! {[name]
                 fn name(self) -> &'static ::std::primitive::str {
                     #name
                 }
             },
-            quote! {
+            code! {[crate_name]
                 #[doc(hidden)]
                 const READS: #crate_name::resolver_utils::Reads<Self> =
                     #crate_name::resolver_utils::Reads::enumeration();
             },
-            quote! {
+            code! {[lazily, crate_name]
                 #lazily
                 fn view(&self) -> #crate_name::resolver_utils::View<'_> {
                     #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(*self))
@@ -331,7 +349,7 @@ fn expand(
                     )
                 }
             },
-            quote! {
+            code! {[ident, crate_name, lazily]
                 impl ::std::convert::From<#ident> for #crate_name::Value {
                     #lazily
                     fn from(value: #ident) -> #crate_name::Value {
@@ -342,7 +360,7 @@ fn expand(
         ),
     };
 
-    let expanded = quote! {
+    let expanded = code! {[crate_name, ident, name, type_info, input, output_info, output, into_value, remote_conversion, display; enum_names, enum_items]
         #[allow(clippy::all, clippy::pedantic)]
         impl #crate_name::resolver_utils::EnumType for #ident {
             const NAMES: &'static [&'static ::std::primitive::str] = &[ #(#enum_names),* ];
@@ -423,7 +441,7 @@ fn enum_table(
                 ],
             ));
         }
-        Some(quote!(.described(&[ #(#entries),* ])))
+        Some(code!([; entries] .described(&[ #(#entries),* ])))
     };
     let inaccessible = enum_args.inaccessible;
     let parts = [

@@ -1,3 +1,4 @@
+use crate::code::code;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
 use syn::{Expr, Lit, Meta};
@@ -243,7 +244,7 @@ impl Validators {
                 (
                     "regex",
                     this.regex.as_ref().map(|pattern| {
-                        quote!({
+                        code!([crate_name, pattern] {
                             static PATTERN: #crate_name::validators::Pattern =
                                 #crate_name::validators::Pattern::new(#pattern);
                             &PATTERN
@@ -255,7 +256,7 @@ impl Validators {
 
         // Runs the checks of a list or a value that is not `null`.
         let of_value = |checks: &TokenStream| {
-            quote! {
+            code! {[raw_value, checks]
                 if let ::std::option::Option::Some(__raw_value) = #raw_value {
                     #checks
                 }
@@ -265,7 +266,7 @@ impl Validators {
             if !this.list {
                 return of_value(checks);
             }
-            quote! {
+            code! {[raw_value, raw_item, checks]
                 if let ::std::option::Option::Some(__list) = #raw_value {
                     for (__index, __item) in ::std::iter::Iterator::enumerate(
                         ::std::iter::IntoIterator::into_iter(__list),
@@ -285,7 +286,7 @@ impl Validators {
             codes.extend(of_elems(&of_elem));
         }
         for expr in &this.custom {
-            let check = quote!(#crate_name::CustomValidator::check(&(#expr), #custom_value));
+            let check = code!([crate_name, expr, custom_value] #crate_name::CustomValidator::check(&(#expr), #custom_value));
             codes.extend(of_elems(&on_check(check, this.list)));
         }
         codes

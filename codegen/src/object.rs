@@ -5,7 +5,9 @@ use syn::{Attribute, Error, ImplItem, ItemImpl, Type, ext::IdentExt};
 use crate::{
     Mode,
     args::{self, RenameTarget, Resolvability, TypeDirectiveLocation},
+    code::code,
     entry::Object,
+    item::Docs,
     output_type::OutputType,
     resolver::{Resolvers, add_derived, arg_name, output_type, refuse_unknown},
     schema_only, static_desc,
@@ -13,7 +15,7 @@ use crate::{
     utils::{
         GeneratorResult, Text, extract_input_args, gen_directive_calls, get_cfg_attrs,
         get_crate_path, get_rustdoc, get_type_path_and_name, is_trait_object, parse_graphql_attrs,
-        remove_graphql_attrs, some_text, type_name_of,
+        remove_graphql_attrs, some_text, type_name_of, while_checked,
     },
     validators::Check,
 };
@@ -109,12 +111,14 @@ pub fn generate(
                     let name = arg_name(ident, arg, object_args.rename_args);
 
                     if is_key {
-                        get_federation_key.push(quote! {
+                        get_federation_key.push(code! {[name, ty, crate_name]
                             (#name, <#ty as #crate_name::InputType>::create_type_info(registry))
                         });
                         key_names.push(name.clone());
                     }
-                    let ident = &ident.ident;
+                    let argument = &ident.ident;
+                    let has_code = arg.process_with.is_some() || arg.validator.is_some();
+                    let (ident, named) = while_checked(argument, ty, has_code);
                     let mutable = arg.process_with.is_some().then(|| quote!(mut));
                     let process = arg
                         .process_with
@@ -125,7 +129,7 @@ pub fn generate(
                         quote!(&#ident),
                         arg.secret,
                         &|Check { result, complete }| {
-                            quote! {
+                            code! {[result, crate_name, complete]
                                 if let ::std::result::Result::Err(err) = #result {
                                     return ::std::option::Option::Some(
                                         #crate_name::resolver_utils::Call::fail(
@@ -140,16 +144,18 @@ pub fn generate(
                     let hide = arg.secret.then(|| quote!(err.hide_value();));
                     if let Some(pattern) = crate::validators::pattern(&arg.validator) {
                         let method = method.sig.ident.unraw().to_string();
-                        create_entity_types.push(quote! {
-                            registry.check_entity_pattern(
-                                &<#entity_type as #crate_name::OutputType>::type_name(),
-                                #method,
-                                #name,
-                                #pattern,
-                            );
-                        });
+                        create_entity_types.push(
+                            code! {[entity_type, crate_name, method, name, pattern]
+                                registry.check_entity_pattern(
+                                    &<#entity_type as #crate_name::OutputType>::type_name(),
+                                    #method,
+                                    #name,
+                                    #pattern,
+                                );
+                            },
+                        );
                     }
-                    getters.push(quote! {
+                    getters.push(code! {[mutable, ident, ty, crate_name, name, mutable_err, hide, process, validators, named]
                         let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(params, #name, ctx) {
                             ::std::result::Result::Ok(value) => value,
                             ::std::result::Result::Err(#mutable_err err) => {
@@ -159,16 +165,17 @@ pub fn generate(
                         };
                         #process
                         #validators
+                        #named
                     });
-                    use_keys.push(ident);
+                    use_keys.push(argument);
                 }
 
-                add_keys.push(quote! {
+                add_keys.push(code! {[entity_type, crate_name; get_federation_key]
                     let keys = [ #(#get_federation_key),* ];
                     registry.add_entity_keys(&<#entity_type as #crate_name::OutputType>::type_name(), &keys);
                 });
                 create_entity_types.push(
-                    quote! { <#entity_type as #crate_name::OutputType>::create_type_info(registry); },
+                    code! {[entity_type, crate_name] <#entity_type as #crate_name::OutputType>::create_type_info(registry); },
                 );
 
                 let field_ident = &method.sig.ident;
@@ -181,13 +188,13 @@ pub fn generate(
                 }
                 .guarded_call(
                     &crate_name,
-                    quote!(self.#field_ident(ctx, #(#use_keys),*)),
+                    code!([field_ident; use_keys] self.#field_ident(ctx, #(#use_keys),*)),
                     method_args.guard.as_ref().or(object_args.guard.as_ref()),
                 );
 
                 find_entities.push((
                     args.len(),
-                    quote! {
+                    code! {[entity_type, crate_name, call; cfg_attrs, key_names, getters]
                         #(#cfg_attrs)*
                         if typename == <#entity_type as #crate_name::OutputType>::type_name() {
                             if #crate_name::resolver_utils::has_keys(params, &[ #(#key_names),* ]) {
@@ -248,7 +255,7 @@ pub fn generate(
     let find_entity = if find_entities.is_empty() {
         quote!()
     } else {
-        quote! {
+        code! {[crate_name; find_entities_iter]
             fn find_entity<'__gql>(
                 &'__gql self,
                 ctx: &'__gql #crate_name::Context<'__gql>,
@@ -263,7 +270,7 @@ pub fn generate(
 
     let name = object_name(&crate_name, object_args.name_type, &type_name);
     let static_desc = resolvers.entries.as_ref().and_then(|entries| {
-        let description = static_desc::doc_literal(&item_impl.attrs).ok()?;
+        let description = static_desc::doc_literal(&Docs::of(&item_impl.attrs)).ok()?;
         static_desc::object(
             &crate_name,
             [&self_name, &type_name],
@@ -295,7 +302,7 @@ pub fn generate(
     let shims = table.shims(quote!(impl #impl_generics #self_ty), quote!(#where_clause));
     let type_ref = static_desc::object_ref(&crate_name);
     let type_info = static_desc::type_info(&gql_typename, static_desc, || {
-        quote! {
+        code! {[type_ref, crate_name, gql_typename, field_count, object_builder; schema_fields, create_entity_types, add_keys]
             #type_ref
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
@@ -332,7 +339,7 @@ pub fn generate(
             methods: find_entity,
         }
         .generate(&table);
-        quote! {
+        code! {[shims, impls, impl_generics, crate_name, self_ty, where_clause, type_info]
             #[doc(hidden)]
             #[allow(non_upper_case_globals, unused_attributes, unused_qualifications)]
             const _: () = {
@@ -349,7 +356,7 @@ pub fn generate(
     } else {
         let mut codes = Vec::new();
 
-        codes.push(quote! {
+        codes.push(code! {[shims, impl_generics, self_ty, where_clause, crate_name, field_count, object_builder; schema_fields, create_entity_types, add_keys]
             #[doc(hidden)]
             #[allow(non_upper_case_globals, unused_attributes, unused_qualifications)]
             const _: () = {
@@ -410,7 +417,7 @@ pub fn generate(
                 methods: find_entity.clone(),
             }
             .generate(&table);
-            codes.push(quote! {
+            codes.push(code! {[impls, def_bounds, crate_name, concrete_type, type_ref, gql_typename]
                 #impls
 
                 impl #def_bounds #crate_name::OutputType for #concrete_type {
@@ -443,5 +450,5 @@ fn description(
             &quote!(<Self as #crate_name::Description>::description()),
         ))));
     }
-    Ok(get_rustdoc(attrs)?.map(|docs| some_text(Some(&docs))))
+    Ok(get_rustdoc(&Docs::of(attrs))?.map(|docs| some_text(Some(&docs))))
 }
