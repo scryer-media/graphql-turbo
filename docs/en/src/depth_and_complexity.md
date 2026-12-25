@@ -97,6 +97,14 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .finish().unwrap();
 ```
 
+## Limits that are always there
+
+Some limits have a default, because a short query can ask for a lot without them:
+
+| Method | Default | Error code | Counts |
+|---|---|---|---|
+| `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation. A fragment counts each time it is spread. |
+
 ## Custom Complexity Calculation
 
 There are two ways to customize the complexity for non-list type and list type fields.

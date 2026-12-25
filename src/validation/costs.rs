@@ -5,7 +5,7 @@
 //! every fragment on the way, so to go every way takes exponential time.
 
 use crate::{
-    CacheControl, ErrorCode, Positioned, ServerError, ServerResult,
+    CacheControl, ErrorCode, Pos, Positioned, ServerError, ServerResult,
     hash::HashMap,
     parser::types::{
         Field, FragmentDefinition, OperationDefinition, Selection, SelectionSet, TypeCondition,
@@ -17,12 +17,18 @@ use crate::{
     },
 };
 
+/// How many selections an operation has at most with its fragments written out,
+/// unless the schema says otherwise. How a field is resolved is worked out for each
+/// place it is asked for in, so this bounds the time and the memory of that.
+const MAX_SELECTIONS: usize = 250_000;
+
 /// The limits of a schema.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Limits {
     pub(crate) errors: usize,
     pub(crate) comparisons: usize,
     pub(crate) recursive_depth: usize,
+    pub(crate) selections: usize,
     pub(crate) directives: Option<usize>,
     pub(crate) aliases: Option<usize>,
     pub(crate) complexity: Option<usize>,
@@ -35,6 +41,7 @@ impl Default for Limits {
             errors: MAX_ERRORS,
             comparisons: MAX_COMPARISONS,
             recursive_depth: 32,
+            selections: MAX_SELECTIONS,
             directives: None,
             aliases: None,
             complexity: None,
@@ -94,6 +101,7 @@ pub(super) fn calculate<'a>(
         limits,
         fragments: HashMap::default(),
         aliases: 0,
+        selections: 0,
         refused_directives: None,
         refused_aliases: None,
         cache_control: CacheControl::default(),
@@ -142,6 +150,7 @@ struct Measure {
     /// How many selection sets are in each other below this one.
     levels: usize,
     aliases: usize,
+    selections: usize,
     complexity: usize,
     /// How many fields are in each other.
     depth: usize,
@@ -157,6 +166,8 @@ struct Walk<'a, 'w> {
     fragments: HashMap<FragmentKey, Measure>,
     /// How many aliases there are so far.
     aliases: usize,
+    /// How many selections there are so far.
+    selections: usize,
     refused_directives: Option<ServerError>,
     refused_aliases: Option<ServerError>,
     /// The lowest max age, and the scope, that were met.
@@ -187,12 +198,14 @@ impl<'a> Walk<'a, '_> {
         self.cache_object(place);
 
         let aliases_before = self.aliases;
+        let selections_before = self.selections;
         let mut sum = Measure::default();
         for selection in &selection_set.node.items {
             #[cfg(test)]
             {
                 self.visited += 1;
             }
+            self.count_selections(1, selection.pos)?;
             let measure = match &selection.node {
                 Selection::Field(field) => self.field(field, place, level)?,
                 Selection::InlineFragment(fragment) => {
@@ -208,7 +221,9 @@ impl<'a> Walk<'a, '_> {
                 }
                 Selection::FragmentSpread(spread) => {
                     match self.ctx.fragment(&spread.node.fragment_name.node) {
-                        Some(fragment) => self.fragment(&fragment.node, place, level)?,
+                        Some(fragment) => {
+                            self.fragment(&fragment.node, place, level, spread.pos)?
+                        }
                         None => continue,
                     }
                 }
@@ -235,6 +250,7 @@ impl<'a> Walk<'a, '_> {
             }
         }
         sum.aliases = self.aliases - aliases_before;
+        sum.selections = self.selections - selections_before;
         Ok(sum)
     }
 
@@ -243,6 +259,7 @@ impl<'a> Walk<'a, '_> {
         fragment: &'a FragmentDefinition,
         place: Place<'a>,
         level: usize,
+        pos: Pos,
     ) -> ServerResult<Measure> {
         let place = self.narrow(place, &fragment.type_condition.node);
         let key = (
@@ -256,6 +273,7 @@ impl<'a> Walk<'a, '_> {
                 && self.refused_aliases.is_none();
             // If it does not fit here, it is gone into for where that is.
             if level + measure.levels <= self.limits.recursive_depth && !is_refused {
+                self.count_selections(measure.selections, pos)?;
                 self.aliases = aliases;
                 return Ok(measure);
             }
@@ -265,6 +283,20 @@ impl<'a> Walk<'a, '_> {
         measure.levels += 1;
         self.fragments.insert(key, measure);
         Ok(measure)
+    }
+
+    fn count_selections(&mut self, more: usize, pos: Pos) -> ServerResult<()> {
+        self.selections = self.selections.saturating_add(more);
+        let limit = self.limits.selections;
+        if self.selections <= limit {
+            return Ok(());
+        }
+        Err(ServerError::coded(
+            ErrorCode::TooManySelections,
+            format!("The query has more than `{limit}` selections with its fragments written out"),
+            Some(pos),
+        )
+        .with_limit(limit, None))
     }
 
     fn field(
@@ -314,11 +346,11 @@ impl<'a> Walk<'a, '_> {
 
         let mut measure = Measure::default();
         if has_selections {
-            let place = Place {
+            let inside = Place {
                 ty,
                 is_entity: ty.is_some_and(is_entity_union),
             };
-            measure = self.selection_set(&node.selection_set, place, level + 1)?;
+            measure = self.selection_set(&node.selection_set, inside, level + 1)?;
             measure.levels += 1;
         }
         if is_typename {
@@ -418,7 +450,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        EmptyMutation, Object, Pos, Schema, SimpleObject, Subscription,
+        EmptyMutation, Object, Schema, SimpleObject, Subscription,
         document_cache::selected_operation, parser::parse_query, validation::MAX_ERRORS,
     };
 
@@ -526,6 +558,7 @@ mod tests {
         errors: MAX_ERRORS,
         comparisons: usize::MAX,
         recursive_depth: 1000,
+        selections: usize::MAX,
         directives: None,
         aliases: None,
         complexity: None,
@@ -717,13 +750,12 @@ mod tests {
     #[test]
     fn a_selection_is_visited_once_for_all_limits() {
         let limits = Limits {
-            errors: MAX_ERRORS,
-            comparisons: usize::MAX,
-            recursive_depth: 32,
             directives: Some(1),
             aliases: Some(1 << 9),
             complexity: Some(1 << 10),
             depth: Some(2),
+            recursive_depth: 32,
+            ..NO_LIMITS
         };
         let costs = costs_in_time(doubling(10, "x: a @skip(if: false)"), limits).unwrap();
         assert_eq!(costs.result.complexity, 1 << 10);

@@ -910,6 +910,8 @@ axum 的 `DefaultBodyLimit` 对处理函数和提取器不起作用。如果你�
 
 `limit_depth`、`limit_complexity`、`limit_recursive_depth`、`limit_directives` 和 `limit_aliases` 只计算要执行的操作及其片段，文档中的其它操作不计算在内。这些限制最先检查，所以超过限制的请求只有这一个错误。关于限制的错误在扩展中带有 `limit`。
 
+有些限制现在带有默认值，见[查询的深度和复杂度](depth_and_complexity.md#始终存在的限制)。
+
 ### Cache-Control
 
 只有每个需要最大时间的字段都有最大时间，响应才可以缓存。返回对象、接口或联合的字段需要它，根对象中返回标量或枚举的字段也需要它。它可以来自字段本身，也可以来自类型。

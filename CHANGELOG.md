@@ -952,6 +952,10 @@ follows the specification now:
   schema builders, 1,000,000 by default, is for documents that merge ever new
   combinations of selections. The error has the code
   `ErrorCode::TooManyFieldComparisons` and the `limit`.
+- An operation has at most 250,000 selections with its fragments written out, and
+  one with more is refused with the code `ErrorCode::TooManySelections`. How a
+  field is resolved is worked out for each place it is asked for in, so 16 KB of
+  fragments took 118 MiB. `limit_selections` of the schema builders changes it.
 - The arguments of a document in the cache are only checked again if a variable is
   part of the literal of a scalar.
 - Null for a nullable variable is an error of the field if it does not fit the

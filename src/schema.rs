@@ -268,6 +268,18 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
         self
     }
 
+    /// Set how many selections an operation may have with its fragments written
+    /// out. (default: 250,000)
+    ///
+    /// A fragment counts each time it is spread, so a short query can have a lot
+    /// of them. One with more is refused with the code
+    /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections).
+    #[must_use]
+    pub fn limit_selections(mut self, max_selections: usize) -> Self {
+        self.parts.checks.limits.selections = max_selections;
+        self
+    }
+
     /// Set the maximum number of validation errors in a response. (default: 100)
     ///
     /// The validation stops at the next one, and an error with the code

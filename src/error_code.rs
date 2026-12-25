@@ -129,6 +129,9 @@ error_codes! {
     /// The selection sets are nested deeper than `limit_recursive_depth`
     /// allows. The extensions have the `limit`.
     RecursionLimitExceeded = "RECURSION_LIMIT_EXCEEDED",
+    /// An operation has more selections, with its fragments written out, than
+    /// `limit_selections` allows. The extensions have the `limit`.
+    TooManySelections = "TOO_MANY_SELECTIONS",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.
     AliasLimitExceeded = "ALIAS_LIMIT_EXCEEDED",
@@ -251,6 +254,7 @@ impl ErrorCode {
             | Self::QueryTooDeep
             | Self::QueryTooComplex
             | Self::RecursionLimitExceeded
+            | Self::TooManySelections
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded
             | Self::BatchTooLarge

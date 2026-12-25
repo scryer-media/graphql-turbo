@@ -910,6 +910,8 @@ With the protocol `graphql-transport-ws`:
 
 `limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. An error about a limit has the `limit` in its extensions.
 
+Some limits have a default now, see [Query complexity and depth](depth_and_complexity.md#limits-that-are-always-there).
+
 ### Cache-Control
 
 A response is cacheable if every field that needs a max age has one. A field needs one if it returns an object, an interface or a union, or if it is a field of a root object that returns a scalar or an enum. It is that of the field, or that of the type.
