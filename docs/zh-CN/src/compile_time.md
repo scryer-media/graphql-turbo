@@ -116,6 +116,21 @@ crate 文档的 "Writing the schema to a file" 一节有示例。
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code, unused_imports))]
 ```
 
+## 从零开始的构建
+
+下表是构建本库及其全部依赖的开销，与 `async-graphql` 8.0.0-rc.5 对比，使用 rustc 1.97.1 在 Apple M5 Max 上进行调试构建。
+crate 数以 `cargo tree` 的列表为准：
+
+| 依赖                                                   | crate 数 | rustc 运行次数 | 十亿条指令 |
+|--------------------------------------------------------|---------:|---------------:|-----------:|
+| `async-graphql`，默认特性                              |      103 |            127 |      411.2 |
+| `graphql-turbo`，默认特性                              |       35 |             43 |      162.9 |
+| `async-graphql` 和 `async-graphql-axum`，用于服务器    |      150 |            186 |      539.9 |
+| `graphql-turbo` 和 `graphql-turbo-axum`，用于服务器    |       91 |            110 |      309.1 |
+
+两者的默认特性并不相同：`async-graphql` 的默认特性还包括动态 Schema、GraphiQL 和上传。两个服务器的功能相同：`chrono` 日期、
+DataLoader、`tokio`、上传到文件以及 WebSocket。
+
 ## 不要优化宏
 
 Cargo 可以只优化宏以及构建宏所需的 crate，而程序本身保持不变：
