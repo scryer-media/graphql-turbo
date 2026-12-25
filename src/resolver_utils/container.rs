@@ -152,6 +152,9 @@ pub struct ObjectTable {
     pub held: &'static [&'static str],
     /// The fields [`ContainerType::call`] knows.
     pub calls: &'static [&'static str],
+    /// How many of these, from the first one, have a resolver that returns
+    /// without waiting.
+    pub now: u16,
     /// The fields [`ContainerType::batch`] knows.
     pub batches: &'static [&'static str],
     /// The slots of the fields with a guard, and whether the field is `null`
@@ -180,6 +183,7 @@ impl ObjectTable {
         serial: false,
         held: &[],
         calls: &[],
+        now: 0,
         batches: &[],
         guards: &[],
         parts: 0,
@@ -220,7 +224,12 @@ impl ObjectTable {
             return Some((Found::Held, slot));
         }
         if let Some(slot) = slot(self.calls) {
-            return Some((Found::Call, self.held.len() + slot));
+            let found = if slot < usize::from(self.now) {
+                Found::Quick
+            } else {
+                Found::Call
+            };
+            return Some((found, self.held.len() + slot));
         }
         slot(self.batches).map(|slot| (Found::Batch, self.held.len() + self.calls.len() + slot))
     }
@@ -237,6 +246,8 @@ impl ObjectTable {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Found {
     Held,
+    /// By a call that returns without waiting.
+    Quick,
     Call,
     Batch,
 }
@@ -311,13 +322,23 @@ fn locate_in(
 
 /// The part of an object that a planned field is in. `None` if this object is
 /// not like the one the plan was made with.
+#[inline]
 pub(super) fn part_of<'a>(
-    mut object: &'a dyn ContainerType,
+    object: &'a dyn ContainerType,
     planned: &PlannedField,
 ) -> Option<&'a dyn ContainerType> {
     if planned.parts.is_empty() {
-        return Some(object);
+        Some(object)
+    } else {
+        inner_part(object, planned)
     }
+}
+
+#[inline(never)]
+fn inner_part<'a>(
+    mut object: &'a dyn ContainerType,
+    planned: &PlannedField,
+) -> Option<&'a dyn ContainerType> {
     for part in &planned.parts {
         object = object.part(*part).into_object().ok()??;
     }
@@ -392,7 +413,7 @@ async fn run_field<'a>(
         (Source::Now(slot) | Source::Nested(slot) | Source::Held(slot), Some(part)) => {
             run_slot(part, Found::Held, slot, planned.guard, ctx, ty).await
         }
-        (Source::Call(slot), Some(part)) => {
+        (Source::Quick(slot) | Source::Call(slot), Some(part)) => {
             run_slot(part, Found::Call, slot, planned.guard, ctx, ty).await
         }
         (Source::Batch(slot) | Source::BatchOfOne(slot), Some(part)) => {
@@ -419,7 +440,7 @@ async fn run_slot<'a>(
     }
     let returned = match found {
         Found::Held => Returned::view(object.held(slot)),
-        Found::Call => object.call(slot, ctx).wait(ctx).await?,
+        Found::Quick | Found::Call => object.call(slot, ctx).wait(ctx).await?,
         Found::Batch => {
             let values = object.batch(slot, &[], ctx).wait(ctx).await?;
             return resolve_view(
@@ -435,7 +456,7 @@ async fn run_slot<'a>(
 }
 
 /// Resolves what a resolver returned.
-async fn finish(
+pub(super) async fn finish(
     returned: Returned<'_>,
     ctx: &Context<'_>,
     ty: Option<&str>,

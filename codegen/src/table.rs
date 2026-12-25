@@ -7,7 +7,7 @@
 
 use proc_macro2::{Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident, quote};
-use syn::{Attribute, Expr, Ident, Meta, PatIdent, Type, ext::IdentExt};
+use syn::{Attribute, Expr, Ident, ImplItemFn, Meta, PatIdent, Type, ext::IdentExt};
 
 use crate::{utils::GeneratorResult, validators::Validators};
 
@@ -151,11 +151,15 @@ pub struct Table {
     crate_name: syn::Path,
     held: Vec<Slot>,
     calls: Vec<Slot>,
+    /// How many of `calls` do not wait. They come first.
+    now: usize,
     batches: Vec<Slot>,
     parts: Vec<TokenStream>,
     flattened: Vec<(Vec<Attribute>, TokenStream)>,
     /// Methods the slots call, for an `impl` of the type itself.
     shims: Vec<TokenStream>,
+    /// Methods of the user that a slot calls something else for.
+    outer: Vec<ImplItemFn>,
 }
 
 impl Table {
@@ -164,10 +168,12 @@ impl Table {
             crate_name: crate_name.clone(),
             held: Vec::new(),
             calls: Vec::new(),
+            now: 0,
             batches: Vec::new(),
             parts: Vec::new(),
             flattened: Vec::new(),
             shims: Vec::new(),
+            outer: Vec::new(),
         }
     }
 
@@ -208,13 +214,25 @@ impl Table {
         let crate_name = &self.crate_name;
         let body = quote!(#crate_name::resolver_utils::now(#value));
         let guard = self.guard(guard, &[])?;
-        self.calls.push(Slot {
-            cfg: Vec::new(),
-            name,
-            body,
-            guard,
-        });
+        self.add_call(
+            false,
+            Slot {
+                cfg: Vec::new(),
+                name,
+                body,
+                guard,
+            },
+        );
         Ok(())
+    }
+
+    fn add_call(&mut self, waits: bool, slot: Slot) {
+        if waits {
+            self.calls.push(slot);
+        } else {
+            self.calls.insert(self.now, slot);
+            self.now += 1;
+        }
     }
 
     /// Adds a field with a resolver.
@@ -243,12 +261,16 @@ impl Table {
             });
             quote!(self.#shim(ctx))
         };
-        self.calls.push(Slot {
-            cfg: method.cfg,
-            name,
-            body,
-            guard,
-        });
+        let waits = method.is_async;
+        self.add_call(
+            waits,
+            Slot {
+                cfg: method.cfg,
+                name,
+                body,
+                guard,
+            },
+        );
         Ok(())
     }
 
@@ -392,6 +414,7 @@ impl Table {
             sets.push(quote!(guards: &[ #(#guards),* ]));
         }
         for (key, count) in [
+            (quote!(now), self.now),
             (quote!(parts), self.parts.len()),
             (quote!(flattened), self.flattened.len()),
         ] {
@@ -552,19 +575,32 @@ impl Table {
             .collect()
     }
 
+    /// Keeps the method the user wrote, whose code is in another one now.
+    pub fn keep(&mut self, method: ImplItemFn) {
+        self.outer.push(method);
+    }
+
     /// The methods the slots call, in an `impl` with this header.
     pub fn shims(&self, header: TokenStream, where_clause: TokenStream) -> TokenStream {
-        if self.shims.is_empty() {
-            return TokenStream::new();
-        }
-        let shims = &self.shims;
-        quote! {
-            #[doc(hidden)]
-            #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
-            #header #where_clause {
-                #(#shims)*
+        let (shims, outer) = (&self.shims, &self.outer);
+        let shims = (!shims.is_empty()).then(|| {
+            quote! {
+                #[doc(hidden)]
+                #[allow(clippy::all, clippy::pedantic, non_snake_case, unused_mut)]
+                #header #where_clause {
+                    #(#shims)*
+                }
             }
-        }
+        });
+        let outer = (!outer.is_empty()).then(|| {
+            quote! {
+                #[allow(dead_code, clippy::all, clippy::pedantic)]
+                #header #where_clause {
+                    #(#outer)*
+                }
+            }
+        });
+        quote!(#shims #outer)
     }
 }
 

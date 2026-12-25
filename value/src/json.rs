@@ -235,17 +235,30 @@ pub fn write_str(out: &mut Vec<u8>, value: &str) {
     escape::write_string(out, value);
 }
 
+/// Appends a number. Most have few digits, and a copy of a length known here
+/// takes a fraction of what a copy of any length does.
+#[inline]
+fn write_digits(out: &mut Vec<u8>, digits: &[u8]) {
+    match *digits {
+        [a] => out.push(a),
+        [a, b] => out.extend_from_slice(&[a, b]),
+        [a, b, c] => out.extend_from_slice(&[a, b, c]),
+        [a, b, c, d] => out.extend_from_slice(&[a, b, c, d]),
+        _ => out.extend_from_slice(digits),
+    }
+}
+
 /// Writes an integer.
 #[doc(hidden)]
 pub fn write_int(out: &mut Vec<u8>, value: impl itoa::Integer) {
-    out.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
+    write_digits(out, itoa::Buffer::new().format(value).as_bytes());
 }
 
 /// Writes a float, or `null` if it is not finite.
 #[doc(hidden)]
 pub fn write_float(out: &mut Vec<u8>, value: f64) {
     if value.is_finite() {
-        out.extend_from_slice(zmij::Buffer::new().format_finite(value).as_bytes());
+        write_digits(out, zmij::Buffer::new().format_finite(value).as_bytes());
     } else {
         out.extend_from_slice(b"null");
     }

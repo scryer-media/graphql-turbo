@@ -9,6 +9,8 @@ use std::{
     },
 };
 
+use graphql_turbo_value::Key;
+
 use super::Field;
 use crate::Positioned;
 
@@ -47,9 +49,14 @@ pub struct Plan {
     pub plain: usize,
     /// Whether one of the fields is a [`Source::Batch`].
     pub batches: bool,
+    /// Whether one of the fields is a [`Source::Quick`].
+    pub quick: bool,
     /// Whether an object inside one of these had to wait. Turns true for good
     /// when one had to, since the next one is likely the same.
     pub nested_waits: AtomicBool,
+    /// Whether a resolver had to wait for something. Turns true for good, like
+    /// the one before.
+    pub waits: AtomicBool,
 }
 
 /// One field of a [`Plan`].
@@ -58,7 +65,7 @@ pub struct PlannedField {
     /// selected in.
     pub field: Positioned<Field>,
     /// The JSON before its value: a comma and the key.
-    pub key: Box<str>,
+    pub key: Key,
     /// How to get its value.
     pub source: Source,
     /// Which part of the object has the field, when it is in one: the number of
@@ -95,6 +102,9 @@ pub enum Source {
     /// The object holds it, but there is something to do first: ask a guard, or
     /// run a directive.
     Held(u16),
+    /// It has a resolver that returns without waiting, and there is nothing in
+    /// what it returns that could: no selections, no guard, no directives.
+    Quick(u16),
     /// It has a resolver.
     Call(u16),
     /// It has a resolver that takes many objects at once.
@@ -114,6 +124,20 @@ impl Plans {
         Self {
             route,
             first: OnceLock::new(),
+        }
+    }
+
+    /// The plan made for a table, if the table says which type it is of.
+    #[inline]
+    #[must_use]
+    pub fn of_table(&self, table: usize) -> Option<&Plan> {
+        let mut slot = &self.first;
+        loop {
+            let node = slot.get()?;
+            if node.plan.table == table {
+                return Some(&node.plan);
+            }
+            slot = &node.next;
         }
     }
 
@@ -181,7 +205,9 @@ mod tests {
             slots: 0,
             plain: 0,
             batches: false,
+            quick: false,
             nested_waits: AtomicBool::new(false),
+            waits: AtomicBool::new(false),
         })
     }
 

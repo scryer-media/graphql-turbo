@@ -18,6 +18,7 @@ mod escape;
 mod extensions;
 #[cfg(feature = "json")]
 pub mod json;
+mod key;
 mod macros;
 mod number;
 #[cfg(feature = "json")]
@@ -41,6 +42,8 @@ pub use extensions::Extensions;
 #[doc(hidden)]
 pub use indexmap;
 use indexmap::IndexMap;
+#[doc(hidden)]
+pub use key::Key;
 pub use number::{Number, ParseNumberError};
 #[cfg(feature = "json")]
 #[doc(hidden)]

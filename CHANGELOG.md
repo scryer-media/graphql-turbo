@@ -63,6 +63,11 @@ Changes made to that work since are listed in the sections below.
   too, with a few lines for each field, and the messages of a subscription are
   answered there. A crate with a large schema compiles less than
   half of the LLVM IR it did.
+- A resolver that is an `async fn` but never waits, as most are, is compiled as a
+  plain function: its body goes into a hidden method that the library calls, and
+  the method itself calls that one. Code that calls the method sees no
+  difference. A body that uses a macro which may wait for something, or a method
+  with an attribute that may change it, such as `#[instrument]`, stays as it is.
 - The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
   `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
   are gone.
@@ -96,6 +101,13 @@ What a crate that implements the traits of the library itself has to change:
 - `SubscriptionType::create_field_stream` is replaced by `subscribe`, which only
   calls the resolver. The library makes the responses.
 - `resolver_utils::EnumType` has a `name`, and `enum_name_of` is removed.
+
+### Speed
+
+- Fields whose resolvers do not wait, and fields without a resolver, are written
+  one after another straight into the answer of the object they are in. No future
+  is made for them, and a query plan says for each which function to call. An
+  object with a field that waits keeps a place for it and writes the rest.
 
 ### Memory
 

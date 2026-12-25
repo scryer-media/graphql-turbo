@@ -18,11 +18,11 @@ use crate::{
     resolver_utils::{
         WriteScope,
         container::{ContainerType, Way, part_of, resolve_field},
-        fields::{begin_field, note_size, write_held},
+        fields::{begin_field, note_size, write_held, write_quick},
         list::Items,
         output::{Kind, View},
         turns::Turns,
-        value::{BoxValue, resolve_view, write_view},
+        value::{BoxValue, Wrote, resolve_view, write_view},
     },
 };
 
@@ -117,7 +117,7 @@ fn resolve_rows<'a>(views: Vec<View<'a>>, place: Place<'a>) -> BoxColumn<'a> {
             && objects
                 .iter()
                 .all(|object| object.table().address() == first.table().address())
-            && selects_batch(*first, place.scope(), place.base.item)
+            && selects_batch(*first, &place.scope(), place.base.item)
         {
             return resolve_objects(&objects, rows, &place).await;
         }
@@ -146,7 +146,7 @@ fn open<'a>(view: &'a View<'a>) -> View<'a> {
 /// Whether the query selects a field of an object that has a batch resolver.
 fn selects_batch(
     object: &dyn ContainerType,
-    scope: WriteScope<'_>,
+    scope: &WriteScope<'_>,
     field: &Positioned<Field>,
 ) -> bool {
     scope
@@ -158,7 +158,7 @@ fn selects_batch(
 /// tells.
 pub(super) fn may_batch(
     items: Items<'_>,
-    scope: WriteScope<'_>,
+    scope: &WriteScope<'_>,
     field: &Positioned<Field>,
 ) -> bool {
     if field.node.selection_set.node.items.is_empty() {
@@ -170,7 +170,11 @@ pub(super) fn may_batch(
 }
 
 /// The same for one item. `None` if it does not tell.
-fn item_batches(item: &View<'_>, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
+fn item_batches(
+    item: &View<'_>,
+    scope: &WriteScope<'_>,
+    field: &Positioned<Field>,
+) -> Option<bool> {
     match &item.kind {
         Kind::Null | Kind::Error(_) => None,
         Kind::Owned(output) => item_batches(&output.view(), scope, field),
@@ -392,7 +396,7 @@ fn batch_values<'a>(
 trait Each<'r>: Sync {
     /// Writes a value if it is there already. Otherwise what was written is
     /// taken back.
-    fn write_now(&self, at: usize, out: &mut JsonWriter) -> bool;
+    fn write_now(&self, at: usize, out: &mut JsonWriter) -> Wrote;
     fn start(&self, at: usize) -> BoxValue<'r>;
 }
 
@@ -403,10 +407,11 @@ struct EachValue<'a> {
 }
 
 impl<'a> Each<'a> for EachValue<'a> {
-    fn write_now(&self, at: usize, out: &mut JsonWriter) -> bool {
+    fn write_now(&self, at: usize, out: &mut JsonWriter) -> Wrote {
         write_view(
             self.values[at],
-            self.place.scope(),
+            &self.place.scope(),
+            Some(&self.place.paths[self.first[at] as usize]),
             self.place.base.item,
             out,
         )
@@ -433,13 +438,18 @@ async fn resolve_each<'r>(each: &dyn Each<'r>, len: usize, size: usize) -> Colum
         let before = out.mark();
         out.raw(",");
         let from = out.mark();
-        if each.write_now(at, &mut out) {
-            cells.push(Cell::Text(from, out.mark()));
-        } else {
+        let cell = match each.write_now(at, &mut out) {
+            Wrote::Done => Cell::Text(from, out.mark()),
+            Wrote::Failed(err) => Cell::Error(err),
+            Wrote::Waits => {
+                waiting.push((at, each.start(at)));
+                Cell::Null
+            }
+        };
+        if !matches!(cell, Cell::Text(..)) {
             out.rollback(before);
-            cells.push(Cell::Null);
-            waiting.push((at, each.start(at)));
         }
+        cells.push(cell);
     }
     let mut column = Column {
         out,
@@ -519,16 +529,25 @@ struct EachField<'r> {
 }
 
 impl<'r> Each<'r> for EachField<'r> {
-    fn write_now(&self, at: usize, out: &mut JsonWriter) -> bool {
+    fn write_now(&self, at: usize, out: &mut JsonWriter) -> Wrote {
+        let (object, scope) = (self.objects[at], WriteScope::new(&self.base));
         match self.planned.source {
-            Source::Now(slot) | Source::Nested(slot) => write_held(
-                self.objects[at],
-                self.planned,
-                slot,
-                WriteScope::new(&self.base),
-                out,
-            ),
-            _ => false,
+            Source::Now(slot) | Source::Nested(slot)
+                if write_held(object, self.planned, slot, &scope, out) =>
+            {
+                Wrote::Done
+            }
+            Source::Quick(slot) => {
+                let ctx = ContextBase {
+                    path_node: Some(self.paths[at]),
+                    ..self.base.clone()
+                };
+                match write_quick(object, self.planned, slot, &scope, &ctx, out) {
+                    Ok(()) => Wrote::Done,
+                    Err(err) => Wrote::Failed(err),
+                }
+            }
+            _ => Wrote::Waits,
         }
     }
 
@@ -604,7 +623,7 @@ async fn resolve_objects<'a>(
         let from = out.mark();
         let mut wait = |planned, hole| late.push(LateField { at, planned, hole });
         cells.push(
-            match write_object(objects, at, plan, scope, &columns, &mut out, &mut wait) {
+            match write_object(objects, at, plan, &scope, &columns, &mut out, &mut wait) {
                 Ok(()) => Cell::Text(from, out.mark()),
                 Err(err) => {
                     out.rollback(before);
@@ -733,15 +752,15 @@ fn write_object<'r>(
     objects: &[&dyn ContainerType],
     at: usize,
     plan: &'r Plan,
-    scope: WriteScope<'_>,
+    scope: &WriteScope<'_>,
     columns: &[ServerResult<Column>],
     out: &mut JsonWriter,
     wait: &mut dyn FnMut(&'r PlannedField, usize),
 ) -> Result<(), Box<(&'r PlannedField, ServerError)>> {
     out.raw("{");
     let mut columns = columns.iter();
-    for planned in &plan.fields {
-        begin_field(planned, out);
+    for (number, planned) in plan.fields.iter().enumerate() {
+        begin_field(planned, number, out);
         match planned.source {
             Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) => {

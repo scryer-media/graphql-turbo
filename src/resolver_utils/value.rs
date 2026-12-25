@@ -1,11 +1,12 @@
 use std::{future::Future, pin::Pin};
 
 use crate::{
-    ContextSelectionSet, JsonWriter, Name, Positioned, ServerResult, Value,
+    ContextSelectionSet, JsonWriter, Name, Positioned, QueryPathNode, ServerError, ServerResult,
+    Value,
     parser::types::Field,
     resolver_utils::{
         WriteScope,
-        container::resolve_output,
+        container::{ContainerType, resolve_output},
         fields::{resolve_object, write_object_now},
         list::{Items, resolve_items},
         output::{Kind, Returned, View},
@@ -74,16 +75,55 @@ pub(crate) async fn resolve_returned(
     resolve_view(&returned.as_view(), ctx, field, ty).await
 }
 
+/// What became of writing a value.
+#[must_use]
+pub(super) enum Wrote {
+    Done,
+    /// It has to wait for something, or an error in it has to be reported. The
+    /// caller takes back what was written and resolves the value. No resolver
+    /// was called.
+    Waits,
+    /// A resolver was called and there is an error, with its path.
+    Failed(Box<ServerError>),
+}
+
 /// Writes a value as JSON if all of it is there already, as for scalars, enums,
-/// and objects and lists of nothing else. Returns `false` when it has to wait
-/// for something, or when it is an error: then the caller takes back what was
-/// written and resolves the value, which reports the error.
+/// and objects and lists of nothing else.
+///
+/// `at` is the path of the value. Without it, no resolver is called: a list that
+/// has to wait in the end must not have called those of its first items.
 pub(super) fn write_view(
     view: &View<'_>,
-    scope: WriteScope<'_>,
+    scope: &WriteScope<'_>,
+    at: Option<&QueryPathNode<'_>>,
     field: &Positioned<Field>,
     out: &mut JsonWriter,
-) -> bool {
+) -> Wrote {
+    if write_leaf(view, out) {
+        return Wrote::Done;
+    }
+    match &view.kind {
+        Kind::Value(value) => out.value(value),
+        Kind::Object(object) => return write_in(*object, view.nullable, scope, at, field, out),
+        Kind::OwnedObject(object) => {
+            return write_in(&**object, view.nullable, scope, at, field, out);
+        }
+        Kind::List(list) => return write_items(Items::List(*list), scope, field, out),
+        Kind::Items(items) => return write_items(Items::Views(items), scope, field, out),
+        Kind::Owned(output) => {
+            let inner = output.view();
+            let nullable = view.nullable || inner.nullable;
+            return write_view(&View { nullable, ..inner }, scope, at, field, out);
+        }
+        Kind::Borrowed(view) => return write_view(view, scope, at, field, out),
+        _ => return Wrote::Waits,
+    }
+    Wrote::Done
+}
+
+/// Writes a value that has nothing in it and nothing to drop, which most are.
+#[inline]
+pub(super) fn write_leaf(view: &View<'_>, out: &mut JsonWriter) -> bool {
     match &view.kind {
         Kind::Null => out.null(),
         Kind::Bool(value) => out.bool(*value),
@@ -92,34 +132,53 @@ pub(super) fn write_view(
         Kind::Float(value) => out.float(*value),
         Kind::Str(value) => out.string(value),
         Kind::Enum(name) => out.string(name),
-        Kind::Value(value) => out.value(value),
         Kind::Leaf(leaf) => leaf.write(out),
-        Kind::Object(object) => return write_object_now(*object, scope, field, out),
-        Kind::OwnedObject(object) => return write_object_now(&**object, scope, field, out),
-        Kind::List(list) => return write_items(Items::List(*list), scope, field, out),
-        Kind::Items(items) => return write_items(Items::Views(items), scope, field, out),
-        Kind::Owned(output) => return write_view(&output.view(), scope, field, out),
-        Kind::Borrowed(view) => return write_view(view, scope, field, out),
-        Kind::Error(_) => return false,
+        _ => return false,
     }
     true
 }
 
-fn write_items(
-    items: Items<'_>,
-    scope: WriteScope<'_>,
+fn write_in(
+    object: &dyn ContainerType,
+    nullable: bool,
+    scope: &WriteScope<'_>,
+    at: Option<&QueryPathNode<'_>>,
     field: &Positioned<Field>,
     out: &mut JsonWriter,
-) -> bool {
+) -> Wrote {
+    if !nullable {
+        return write_object_now(object, scope, at, field, out);
+    }
+    let mark = out.mark();
+    match write_object_now(object, scope, at, field, out) {
+        Wrote::Failed(err) => {
+            scope.add_error(*err);
+            out.rollback(mark);
+            out.null();
+            Wrote::Done
+        }
+        wrote => wrote,
+    }
+}
+
+fn write_items(
+    items: Items<'_>,
+    scope: &WriteScope<'_>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> Wrote {
     out.raw("[");
     for index in 0..items.len() {
         if index > 0 {
             out.raw(",");
         }
-        if !write_view(&items.at(index), scope, field, out) {
-            return false;
+        if !matches!(
+            write_view(&items.at(index), scope, None, field, out),
+            Wrote::Done
+        ) {
+            return Wrote::Waits;
         }
     }
     out.raw("]");
-    true
+    Wrote::Done
 }

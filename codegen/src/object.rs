@@ -19,6 +19,7 @@ use crate::{
         get_type_path_and_name, is_option_type, is_trait_object, parse_graphql_attrs,
         remove_graphql_attrs, visible_fn,
     },
+    wait,
 };
 
 pub fn generate(
@@ -289,7 +290,7 @@ pub fn generate(
                     },
                 ));
             } else if !method_args.skip {
-                let is_async = method.sig.asyncness.is_some();
+                let mut is_async = method.sig.asyncness.is_some();
                 let cfg_attrs = get_cfg_attrs(&method.attrs);
                 if method_args.flatten || !cfg_attrs.is_empty() {
                     static_fields = None;
@@ -642,6 +643,10 @@ pub fn generate(
                 });
 
                 has_fields = true;
+                if let Some(outer) = wait::split(method) {
+                    table.keep(outer);
+                    is_async = false;
+                }
                 table.call(
                     field_name,
                     Method {

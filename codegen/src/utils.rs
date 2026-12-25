@@ -251,7 +251,7 @@ pub fn visible_fn(visible: &Option<Visible>) -> TokenStream {
 }
 
 /// Whether tokens mention a name.
-fn mentions(tokens: TokenStream, name: &Ident) -> bool {
+pub fn mentions(tokens: TokenStream, name: &Ident) -> bool {
     tokens.into_iter().any(|token| match token {
         TokenTree::Ident(ident) => ident == *name,
         TokenTree::Group(group) => mentions(group.stream(), name),

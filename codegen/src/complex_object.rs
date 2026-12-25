@@ -20,6 +20,7 @@ use crate::{
         get_type_path_and_name, is_option_type, parse_graphql_attrs, remove_graphql_attrs,
         visible_fn,
     },
+    wait,
 };
 
 pub fn generate(
@@ -132,7 +133,7 @@ pub fn generate(
                 remove_graphql_attrs(&mut method.attrs);
                 continue;
             }
-            let is_async = method.sig.asyncness.is_some();
+            let mut is_async = method.sig.asyncness.is_some();
             let cfg_attrs = get_cfg_attrs(&method.attrs);
 
             if method_args.flatten || !cfg_attrs.is_empty() {
@@ -503,6 +504,10 @@ pub fn generate(
                     nullable: is_option_type(&schema_ty),
                 });
             let batch = method_args.batch;
+            if !batch && let Some(outer) = wait::split(method) {
+                table.keep(outer);
+                is_async = false;
+            }
             let resolver = Method {
                 ident: &method.sig.ident,
                 is_async,

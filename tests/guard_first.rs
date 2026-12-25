@@ -66,11 +66,13 @@ impl Thing {
 
     #[graphql(guard = "NOW")]
     async fn waiting(&self) -> i32 {
+        tokio::task::yield_now().await;
         self.0.now()
     }
 
     #[graphql(guard = "LATER")]
     async fn waiting_after_wait(&self) -> i32 {
+        tokio::task::yield_now().await;
         self.0.now()
     }
 
@@ -81,6 +83,7 @@ impl Thing {
 
     #[graphql(guard = "NOW")]
     async fn waiting_fallible(&self) -> Result<i32> {
+        tokio::task::yield_now().await;
         Ok(self.0.now())
     }
 

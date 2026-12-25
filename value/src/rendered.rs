@@ -13,7 +13,7 @@ use serde::{
     ser::{Error as _, SerializeMap, SerializeSeq},
 };
 
-use crate::{ConstValue, Name, json};
+use crate::{ConstValue, Key, Name, json};
 
 /// A value that is already JSON text.
 ///
@@ -473,6 +473,13 @@ impl JsonWriter {
     #[inline]
     pub fn raw(&mut self, json: &str) {
         self.0.0.text.extend_from_slice(json.as_bytes());
+    }
+
+    /// Writes the key of a field.
+    #[doc(hidden)]
+    #[inline]
+    pub fn key(&mut self, key: &Key, first: bool) {
+        key.write(&mut self.0.0.text, first);
     }
 
     #[doc(hidden)]

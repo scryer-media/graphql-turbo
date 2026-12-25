@@ -4,7 +4,8 @@ use std::{
 };
 
 use crate::{
-    ContextSelectionSet, JsonWriter, Positioned, ServerResult, Value,
+    ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerResult,
+    Value,
     extensions::ResolveInfo,
     parser::types::Field,
     resolver_utils::{
@@ -12,7 +13,7 @@ use crate::{
         output::{List, View},
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
-        value::{BoxValue, resolve_view, write_view},
+        value::{BoxValue, Wrote, resolve_view, write_view},
     },
 };
 
@@ -174,7 +175,7 @@ pub(super) async fn resolve_items<'a>(
 ) -> ServerResult<Value> {
     let hooks = ctx.query_env.extensions.has_resolve_hooks();
     let scope = WriteScope::new(ctx);
-    if !hooks && may_batch(items, scope, field) {
+    if !hooks && may_batch(items, &scope, field) {
         return resolve_list_rows(ctx, field, items).await;
     }
     let mut started = false;
@@ -189,19 +190,30 @@ pub(super) async fn resolve_items<'a>(
         for index in 0..len {
             let item = items.at(index);
             if !hooks {
+                let at = QueryPathNode {
+                    parent: ctx.path_node.as_ref(),
+                    segment: QueryPathSegment::Index(index),
+                };
                 if texts.is_open() {
                     let mark = texts.out.mark();
                     texts.separate();
-                    if write_view(&item, scope, field, &mut texts.out) {
-                        texts.in_text += 1;
-                        continue;
+                    match write_view(&item, &scope, Some(&at), field, &mut texts.out) {
+                        Wrote::Done => {
+                            texts.in_text += 1;
+                            continue;
+                        }
+                        Wrote::Failed(err) => return Poll::Ready(Err(*err)),
+                        Wrote::Waits => texts.out.rollback(mark),
                     }
-                    texts.out.rollback(mark);
                 } else {
                     let mut out = JsonWriter::default();
-                    if write_view(&item, scope, field, &mut out) {
-                        texts.items.push(Item::Done(out.finish()));
-                        continue;
+                    match write_view(&item, &scope, Some(&at), field, &mut out) {
+                        Wrote::Done => {
+                            texts.items.push(Item::Done(out.finish()));
+                            continue;
+                        }
+                        Wrote::Failed(err) => return Poll::Ready(Err(*err)),
+                        Wrote::Waits => {}
                     }
                 }
             }

@@ -4,23 +4,27 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize},
 };
 
+use graphql_turbo_value::Key;
 use indexmap::IndexMap;
 
 use crate::{
-    ContextBase, Name, Positioned, SchemaEnv, ServerError, ServerResult,
+    Context, ContextBase, Data, Name, Positioned, QueryPathNode, QueryPathSegment, SchemaEnv,
+    ServerError, ServerResult,
     context::QueryEnv,
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{Plan, PlannedField, Plans, Source},
     },
-    resolver_utils::container::{ContainerType, Found, Located, locate},
+    resolver_utils::container::{ContainerType, Found, Located, ObjectName, locate},
 };
 
 /// What writing a value needs to know about the request.
 #[derive(Clone, Copy)]
 pub(crate) struct WriteScope<'a> {
     schema_env: &'a SchemaEnv,
-    query_env: &'a QueryEnv,
+    pub(super) query_env: &'a QueryEnv,
+    execute_data: Option<&'a Data>,
+    is_for_introspection: bool,
 }
 
 impl<'a> WriteScope<'a> {
@@ -28,12 +32,57 @@ impl<'a> WriteScope<'a> {
         Self {
             schema_env: ctx.schema_env,
             query_env: ctx.query_env,
+            execute_data: ctx.execute_data,
+            is_for_introspection: ctx.is_for_introspection,
+        }
+    }
+
+    pub(super) fn add_error(&self, err: ServerError) {
+        self.query_env.errors().lock().unwrap().push(err);
+    }
+
+    /// The context of a field of the object at `parent`.
+    #[inline]
+    pub(super) fn context(
+        &self,
+        parent: Option<&'a QueryPathNode<'a>>,
+        planned: &'a PlannedField,
+    ) -> Context<'a> {
+        let field = &planned.field;
+        ContextBase {
+            path_node: Some(QueryPathNode {
+                parent,
+                segment: QueryPathSegment::Name(&field.node.response_key().node),
+            }),
+            is_for_introspection: self.is_for_introspection,
+            item: field,
+            schema_env: self.schema_env,
+            query_env: self.query_env,
+            execute_data: self.execute_data,
         }
     }
 
     /// How a selection set runs on an object.
+    #[inline]
     pub(super) fn plan<'s>(
-        self,
+        &self,
+        selection_set: &'s SelectionSet,
+        object: &dyn ContainerType,
+    ) -> ServerResult<&'s Plan> {
+        let table = object.table();
+        // Tables that are the same have the same name, unless it takes code to
+        // tell it.
+        if let ObjectName::Static(_) = table.name
+            && let Some(plan) = selection_set.plans.of_table(table.address())
+        {
+            return Ok(plan);
+        }
+        self.named_plan(selection_set, object)
+    }
+
+    #[inline(never)]
+    fn named_plan<'s>(
+        &self,
         selection_set: &'s SelectionSet,
         object: &dyn ContainerType,
     ) -> ServerResult<&'s Plan> {
@@ -63,26 +112,28 @@ impl<'a> WriteScope<'a> {
             .into_iter()
             .map(|(key, mut field)| {
                 field.node.selection_set.node.plans = Plans::at(hash(&(route, key.as_str())));
-                // A name has nothing in it that JSON escapes.
-                plan_field(object, format!(r#","{key}":"#).into(), field)
+                plan_field(object, Key::new(&key), field)
             })
             .collect();
-        let keys: usize = fields.iter().map(|field| field.key.len()).sum();
+        let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
         self.query_env
             .prepared
             .grew(size_of_val(fields.as_slice()) + keys);
+        let any =
+            |wanted: &dyn Fn(&Source) -> bool| fields.iter().any(|field| wanted(&field.source));
+        let quick = any(&|source| matches!(source, Source::Quick(_)));
         Ok(Plan {
             type_name: type_name.into(),
             table: object.table().address(),
-            immediate: AtomicBool::new(fields.iter().all(|field| {
-                matches!(
-                    field.source,
-                    Source::Typename | Source::Now(_) | Source::Nested(_)
-                )
+            // Once a resolver was called there is no way back, so nothing that
+            // may have to wait can be beside one.
+            immediate: AtomicBool::new(!any(&|source| match source {
+                Source::Typename | Source::Now(_) | Source::Quick(_) => false,
+                Source::Nested(_) => quick,
+                _ => true,
             })),
-            batches: fields
-                .iter()
-                .any(|field| matches!(field.source, Source::Batch(_))),
+            batches: any(&|source| matches!(source, Source::Batch(_))),
+            quick,
             size: AtomicUsize::new(0),
             slots: fields
                 .iter()
@@ -90,6 +141,7 @@ impl<'a> WriteScope<'a> {
                 .count(),
             plain: fields.iter().filter(|field| field.is_plain()).count(),
             nested_waits: AtomicBool::new(false),
+            waits: AtomicBool::new(false),
             fields,
         })
     }
@@ -180,7 +232,7 @@ impl<'a> WriteScope<'a> {
 }
 
 /// Works out how an object's field is had.
-fn plan_field(object: &dyn ContainerType, key: Box<str>, field: Positioned<Field>) -> PlannedField {
+fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) -> PlannedField {
     let mut planned = PlannedField {
         key,
         source: Source::Typename,
@@ -209,7 +261,12 @@ fn plan_field(object: &dyn ContainerType, key: Box<str>, field: Positioned<Field
         Found::Held if place.guard.is_some() || !plain => Source::Held(place.slot),
         Found::Held if field.selection_set.node.items.is_empty() => Source::Now(place.slot),
         Found::Held => Source::Nested(place.slot),
-        Found::Call => Source::Call(place.slot),
+        Found::Quick
+            if plain && place.guard.is_none() && field.selection_set.node.items.is_empty() =>
+        {
+            Source::Quick(place.slot)
+        }
+        Found::Call | Found::Quick => Source::Call(place.slot),
         Found::Batch if plain => Source::Batch(place.slot),
         Found::Batch => Source::BatchOfOne(place.slot),
     };
