@@ -998,7 +998,7 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 
 ### DataLoader cache
 
-A `HashMapCache` holds at most 100,000 entries for each type of keys, and then forgets those that nobody asked for in a while. It had no limit. A loader that has to keep more says how many:
+A `HashMapCache` holds at most 10,000 entries for each type of keys, and then forgets those that nobody asked for in a while. It had no limit. A loader that has to keep more says how many:
 
 Before:
 
@@ -2014,7 +2014,7 @@ Nothing warns you about these. "Who" says where the difference shows.
 | [Limits count the operation that runs](#limits-on-queries) | Documents with several operations | Nothing |
 | [Queries and responses have limits](#limits-on-queries) | Introspection by tools with deep queries, responses over 256 MiB | Set the limits of `SchemaBuilder` |
 | [Loaders wait for no time](#dataloader-delay) | Resolvers that wait before they load, and `block_on` in a resolver | Set a delay |
-| [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 100,000 entries | Set `max_entries` |
+| [`HashMapCache` has a limit](#dataloader-cache) | Loaders that keep over 10,000 entries | Set `max_entries` |
 | [Spans have no personal data](#the-extension-tracing) | Dashboards that read the document or messages in `Tracing` or `OpenTelemetry` | Turn them on, or use the codes |
 | [`GraphQL` for actix-web answers batches](#batches-with-actix-web) | Servers that relied on a refusal | `allow_batch(false)` |
 | [`Cache-Control` is stricter](#cache-control) | Caches | Give a max age to every field that may be cached |
@@ -2455,7 +2455,7 @@ subscription Tick { tick { __typename } }
 
 ### Limits on queries
 
-`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
+`limit_depth`, `limit_complexity`, `limit_recursive_depth`, `limit_directives`, `limit_nested_directives` and `limit_aliases` count the operation that runs, with its fragments. The other operations of the document do not count. These limits are checked first, so a request that passes one has that error only. `limit_directives` is for each place that can have directives: a field, a fragment, a spread of one, a variable and the operation, and not only a field, and is 32 unless you set it. An error about a limit has the `limit` in its extensions.
 
 Some limits have a default now, see [Query complexity and depth](depth_and_complexity.md#limits-that-are-always-there).
 
@@ -2946,9 +2946,11 @@ These had no limit unless you set one:
 | Limit | Default | Setter |
 | --- | --- | --- |
 | JSON of a request, and the `operations` and the `map` of an upload | 16 MiB | `RequestOptions::max_json_size` |
+| Values in that JSON | 1,000,000 | `RequestOptions::max_json_values` |
 | Requests in a batch | 1,000 | `RequestOptions::max_batch_size`, `RequestOptions::allow_batch` |
 | One uploaded file | 256 MiB | `MultipartOptions::max_file_size` |
 | Files of a request | 64 | `MultipartOptions::max_num_files` |
+| All files of a request | 1 GiB | `MultipartOptions::max_upload_size` |
 | All files of a request without `tempfile`, which are in memory | 64 MiB | `MultipartOptions::max_upload_memory` |
 
 ```rust
@@ -2974,6 +2976,7 @@ With the protocol `graphql-transport-ws`:
 
 | Close code | When | Before |
 | --- | --- | --- |
+| 1009 | A message with more than `max_json_values` values | |
 | 3008 | Nothing from the client in the time of `keepalive_timeout` | It could stay connected |
 | 4400 | A message that is not of the protocol, has no `query`, or has an id of more than 1,024 bytes | 1002 |
 | 4401 | `subscribe` before the connection is accepted | 1011 |
@@ -2985,6 +2988,7 @@ With the protocol `graphql-transport-ws`:
 - The time for `connection_init` is 3 seconds in both integrations and with both protocols. `connection_init_timeout` of `GraphQLSubscription`, or of `GraphQLWebSocket` in axum, changes it.
 - An operation that is refused ends with one `error` message, and no longer with a `next` and a `complete`.
 - A connection has at most 10,000 operations at once, set with `max_operations`. One more ends with an `error` message with the code `TOO_MANY_OPERATIONS`.
+- The requests of these operations hold at most about 64 MiB together, set with `max_operations_size`. One more ends in the same way, and its error has the `unit` `BYTES`. For a query, 40 bytes are counted for each of its bytes, as its document stays until the operation ends.
 - With `GraphQLSubscription`, a message has at most `max_json_size` of the `RequestOptions`, which is 16 MiB.
 - With the older protocol `graphql-ws`, `keepalive_timeout` is the time between two `ka` messages. It closed the connection of a client that sent nothing.
 

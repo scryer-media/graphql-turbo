@@ -47,6 +47,9 @@ impl Serialize for ResolveState {
 /// performance traces alongside the data returned by your query. It's already
 /// supported by `Apollo Engine`, and we're excited to see what other kinds of
 /// integrations people can build on top of this format.
+///
+/// It has the first 10,000 resolvers of each response. The rest run without being
+/// measured, as each one takes about 3 KB until the response is written.
 #[cfg_attr(docsrs, doc(cfg(feature = "apollo_tracing")))]
 pub struct ApolloTracing;
 
@@ -55,16 +58,20 @@ impl ExtensionFactory for ApolloTracing {
         Arc::new(ApolloTracingExtension {
             inner: Mutex::new(Inner {
                 start_time: Utc::now(),
-                end_time: Utc::now(),
+                started: 0,
                 resolves: Default::default(),
             }),
         })
     }
 }
 
+/// How many resolvers of a response are measured.
+const MAX_RESOLVERS: usize = 10_000;
+
 struct Inner {
     start_time: DateTime<Utc>,
-    end_time: DateTime<Utc>,
+    /// How many resolvers of this response there are so far, up to `MAX_RESOLVERS`.
+    started: usize,
     resolves: Vec<ResolveState>,
 }
 
@@ -80,21 +87,28 @@ impl Extension for ApolloTracingExtension {
         next: NextExecute<'a>,
     ) -> BoxFuture<'a, Response> {
         Box::pin(async move {
-            self.inner.lock().await.start_time = Utc::now();
+            {
+                let mut inner = self.inner.lock().await;
+                inner.start_time = Utc::now();
+                inner.started = 0;
+                inner.resolves.clear();
+            }
             let resp = next.run(ctx, operation_name).await;
 
             let mut inner = self.inner.lock().await;
-            inner.end_time = Utc::now();
-            inner.resolves.sort_by_key(|resolve| resolve.start_offset);
+            let end_time = Utc::now();
+            // A subscription has the same extension for the next response.
+            let mut resolves = std::mem::take(&mut inner.resolves);
+            resolves.sort_by_key(|resolve| resolve.start_offset);
             resp.extension(
                 "tracing",
                 value!({
                     "version": 1,
                     "startTime": inner.start_time.to_rfc3339(),
-                    "endTime": inner.end_time.to_rfc3339(),
-                    "duration": (inner.end_time - inner.start_time).num_nanoseconds(),
+                    "endTime": end_time.to_rfc3339(),
+                    "duration": (end_time - inner.start_time).num_nanoseconds(),
                     "execution": {
-                        "resolvers": inner.resolves
+                        "resolvers": resolves
                     }
                 }),
             )
@@ -108,14 +122,21 @@ impl Extension for ApolloTracingExtension {
         next: NextResolve<'a>,
     ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
         Box::pin(async move {
+            let started = {
+                let mut inner = self.inner.lock().await;
+                let measured = inner.started < MAX_RESOLVERS;
+                inner.started += usize::from(measured);
+                measured.then_some(inner.start_time)
+            };
+            let Some(started) = started else {
+                return next.run(ctx, info).await;
+            };
             let path = info.path_node.to_string_vec();
             let field_name = info.path_node.field_name().to_string();
             let parent_type = info.parent_type.to_string();
             let return_type = info.return_type.to_string();
             let start_time = Utc::now();
-            let start_offset = (start_time - self.inner.lock().await.start_time)
-                .num_nanoseconds()
-                .unwrap();
+            let start_offset = (start_time - started).num_nanoseconds().unwrap_or(i64::MAX);
 
             let res = next.run(ctx, info).await;
             let end_time = Utc::now();
@@ -131,5 +152,73 @@ impl Extension for ApolloTracingExtension {
             });
             res
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::{Stream, StreamExt, stream};
+
+    use super::*;
+    use crate::{EmptyMutation, Object, Schema, Subscription};
+
+    struct Item;
+
+    #[Object(internal)]
+    impl Item {
+        async fn id(&self) -> i32 {
+            1
+        }
+    }
+
+    struct Query;
+
+    #[Object(internal)]
+    impl Query {
+        async fn items(&self, count: usize) -> Vec<Item> {
+            (0..count).map(|_| Item).collect()
+        }
+    }
+
+    struct Events;
+
+    #[Subscription(internal)]
+    impl Events {
+        async fn item(&self) -> impl Stream<Item = Item> {
+            stream::iter([Item, Item, Item])
+        }
+    }
+
+    fn resolvers(response: &Response) -> usize {
+        let Some(Value::Object(tracing)) = response.extensions.get("tracing") else {
+            panic!("no tracing");
+        };
+        let Some(Value::Object(execution)) = tracing.get("execution") else {
+            panic!("no execution");
+        };
+        match execution.get("resolvers") {
+            Some(Value::List(resolvers)) => resolvers.len(),
+            _ => panic!("no resolvers"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_response_has_its_own_resolvers_and_not_all_of_them() {
+        let schema = Schema::build(Query, EmptyMutation, Events)
+            .extension(ApolloTracing)
+            .finish()
+            .unwrap();
+        let few = schema.execute("{ items(count: 10) { id } }").await;
+        // The list, its items and their fields.
+        assert_eq!(resolvers(&few), 21);
+        let many = schema.execute("{ items(count: 6000) { id } }").await;
+        assert!(many.errors.is_empty());
+        assert_eq!(resolvers(&many), MAX_RESOLVERS);
+
+        let events = schema.execute_stream("subscription { item { id } }");
+        let events: Vec<_> = events.collect().await;
+        let each: Vec<_> = events.iter().map(resolvers).collect();
+        assert_eq!(each.len(), 3);
+        assert!(each.iter().all(|count| *count == each[0]), "{each:?}");
     }
 }

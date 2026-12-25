@@ -7,6 +7,7 @@ mod condition;
 mod format;
 #[cfg(feature = "graphiql")]
 mod graphiql_source;
+mod json_values;
 #[cfg(feature = "multipart")]
 mod multipart;
 mod multipart_options;
@@ -43,5 +44,6 @@ pub use multipart_subscribe::{create_multipart_mixed_stream, is_accept_multipart
 pub use request_options::{RequestOptions, RequestSource, check_request};
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,
-    DEFAULT_MAX_OPERATIONS, Protocols as WebSocketProtocols, WebSocket, WsMessage,
+    DEFAULT_MAX_OPERATIONS, DEFAULT_MAX_OPERATIONS_SIZE, Protocols as WebSocketProtocols,
+    WebSocket, WsMessage,
 };

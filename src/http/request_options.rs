@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use mime::Mime;
 
-use super::MultipartOptions;
+use super::{MultipartOptions, json_values::MAX_JSON_VALUES};
 use crate::ParseRequestError;
 
 static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
@@ -40,6 +40,13 @@ pub struct RequestOptions {
     /// server decoded the body, so a small body that is large when it is
     /// decompressed is refused as well. No more than this is read.
     pub max_json_size: usize,
+    /// The maximum number of values in the JSON of a request, 1,000,000 by default.
+    ///
+    /// It holds for what [`max_json_size`](RequestOptions::max_json_size) holds for, and
+    /// counts each value, list and object. One takes up to about 180 bytes of memory,
+    /// however short its text is, so this is what bounds the memory for a text of small
+    /// values.
+    pub max_json_values: usize,
     /// Whether several requests can come in one body, as a list. They can by
     /// default.
     pub allow_batch: bool,
@@ -125,6 +132,7 @@ impl Default for RequestOptions {
         Self {
             multipart: MultipartOptions::default(),
             max_json_size: 16 * 1024 * 1024,
+            max_json_values: MAX_JSON_VALUES,
             allow_batch: true,
             max_batch_size: 1_000,
             preflight_check: true,
@@ -153,6 +161,15 @@ impl RequestOptions {
     pub fn max_json_size(self, size: usize) -> Self {
         Self {
             max_json_size: size,
+            ..self
+        }
+    }
+
+    /// Set the maximum number of values in the JSON of a request.
+    #[must_use]
+    pub fn max_json_values(self, n: usize) -> Self {
+        Self {
+            max_json_values: n,
             ..self
         }
     }

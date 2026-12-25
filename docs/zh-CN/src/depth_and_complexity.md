@@ -97,11 +97,12 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 | 方法 | 默认值 | 错误码 | 计算的内容 |
 |---|---|---|---|
 | `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | 操作（或整个批次的操作）中的字段和片段。片段每展开一次就计算一次。 |
-| `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | 一个位置上的指令：字段、片段、片段展开、变量或操作。字段的解析器在它的每个自定义指令之内运行，这会占用栈。 |
+| `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | 一个位置上的指令：字段、片段、片段展开、变量或操作。 |
+| `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | 一个字段、它所在的字段以及更外层字段的自定义指令，不包括 `@include` 和 `@skip`。字段的解析器连同其中的一切都在它的每个指令之内运行，这会占用栈，在调试构建中占用得多得多。 |
 | `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | 内省查询中互相嵌套的列表 `fields`、`interfaces`、`possibleTypes` 和 `inputFields`。工具的查询只需要一层，graphql-js 同样允许两层。 |
 | `limit_response_bytes` | 256 MiB | `RESPONSE_TOO_LARGE` | 响应（包括其中的错误）的长度，或一个批次的所有响应的总长度。订阅的每个事件单独计算。 |
 | `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应或一个批次的所有响应中字段的错误。订阅的每个事件单独计算。 |
-| `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 请求或批次读取的、超出其自身所含的输入值：变量在每个使用处读取一次，参数为每个带有该字段的对象读取一次。64 字节文本计为一个，输入对象类型的 4 个字段也计为一个。 |
+| `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 请求或批次读取的、超出其自身所含的输入值：变量在每个使用处读取一次，参数为每个带有该字段的对象读取一次。64 字节文本计为一个，输入对象类型的 4 个字段也计为一个。`RequestOptions::max_json_values` 使用相同的错误码，限制请求自身所含的值。 |
 
 当响应超过 `limit_response_bytes`，或错误超过 `limit_execution_errors` 时，操作就此结束：不再解析其他字段，响应只包含这个错误，没有 `data`。变更操作在此之前所做的修改仍然有效。订阅的事件此时的 `data` 为 `null`，后续事件照常到来。
 

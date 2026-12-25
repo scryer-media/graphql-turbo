@@ -145,10 +145,12 @@ error_codes! {
     /// the `limit`.
     ResponseTooLarge = "RESPONSE_TOO_LARGE",
     /// The arguments of a request take more values than `limit_input_values`
-    /// allows. The extensions have the `limit`.
+    /// allows, or its JSON has more than `max_json_values` does. The extensions have
+    /// the `limit`.
     TooManyInputValues = "TOO_MANY_INPUT_VALUES",
     /// A client opens more operations over one connection than `max_operations` of
-    /// a WebSocket allows. The extensions have the `limit`.
+    /// a WebSocket allows, or larger ones than `max_operations_size` does. The
+    /// extensions have the `limit`, and for the size the `unit`, `BYTES`.
     TooManyOperations = "TOO_MANY_OPERATIONS",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.
@@ -156,6 +158,9 @@ error_codes! {
     /// A field has more directives than `limit_directives` allows. The
     /// extensions have the `limit` and the `actual` number.
     DirectiveLimitExceeded = "DIRECTIVE_LIMIT_EXCEEDED",
+    /// More custom directives of fields run inside of each other than
+    /// `limit_nested_directives` allows. The extensions have the `limit`.
+    TooManyNestedDirectives = "TOO_MANY_NESTED_DIRECTIVES",
     /// There are more requests in one body than the server takes. The
     /// extensions have the `limit`.
     BatchTooLarge = "BATCH_TOO_LARGE",
@@ -282,6 +287,7 @@ impl ErrorCode {
             | Self::TooManyOperations
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded
+            | Self::TooManyNestedDirectives
             | Self::BatchTooLarge
             | Self::BatchNotSupported
             | Self::IntrospectionDisabled

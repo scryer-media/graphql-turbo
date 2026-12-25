@@ -30,6 +30,7 @@ use crate::{
         MetaType, Registry, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
         Text, scalar_check,
     },
+    response_stream::ResponseStream,
     schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
     subscription::{Begun, Responses},
 };
@@ -168,11 +169,26 @@ impl SchemaBuilder {
     /// It is checked before the rules of the validation, so a request with too many
     /// has the error of the limit only, and none about each that is repeated.
     ///
-    /// If the value is too large, a field with as many custom directives can overflow
-    /// the stack, as its resolver runs inside of each of them.
+    /// A field can have no more custom directives than
+    /// [`limit_nested_directives`](Self::limit_nested_directives) allows either.
     #[must_use]
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.checks.limits.directives = max_directives;
+        self
+    }
+
+    /// Set how many custom directives of fields can run inside of each other: those of a
+    /// field, of the field that it is in, and so on. `@include` and `@skip` do not
+    /// count. (default: 64)
+    ///
+    /// The resolver of a field, with all that is in it, runs inside of each of its
+    /// directives, so these are on the stack together. If the value is too large, or a
+    /// directive has much on the stack itself, that overflows, first in a build without
+    /// optimizations. An operation with more is refused with the code
+    /// [`ErrorCode::TooManyNestedDirectives`](crate::ErrorCode::TooManyNestedDirectives).
+    #[must_use]
+    pub fn limit_nested_directives(mut self, max_directives: usize) -> Self {
+        self.checks.limits.nested_directives = max_directives;
         self
     }
 
@@ -907,11 +923,11 @@ fn subscribe(
     env: QueryEnv,
     root_value: Option<Box<FieldValue<'static>>>,
 ) -> BoxStream<'static, Response> {
-    asynk_strim::stream_fn(|yielder| async move {
+    ResponseStream::new(async move {
         // It was there when the request was checked.
         if let Ok(subscription) = schema.subscription_root() {
             let root_value = root_value.as_deref().unwrap_or(&NULL_ROOT);
-            subscription.run(&schema, &env, root_value, yielder).await;
+            subscription.run(&schema, &env, root_value).await;
         }
     })
     .boxed()
@@ -956,7 +972,10 @@ mod tests {
 
     use crate::{
         PathSegment, Request, Response, ServerError, ServerResult, ValidationResult, Value,
-        dynamic::*, extensions::*, value,
+        dynamic::*,
+        extensions::*,
+        response_stream::{ResponseStream, send},
+        value,
     };
 
     #[tokio::test]
@@ -1293,10 +1312,10 @@ mod tests {
                 let calls = self.calls.clone();
                 next.run(
                     ctx,
-                    Box::pin(asynk_strim::stream_fn(|mut yielder| async move {
+                    Box::pin(ResponseStream::new(async move {
                         calls.lock().await.push("subscribe_start");
                         while let Some(item) = stream.next().await {
-                            yielder.yield_item(item).await;
+                            send(item).await;
                         }
                         calls.lock().await.push("subscribe_end");
                     })),

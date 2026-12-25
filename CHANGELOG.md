@@ -146,8 +146,8 @@ Changes made to that work since are listed in the sections below.
   introspection, the modules `extensions`, `http` and `persisted_queries`, and the
   re-export `futures_util`. A signature that names `Stream` takes it from the
   crate `futures-core`; `graphql_turbo::BoxStream` is there with and without.
-  Neither JSON library has to be activated for it. `asynk-strim`, `base64-simd`,
-  `bytes`, `futures-util`, `http`, `lru`, `mime`, `pin-project-lite` and the derive
+  Neither JSON library has to be activated for it. `base64-simd`, `bytes`,
+  `futures-util`, `http`, `lru`, `mime`, `pin-project-lite` and the derive
   macros of `serde` are not built, nor is the clock of `chrono`.
   A first build of the crate of `cargo xtask compile-bench` without `resolvers`, with
   its dependencies, is 105 billion instructions instead of 189.
@@ -303,7 +303,7 @@ What a crate that implements the traits of the library itself has to change:
   `time`, `v4` of `uuid` and the time zone database of `jiff`. A crate that uses one of
   them has to activate it itself. `chrono-tz`, `jiff`, `time`, `url` and `uuid` are
   built without their other default features too, except `std`.
-- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
+- `askama`, `asynk-strim`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
   dependencies of the library any more. A few lines of code took their place.
 - The hooks of `Extension` and `CustomDirective` are plain functions that return
   a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,
@@ -483,9 +483,13 @@ What a crate that implements the traits of the library itself has to change:
 
 - The future of `DataLoader::load_one` takes 24 bytes for a number as the key, and
   does not have to be pinned.
-- `HashMapCache` holds at most 100,000 entries for each type of keys of a
+- `ApolloTracing` gives each event of a subscription its own resolvers. It kept those of
+  all events before, and sent them again with each one. A response has the first 10,000
+  resolvers; 100,000 of them took 300 MB.
+- `HashMapCache` holds at most 10,000 entries for each type of keys of a
   `DataLoader`, and `max_entries` sets another number. It grew without a limit.
-  Once it is full, it forgets entries that nobody asked for in a while.
+  Once it is full, it forgets entries that nobody asked for in a while, and `clear`
+  gives back its memory.
 - A program with `codegen-units = 1` takes about as many instructions as one with the
   default, and 3% more at most.
   What is written for each field was not compiled into the function that writes it
@@ -622,8 +626,11 @@ What a crate that implements the traits of the library itself has to change:
 - `limit_directives` is for each place that has directives: a field, a fragment, a
   spread of one, a variable and the operation. It was for fields only, so elsewhere
   a request with too many had the error of a rule about each repeated one. It is 32
-  by default. The resolver of a field runs inside of each of its custom directives, and
-  there was no limit on what stack that takes.
+  by default.
+- `limit_nested_directives` is new: at most 64 custom directives of fields run inside of
+  each other, unless the schema says otherwise. The resolver of a field runs inside of
+  each of its custom directives, and there was no limit on what stack that takes. The
+  code is `ErrorCode::TooManyNestedDirectives`.
 - The complexity and cache control of the fields of an object are its own in a
   named fragment that is spread on an interface or a union, and under the type
   condition of an interface or a union. Those of the interface, or none, were
@@ -650,6 +657,8 @@ What a crate that implements the traits of the library itself has to change:
   they have at most 64 MiB together, which is the new
   `MultipartOptions::max_upload_memory`. A request that passes one of them has
   status 413 and the `limit`. The setters take a number, or `None` for no limit.
+- All files of a request have at most 1 GiB together, also with `tempfile`, where 64
+  of them could take 16 GiB on the disk. `MultipartOptions::max_upload_size` changes it.
 - With `tempfile`, all files of a request are in one temporary file, which is open
   once however many files there are and however many variables name them. Each
   file used to be opened once, and once more for each variable.
@@ -715,6 +724,9 @@ What a crate that implements the traits of the library itself has to change:
   of a multipart request, each. It had no limit, and that of `axum` or `actix-web`
   did not apply. `RequestOptions::max_json_size` changes it. Reading stops where
   the limit is passed, and the status is 413.
+- The JSON of a request has at most 1,000,000 values, and so does the `map` of a
+  multipart request. 16 MiB of `[]` took 822 MB to read. The status is 413 and the code
+  `TOO_MANY_INPUT_VALUES`, and `RequestOptions::max_json_values` changes the number.
 - A body with a `Content-Encoding` that nothing in front of the handler decoded is
   refused with status 415 and the code `UNSUPPORTED_CONTENT_ENCODING`. It was read
   as if it were JSON.
@@ -861,7 +873,8 @@ What a crate that implements the traits of the library itself has to change:
 - `Extensions` of a request is a `BTreeMap` that takes no memory until something is
   in it. It was a `HashMap` in a public field; `From` makes one from the other.
 - `PersistedQueryManifest::to_json` and `write_json` write a manifest, sorted by the
-  ids, and `PersistedOperation::new` works out an id. `into_list` makes a
+  ids, and `PersistedOperation::new` works out an id. Both refuse one that is too long
+  to be read again, and `write_json` flushes what it writes to. `into_list` makes a
   `PersistedQueryList`, which finds an operation by its hash.
 - `Extension::persisted_query` is told about each hit, miss, registration and
   refusal.
@@ -907,6 +920,14 @@ And with both protocols:
 - A connection has at most 10,000 operations at once, and `max_operations` changes
   this. One more is answered with an `error` message, which has the code
   `ErrorCode::TooManyOperations`, and the connection stays. There was no limit.
+- The requests of the operations of a connection hold at most about 64 MiB together, and
+  `max_operations_size` changes this. A subscription keeps its variables and its document
+  as long as it runs: a message of 300 KB made 8 MB, and there could be 10,000 of them.
+  One more is answered as one too many, with the `unit` `BYTES`. An operation that is
+  the only one always runs.
+- A message has at most 1,000,000 values, or as many as `max_json_values` says. The
+  connection is closed with the code 1009 for more.
+- A connection gives back the memory of its operations when most of them have ended.
 - The id of an operation has at most 1,024 bytes. The connection is closed for a
   longer one, which would be in each message of its operation.
 - `ClientMessage::from_bytes` keeps no copy of a payload while it reads it, and

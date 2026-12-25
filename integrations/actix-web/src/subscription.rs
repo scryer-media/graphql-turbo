@@ -12,8 +12,8 @@ use futures_util::{Stream, StreamExt, future::BoxFuture};
 use graphql_turbo::{
     AnyExecutor, Data, Executor, Result, Value,
     http::{
-        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS, WebSocket, WebSocketProtocols,
-        WsMessage,
+        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS, DEFAULT_MAX_OPERATIONS_SIZE,
+        WebSocket, WebSocketProtocols, WsMessage,
     },
     runtime::TokioTimer,
 };
@@ -71,6 +71,7 @@ struct Settings {
     keepalive_timeout: Option<Duration>,
     connection_init_timeout: Option<Duration>,
     max_operations: usize,
+    max_operations_size: usize,
 }
 
 type OnInit = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<Data>> + Send + Sync>;
@@ -102,6 +103,7 @@ impl GraphQLSubscription {
                 keepalive_timeout: None,
                 connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
                 max_operations: DEFAULT_MAX_OPERATIONS,
+                max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
             }),
         }
     }
@@ -203,6 +205,15 @@ impl GraphQLSubscription {
         self
     }
 
+    /// Sets about how many bytes the requests of the operations of a connection hold
+    /// together. The default is [`DEFAULT_MAX_OPERATIONS_SIZE`], and one more is
+    /// answered with an `error` message.
+    #[must_use]
+    pub fn max_operations_size(mut self, max: usize) -> Self {
+        self.settings().max_operations_size = max;
+        self
+    }
+
     /// Sets how a connection that is no longer used is noticed.
     ///
     /// With the `graphql-transport-ws` protocol the connection is closed if no
@@ -264,7 +275,9 @@ impl GraphQLSubscription {
             .connection_data(data)
             .keepalive_timeout(TokioTimer::default(), settings.keepalive_timeout)
             .connection_init_timeout(TokioTimer::default(), settings.connection_init_timeout)
-            .max_operations(settings.max_operations);
+            .max_operations(settings.max_operations)
+            .max_operations_size(settings.max_operations_size)
+            .max_json_values(crate::request::options(request).max_json_values);
         if let Some(callback) = settings.on_connection_init.clone() {
             connection = connection.on_connection_init(move |payload| callback(payload));
         }

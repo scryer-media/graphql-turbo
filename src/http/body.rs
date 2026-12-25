@@ -11,6 +11,7 @@ use graphql_turbo_value::{Variables, json};
 use super::multipart;
 use super::{
     RequestOptions,
+    json_values::has_more_values,
     query_string::{self, ParameterError, decode},
     request_options::BodyType,
 };
@@ -242,6 +243,9 @@ pub(crate) fn parse_batch(
             });
         }
     };
+    if has_more_values(data.as_bytes(), opts.max_json_values) {
+        return Err(ParseRequestError::TooManyValues(opts.max_json_values));
+    }
     let mut refusal = None;
     let visitor = BatchVisitor {
         max: opts.allow_batch.then_some(opts.max_batch_size),

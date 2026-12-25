@@ -184,6 +184,7 @@ fn test_default_limits() {
     let options = options.multipart;
     assert_eq!(options.max_file_size, Some(256 << 20));
     assert_eq!(options.max_num_files, Some(64));
+    assert_eq!(options.max_upload_size, Some(1 << 30));
     assert_eq!(options.max_upload_memory, Some(64 << 20));
 
     let options = options
@@ -205,6 +206,39 @@ async fn test_default_number_of_files() {
         Err(ParseRequestError::TooManyFiles(64))
     ));
     assert!(receive(&body, options().max_num_files(None)).await.is_ok());
+}
+
+/// Wherever they are kept.
+#[tokio::test]
+async fn test_upload_size() {
+    let body = list_of_files(3, 3);
+    let options = MultipartOptions::default;
+    let size = 3 * "file 0".len();
+    for max in [Some(size), None] {
+        assert!(receive(&body, options().max_upload_size(max)).await.is_ok());
+    }
+    assert!(matches!(
+        receive(&body, options().max_upload_size(size - 1)).await,
+        Err(ParseRequestError::PayloadTooLarge(max)) if max == size - 1
+    ));
+}
+
+#[tokio::test]
+async fn test_values_of_the_map() {
+    let map = format!(
+        r#"{{ "0": [{}] }}"#,
+        vec![r#""variables.a""#; 500].join(",")
+    );
+    let body = body(&[
+        ("operations", None, r#"{"query":"{a}"}"#),
+        ("map", None, &map),
+    ]);
+    let content_type = "multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW";
+    let options = RequestOptions::default().max_json_values(400);
+    assert!(matches!(
+        receive_batch_body(Some(content_type), body.as_bytes(), options).await,
+        Err(ParseRequestError::TooManyValues(400))
+    ));
 }
 
 /// Only files that are kept in memory have a limit together.

@@ -1595,6 +1595,16 @@ mod tests {
     }
 
     #[test]
+    fn a_hash_map_cache_has_an_end_of_its_own() {
+        let mut cache = HashMapCache::default().create::<i32, i32>();
+        for key in 0..50_000 {
+            cache.insert(Cow::Owned(key), Cow::Owned(key));
+        }
+        let kept = cache.iter().count();
+        assert!((5_000..=10_000).contains(&kept), "{kept}");
+    }
+
+    #[test]
     fn a_hash_map_cache_forgets_what_nobody_asks_for() {
         for max in 0..7_usize {
             let mut cache = HashMapCache::default()

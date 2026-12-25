@@ -326,6 +326,8 @@ mod model;
 mod request;
 #[cfg(feature = "resolvers")]
 mod response;
+#[cfg(feature = "resolvers")]
+mod response_stream;
 mod schema;
 mod schema_only;
 #[cfg(feature = "resolvers")]

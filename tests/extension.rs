@@ -156,19 +156,28 @@ pub async fn test_extension_call_order() {
         fn subscribe<'s>(
             &self,
             ctx: &ExtensionContext<'_>,
-            mut stream: BoxStream<'s, Response>,
+            stream: BoxStream<'s, Response>,
             next: NextSubscribe<'_>,
         ) -> BoxStream<'s, Response> {
             let calls = self.calls.clone();
             next.run(
                 ctx,
-                Box::pin(asynk_strim::stream_fn(|mut yielder| async move {
-                    calls.lock().await.push("subscribe_start");
-                    while let Some(item) = stream.next().await {
-                        yielder.yield_item(item).await;
-                    }
-                    calls.lock().await.push("subscribe_end");
-                })),
+                Box::pin(futures_util::stream::unfold(
+                    (stream, false),
+                    move |(mut stream, started)| {
+                        let calls = calls.clone();
+                        async move {
+                            if !started {
+                                calls.lock().await.push("subscribe_start");
+                            }
+                            let item = stream.next().await;
+                            if item.is_none() {
+                                calls.lock().await.push("subscribe_end");
+                            }
+                            item.map(|item| (item, (stream, true)))
+                        }
+                    },
+                )),
             )
         }
 

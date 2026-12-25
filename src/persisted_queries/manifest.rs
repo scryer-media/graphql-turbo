@@ -59,13 +59,16 @@ impl PersistedQueryManifest {
     ///
     /// # Errors
     ///
-    /// None is known: text can always be written.
+    /// Fails with [`json::ErrorKind::TooLong`] if it is longer than
+    /// [`json::MAX_LEN`], as it could not be read again.
     pub fn to_json(&self) -> json::Result<Vec<u8>> {
-        json::to_vec(self)
+        let json = json::to_vec(self)?;
+        json::check_len(json.len())?;
+        Ok(json)
     }
 
     /// Writes what [`to_json`](Self::to_json) returns, one operation after the other,
-    /// so that no more than one is in memory as JSON.
+    /// so that no more than one is in memory as JSON. `out` is flushed at the end.
     ///
     /// ```
     /// use graphql_turbo::persisted_queries::{PersistedOperation, PersistedQueryManifest};
@@ -81,9 +84,21 @@ impl PersistedQueryManifest {
     ///
     /// # Errors
     ///
-    /// Fails if `out` does.
-    pub fn write_json(&self, mut out: impl io::Write) -> io::Result<()> {
-        out.write_all(br#"{"version":1,"hash":"sha256","operations":["#)?;
+    /// Fails if `out` does, or with the [`json::Error`] that `to_json` has as the inner
+    /// error. What is in `out` then is not the whole manifest.
+    pub fn write_json(&self, out: impl io::Write) -> io::Result<()> {
+        self.write_checked(out, json::check_len)
+    }
+
+    fn write_checked(
+        &self,
+        mut out: impl io::Write,
+        check_len: fn(usize) -> json::Result<()>,
+    ) -> io::Result<()> {
+        const START: &[u8] = br#"{"version":1,"hash":"sha256","operations":["#;
+        const END: &[u8] = b"]}";
+        out.write_all(START)?;
+        let mut len = START.len() + END.len();
         let mut buffer = Vec::new();
         for (at, operation) in self.sorted().into_iter().enumerate() {
             buffer.clear();
@@ -91,9 +106,12 @@ impl PersistedQueryManifest {
                 buffer.push(b',');
             }
             json::append(&mut buffer, operation).map_err(io::Error::other)?;
+            len = len.saturating_add(buffer.len());
+            check_len(len).map_err(io::Error::other)?;
             out.write_all(&buffer)?;
         }
-        out.write_all(b"]}")
+        out.write_all(END)?;
+        out.flush()
     }
 
     /// The operations by their hash.
@@ -428,5 +446,39 @@ impl List {
 
     pub(super) fn get(&self, hash: &QueryHash) -> Option<Arc<KnownDocument>> {
         self.documents.get(hash).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As if it were 200 bytes that can be read at most.
+    fn check_200(len: usize) -> json::Result<()> {
+        json::check_len(match len {
+            ..=200 => len,
+            _ => json::MAX_LEN + 1,
+        })
+    }
+
+    #[test]
+    fn what_could_not_be_read_again_is_not_written() {
+        let of_length = |len: usize| {
+            let mut manifest = PersistedQueryManifest {
+                operations: vec![PersistedOperation::new("A", "")],
+            };
+            let missing = len - manifest.to_json().unwrap().len();
+            manifest.operations[0].body = "a".repeat(missing);
+            assert_eq!(manifest.to_json().unwrap().len(), len);
+            manifest
+        };
+        let mut out = Vec::new();
+        of_length(200).write_checked(&mut out, check_200).unwrap();
+        assert_eq!(out.len(), 200);
+        let err = of_length(201)
+            .write_checked(io::sink(), check_200)
+            .unwrap_err();
+        let err = err.get_ref().unwrap().downcast_ref::<json::Error>();
+        assert_eq!(err.unwrap().kind(), json::ErrorKind::TooLong);
     }
 }
