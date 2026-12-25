@@ -43,6 +43,12 @@ let options = RequestOptions::default()
 let app = App::new().app_data(options);
 ```
 
+## Status and content type
+
+The header `Accept` of the request decides on both. A client that names `application/graphql-response+json` gets that type, and status 400 for a request that is refused before it is executed, such as one with a syntax error, an unknown field or a wrong variable. Every other client gets `application/json`, and status 200 for these requests. A request that was executed has status 200 in both, also if some of its fields failed. A client that takes neither type is refused with status 406.
+
+What is no GraphQL request at all has the status of its error in both types, such as 400 for a body that is not JSON. The response is a GraphQL response with the error, and `extensions.code` says which one it is.
+
 ## Subscription example
 
 Subscriptions over WebSockets need the `ws` feature:

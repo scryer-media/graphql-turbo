@@ -12,7 +12,7 @@ pub use visitor::VisitorContext;
 use visitor::{VisitorNil, visit};
 
 use crate::{
-    CacheControl, ServerError, Variables, document_cache::KnownDocument,
+    CacheControl, ErrorCode, ServerError, Variables, document_cache::KnownDocument,
     parser::types::ExecutableDocument, registry::Registry,
 };
 
@@ -154,13 +154,19 @@ pub(crate) fn check_rules(
     if let Some(limit_complexity) = limit_complexity
         && complexity > limit_complexity
     {
-        return Err(vec![ServerError::new("Query is too complex.", None)]);
+        return Err(vec![
+            ServerError::coded(ErrorCode::QueryTooComplex, "Query is too complex.", None)
+                .with_limit(limit_complexity, Some(complexity)),
+        ]);
     }
 
     if let Some(limit_depth) = limit_depth
         && depth > limit_depth
     {
-        return Err(vec![ServerError::new("Query is nested too deep.", None)]);
+        return Err(vec![
+            ServerError::coded(ErrorCode::QueryTooDeep, "Query is nested too deep.", None)
+                .with_limit(limit_depth, Some(depth)),
+        ]);
     }
 
     if !errors.is_empty() {

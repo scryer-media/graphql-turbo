@@ -12,7 +12,7 @@ use graphql_turbo_value::ConstValue;
 use lru::LruCache;
 
 use crate::{
-    InputType, Name, Positioned, ServerError, Variables,
+    ErrorCode, InputType, Name, Positioned, ServerError, Variables,
     parser::types::{
         Directive, DocumentOperations, ExecutableDocument, FragmentDefinition, OperationDefinition,
         Selection, SelectionSet, VariableDefinition,
@@ -225,7 +225,11 @@ impl PreparedOperation {
                     .map(|operation| (Some(name.to_string()), operation)),
             }
             .ok_or_else(|| {
-                ServerError::new(format!(r#"Unknown operation named "{}""#, name), None)
+                ServerError::coded(
+                    ErrorCode::OperationResolutionFailure,
+                    format!(r#"Unknown operation named "{}""#, name),
+                    None,
+                )
             })?
         } else {
             match document.operations {
@@ -235,7 +239,8 @@ impl PreparedOperation {
                     (Some(name.to_string()), operation)
                 }
                 DocumentOperations::Multiple(_) => {
-                    return Err(ServerError::new(
+                    return Err(ServerError::coded(
+                        ErrorCode::OperationResolutionFailure,
                         "Operation name required in request.",
                         None,
                     ));

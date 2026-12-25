@@ -250,6 +250,7 @@ pub async fn test_find_entity_with_context() {
     assert_eq!(
         schema.execute(query).await.into_result().unwrap_err(),
         vec![ServerError {
+            code: None,
             message: "Not found".to_string(),
             source: None,
             locations: vec![Pos {

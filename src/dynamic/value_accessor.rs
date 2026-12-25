@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
 
-use crate::{Error, Name, Result, Upload, Value};
+use crate::{Error, ErrorCode, Name, Result, Upload, Value};
 
 /// A value accessor
 pub struct ValueAccessor<'a>(&'a Value);
@@ -19,7 +19,10 @@ impl<'a> ValueAccessor<'a> {
     pub fn boolean(&self) -> Result<bool> {
         match self.0 {
             Value::Boolean(b) => Ok(*b),
-            _ => Err(Error::new("internal: not a boolean")),
+            _ => Err(Error::coded(
+                ErrorCode::InternalServerError,
+                "internal: not a boolean",
+            )),
         }
     }
 
@@ -28,7 +31,10 @@ impl<'a> ValueAccessor<'a> {
         match self.0 {
             Value::Enum(s) => Ok(s),
             Value::String(s) => Ok(s.as_str()),
-            _ => Err(Error::new("internal: not an enum name")),
+            _ => Err(Error::coded(
+                ErrorCode::InternalServerError,
+                "internal: not an enum name",
+            )),
         }
     }
 
@@ -39,7 +45,10 @@ impl<'a> ValueAccessor<'a> {
         {
             return Ok(value);
         }
-        Err(Error::new("internal: not an signed integer"))
+        Err(Error::coded(
+            ErrorCode::InternalServerError,
+            "internal: not an signed integer",
+        ))
     }
 
     /// Returns the number as `u64`
@@ -49,7 +58,10 @@ impl<'a> ValueAccessor<'a> {
         {
             return Ok(value);
         }
-        Err(Error::new("internal: not an unsigned integer"))
+        Err(Error::coded(
+            ErrorCode::InternalServerError,
+            "internal: not an unsigned integer",
+        ))
     }
 
     /// Returns the number as `f32`
@@ -59,7 +71,10 @@ impl<'a> ValueAccessor<'a> {
         {
             return Ok(value as f32);
         }
-        Err(Error::new("internal: not a float"))
+        Err(Error::coded(
+            ErrorCode::InternalServerError,
+            "internal: not a float",
+        ))
     }
 
     /// Returns the number as `f64`
@@ -69,7 +84,10 @@ impl<'a> ValueAccessor<'a> {
         {
             return Ok(value);
         }
-        Err(Error::new("internal: not a float"))
+        Err(Error::coded(
+            ErrorCode::InternalServerError,
+            "internal: not a float",
+        ))
     }
 
     /// Returns the string value
@@ -77,7 +95,10 @@ impl<'a> ValueAccessor<'a> {
         if let Value::String(value) = self.0 {
             Ok(value)
         } else {
-            Err(Error::new("internal: not a string"))
+            Err(Error::coded(
+                ErrorCode::InternalServerError,
+                "internal: not a string",
+            ))
         }
     }
 
@@ -86,7 +107,10 @@ impl<'a> ValueAccessor<'a> {
         if let Value::Object(obj) = self.0 {
             Ok(ObjectAccessor(Cow::Borrowed(obj)))
         } else {
-            Err(Error::new("internal: not an object"))
+            Err(Error::coded(
+                ErrorCode::InternalServerError,
+                "internal: not an object",
+            ))
         }
     }
 
@@ -95,13 +119,18 @@ impl<'a> ValueAccessor<'a> {
         if let Value::List(list) = self.0 {
             Ok(ListAccessor(list))
         } else {
-            Err(Error::new("internal: not a list"))
+            Err(Error::coded(
+                ErrorCode::InternalServerError,
+                "internal: not a list",
+            ))
         }
     }
 
     /// Deserialize the value to `T`
     pub fn deserialize<T: DeserializeOwned>(&self) -> Result<T> {
-        T::deserialize(self.0.clone()).map_err(|err| format!("internal: {}", err).into())
+        T::deserialize(self.0.clone()).map_err(|err| {
+            Error::coded(ErrorCode::InternalServerError, format!("internal: {}", err))
+        })
     }
 
     /// Returns a reference to the underlying `Value`
@@ -113,7 +142,7 @@ impl<'a> ValueAccessor<'a> {
     /// Returns a upload object
     pub fn upload(&self) -> Result<Upload> {
         <Upload as crate::InputType>::parse(Some(self.0.clone()))
-            .map_err(|_| Error::new("internal: not a upload"))
+            .map_err(|_| Error::coded(ErrorCode::InternalServerError, "internal: not a upload"))
     }
 }
 
@@ -131,10 +160,12 @@ impl<'a> ObjectAccessor<'a> {
     /// Like [`ObjectAccessor::get`], returns `Err` if the index does not exist
     #[inline]
     pub fn try_get(&self, name: &str) -> Result<ValueAccessor<'_>> {
-        self.0
-            .get(name)
-            .map(ValueAccessor)
-            .ok_or_else(|| Error::new(format!("internal: key \"{}\" not found", name)))
+        self.0.get(name).map(ValueAccessor).ok_or_else(|| {
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("internal: key \"{}\" not found", name),
+            )
+        })
     }
 
     /// Return an iterator over the key-value pairs of the object, in their
@@ -208,8 +239,12 @@ impl<'a> ListAccessor<'a> {
     /// Like [`ListAccessor::get`], returns `Err` if the index does not exist
     #[inline]
     pub fn try_get(&self, idx: usize) -> Result<ValueAccessor<'_>> {
-        self.get(idx)
-            .ok_or_else(|| Error::new(format!("internal: index \"{}\" not found", idx)))
+        self.get(idx).ok_or_else(|| {
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("internal: index \"{}\" not found", idx),
+            )
+        })
     }
 
     /// Returns a new ListAccessor that represents a slice of the original
@@ -218,7 +253,10 @@ impl<'a> ListAccessor<'a> {
         if start <= end && end <= self.len() {
             Ok(ListAccessor(&self.0[start..end]))
         } else {
-            Err(Error::new("internal: invalid slice indices"))
+            Err(Error::coded(
+                ErrorCode::InternalServerError,
+                "internal: invalid slice indices",
+            ))
         }
     }
 

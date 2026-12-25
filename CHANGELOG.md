@@ -167,6 +167,26 @@ Changes made to that work since are listed in the sections below.
   `data` stays `null` for an error of a field that takes everything with it.
 - A `Response` cannot be written as a literal any more, as it has a field that is
   not public. `Response::new` and `Response::default` make one.
+- `extensions.code` of an error that the library makes says what it is, as an
+  `ErrorCode`: `GRAPHQL_PARSE_FAILED`, `GRAPHQL_VALIDATION_FAILED`,
+  `BAD_USER_INPUT`, `OPERATION_RESOLUTION_FAILURE`, `QUERY_TOO_DEEP` and others.
+  An error about a limit also has the `limit` and, where it is known, the
+  `actual` value. An error of a resolver keeps the code that it has, and gets none.
+- `ServerError` and `Error` have the field `code`, which a literal of them needs,
+  and `ServerError::coded` and `Error::coded` make one with it.
+- `SchemaBuilder::map_errors` takes a function that is called once for each error
+  before it is sent, and can change it. Dynamic schemas have it as well.
+- The variants of `MultipartError` and `ParseRequestError` for a limit carry the
+  limit. `ParseRequestError::TooManyFiles` is new; it was `PayloadTooLarge`.
+- `http::response_format` decides from the header `Accept` whether a response is
+  `application/graphql-response+json` or `application/json`. In the first type a
+  request that is refused before it is executed has status 400, and in the second
+  one 200. `Request::response_format` carries it to `Response::content_type` and
+  `Response::http_status`.
+- A client that accepts neither type is refused with status 406, before anything
+  is executed. `RequestOptions::accept_check` turns this off.
+- A subscription that is sent to `Schema::execute` is refused before it is
+  executed, so the response has no `data`.
 - With `ApolloPersistedQueries`, a query is saved only after it passed the
   validation. Its error for an unknown hash has the code
   `PERSISTED_QUERY_NOT_FOUND`. A server without the extension answers a request
@@ -261,7 +281,10 @@ What a crate that uses the library has to change:
 - The query of a URL may say `operationName`, as other servers expect it. It was
   left out before, and only `operation_name` was read.
 - An `Upload` that names a file the request does not have is an error; it used to
-  panic.
+  panic. `Upload::value` returns the `Result` of this library, not that of
+  `std::io`.
+- `__schema` and `__type` are errors with the code `INTROSPECTION_DISABLED` where
+  introspection is turned off. They were `null`, or left out by a dynamic schema.
 - The GraphiQL page writes its values as the script reads them: an endpoint with
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
@@ -308,9 +331,14 @@ Documents that are read differently:
   over HTTP do not.
 - The actix-web integration answers a `GET` request that it cannot read with
   status 400; it used to be 500.
-- The body of a rejected request is the text of the error in both integrations.
-  With axum it was the `Debug` form of `ParseRequestError`, and it was empty for a
-  request that is too large.
+- The body of a rejected request is a GraphQL response with the error and its code
+  in both integrations. It was plain text, with axum the `Debug` form of
+  `ParseRequestError`.
+- Without `Accept: application/graphql-response+json` the content type of a
+  response is `application/json`. A response with `Cache-Control` also has `Vary:
+  Accept`.
+- `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and
+  the rejection of the extractors has to be made from one.
 - `RequestOptions` are set in axum with the layer `axum::Extension(options)` or
   with `GraphQL::options`, and in actix-web with `app_data`. In actix-web they
   replace `MultipartOptions`, which has no effect in `app_data` any more.

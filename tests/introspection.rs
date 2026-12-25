@@ -1233,27 +1233,24 @@ pub async fn test_disable_introspection() {
         value: i32,
     }
 
+    fn refused(response: Response) {
+        assert_eq!(response.data, value!({ "__type": null }));
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(
+            response.errors[0].code,
+            Some(ErrorCode::IntrospectionDisabled)
+        );
+    }
+
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .disable_introspection()
         .finish();
-    assert_eq!(
-        schema
-            .execute("{ __type(name: \"Query\") { name } }")
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "__type": null })
-    );
+    refused(schema.execute("{ __type(name: \"Query\") { name } }").await);
 
-    assert_eq!(
+    refused(
         schema
             .execute(Request::new("{ __type(name: \"Query\") { name } }").disable_introspection())
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "__type": null })
+            .await,
     );
 
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
@@ -1267,14 +1264,10 @@ pub async fn test_disable_introspection() {
         value!({ "__type": { "name": "Query" } })
     );
 
-    assert_eq!(
+    refused(
         schema
             .execute(Request::new("{ __type(name: \"Query\") { name } }").disable_introspection())
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "__type": null })
+            .await,
     );
 }
 

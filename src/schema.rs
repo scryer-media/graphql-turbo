@@ -16,12 +16,13 @@ use graphql_turbo_parser::types::ExecutableDocument;
 
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, EmptySubscription,
-    Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response, ServerError,
-    ServerResult, SubscriptionType,
+    ErrorCode, Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response,
+    ServerError, ServerResult, SubscriptionType,
     context::{Data, QueryEnvInner},
     custom_directive::CustomDirectiveFactory,
     document_cache::{DocumentCache, Prepared, PreparedOperation},
     extensions::{ExtensionFactory, Extensions},
+    http::ResponseFormat,
     parser::{
         Positioned, parse_query,
         types::{OperationType, Selection, SelectionSet},
@@ -54,6 +55,9 @@ pub struct SchemaBuilder<Query, Mutation, Subscription> {
 /// The types of the roots, which nothing is held of.
 type Roots<Query, Mutation, Subscription> = fn() -> (Query, Mutation, Subscription);
 
+/// What a schema does with each error before it is sent.
+pub(crate) type ErrorMapper = Box<dyn Fn(ServerError) -> ServerError + Send + Sync>;
+
 /// What a [`SchemaBuilder`] holds. It does not name the types of the roots, so
 /// neither does what is done with it.
 struct Parts {
@@ -69,6 +73,7 @@ struct Parts {
     max_directives: Option<usize>,
     max_aliases: Option<usize>,
     document_cache: Option<DocumentCache>,
+    error_mapper: Option<ErrorMapper>,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     custom_directives: HashMap<String, Box<dyn CustomDirectiveFactory>>,
 }
@@ -162,6 +167,51 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// limit)
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.parts.max_directives = Some(max_directives);
+        self
+    }
+
+    /// Change the errors of a response before it is sent. The function is called
+    /// once for each of them, after the extensions, and what it returns takes
+    /// the place of the error.
+    ///
+    /// This is the place to log an error or to hide what a client is not to
+    /// see. An HTTP request that is refused before it gets to the schema has no
+    /// such call.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use graphql_turbo::*;
+    ///
+    /// struct Query;
+    ///
+    /// #[Object]
+    /// impl Query {
+    ///     async fn value(&self) -> Result<i32> {
+    ///         Err(Error::new("cannot connect to 10.0.0.1"))
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .map_errors(|mut err| {
+    ///         if err.sent_code().is_none() {
+    ///             err.message = "Something went wrong.".to_string();
+    ///             err.code = Some(ErrorCode::InternalServerError);
+    ///         }
+    ///         err
+    ///     })
+    ///     .finish();
+    /// let response = schema.execute("{ value }").await;
+    /// assert_eq!(response.errors[0].message, "Something went wrong.");
+    /// # });
+    /// ```
+    #[must_use]
+    pub fn map_errors(
+        mut self,
+        f: impl Fn(ServerError) -> ServerError + Send + Sync + 'static,
+    ) -> Self {
+        self.parts.error_mapper = Some(Box::new(f));
         self
     }
 
@@ -327,6 +377,7 @@ impl Parts {
             max_directives: None,
             max_aliases: None,
             document_cache: None,
+            error_mapper: None,
             extensions: Default::default(),
             custom_directives: Default::default(),
         })
@@ -349,6 +400,7 @@ impl Parts {
             max_directives: self.max_directives,
             max_aliases: self.max_aliases,
             document_cache: self.document_cache,
+            error_mapper: self.error_mapper,
             extensions: self.extensions,
             env: SchemaEnv(Arc::new(SchemaEnvInner {
                 registry: self.registry,
@@ -391,6 +443,7 @@ pub(crate) struct SchemaInner {
     pub(crate) max_directives: Option<usize>,
     pub(crate) max_aliases: Option<usize>,
     pub(crate) document_cache: Option<DocumentCache>,
+    error_mapper: Option<ErrorMapper>,
     pub(crate) extensions: Vec<Box<dyn ExtensionFactory>>,
     pub(crate) env: SchemaEnv,
 }
@@ -682,10 +735,7 @@ impl SchemaInner {
                 };
                 resolve_container_dyn(&ctx, &MutationRoot(root), false).await
             }
-            OperationType::Subscription => Err(ServerError::new(
-                "Subscriptions are not supported on this transport.",
-                None,
-            )),
+            OperationType::Subscription => return no_stream(),
         };
 
         let mut resp = match res {
@@ -703,6 +753,7 @@ impl SchemaInner {
     // that turns a future into a `dyn Future` is the one that compiles it.
 
     fn execute(&self, request: Request) -> BoxFuture<'_, Response> {
+        let format = request.response_format;
         Box::pin(async move {
             let extensions = self.create_extensions(Default::default());
             let request_fut = {
@@ -727,7 +778,8 @@ impl SchemaInner {
                 }
             };
             futures_util::pin_mut!(request_fut);
-            extensions.request(&mut request_fut).await
+            let response = extensions.request(&mut request_fut).await;
+            complete(response, format, self.error_mapper.as_ref())
         })
     }
 
@@ -752,6 +804,7 @@ impl SchemaInner {
         session_data: Arc<Data>,
     ) -> BoxStream<'static, Response> {
         let schema = self.clone();
+        let format = request.response_format;
         let extensions = self.create_extensions(session_data.clone());
 
         let stream = futures_util::stream::StreamExt::boxed({
@@ -806,7 +859,11 @@ impl SchemaInner {
                 }
             })
         });
-        extensions.subscribe(stream)
+        let schema = self.clone();
+        extensions
+            .subscribe(stream)
+            .map(move |response| complete(response, format, schema.error_mapper.as_ref()))
+            .boxed()
     }
 }
 
@@ -826,13 +883,14 @@ fn check_max_directives(doc: &ExecutableDocument, max_directives: usize) -> Serv
             match &selection.node {
                 Selection::Field(field) => {
                     if field.node.directives.len() > limit_directives {
-                        return Err(ServerError::new(
+                        return Err(ServerError::coded(ErrorCode::DirectiveLimitExceeded, 
                             format!(
                                 "The number of directives on the field `{}` cannot be greater than `{}`",
                                 field.node.name.node, limit_directives
                             ),
                             Some(field.pos),
-                        ));
+                        )
+                        .with_limit(limit_directives, Some(field.node.directives.len())));
                     }
                     check_selection_set(doc, &field.node.selection_set, limit_directives, seen)?;
                 }
@@ -937,13 +995,15 @@ fn check_alias_count(doc: &ExecutableDocument, max_aliases: usize) -> ServerResu
             }
 
             if *current_aliases > max_aliases {
-                return Err(ServerError::new(
+                return Err(ServerError::coded(
+                    ErrorCode::AliasLimitExceeded,
                     format!(
                         "The amount of aliases of the query cannot be greater than `{}`",
                         max_aliases
                     ),
                     Some(selection_set.pos),
-                ));
+                )
+                .with_limit(max_aliases, None));
             }
         }
 
@@ -976,13 +1036,15 @@ fn check_recursive_depth(doc: &ExecutableDocument, max_depth: usize) -> ServerRe
         levels: &mut HashMap<&'a str, usize>,
     ) -> ServerResult<usize> {
         if current_depth > max_depth {
-            return Err(ServerError::new(
+            return Err(ServerError::coded(
+                ErrorCode::RecursionLimitExceeded,
                 format!(
                     "The recursion depth of the query cannot be greater than `{}`",
                     max_depth
                 ),
                 Some(selection_set.pos),
-            ));
+            )
+            .with_limit(max_depth, None));
         }
 
         let mut deepest = 0;
@@ -1036,6 +1098,27 @@ fn check_recursive_depth(doc: &ExecutableDocument, max_depth: usize) -> ServerRe
     Ok(())
 }
 
+/// The response to a subscription where there can only be one response.
+pub(crate) fn no_stream() -> Response {
+    Response::from_request_errors(vec![ServerError::coded(
+        ErrorCode::OperationNotSupported,
+        "Subscriptions are not supported on this transport.",
+        None,
+    )])
+}
+
+/// The last thing that is done with a response before a transport gets it.
+pub(crate) fn complete(
+    mut response: Response,
+    format: ResponseFormat,
+    error_mapper: Option<&ErrorMapper>,
+) -> Response {
+    if let Some(error_mapper) = error_mapper {
+        response.errors = response.errors.into_iter().map(error_mapper).collect();
+    }
+    response.format(format)
+}
+
 /// Why a request is not executed.
 pub(crate) enum Refusal {
     Errors(Vec<ServerError>),
@@ -1085,9 +1168,12 @@ pub(crate) async fn prepare_request(
         && request.parsed_query.is_none()
         && request.extensions.contains_key("persistedQuery")
     {
-        return Err(ServerError::new("PersistedQueryNotSupported", None)
-            .with_code("PERSISTED_QUERY_NOT_SUPPORTED")
-            .into());
+        return Err(ServerError::coded(
+            ErrorCode::PersistedQueryNotSupported,
+            "PersistedQueryNotSupported",
+            None,
+        )
+        .into());
     }
     let query_data = Arc::new(std::mem::take(&mut request.data));
     extensions.attach_query_data(query_data.clone());

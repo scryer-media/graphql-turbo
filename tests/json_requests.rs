@@ -360,7 +360,7 @@ pub async fn test_batch_limits() {
         assert_eq!(requests.len(), n);
         assert!(matches!(
             receive(&batch(n + 1), options).await,
-            Err(ParseRequestError::BatchTooLarge)
+            Err(ParseRequestError::BatchTooLarge(max)) if max == n
         ));
     }
 
@@ -373,7 +373,7 @@ pub async fn test_batch_limits() {
         assert!(
             matches!(
                 err,
-                ParseRequestError::BatchTooLarge | ParseRequestError::UnsupportedBatch
+                ParseRequestError::BatchTooLarge(_) | ParseRequestError::UnsupportedBatch
             ),
             "{err}"
         );

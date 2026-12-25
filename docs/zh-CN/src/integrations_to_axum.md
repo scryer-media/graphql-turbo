@@ -44,6 +44,12 @@ let app: Router = Router::new()
     .route_service("/", GraphQL::new(schema).options(options));
 ```
 
+## 状态码和内容类型
+
+两者都由请求头 `Accept` 决定。写明 `application/graphql-response+json` 的客户端会得到该类型；如果请求在执行之前就被拒绝，例如语法错误、未知字段或变量错误，状态码为 400。其它客户端得到 `application/json`，此类请求的状态码为 200。已经执行的请求在两种类型下状态码都是 200，即使其中一些字段失败。两种类型都不接受的客户端会以状态码 406 拒绝。
+
+根本不是 GraphQL 请求的内容，在两种类型下都使用该错误自己的状态码，例如请求体不是 JSON 时为 400。响应是包含该错误的 GraphQL 响应，`extensions.code` 说明是哪一种错误。
+
 ## 订阅例子
 
 通过 WebSocket 订阅需要启用 `ws` 特性：

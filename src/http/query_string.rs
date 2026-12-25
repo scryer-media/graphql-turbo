@@ -34,7 +34,14 @@ impl Display for ParameterError {
     }
 }
 
-impl std::error::Error for ParameterError {}
+impl std::error::Error for ParameterError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Duplicate(_) => None,
+            Self::Invalid(_, err) => Some(err),
+        }
+    }
+}
 
 impl Parameters {
     /// Reads `application/x-www-form-urlencoded` text. Parameters with other

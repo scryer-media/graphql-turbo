@@ -2,7 +2,7 @@ use graphql_turbo_value::Value;
 use indexmap::map::IndexMap;
 
 use crate::{
-    Name, Positioned, QueryPathSegment,
+    ErrorCode, Name, Positioned, QueryPathSegment,
     context::QueryPathNode,
     parser::types::{Directive, Field},
     registry::MetaInputValue,
@@ -88,7 +88,8 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
                     },
                 )
             }) {
-                ctx.report_error(
+                ctx.report_coded_error(
+                    ErrorCode::BadUserInput,
                     vec![name.pos],
                     format!("Invalid value for argument {}", reason),
                 );

@@ -35,6 +35,11 @@ pub struct RequestOptions {
     /// The headers of which a request needs one that is not empty.
     /// `x-graphql-turbo-preflight` and `apollo-require-preflight` by default.
     pub preflight_headers: Cow<'static, [Cow<'static, str>]>,
+    /// Whether to refuse a client that accepts none of the content types of a
+    /// GraphQL response, before anything is executed. Such a client is refused
+    /// by default. Turn this off for a handler that answers with something else,
+    /// such as `text/event-stream`.
+    pub accept_check: bool,
 }
 
 impl Default for RequestOptions {
@@ -45,6 +50,7 @@ impl Default for RequestOptions {
             max_batch_size: 1_000,
             preflight_check: true,
             preflight_headers: Cow::Borrowed(&PREFLIGHT_HEADERS),
+            accept_check: true,
         }
     }
 }
@@ -100,6 +106,16 @@ impl RequestOptions {
             ..self
         }
     }
+
+    /// Set whether to refuse a client that accepts none of the content types of
+    /// a GraphQL response.
+    #[must_use]
+    pub fn accept_check(self, accept_check: bool) -> Self {
+        Self {
+            accept_check,
+            ..self
+        }
+    }
 }
 
 /// Where the GraphQL request of an HTTP request is.
@@ -120,7 +136,7 @@ pub enum RequestSource {
 ///
 /// # Errors
 ///
-/// The status to answer with is [`ParseRequestError::http_status`].
+/// What to answer with is [`ParseRequestError::to_response`].
 pub fn check_request(
     method: &str,
     content_type: Option<&str>,

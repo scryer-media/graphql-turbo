@@ -616,10 +616,10 @@ impl std::str::FromStr for Protocols {
         } else if protocol.eq_ignore_ascii_case("graphql-transport-ws") {
             Ok(Protocols::GraphQLWS)
         } else {
-            Err(Error::new(format!(
-                "Unsupported Sec-WebSocket-Protocol: {}",
-                protocol
-            )))
+            Err(Error::coded(
+                crate::ErrorCode::BadRequest,
+                format!("Unsupported Sec-WebSocket-Protocol: {}", protocol),
+            ))
         }
     }
 }

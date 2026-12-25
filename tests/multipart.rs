@@ -165,16 +165,16 @@ async fn test_file_limits() {
     ] {
         assert!(receive(&body, options).await.is_ok());
     }
-    for options in [
-        options().max_num_files(1),
-        options().max_file_size(4),
-        options().max_num_files(0),
-    ] {
+    for max in [0, 1] {
         assert!(matches!(
-            receive(&body, options).await,
-            Err(ParseRequestError::PayloadTooLarge)
+            receive(&body, options().max_num_files(max)).await,
+            Err(ParseRequestError::TooManyFiles(limit)) if limit == max
         ));
     }
+    assert!(matches!(
+        receive(&body, options().max_file_size(4)).await,
+        Err(ParseRequestError::PayloadTooLarge(4))
+    ));
 }
 
 #[tokio::test]
@@ -186,7 +186,7 @@ async fn test_batch_limits() {
     assert!(receive(options().max_batch_size(2)).await.is_ok());
     assert!(matches!(
         receive(options().max_batch_size(1)).await,
-        Err(ParseRequestError::BatchTooLarge)
+        Err(ParseRequestError::BatchTooLarge(1))
     ));
     assert!(matches!(
         receive(options().allow_batch(false)).await,
@@ -313,13 +313,13 @@ async fn test_map_limits() {
     limit(options().max_num_map_entries(3), None).await;
     limit(
         options().max_num_map_entries(2),
-        Some(MultipartError::TooManyMapEntries),
+        Some(MultipartError::TooManyMapEntries(2)),
     )
     .await;
     limit(options().max_num_map_paths(2), None).await;
     limit(
         options().max_num_map_paths(1),
-        Some(MultipartError::TooManyMapPaths),
+        Some(MultipartError::TooManyMapPaths(1)),
     )
     .await;
 

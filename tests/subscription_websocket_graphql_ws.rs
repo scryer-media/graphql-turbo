@@ -1153,7 +1153,7 @@ async fn test_connection_init_timeout() {
 
 #[tokio::test]
 async fn test_an_operation_that_is_not_executed_ends_with_one_error() {
-    let field = r#"{"message":"Unknown field \"other\" on type \"Query\".","locations":[{"line":1,"column":3}]}"#;
+    let field = r#"{"message":"Unknown field \"other\" on type \"Query\".","locations":[{"line":1,"column":3}],"extensions":{"code":"GRAPHQL_VALIDATION_FAILED"}}"#;
     let refused =
         r#"{"message":"refused","locations":[{"line":1,"column":16}],"path":["refused"]}"#;
     for (protocol, list, next) in [

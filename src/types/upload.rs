@@ -1,9 +1,12 @@
-use std::{borrow::Cow, io, ops::Deref, sync::Arc};
+#[cfg(feature = "tempfile")]
+use std::io;
+use std::{borrow::Cow, ops::Deref, sync::Arc};
 
 use futures_util::AsyncRead;
 
 use crate::{
-    Context, InputType, InputValueError, InputValueResult, Value, registry, registry::MetaTypeId,
+    Context, Error, ErrorCode, InputType, InputValueError, InputValueResult, Value, registry,
+    registry::MetaTypeId,
 };
 
 /// A file upload value.
@@ -199,11 +202,11 @@ impl Upload {
     /// # Errors
     ///
     /// Fails if the request has no such file.
-    pub fn value(&self, ctx: &Context<'_>) -> io::Result<UploadValue> {
+    pub fn value(&self, ctx: &Context<'_>) -> crate::Result<UploadValue> {
         match ctx.query_env.uploads.get(self.0) {
             Some(upload) => Ok(UploadValue::clone(upload)),
-            None => Err(io::Error::new(
-                io::ErrorKind::NotFound,
+            None => Err(Error::coded(
+                ErrorCode::UploadMissingFile,
                 "The request has no such file",
             )),
         }

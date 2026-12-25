@@ -14,8 +14,8 @@ use super::{
     turns::Turns,
 };
 use crate::{
-    Context, ContextBase, ContextSelectionSet, JsonWriter, MadeLate, MakeOutput, OutputType,
-    Positioned, QueryPathNode, QueryPathSegment, ServerError, ServerResult, Value,
+    Context, ContextBase, ContextSelectionSet, ErrorCode, JsonWriter, MadeLate, MakeOutput,
+    OutputType, Positioned, QueryPathNode, QueryPathSegment, ServerError, ServerResult, Value,
     parser::types::{
         Field,
         plan::{Plan, PlannedField, Source},
@@ -412,7 +412,8 @@ fn check_batch_len(ctx: &Context<'_>, values: usize, objects: usize) -> ServerRe
     if values == objects {
         return Ok(());
     }
-    Err(ServerError::new(
+    Err(ServerError::coded(
+        ErrorCode::InternalServerError,
         format!("The resolver returned {values} values for {objects} objects."),
         Some(ctx.item.pos),
     ))

@@ -278,6 +278,7 @@ async fn test_invalid_requests() {
             405,
             "GraphQL only supports GET and POST requests",
         ),
+        (post().insert_header(("accept", "text/html")), 406, ""),
     ] {
         let response = srv.call(request.to_request()).await.unwrap();
         assert_eq!(response.status(), status);
@@ -290,7 +291,10 @@ async fn test_invalid_requests() {
         );
         let body = actix_web::body::to_bytes(response.into_body()).await;
         let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
-        assert!(body.starts_with(message), "{body}");
+        assert!(
+            body.starts_with(&format!(r#"{{"errors":[{{"message":"{message}"#)),
+            "{body}"
+        );
         assert!(!body.contains("hunter2"), "{body}");
     }
 }
@@ -304,7 +308,10 @@ async fn test_get_only_executes_queries() {
         App::new().service(web::resource("/").to(graphql_turbo_actix_web::GraphQL::new(schema))),
     )
     .await;
-    for accept in ["application/json", "multipart/mixed"] {
+    for accept in [
+        "application/json",
+        r#"multipart/mixed;boundary="graphql";subscriptionSpec="1.0""#,
+    ] {
         for (query, status) in [
             ("%7Bcount%7D", 200),
             ("mutation%7BaddCount(count:10)%7D", 405),
@@ -329,6 +336,107 @@ async fn test_get_only_executes_queries() {
             } else {
                 assert!(!body.contains("data"), "{body}");
             }
+        }
+    }
+}
+
+/// The status, the content type and the body follow the header `Accept`.
+#[actix_rt::test]
+async fn test_accept() {
+    const NEW: &str = "application/graphql-response+json";
+    const OLD: &str = "application/json";
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self, a: Option<i32>) -> i32 {
+            a.unwrap_or(1)
+        }
+
+        async fn fails(&self) -> Result<Option<i32>> {
+            Err("no".into())
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let srv = test::init_service(
+        App::new().service(web::resource("/").to(graphql_turbo_actix_web::GraphQL::new(schema))),
+    )
+    .await;
+    for (accept, content_type) in [
+        (Some(NEW), NEW),
+        (
+            Some("application/graphql-response+json, application/json;q=0.9"),
+            NEW,
+        ),
+        (Some(OLD), OLD),
+        (Some("*/*"), OLD),
+        (None, OLD),
+    ] {
+        let refused = if content_type == NEW { 400 } else { 200 };
+        for (method, sent, body, status, code) in [
+            (Method::POST, OLD, r#"{"query":"{ value }"}"#, 200, None),
+            (Method::POST, OLD, r#"{"query":"{ fails }"}"#, 200, None),
+            (
+                Method::POST,
+                OLD,
+                r#"{"query":"{"}"#,
+                refused,
+                Some("GRAPHQL_PARSE_FAILED"),
+            ),
+            (
+                Method::POST,
+                OLD,
+                r#"{"query":"{ no }"}"#,
+                refused,
+                Some("GRAPHQL_VALIDATION_FAILED"),
+            ),
+            (
+                Method::POST,
+                OLD,
+                r#"{"query":"{ value(a:true) }"}"#,
+                refused,
+                Some("BAD_USER_INPUT"),
+            ),
+            (
+                Method::POST,
+                OLD,
+                r#"{"query":"{ value }","operationName":"A"}"#,
+                refused,
+                Some("OPERATION_RESOLUTION_FAILURE"),
+            ),
+            (Method::POST, OLD, "{", 400, Some("BAD_REQUEST")),
+            (Method::PUT, OLD, "{}", 405, Some("METHOD_NOT_ALLOWED")),
+            (
+                Method::POST,
+                "text/plain",
+                "{}",
+                415,
+                Some("UNSUPPORTED_MEDIA_TYPE"),
+            ),
+        ] {
+            let mut request = test::TestRequest::default()
+                .method(method)
+                .insert_header(("content-type", sent))
+                .set_payload(body);
+            if let Some(accept) = accept {
+                request = request.insert_header(("accept", accept));
+            }
+            let response = srv.call(request.to_request()).await.unwrap();
+            assert_eq!(response.status(), status, "{accept:?} {body}");
+            assert_eq!(
+                response.headers().get("content-type").unwrap(),
+                content_type
+            );
+            let bytes = actix_web::body::to_bytes(response.into_body()).await;
+            let read: serde_json::Value = serde_json::from_slice(&bytes.unwrap()).unwrap();
+            assert_eq!(read.get("data").is_some(), code.is_none(), "{read}");
+            assert_eq!(
+                read["errors"][0]["extensions"]["code"].as_str(),
+                code,
+                "{read}"
+            );
         }
     }
 }

@@ -48,9 +48,9 @@ impl<E: Executor> Handler<(HttpRequest, GraphQLRequest)> for GraphQL<E> {
 
 fn accepts_multipart_mixed(req: &HttpRequest) -> bool {
     req.headers()
-        .get("accept")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(is_accept_multipart_mixed)
+        .get_all("accept")
+        .filter_map(|value| value.to_str().ok())
+        .any(is_accept_multipart_mixed)
 }
 
 fn respond(response: Response, mixed: bool, req: &HttpRequest) -> HttpResponse {

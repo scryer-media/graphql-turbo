@@ -18,8 +18,8 @@ use serde::{
 };
 
 use crate::{
-    Error, InputType, Lookahead, Name, OneofObjectType, PathSegment, Pos, Positioned, Result,
-    ServerError, ServerResult, UploadValue, Value,
+    Error, ErrorCode, InputType, Lookahead, Name, OneofObjectType, PathSegment, Pos, Positioned,
+    Result, ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
     extensions::Extensions,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
@@ -405,10 +405,10 @@ impl<'a, T> ContextBase<'a, T> {
     /// Returns a `Error` if the specified type data does not exist.
     pub fn data<D: Any + Send + Sync>(&self) -> Result<&'a D> {
         self.data_opt::<D>().ok_or_else(|| {
-            Error::new(format!(
-                "Data `{}` does not exist.",
-                std::any::type_name::<D>()
-            ))
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("Data `{}` does not exist.", std::any::type_name::<D>()),
+            )
         })
     }
 
@@ -585,7 +585,11 @@ impl<'a, T> ContextBase<'a, T> {
             .iter()
             .find(|def| def.node.name.node == name)
             .ok_or_else(|| {
-                ServerError::new(format!("Variable {} is not defined.", name), Some(pos))
+                ServerError::coded(
+                    ErrorCode::BadUserInput,
+                    format!("Variable {} is not defined.", name),
+                    Some(pos),
+                )
             })?;
 
         // Preserve omitted variables as `None`; only explicit variable defaults become

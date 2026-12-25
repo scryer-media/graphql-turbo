@@ -1,5 +1,5 @@
 use crate::{
-    Positioned,
+    ErrorCode, Positioned,
     parser::types::Field,
     registry,
     validation::{
@@ -31,7 +31,15 @@ impl<'a> Visitor<'a> for FieldsOnCorrectType {
                     .iter()
                     .any(|directive| directive.node.name.node == "ifdef")
             {
-                ctx.report_error(
+                let introspection = matches!(field.node.name.node.as_str(), "__schema" | "__type")
+                    && parent_type.name() == ctx.registry.query_type;
+                let code = if introspection {
+                    ErrorCode::IntrospectionDisabled
+                } else {
+                    ErrorCode::ValidationFailed
+                };
+                ctx.report_coded_error(
+                    code,
                     vec![field.pos],
                     format!(
                         "Unknown field \"{}\" on type \"{}\".{}",

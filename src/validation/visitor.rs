@@ -6,7 +6,7 @@ use std::{
 use graphql_turbo_value::Value;
 
 use crate::{
-    InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
+    ErrorCode, InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
     parser::types::{
         Directive, ExecutableDocument, Field, FragmentDefinition, FragmentSpread, InlineFragment,
         OperationDefinition, OperationType, Selection, SelectionSet, TypeCondition,
@@ -61,6 +61,18 @@ impl<'a> VisitorContext<'a> {
 
     pub(crate) fn report_error<T: Into<String>>(&mut self, locations: Vec<Pos>, msg: T) {
         self.errors.push(RuleError::new(locations, msg));
+    }
+
+    pub(crate) fn report_coded_error<T: Into<String>>(
+        &mut self,
+        code: ErrorCode,
+        locations: Vec<Pos>,
+        msg: T,
+    ) {
+        self.errors.push(RuleError {
+            code,
+            ..RuleError::new(locations, msg)
+        });
     }
 
     pub(crate) fn append_errors(&mut self, errors: Vec<RuleError>) {
@@ -150,7 +162,8 @@ impl<'a> VisitorContext<'a> {
                             })
                             .cloned()
                             .ok_or_else(|| {
-                                ServerError::new(
+                                ServerError::coded(
+                                    ErrorCode::BadUserInput,
                                     format!("Variable {} is not defined.", name),
                                     Some(pos),
                                 )
@@ -862,6 +875,7 @@ fn visit_inline_fragment<'a, V: Visitor<'a>>(
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct RuleError {
+    pub(crate) code: ErrorCode,
     pub(crate) locations: Vec<Pos>,
     pub(crate) message: String,
 }
@@ -869,6 +883,7 @@ pub(crate) struct RuleError {
 impl RuleError {
     pub(crate) fn new(locations: Vec<Pos>, msg: impl Into<String>) -> Self {
         Self {
+            code: ErrorCode::ValidationFailed,
             locations,
             message: msg.into(),
         }
@@ -900,6 +915,7 @@ impl From<RuleError> for ServerError {
     fn from(e: RuleError) -> Self {
         Self {
             message: e.message,
+            code: Some(e.code),
             source: None,
             locations: e.locations,
             path: Vec::new(),

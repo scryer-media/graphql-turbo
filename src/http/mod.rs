@@ -1,5 +1,6 @@
 //! A helper module that supports HTTP
 
+mod accept;
 #[cfg(feature = "graphiql")]
 mod graphiql_source;
 #[cfg(feature = "multipart")]
@@ -17,6 +18,7 @@ mod websocket;
 
 use std::pin::{Pin, pin};
 
+pub use accept::{RequestRefusal, ResponseFormat, response_format};
 use futures_util::{
     future::BoxFuture,
     io::{AsyncRead, AsyncReadExt},

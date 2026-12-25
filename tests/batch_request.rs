@@ -26,6 +26,7 @@ pub async fn test_batch_request() {
             {"data": { "value": 70 }},
             {"errors": [{
                 "message": r#"Unknown field "value1" on type "Query". Did you mean "value"?"#,
+                "extensions": {"code": "GRAPHQL_VALIDATION_FAILED"},
                 "locations": [{"line": 1, "column": 3}]
             }]},
         ])

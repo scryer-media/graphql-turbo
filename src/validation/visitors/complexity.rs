@@ -4,7 +4,7 @@ use graphql_turbo_parser::types::{ExecutableDocument, OperationDefinition, Varia
 use graphql_turbo_value::Name;
 
 use crate::{
-    Positioned,
+    ErrorCode, Positioned,
     parser::types::Field,
     registry::{MetaType, MetaTypeName},
     validation::visitor::{InlinedFragment, VisitMode, Visitor, VisitorContext},
@@ -110,7 +110,11 @@ impl<'ctx> Visitor<'ctx> for ComplexityCalculate<'ctx, '_> {
                 Ok(n) => {
                     self.add(n);
                 }
-                Err(err) => ctx.report_error(vec![field.pos], err.to_string()),
+                Err(err) => ctx.report_coded_error(
+                    err.code.unwrap_or(ErrorCode::ValidationFailed),
+                    vec![field.pos],
+                    err.message,
+                ),
             }
             return;
         }

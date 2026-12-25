@@ -14,8 +14,11 @@ use actix_web::{
 };
 use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture};
 use graphql_turbo::{
-    BatchRequest, ParseRequestError,
-    http::{RequestOptions, RequestSource, check_request, parse_query_string, receive_batch_body},
+    BatchRequest,
+    http::{
+        RequestOptions, RequestRefusal, RequestSource, check_request,
+        parse_query_string, receive_batch_body, response_format,
+    },
 };
 
 /// Extractor for GraphQL request.
@@ -38,7 +41,11 @@ impl FromRequest for GraphQLRequest {
 
     fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
         let request = read(req, payload, options(req).allow_batch(false));
-        Box::pin(async move { Ok(Self(request.await?.into_single().map_err(reject)?)) })
+        Box::pin(async move {
+            let request = request.await?;
+            let request = request.into_single().map_err(RequestRefusal::from);
+            Ok(Self(request.map_err(reject)?))
+        })
     }
 }
 
@@ -67,9 +74,10 @@ impl FromRequest for GraphQLBatchRequest {
 }
 
 fn options(req: &HttpRequest) -> RequestOptions {
-    req.app_data::<RequestOptions>()
-        .cloned()
-        .unwrap_or_default()
+    if let Some(options) = req.app_data::<RequestOptions>() {
+        return options.clone();
+    }
+    RequestOptions::default()
 }
 
 fn read(
@@ -78,6 +86,13 @@ fn read(
     options: RequestOptions,
 ) -> LocalBoxFuture<'static, Result<BatchRequest>> {
     let headers = req.headers();
+    let accept = headers.get_all(http::header::ACCEPT);
+    let format = response_format(accept.filter_map(|value| value.to_str().ok()), &options);
+    let format = match format {
+        Ok(format) => format,
+        Err(err) => return Box::pin(async move { Err(reject(err.into())) }),
+    };
+    let reject = move |error| reject(RequestRefusal { error, format });
     let content_type = headers
         .get(http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
@@ -87,7 +102,12 @@ fn read(
         Ok(RequestSource::Body) => content_type.map(ToString::to_string),
         Ok(RequestSource::QueryString) => {
             let request = parse_query_string(req.query_string());
-            return Box::pin(async move { request.map(BatchRequest::Single).map_err(reject) });
+            return Box::pin(async move {
+                match request {
+                    Ok(request) => Ok(request.response_format(format).into()),
+                    Err(err) => Err(reject(err)),
+                }
+            });
         }
         Err(err) => return Box::pin(async move { Err(reject(err)) }),
     };
@@ -106,9 +126,10 @@ fn read(
 
     Box::pin(async move {
         let body = rx.map_err(body_error).into_async_read();
-        receive_batch_body(content_type, body, options)
-            .await
-            .map_err(reject)
+        match receive_batch_body(content_type, body, options).await {
+            Ok(request) => Ok(request.response_format(format)),
+            Err(err) => Err(reject(err)),
+        }
     })
 }
 
@@ -134,17 +155,9 @@ fn body_error(err: PayloadError) -> io::Error {
 }
 
 /// The response to a request that cannot be read.
-fn reject(err: ParseRequestError) -> Error {
-    let status = status(err.http_status().as_u16());
-    if matches!(err, ParseRequestError::UnsupportedMethod) {
-        let response = HttpResponse::build(status)
-            .insert_header((http::header::ALLOW, ParseRequestError::ALLOWED_METHODS))
-            .content_type("text/plain; charset=utf-8")
-            .body(err.to_string());
-        InternalError::from_response(err, response).into()
-    } else {
-        InternalError::new(err, status).into()
-    }
+fn reject(refusal: RequestRefusal) -> Error {
+    let response = respond(&refusal.to_response().into());
+    InternalError::from_response(refusal.error, response).into()
 }
 
 /// The core has the types of another version of `http`.
@@ -155,7 +168,8 @@ fn status(status: u16) -> StatusCode {
 /// Responder for a GraphQL response.
 ///
 /// This contains a batch response, but since regular responses are a type of
-/// batch response it works for both.
+/// batch response it works for both. The status and the content type are those that
+/// the response has.
 pub struct GraphQLResponse(pub graphql_turbo::BatchResponse);
 
 impl From<graphql_turbo::Response> for GraphQLResponse {
@@ -174,27 +188,33 @@ impl Responder for GraphQLResponse {
     type Body = BoxBody;
 
     fn respond_to(self, _req: &HttpRequest) -> HttpResponse {
-        let mut builder = HttpResponse::build(status(self.0.http_status().as_u16()));
-
-        if self.0.is_ok()
-            && let Some(cache_control) = self.0.cache_control().value()
-        {
-            builder.append_header((http::header::CACHE_CONTROL, cache_control));
-        }
-
-        let mut resp = builder
-            .content_type("application/graphql-response+json")
-            .body(self.0.to_json());
-
-        for (name, value) in self.0.http_headers_iter() {
-            if let (Ok(name), Ok(value)) = (
-                HeaderName::from_str(name.as_str()),
-                HeaderValue::from_bytes(value.as_bytes()),
-            ) {
-                resp.headers_mut().append(name, value);
-            }
-        }
-
-        resp
+        respond(&self.0)
     }
+}
+
+fn respond(response: &graphql_turbo::BatchResponse) -> HttpResponse {
+    let mut builder = HttpResponse::build(status(response.http_status().as_u16()));
+
+    if response.is_ok()
+        && let Some(cache_control) = response.cache_control().value()
+    {
+        builder.append_header((http::header::CACHE_CONTROL, cache_control));
+        // A cache is not to give it to a client that wants another type.
+        builder.append_header((http::header::VARY, "accept"));
+    }
+
+    let mut resp = builder
+        .content_type(response.content_type())
+        .body(response.to_json());
+
+    for (name, value) in response.http_headers_iter() {
+        if let (Ok(name), Ok(value)) = (
+            HeaderName::from_str(name.as_str()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) {
+            resp.headers_mut().append(name, value);
+        }
+    }
+
+    resp
 }

@@ -299,6 +299,7 @@ mod tests {
             vec![ServerError {
                 message: "internal: union \"MyUnion\" does not contain object \"MyObjB\""
                     .to_owned(),
+                code: Some(crate::ErrorCode::InternalServerError),
                 source: None,
                 locations: vec![Pos {
                     column: 17,

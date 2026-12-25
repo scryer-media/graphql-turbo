@@ -2,7 +2,7 @@ use std::future::Future;
 
 use indexmap::IndexMap;
 
-use crate::{Context, Error, Name, OutputType, ServerError, ServerResult, Value};
+use crate::{Context, Error, ErrorCode, Name, OutputType, ServerError, ServerResult, Value};
 
 /// Helper used by proc-macro-generated object resolvers to reduce emitted code.
 #[doc(hidden)]
@@ -45,7 +45,8 @@ pub fn find_entity_params<'a>(
     let typename = if let Some(Value::String(typename)) = params.get("__typename") {
         typename
     } else {
-        return Err(ServerError::new(
+        return Err(ServerError::coded(
+            ErrorCode::BadUserInput,
             r#""__typename" must be an existing string."#,
             Some(ctx.item.pos),
         ));
