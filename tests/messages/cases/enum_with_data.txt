@@ -1,0 +1,4 @@
+Closed(i32), @ Closed
+
+`Closed` has data, and a value of a GraphQL enum has none.
+derive `Union`, or `OneofObject` for an input

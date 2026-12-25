@@ -1,5 +1,7 @@
 use crate::hash::HashSet;
-use crate::{Context, Enum, Object, model::__InputValue, registry, registry::is_visible};
+#[cfg(feature = "resolvers")]
+use crate::registry::is_visible;
+use crate::{Context, Enum, Object, model::__InputValue, registry};
 
 /// A Directive can be adjacent to many parts of the GraphQL language, a
 /// __DirectiveLocation describes one such possible adjacencies.

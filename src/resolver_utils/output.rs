@@ -9,6 +9,7 @@ use std::{future::Future, pin::Pin, task::Poll};
 use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
+    base::ResolverError,
     context::Argument,
     resolver_utils::{
         ContainerType, HeldObject, ObjectRef,
@@ -310,6 +311,28 @@ impl<'a> View<'a> {
 
     pub(super) const fn items_at(items: Slice<'a>) -> Self {
         Self::of(Kind::Slice(items))
+    }
+
+    /// The cursors of the first and the last edge, if this shows the edges of a
+    /// connection.
+    pub(crate) fn ends_of_page(&self) -> Result<[Option<String>; 2], Error> {
+        let Kind::Slice(edges) = self.kind else {
+            return Ok([None, None]);
+        };
+        let cursor = |index| -> Result<_, Error> {
+            let Kind::Object(edge) = edges.at(index).kind else {
+                return Ok(None);
+            };
+            // Of the fields of an edge, the cursor is the second.
+            match edge.held(1).kind {
+                Kind::Leaf(cursor) => match cursor.value()? {
+                    Value::String(cursor) => Ok(Some(cursor)),
+                    _ => Ok(None),
+                },
+                _ => Ok(None),
+            }
+        };
+        Ok([cursor(0)?, cursor(edges.len().saturating_sub(1))?])
     }
 
     /// A list of what other views show.
@@ -666,7 +689,7 @@ pub fn now<'a, T: OutputType + 'a>(value: T) -> Call<'a> {
 
 /// The resolver returned a value or an error.
 #[doc(hidden)]
-pub fn try_now<'a, T: OutputType + 'a, E: Into<Error>>(result: Result<T, E>) -> Call<'a> {
+pub fn try_now<'a, T: OutputType + 'a, E: ResolverError>(result: Result<T, E>) -> Call<'a> {
     Call(Called::Now(match result {
         Ok(value) => Ok(value.into_returned()),
         Err(err) => Err(err.into()),

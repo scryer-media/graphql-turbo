@@ -159,7 +159,7 @@ Both serve subscriptions over WebSockets with their `ws` feature, which is off b
 
 This crate offers the following features. Only `resolvers` and `serde_json` are activated by default. The integration crates have features of their own: `serde_json` and `sonic-rs`, which activate those of this crate, and `ws`.
 
-The last column is what a feature adds to a build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 for a debug build on an Apple M5 Max (`cargo xtask compile-bench features`). With the default features it takes 149.5, and without any 91.5. A dependency that your build has anyway adds nothing, so features that share one add less than their sum. The same build differs by up to 1 from one run to the next.
+The last column is what a feature adds to a build of this crate and its dependencies from nothing, in billions of instructions of rustc 1.97.1 for a debug build on an Apple M5 Max (`cargo xtask compile-bench features`). With the default features it takes 148.5, and without any 88.9. A dependency that your build has anyway adds nothing, so features that share one add less than their sum. The same build differs by up to 1 from one run to the next.
 
 | feature                        | enables                                                                                                                                                                                       |    adds |
 | :----------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------: |

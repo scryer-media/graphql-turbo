@@ -10,7 +10,8 @@ use crate::{
     error::InputErrorParts,
     registry::{self, Registry},
     resolver_utils::{
-        Call, ObjectTable, Output, Reads, Returned, Shows, Supplied, View, from_read, layout,
+        Call, ObjectTable, Output, Reads, Returned, Shows, Stream, Supplied, View, from_read,
+        layout,
     },
 };
 
@@ -342,6 +343,11 @@ impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for 
     note = "derive `SimpleObject` for it, or use `#[Object]`"
 )]
 pub trait ObjectType: OutputType {
+    /// Whether it is [`EmptyFields`](crate::connection::EmptyFields), for what has other
+    /// code for an object that never has a field.
+    #[doc(hidden)]
+    const NO_FIELDS: bool = false;
+
     /// Whether it stands for no object at all, as [`EmptyMutation`] does.
     ///
     /// [`EmptyMutation`]: crate::EmptyMutation
@@ -502,7 +508,7 @@ impl<T: OutputType + ?Sized> OutputType for Weak<T> {
     label = "there is no `#[ComplexObject]` for this",
     note = "write `#[ComplexObject] impl {Self} {{ .. }}`, or remove `complex`"
 )]
-pub trait ComplexObject: Send + Sync {
+pub trait ComplexObject: Send + Sync + HasComplex {
     /// The fields for the schema. An impl has this or `FIELD_LIST`: it does not compile
     /// where it is used without both.
     fn fields(
@@ -541,6 +547,42 @@ pub trait ComplexObject: Send + Sync {
         Call::none()
     }
 }
+
+/// An object that also has the fields of a [`ComplexObject`]. `SimpleObject` implements it
+/// if it was told so.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the resolvers of this `#[ComplexObject]` are not in the schema",
+    label = "`{Self}` has no `#[graphql(complex)]`",
+    note = "write `#[derive(SimpleObject)] #[graphql(complex)]` for `{Self}`"
+)]
+pub trait HasComplex {}
+
+/// What a resolver may fail with.
+///
+/// It says what `Into<Error>` would not to who returns something else.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a resolver cannot fail with `{Self}`",
+    label = "`{Self}` is no error that a response can have",
+    note = "implement `Display` for `{Self}`, which makes it one, or return `graphql_turbo::Result` and convert the error"
+)]
+pub trait ResolverError: Into<Error> {}
+
+#[diagnostic::do_not_recommend]
+impl<E: Into<Error>> ResolverError for E {}
+
+/// What the resolver of a subscription returns.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is no stream",
+    label = "the resolver of a subscription returns a stream",
+    note = "return `impl Stream<Item = {Self}>` for events of this type"
+)]
+pub trait EventStream: Stream {}
+
+#[diagnostic::do_not_recommend]
+impl<S: Stream> EventStream for S {}
 
 #[cfg(test)]
 mod tests {

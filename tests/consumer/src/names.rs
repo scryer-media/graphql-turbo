@@ -1,8 +1,5 @@
 //! Names that the macros could use themselves.
 
-// Of the names, and of functions for the attribute `custom`, which get a reference.
-#![allow(clippy::pub_underscore_fields, clippy::trivially_copy_pass_by_ref)]
-
 use futures_core::Stream;
 use gql::{
     ComplexObject, Context, CustomDirective, Directive, Enum, InputObject, Interface, Object,
@@ -171,7 +168,6 @@ impl Other {
     }
 
     /// 3
-    #[allow(clippy::too_many_arguments)]
     async fn odd(
         &self,
         context: &Context<'_>,

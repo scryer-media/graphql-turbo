@@ -104,8 +104,6 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
 
     let desc = description(&interface_args.attrs)?;
 
-    let mut registry_types = Vec::new();
-    let mut possible_types = Vec::new();
     let mut members = Vec::new();
     let mut views = Vec::new();
 
@@ -160,16 +158,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
             });
             enum_names.push((enum_name, at(p.span())));
 
-            registry_types.push(code! {[p, crate_name, gql_typename]
-                <#p as #crate_name::OutputType>::create_type_info(registry);
-                registry.add_implements(<#p as #crate_name::OutputType>::type_name(), #gql_typename);
-            });
-
             members.push(quote!(#p));
-
-            possible_types.push(code! {[p, crate_name]
-                possible_types.insert(<#p as #crate_name::OutputType>::type_name());
-            });
 
             views.push(code! {[ident, enum_name, crate_name]
                 #ident::#enum_name(obj) => #crate_name::resolver_utils::Output::view(obj)
@@ -347,7 +336,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
         }
     });
     let type_ref = static_desc::one_of_ref(&crate_name, &members);
-    let expanded = code! {[methods, impl_generics, crate_name, ident, ty_generics, where_clause, view, type_ref, gql_typename, desc, field_count, extends, visible, inaccessible; type_into_impls, registry_types, schema_fields, possible_types, tags, directives, requires_scopes]
+    let expanded = code! {[methods, impl_generics, crate_name, ident, ty_generics, where_clause, view, type_ref, gql_typename, desc, field_count, extends, visible, inaccessible; type_into_impls, schema_fields, tags, directives, requires_scopes]
         #(#type_into_impls)*
 
         #methods
@@ -365,8 +354,10 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Interface, |registry| {
-                    #(#registry_types)*
-
+                    let possible_types = registry.create_implementors(
+                        const { <Self as #crate_name::OutputType>::TYPE_REF },
+                        #gql_typename,
+                    );
                     #crate_name::registry::MetaType::Interface {
                         name: #gql_typename,
                         description: #desc,
@@ -375,11 +366,7 @@ fn expand(interface_args: &args::Interface, mode: Mode) -> GeneratorResult<Token
                             #(#schema_fields)*
                             fields
                         },
-                        possible_types: {
-                            let mut possible_types = #crate_name::hash::set();
-                            #(#possible_types)*
-                            possible_types
-                        },
+                        possible_types,
                         extends: #extends,
                         keys: ::std::option::Option::None,
                         visible: #visible,

@@ -77,6 +77,28 @@ impl fmt::Display for Unknown {
     }
 }
 
+/// What to do about an option that there is, but not where it was written.
+fn elsewhere(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "oneof" => {
+            "For an input that has exactly one of its fields, derive `OneofObject` for an enum \
+             with a variant for each"
+        }
+        "skip_input" | "skip_output" => {
+            "It is for a field of a struct with both `SimpleObject` and `InputObject`: use \
+             `skip` for one that is in neither"
+        }
+        "complex" => "It is for a struct with `SimpleObject` that has a `#[ComplexObject]` too",
+        "concrete" => "It is for a struct with `SimpleObject` or `InputObject`",
+        "validator" | "process_with" | "default" | "default_with" | "secret" => {
+            "It is for an argument, or for a field of an input object"
+        }
+        "guard" => "It is for a resolver, or for a field of a struct with `SimpleObject`",
+        "batch" => "It is for a method of an `#[Object]` or a `#[ComplexObject]`",
+        _ => return None,
+    })
+}
+
 /// Whether letters only changed places.
 fn same_letters(a: &str, b: &str) -> bool {
     let sorted = |name: &str| {
@@ -116,7 +138,13 @@ impl fmt::Display for Problem {
             Problem::Union => f.write_str("Unions are not supported"),
             Problem::Duplicate(name) => write!(f, "Duplicate field `{name}`"),
             Problem::Missing(name) => write!(f, "Missing field `{name}`"),
-            Problem::UnknownField(unknown) => write!(f, "Unknown field: {unknown}"),
+            Problem::UnknownField(unknown) => {
+                f.write_str("Unknown option: ")?;
+                match elsewhere(&unknown.name) {
+                    Some(hint) => write!(f, "`{}`. {hint}", unknown.name),
+                    None => unknown.fmt(f),
+                }
+            }
             Problem::UnknownValue(unknown) => write!(f, "Unknown value: {unknown}"),
             Problem::Format(format) => write!(f, "Unexpected meta-item format `{format}`"),
             Problem::Type(ty) => write!(f, "Unexpected type `{ty}`"),

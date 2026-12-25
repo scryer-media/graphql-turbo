@@ -197,8 +197,8 @@ Changes made to that work since are listed in the sections below.
   methods, which they do not change. Ten blocks of 30 methods with 15 lines each are
   expanded in about 0.09 s, and took 0.45 s.
 - What the macros generate compiles in a crate that forbids lints of rustc such as
-  `missing_docs`, `non_snake_case`, `unreachable_code` or `unused_variables`, or
-  `clippy::all`: it no longer allows any of them.
+  `missing_docs`, `non_snake_case`, `unreachable_code` or `unused_variables`: it no
+  longer allows any of them.
 - An attribute of a derive macro that had no effect is an error where it is:
   `rename_args` on a `SimpleObject`, `input_name` on a type that is no input object
   as well, `validator`, `default` and others on the field of an object, and `key` on a
@@ -206,6 +206,13 @@ Changes made to that work since are listed in the sections below.
   `concrete` of a `OneofObject` did nothing, and work now.
 - What an `entity` resolver has no use for is an error on it and on its arguments, such as
   `name`, `default` and `visible`: it is not in the schema.
+- A mistake with a macro has an error at what is wrong, which names the type of the
+  application and says what to write: a field that is no GraphQL type, an argument that
+  is no input type, a guard, a validator or an error of the wrong type, a subscription
+  that returns no stream, and others.
+- A `ComplexObject` for a type without `#[graphql(complex)]` does not compile. Its
+  resolvers were not in the schema. Nor does an `Option` in a variant of a
+  `OneofObject`, whose field is never null.
 - `Description` can be derived next to the other macros on a type with arguments of
   theirs in `#[graphql(..)]`.
 - An input object can contain itself through `Box`, `Option<Box<_>>` or `Vec<_>`.

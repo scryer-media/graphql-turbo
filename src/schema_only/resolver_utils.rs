@@ -16,7 +16,7 @@ mod field_return;
 #[path = "../resolver_utils/input.rs"]
 mod input;
 #[path = "../resolver_utils/layout.rs"]
-#[allow(dead_code, unsafe_code)]
+#[allow(unsafe_code)]
 pub(crate) mod layout;
 #[path = "../resolver_utils/scalar.rs"]
 mod scalar;
@@ -32,19 +32,7 @@ pub use input::{
     InputFieldValue, InputFieldValues, InputFields, input_field, input_object, input_object_value,
     table_value,
 };
-#[rustfmt::skip]
-pub use layout::{
-    Places0, Places1, Places2, Places3, Places4, Places5, Places6, Places7, Places8, Places9,
-    Places10, Places11, Places12, Places13, Places14, Places15, Places16, Places17, Places18,
-    Places19, Places20, Places21, Places22, Places23, Places24, Places25, Places26, Places27,
-    Places28, Places29, Places30, Places31, Places32, PlacesThen,
-};
-pub use layout::{
-    Dropped, Fields, Given, HeldColumns, HeldField, HeldFields, HeldMore, HeldObject, HeldTable,
-    NotDropped, Options, ReadColumns, ReadField, ReadFields, ReadTable, Reads, Refusal, Shows,
-    from_read, held, held_fields, plain, plain_coded, read_fields, read_object, refusal, rejected,
-    write_object,
-};
+pub use layout::{HeldColumns, HeldObject, ReadColumns, Reads, Shows, from_read, rejected};
 pub use scalar::*;
 #[doc(hidden)]
 pub use supplied::{Supplied, read_scalar};
@@ -52,6 +40,8 @@ pub use supplied::{Supplied, read_scalar};
 #[doc(hidden)]
 pub use futures_core::Stream;
 
+#[doc(hidden)]
+pub use crate::base::{EventStream, ResolverError};
 #[doc(hidden)]
 pub use crate::error::InputErrorParts;
 /// What the macros need of `std`, whose name may be that of another crate where they
@@ -63,6 +53,7 @@ pub mod mem {
         mem::{MaybeUninit, align_of},
         module_path,
         option::Option,
+        stringify,
     };
 }
 #[doc(hidden)]
@@ -332,7 +323,7 @@ pub fn now<'a, T: OutputType + 'a>(_value: T) -> Call<'a> {
 }
 
 #[doc(hidden)]
-pub fn try_now<'a, T: OutputType + 'a, E: Into<Error>>(_result: Result<T, E>) -> Call<'a> {
+pub fn try_now<'a, T: OutputType + 'a, E: ResolverError>(_result: Result<T, E>) -> Call<'a> {
     Call::none()
 }
 
@@ -349,7 +340,7 @@ where
 pub fn try_later<'a, T, E, F>(_future: F) -> Call<'a>
 where
     T: OutputType + 'a,
-    E: Into<Error> + 'a,
+    E: ResolverError + 'a,
     F: Future<Output = Result<T, E>> + Send + 'a,
 {
     Call::none()

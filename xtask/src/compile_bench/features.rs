@@ -10,7 +10,7 @@ use super::{SCRATCH, Step, at, cargo, clear, root, run};
 
 /// Set where Cargo runs this program in place of rustc, to the folder for what
 /// each run took.
-const COUNTS: &str = "XTASK_COUNTS_RUSTC";
+const COUNTS: &str = "XTASK_COUNTS_EACH_RUSTC";
 /// Prints what a program took, the instructions among it.
 const TIME: &str = "/usr/bin/time";
 

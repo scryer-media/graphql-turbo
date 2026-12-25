@@ -1,0 +1,5 @@
+impl Order { @ Order
+
+the resolvers of this `#[ComplexObject]` are not in the schema
+`Order` has no `#[graphql(complex)]`
+write `#[derive(SimpleObject)] #[graphql(complex)]` for `Order`

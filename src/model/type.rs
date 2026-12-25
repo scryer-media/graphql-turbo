@@ -1,9 +1,10 @@
+#[cfg(feature = "resolvers")]
+use crate::registry::is_visible;
 use crate::{
     Context, Object,
     hash::HashSet,
     model::{__EnumValue, __Field, __InputValue, __TypeKind},
     registry,
-    registry::is_visible,
 };
 
 enum TypeDetail<'a> {

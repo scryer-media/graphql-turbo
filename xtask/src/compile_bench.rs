@@ -4,9 +4,11 @@
 mod features;
 mod ir;
 mod json;
+mod kinds;
 mod profile;
 mod schema;
 mod shapes;
+mod wide;
 
 use std::{
     env,
@@ -53,8 +55,10 @@ cargo xtask compile-bench ir-report [--server | --schema-only | --binary] [--top
 cargo xtask compile-bench shapes [<part of a name>]
     Prints what one more field of an `#[Object]` takes to compile, for resolvers
     of many shapes: sync and async, with and without arguments, by what they
-    return, and with a large application in the future. In instructions, which
-    `perf` counts on Linux.
+    return, and with a large application in the future. Then the same for a part
+    of each other kind of type: a field, a value, a member, a stream, a guard, a
+    validator, with the feature `resolvers` and without it. In instructions,
+    which `perf` counts on Linux.
 
 cargo xtask compile-bench features [<feature>...]
     Builds this library and what it depends on from nothing with its default

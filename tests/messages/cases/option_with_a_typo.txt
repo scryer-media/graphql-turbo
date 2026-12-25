@@ -1,0 +1,3 @@
+#[graphql(depracation = "Use `number`.")] @ depracation
+
+Unknown option: `depracation`. Did you mean `deprecation`?

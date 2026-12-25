@@ -147,9 +147,13 @@ async fn a_variable_is_lent_unless_it_changes() {
         let response = schema
             .execute(Request::new(query).variables(variables))
             .await;
-        let data = response.into_result().unwrap().data.into_json().unwrap();
+        let Value::Object(data) = response.into_result().unwrap().data else {
+            panic!("the data is an object");
+        };
         let read = |name: &str| {
-            let text = data[name].as_str().unwrap();
+            let Value::String(text) = &data[name] else {
+                panic!("`{name}` is text");
+            };
             let (place, value) = text.split_once(' ').unwrap();
             assert_eq!(value, expected, "{field}, {value}");
             place.to_string()

@@ -11,12 +11,19 @@ use std::{
     alloc::{self, Layout},
     borrow::Cow,
     marker::PhantomData,
-    mem::{ManuallyDrop, MaybeUninit, offset_of},
+    mem::{ManuallyDrop, MaybeUninit},
     sync::Arc,
 };
 
 #[cfg(feature = "resolvers")]
-use crate::{Context, ServerError, context::Argument};
+use super::Leaf;
+#[cfg(feature = "resolvers")]
+use crate::{
+    Context, JsonWriter, ObjectType, ServerError, TypeName,
+    connection::{Connection, ConnectionNameType, CursorType, Edge, EdgeNameType},
+    context::Argument,
+    types::connection::NodesFieldSwitcherSealed,
+};
 use crate::{
     InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment, Value,
     error::InputErrorParts,
@@ -32,6 +39,8 @@ use crate::{
     },
     validators::limits::{self, Limit},
 };
+#[cfg(feature = "resolvers")]
+use std::mem::offset_of;
 
 /// A table that is right about the struct `S`: each entry with a place is about a
 /// field of `S` that is there and has the type of the entry.
@@ -139,6 +148,7 @@ impl HeldColumns {
 ///
 /// The compiler looks at one type and one call for all fields of a struct, and not at
 /// one for each.
+#[cfg(feature = "resolvers")]
 macro_rules! places {
     () => {
         #[doc(hidden)]
@@ -153,6 +163,11 @@ macro_rules! places {
             const OF: Placed<Ops> = Placed::NONE;
         }
     };
+    ($($name:ident $($type:ident)*;)*) => {$(
+        impl<$($type: Default),*> MadePlaces for $name<$($type),*> {
+            const OF: Placed<Ops> = Placed::new(&[$(Known::<$type>::MADE),*]);
+        }
+    )*};
     ($name:ident $first:ident $($names:ident $rest:ident)*) => {
         #[doc(hidden)]
         #[repr(C)]
@@ -168,22 +183,19 @@ macro_rules! places {
                 Placed::new(&[Known::<$first>::OPS, $(Known::<$rest>::OPS),*]);
         }
 
-        impl<$first: Default, $($rest: Default),*> MadePlaces for $name<$first, $($rest),*> {
-            const OF: Placed<Ops> =
-                Placed::new(&[Known::<$first>::MADE, $(Known::<$rest>::MADE),*]);
-        }
-
         places!($($names $rest)*);
     };
 }
 
-// The macros know how many there are at most.
+// The macros know how many there are at most, and use them with `resolvers` only.
+#[cfg(feature = "resolvers")]
 places!(
-    Places32 A Places31 B Places30 C Places29 D Places28 E Places27 F Places26 G Places25 H
-    Places24 I Places23 J Places22 K Places21 L Places20 M Places19 N Places18 O Places17 P
-    Places16 Q Places15 R Places14 S Places13 T Places12 U Places11 V Places10 W Places9 X
-    Places8 Y Places7 Z Places6 A1 Places5 B1 Places4 C1 Places3 D1 Places2 E1 Places1 F1
+    Places16 A Places15 B Places14 C Places13 D Places12 E Places11 F Places10 G Places9 H
+    Places8 I Places7 J Places6 K Places5 L Places4 M Places3 N Places2 O Places1 P
 );
+// Few structs have as many fields that are not in the schema.
+#[cfg(feature = "resolvers")]
+places!(Places1 A; Places2 A B; Places3 A B C; Places4 A B C D;);
 
 /// More places than there are in the largest of these: `A` is a full one.
 #[doc(hidden)]
@@ -234,6 +246,17 @@ pub trait HeldPlaces {
 #[diagnostic::on_unimplemented(message = "the types of these fields are not all input types")]
 pub trait ReadPlaces {
     const OF: Placed<Ops>;
+}
+
+/// The places in `P`, and what is known of the types there. It is only made by
+/// [`readable`].
+#[doc(hidden)]
+pub struct Readable<P>(pub P, Placed<Ops>);
+
+/// The one step that asks whether they are input types, so that the compiler says it once.
+#[doc(hidden)]
+pub const fn readable<P: ReadPlaces>(places: P) -> Readable<P> {
+    Readable(places, P::OF)
 }
 
 /// The places of fields that are not in the schema, and are always their default.
@@ -590,37 +613,36 @@ unsafe impl<const N: usize> Sync for HeldTable<N> {}
 #[doc(hidden)]
 pub struct HeldMore(pub &'static [(usize, FieldExtra)], pub ObjectDesc);
 
-impl<const N: usize> HeldTable<N> {
-    /// `texts` are as in [`HeldColumns`].
-    ///
-    /// # Safety
-    ///
-    /// As for [`held_fields`], and `this` is the table that this becomes.
-    pub const unsafe fn new<S, P: HeldPlaces, const M: usize>(
-        this: &'static Self,
-        [rust_typename, qualified, description, texts]: [&'static str; 4],
-        more: [&'static HeldMore; M],
-        object: *const S,
-        places: P,
-    ) -> Self {
-        let (more, desc) = match more.as_slice() {
-            [HeldMore(more, desc), ..] => (*more, desc),
-            [] => (&[] as &[_], &ObjectDesc::DEFAULT),
-        };
-        let fields = HeldColumns::new(&this.fields, texts, more);
-        Self {
-            head: Sealed::new(HeldHead {
-                table: ObjectTable {
-                    name: ObjectName::Qualified(qualified),
-                    fields,
-                    ..ObjectTable::EMPTY
-                },
-                ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
-                kind: TypeKind::ObjectOf(ObjectFields::Held(fields), desc),
-            }),
-            // SAFETY: as the caller says.
-            fields: unsafe { held_fields(object, places) },
-        }
+/// The table of an object. `texts` are as in [`HeldColumns`].
+///
+/// # Safety
+///
+/// As for [`held_fields`], and `this` is the table that this becomes.
+#[doc(hidden)]
+pub const unsafe fn held_table<const N: usize, S, P: HeldPlaces, const M: usize>(
+    this: &'static HeldTable<N>,
+    [rust_typename, qualified, description, texts]: [&'static str; 4],
+    more: [&'static HeldMore; M],
+    object: *const S,
+    places: P,
+) -> HeldTable<N> {
+    let (more, desc) = match more.as_slice() {
+        [HeldMore(more, desc), ..] => (*more, desc),
+        [] => (&[] as &[_], &ObjectDesc::DEFAULT),
+    };
+    let fields = HeldColumns::new(&this.fields, texts, more);
+    HeldTable {
+        head: Sealed::new(HeldHead {
+            table: ObjectTable {
+                name: ObjectName::Qualified(qualified),
+                fields,
+                ..ObjectTable::EMPTY
+            },
+            ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
+            kind: TypeKind::ObjectOf(ObjectFields::Held(fields), desc),
+        }),
+        // SAFETY: as the caller says.
+        fields: unsafe { held_fields(object, places) },
     }
 }
 
@@ -930,6 +952,147 @@ unsafe fn view_through<'a>(mut at: *const u8, mut way: &'static Way) -> View<'a>
     view
 }
 
+/// An edge without additional fields, as an object that only holds its fields. So there is
+/// no code for each type of a node.
+#[cfg(feature = "resolvers")]
+pub(crate) fn edge_view<C, T, F, N>(edge: &Edge<C, T, F, N>) -> View<'_>
+where
+    C: CursorType + Send + Sync,
+    T: OutputType,
+    F: ObjectType,
+    N: EdgeNameType,
+{
+    View::plain(HeldObject {
+        start: std::ptr::from_ref(edge).cast(),
+        table: const {
+            &ObjectTable {
+                name: ObjectName::Code(<Edge<C, T, F, N> as TypeName>::type_name),
+                fields: HeldColumns::new(
+                    const {
+                        &[
+                            HeldField {
+                                look: Kept::new(Known::<T>::LOOK),
+                                offset: offset_of!(Edge<C, T, F, N>, node),
+                            },
+                            HeldField {
+                                look: Kept::new(
+                                    const { &Look::by::<C>(Way::Coded(cursor_at::<C>())) },
+                                ),
+                                offset: offset_of!(Edge<C, T, F, N>, cursor),
+                            },
+                        ]
+                    },
+                    "node\0\0cursor\0",
+                    &[],
+                ),
+                ..ObjectTable::EMPTY
+            }
+        },
+        of: PhantomData,
+    })
+}
+
+/// The same for a connection. `page_info` is given all of it.
+#[cfg(feature = "resolvers")]
+pub(crate) fn connection_view<C, T, F, E, N, M, S>(
+    connection: &Connection<C, T, F, E, N, M, S>,
+) -> View<'_>
+where
+    C: CursorType + Send + Sync,
+    T: OutputType,
+    F: ObjectType,
+    E: ObjectType,
+    N: ConnectionNameType,
+    M: EdgeNameType,
+    S: NodesFieldSwitcherSealed,
+{
+    View::plain(HeldObject {
+        start: std::ptr::from_ref(connection).cast(),
+        table: const {
+            let fields: &'static [HeldField; 3] = const {
+                &[
+                    HeldField {
+                        look: Kept::new(
+                            const {
+                                let view: for<'a> fn(
+                                    &'a Connection<C, T, F, E, N, M, S>,
+                                ) -> View<'a> = Connection::page_info;
+                                // SAFETY: as in `ViewOf`.
+                                let view = unsafe {
+                                    std::mem::transmute::<
+                                        for<'a> fn(&'a Connection<C, T, F, E, N, M, S>) -> View<'a>,
+                                        ViewAt,
+                                    >(view)
+                                };
+                                &Look::by::<Connection<C, T, F, E, N, M, S>>(Way::Coded(view))
+                            },
+                        ),
+                        offset: 0,
+                    },
+                    HeldField {
+                        look: Kept::new(Known::<Vec<Edge<C, T, E, M>>>::LOOK),
+                        offset: offset_of!(Connection<C, T, F, E, N, M, S>, edges),
+                    },
+                    HeldField {
+                        look: Kept::new(
+                            const {
+                                &Look::by::<Vec<Edge<C, T, E, M>>>(Way::List(
+                                    slice_of_vec::<Edge<C, T, E, M>>(),
+                                    Kept::new(
+                                        const {
+                                            // From the node of one edge to that of the next.
+                                            &Item {
+                                                size: size_of::<Edge<C, T, E, M>>(),
+                                                offset: offset_of!(Edge<C, T, E, M>, node),
+                                                look: Known::<T>::LOOK,
+                                            }
+                                        },
+                                    ),
+                                ))
+                            },
+                        ),
+                        offset: offset_of!(Connection<C, T, F, E, N, M, S>, edges),
+                    },
+                ]
+            };
+            let (fields, _) = fields.split_at(if S::NODES { 3 } else { 2 });
+            &ObjectTable {
+                name: ObjectName::Code(<Connection<C, T, F, E, N, M, S> as TypeName>::type_name),
+                fields: HeldColumns::new(fields, "pageInfo\0\0edges\0\0nodes\0", &[]),
+                ..ObjectTable::EMPTY
+            }
+        },
+        of: PhantomData,
+    })
+}
+
+/// A cursor as it is in a response, by code for the type of the cursor alone.
+#[cfg(feature = "resolvers")]
+pub(crate) fn cursor_view<C: CursorType + Send + Sync>(cursor: &C) -> View<'_> {
+    #[repr(transparent)]
+    struct Written<C>(C);
+
+    impl<C: CursorType + Send + Sync> Leaf for Written<C> {
+        fn write(&self, out: &mut JsonWriter) -> bool {
+            self.0.write_cursor(out).is_ok()
+        }
+
+        fn value(&self) -> crate::Result<Value> {
+            self.0.encode_cursor().map(Value::String)
+        }
+    }
+
+    // SAFETY: it is nothing but a `C`.
+    View::scalar(unsafe { &*std::ptr::from_ref(cursor).cast::<Written<C>>() })
+}
+
+#[cfg(feature = "resolvers")]
+const fn cursor_at<C: CursorType + Send + Sync>() -> ViewAt {
+    let view: for<'a> fn(&'a C) -> View<'a> = cursor_view::<C>;
+    // SAFETY: as in `ViewOf`.
+    unsafe { std::mem::transmute::<for<'a> fn(&'a C) -> View<'a>, ViewAt>(view) }
+}
+
 /// How to get to the view of a value whose type may have code for it.
 const fn held_way<T: Output>() -> Way {
     match T::HELD.way {
@@ -948,7 +1111,10 @@ pub(super) struct Slice<'a> {
 }
 
 pub(crate) struct Item {
+    /// From one to the next.
     size: usize,
+    /// Where in that it is.
+    offset: usize,
     look: &'static Look,
 }
 
@@ -956,6 +1122,7 @@ impl Item {
     const fn of<T: OutputType>() -> Self {
         Self {
             size: size_of::<T>(),
+            offset: 0,
             look: Known::<T>::LOOK,
         }
     }
@@ -975,6 +1142,7 @@ impl<'a> Slice<'a> {
             item: const {
                 &Item {
                     size: size_of::<T>(),
+                    offset: 0,
                     look: const { &Look::by::<T>(held_way::<T>()) },
                 }
             },
@@ -992,9 +1160,10 @@ impl<'a> Slice<'a> {
         if index >= self.len {
             return View::null();
         }
-        // SAFETY: there are `len` items of this size from `start` on, which `way` is
-        // for. They are there for `'a`.
-        unsafe { view_at(self.start.add(index * self.item.size), self.item.look) }
+        let place = index * self.item.size + self.item.offset;
+        // SAFETY: there are `len` items of this size from `start` on, and `look` is for
+        // what is at the offset in each. They are there for `'a`.
+        unsafe { view_at(self.start.add(place), self.item.look) }
     }
 }
 
@@ -1190,12 +1359,14 @@ given_one! {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __given {
-    ($slot:expr, .$name:ident($($of:tt)*)) => {
-        $crate::resolver_utils::Given::$name($slot, $($of)*)
-    };
-    ($slot:expr, $($options:tt)+) => {
+    ([$($slot:tt)+] $given:tt .$name:tt($($of:tt)*)) => {{
+        // An error about the type of the field is where these names are.
+        use $crate::resolver_utils::$given;
+        $given::$name($($slot)+, $($of)*)
+    }};
+    ([$($slot:tt)+] $given:tt $($options:tt)+) => {
         $crate::resolver_utils::Given::new(
-            $slot,
+            $($slot)+,
             $crate::resolver_utils::Options::NONE $($options)+,
         )
     };
@@ -1213,7 +1384,7 @@ macro_rules! __given {
 #[doc(hidden)]
 pub const unsafe fn read_fields<
     S,
-    P: ReadPlaces,
+    P,
     Q: MadePlaces,
     const N: usize,
     const K: usize,
@@ -1221,7 +1392,7 @@ pub const unsafe fn read_fields<
 >(
     object: *const S,
     names: &[&'static str; K],
-    places: *const P,
+    places: *const Readable<P>,
     given: [Given; G],
     skipped: Q,
 ) -> [ReadField; N] {
@@ -1236,9 +1407,17 @@ pub const unsafe fn read_fields<
     assert!(size_of::<P>() + size_of::<Q>() == N * place);
     // SAFETY: as the caller says, and the sizes of `P` and `Q` are those of as many places.
     unsafe {
-        let named = &*(places as *const [*const u8; K]);
+        let named = &*(&raw const (*places).0).cast::<[*const u8; K]>();
         let object = object as *const u8;
-        place_read(&mut fields, 0, P::OF, named, names, object, align_of::<S>());
+        place_read(
+            &mut fields,
+            0,
+            (*places).1,
+            named,
+            names,
+            object,
+            align_of::<S>(),
+        );
         if K < N {
             let skipped = std::ptr::from_ref(&skipped).cast();
             let skipped = std::slice::from_raw_parts(skipped, N - K);
@@ -1251,7 +1430,7 @@ pub const unsafe fn read_fields<
         let Given { slot, options } = given[index];
         // SAFETY: as the caller says, so this is the index of the place, and the options
         // are for the type of it.
-        let slot = unsafe { slot.offset_from(places.cast()) };
+        let slot = unsafe { slot.offset_from((&raw const (*places).0).cast()) };
         fields[slot.cast_unsigned() / place].options = options;
         index += 1;
     }
@@ -2052,63 +2231,63 @@ struct ReadHead {
 // SAFETY: as for `HeldTable`.
 unsafe impl<const N: usize> Sync for ReadTable<N> {}
 
-impl<const N: usize> ReadTable<N> {
-    /// `has_drop` is whether `S` itself is [`Drop`], see [`Dropped`].
-    ///
-    /// # Safety
-    ///
-    /// As for [`read_fields`], with all fields of `S`, each one once, and `this` is the
-    /// table that this becomes.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "only the macros of the library call it"
-    )]
-    pub const unsafe fn new<
-        S,
-        P: ReadPlaces,
-        Q: MadePlaces,
-        const M: usize,
-        const K: usize,
-        const G: usize,
-    >(
-        this: &'static Self,
-        [rust_typename, qualified, description, descriptions]: [&'static str; 4],
-        more: [&'static InputObjectDesc; M],
-        has_drop: bool,
-        object: *mut S,
-        names: &[&'static str; K],
-        places: *const P,
-        given: [Given; G],
-        skipped: Q,
-    ) -> Self {
-        // SAFETY: as the caller says.
-        let fields: [ReadField; N] = unsafe { read_fields(object, names, places, given, skipped) };
-        let how = How::Object {
-            ty: TypeRef::new(&this.head.get().ty),
-            name: ObjectName::Qualified(qualified),
-            fields: Sealed::all(&this.fields),
-            flattened: gives_flattened(&given),
-        };
-        let head = ReadHead {
-            ops: if has_drop {
-                ReadOps::coded::<S>(how)
-            } else {
-                ReadOps::of::<S>(how)
+/// The table of an input object. `has_drop` is whether `S` itself is [`Drop`], see [`Dropped`].
+///
+/// # Safety
+///
+/// As for [`read_fields`], with all fields of `S`, each one once, and `this` is the
+/// table that this becomes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "only the macros of the library call it"
+)]
+#[doc(hidden)]
+pub const unsafe fn read_table<
+    const N: usize,
+    S,
+    P,
+    Q: MadePlaces,
+    const M: usize,
+    const K: usize,
+    const G: usize,
+>(
+    this: &'static ReadTable<N>,
+    [rust_typename, qualified, description, descriptions]: [&'static str; 4],
+    more: [&'static InputObjectDesc; M],
+    has_drop: bool,
+    object: *mut S,
+    names: &[&'static str; K],
+    places: *const Readable<P>,
+    given: [Given; G],
+    skipped: Q,
+) -> ReadTable<N> {
+    // SAFETY: as the caller says.
+    let fields: [ReadField; N] = unsafe { read_fields(object, names, places, given, skipped) };
+    let how = How::Object {
+        ty: TypeRef::new(&this.head.get().ty),
+        name: ObjectName::Qualified(qualified),
+        fields: Sealed::all(&this.fields),
+        flattened: gives_flattened(&given),
+    };
+    let head = ReadHead {
+        ops: if has_drop {
+            ReadOps::coded::<S>(how)
+        } else {
+            ReadOps::of::<S>(how)
+        },
+        ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
+        kind: TypeKind::InputObjectOf(
+            InputFields::Read(ReadColumns::new(Sealed::all(&this.fields), descriptions)),
+            match more.as_slice() {
+                [more, ..] => more,
+                [] => &InputObjectDesc::DEFAULT,
             },
-            ty: TypeTable::of(rust_typename, qualified, description, &this.head.get().kind),
-            kind: TypeKind::InputObjectOf(
-                InputFields::Read(ReadColumns::new(Sealed::all(&this.fields), descriptions)),
-                match more.as_slice() {
-                    [more, ..] => more,
-                    [] => &InputObjectDesc::DEFAULT,
-                },
-            ),
-        };
-        Self {
-            head: Sealed::new(head),
-            // SAFETY: each `Sealed` is what is in it.
-            fields: unsafe { *(&raw const fields as *const [Sealed<ReadField, _>; N]) },
-        }
+        ),
+    };
+    ReadTable {
+        head: Sealed::new(head),
+        // SAFETY: each `Sealed` is what is in it.
+        fields: unsafe { *(&raw const fields as *const [Sealed<ReadField, _>; N]) },
     }
 }
 
@@ -2959,6 +3138,7 @@ pub unsafe trait Args: Sized {
 #[derive(Clone, Copy)]
 pub struct ArgPlace(Ops, usize);
 
+#[cfg(feature = "resolvers")]
 macro_rules! args {
     ($($name:ident $index:tt)*) => {
         args!(@ [] $($name $index)*);
@@ -2975,6 +3155,7 @@ macro_rules! args {
         args!(@ [$($done $at)* $name $index] $($rest)*);
     };
 }
+#[cfg(feature = "resolvers")]
 args!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11);
 
 #[cfg(feature = "resolvers")]
@@ -3098,24 +3279,55 @@ pub fn rejected<S, T>(error: InputValueError<T>) -> Result<S, Box<InputErrorPart
 }
 
 /// The places of these fields of the struct that the pointer `$object` is for. It is for
-/// an `unsafe` block, and takes nothing but names.
+/// an `unsafe` block with a `use` for the names that are called, out of [`places`], where
+/// there is nothing that is `unsafe`. That is what makes them those of the library: what
+/// else has such a name where the macro is used is not called. It takes nothing but names,
+/// those of fields with a `&` after each: nothing but a `&` can be before `raw mut`, and
+/// nothing but a name after the `.` of a struct.
+///
+/// An error about a field is where its `&` is and up to its name, for these are the ends of
+/// the expression. That is so with a `tt` only, for an `ident` is where the macro has it,
+/// and if the names of the calls come from the same macro outside as these.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __places {
+    ($object:ident [$($then:tt)?] {$places:tt [$($field:tt $and:tt)*]}) => {
+        $places($($and raw mut (*$object).$field),*)
+    };
+    ($object:ident [$then:tt] {$places:tt [$($field:tt $and:tt)*]} $($rest:tt)+) => {
+        $then(
+            $places($($and raw mut (*$object).$field),*),
+            $crate::__places!($object [$then] $($rest)+),
+        )
+    };
+    (
+        $object:ident [$then:tt] {$places:tt [$($field:tt $and:tt)*] $($same:tt)+} $($rest:tt)*
+    ) => {
+        $then(
+            $places($($and raw mut (*$object).$field),*),
+            $crate::__places!($object [$then] {$places $($same)+} $($rest)*),
+        )
+    };
+}
+
+/// The same for the places of fields that are not in the schema, with a `;` between groups.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __made_places {
     ($object:ident $places:ident $($field:ident)*) => {
-        $crate::resolver_utils::$places($(&raw mut (*$object).$field),*)
+        $crate::resolver_utils::places::$places($(&raw mut (*$object).$field),*)
     };
     ($object:ident $places:ident $($field:ident)*; $($rest:tt)+) => {
-        $crate::resolver_utils::PlacesThen(
-            $crate::resolver_utils::$places($(&raw mut (*$object).$field),*),
-            $crate::__places!($object $($rest)+),
+        $crate::resolver_utils::places::__PlacesThen(
+            $crate::resolver_utils::places::$places($(&raw mut (*$object).$field),*),
+            $crate::__made_places!($object $($rest)+),
         )
     };
 }
 
 /// The [`Fields`] of an object, `Self`: how many there are, the fields of the struct, the
-/// texts and the rest that are in the [`HeldColumns`]. No more than 32 fields are after
-/// the name of what has the places of so many, and a `;` is between any two of these.
+/// texts and the rest that are in the [`HeldColumns`]. No more than 16 fields are after
+/// the name of what has the places of so many, in braces.
 ///
 /// ```
 /// use graphql_turbo::resolver_utils::{Fields, HeldColumns};
@@ -3127,7 +3339,7 @@ macro_rules! __places {
 ///
 /// impl Size {
 ///     const FIELDS: Fields<Self, HeldColumns> = graphql_turbo::__held_fields!(
-///         2 [Places2 width height] "width\0\0height\0" []
+///         2 [] [{__Places2 [width & height &]}] "width\0\0height\0" []
 ///     );
 /// }
 /// # fn main() {
@@ -3162,7 +3374,7 @@ macro_rules! __places {
 ///
 /// impl Small {
 ///     const FIELDS: Fields<Large, HeldColumns> =
-///         graphql_turbo::__held_fields!(1 [Places1 value] "value\0" []);
+///         graphql_turbo::__held_fields!(1 [] [{__Places1 [value &]}] "value\0" []);
 /// }
 /// ```
 ///
@@ -3177,7 +3389,7 @@ macro_rules! __places {
 ///
 /// impl Either {
 ///     const FIELDS: Fields<Self, HeldColumns> =
-///         graphql_turbo::__held_fields!(1 [Places1 text] "text\0" []);
+///         graphql_turbo::__held_fields!(1 [] [{__Places1 [text &]}] "text\0" []);
 /// }
 /// ```
 ///
@@ -3191,7 +3403,7 @@ macro_rules! __places {
 ///
 /// impl Small {
 ///     const FIELDS: Fields<Self, HeldColumns> =
-///         graphql_turbo::__held_fields!(2 [Places1 value] "value\0" []);
+///         graphql_turbo::__held_fields!(2 [] [{__Places1 [value &]}] "value\0" []);
 /// }
 /// # fn main() {
 /// Small::FIELDS.entries();
@@ -3210,7 +3422,8 @@ macro_rules! __places {
 #[macro_export]
 macro_rules! __held_fields {
     (
-        $count:literal [$($places:ident $($field:ident)*);+] $texts:literal $more:expr
+        $count:literal
+        [$($then:tt)?] [$({$places:tt $([$($field:tt $and:tt)*])+})+] $texts:literal $more:expr
     ) => {{
         // What comes from outside is not in the `unsafe` block.
         let __gql_more = const { &$more };
@@ -3220,9 +3433,10 @@ macro_rules! __held_fields {
             // SAFETY: as in `__held_object`.
             unsafe {
                 let Self { .. } = *__gql_object;
+                use $crate::resolver_utils::places::{$($then,)? $($places),*};
                 $crate::resolver_utils::held_fields(
                     __gql_object,
-                    $crate::__places!(__gql_object $($places $($field)*);+),
+                    $crate::__places!(__gql_object [$($then)?] $({$places $([$($field $and)*])+})+),
                 )
             }
         };
@@ -3248,8 +3462,23 @@ macro_rules! __held_fields {
 ///     value: bool,
 /// }
 /// graphql_turbo::__held_object! {
-///     Small 1 "Small!" "" "value\0" [Places1 value] std::mem::zeroed()
+///     Small 1 "Small!" "" "value\0" [] [{__Places1 [value &]}] std::mem::zeroed()
 /// }
+/// # fn main() {}
+/// ```
+///
+/// Nor is a function of the user called in the macro's own `unsafe` block:
+///
+/// ```compile_fail,E0432
+/// use graphql_turbo::resolver_utils::Places1;
+///
+/// struct Small {
+///     value: bool,
+/// }
+/// const unsafe fn odd(at: *mut bool) -> Places1<bool> {
+///     Places1(at)
+/// }
+/// graphql_turbo::__held_object! { Small 1 "Small!" "" "value\0" [] [{odd [value &]}] }
 /// # fn main() {}
 /// ```
 ///
@@ -3260,20 +3489,19 @@ macro_rules! __held_fields {
 ///     number: u64,
 ///     text: &'static str,
 /// }
-/// graphql_turbo::__held_object! { Either 1 "Either!" "" "text\0" [Places1 text] }
+/// graphql_turbo::__held_object! { Either 1 "Either!" "" "text\0" [] [{__Places1 [text &]}] }
 /// # fn main() {}
 /// ```
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __held_object {
     (
-        $(#[$allow:meta])?
-        $ty:ident $count:literal $name:literal $description:literal $texts:literal
-        [$($places:ident $($field:ident)*);+] $($more:expr)?
+        $ty:tt $(#[allow($allow:ident)])? $count:literal $name:literal $description:literal $texts:literal
+        [$($then:tt)?] [$({$places:tt $([$($field:tt $and:tt)*])+})+] $($more:expr)?
     ) => {
         impl $crate::ObjectType for $ty {}
         impl $crate::OutputType for $ty {}
-        $(#[$allow])?
+        $(#[allow($allow)])?
         impl $crate::resolver_utils::Output for $ty {
             const HELD: $crate::resolver_utils::Shows<Self> = {
                 static __GQL_TABLE: $crate::resolver_utils::HeldTable<$count> = {
@@ -3290,12 +3518,13 @@ macro_rules! __held_object {
                     // table is for.
                     unsafe {
                         let $ty { .. } = *__gql_object;
-                        $crate::resolver_utils::HeldTable::new(
+                        use $crate::resolver_utils::places::{$($then,)? $($places),*};
+                        $crate::resolver_utils::held_table(
                             &__GQL_TABLE,
                             [$crate::__rust_name!($ty), $name, $description, $texts],
                             __gql_more,
                             __gql_object,
-                            $crate::__places!(__gql_object $($places $($field)*);+),
+                            $crate::__places!(__gql_object [$($then)?] $({$places $([$($field $and)*])+})+),
                         )
                     }
                 };
@@ -3308,8 +3537,9 @@ macro_rules! __held_object {
 
 /// The same for an input object, which has to have every field of the struct: how many
 /// there are, the names in the schema, their descriptions, the fields, the calls on
-/// [`Options`] for some, each after where its field is in the places, and the fields that
-/// are not in the schema.
+/// [`Options`] for some, and the fields that are not in the schema. Before such calls is a
+/// name for all the places, and before each where in them its field is. An error about the
+/// type of the field is where the tokens of that are.
 ///
 /// ```
 /// use graphql_turbo::resolver_utils::{Fields, ReadColumns};
@@ -3321,7 +3551,7 @@ macro_rules! __held_object {
 ///
 /// impl Size {
 ///     const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
-///         2 ["width" "height"] "" [Places2 width height] [[1](.or(None, || 2))] [Places0]
+///         2 ["width" "height"] "" [] [{__Places2 [width & height &]}] [all [& Given all.1](.or(None, || 2))] [__Places0]
 ///     );
 /// }
 /// # fn main() {
@@ -3331,7 +3561,7 @@ macro_rules! __held_object {
 ///
 /// One is missing here:
 ///
-/// ```compile_fail,E0027
+/// ```compile_fail
 /// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
 /// # struct Size {
 /// #     width: i32,
@@ -3339,7 +3569,7 @@ macro_rules! __held_object {
 /// # }
 /// # impl Size {
 /// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
-///     1 ["width"] "" [Places1 width] [] [Places0]
+///     1 ["width"] "" [] [{__Places1 [width &]}] [] [__Places0]
 /// );
 /// # }
 /// ```
@@ -3354,7 +3584,7 @@ macro_rules! __held_object {
 /// # }
 /// # impl Size {
 /// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
-///     3 ["width" "height"] "" [Places2 width height] [] [Places1 width]
+///     3 ["width" "height"] "" [] [{__Places2 [width & height &]}] [] [__Places1 width]
 /// );
 /// # }
 /// ```
@@ -3371,7 +3601,7 @@ macro_rules! __held_object {
 /// }
 /// # impl Size {
 /// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
-///     1 ["width"] "" [Places1 width] [[0](.or(None, || width()))] [Places0]
+///     1 ["width"] "" [] [{__Places1 [width &]}] [all [& Given all.0](.or(None, || width()))] [__Places0]
 /// );
 /// # }
 /// ```
@@ -3383,7 +3613,7 @@ macro_rules! __held_object {
 /// # }
 /// # impl Size {
 /// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
-///     1 ["width"] "" [Places1 width] [[0](.or(None, || 1_i64))] [Places0]
+///     1 ["width"] "" [] [{__Places1 [width &]}] [all [& Given all.0](.or(None, || 1_i64))] [__Places0]
 /// );
 /// # }
 /// ```
@@ -3395,8 +3625,26 @@ macro_rules! __held_object {
 /// # }
 /// # impl Size {
 /// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
-///     1 ["width"] "" [Places1 width] [[0](.is("1", &1_i64))] [Places0]
+///     1 ["width"] "" [] [{__Places1 [width &]}] [all [& Given all.0](.is("1", &1_i64))] [__Places0]
 /// );
+/// # }
+/// ```
+///
+/// Options are for no place but one of these:
+///
+/// ```compile_fail,E0080
+/// # use graphql_turbo::resolver_utils::{Fields, ReadColumns};
+/// # struct Size {
+/// #     width: i32,
+/// # }
+/// # impl Size {
+/// const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
+///     1 ["width"] "" [] [{__Places1 [width &]}]
+///     [all [& Given (std::ptr::null_mut::<i64>())](.or(None, || 1))] [__Places0]
+/// );
+/// # }
+/// # fn main() {
+/// Size::FIELDS.entries();
 /// # }
 /// ```
 ///
@@ -3412,7 +3660,7 @@ macro_rules! __held_object {
 /// }
 /// # impl Size {
 /// const FIELDS: Fields<Large, ReadColumns> =
-///     graphql_turbo::__read_fields!(1 ["width"] "" [Places1 width] [] [Places0]);
+///     graphql_turbo::__read_fields!(1 ["width"] "" [] [{__Places1 [width &]}] [] [__Places0]);
 /// # }
 /// ```
 ///
@@ -3423,7 +3671,7 @@ macro_rules! __held_object {
 /// }
 /// impl Either {
 ///     const FIELDS: Fields<Self, ReadColumns> =
-///         graphql_turbo::__read_fields!(1 ["width"] "" [Places1 width] [] [Places0]);
+///         graphql_turbo::__read_fields!(1 ["width"] "" [] [{__Places1 [width &]}] [] [__Places0]);
 /// }
 /// ```
 ///
@@ -3480,16 +3728,16 @@ macro_rules! __held_object {
 /// }
 /// impl Small {
 ///     const FIELDS: Fields<Self, ReadColumns> = graphql_turbo::__read_fields!(
-///         1 ["value"] "" [Places1 value] [[0](.or(None, seven()))] [Places0]
+///         1 ["value"] "" [] [{__Places1 [value &]}] [all [& Given all.0](.or(None, seven()))] [__Places0]
 ///     );
 /// }
 /// ```
 ///
 /// ```compile_fail,E0133
-/// use graphql_turbo::resolver_utils::{Places0, Places1, ReadField, read_fields};
+/// use graphql_turbo::resolver_utils::{Places0, Places1, ReadField, read_fields, readable};
 ///
 /// let (one, mut two) = (1_u8, true);
-/// let places = Places1(&raw mut two);
+/// let places = readable(Places1(&raw mut two));
 /// let _: [ReadField; 1] = read_fields(&raw const one, &[""], &places, [], Places0());
 /// ```
 #[doc(hidden)]
@@ -3497,7 +3745,7 @@ macro_rules! __held_object {
 macro_rules! __read_fields {
     (
         $count:literal [$($name:literal)*] $descriptions:literal
-        [$($places:ident $($field:ident)*);+] [$([$($slot:tt)+]($($options:tt)+))*]
+        [$($then:tt)?] [$({$places:tt $([$($field:tt $and:tt)*])+})+] [$($all:ident $([$at:tt $given:tt $($slot:tt)+]($($options:tt)+))+)?]
         [$($more_places:ident $($skipped:ident)*);+]
     ) => {{
         let __gql_fields: &'static [_; $count] = &const {
@@ -3505,12 +3753,14 @@ macro_rules! __read_fields {
             let __gql_object = &raw mut __gql_object as *mut Self;
             // SAFETY: as in `__read_object`.
             let mut __gql_places = unsafe {
-                let Self { $($($field: _,)*)+ $($($skipped: _,)*)+ } = *__gql_object;
+                let Self { $($($($field: _,)*)+)+ $($($skipped: _,)*)+ } = *__gql_object;
                 let Self { .. } = *__gql_object;
-                $crate::__places!(__gql_object $($places $($field)*);+)
+                use $crate::resolver_utils::places::{$($then,)? $($places),*};
+                $crate::resolver_utils::readable($crate::__places!(__gql_object [$($then)?] $({$places $([$($field $and)*])+})+))
             };
             // What comes from outside is not in the `unsafe` block.
-            let __gql_given = [$($crate::__given!(&__gql_places.$($slot)+, $($options)+)),*];
+            $(let $all = &__gql_places.0;)?
+            let __gql_given = [$($($crate::__given!([$at $($slot)+] $given $($options)+)),+)?];
             // SAFETY: as above.
             unsafe {
                 $crate::resolver_utils::read_fields(
@@ -3518,7 +3768,7 @@ macro_rules! __read_fields {
                     &[$($name),*],
                     &raw mut __gql_places,
                     __gql_given,
-                    $crate::__places!(__gql_object $($more_places $($skipped)*);+),
+                    $crate::__made_places!(__gql_object $($more_places $($skipped)*);+),
                 )
             }
         };
@@ -3541,18 +3791,18 @@ macro_rules! __read_fields {
 ///     value: u8,
 /// }
 /// graphql_turbo::__read_object! {
-///     Small "Small!" "" 1 ["value"] "" [Places1 value] [] [Places0] std::mem::zeroed()
+///     Small "Small!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0] std::mem::zeroed()
 /// }
 /// # fn main() {}
 /// ```
 ///
-/// ```compile_fail,E0027
+/// ```compile_fail
 /// struct Small {
 ///     value: u8,
 ///     other: u8,
 /// }
 /// graphql_turbo::__read_object! {
-///     Small "Small!" "" 1 ["value"] "" [Places1 value] [] [Places0]
+///     Small "Small!" "" 1 ["value"] "" [] [{__Places1 [value &]}] [] [__Places0]
 /// }
 /// # fn main() {}
 /// ```
@@ -3560,13 +3810,12 @@ macro_rules! __read_fields {
 #[macro_export]
 macro_rules! __read_object {
     (
-        $(#[$allow:meta])?
-        $ty:ident $qualified:literal $description:literal
+        $ty:tt $(#[allow($allow:ident)])? $qualified:literal $description:literal
         $count:literal [$($name:literal)*] $descriptions:literal
-        [$($places:ident $($field:ident)*);+] [$([$($slot:tt)+]($($options:tt)+))*]
+        [$($then:tt)?] [$({$places:tt $([$($field:tt $and:tt)*])+})+] [$($all:ident $([$at:tt $given:tt $($slot:tt)+]($($options:tt)+))+)?]
         [$($more_places:ident $($skipped:ident)*);+] $($more:expr)?
     ) => {
-        $(#[$allow])?
+        $(#[allow($allow)])?
         impl $crate::InputType for $ty {
             type RawValueType = Self;
 
@@ -3582,18 +3831,22 @@ macro_rules! __read_object {
                     // field is missing or there twice, nor if one is no field of the type
                     // itself. The second one does not for a union.
                     let mut __gql_places = unsafe {
-                        let $ty { $($($field: _,)*)+ $($($skipped: _,)*)+ } = *__gql_object;
+                        let $ty { $($($($field: _,)*)+)+ $($($skipped: _,)*)+ } = *__gql_object;
                         let $ty { .. } = *__gql_object;
-                        $crate::__places!(__gql_object $($places $($field)*);+)
+                        use $crate::resolver_utils::places::{$($then,)? $($places),*};
+                        $crate::resolver_utils::readable($crate::__places!(__gql_object [$($then)?] $({$places $([$($field $and)*])+})+))
                     };
                     // What comes from outside is not in the `unsafe` block.
-                    let __gql_given = [$($crate::__given!(&__gql_places.$($slot)+, $($options)+)),*];
+                    $(let $all = &__gql_places.0;)?
+                    let __gql_given = [$($($crate::__given!([$at $($slot)+] $given $($options)+)),+)?];
                     let __gql_more = [$(const { &$more })?];
                     // SAFETY: as above, so the places are those of the fields of an object
                     // of this type, and there is one for each of these. The options are for
-                    // some that are in there, and it is this static that the table is for.
+                    // some that are in there: a constant does not compile that measures how
+                    // far apart the places of two variables are. It is this static that the
+                    // table is for.
                     unsafe {
-                        $crate::resolver_utils::ReadTable::new(
+                        $crate::resolver_utils::read_table(
                             &__GQL_TABLE,
                             [$crate::__rust_name!($ty), $qualified, $description, $descriptions],
                             __gql_more,
@@ -3602,7 +3855,7 @@ macro_rules! __read_object {
                             &[$($name),*],
                             &raw mut __gql_places,
                             __gql_given,
-                            $crate::__places!(__gql_object $($more_places $($skipped)*);+),
+                            $crate::__made_places!(__gql_object $($more_places $($skipped)*);+),
                         )
                     }
                 };

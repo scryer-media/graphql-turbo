@@ -134,15 +134,15 @@ build with rustc 1.97.1 on an Apple M5 Max. The crates are what `cargo tree` lis
 | Dependencies                                                         | Crates | Runs of rustc | Billions of instructions |
 |----------------------------------------------------------------------|-------:|--------------:|-------------------------:|
 | `async-graphql`, default features                                    |    103 |           126 |                    410.0 |
-| `graphql-turbo`, default features                                    |     33 |            39 |                    149.5 |
+| `graphql-turbo`, default features                                    |     33 |            39 |                    148.5 |
 | `async-graphql` and `async-graphql-axum`, for a server               |    149 |           183 |                    537.3 |
-| `graphql-turbo` and `graphql-turbo-axum`, for a server               |     89 |           106 |                    295.2 |
+| `graphql-turbo` and `graphql-turbo-axum`, for a server               |     89 |           106 |                    294.7 |
 
 The default features are not the same: those of `async-graphql` also have dynamic schemas, GraphiQL and uploads. The two
 servers have the same: dates of `chrono`, data loaders, `tokio`, uploads to files and WebSockets.
 
 The feature `sonic-rs` makes reading JSON faster and the build longer: with it in place of `serde_json`, the default features
-take 211.2. Where the export of a schema or a test does not need it, activate it only in the crate of the server.
+take 211.0. Where the export of a schema or a test does not need it, activate it only in the crate of the server.
 
 ## Do not optimise the macros
 
@@ -158,8 +158,8 @@ a debug build on an Apple M5 Max:
 
 | The macros    | All of a build from nothing | Of that, the crate of the schema |
 |---------------|----------------------------:|---------------------------------:|
-| as they are   |                       189.3 |                             18.2 |
-| optimised     |                       540.5 |                             17.5 |
+| as they are   |                       187.8 |                             17.1 |
+| optimised     |                       545.8 |                             16.6 |
 
-It takes some 550 builds of that crate to make up for the first one. A machine that builds from nothing, as in CI, should keep
+It takes some 800 builds of that crate to make up for the first one. A machine that builds from nothing, as in CI, should keep
 the default. It can be worth it where the directory `target` is kept for months.

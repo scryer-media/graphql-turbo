@@ -177,6 +177,7 @@ members = [
   "extras",
   "docs/book-tests",
   "tests/consumer",
+  "tests/messages",
   "tests/names",
   "tests/names_integrations",
   "tests/merge_recursion_depth/member_types",

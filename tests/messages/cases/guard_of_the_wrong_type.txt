@@ -1,0 +1,4 @@
+#[graphql(guard = Role("admin"))] @ Role
+
+`Role` is no guard
+implement `Guard` for it, or give a function that takes `&Context<'_>` and returns a `Result<()>`

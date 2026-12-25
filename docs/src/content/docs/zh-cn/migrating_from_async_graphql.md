@@ -1546,6 +1546,8 @@ struct NewUser {
 
 另外两个以前不起作用，现在会起作用，升级前请检查它们：`MergedObject` 上的 `cache_control` 会计入包含该对象的响应的 `Cache-Control`；`OneofObject` 的 `concrete` 中的 `input_name` 是该类型在模式中的名称。
 
+类型没有 `#[graphql(complex)]` 的 `ComplexObject` 现在也是错误，因为它的解析函数以前不在模式中：请加上 `complex`，或删除该 impl。`OneofObject` 变体中的 `Option` 同样是错误，因为该字段从不为空：请直接写类型，不用 `Option`。
+
 ### 手写的类型
 
 这一节只涉及不用宏而自己实现库的 trait 的代码。

@@ -1,6 +1,6 @@
 use crate::code::code;
 use proc_macro2::{Ident, Span, TokenStream};
-use quote::{ToTokens, quote};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::{Expr, Lit, Meta};
 
 use crate::attrs::{self, Error, FromMeta, attributes};
@@ -148,7 +148,7 @@ pub struct Check {
 impl Validators {
     /// The method of a field's options that takes the limits there are, if there is
     /// nothing else to check: no pattern, no code of the user and no items on their own.
-    pub fn limits(&self, crate_name: &syn::Path) -> Option<TokenStream> {
+    pub fn limits(&self, crate_name: &syn::Path, at: Span) -> Option<TokenStream> {
         let this = &self.0;
         if this.regex.is_some() || !this.custom.is_empty() || this.list {
             return None;
@@ -199,16 +199,17 @@ impl Validators {
         let (Some((method, limits)), None) = (of_each.next(), of_each.next()) else {
             return None;
         };
-        let method = Ident::new(method, Span::call_site());
+        let method = Ident::new(method, at);
         let limits: TokenStream = limits.into_iter().collect();
-        Some(quote!(.#method(&[#limits])))
+        Some(quote_spanned!(at=> .#method(&[#limits])))
     }
 
-    /// The code that checks `value`. `on_check` gets each check and makes a
+    /// The code that checks `value`. An error is at `at` if the type of it is one that a
+    /// check is not for. `on_check` gets each check and makes a
     /// statement of it.
     pub fn create_validators(
         &self,
-        crate_name: &syn::Path,
+        (crate_name, at): (&syn::Path, Span),
         value: TokenStream,
         secret: bool,
         on_check: &dyn Fn(Check) -> TokenStream,
@@ -218,14 +219,14 @@ impl Validators {
         let custom = quote!(__raw_value);
         let of_text = quote!(#crate_name::validators);
         let parts = [value, hide, custom, of_text];
-        self.checks(crate_name, parts, secret, &raw, on_check)
+        self.checks((crate_name, at), parts, secret, &raw, on_check)
     }
 
     /// The same for text that is borrowed from the request. The checks are those
     /// of a `String`, and only a custom one needs one to look at.
     pub fn create_text_validators(
         &self,
-        crate_name: &syn::Path,
+        (crate_name, at): (&syn::Path, Span),
         value: TokenStream,
         secret: bool,
         on_check: &dyn Fn(Check) -> TokenStream,
@@ -237,14 +238,14 @@ impl Validators {
         >>::from(__raw_value));
         let of_text = quote!(#crate_name::validators::borrowed);
         let parts = [value, TokenStream::new(), custom, of_text];
-        self.checks(crate_name, parts, secret, &raw, on_check)
+        self.checks((crate_name, at), parts, secret, &raw, on_check)
     }
 
     /// `raw` gives what is in a value, if it is not `null`, and `of_text` is where
     /// the checks of strings are.
     fn checks(
         &self,
-        crate_name: &syn::Path,
+        (crate_name, at): (&syn::Path, Span),
         [value, hide_if_secret, custom_value, of_text]: [TokenStream; 4],
         secret: bool,
         raw: &dyn Fn(&TokenStream) -> TokenStream,
@@ -273,9 +274,9 @@ impl Validators {
                     name if name.ends_with("length") => &of_text,
                     _ => &all,
                 };
-                let name = Ident::new(name, Span::call_site());
+                let name = Ident::new(name, at);
                 limit.as_ref().map(|limit| {
-                    let check = quote!(#place::#name(__raw_value, #limit));
+                    let check = quote_spanned!(at=> #place::#name(__raw_value, #limit));
                     on_check(check, is_item)
                 })
             });

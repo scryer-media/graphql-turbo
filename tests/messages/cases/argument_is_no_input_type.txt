@@ -1,0 +1,5 @@
+async fn count(&self, filter: Filter) -> usize { @ count
+
+`Filter` is no GraphQL input type
+derive `InputObject`, `OneofObject`, `Enum` or `NewType` for it
+the context is `ctx: &Context<'_>` right after `&self`

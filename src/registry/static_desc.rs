@@ -16,6 +16,8 @@
 //! type's reference. Every other type keeps a function pointer to its own
 //! `create_type_info`.
 
+use std::marker::PhantomData;
+
 use crate::{
     InputType, OutputType,
     resolver_utils::{
@@ -165,6 +167,7 @@ impl TypeRef {
         Some((wrapper, inner))
     }
 
+    #[cfg(not(feature = "resolvers"))]
     /// The names of its fields, if these are in its table.
     pub(crate) fn field_names(self) -> impl Iterator<Item = &'static str> {
         let names = self.table().texts.split('\0').step_by(2);
@@ -527,7 +530,33 @@ macro_rules! types {
 }
 
 // The macros know how many there are at most.
-types!(A B C D E F G H I J K L M N O P Q R S T U V W X Y Z A1 B1 C1 D1 E1 F1);
+types!(A B C D E F G H I J K L M N O P);
+
+/// More values than there are in the longest of these tuples: `A` is such a tuple.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct Both<A, B>(pub A, pub B);
+
+/// The same for types, of which there are `N` in both.
+#[doc(hidden)]
+pub struct Joined<const N: usize, A, B>(PhantomData<(A, B)>);
+
+impl<const N: usize, A: OutputTypes, B: OutputTypes> OutputTypes for Joined<N, A, B> {
+    const LIST: &'static [TypeRef] = &joined::<N>(A::LIST, B::LIST);
+}
+
+impl<const N: usize, A: InputTypes, B: InputTypes> InputTypes for Joined<N, A, B> {
+    const LIST: &'static [TypeRef] = &joined::<N>(A::LIST, B::LIST);
+}
+
+const fn joined<const N: usize>(first: &[TypeRef], then: &[TypeRef]) -> [TypeRef; N] {
+    let mut all = [first[0]; N];
+    let (start, rest) = all.split_at_mut(first.len());
+    start.copy_from_slice(first);
+    // It is an error of the compiler if there are not as many.
+    rest.copy_from_slice(then);
+    all
+}
 
 /// Fields or arguments, with the parts that all of them have next to each other: the
 /// compiler has one text and one list of types to work on, and not a value for each.
@@ -848,13 +877,15 @@ macro_rules! __object {
     };
 }
 
-/// The same for an input object, with its fields in the same order.
+/// The same for an input object, with its fields in the same order. With `resolvers` one
+/// has more than that.
+#[cfg(not(feature = "resolvers"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __input_object {
     (
         $ty:ident $name:literal $description:literal $texts:literal $types:tt
-        [$($field:ident)*] $($kind:expr)?
+        [$($fields:tt)*] $($kind:expr)?
     ) => {
         impl $crate::InputType for $ty {
             type RawValueType = Self;
@@ -868,10 +899,26 @@ macro_rules! __input_object {
 
             #[inline]
             fn to_value(&self) -> $crate::Result<$crate::Value> {
-                $crate::resolver_utils::table_value(<Self as $crate::InputType>::TYPE_REF, ($(&self.$field,)*))
+                $crate::resolver_utils::table_value(
+                    <Self as $crate::InputType>::TYPE_REF,
+                    $crate::__field_refs!(self $($fields)*),
+                )
             }
         }
         impl $crate::InputObjectType for $ty {}
+    };
+}
+
+/// References to the fields of `$this`, in as many tuples as there are lists of them.
+#[cfg(not(feature = "resolvers"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __field_refs {
+    ($this:ident [$($field:ident)*]) => {
+        ($(&$this.$field,)*)
+    };
+    ($this:ident [$($field:ident)*] $($more:tt)+) => {
+        $crate::registry::Both(($(&$this.$field,)*), $crate::__field_refs!($this $($more)+))
     };
 }
 
@@ -896,15 +943,24 @@ macro_rules! __table {
     };
 }
 
-/// The name of a type with that of its module.
+/// The name of a type with that of its module. It is used in `unsafe` blocks, so it takes a
+/// name or a literal and calls nothing that could be another crate's.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __rust_name {
     ($ty:ident) => {
-        ::core::concat!(::core::module_path!(), "::", ::core::stringify!($ty))
+        $crate::resolver_utils::mem::concat!(
+            $crate::resolver_utils::mem::module_path!(),
+            "::",
+            $crate::resolver_utils::mem::stringify!($ty)
+        )
     };
     ($name:literal) => {
-        ::core::concat!(::core::module_path!(), "::", $name)
+        $crate::resolver_utils::mem::concat!(
+            $crate::resolver_utils::mem::module_path!(),
+            "::",
+            $name
+        )
     };
 }
 
@@ -945,6 +1001,28 @@ impl Registry {
             table.kind.type_id(),
         );
         Text::Borrowed(table.qualified)
+    }
+
+    fn create_members(&mut self, members: &[TypeRef]) -> IndexSet<Text> {
+        let mut names = IndexSet::with_capacity_and_hasher(members.len(), Default::default());
+        for ty in members {
+            names.insert(nullable(self.create_type_by_ref(*ty)));
+        }
+        names
+    }
+
+    /// The types that implement an interface, which `one_of` has all of.
+    #[doc(hidden)]
+    pub fn create_implementors(&mut self, one_of: TypeRef, interface: Text) -> IndexSet<Text> {
+        let TypeKind::OneOf(members) = one_of.table().kind else {
+            // An interface without implementors would be a wrong schema.
+            unreachable!("`Interface` gives a `OneOf` with the implementors")
+        };
+        let names = self.create_members(members);
+        for name in &names {
+            self.add_implements(name.clone(), interface.clone());
+        }
+        names
     }
 
     fn create_any_type(&mut self, ty: AnyType) -> Text {
@@ -1103,25 +1181,16 @@ impl Registry {
                     requires_scopes: strings(e.requires_scopes),
                 }
             }
-            TypeKind::Union(union) => {
-                let mut possible_types = IndexSet::with_capacity_and_hasher(
-                    union.possible_types.len(),
-                    Default::default(),
-                );
-                for ty in union.possible_types {
-                    possible_types.insert(nullable(self.create_type_by_ref(*ty)));
-                }
-                MetaType::Union {
-                    name,
-                    description,
-                    possible_types,
-                    visible: union.visible,
-                    inaccessible: union.inaccessible,
-                    tags: strings(union.tags),
-                    rust_typename,
-                    directive_invocations: Vec::new(),
-                }
-            }
+            TypeKind::Union(union) => MetaType::Union {
+                name,
+                description,
+                possible_types: self.create_members(union.possible_types),
+                visible: union.visible,
+                inaccessible: union.inaccessible,
+                tags: strings(union.tags),
+                rust_typename,
+                directive_invocations: Vec::new(),
+            },
         }
     }
 

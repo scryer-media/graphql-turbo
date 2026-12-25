@@ -1186,6 +1186,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphql-turbo-messages"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "graphql-turbo-names"
 version = "0.0.0"
 dependencies = [

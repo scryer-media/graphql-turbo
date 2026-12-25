@@ -12,12 +12,50 @@ pub use cursor::{CursorType, FloatCursorError, OpaqueCursor};
 pub use edge::Edge;
 pub use page_info::PageInfo;
 
-use crate::{Error, ErrorCode, ObjectType, OutputType, Result, SimpleObject};
+use crate::{
+    Error, ErrorCode, ObjectType, Output, OutputType, Result,
+    registry::{MetaTypeId, ObjectBuilder, Registry, Text},
+    resolver_utils::{ContainerType, ObjectName, ObjectTable, View},
+};
 
 /// Empty additional fields
-#[derive(Default, Copy, Clone, SimpleObject)]
-#[graphql(internal, fake)]
+#[derive(Default, Copy, Clone)]
 pub struct EmptyFields;
+
+impl ContainerType for EmptyFields {
+    fn table(&self) -> &'static ObjectTable {
+        const {
+            &ObjectTable {
+                name: ObjectName::Static("EmptyFields"),
+                ..ObjectTable::EMPTY
+            }
+        }
+    }
+}
+
+impl Output for EmptyFields {
+    fn view(&self) -> View<'_> {
+        View::object(self)
+    }
+}
+
+impl OutputType for EmptyFields {
+    fn type_name() -> Cow<'static, str> {
+        Cow::Borrowed("EmptyFields")
+    }
+
+    fn create_type_info(registry: &mut Registry) -> Text {
+        registry.create_output_type::<Self, _>(MetaTypeId::Object, |_| {
+            ObjectBuilder::new("EmptyFields", Default::default())
+                .rust_typename(std::any::type_name::<Self>())
+                .build()
+        })
+    }
+}
+
+impl ObjectType for EmptyFields {
+    const NO_FIELDS: bool = true;
+}
 
 /// Used to specify the name and the description of the edge type.
 pub trait EdgeNameType: Send + Sync {

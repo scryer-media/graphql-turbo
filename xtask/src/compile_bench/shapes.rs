@@ -12,7 +12,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{COUNTS, SCRATCH, Step, WRAPPER, at, cargo, clear, root, run};
+use super::{
+    COUNTS, SCRATCH, Step, WRAPPER, at, cargo, clear,
+    kinds::{self, KINDS},
+    root, run,
+    wide::ALL,
+};
 
 const PACKAGE: &str = "compile-shapes";
 const TYPES: usize = 10;
@@ -212,12 +217,69 @@ pub fn report(only: Option<&str>) -> Step {
         if only.is_some_and(|only| !name.contains(only)) {
             continue;
         }
-        let with = instructions(shape, true, &manifest, &scratch)?;
-        let without = instructions(shape, false, &manifest, &scratch)?;
-        let each = (with - without) / (TYPES * FIELDS) as f64 / 1e6;
+        let source = |with| shape.source(with);
+        let each = difference(source, true, &manifest, &scratch)? / (TYPES * FIELDS) as f64;
         println!("{name:<52} {each:>7.2}");
     }
+    println!("\nthe same for each part of other types, and without the feature `resolvers`\n");
+    for kind in KINDS {
+        let name = kind.name();
+        if only.is_some_and(|only| !name.contains(only)) {
+            continue;
+        }
+        let source = |with| kind.source(with);
+        let [full, schema] = [true, false].map(|resolvers| {
+            difference(source, resolvers, &manifest, &scratch).map(|all| all / kinds::COUNT as f64)
+        });
+        println!("{name:<52} {:>7.2} {:>7.2}", full?, schema?);
+    }
+    println!(
+        "\nthe same by size: for each field or argument, and for each one more than in the size \
+         before\n"
+    );
+    for wide in ALL {
+        if only.is_some_and(|only| !wide.name().contains(only)) {
+            continue;
+        }
+        let mut before = None;
+        for size in wide.sizes().iter().copied() {
+            let source = |with| wide.source(size, with);
+            let [full, schema] = [true, false].map(|resolvers| {
+                difference(source, resolvers, &manifest, &scratch)
+                    .map(|all| all / wide.count() as f64)
+            });
+            let all = [full?, schema?];
+            let mut line = format!("{:<40} {size:>3}", wide.name());
+            for (at, all) in all.into_iter().enumerate() {
+                write!(line, "   {:>6.2}", all / size as f64).map_err(|it| it.to_string())?;
+                match before {
+                    Some((old, less)) => {
+                        let less: [f64; 2] = less;
+                        write!(line, " {:>6.2}", (all - less[at]) / (size - old) as f64)
+                    }
+                    None => write!(line, " {:>6}", ""),
+                }
+                .map_err(|it| it.to_string())?;
+            }
+            println!("{line}");
+            before = Some((size, all));
+        }
+    }
     clear(&scratch)
+}
+
+/// How many millions of instructions the crate takes more with the macros than without.
+fn difference(
+    source: impl Fn(bool) -> Result<String, std::fmt::Error>,
+    resolvers: bool,
+    manifest: &Path,
+    scratch: &Path,
+) -> Step<f64> {
+    let [with, without] = [true, false].map(|with| {
+        let source = source(with).map_err(|error| error.to_string())?;
+        instructions(&source, resolvers, manifest, scratch)
+    });
+    Ok((with? - without?) / 1e6)
 }
 
 /// A package without sources, with the versions the repository is tested with.
@@ -229,7 +291,8 @@ fn package(root: &Path, scratch: &Path) -> Step<PathBuf> {
     let text = format!(
         "[package]\nname = \"{PACKAGE}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
          [dependencies]\ngraphql-turbo = {{ path = {:?}, default-features = false, \
-         features = [\"resolvers\", \"serde_json\"] }}\n\n\
+         features = [\"serde_json\"] }}\nfutures-core = \"0.3\"\n\n\
+         [features]\nresolvers = [\"graphql-turbo/resolvers\"]\n\n\
          [profile.dev]\ndebug = false\n\n[workspace]\n",
         root.display().to_string()
     );
@@ -242,11 +305,8 @@ fn package(root: &Path, scratch: &Path) -> Step<PathBuf> {
     Ok(manifest)
 }
 
-/// How many instructions rustc takes to build the crate with this shape.
-fn instructions(shape: Shape, with_macro: bool, manifest: &Path, scratch: &Path) -> Step<f64> {
-    let source = shape
-        .source(with_macro)
-        .map_err(|error| error.to_string())?;
+/// How many instructions rustc takes to build the crate with this source.
+fn instructions(source: &str, resolvers: bool, manifest: &Path, scratch: &Path) -> Step<f64> {
     let lib = manifest.with_file_name("src").join("lib.rs");
     fs::write(&lib, source).map_err(|error| at(&lib, error))?;
     let counts = scratch.join("counts");
@@ -262,6 +322,9 @@ fn instructions(shape: Shape, with_macro: bool, manifest: &Path, scratch: &Path)
         .env("RUSTC_WORKSPACE_WRAPPER", this)
         .env(WRAPPER, "1")
         .env(COUNTS, &counts);
+    if resolvers {
+        build.args(["--features", "resolvers"]);
+    }
     run(build)?;
     let text = fs::read_to_string(&counts).map_err(|error| at(&counts, error))?;
     counted(&text).ok_or_else(|| "the instructions of rustc were not counted".into())

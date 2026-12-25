@@ -1,0 +1,3 @@
+async fn count(first: i32) -> i32 { @ first: i32
+
+A resolver takes the object that it is for: write `&self` before this.

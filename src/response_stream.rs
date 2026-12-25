@@ -251,7 +251,7 @@ mod tests {
         });
         let mut sent: Vec<i32> = numbers(stream.collect().await)
             .into_iter()
-            .map(|it| it.into_json().unwrap().as_i64().unwrap() as i32)
+            .map(|it| <i32 as crate::InputType>::parse(Some(it)).ok().unwrap())
             .collect();
         sent.sort_unstable();
         assert_eq!(sent, [0, 1, 2, 10, 11, 12]);

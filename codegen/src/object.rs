@@ -15,7 +15,7 @@ use crate::{
     utils::{
         GeneratorResult, Names, Text, allow_async, allow_signatures, extract_input_args,
         gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc, get_type_path_and_name,
-        is_trait_object, odd_name, parse_graphql_attrs, remove_graphql_attrs, some_text,
+        is_trait_object, odd_name, parse_graphql_attrs, quiet, remove_graphql_attrs, some_text,
         type_name_of, while_checked,
     },
     validators::Check,
@@ -70,7 +70,7 @@ pub fn generate(
 
     add_derived(&crate_name, &mut item_impl.items)?;
 
-    allow_signatures(&mut item_impl.attrs);
+    allow_signatures(&mut item_impl.attrs, mode);
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {
             let method_args: args::ObjectField =
@@ -141,7 +141,7 @@ pub fn generate(
                         .as_ref()
                         .map(|process| quote!(#process(&mut #ident);));
                     let validators = arg.validator.clone().unwrap_or_default().create_validators(
-                        &crate_name,
+                        (&crate_name, quiet(&ident)),
                         quote!(&#ident),
                         arg.secret,
                         &|Check { result, complete }| {
@@ -199,6 +199,7 @@ pub fn generate(
                 let field_ident = &method.sig.ident;
                 let call = Method {
                     ident: field_ident,
+                    at: quiet(field_ident),
                     is_async: true,
                     fallible: matches!(ty, OutputType::Result(_)),
                     args: Vec::new(),
@@ -224,6 +225,7 @@ pub fn generate(
                 ));
             } else if method_args.flatten && !method_args.skip {
                 resolvers.flatten(method, &method_args)?;
+                has_fields = true;
             } else if !method_args.skip {
                 unresolvable_key.push_str(&resolvers.field(method, method_args)?);
                 unresolvable_key.push(' ');
