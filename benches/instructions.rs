@@ -4,6 +4,7 @@
 //! ```sh
 //! cargo bench --bench instructions
 //! cargo bench --bench instructions --features dataloader # and a `DataLoader`
+//! cargo bench --bench instructions --features dynamic-schema # and a schema of 3,000 types
 //! ```
 //!
 //! With the name of a case, that one runs over and over, for a profiler.
@@ -441,6 +442,107 @@ impl Lists {
     }
 }
 
+/// The making of a large schema and of its SDL, which takes about 2.5 MB. That of
+/// half the size shows whether anything takes more time for each type then.
+#[cfg(feature = "dynamic-schema")]
+mod large {
+    use std::hint::black_box;
+
+    use graphql_turbo::{dynamic::*, value};
+
+    /// Six in ten types are objects, and one of these in four has an interface.
+    fn schema(types: usize) -> SchemaBuilder {
+        let output = |at: usize| match at % 5 {
+            0 => TypeRef::named_nn(TypeRef::STRING),
+            1 => TypeRef::named(TypeRef::INT),
+            2 => TypeRef::named_nn_list_nn(format!("Object{}", at * 7 % types / 10 * 10)),
+            3 => TypeRef::named(format!("Enum{}", at % types / 10 * 10 + 7)),
+            _ => TypeRef::named(format!("Interface{}", at % types / 10 * 10 + 9)),
+        };
+        let input = |at: usize| match at % 3 {
+            0 => TypeRef::named_nn(TypeRef::STRING),
+            1 => TypeRef::named(format!("Enum{}", at % types / 10 * 10 + 7)),
+            _ => TypeRef::named(format!("Input{}", at * 3 % types / 10 * 10 + 8)),
+        };
+        let mut query = Object::new("Query");
+        let mut schema = Schema::build("Query", None, None);
+        for at in 0..types {
+            schema = match at % 10 {
+                0..6 => {
+                    let mut object = Object::new(format!("Object{at}"))
+                        .description("What the library knows of one of its rows.");
+                    for n in 0..10 {
+                        let args = InputValue::new("filter", input(at + n));
+                        object = object.field(
+                            Field::new(format!("field{n}"), output(at + n), |_| {
+                                FieldFuture::Value(None)
+                            })
+                            .description("A value that the row has, or none.")
+                            .argument(args.description("Which of them.")),
+                        );
+                    }
+                    if at % 4 == 0 {
+                        object = object
+                            .field(Field::new("id", TypeRef::named_nn(TypeRef::ID), |_| {
+                                FieldFuture::Value(None)
+                            }))
+                            .implement(format!("Interface{}", at / 10 * 10 + 9));
+                    }
+                    query = query.field(Field::new(
+                        format!("object{at}"),
+                        TypeRef::named(format!("Object{at}")),
+                        |_| FieldFuture::Value(None),
+                    ));
+                    schema.register(object)
+                }
+                6 => schema.register(
+                    Union::new(format!("Union{at}"))
+                        .possible_type(format!("Object{}", at - 1))
+                        .possible_type(format!("Object{}", at - 2)),
+                ),
+                7 => schema.register((0..8).fold(Enum::new(format!("Enum{at}")), |it, n| {
+                    it.item(EnumItem::new(format!("VALUE_{n}")).description("One of the values."))
+                })),
+                8 => {
+                    let name = format!("Input{at}");
+                    schema.register((0..8).fold(InputObject::new(name), |it, n| {
+                        let field = InputValue::new(format!("field{n}"), input(at + n));
+                        it.field(if (at + n) % 3 == 0 {
+                            field.default_value(value!("some text"))
+                        } else {
+                            field
+                        })
+                    }))
+                }
+                _ => schema.register(
+                    Interface::new(format!("Interface{at}"))
+                        .field(InterfaceField::new("id", TypeRef::named_nn(TypeRef::ID))),
+                ),
+            };
+        }
+        schema.register(query)
+    }
+
+    pub fn cases() {
+        for (types, build, sdl) in [
+            (1500, "build-1500", "sdl-1500"),
+            (3000, "build-3000", "sdl-3000"),
+        ] {
+            let made = schema(types).finish().unwrap();
+            super::measure("make", 4, || {
+                black_box(schema(types));
+            });
+            super::measure(build, 4, || {
+                black_box(schema(types).finish().unwrap());
+            });
+            super::measure(sdl, 8, || {
+                black_box(made.sdl());
+            });
+            println!("{sdl:>13} | {:>8} bytes", made.sdl().len());
+        }
+    }
+}
+
 fn measure(name: &str, times: u32, mut run: impl FnMut()) {
     if let Some(only) = std::env::args().skip(1).find(|arg| !arg.starts_with('-')) {
         while only == name {
@@ -613,4 +715,6 @@ fn main() {
 
     #[cfg(feature = "dataloader")]
     loads::cases();
+    #[cfg(feature = "dynamic-schema")]
+    large::cases();
 }

@@ -350,6 +350,9 @@ What a crate that implements the traits of the library itself has to change:
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   `request_stages` those of each stage, and the bench `service` of
   `graphql-turbo-axum` those of its service.
+- `Schema::sdl` runs a quarter of the instructions: it writes into its text, and
+  makes no others for indentation, descriptions and names. A schema of 3,000
+  types, which is 2.5 MB of SDL, takes 2.3 ms and not 8.5 ms. The text is the same.
 
 ### Memory
 

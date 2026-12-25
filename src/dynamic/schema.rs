@@ -414,8 +414,9 @@ impl SchemaBuilder {
         for ty in self.types.values() {
             ty.register(&mut registry)?;
         }
-        for (name, scalar) in NATIVE {
-            if !self.types.contains_key(*name) && registry.refers_to(name) {
+        let is_used = registry.refers_to(&NATIVE.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+        for ((name, scalar), is_used) in NATIVE.iter().zip(is_used) {
+            if is_used && !self.types.contains_key(*name) {
                 let scalar = Type::Scalar(scalar());
                 scalar.register(&mut registry)?;
                 self.types.insert(Text::Borrowed(name), scalar);

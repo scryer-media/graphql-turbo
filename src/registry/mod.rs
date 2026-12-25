@@ -2521,19 +2521,30 @@ impl Registry {
         }
     }
 
-    /// Whether a field, an argument or an input value has the type.
+    /// Which of these types a field, an argument or an input value has.
     #[cfg(feature = "dynamic-schema")]
-    pub(crate) fn refers_to(&self, name: &str) -> bool {
-        let is = |ty: &str| MetaTypeName::concrete_typename(ty) == name;
-        self.types.values().any(|ty| match ty {
-            MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => fields
-                .values()
-                .any(|field| is(&field.ty) || field.args.values().any(|arg| is(&arg.ty))),
-            MetaType::InputObject { input_fields, .. } => {
-                input_fields.values().any(|field| is(&field.ty))
+    pub(crate) fn refers_to(&self, names: &[&str]) -> Vec<bool> {
+        let mut found = vec![false; names.len()];
+        let mut look = |ty: &str| {
+            let ty = MetaTypeName::concrete_typename(ty);
+            if let Some(found) = names
+                .iter()
+                .position(|name| *name == ty)
+                .and_then(|at| found.get_mut(at))
+            {
+                *found = true;
             }
-            MetaType::Scalar { .. } | MetaType::Union { .. } | MetaType::Enum { .. } => false,
-        })
+        };
+        for ty in self.types.values() {
+            if let MetaType::InputObject { input_fields, .. } = ty {
+                input_fields.values().for_each(|field| look(&field.ty));
+            }
+            for field in ty.fields().into_iter().flat_map(IndexMap::values) {
+                look(&field.ty);
+                field.args.values().for_each(|arg| look(&arg.ty));
+            }
+        }
+        found
     }
 
     pub fn remove_unused_types(&mut self) {
