@@ -59,39 +59,63 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
 }
 
 /// Receive a GraphQL request from a content type and body.
-pub async fn receive_body(
+pub fn receive_body<'a>(
     content_type: Option<impl AsRef<str>>,
-    body: impl AsyncRead + Send,
+    body: impl AsyncRead + Send + 'a,
     opts: MultipartOptions,
-) -> Result<Request, ParseRequestError> {
-    receive_batch_body(content_type, body, opts)
-        .await?
-        .into_single()
+) -> BoxFuture<'a, Result<Request, ParseRequestError>> {
+    let content_type = match &content_type {
+        Some(content_type) => parse_content_type(content_type.as_ref()),
+        None => parse_content_type(DEFAULT_CONTENT_TYPE),
+    };
+    receive_single(content_type, Box::pin(body), opts)
 }
 
 /// Receive a GraphQL request from a content type and body.
-pub async fn receive_batch_body(
+pub fn receive_batch_body<'a>(
     content_type: Option<impl AsRef<str>>,
-    body: impl AsyncRead + Send,
+    body: impl AsyncRead + Send + 'a,
     opts: MultipartOptions,
-) -> Result<BatchRequest, ParseRequestError> {
-    let body = pin!(body);
-    receive(content_type.as_ref().map(AsRef::as_ref), body, opts).await
+) -> BoxFuture<'a, Result<BatchRequest, ParseRequestError>> {
+    let content_type = match &content_type {
+        Some(content_type) => parse_content_type(content_type.as_ref()),
+        None => parse_content_type(DEFAULT_CONTENT_TYPE),
+    };
+    receive(content_type, Box::pin(body), opts)
+}
+
+/// What a request without a content type is taken for.
+const DEFAULT_CONTENT_TYPE: &str = "application/graphql-response+json";
+
+type ContentType = Result<mime::Mime, mime::FromStrError>;
+
+fn parse_content_type(content_type: &str) -> ContentType {
+    content_type.parse()
 }
 
 /// A body of any type. What reads one is compiled once, in this crate.
+type BoxBody<'a> = Pin<Box<dyn AsyncRead + Send + 'a>>;
+
+/// A [`BoxBody`] that is lent.
+#[cfg(feature = "multipart")]
 pub(crate) type DynBody<'a> = Pin<&'a mut (dyn AsyncRead + Send + 'a)>;
 
-fn receive<'a>(
-    content_type: Option<&'a str>,
-    body: DynBody<'a>,
+fn receive_single(
+    content_type: ContentType,
+    body: BoxBody<'_>,
     opts: MultipartOptions,
-) -> BoxFuture<'a, Result<BatchRequest, ParseRequestError>> {
+) -> BoxFuture<'_, Result<Request, ParseRequestError>> {
+    let request = receive(content_type, body, opts);
+    Box::pin(async move { request.await?.into_single() })
+}
+
+fn receive(
+    content_type: ContentType,
+    mut body: BoxBody<'_>,
+    opts: MultipartOptions,
+) -> BoxFuture<'_, Result<BatchRequest, ParseRequestError>> {
     Box::pin(async move {
-        // if no content-type header is set, we default to json
-        let content_type: mime::Mime = content_type
-            .unwrap_or("application/graphql-response+json")
-            .parse()?;
+        let content_type = content_type?;
 
         // try to use multipart
         if content_type.type_() == mime::MULTIPART {
@@ -103,13 +127,14 @@ fn receive<'a>(
             #[cfg(feature = "multipart")]
             match content_type.get_param("boundary") {
                 Some(boundary) => {
-                    multipart::receive_batch_multipart(body, boundary.as_str(), opts).await
+                    let boundary = boundary.as_str();
+                    multipart::receive_batch_multipart(body.as_mut(), boundary, opts).await
                 }
                 None => Err(crate::MultipartError::MissingBoundary.into()),
             }
         } else {
             // application/json (currently)
-            receive_batch_json(body).await
+            receive_batch_json(body.as_mut()).await
         }
     })
 }

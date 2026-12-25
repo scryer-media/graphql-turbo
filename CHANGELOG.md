@@ -60,6 +60,10 @@ Changes made to that work since are listed in the sections below.
   the axum and actix-web integrations do is compiled once, in this library, where
   it does not depend on the types of the crate that uses them.
 - `Schema::execute` and `Schema::execute_batch` return a `BoxFuture`.
+- `http::receive_body` and `http::receive_batch_body` return a `BoxFuture`, and
+  box the body.
+- `GraphQLWebSocket::serve` of the axum integration needs a sink and a stream that
+  are `Send`.
 - `DataLoader` keeps its batches, running loads and cache without their types, so
   a further loader costs little more than its own `load`.
 
