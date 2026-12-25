@@ -51,12 +51,6 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
 
     let members = (0..types.len()).map(syn::Index::from);
 
-    let merged_type = {
-        let type_tokens: Vec<_> = types.iter().map(|ty| quote!(#ty)).collect();
-        let crate_name_tokens = quote!(#crate_name);
-        crate::merged_object::build_merge_tree_type(&crate_name_tokens, &type_tokens)
-    };
-
     let visible = visible_fn(&object_args.visible);
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
@@ -67,15 +61,9 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
                 registry.create_subscription_type::<Self, _>(|registry| {
-                    let mut fields = ::std::default::Default::default();
-
-                    if let #crate_name::registry::MetaType::Object {
-                        fields: obj_fields,
-                        ..
-                    } = registry.create_fake_subscription_type::<#merged_type>() {
-                        fields = obj_fields;
-                    }
-
+                    let (fields, _) = registry.merged_fields(&[
+                        #(<#types as #crate_name::SubscriptionType>::create_type_info),*
+                    ]);
                     #crate_name::registry::MetaType::Object {
                         name: #gql_typename_string,
                         description: #desc,

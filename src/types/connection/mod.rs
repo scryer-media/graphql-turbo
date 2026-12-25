@@ -50,10 +50,17 @@ impl ConnectionNameType for DefaultConnectionName {
 }
 
 mod private {
-    pub trait NodesFieldSwitcher: Send + Sync {}
+    pub trait NodesFieldSwitcher: Send + Sync {
+        const NODES: bool;
+    }
 
-    impl NodesFieldSwitcher for super::DisableNodesField {}
-    impl NodesFieldSwitcher for super::EnableNodesField {}
+    impl NodesFieldSwitcher for super::DisableNodesField {
+        const NODES: bool = false;
+    }
+
+    impl NodesFieldSwitcher for super::EnableNodesField {
+        const NODES: bool = true;
+    }
 }
 
 /// Allow switch if [`Connection`] contains `nodes` field in GQL output
@@ -209,24 +216,17 @@ pub struct DisableNodesField;
 /// }));
 /// # });
 /// ```
-pub async fn query<
-    Name,
-    EdgeName,
-    Cursor,
-    Node,
-    NodesVersion,
-    ConnectionFields,
-    EdgeFields,
-    F,
-    R,
-    E,
->(
+pub fn query<Name, EdgeName, Cursor, Node, NodesVersion, ConnectionFields, EdgeFields, F, R, E>(
     after: Option<String>,
     before: Option<String>,
     first: Option<i32>,
     last: Option<i32>,
     f: F,
-) -> Result<Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesVersion>>
+) -> impl Future<
+    Output = Result<
+        Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesVersion>,
+    >,
+>
 where
     Name: ConnectionNameType,
     EdgeName: EdgeNameType,
@@ -245,7 +245,7 @@ where
     >,
     E: Into<Error>,
 {
-    query_with(after, before, first, last, f).await
+    query_with(after, before, first, last, f)
 }
 
 /// Parses the parameters and executes the query and return a custom
@@ -352,35 +352,64 @@ where
     R: Future<Output = Result<T, E>>,
     E: Into<Error>,
 {
-    let first = match first {
-        Some(first) if first < 0 => {
-            return Err(Error::new(
-                "The \"first\" parameter must be a non-negative number",
-            ));
-        }
-        Some(first) => Some(first as usize),
-        None => None,
-    };
+    let page = page(after, before, first, last)?;
+    match f(page.after, page.before, page.first, page.last).await {
+        Ok(connection) => Ok(connection),
+        Err(err) => Err(err.into()),
+    }
+}
 
-    let last = match last {
-        Some(last) if last < 0 => {
-            return Err(Error::new(
-                "The \"last\" parameter must be a non-negative number",
-            ));
-        }
-        Some(last) => Some(last as usize),
-        None => None,
-    };
+struct Page<Cursor> {
+    after: Option<Cursor>,
+    before: Option<Cursor>,
+    first: Option<usize>,
+    last: Option<usize>,
+}
 
-    let before = match before {
-        Some(before) => Some(Cursor::decode_cursor(&before).map_err(Error::new_with_source)?),
-        None => None,
-    };
+fn page<Cursor>(
+    after: Option<String>,
+    before: Option<String>,
+    first: Option<i32>,
+    last: Option<i32>,
+) -> Result<Page<Cursor>>
+where
+    Cursor: CursorType,
+    <Cursor as CursorType>::Error: Display + Send + Sync + 'static,
+{
+    let first = count("first", first)?;
+    let last = count("last", last)?;
+    let before = cursor(before)?;
+    let after = cursor(after)?;
+    Ok(Page {
+        after,
+        before,
+        first,
+        last,
+    })
+}
 
-    let after = match after {
-        Some(after) => Some(Cursor::decode_cursor(&after).map_err(Error::new_with_source)?),
-        None => None,
-    };
+fn count(name: &str, value: Option<i32>) -> Result<Option<usize>> {
+    value
+        .map(|value| {
+            usize::try_from(value).map_err(|_| {
+                Error::new(format!(
+                    "The \"{name}\" parameter must be a non-negative number"
+                ))
+            })
+        })
+        .transpose()
+}
 
-    f(after, before, first, last).await.map_err(Into::into)
+fn cursor<Cursor>(text: Option<String>) -> Result<Option<Cursor>>
+where
+    Cursor: CursorType,
+    <Cursor as CursorType>::Error: Display + Send + Sync + 'static,
+{
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    match Cursor::decode_cursor(&text) {
+        Ok(cursor) => Ok(Some(cursor)),
+        Err(err) => Err(Error::new_with_source(err)),
+    }
 }

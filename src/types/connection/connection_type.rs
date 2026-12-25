@@ -1,12 +1,14 @@
 use std::{borrow::Cow, marker::PhantomData};
 
-use super::{DisableNodesField, EnableNodesField, NodesFieldSwitcherSealed};
+use super::{EnableNodesField, NodesFieldSwitcherSealed};
 use crate::{
-    Object, ObjectType, OutputType, TypeName,
+    ObjectType, OutputType, TypeName,
     connection::{
         ConnectionNameType, DefaultConnectionName, DefaultEdgeName, EdgeNameType, PageInfo,
         edge::Edge,
     },
+    registry::{MetaTypeId, ObjectBuilder, Registry, add_field},
+    resolver_utils::{ContainerType, List, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EmptyFields},
 };
 
@@ -98,9 +100,8 @@ where
     }
 }
 
-#[Object(internal, name_type, shareable)]
-impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName>
-    Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, DisableNodesField>
+impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> ContainerType
+    for Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField>
 where
     Cursor: CursorType + Send + Sync,
     Node: OutputType,
@@ -108,33 +109,61 @@ where
     EdgeFields: ObjectType,
     Name: ConnectionNameType,
     EdgeName: EdgeNameType,
+    NodesField: NodesFieldSwitcherSealed,
 {
-    /// Information to aid in pagination.
-    async fn page_info(&self) -> PageInfo {
-        PageInfo {
-            has_previous_page: self.has_previous_page,
-            has_next_page: self.has_next_page,
-            start_cursor: self.edges.first().map(|edge| edge.cursor.encode_cursor()),
-            end_cursor: self.edges.last().map(|edge| edge.cursor.encode_cursor()),
+    fn table(&self) -> &'static ObjectTable {
+        const {
+            &ObjectTable {
+                name: ObjectName::Code(<Self as TypeName>::type_name),
+                held: if NodesField::NODES {
+                    &["pageInfo", "edges", "nodes"]
+                } else {
+                    &["pageInfo", "edges"]
+                },
+                parts: 1,
+                ..ObjectTable::EMPTY
+            }
         }
     }
 
-    /// A list of edges.
-    #[inline]
-    async fn edges(&self) -> &[Edge<Cursor, Node, EdgeFields, EdgeName>] {
-        &self.edges
+    fn held(&self, slot: u16) -> View<'_> {
+        match slot {
+            0 => View::made(PageInfo {
+                has_previous_page: self.has_previous_page,
+                has_next_page: self.has_next_page,
+                start_cursor: cursor(self.edges.first()),
+                end_cursor: cursor(self.edges.last()),
+            }),
+            1 => self.edges.view(),
+            // The list this is of itself.
+            2 => View::list(self),
+            _ => View::null(),
+        }
     }
 
-    #[graphql(flatten)]
-    #[inline]
-    async fn additional_fields(&self) -> &ConnectionFields {
-        &self.additional_fields
+    fn part(&self, _number: u16) -> View<'_> {
+        self.additional_fields.view()
     }
 }
 
-#[Object(internal, name_type, shareable)]
-impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName>
-    Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, EnableNodesField>
+fn cursor<Cursor, Node, EdgeFields, EdgeName>(
+    edge: Option<&Edge<Cursor, Node, EdgeFields, EdgeName>>,
+) -> Option<String>
+where
+    Cursor: CursorType + Send + Sync,
+    Node: OutputType,
+    EdgeFields: ObjectType,
+    EdgeName: EdgeNameType,
+{
+    match edge {
+        Some(edge) => Some(edge.cursor.encode_cursor()),
+        None => None,
+    }
+}
+
+/// The nodes.
+impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> List
+    for Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField>
 where
     Cursor: CursorType + Send + Sync,
     Node: OutputType,
@@ -142,33 +171,118 @@ where
     EdgeFields: ObjectType,
     Name: ConnectionNameType,
     EdgeName: EdgeNameType,
+    NodesField: NodesFieldSwitcherSealed,
 {
-    /// Information to aid in pagination.
-    async fn page_info(&self) -> PageInfo {
-        PageInfo {
-            has_previous_page: self.has_previous_page,
-            has_next_page: self.has_next_page,
-            start_cursor: self.edges.first().map(|edge| edge.cursor.encode_cursor()),
-            end_cursor: self.edges.last().map(|edge| edge.cursor.encode_cursor()),
+    fn len(&self) -> usize {
+        self.edges.len()
+    }
+
+    fn at(&self, index: usize) -> View<'_> {
+        match self.edges.get(index) {
+            Some(edge) => edge.node.view(),
+            None => View::null(),
         }
     }
+}
 
-    /// A list of edges.
-    #[inline]
-    async fn edges(&self) -> &[Edge<Cursor, Node, EdgeFields, EdgeName>] {
-        &self.edges
+impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> Output
+    for Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField>
+where
+    Cursor: CursorType + Send + Sync,
+    Node: OutputType,
+    ConnectionFields: ObjectType,
+    EdgeFields: ObjectType,
+    Name: ConnectionNameType,
+    EdgeName: EdgeNameType,
+    NodesField: NodesFieldSwitcherSealed,
+{
+    fn view(&self) -> View<'_> {
+        View::object(self)
+    }
+}
+
+impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> ObjectType
+    for Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField>
+where
+    Cursor: CursorType + Send + Sync,
+    Node: OutputType,
+    ConnectionFields: ObjectType,
+    EdgeFields: ObjectType,
+    Name: ConnectionNameType,
+    EdgeName: EdgeNameType,
+    NodesField: NodesFieldSwitcherSealed,
+{
+}
+
+impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> OutputType
+    for Connection<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField>
+where
+    Cursor: CursorType + Send + Sync,
+    Node: OutputType,
+    ConnectionFields: ObjectType,
+    EdgeFields: ObjectType,
+    Name: ConnectionNameType,
+    EdgeName: EdgeNameType,
+    NodesField: NodesFieldSwitcherSealed,
+{
+    fn type_name() -> Cow<'static, str> {
+        <Self as TypeName>::type_name()
     }
 
-    /// A list of nodes.
-    async fn nodes(&self) -> Vec<&Node> {
-        self.edges.iter().map(|e| &e.node).collect()
+    fn create_type_info(registry: &mut Registry) -> String {
+        create_type_info(
+            registry,
+            &<Self as TypeName>::type_name(),
+            std::any::type_name::<Self>(),
+            Edge::<Cursor, Node, EdgeFields, EdgeName>::create_type_info,
+            if NodesField::NODES {
+                Some(Node::create_type_info)
+            } else {
+                None
+            },
+            ConnectionFields::create_type_info,
+        )
     }
+}
 
-    #[graphql(flatten)]
-    #[inline]
-    async fn additional_fields(&self) -> &ConnectionFields {
-        &self.additional_fields
-    }
+fn create_type_info(
+    registry: &mut Registry,
+    name: &str,
+    rust_typename: &'static str,
+    edge: fn(&mut Registry) -> String,
+    node: Option<fn(&mut Registry) -> String>,
+    additional_fields: fn(&mut Registry) -> String,
+) -> String {
+    let mut create = |registry: &mut Registry| {
+        let mut fields = Default::default();
+        let mut field = |name, ty, description: &str| {
+            add_field(&mut fields, name, ty).description = Some(description.to_string());
+        };
+        field(
+            "pageInfo",
+            PageInfo::create_type_info(registry),
+            "Information to aid in pagination.",
+        );
+        field(
+            "edges",
+            format!("[{}]!", edge(registry)),
+            "A list of edges.",
+        );
+        if let Some(node) = node {
+            field(
+                "nodes",
+                format!("[{}]!", node(registry)),
+                "A list of nodes.",
+            );
+        }
+        fields.extend(registry.merged_fields(&[additional_fields]).0);
+        ObjectBuilder::new(name, fields)
+            .shareable(true)
+            .rust_typename(rust_typename)
+            .build()
+    };
+    registry.create_type(&mut create, name, rust_typename, MetaTypeId::Object);
+    format!("{name}!")
 }
 
 impl<Cursor, Node, ConnectionFields, EdgeFields, Name, EdgeName, NodesField> TypeName

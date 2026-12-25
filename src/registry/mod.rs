@@ -1452,7 +1452,7 @@ impl Registry {
         T::qualified_type_name()
     }
 
-    fn create_type(
+    pub(crate) fn create_type(
         &mut self,
         f: &mut dyn FnMut(&mut Registry) -> MetaType,
         name: &str,
@@ -1501,6 +1501,34 @@ impl Registry {
             .get(&*T::type_name())
             .cloned()
             .expect("You definitely encountered a bug!")
+    }
+
+    /// The fields of a merged object, whose members register themselves. Of two
+    /// fields with one name the later one counts.
+    #[doc(hidden)]
+    pub fn merged_fields(
+        &mut self,
+        members: &[fn(&mut Registry) -> String],
+    ) -> (IndexMap<String, MetaField>, CacheControl) {
+        let mut merged = IndexMap::new();
+        let mut merged_cache_control = CacheControl::default();
+        for create_type_info in members {
+            let name = create_type_info(self);
+            if let Some(MetaType::Object {
+                fields,
+                cache_control,
+                ..
+            }) = self.types.get(MetaTypeName::concrete_typename(&name))
+            {
+                merged.extend(
+                    fields
+                        .iter()
+                        .map(|(name, field)| (name.clone(), field.clone())),
+                );
+                merged_cache_control = merged_cache_control.merge(cache_control);
+            }
+        }
+        (merged, merged_cache_control)
     }
 
     pub fn create_fake_input_type<T: InputType>(&mut self) -> MetaType {

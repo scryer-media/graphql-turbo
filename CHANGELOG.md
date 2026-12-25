@@ -61,8 +61,8 @@ Changes made to that work since are listed in the sections below.
   Guards, arguments, `null`, errors, lists and nested objects are left to the
   library, which is compiled once. Input objects and enums are read by the library
   too, with a few lines for each field, and the messages of a subscription are
-  answered there. A crate with a large schema compiles about 40%
-  less LLVM IR than before.
+  answered there. A crate with a large schema compiles less than
+  half of the LLVM IR it did.
 
 What a crate that implements the traits of the library itself has to change:
 
@@ -77,6 +77,10 @@ What a crate that implements the traits of the library itself has to change:
   `OutputType::introspection_type_name` are removed.
 - `InputType::federation_fields` is removed. The key of an entity is made from the
   registered input objects.
+- `MergedObject` and `MergedObjectTail` of the library, which the derive macro of
+  that name used, are removed.
+- `Connection` and `Edge` have no methods for their fields any more, such as
+  `edges()` and `page_info()`. Read the fields of the structs.
 - `SubscriptionType::create_field_stream` is replaced by `subscribe`, which only
   calls the resolver. The library makes the responses.
 - `resolver_utils::EnumType` has a `name`, and `enum_name_of` is removed.

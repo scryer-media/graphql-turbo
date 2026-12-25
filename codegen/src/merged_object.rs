@@ -10,27 +10,6 @@ use crate::{
     utils::{GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, visible_fn},
 };
 
-/// Build a balanced binary tree of `MergedObject` type expressions.
-pub(crate) fn build_merge_tree_type(
-    crate_name: &TokenStream,
-    items: &[TokenStream],
-) -> TokenStream {
-    match items.len() {
-        0 => quote! { #crate_name::MergedObjectTail },
-        1 => {
-            let item = &items[0];
-            let tail = quote! { #crate_name::MergedObjectTail };
-            quote! { #crate_name::MergedObject::<#item, #tail> }
-        }
-        n => {
-            let mid = n / 2;
-            let left = build_merge_tree_type(crate_name, &items[..mid]);
-            let right = build_merge_tree_type(crate_name, &items[mid..]);
-            quote! { #crate_name::MergedObject::<#right, #left> }
-        }
-    }
-}
-
 pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let ident = &object_args.ident;
@@ -89,15 +68,8 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
         types.push(&field.ty);
     }
 
-    let crate_name_tokens = quote! { #crate_name };
-
-    let merged_type = {
-        let type_tokens: Vec<_> = types.iter().map(|ty| quote! { #ty }).collect();
-        build_merge_tree_type(&crate_name_tokens, &type_tokens)
-    };
-
     // The members are parts of the object, the last one first: of two fields with
-    // one name the later one counts, as in the type `merged_type` is.
+    // one name the later one counts, as in the schema.
     let mut table = Table::new(&crate_name);
     for number in (0..types.len()).rev() {
         let number = LitInt::new(&number.to_string(), Span::call_site());
@@ -137,18 +109,9 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
 
             fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
                 registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                    let mut fields = ::std::default::Default::default();
-                    let mut cache_control = ::std::default::Default::default();
-
-                    if let #crate_name::registry::MetaType::Object {
-                        fields: obj_fields,
-                        cache_control: obj_cache_control,
-                        ..
-                    } = registry.create_fake_output_type::<#merged_type>() {
-                        fields = obj_fields;
-                        cache_control = obj_cache_control;
-                    }
-
+                    let (fields, cache_control) = registry.merged_fields(&[
+                        #(<#types as #crate_name::OutputType>::create_type_info),*
+                    ]);
                     #crate_name::registry::MetaType::Object {
                         name: #gql_typename_string,
                         description: #desc,
