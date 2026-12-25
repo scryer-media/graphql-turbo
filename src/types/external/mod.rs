@@ -1,6 +1,7 @@
 //! Implementations of `Type`, `ScalarType`, etc on external types.
 
 mod bool;
+#[cfg(feature = "bytes")]
 mod bytes;
 mod char;
 mod cow;
@@ -123,7 +124,7 @@ mod time_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "resolvers"))]
 mod tests {
     use crate::{JsonWriter, ScalarType, Value};
 

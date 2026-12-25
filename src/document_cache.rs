@@ -19,16 +19,10 @@ use crate::{
     validation::{DefinitionIndex, Definitions, Misfits, ValidationResult},
 };
 
-#[cfg(feature = "resolvers")]
 mod kept;
-#[cfg(not(feature = "resolvers"))]
-mod none;
 mod size;
 
-#[cfg(feature = "resolvers")]
 pub(crate) use kept::DocumentCache;
-#[cfg(not(feature = "resolvers"))]
-pub(crate) use none::DocumentCache;
 
 /// How many ways to run one document are kept. A client picks between a few
 /// with the variables of its `@skip` and `@include`.

@@ -3,7 +3,7 @@
 //! The files `schemas/schema_only*.graphql` are what both have to write.
 #![allow(unused)]
 
-use futures_util::stream::{self, Stream};
+use ::futures_util::stream::{self, Stream};
 use graphql_turbo::*;
 
 /// What only the bodies of resolvers use. It is not there without the feature, so that a
@@ -399,7 +399,7 @@ fn the_same_schema() {
     );
 }
 
-/// Introspection says the same in either mode, which the names stand for here.
+#[cfg(feature = "resolvers")]
 #[tokio::test]
 async fn introspection_works() {
     let response = schema()
@@ -430,6 +430,7 @@ async fn introspection_works() {
     );
 }
 
+#[cfg(feature = "resolvers")]
 const EXECUTES: [&str; 7] = [
     "{ count }",
     "{ __typename }",
@@ -447,26 +448,4 @@ async fn queries_are_executed() {
         let response = schema().execute(query).await;
         assert!(response.is_ok(), "{query}: {:?}", response.errors);
     }
-}
-
-#[cfg(not(feature = "resolvers"))]
-#[tokio::test]
-async fn everything_else_is_refused() {
-    use futures_util::StreamExt;
-
-    let refused = |query: &str, response: Response| {
-        let codes: Vec<_> = response.errors.iter().map(|err| err.code).collect();
-        assert_eq!(codes, [Some(ErrorCode::SchemaOnly)], "{query}");
-        assert_eq!(response.data, Value::Null, "{query}");
-    };
-    for query in EXECUTES {
-        refused(query, schema().execute(query).await);
-        let streamed: Vec<_> = schema().execute_stream(query).collect().await;
-        assert_eq!(streamed.len(), 1, "{query}");
-        refused(query, streamed.into_iter().next().unwrap());
-    }
-    let query = "subscription { counts }";
-    let streamed: Vec<_> = schema().execute_stream(query).collect().await;
-    assert_eq!(streamed.len(), 1);
-    refused(query, streamed.into_iter().next().unwrap());
 }

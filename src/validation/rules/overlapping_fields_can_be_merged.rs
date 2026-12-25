@@ -11,10 +11,6 @@ use crate::{
     },
 };
 
-/// How many steps the comparison of fields takes at most, unless the schema says
-/// otherwise. A document takes a few for each selection.
-pub(crate) const MAX_COMPARISONS: usize = 1_000_000;
-
 /// Checks that the fields with one name in a response can be one field.
 ///
 /// This is `FieldsInSetCanBeMerged` of the

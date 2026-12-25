@@ -816,7 +816,7 @@ impl ConstValue {
             }
             ConstValue::String(text) => json::write_str(out, text),
             ConstValue::Enum(name) => json::write_str(out, name),
-            ConstValue::Binary(bytes) => json::write_list(out, bytes, |out, byte| {
+            ConstValue::Binary(bytes) => json::write_list(out, bytes.iter(), |out, byte| {
                 json::write_int(out, *byte);
             }),
             ConstValue::Rendered(rendered) => rendered.write_to(out),

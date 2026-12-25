@@ -163,12 +163,14 @@ This crate offers the following features. Only `resolvers` and `serde_json` are 
 | :----------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |
 | **`big-numbers`**              | The scalars `BigInt` and `BigDecimal`, exact numbers of any size.                                                                                                                             |
+| **`bytes`**                    | The `Bytes` of the [`bytes` crate](https://crates.io/crates/bytes) as the scalar `Bytes`, and in `Value::Binary`. `resolvers` activates it.                                                   |
 | **`chrono`**                   | Integrate with the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                         |
 | **`chrono-duration`**          | Integrate the durations of the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                             |
+| **`chrono-local`**             | The scalar for `chrono::DateTime<Local>` in a build without `resolvers`, which has it anyway. It needs the clock of `chrono`.                                                                 |
 | **`chrono-tz`**                | Integrate with the [`chrono-tz` crate](https://crates.io/crates/chrono-tz).                                                                                                                   |
 | **`dataloader`**               | Support [DataLoader](dataloader/struct.DataLoader.html).                                                                                                                                      |
 | **`decimal`**                  | Integrate with the [`rust_decimal` crate](https://crates.io/crates/rust_decimal).                                                                                                             |
-| **`dynamic-schema`**           | Support dynamic schema                                                                                                                                                                        |
+| **`dynamic-schema`**           | Support dynamic schema. Activates `resolvers`.                                                                                                                                                |
 | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
 | **`hash-rapidhash`**           | Hash with [`rapidhash`](https://crates.io/crates/rapidhash) in the hash tables, instead of with [`foldhash`](https://crates.io/crates/foldhash).                                              |
 | **`hash-siphash`**             | Hash with the hasher of the standard library in the hash tables, also when `hash-rapidhash` is activated.                                                                                     |
@@ -196,7 +198,7 @@ This crate offers the following features. Only `resolvers` and `serde_json` are 
 
 ### JSON
 
-One of `serde_json` and `sonic-rs` has to be activated. To use sonic-rs and build without `serde_json`, turn the default features off, and activate the features you need:
+With `resolvers`, one of `serde_json` and `sonic-rs` has to be activated too. To use sonic-rs and build without `serde_json`, turn the default features off, and activate the features you need:
 
 ```toml
 [dependencies]

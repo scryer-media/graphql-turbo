@@ -66,7 +66,7 @@ pub fn parse_query_string(input: &str) -> Result<Request, ParseRequestError> {
 /// Receive a GraphQL request from a content type and body. A list of requests is
 /// refused.
 ///
-/// This does not see the headers of the request, so call [`check_request`]
+/// This does not see the headers of the request, so call [`check_request`](super::check_request)
 /// first.
 pub fn receive_body<'a>(
     content_type: Option<impl AsRef<str>>,
@@ -79,7 +79,7 @@ pub fn receive_body<'a>(
 
 /// Receive a GraphQL request or a list of them from a content type and body.
 ///
-/// This does not see the headers of the request, so call [`check_request`]
+/// This does not see the headers of the request, so call [`check_request`](super::check_request)
 /// first.
 pub fn receive_batch_body<'a>(
     content_type: Option<impl AsRef<str>>,

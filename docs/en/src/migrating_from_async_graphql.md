@@ -42,7 +42,7 @@ All crates of a build that share types with your schema have to use the same pac
 
 ### Features
 
-**If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it compiles, and answers every other request with the code `SCHEMA_ONLY`. The integrations with axum and actix-web turn it on.
+**If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it has the types and `Schema::sdl`, but not `Schema::execute`, `Request` or anything else that executes a request. The integrations with axum and actix-web turn it on.
 
 Only `resolvers` and `serde_json` are on by default. async-graphql also had `dynamic-schema`, `graphiql` and `tempfile` in its defaults.
 
@@ -61,12 +61,14 @@ These are new:
 | Feature | What it does |
 | --- | --- |
 | `resolvers` | Compiles the resolvers, and all else that executes a request. A default |
+| `bytes` | The `Bytes` of the crate `bytes` as a scalar. On with `resolvers` |
+| `chrono-local` | The scalar for `chrono::DateTime<Local>`. On with `resolvers` and `chrono` |
 | `serde_json` | Reads and writes JSON with serde_json, and converts from and to its types. A default |
 | `sonic-rs` | Reads and writes JSON with sonic-rs, also if `serde_json` is on |
 | `hash-rapidhash` | Hashes with rapidhash in the tables of the library, in place of foldhash |
 | `hash-siphash` | Hashes with the hasher of the standard library, also if `hash-rapidhash` is on |
 
-One of `serde_json` and `sonic-rs` has to be on, so name one, and `resolvers`, if you write `default-features = false`:
+With `resolvers`, one of `serde_json` and `sonic-rs` has to be on, so name both if you write `default-features = false`:
 
 ```toml
 [dependencies]

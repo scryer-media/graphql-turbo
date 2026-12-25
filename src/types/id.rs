@@ -5,7 +5,6 @@ use std::{
 };
 
 use graphql_turbo_value::ConstValue;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
@@ -16,9 +15,10 @@ use crate::{
 ///
 /// The input is a `&str`, `String`, `usize` or `uuid::UUID`, and the output is
 /// a string.
-#[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug, Serialize, Deserialize, Default)]
-#[serde(transparent)]
+#[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug, Default)]
 pub struct ID(pub String);
+
+transparent_serde!(ID, String);
 
 impl AsRef<str> for ID {
     fn as_ref(&self) -> &str {

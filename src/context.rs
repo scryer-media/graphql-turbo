@@ -2,18 +2,19 @@
 
 use std::{
     any::{Any, TypeId},
-    fmt::{self, Debug, Display, Formatter},
+    fmt::{Debug, Formatter},
     ops::Deref,
     sync::{Arc, Mutex, OnceLock},
 };
 
 use graphql_turbo_parser::types::ConstDirective;
 use graphql_turbo_value::{Value as InputValue, Variables};
-use rustc_hash::{FxBuildHasher, FxHashMap};
-use serde::{
-    Serialize,
-    ser::{SerializeSeq, Serializer},
-};
+
+mod data;
+mod path;
+
+pub use data::{Data, DataContext, SharedData};
+pub use path::{Parents, QueryPathNode, QueryPathSegment};
 
 use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, PathSegment,
@@ -28,93 +29,6 @@ use crate::{
     spent::{Answer, Spent, Values},
 };
 
-/// Data related functions of the context.
-pub trait DataContext<'a> {
-    /// Gets the global data defined in the `Context` or `Schema`.
-    ///
-    /// If both `Schema` and `Query` have the same data type, the data in the
-    /// `Query` is obtained.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `Error` if the specified type data does not exist.
-    fn data<D: Any + Send + Sync>(&self) -> Result<&'a D>;
-
-    /// Gets the global data defined in the `Context` or `Schema`.
-    ///
-    /// # Panics
-    ///
-    /// It will panic if the specified data type does not exist.
-    fn data_unchecked<D: Any + Send + Sync>(&self) -> &'a D;
-
-    /// Gets the global data defined in the `Context` or `Schema` or `None` if
-    /// the specified type data does not exist.
-    fn data_opt<D: Any + Send + Sync>(&self) -> Option<&'a D>;
-}
-
-/// Schema/Context data.
-///
-/// This is a type map, allowing you to store anything inside it.
-#[derive(Default)]
-pub struct Data(FxHashMap<TypeId, Box<dyn Any + Sync + Send>>);
-
-impl Deref for Data {
-    type Target = FxHashMap<TypeId, Box<dyn Any + Sync + Send>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl Data {
-    /// Insert data.
-    pub fn insert<D: Any + Send + Sync>(&mut self, data: D) {
-        self.insert_boxed(TypeId::of::<D>(), Box::new(data));
-    }
-
-    /// Compiled once, whatever is inserted.
-    fn insert_boxed(&mut self, ty: TypeId, data: Box<dyn Any + Sync + Send>) {
-        self.0.insert(ty, data);
-    }
-
-    pub(crate) fn merge(&mut self, other: Data) {
-        self.0.extend(other.0);
-    }
-}
-
-impl Debug for Data {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        f.debug_tuple("Data").finish()
-    }
-}
-
-/// The data of a connection or a request, for all that runs for it. Most have
-/// none, which takes no memory.
-#[doc(hidden)]
-#[derive(Clone, Default)]
-pub struct SharedData(Option<Arc<Data>>);
-
-impl Deref for SharedData {
-    type Target = Data;
-
-    fn deref(&self) -> &Data {
-        static NONE: Data = Data(FxHashMap::with_hasher(FxBuildHasher));
-        self.0.as_deref().unwrap_or(&NONE)
-    }
-}
-
-impl From<Data> for SharedData {
-    fn from(data: Data) -> Self {
-        Self((!data.is_empty()).then(|| Arc::new(data)))
-    }
-}
-
-impl From<Arc<Data>> for SharedData {
-    fn from(data: Arc<Data>) -> Self {
-        Self((!data.is_empty()).then_some(data))
-    }
-}
-
 /// Context for `SelectionSet`
 pub type ContextSelectionSet<'a> = ContextBase<'a, &'a Positioned<SelectionSet>>;
 
@@ -123,142 +37,6 @@ pub type Context<'a> = ContextBase<'a, &'a Positioned<Field>>;
 
 /// Context object for execute directive.
 pub type ContextDirective<'a> = ContextBase<'a, &'a Positioned<Directive>>;
-
-/// A segment in the path to the current query.
-///
-/// This is a borrowed form of [`PathSegment`](enum.PathSegment.html) used
-/// during execution instead of passed back when errors occur.
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(untagged)]
-pub enum QueryPathSegment<'a> {
-    /// We are currently resolving an element in a list.
-    Index(usize),
-    /// We are currently resolving a field in an object.
-    Name(&'a str),
-}
-
-/// A path to the current query.
-///
-/// The path is stored as a kind of reverse linked list.
-#[derive(Debug, Clone, Copy)]
-pub struct QueryPathNode<'a> {
-    /// The parent node to this, if there is one.
-    pub parent: Option<&'a QueryPathNode<'a>>,
-
-    /// The current path segment being resolved.
-    pub segment: QueryPathSegment<'a>,
-}
-
-impl serde::Serialize for QueryPathNode<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut seq = serializer.serialize_seq(None)?;
-        self.try_for_each(|segment| seq.serialize_element(segment))?;
-        seq.end()
-    }
-}
-
-impl Display for QueryPathNode<'_> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let mut first = true;
-        self.try_for_each(|segment| {
-            if !first {
-                write!(f, ".")?;
-            }
-            first = false;
-
-            match segment {
-                QueryPathSegment::Index(idx) => write!(f, "{}", *idx),
-                QueryPathSegment::Name(name) => write!(f, "{}", name),
-            }
-        })
-    }
-}
-
-impl<'a> QueryPathNode<'a> {
-    /// Get the current field name.
-    ///
-    /// This traverses all the parents of the node until it finds one that is a
-    /// field name.
-    pub fn field_name(&self) -> &str {
-        std::iter::once(self)
-            .chain(self.parents())
-            .find_map(|node| match node.segment {
-                QueryPathSegment::Name(name) => Some(name),
-                QueryPathSegment::Index(_) => None,
-            })
-            .unwrap()
-    }
-
-    /// Get the path represented by `Vec<String>`; numbers will be stringified.
-    #[must_use]
-    pub fn to_string_vec(self) -> Vec<String> {
-        let mut res = Vec::new();
-        self.for_each(|s| {
-            res.push(match s {
-                QueryPathSegment::Name(name) => (*name).to_string(),
-                QueryPathSegment::Index(idx) => idx.to_string(),
-            });
-        });
-        res
-    }
-
-    /// Iterate over the parents of the node.
-    pub fn parents(&self) -> Parents<'_> {
-        Parents(self)
-    }
-
-    pub(crate) fn for_each<F: FnMut(&QueryPathSegment<'a>)>(&self, mut f: F) {
-        let _ = self.try_for_each::<std::convert::Infallible, _>(|segment| {
-            f(segment);
-            Ok(())
-        });
-    }
-
-    pub(crate) fn try_for_each<E, F: FnMut(&QueryPathSegment<'a>) -> Result<(), E>>(
-        &self,
-        mut f: F,
-    ) -> Result<(), E> {
-        self.try_for_each_ref(&mut f)
-    }
-
-    fn try_for_each_ref<E, F: FnMut(&QueryPathSegment<'a>) -> Result<(), E>>(
-        &self,
-        f: &mut F,
-    ) -> Result<(), E> {
-        if let Some(parent) = &self.parent {
-            parent.try_for_each_ref(f)?;
-        }
-        f(&self.segment)
-    }
-}
-
-/// An iterator over the parents of a
-/// [`QueryPathNode`](struct.QueryPathNode.html).
-#[derive(Debug, Clone)]
-pub struct Parents<'a>(&'a QueryPathNode<'a>);
-
-impl<'a> Parents<'a> {
-    /// Get the current query path node, which the next call to `next` will get
-    /// the parents of.
-    #[must_use]
-    pub fn current(&self) -> &'a QueryPathNode<'a> {
-        self.0
-    }
-}
-
-impl<'a> Iterator for Parents<'a> {
-    type Item = &'a QueryPathNode<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let parent = self.0.parent;
-        if let Some(parent) = parent {
-            self.0 = parent;
-        }
-        parent
-    }
-}
-
-impl std::iter::FusedIterator for Parents<'_> {}
 
 /// Query context.
 ///
@@ -510,7 +288,7 @@ impl<'a, T> ContextBase<'a, T> {
             Some(data) => data,
             None => match self.query_env.extensions.data(&ty) {
                 Some(data) => data,
-                None => self.schema_env.data.0.get(&ty)?,
+                None => self.schema_env.data.get(&ty)?,
             },
         };
         data.downcast_ref()

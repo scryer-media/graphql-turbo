@@ -42,7 +42,7 @@ axum = "0.8"
 
 ### 特性
 
-**如果写了 `default-features = false`，请写明 `resolvers`。**这是一个新的默认特性，没有它，宏不会编译你的 resolver。这样的构建用于[把 Schema 写入文件](compile_time.md)的程序：它可以编译，但对其他所有请求都返回错误码 `SCHEMA_ONLY`。axum 和 actix-web 的集成会启用它。
+**如果写了 `default-features = false`，请写明 `resolvers`。**这是一个新的默认特性，没有它，宏不会编译你的 resolver。这样的构建用于[把 Schema 写入文件](compile_time.md)的程序：它包含各种类型和 `Schema::sdl`，但没有 `Schema::execute`、`Request` 等执行请求所需的内容。axum 和 actix-web 的集成会启用它。
 
 默认只启用 `resolvers` 和 `serde_json`。async-graphql 的默认特性还包括 `dynamic-schema`、`graphiql` 和 `tempfile`。
 
@@ -61,12 +61,14 @@ axum = "0.8"
 | 特性 | 作用 |
 | --- | --- |
 | `resolvers` | 编译 resolver 以及执行请求所需的其他代码。默认启用 |
+| `bytes` | 将 `bytes` crate 的 `Bytes` 用作标量。随 `resolvers` 启用 |
+| `chrono-local` | `chrono::DateTime<Local>` 的标量。随 `resolvers` 和 `chrono` 启用 |
 | `serde_json` | 用 serde_json 读写 JSON，并提供与其类型之间的转换。默认启用 |
 | `sonic-rs` | 用 sonic-rs 读写 JSON，即使同时启用了 `serde_json` |
 | `hash-rapidhash` | 库内部的哈希表使用 rapidhash 代替 foldhash |
 | `hash-siphash` | 使用标准库的哈希算法，即使同时启用了 `hash-rapidhash` |
 
-`serde_json` 和 `sonic-rs` 必须启用其中一个，所以写 `default-features = false` 时要写明一个，并写明 `resolvers`：
+启用 `resolvers` 时，`serde_json` 和 `sonic-rs` 必须启用其中一个，所以写 `default-features = false` 时两者都要写明：
 
 ```toml
 [dependencies]

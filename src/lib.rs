@@ -61,11 +61,13 @@
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 //! | **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |
+//! | **`bytes`**                    | The `Bytes` of the [`bytes` crate](https://crates.io/crates/bytes) as the scalar `Bytes`, and in `Value::Binary`. `resolvers` activates it.                                                   |
 //! | **`chrono`**                   | Integrate with the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                         |
+//! | **`chrono-local`**             | The scalar for `chrono::DateTime<Local>` in a build without `resolvers`, which has it anyway. It needs the clock of `chrono`.                                                                 |
 //! | **`chrono-tz`**                | Integrate with the [`chrono-tz` crate](https://crates.io/crates/chrono-tz).                                                                                                                   |
 //! | **`dataloader`**               | Support [DataLoader](dataloader/struct.DataLoader.html).                                                                                                                                      |
 //! | **`decimal`**                  | Integrate with the [`rust_decimal` crate](https://crates.io/crates/rust_decimal).                                                                                                             |
-//! | **`dynamic-schema`**           | Support dynamic schema                                                                                                                                                                        |
+//! | **`dynamic-schema`**           | Support dynamic schema. Activates `resolvers`.                                                                                                                                                |
 //! | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
 //! | **`hash-rapidhash`**           | Hash with [`rapidhash`](https://crates.io/crates/rapidhash) in the hash tables, instead of with [`foldhash`](https://crates.io/crates/foldhash).                                              |
 //! | **`hash-siphash`**             | Hash with the hasher of the standard library in the hash tables, also when `hash-rapidhash` is activated.                                                                                     |
@@ -100,21 +102,28 @@
 //! impls for the variants of a union or an interface and for the `remote` type of an
 //! enum, no methods of an interface, no getters, and a `NewType` does not turn into
 //! what it holds. Code outside of the resolvers that uses them needs a
-//! `#[cfg(feature = "resolvers")]` too. The same goes for what reads requests and
-//! serves them: without the feature, [`http`] has nothing but its `ResponseFormat`.
+//! `#[cfg(feature = "resolvers")]` too. The same goes for all that reads, executes and
+//! answers requests, which is not there: `Schema::execute`, [`Request`], [`Response`],
+//! [`Executor`], [`extensions`], [`http`] and introspection.
 //!
 //! Give your crate a feature of the same name, which the export does without. The
 //! crates that only resolvers use can be optional, and are not built then either. A
 //! feature of this crate that only a server needs, such as `tempfile`, goes with
-//! `resolvers` as well:
+//! `resolvers` as well. So does the one for JSON, `serde_json` or `sonic-rs`, which the
+//! schema does not need:
 //!
 //! ```toml
 //! [features]
 //! default = ["resolvers"]
-//! resolvers = ["graphql-turbo/resolvers", "graphql-turbo/tempfile", "dep:app"]
+//! resolvers = [
+//!     "graphql-turbo/resolvers",
+//!     "graphql-turbo/serde_json",
+//!     "graphql-turbo/tempfile",
+//!     "dep:app",
+//! ]
 //!
 //! [dependencies]
-//! graphql-turbo = { version = "8.0.0", default-features = false, features = ["serde_json"] }
+//! graphql-turbo = { version = "8.0.0", default-features = false }
 //! app = { path = "../app", optional = true }
 //! ```
 //!
@@ -157,9 +166,14 @@
 //! crate of the build activates `resolvers` of this one, all of them have resolvers.
 //! The integrations with axum and actix-web do, so keep these out of the export.
 //!
-//! A schema that was built like this answers introspection and refuses everything else
-//! with [`ErrorCode::SchemaOnly`]. A server that uses this crate without its default
-//! features and without an integration has to activate `resolvers` itself.
+//! Such a build has no `futures-util` either, and `graphql_turbo::futures_util` only
+//! has the few names that a subscription needs outside of its resolvers. In a module
+//! that imports `graphql_turbo::*`, start the path of a dependency of your own on it
+//! with `::futures_util`.
+//!
+//! A schema that was built like this executes nothing. A server that uses this crate
+//! without its default features and without an integration has to activate `resolvers`
+//! itself.
 //!
 //! ### Shorter builds
 //!
@@ -272,8 +286,14 @@
 #![deny(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-#[cfg(not(any(feature = "serde_json", feature = "sonic-rs")))]
+#[cfg(all(
+    feature = "resolvers",
+    not(any(feature = "serde_json", feature = "sonic-rs"))
+))]
 compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
+
+#[macro_use]
+mod transparent_serde;
 
 #[cfg(feature = "dataloader")]
 mod after_poll;
@@ -281,24 +301,45 @@ mod after_poll;
 pub mod assertions;
 mod base;
 mod custom_directive;
+#[cfg(feature = "resolvers")]
 mod document_cache;
 mod echo;
 mod error;
 mod error_code;
+#[cfg(feature = "resolvers")]
 mod error_order;
+#[cfg(feature = "resolvers")]
 mod executor;
 mod guard;
 mod int_width;
+#[cfg(feature = "resolvers")]
+mod look_ahead;
+#[cfg(not(feature = "resolvers"))]
+#[path = "schema_only/look_ahead.rs"]
 mod look_ahead;
 mod model;
+#[cfg(feature = "resolvers")]
 mod request;
+#[cfg(feature = "resolvers")]
 mod response;
 mod schema;
 mod schema_only;
+#[cfg(feature = "resolvers")]
+mod spent;
+#[cfg(not(feature = "resolvers"))]
+#[path = "schema_only/spent.rs"]
 mod spent;
 mod subscription;
+#[cfg(feature = "resolvers")]
+mod validation;
+#[cfg(not(feature = "resolvers"))]
+#[path = "schema_only/validation.rs"]
 mod validation;
 
+#[cfg(feature = "resolvers")]
+pub mod context;
+#[cfg(not(feature = "resolvers"))]
+#[path = "schema_only/context.rs"]
 pub mod context;
 #[cfg(feature = "dataloader")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dataloader")))]
@@ -306,10 +347,18 @@ pub mod dataloader;
 #[cfg(feature = "dynamic-schema")]
 #[cfg_attr(docsrs, doc(cfg(feature = "dynamic-schema")))]
 pub mod dynamic;
+#[cfg(feature = "resolvers")]
 pub mod extensions;
+#[cfg(feature = "resolvers")]
 pub mod http;
+#[cfg(feature = "resolvers")]
 pub mod persisted_queries;
+#[cfg(feature = "resolvers")]
 pub mod resolver_utils;
+#[cfg(not(feature = "resolvers"))]
+#[path = "schema_only/resolver_utils.rs"]
+pub mod resolver_utils;
+#[cfg(any(feature = "resolvers", feature = "dataloader"))]
 pub mod runtime;
 pub mod types;
 #[doc(hidden)]
@@ -326,26 +375,35 @@ pub use base::{
 #[doc(hidden)]
 pub use context::ContextSelectionSet;
 pub use context::*;
+pub use custom_directive::{BoxFuture, ResolveFut};
 pub use custom_directive::{CustomDirective, CustomDirectiveFactory, TypeDirective};
+#[cfg(feature = "resolvers")]
 pub use document_cache::DocumentCacheOptions;
 pub(crate) use echo::echo;
-#[cfg(feature = "multipart")]
+#[cfg(all(feature = "resolvers", feature = "multipart"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
 pub use error::MultipartError;
+#[cfg(feature = "resolvers")]
+pub use error::ParseRequestError;
 pub use error::{
-    Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult,
-    ParseRequestError, PathSegment, Result, ResultExt, ServerError, ServerResult,
+    Error, ErrorExtensionValues, ErrorExtensions, InputValueError, InputValueResult, PathSegment,
+    Result, ResultExt, ServerError, ServerResult,
 };
 pub use error_code::ErrorCode;
+#[cfg(feature = "resolvers")]
 pub use executor::{AnyExecutor, Executor};
-pub use extensions::{BoxFuture, ResolveFut};
+#[cfg(feature = "resolvers")]
 #[doc(hidden)]
 pub use futures_util;
 pub use graphql_turbo_parser as parser;
+#[cfg(feature = "resolvers")]
+pub use graphql_turbo_value::JsonWriter;
 pub use graphql_turbo_value::{
-    ConstValue as Value, DeserializerError, Extensions, JsonWriter, Name, Number, Rendered,
-    SerializerError, Variables, from_value, hash, json, to_value, value,
+    ConstValue as Value, DeserializerError, Extensions, Name, Number, SerializerError, Variables,
+    from_value, hash, to_value, value,
 };
+#[cfg(any(feature = "serde_json", feature = "sonic-rs"))]
+pub use graphql_turbo_value::{Rendered, json};
 pub use guard::{Guard, GuardExt};
 #[doc(hidden)]
 pub use indexmap;
@@ -354,15 +412,24 @@ pub use look_ahead::Lookahead;
 #[doc(no_inline)]
 pub use parser::{Pos, Positioned};
 pub use registry::{CacheControl, SDLExportOptions, SchemaError};
+#[cfg(feature = "resolvers")]
 pub use request::{BatchRequest, Request};
 #[doc(no_inline)]
 pub use resolver_utils::{ContainerType, EnumType, Output, ScalarType};
+#[cfg(feature = "resolvers")]
 pub use response::{BatchResponse, Response};
 pub use schema::{IntrospectionMode, Schema, SchemaBuilder, SchemaEnv};
+#[cfg(not(feature = "resolvers"))]
+#[doc(hidden)]
+pub use schema_only::futures_util;
+#[cfg(not(feature = "resolvers"))]
+pub use schema_only::json_writer::JsonWriter;
 #[doc(hidden)]
 pub use subscription::SubscriptionType;
 pub use types::*;
-pub use validation::{ValidationMode, ValidationResult, VisitorContext};
+pub use validation::ValidationMode;
+#[cfg(feature = "resolvers")]
+pub use validation::{ValidationResult, VisitorContext};
 pub use validators::CustomValidator;
 
 /// An alias of [graphql_turbo::Error](struct.Error.html). Present for backward

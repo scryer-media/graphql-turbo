@@ -1,3 +1,4 @@
+#![cfg(feature = "resolvers")]
 #![allow(clippy::diverging_sub_expression)]
 
 use futures_util::Stream;

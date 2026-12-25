@@ -1,11 +1,11 @@
 //! `304 Not Modified` for a client that has the response already.
 
-#[cfg(not(all(feature = "persisted-queries", feature = "resolvers")))]
+#[cfg(not(feature = "persisted-queries"))]
 pub(crate) use off::Condition;
-#[cfg(all(feature = "persisted-queries", feature = "resolvers"))]
+#[cfg(feature = "persisted-queries")]
 pub(crate) use on::Condition;
 
-#[cfg(all(feature = "persisted-queries", feature = "resolvers"))]
+#[cfg(feature = "persisted-queries")]
 mod on {
     use std::{
         borrow::Cow,
@@ -192,14 +192,13 @@ mod on {
     }
 }
 
-#[cfg(not(all(feature = "persisted-queries", feature = "resolvers")))]
+#[cfg(not(feature = "persisted-queries"))]
 mod off {
     /// Nothing asks whether the client has the response without the feature.
     #[derive(Debug, Default, PartialEq)]
     pub(crate) struct Condition;
 
     impl Condition {
-        #[cfg(feature = "resolvers")]
         pub(crate) fn new(
             _headers: &mut dyn Iterator<Item = (&str, &[u8])>,
             _options: &crate::http::RequestOptions,

@@ -23,7 +23,7 @@ email-address = ["dep:email_address"]
 opentelemetry = ["dep:opentelemetry"]
 
 [dependencies]
-graphql-turbo.workspace = true
+graphql-turbo = { workspace = true, features = ["resolvers"] }
 graphql-turbo-parser.workspace = true
 graphql-turbo-value.workspace = true
 

@@ -18,12 +18,13 @@ mod long;
 mod made_late;
 mod maybe_undefined;
 pub(crate) mod native;
+#[cfg(feature = "resolvers")]
 mod query_root;
 mod short_text;
 #[cfg(feature = "string_number")]
 mod string_number;
 mod upload;
-#[cfg(feature = "tempfile")]
+#[cfg(all(feature = "resolvers", feature = "tempfile"))]
 mod upload_io;
 mod uuid;
 
@@ -50,15 +51,18 @@ pub use maybe_undefined::MaybeUndefined;
 pub(crate) use native::{NativeScalar, ShortScalar};
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use query_root::check_introspection;
+#[cfg(feature = "resolvers")]
 pub(crate) use query_root::{introspection_only, resolve_meta_field};
 #[cfg(any(feature = "chrono", feature = "time"))]
 pub(crate) use short_text::ShortText;
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
-#[cfg(feature = "tempfile")]
+#[cfg(all(feature = "resolvers", feature = "tempfile"))]
 pub use upload::UploadFile;
-pub use upload::{Upload, UploadError, UploadValue};
-#[cfg(all(test, feature = "tempfile"))]
+#[cfg(feature = "resolvers")]
+pub use upload::UploadValue;
+pub use upload::{Upload, UploadError};
+#[cfg(all(test, feature = "resolvers", feature = "tempfile"))]
 pub(crate) use upload_io::FILE_BUFFER;
 #[cfg(all(feature = "resolvers", feature = "tempfile"))]
 pub(crate) use upload_io::FileWriter;

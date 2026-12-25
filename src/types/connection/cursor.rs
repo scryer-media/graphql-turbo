@@ -7,14 +7,14 @@ use std::{
     str::ParseBoolError,
 };
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde_core::{Serialize, de::DeserializeOwned};
 
+#[cfg(feature = "resolvers")]
 use base64_simd::{AsOut, URL_SAFE_NO_PAD};
 
-use crate::{
-    ID, JsonWriter, Result, json,
-    resolver_utils::{no_json, not_finite},
-};
+use crate::{ID, JsonWriter, Result, resolver_utils::not_finite};
+#[cfg(feature = "resolvers")]
+use crate::{json, resolver_utils::no_json};
 
 /// Cursor type
 ///
@@ -284,11 +284,14 @@ impl<T> DerefMut for OpaqueCursor<T> {
 
 /// JSON up to this long does not need memory from the heap. Most cursors are an
 /// id or a date with a few names around them.
+#[cfg(feature = "resolvers")]
 const SHORT: usize = 192;
 
 /// How long the text for `SHORT` bytes is.
+#[cfg(feature = "resolvers")]
 const SHORT_TEXT: usize = SHORT / 3 * 4;
 
+#[cfg(feature = "resolvers")]
 impl<T> CursorType for OpaqueCursor<T>
 where
     T: Serialize + DeserializeOwned,
@@ -341,9 +344,23 @@ where
     }
 }
 
-#[cfg(test)]
+/// The schema has no cursors, only their type.
+#[cfg(not(feature = "resolvers"))]
+impl<T: Serialize + DeserializeOwned> CursorType for OpaqueCursor<T> {
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn decode_cursor(_s: &str) -> std::result::Result<Self, Self::Error> {
+        Err(Box::new(crate::schema_only::schema_only_error()))
+    }
+
+    fn encode_cursor(&self) -> Result<String> {
+        Err(crate::schema_only::schema_only_error().message.into())
+    }
+}
+
+#[cfg(all(test, feature = "resolvers"))]
 mod tests {
-    use serde::Deserialize;
+    use serde::{Deserialize, Serialize};
 
     use super::*;
 

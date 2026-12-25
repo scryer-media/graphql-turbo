@@ -16,13 +16,13 @@ cargo xtask ci <check>...
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
           with all of them, and the root crate and the actix-web integration
-          with sonic-rs in place of their default features, and the value,
-          parser and derive crates by themselves
+          with sonic-rs in place of their default features, and the root,
+          value, parser and derive crates by themselves with no features
   test    their tests, for which cargo-nextest has to be installed, with each
           JSON library and with both, and with each hasher, and their
           documentation examples; and those of the root crate with few
           features: with its default ones, for which its benchmarks are checked
-          too, and its unit tests with sonic-rs alone
+          too, its unit tests with sonic-rs alone, and without `resolvers`
   msrv    checks the core crates and the integrations with the oldest Rust
           version that Cargo.toml allows, for which that has to be installed
   miri    runs the tests of the unsafe code in Miri, for which the toolchain
@@ -168,6 +168,14 @@ fn build() -> bool {
             "--features",
             "sonic-rs",
         ]])
+        // What writes a schema to a file reads and writes no JSON.
+        & cargo(&[&[
+            "build",
+            "--locked",
+            "-p",
+            "graphql-turbo",
+            "--no-default-features",
+        ]])
         & cargo(&[&[
             "build",
             "--locked",
@@ -213,6 +221,12 @@ fn test() -> bool {
             // Without `resolvers`.
             &["--no-default-features", "--features", "serde_json,tokio"],
             &["--tests", "--no-fail-fast"],
+        ])
+        & cargo(&[
+            &["nextest", "run", "--locked", "-p", "graphql-turbo"],
+            // Nor anything that has JSON.
+            &["--no-default-features", "--test", "schema_only"],
+            &["--no-fail-fast"],
         ])
         & cargo(&[
             &["test", "--doc", "--locked"],

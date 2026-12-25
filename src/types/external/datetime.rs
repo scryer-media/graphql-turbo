@@ -1,4 +1,6 @@
-use chrono::{FixedOffset, Local, Offset, TimeZone, Utc};
+#[cfg(any(feature = "resolvers", feature = "chrono-local"))]
+use chrono::Local;
+use chrono::{FixedOffset, Offset, TimeZone, Utc};
 
 use crate::{
     DateTimeError, InputValueResult, JsonWriter, ScalarType, Value,
@@ -27,8 +29,10 @@ impl ScalarType for chrono::DateTime<FixedOffset> {
     );
 }
 
+#[cfg(any(feature = "resolvers", feature = "chrono-local"))]
 native_scalar!(chrono::DateTime<Local> as crate::DateTime);
 
+#[cfg(any(feature = "resolvers", feature = "chrono-local"))]
 impl ScalarType for chrono::DateTime<Local> {
     fn parse(value: Value) -> InputValueResult<Self> {
         parse_as::<crate::DateTime, _>(&value)
@@ -89,6 +93,7 @@ impl TryFrom<crate::DateTime> for chrono::DateTime<FixedOffset> {
     }
 }
 
+#[cfg(any(feature = "resolvers", feature = "chrono-local"))]
 impl TryFrom<crate::DateTime> for chrono::DateTime<Local> {
     type Error = DateTimeError;
 

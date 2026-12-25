@@ -132,11 +132,10 @@ Changes made to that work since are listed in the sections below.
 - The new feature `resolvers` is on by default. A build without it is for a program
   that writes the SDL to a file: the macros generate no resolvers, guards,
   validators or complexities, and give
-  the methods of the program empty bodies. The SDL and introspection are the same.
+  the methods of the program empty bodies. The SDL is the same.
   The LLVM IR of the crate of `benches/compile-schema` goes from 258,289 to 11,357
   lines, and the instructions that rustc 1.97.1 takes for it from 22.8 to 6.0
-  billion on an Apple M5. Everything but introspection is refused with the new
-  `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
+  billion on an Apple M5. Such a build is not for a server.
   The integrations turn the feature on. A crate that uses `graphql-turbo` with
   `default-features = false` and without them has to name it.
   An enum with `remote` has no conversions then, and the type is not named. Nor
@@ -144,8 +143,19 @@ Changes made to that work since are listed in the sections below.
   methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
   enums, 100 input objects and 200 simple objects of 10 fields takes 8.4 billion
   instructions of rustc 1.97.1 without `resolvers` and 20.0 billion with it.
-  The module `http` only has `ResponseFormat` then, no documents are kept, and
-  `asynk-strim`, `lru` and `mime` are not built.
+  What executes a request is not in such a build: `Schema::execute` and the other
+  methods for it, `Request`, `Response`, `Executor`, `UploadValue`, the validation,
+  introspection, and the modules `extensions`, `http` and `persisted_queries`.
+  Neither JSON library has to be activated for it. `asynk-strim`, `base64-simd`,
+  `bytes`, `futures-util`, `http`, `lru`, `mime`, `pin-project-lite` and the derive
+  macros of `serde` are not built, nor is the clock of `chrono`.
+  A first build of the crate of `cargo xtask compile-bench` without `resolvers`, with
+  its dependencies, is 107 billion instructions instead of 187.
+- The features `bytes` and `chrono-local` are for a build without `resolvers`, which
+  has both types anyway: the `Bytes` of the crate `bytes` as a scalar, and
+  `chrono::DateTime<Local>`. `graphql-turbo-value` has a feature `bytes`, which is on
+  by default. Without it, `ConstValue::Binary` has a type of that crate.
+- `dynamic-schema` activates `resolvers`.
 - `Object` and `ComplexObject` make the code that registers a type only when a
   static table cannot describe it.
 - Enums are read from tables, and the code for the fields of an input object is

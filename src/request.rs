@@ -10,7 +10,6 @@ use serde::{
     ser::SerializeStruct,
 };
 
-#[cfg(feature = "resolvers")]
 use crate::http::RequestOptions;
 #[cfg(feature = "persisted-queries")]
 use crate::persisted_queries::QueryHash;
@@ -189,7 +188,6 @@ impl Request {
     ///
     /// `headers` has the names and the values of all headers of the request, a name
     /// once for each of its values.
-    #[cfg(feature = "resolvers")]
     #[must_use]
     pub fn conditional<'a>(
         self,

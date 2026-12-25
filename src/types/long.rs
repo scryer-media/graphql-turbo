@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-
 use super::{
     external::{As, Bounds, check_whole, parse_whole},
     native::{NativeScalar, native_scalar},
@@ -37,11 +35,10 @@ use crate::{
 ///     }
 /// }
 /// ```
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Long(pub i64);
+
+transparent_serde!(Long, i64);
 
 const ALL: Bounds = (i64::MIN as i128, i64::MAX as i128);
 

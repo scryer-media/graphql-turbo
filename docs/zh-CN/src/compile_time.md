@@ -94,10 +94,10 @@ resolver 本身不需要这样做。本库通过函数指针表调用它们，�
 ```toml
 [features]
 default = ["resolvers"]
-resolvers = ["graphql-turbo/resolvers"]
+resolvers = ["graphql-turbo/resolvers", "graphql-turbo/serde_json"]
 
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["serde_json"] }
+graphql-turbo = { version = "8.0.0", default-features = false }
 ```
 
 ```shell
@@ -107,7 +107,8 @@ cargo run --bin export-schema --no-default-features > schema.graphql
 axum 和 actix-web 的集成会启用 `resolvers`；构建中只要有一个 crate 启用它，所有 crate 都会启用。
 因此服务器始终包含 resolver，而导出程序不能依赖这些集成。
 只有 resolver 使用的 crate 如果是 Schema 的可选依赖，也可以省略。
-只有服务器需要的本库特性（例如 `tempfile`）也可以省略：把它们写在 `graphql-turbo/resolvers` 旁边。
+只有服务器需要的本库特性（例如 `tempfile` 和 JSON 特性）也可以省略：把它们写在 `graphql-turbo/resolvers` 旁边。
+执行请求所需的内容（例如 `Schema::execute` 和 `Request`）在这种构建中不存在。
 crate 文档的 "Writing the schema to a file" 一节有示例。
 
 此时，只有 resolver 使用的内容（例如对象的私有字段）对编译器来说是死代码。如果构建把警告当作错误，请在 Schema 所在的 crate 中允许它：

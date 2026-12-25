@@ -16,7 +16,9 @@ version = "8.0.0"
 apollo_tracing = ["dep:chrono"]
 chrono = ["dep:chrono"]
 chrono-duration = ["dep:chrono"]
-dataloader = ["dep:lru"]
+# The scalar for `chrono::DateTime<Local>`, which is there with `resolvers` anyway.
+chrono-local = ["chrono", "chrono/clock"]
+dataloader = ["dep:futures-util", "dep:lru"]
 decimal = ["dep:rust_decimal"]
 default = ["resolvers", "serde_json"]
 log = ["dep:log"]
@@ -32,7 +34,7 @@ tokio = ["dep:tokio"]
 url = ["dep:url"]
 uuid = ["dep:uuid"]
 tracing = ["dep:tracing", "dep:tracing-futures"]
-dynamic-schema = ["dep:asynk-strim"]
+dynamic-schema = ["resolvers"]
 graphiql = []
 # What the hash tables hash with instead of foldhash. If both are enabled, it is
 # SipHash of the standard library.
@@ -40,14 +42,24 @@ hash-rapidhash = ["graphql-turbo-value/hash-rapidhash"]
 hash-siphash = ["graphql-turbo-value/hash-siphash"]
 # The scalars `BigInt` and `BigDecimal`.
 big-numbers = []
+# The type of the crate `bytes` as the scalar `Bytes` and in `Value::Binary`. It is
+# there with `resolvers` anyway.
+bytes = ["dep:bytes", "graphql-turbo-value/bytes"]
 # Run queries by their hash, or only those of a list.
 persisted-queries = ["dep:sha2"]
 # Compile the resolvers and all else that executes a request. A build without it is
 # for a program that writes the schema to a file.
 resolvers = [
+  "bytes",
+  "chrono?/clock",
   "dep:asynk-strim",
+  "dep:base64-simd",
+  "dep:futures-util",
+  "dep:http",
   "dep:lru",
   "dep:mime",
+  "dep:pin-project-lite",
+  "dep:serde",
   "graphql-turbo-derive/resolvers",
 ]
 raw_value = ["serde_json", "graphql-turbo-value/raw_value"]
@@ -77,21 +89,22 @@ graphql-turbo-value.workspace = true
 
 
 asynk-strim = { version = "0.1.5", optional = true }
-bytes.workspace = true
-futures-util = { workspace = true, features = ["std", "io"] }
+bytes = { workspace = true, optional = true }
+futures-core = "0.3.30"
+futures-util = { workspace = true, features = ["std", "io"], optional = true }
 indexmap.workspace = true
 lru = { version = "0.19.0", optional = true }
 mime = { version = "0.3.17", optional = true }
-pin-project-lite = "0.2.14"
-serde.workspace = true
+pin-project-lite = { version = "0.2.14", optional = true }
+serde = { workspace = true, optional = true }
+serde_core.workspace = true
 serde_json = { workspace = true, optional = true }
-base64-simd = "0.8.0"
-http.workspace = true
+base64-simd = { version = "0.8.0", optional = true }
+http = { workspace = true, optional = true }
 rustc-hash = "2.1.1"
 
 # Feature optional dependencies
 chrono = { version = "0.4.37", optional = true, default-features = false, features = [
-  "clock",
   "std",
 ] }
 chrono-tz = { version = "0.10.0", optional = true }
@@ -142,6 +155,7 @@ tokio = { version = "1.37.0", features = [
 ] }
 criterion = { version = "0.8.1", features = ["html_reports", "async_tokio"] }
 slab = "0.4.9"
+serde.workspace = true
 bytes = { workspace = true, features = ["serde"] }
 uuid = { version = "1.8.0", features = ["serde", "v4"] }
 expect-test = "1.5.1"

@@ -21,7 +21,7 @@ use std::{
     task::Poll,
 };
 
-pub use futures_util::future::BoxFuture;
+pub use crate::custom_directive::{BoxFuture, ResolveFut};
 use futures_util::stream::BoxStream;
 
 pub use self::analyzer::Analyzer;
@@ -230,9 +230,6 @@ where
         Box::pin((self.0)(data))
     }
 }
-
-/// A future type used to resolve the field
-pub type ResolveFut<'a> = &'a mut (dyn Future<Output = ServerResult<Option<Value>>> + Send + Unpin);
 
 /// What calling the next extension returns: the future of its hook, or the one
 /// that does the work once no extension is left.

@@ -16,8 +16,10 @@ pub mod query;
 #[cfg(feature = "server")]
 pub mod server;
 
+use graphql_turbo::Schema;
+#[cfg(feature = "resolvers")]
 use graphql_turbo::{
-    Request, Response, Schema,
+    Request, Response,
     dataloader::DataLoader,
     runtime::{TokioSpawner, TokioTimer},
 };
@@ -25,11 +27,6 @@ use graphql_turbo::{
 pub type AppSchema = Schema<merged::Queries, merged::Mutations, merged::Subscriptions>;
 
 pub fn schema() -> AppSchema {
-    let names = DataLoader::new(
-        common::NameLoader,
-        TokioSpawner::current(),
-        TokioTimer::default(),
-    );
     let queries = merged::Queries(
         query::Query,
         merged::List0,
@@ -40,12 +37,17 @@ pub fn schema() -> AppSchema {
     let mutations = merged::Mutations(mutation::Mutation, merged::Jobs0, merged::Jobs1);
     let subscriptions =
         merged::Subscriptions(common::Subscription, merged::Alerts0, merged::Alerts1);
-    Schema::build(queries, mutations, subscriptions)
-        .data(common::Store)
-        .data(names)
-        .finish().unwrap()
+    let schema = Schema::build(queries, mutations, subscriptions);
+    #[cfg(feature = "resolvers")]
+    let schema = schema.data(common::Store).data(DataLoader::new(
+        common::NameLoader,
+        TokioSpawner::current(),
+        TokioTimer::default(),
+    ));
+    schema.finish().unwrap()
 }
 
+#[cfg(feature = "resolvers")]
 pub async fn execute(schema: &AppSchema, request: Request) -> Response {
     schema.execute(request).await
 }

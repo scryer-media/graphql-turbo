@@ -100,10 +100,10 @@ A program that only writes the [SDL](sdl_export.md) to a file needs no resolvers
 ```toml
 [features]
 default = ["resolvers"]
-resolvers = ["graphql-turbo/resolvers"]
+resolvers = ["graphql-turbo/resolvers", "graphql-turbo/serde_json"]
 
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["serde_json"] }
+graphql-turbo = { version = "8.0.0", default-features = false }
 ```
 
 ```shell
@@ -113,7 +113,8 @@ cargo run --bin export-schema --no-default-features > schema.graphql
 The integrations with axum and actix-web turn `resolvers` on, and so does every other crate of the build that names it for
 all of them. A server therefore always has its resolvers, and the export has to do without the integration. The crates that
 only resolvers use can be left out too, when they are optional dependencies of the schema. So can features of this library that
-only a server needs, such as `tempfile`: name them next to `graphql-turbo/resolvers`. The documentation of the crate has an example, under "Writing the schema to a file".
+only a server needs, such as `tempfile` and the one for JSON: name them next to `graphql-turbo/resolvers`. What executes a
+request, such as `Schema::execute` and `Request`, is not there in such a build. The documentation of the crate has an example, under "Writing the schema to a file".
 
 What only resolvers use, such as the private fields of an object, is then dead code to the compiler. If warnings are errors
 in the build, allow it in the crate of the schema:

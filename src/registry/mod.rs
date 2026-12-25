@@ -4,6 +4,7 @@ mod coordinate;
 mod export_sdl;
 #[allow(unsafe_code)]
 mod static_desc;
+#[cfg(feature = "resolvers")]
 mod stringify_exec_doc;
 mod type_index;
 
@@ -26,12 +27,13 @@ pub use type_index::TypeIndex;
 pub use crate::model::{__DirectiveLocation, location_traits};
 use crate::{
     Any, Context, ID, InputType, InputValueError, InputValueResult, IntWidth, OutputType,
-    Positioned, ScalarType, ServerResult, SubscriptionType, Value, VisitorContext,
+    Positioned, ScalarType, ServerResult, SubscriptionType, Value,
     hash::{HashMap, HashSet, IndexMap, IndexSet},
     int_width::InputRules,
     model::__Schema,
     parser::types::{BaseType as ParsedBaseType, Field, Type as ParsedType, VariableDefinition},
     schema::IntrospectionMode,
+    validation::VisitorContext,
 };
 
 /// A name or a text of a schema. What the macros know when they run is
@@ -1292,6 +1294,7 @@ impl MetaType {
         }
     }
 
+    #[cfg(feature = "resolvers")]
     #[inline]
     pub fn is_visible(&self, ctx: &Context<'_>) -> bool {
         let visible = match self {
@@ -2661,6 +2664,7 @@ impl Registry {
         self.recent = Recent::default();
     }
 
+    #[cfg(feature = "resolvers")]
     pub fn find_visible_types(&self, ctx: &Context<'_>) -> HashSet<&str> {
         let mut visible_types = HashSet::default();
 

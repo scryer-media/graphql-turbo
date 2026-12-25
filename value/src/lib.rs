@@ -11,6 +11,8 @@
 ))]
 compile_error!("enable the feature `serde_json` or `sonic-rs`: one of them has to read JSON");
 
+#[cfg(not(feature = "bytes"))]
+mod binary;
 mod deserializer;
 #[cfg(feature = "json")]
 #[allow(unsafe_code)]
@@ -41,6 +43,9 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(not(feature = "bytes"))]
+pub use binary::Bytes;
+#[cfg(feature = "bytes")]
 use bytes::Bytes;
 pub use deserializer::{DeserializerError, from_value};
 pub use extensions::Extensions;

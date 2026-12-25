@@ -4,7 +4,7 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_core::{Serialize, de::DeserializeOwned};
 
 use crate::{
     InputType, InputValueResult, JsonWriter, Output, OutputType, Result, Value, from_value,
@@ -40,9 +40,10 @@ fn json_type() -> MetaType {
 ///
 /// If the inner type cannot be serialized as JSON (e.g. it has non-string keys)
 /// that is an error at the field.
-#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq, Hash, Default)]
-#[serde(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub struct Json<T>(pub T);
+
+transparent_serde!(Json<T>, T, [T]);
 
 impl<T> Deref for Json<T> {
     type Target = T;

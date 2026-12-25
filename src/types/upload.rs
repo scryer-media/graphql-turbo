@@ -1,18 +1,21 @@
-#[cfg(feature = "tempfile")]
+#[cfg(all(feature = "resolvers", feature = "tempfile"))]
 use std::io;
 use std::{borrow::Cow, fmt, ops::Deref, sync::Arc};
 
+#[cfg(feature = "resolvers")]
 use futures_util::AsyncRead;
 
+#[cfg(feature = "resolvers")]
+use crate::Context;
 use crate::{
-    Context, ErrorCode, InputType, InputValueError, InputValueResult, Value, registry,
-    registry::MetaTypeId,
+    ErrorCode, InputType, InputValueError, InputValueResult, Value, registry, registry::MetaTypeId,
 };
 
 /// A file upload value.
 ///
 /// A clone reads the file from where this one stands, and each on its own from
 /// there.
+#[cfg(feature = "resolvers")]
 #[derive(Clone)]
 pub struct UploadValue {
     /// The name of the file.
@@ -27,6 +30,7 @@ pub struct UploadValue {
     pub content: bytes::Bytes,
 }
 
+#[cfg(feature = "resolvers")]
 impl UploadValue {
     /// Convert to a `AsyncRead`.
     pub fn into_async_read(self) -> impl AsyncRead + Sync + Send + 'static {
@@ -61,7 +65,7 @@ impl UploadValue {
 /// All files of a request are in one temporary file, which is gone once nothing
 /// refers to it any more. This is a part of it, with a position of its own:
 /// clones share the open file, and reading one does not move another.
-#[cfg(feature = "tempfile")]
+#[cfg(all(feature = "resolvers", feature = "tempfile"))]
 #[derive(Debug, Clone)]
 pub struct UploadFile {
     file: Arc<std::fs::File>,
@@ -70,7 +74,7 @@ pub struct UploadFile {
     position: u64,
 }
 
-#[cfg(feature = "tempfile")]
+#[cfg(all(feature = "resolvers", feature = "tempfile"))]
 impl UploadFile {
     /// All that `file` has now, from its start.
     ///
@@ -110,7 +114,7 @@ impl UploadFile {
     }
 }
 
-#[cfg(feature = "tempfile")]
+#[cfg(all(feature = "resolvers", feature = "tempfile"))]
 impl io::Read for UploadFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         #[cfg(not(windows))]
@@ -134,7 +138,7 @@ impl io::Read for UploadFile {
     }
 }
 
-#[cfg(feature = "tempfile")]
+#[cfg(all(feature = "resolvers", feature = "tempfile"))]
 impl io::Seek for UploadFile {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
         let position = match to {
@@ -227,6 +231,7 @@ impl std::error::Error for UploadError {}
 #[derive(Debug, Clone, Copy, Ord, PartialOrd, Eq, PartialEq, Hash)]
 pub struct Upload(pub usize);
 
+#[cfg(feature = "resolvers")]
 impl Upload {
     /// Get the upload value, which reads the file from its start.
     ///
@@ -306,7 +311,7 @@ impl InputType for Upload {
 mod tests {
     use crate::*;
 
-    #[cfg(feature = "tempfile")]
+    #[cfg(all(feature = "resolvers", feature = "tempfile"))]
     #[test]
     fn test_part_of_a_file() {
         use std::{
