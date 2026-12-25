@@ -554,7 +554,12 @@ impl<'a> Fields<'a> {
             self.start_late(cx, set, resolver, &mut out)?;
         }
         end_object(plan, &mut out);
-        note_size(plan, out.len());
+        let around = if set.ctx.path_node.is_none() {
+            AROUND
+        } else {
+            0
+        };
+        note_size(plan, out.len() + around);
         self.out = Some(out);
         if self.late_left > 0 {
             plan.waits.store(true, Ordering::Relaxed);
@@ -1081,6 +1086,10 @@ fn no_value(ctx: &Context<'_>) -> ServerError {
         Some(ctx.item.pos),
     ))
 }
+
+/// What a response has around the text of a root, which is written into the same
+/// memory: `{"data":` and `}`.
+const AROUND: usize = 9;
 
 /// The text of an object, with room for about what the last one took.
 fn text_of(plan: &Plan) -> JsonWriter {

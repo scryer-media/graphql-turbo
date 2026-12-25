@@ -187,7 +187,7 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
             )]))),
             Err(err) => Response::from_errors(vec![err]),
         };
-        response.errors.append(&mut env.errors().lock().unwrap());
+        response.errors.append(&mut env.errors().take());
         sort_errors(&mut response.errors, &env.prepared);
         response
     };

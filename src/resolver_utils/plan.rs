@@ -41,7 +41,7 @@ impl<'a> WriteScope<'a> {
     }
 
     pub(super) fn add_error(&self, err: ServerError) {
-        self.query_env.errors().lock().unwrap().push(err);
+        self.query_env.errors().lock().push(err);
     }
 
     /// The context of a field of the object at `parent`.

@@ -4,7 +4,7 @@ use std::{
     any::{Any, TypeId},
     fmt::{self, Debug, Display, Formatter},
     ops::Deref,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
 use graphql_turbo_parser::types::ConstDirective;
@@ -279,15 +279,37 @@ pub struct QueryEnvInner {
     pub variables: Variables,
     pub prepared: Prepared,
     pub uploads: Vec<Arc<UploadValue>>,
-    /// Most requests set none, so there is only a pointer until one does.
-    pub http_headers: Mutex<Option<Box<http::HeaderMap>>>,
+    pub http_headers: Rare<Option<Box<http::HeaderMap>>>,
     pub introspection_mode: IntrospectionMode,
-    pub errors: Mutex<Vec<ServerError>>,
+    pub errors: Rare<Vec<ServerError>>,
+}
+
+/// What most requests have nothing of. Until there is something, nobody locks it,
+/// and on some systems a lock takes memory of its own.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Rare<T>(OnceLock<Mutex<T>>);
+
+impl<T: Default> Rare<T> {
+    /// To change it.
+    pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
+        self.0.get_or_init(Mutex::default).lock().unwrap()
+    }
+
+    /// To read it, if there ever was anything.
+    pub(crate) fn get(&self) -> Option<MutexGuard<'_, T>> {
+        self.0.get().map(|it| it.lock().unwrap())
+    }
+
+    pub(crate) fn take(&self) -> T {
+        self.get()
+            .map_or_else(T::default, |mut it| std::mem::take(&mut *it))
+    }
 }
 
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Mutex<Vec<ServerError>>>>);
+pub struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Rare<Vec<ServerError>>>>);
 
 impl Deref for QueryEnv {
     type Target = QueryEnvInner;
@@ -300,7 +322,7 @@ impl Deref for QueryEnv {
 impl QueryEnvInner {
     /// The headers that the resolvers set, which are the ones of the response.
     pub(crate) fn take_http_headers(&self) -> http::HeaderMap {
-        let headers = self.http_headers.lock().unwrap().take();
+        let headers = self.http_headers.take();
         headers.map_or_else(Default::default, |headers| *headers)
     }
 }
@@ -316,7 +338,7 @@ impl QueryEnv {
         Self(self.0.clone(), Some(Arc::default()))
     }
 
-    pub(crate) fn errors(&self) -> &Mutex<Vec<ServerError>> {
+    pub(crate) fn errors(&self) -> &Rare<Vec<ServerError>> {
         self.1.as_deref().unwrap_or(&self.0.errors)
     }
 
@@ -425,7 +447,7 @@ impl<'a, T> ContextBase<'a, T> {
     /// When implementing `OutputType`, if an error occurs, call this function
     /// to report this error and return `Value::Null`.
     pub fn add_error(&self, error: ServerError) {
-        self.query_env.errors().lock().unwrap().push(error);
+        self.query_env.errors().lock().push(error);
     }
 
     /// Gets the global data defined in the `Context` or `Schema`.
@@ -502,9 +524,9 @@ impl<'a, T> ContextBase<'a, T> {
     pub fn http_header_contains(&self, key: impl http::header::AsHeaderName) -> bool {
         self.query_env
             .http_headers
-            .lock()
-            .unwrap()
+            .get()
             .as_ref()
+            .and_then(|headers| headers.as_ref())
             .is_some_and(|headers| headers.contains_key(key))
     }
 
@@ -558,7 +580,6 @@ impl<'a, T> ContextBase<'a, T> {
             self.query_env
                 .http_headers
                 .lock()
-                .unwrap()
                 .get_or_insert_default()
                 .insert(name, value)
         } else {
@@ -610,7 +631,6 @@ impl<'a, T> ContextBase<'a, T> {
             self.query_env
                 .http_headers
                 .lock()
-                .unwrap()
                 .get_or_insert_default()
                 .append(name, value)
         } else {

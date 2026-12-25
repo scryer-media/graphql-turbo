@@ -279,7 +279,7 @@ impl Response {
     /// the answer is long, this does not copy it.
     #[must_use]
     pub fn into_json_text(self) -> Vec<u8> {
-        self.into_json_between(Vec::with_capacity(64), &[])
+        self.into_json_between(Vec::new(), b"")
     }
 
     /// The same between `before` and `end`.
@@ -289,11 +289,16 @@ impl Response {
             before.extend_from_slice(end);
             return before;
         }
+        let data = std::mem::take(&mut self.data);
+        // Most have nothing else in them, and then there is one text.
+        if before.is_empty() && end.is_empty() && self.is_ok() && self.extensions.is_empty() {
+            return data.into_json_between(b"{\"data\":", b"}");
+        }
         let mut after = Vec::new();
         self.start_json(&mut before);
         self.end_json(&mut after);
         after.extend_from_slice(end);
-        std::mem::take(&mut self.data).into_json_between(before, &after)
+        data.into_json_between(&before, &after)
     }
 
     /// Writes the response as JSON, the same text as [`Response::to_json`]

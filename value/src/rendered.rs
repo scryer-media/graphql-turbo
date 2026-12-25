@@ -118,8 +118,15 @@ impl Rendered {
     /// A long answer is nearly always one long list with little around it.
     /// Copying that once more takes as much memory again, and for that much the
     /// system hands out fresh pages each time, which is slower than the copy.
-    fn into_text(self, mut before: Vec<u8>, after: &[u8]) -> Vec<u8> {
+    fn into_text(self, before: &[u8], after: &[u8]) -> Vec<u8> {
         let mut rendered = self;
+        if rendered.0.holes.is_empty() {
+            let mut out = rendered.take_text();
+            wrap(&mut out, before, after.len());
+            out.extend_from_slice(after);
+            return out;
+        }
+        let mut before = before.to_vec();
         // What comes after, from the outside in.
         let mut afters = vec![after.to_vec()];
         while let Some(at) = rendered.long_hole() {
@@ -139,15 +146,21 @@ impl Rendered {
             rendered.write_to(&mut before);
             before
         } else {
-            let mut out = rendered.0.text;
-            out.reserve_exact(before.len() + after_len);
-            out.splice(0..0, before);
+            let mut out = rendered.take_text();
+            wrap(&mut out, &before, after_len);
             out
         };
         for after in afters.iter().rev() {
             out.extend_from_slice(after);
         }
         out
+    }
+
+    /// The text of one without holes. The rest of its memory is kept.
+    fn take_text(mut self) -> Vec<u8> {
+        let text = std::mem::take(&mut self.0.text);
+        JsonWriter(self).keep_memory();
+        text
     }
 
     /// The hole that has more in it than there is around it, if that is much.
@@ -172,6 +185,12 @@ impl Rendered {
     pub(crate) fn write_to(&self, out: &mut impl Output) {
         self.write_range(0..self.0.holes.len(), 0..self.0.text.len(), out);
     }
+}
+
+/// Puts `before` before a text, and makes room for as many bytes after it.
+fn wrap(text: &mut Vec<u8>, before: &[u8], after: usize) {
+    text.reserve_exact(before.len() + after);
+    text.splice(0..0, before.iter().copied());
 }
 
 impl From<Rendered> for ConstValue {
@@ -819,13 +838,15 @@ impl ConstValue {
     /// this does not copy it.
     #[doc(hidden)]
     #[must_use]
-    pub fn into_json_between(self, mut before: Vec<u8>, after: &[u8]) -> Vec<u8> {
+    pub fn into_json_between(self, before: &[u8], after: &[u8]) -> Vec<u8> {
         match self {
             ConstValue::Rendered(rendered) => rendered.into_text(before, after),
             value => {
-                value.write_json(&mut before);
-                before.extend_from_slice(after);
-                before
+                let mut out = Vec::with_capacity(before.len() + 8 + after.len());
+                out.extend_from_slice(before);
+                value.write_json(&mut out);
+                out.extend_from_slice(after);
+                out
             }
         }
     }

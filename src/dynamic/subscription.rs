@@ -369,9 +369,7 @@ impl Subscription {
                                         }
                                         Err(err) => Response::from_errors(vec![err]),
                                     };
-                                    response.errors.extend(std::mem::take(
-                                        &mut *event_env.errors().lock().unwrap(),
-                                    ));
+                                    response.errors.append(&mut event_env.errors().take());
                                     sort_errors(&mut response.errors, &event_env.prepared);
                                     response
                                 }

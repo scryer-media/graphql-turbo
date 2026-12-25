@@ -279,10 +279,17 @@ impl Reached {
             if self.is_exhausted {
                 return &[];
             }
-            for index in self.order.drain(..) {
-                self.seen[index] = false;
+            if usage.spreads.is_empty() {
+                // It leads nowhere, and nothing was ever seen.
+                self.order.clear();
+                self.order.push(from);
+                self.steps += usage.len(from);
+            } else {
+                for index in self.order.drain(..) {
+                    self.seen[index] = false;
+                }
+                self.follow(usage, from);
             }
-            self.follow(usage, from);
             self.from = Some(from);
         }
         &self.order

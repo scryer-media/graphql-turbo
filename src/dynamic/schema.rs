@@ -605,8 +605,7 @@ impl Schema {
         }
         .http_headers(env.take_http_headers());
 
-        resp.errors
-            .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
+        resp.errors.append(&mut env.errors.take());
         sort_errors(&mut resp.errors, &env.prepared);
         resp
     }
