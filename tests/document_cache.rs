@@ -220,6 +220,7 @@ async fn test_a_document_that_skipped_the_rules_is_not_remembered() {
                         cache_control: CacheControl::default(),
                         complexity: 0,
                         depth: 0,
+                        selections: 0,
                     });
                 }
                 next.run(ctx).await

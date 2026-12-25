@@ -18,6 +18,7 @@ use crate::{
         VariableDefinition,
     },
     registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
+    spent::Values,
     validation::usage::{Definition, DefinitionIndex, Reached, Usage, VariablePosition},
     validation::utils::InvalidValue,
 };
@@ -38,6 +39,8 @@ pub(crate) enum Misfits {
 pub struct VisitorContext<'a> {
     pub(crate) registry: &'a registry::Registry,
     pub(crate) variables: Option<&'a Variables>,
+    /// Counts what is read of the arguments.
+    pub(crate) values: Values<'a>,
     pub(crate) operation_name: Option<&'a str>,
     pub(crate) errors: Vec<RuleError>,
     /// How many errors are kept. One more stops the visit.
@@ -152,6 +155,7 @@ impl<'a> VisitorContext<'a> {
         Self {
             registry,
             variables,
+            values: Values::UNCOUNTED,
             operation_name,
             errors: Default::default(),
             max_errors: super::MAX_ERRORS,
@@ -317,13 +321,21 @@ impl<'a> VisitorContext<'a> {
                         Some(pos),
                     )
                 })?;
-            Ok(self
+            let value = self
                 .variables
                 .and_then(|variables| variables.get(&def.node.name.node))
-                .or_else(|| def.node.default_value.as_ref().map(|value| &value.node))
-                .cloned())
+                .or_else(|| def.node.default_value.as_ref().map(|value| &value.node));
+            if let Some(value) = value {
+                self.values.read(value, pos)?;
+            }
+            Ok(value.cloned())
         };
-        Argument::find(field.get_argument(name), &variable, self.registry.input)
+        Argument::find(
+            field.get_argument(name),
+            &variable,
+            self.values,
+            self.registry.input,
+        )
     }
 }
 

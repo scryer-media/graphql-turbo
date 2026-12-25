@@ -5,9 +5,10 @@
 //! all the rest there is to do for such a field. So a thread keeps the memory
 //! of some that are gone, for the next ones of about the same size.
 //!
-//! Each future has memory of its own, which came from the allocator and may go
-//! back there on any thread. So one that waits for long, or moves to another
-//! thread, holds nothing but itself. A thread keeps [`KEPT`] bytes at most.
+//! Such memory came from the allocator and may go back there on any thread. A
+//! future that waits for long, or moves to another thread, holds nothing but
+//! itself, or a share in the [`Together`] of its object, which is there until the
+//! last of them is gone. A thread keeps [`KEPT`] bytes at most.
 
 use std::{
     alloc::{Layout, alloc, dealloc, handle_alloc_error},
@@ -195,7 +196,8 @@ fn take(layout: Layout) -> NonNull<u8> {
 ///
 /// # Safety
 ///
-/// `memory` is from [`take`] for this layout, and is not used any more.
+/// `memory` is from [`take`] for this layout, or from [`Together::place`] for its
+/// size, and is not used any more.
 unsafe fn give(memory: NonNull<u8>, layout: Layout) {
     if !memory.addr().get().is_multiple_of(ALIGN) {
         // SAFETY: only what is in the memory of a `Together` is at such an address.
@@ -465,7 +467,7 @@ impl<T: ?Sized> Drop for Pinned<T> {
         impl Drop for Memory {
             fn drop(&mut self) {
                 // SAFETY: it is from `take` for the layout of the value, which
-                // is gone.
+                // is gone, or from `Together::place` for its size.
                 unsafe { give(self.0, self.1) };
             }
         }
@@ -1025,6 +1027,119 @@ mod tests {
             assert_eq!(Arc::strong_count(&shared), 1);
             drop(together);
         }
+    }
+
+    /// Each of them goes to another thread. Some are polled while others are
+    /// dropped, one of these panics, and any of them may be the last.
+    #[test]
+    fn they_are_dropped_on_many_threads_at_once() {
+        struct Dropped(Arc<AtomicUsize>, bool);
+
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                assert!(!self.1, "on purpose");
+            }
+        }
+
+        let rounds = if cfg!(miri) { 4 } else { 200 };
+        let dropped = Arc::new(AtomicUsize::new(0));
+        for round in 0..rounds {
+            let mut together = Together::new(1024);
+            let futures: Vec<Number> = (0..4)
+                .map(|at| {
+                    let guard = Dropped(dropped.clone(), at == round % 4);
+                    together.adopt(Fresh(pin(async move {
+                        ready(()).await;
+                        drop(guard);
+                        at
+                    })))
+                })
+                .collect();
+            assert!(futures.iter().all(is_adopted));
+            let start = std::sync::Barrier::new(5);
+            thread::scope(|scope| {
+                for (at, mut future) in futures.into_iter().enumerate() {
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        if at == (round + 1) % 4 {
+                            assert_eq!(poll(&mut future), at);
+                        }
+                        let panics = at == round % 4;
+                        let drop = std::panic::AssertUnwindSafe(|| drop(future));
+                        assert_eq!(std::panic::catch_unwind(drop).is_err(), panics);
+                    });
+                }
+                start.wait();
+                drop(together);
+            });
+        }
+        assert_eq!(dropped.load(Ordering::Relaxed), 4 * rounds);
+    }
+
+    #[test]
+    fn futures_side_by_side_on_other_threads() {
+        let shared = Arc::new(());
+        let make = |together: &mut Together, at: usize| {
+            let shared = shared.clone();
+            let future = together.adopt(Fresh(pin(async move {
+                ready(()).await;
+                drop(shared);
+                at
+            })));
+            assert!(is_adopted(&future));
+            future
+        };
+        let mut together = Together::new(1024);
+        let (first, second) = (make(&mut together, 0), make(&mut together, 1));
+        thread::scope(|scope| {
+            // One is dropped where it is, and one is polled first, while more go
+            // to the same memory.
+            scope.spawn(move || drop(first));
+            scope.spawn(move || {
+                let mut second = second;
+                assert_eq!(poll(&mut second), 1);
+            });
+            let more: Vec<_> = (2..6).map(|at| make(&mut together, at)).collect();
+            // It goes on elsewhere, where it may be the last that uses the memory.
+            scope.spawn(move || {
+                let mut last = make(&mut together, 6);
+                drop(together);
+                assert_eq!(poll(&mut last), 6);
+            });
+            for (at, mut future) in more.into_iter().enumerate() {
+                scope.spawn(move || assert_eq!(poll(&mut future), at + 2));
+            }
+        });
+        assert_eq!(Arc::strong_count(&shared), 1);
+    }
+
+    #[test]
+    fn one_of_them_that_panics_leaves_the_others() {
+        struct Panics(Arc<()>);
+
+        impl Drop for Panics {
+            fn drop(&mut self) {
+                panic!("on purpose");
+            }
+        }
+
+        let shared = Arc::new(());
+        let mut together = Together::new(1024);
+        let panics = Panics(shared.clone());
+        let panics = together.adopt(Fresh(pin(async move {
+            pending::<()>().await;
+            drop(panics.0.clone());
+            0
+        })));
+        let mut other = together.adopt(Fresh(number::<20>(1)));
+        assert!(is_adopted(&panics) && is_adopted(&other));
+        drop(together);
+        let dropped = thread::spawn(move || drop(panics)).join();
+        assert!(dropped.is_err());
+        assert_eq!(Arc::strong_count(&shared), 1);
+        assert_eq!(poll(&mut other), 1);
     }
 
     #[test]

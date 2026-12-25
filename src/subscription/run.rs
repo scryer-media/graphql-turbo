@@ -8,7 +8,6 @@ use crate::{
     Context, ContextSelectionSet, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, Response, ServerError, ServerResult, Value,
     context::QueryEnv,
-    error_order::sort_errors,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     parser::types::{Field, Selection, SelectionSet},
@@ -68,9 +67,8 @@ pub(crate) fn collect_subscription_streams<'a>(
                 match root.subscribe(&ctx).messages(&ctx, &type_name).await {
                     Ok(mut messages) => {
                         // Other fields go on at the same time, and their errors
-                        // are not of this one. Each response takes those that are
-                        // there out, so the next message finds none.
-                        let env = ctx.query_env.with_fresh_errors();
+                        // are not of this one.
+                        let env = ctx.query_env.with_fresh_answer();
                         let return_type = return_type(&ctx, &type_name);
                         let field = MessageField {
                             ctx: &ctx,
@@ -79,6 +77,7 @@ pub(crate) fn collect_subscription_streams<'a>(
                             return_type,
                         };
                         while let Some(message) = messages.next().await {
+                            env.restart_answer();
                             let response = field.respond(message.value).await;
                             yielder.yield_item(response).await;
                             if message.is_last {
@@ -213,8 +212,7 @@ impl MessageField<'_> {
             Ok(value) => Response::new(object(key, value.unwrap_or_default())),
             Err(err) => Response::from_errors(vec![err]),
         };
-        response.errors.append(&mut env.errors().lock().unwrap());
-        sort_errors(&mut response.errors, &env.prepared);
+        env.finish(&mut response);
         response
     }
 }

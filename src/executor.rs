@@ -6,7 +6,7 @@ use futures_util::{
     stream::{BoxStream, FuturesOrdered, StreamExt},
 };
 
-use crate::{BatchRequest, BatchResponse, Data, Request, Response};
+use crate::{BatchRequest, BatchResponse, Data, Request, Response, request::share_limits};
 
 /// Represents a GraphQL executor
 pub trait Executor: Unpin + Clone + Send + Sync + 'static {
@@ -23,7 +23,7 @@ pub trait Executor: Unpin + Clone + Send + Sync + 'static {
                 BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
                 BatchRequest::Batch(requests) => BatchResponse::Batch(
                     FuturesOrdered::from_iter(
-                        requests.into_iter().map(|request| self.execute(request)),
+                        share_limits(requests).map(|request| self.execute(request)),
                     )
                     .collect()
                     .await,

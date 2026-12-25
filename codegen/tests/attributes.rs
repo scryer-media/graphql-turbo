@@ -254,3 +254,33 @@ fn text_that_cannot_be_borrowed() {
         );
     }
 }
+
+#[test]
+fn only_text_is_borrowed() {
+    let only_text = "Only text can be borrowed from the request: take a `&str`, or the value \
+                     itself. An alias for `str` or `&str` is not recognised.";
+    for ty in [
+        "&[u8]",
+        "&Foo",
+        "&'a [String]",
+        "&(i32, i32)",
+        "&mut str",
+        "&&str",
+    ] {
+        let item = format!("impl A {{ async fn a(&self, b: {ty}) -> i32 {{ 0 }} }}");
+        for kind in [
+            MacroKind::Object,
+            MacroKind::ComplexObject,
+            MacroKind::Subscription,
+        ] {
+            assert_eq!(errors(kind, "", &item), [only_text], "{ty}");
+        }
+    }
+    let item = "impl A { async fn a(&self, b: i32, ctx: &Context<'_>) -> i32 { 0 } }";
+    assert_eq!(
+        errors(MacroKind::Object, "", item),
+        ["The `&Context` must come right after `&self`."]
+    );
+    let item = "impl A { async fn a(&self, _: &Context<'_>, b: &str) -> i32 { 0 } }";
+    assert_eq!(errors(MacroKind::Object, "", item), [""; 0]);
+}

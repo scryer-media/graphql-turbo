@@ -302,7 +302,7 @@ fn miri() -> bool {
             "",
             many,
             ROOT,
-            &["threads_drop_what", "the_thread_that_made", "a_thread_that_ends"],
+            &["threads_drop_what", "the_thread_that_made", "a_thread_that_ends", "on_many_threads"],
         )
 }
 

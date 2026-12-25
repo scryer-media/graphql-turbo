@@ -6,7 +6,7 @@ mod slice;
 mod vec;
 mod vec_deque;
 
-use std::borrow::Cow;
+use std::{borrow::Cow, marker::PhantomData};
 
 use crate::{
     InputType, InputValueError, PathSegment, Value, error::InputErrorParts, registry::Registry,
@@ -39,15 +39,9 @@ fn list_type_info(
 /// stands for a list of one.
 fn parse_list<T: InputType, L: InputType>(
     value: Option<Value>,
-    mut add: impl FnMut(T),
+    add: impl FnMut(T),
 ) -> Result<(), InputValueError<L>> {
-    let mut each = |value| match T::parse(Some(value)) {
-        Ok(item) => {
-            add(item);
-            Ok(())
-        }
-        Err(err) => Err(err.parts.propagated(T::type_name, L::type_name)),
-    };
+    let mut each = Each::<T, L, _>(add, PhantomData);
     match for_each_item(value, L::type_name, &mut each) {
         Ok(()) => Ok(()),
         Err(parts) => Err(InputValueError::from_parts(parts)),
@@ -62,23 +56,46 @@ fn list_value<'a, T: InputType + 'a>(
     items.map(Value::List)
 }
 
+/// Where the items of a list are parsed to.
+///
+/// A trait and not a `dyn FnMut`, for which each type of item would have another
+/// function that calls the closure by value.
+trait Items {
+    fn add(&mut self, value: Value) -> Result<(), Box<InputErrorParts>>;
+}
+
+/// The items go to a function, as items of the list type `L`.
+struct Each<T, L, F>(F, PhantomData<fn(T) -> L>);
+
+impl<T: InputType, L: InputType, F: FnMut(T)> Items for Each<T, L, F> {
+    fn add(&mut self, value: Value) -> Result<(), Box<InputErrorParts>> {
+        match T::parse(Some(value)) {
+            Ok(item) => {
+                self.0(item);
+                Ok(())
+            }
+            Err(err) => Err(err.parts.propagated(T::type_name, L::type_name)),
+        }
+    }
+}
+
 #[inline(never)]
 fn for_each_item(
     value: Option<Value>,
     list_name: fn() -> Cow<'static, str>,
-    parse: &mut dyn FnMut(Value) -> Result<(), Box<InputErrorParts>>,
+    items: &mut dyn Items,
 ) -> Result<(), Box<InputErrorParts>> {
     match value.unwrap_or_default() {
         Value::List(values) => values
             .into_iter()
             .enumerate()
             .try_for_each(|(index, value)| {
-                parse(value).map_err(|mut parts| {
+                items.add(value).map_err(|mut parts| {
                     parts.push_step(PathSegment::Index(index));
                     parts
                 })
             }),
         Value::Null => Err(InputErrorParts::expected_type(list_name, Value::Null)),
-        value => parse(value),
+        value => items.add(value),
     }
 }

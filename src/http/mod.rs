@@ -48,5 +48,5 @@ pub use request_options::{RequestOptions, RequestSource, check_request};
 #[cfg(feature = "resolvers")]
 pub use websocket::{
     ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT,
-    Protocols as WebSocketProtocols, WebSocket, WsMessage,
+    DEFAULT_MAX_OPERATIONS, Protocols as WebSocketProtocols, WebSocket, WsMessage,
 };

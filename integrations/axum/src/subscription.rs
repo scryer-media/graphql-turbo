@@ -21,8 +21,8 @@ use graphql_turbo::{
     AnyExecutor, Data, Executor, Result, Value,
     futures_util::task::{Context, Poll},
     http::{
-        ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, WebSocket as Connection,
-        WebSocketProtocols, WsMessage,
+        ALL_WEBSOCKET_PROTOCOLS, DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS,
+        RequestOptions, WebSocket as Connection, WebSocketProtocols, WsMessage,
     },
     runtime::TokioTimer,
 };
@@ -65,6 +65,9 @@ fn protocol(parts: &Parts) -> Result<GraphQLProtocol, StatusCode> {
 }
 
 /// A GraphQL subscription service.
+///
+/// A message can have [`max_json_size`](RequestOptions::max_json_size) bytes, which
+/// comes from the layer [`GraphQLOptions`](crate::GraphQLOptions).
 #[derive(Clone)]
 pub struct GraphQLSubscription {
     executor: AnyExecutor,
@@ -107,11 +110,17 @@ fn upgrade(
             Err(err) => return Ok(err.into_response()),
         };
 
+        let options = parts.extensions.get::<RequestOptions>();
+        let max_size = options
+            .map_or_else(RequestOptions::default, Clone::clone)
+            .max_json_size;
+
         #[cfg(feature = "tracing")]
         let span = Span::current();
 
         let resp = upgrade
             .protocols(ALL_WEBSOCKET_PROTOCOLS)
+            .max_message_size(max_size)
             .on_upgrade(move |stream| {
                 let task = GraphQLWebSocket::new(stream, executor, protocol).serve();
                 #[cfg(feature = "tracing")]
@@ -127,6 +136,7 @@ pub struct GraphQLWebSocket {
     connection: Connection<Socket>,
     keepalive_timeout: Option<Duration>,
     connection_init_timeout: Option<Duration>,
+    max_operations: usize,
 }
 
 impl GraphQLWebSocket {
@@ -161,6 +171,7 @@ impl GraphQLWebSocket {
             connection: Connection::new(executor, Socket(socket), protocol.0),
             keepalive_timeout: None,
             connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
+            max_operations: DEFAULT_MAX_OPERATIONS,
         }
     }
 
@@ -223,6 +234,17 @@ impl GraphQLWebSocket {
         }
     }
 
+    /// Sets how many operations a connection has at once. The default is
+    /// [`DEFAULT_MAX_OPERATIONS`], and one more is answered with an `error`
+    /// message.
+    #[must_use]
+    pub fn max_operations(self, max: usize) -> Self {
+        Self {
+            max_operations: max,
+            ..self
+        }
+    }
+
     /// Sets how a connection that is no longer used is noticed.
     ///
     /// With the `graphql-transport-ws` protocol the connection is closed if no
@@ -243,7 +265,8 @@ impl GraphQLWebSocket {
             connection: self
                 .connection
                 .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout)
-                .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout),
+                .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout)
+                .max_operations(self.max_operations),
             message: None,
             is_sending: false,
         })

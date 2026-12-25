@@ -73,6 +73,9 @@ Changes made to that work since are listed in the sections below.
 
 ### Compile time
 
+- A list that is read from a request, a `Vec` that a resolver returns and
+  `Context::data_opt` are fewer functions for each type. rustc takes 1.5% fewer
+  instructions for a crate with a large schema.
 - The code generator is a library crate, `graphql-turbo-codegen`, wrapped by
   `graphql-turbo-derive`.
 - `registry::TypeRef::new` takes a `&'static TypeRefKind` instead of a raw
@@ -316,8 +319,12 @@ What a crate that implements the traits of the library itself has to change:
   An argument of a directive or an entity resolver cannot be borrowed.
 - The futures of resolvers no longer take an allocation each. A thread keeps the
   memory of those that are gone for the next ones of about the same size, 4 KiB at
-  most, until it ends. A future that waits long holds nothing but its own memory. A
-  field whose resolver waits takes a third fewer instructions.
+  most, until it ends. A future that waits alone in its object holds nothing but
+  its own memory. A field whose resolver waits takes a third fewer instructions.
+- The memory that the futures of one object share is freed with the last of them.
+  Its size follows what those of earlier objects of the same selection needed, and
+  is never over 4 KiB. A request holds at most that for each object with fields that
+  wait, besides the futures that have memory of their own.
 - The dates and times of `time` and `jiff` that a resolver returns are written
   into the response without a `String` for each, as those of `chrono` are. A
   `jiff::Zoned`, and a `jiff::Span` whose text is longer than 22 bytes, still take
@@ -640,6 +647,19 @@ And with both protocols:
   message. There used to be a response in a `next` or `data` message, and a
   `complete`. The payload is the list of the errors, and the first error with the
   older protocol.
+- The operations of a connection take turns. One that always had a response could
+  be the only one that got any.
+- A connection has at most 1,000 operations at once, and `max_operations` changes
+  this. One more is answered with an `error` message, which has the code
+  `ErrorCode::TooManyOperations`, and the connection stays. There was no limit.
+- The id of an operation has at most 1,024 bytes. The connection is closed for a
+  longer one, which would be in each message of its operation.
+- `ClientMessage::from_bytes` keeps no copy of a payload while it reads it, and
+  leaves out that of a `pong`.
+- A message has at most `max_json_size` bytes, 16 MiB, with `GraphQLSubscription`
+  of both integrations. It was 64 MiB with axum. With actix-web there was no limit
+  for a message in parts, which is now refused with the code 1009, and only 16
+  messages wait while a callback runs.
 - A `complete` of the client is not answered with another one. The older protocol
   still answers `stop`.
 - With the older protocol, `keepalive_timeout` sets how often a `ka` message is
@@ -783,6 +803,9 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- The macros say what is wrong with an argument that is a reference to something
+  other than text, such as `&[u8]`, and with a `&Context` that does not come right
+  after `&self`. Both were errors in the generated code.
 - An error in a field that may be `null` makes that field `null`, and nothing
   else, as the specification has it: also when the resolver itself fails, an
   argument is not accepted, or an extension or a directive returns the error. The
@@ -829,6 +852,9 @@ What a crate that uses the library has to change:
   need a scalar of their own. A `NewType` with a name of its own accepts and
   returns all numbers of the type in it, through the new
   `ScalarType::parse_long` and `check_long`.
+- A schema that a scalar runs while it is parsed has its own `int_width` and limits
+  of `Bytes`, `BigInt` and `BigDecimal`. With `ValidationMode::Fast` and the default
+  ones it had those of the schema whose scalar it was.
 - `SchemaBuilder::int_width`, for static and dynamic schemas, sets how many bits
   an `Int` has: `IntWidth::Bits32`, the default, or `IntWidth::Bits64`. The latter
   accepts and returns all numbers of the Rust type behind an `Int`, up to
@@ -1048,6 +1074,31 @@ follows the specification now:
   schema builders, 1,000,000 by default, is for documents that merge ever new
   combinations of selections. The error has the code
   `ErrorCode::TooManyFieldComparisons` and the `limit`.
+- An operation has at most 250,000 selections with its fragments written out, as
+  have the operations of a batch together, and one with more is refused with the code `ErrorCode::TooManySelections`. How a
+  field is resolved is worked out for each place it is asked for in, so 16 KB of
+  fragments took 118 MiB. `limit_selections` of the schema builders changes it, and
+  `ValidationResult::selections` is the number.
+- The lists `fields`, `interfaces`, `possibleTypes` and `inputFields` of an
+  introspection query are at most 2 deep in each other. They lead from a type back
+  to itself: 110 bytes were answered with 8 MB for an interface of 500 types, and
+  500 times that with each level. A deeper query is refused with the code
+  `ErrorCode::IntrospectionTooDeep`, and `limit_introspection_depth` changes the
+  number.
+- A response has at most 10,000 errors of fields, and so have the requests of a
+  batch together. There was one for each failed field in each item of a list, so
+  10 KB of aliases for a field that fails were answered with 92 MB for 1,000 items.
+  The last error has the code `ErrorCode::TooManyExecutionErrors` if others are
+  left out, and `limit_execution_errors` changes the number.
+- The fields of a request read at most 2,000,000 input values more than it has
+  itself, and so do the requests of a batch together. A variable is copied wherever
+  it is used: 65 KB with one list in 4,000 places took 4.7 GB. A field that needs
+  more has an error with the code `ErrorCode::TooManyInputValues`, and
+  `limit_input_values` of the schema builders changes the number. Text counts for
+  each 64 bytes, and an input object for each 4 fields of its type.
+- What is wrong with an input object is said for its fields in the order in which
+  they are written, then for a field that is missing, and then for one that its type
+  does not have. A type with a lot of fields takes less time for an object with few.
 - The arguments of a document in the cache are only checked again if a variable is
   part of the literal of a scalar.
 - Null for a nullable variable is an error of the field if it does not fit the

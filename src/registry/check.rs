@@ -995,7 +995,7 @@ impl Registry {
         }
         // Each of the others needs another one of them: from the first, that leads to
         // a field that comes back.
-        let mut next = self.types.keys().map(|name| name.as_ref());
+        let mut next = self.types.keys().map(AsRef::as_ref);
         let mut next = next.find(|name| open.contains_key(name));
         let mut seen = HashSet::default();
         while let Some(name) = next.take() {

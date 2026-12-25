@@ -24,12 +24,11 @@ use crate::{
         DocumentCache, DocumentCacheOptions, Passed, Prepared, PreparedOperation,
         selected_operation,
     },
-    error_order::sort_errors,
     executor::DynExecutor,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet},
     http::ResponseFormat,
-    int_width::InputRules,
+    int_width::{InputRules, OwnRules, OwnRulesStream},
     parser::{
         Positioned, parse_query,
         types::{BaseType, ExecutableDocument, OperationType, VariableDefinition},
@@ -39,8 +38,10 @@ use crate::{
         MetaTypeName, Registry, SDLExportOptions, SchemaCoordinate, SchemaCoordinateError,
         SchemaElement, SchemaError,
     },
+    request::share_limits,
     resolver_utils::{Output, Root, resolve_object},
     schema_only::{self, SCHEMA_ONLY},
+    spent::{Answer, Spent, Values},
     subscription::RootSubscription,
     validation::{Input, Limits, ValidationMode, check_rules, is_valid_input_value},
 };
@@ -269,6 +270,61 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// limit)
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.parts.checks.limits.directives = Some(max_directives);
+        self
+    }
+
+    /// Set how many errors of fields a response has at most. (default: 10,000)
+    ///
+    /// A field that fails in each item of a list has an error for each. The fields
+    /// of those that are left out are null as well, and the last error of the
+    /// response has the code
+    /// [`ErrorCode::TooManyExecutionErrors`](crate::ErrorCode::TooManyExecutionErrors)
+    /// then. The requests of a batch count together.
+    #[must_use]
+    pub fn limit_execution_errors(mut self, max_errors: usize) -> Self {
+        self.parts.checks.limits.execution_errors = max_errors;
+        self
+    }
+
+    /// Set how many input values a request may read. (default: 2,000,000)
+    ///
+    /// The value of a variable is read wherever the variable is used, and each
+    /// argument for each object whose field has it, so a request can read a lot more
+    /// than it has. What it has itself does not count towards the limit. Text
+    /// counts for each 64 bytes, and an input object for each 4 fields of its type
+    /// as well. A field whose arguments take more has an error with the code
+    /// [`ErrorCode::TooManyInputValues`](crate::ErrorCode::TooManyInputValues), and
+    /// the request is refused if its validation does. The requests of a batch
+    /// count together.
+    #[must_use]
+    pub fn limit_input_values(mut self, max_values: usize) -> Self {
+        self.parts.checks.limits.input_values = max_values;
+        self
+    }
+
+    /// Set how many selections an operation may have with its fragments written
+    /// out. (default: 250,000)
+    ///
+    /// A fragment counts each time it is spread, so a short query can have a lot
+    /// of them. One with more is refused with the code
+    /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections). The
+    /// requests of a batch count together.
+    #[must_use]
+    pub fn limit_selections(mut self, max_selections: usize) -> Self {
+        self.parts.checks.limits.selections = max_selections;
+        self
+    }
+
+    /// Set how many lists of an introspection query may be in each other.
+    /// (default: 2)
+    ///
+    /// The fields `fields`, `interfaces`, `possibleTypes` and `inputFields` lead
+    /// from a type to others and back, and multiply the types with each level. The
+    /// queries of tools need one. More than this is refused with the code
+    /// [`ErrorCode::IntrospectionTooDeep`](crate::ErrorCode::IntrospectionTooDeep).
+    #[must_use]
+    pub fn limit_introspection_depth(mut self, max_depth: usize) -> Self {
+        self.parts.checks.limits.introspection_depth = max_depth;
         self
     }
 
@@ -967,9 +1023,7 @@ impl SchemaInner {
         }
         .http_headers(env.take_http_headers());
 
-        resp.errors
-            .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
-        sort_errors(&mut resp.errors, &env.prepared);
+        env.finish(&mut resp);
         resp
     }
 
@@ -980,9 +1034,15 @@ impl SchemaInner {
         let format = request.response_format;
         Box::pin(async move {
             let response = if self.extensions.is_empty() {
-                self.answer(None, &mut request).await
+                OwnRules {
+                    future: self.answer(None, &mut request),
+                }
+                .await
             } else {
-                self.answer_with_hooks(&mut request).await
+                OwnRules {
+                    future: self.answer_with_hooks(&mut request),
+                }
+                .await
             };
             complete(response, format, self.error_mapper.as_ref())
         })
@@ -1039,7 +1099,7 @@ impl SchemaInner {
                 BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
                 BatchRequest::Batch(requests) => BatchResponse::Batch(
                     FuturesOrdered::from_iter(
-                        requests.into_iter().map(|request| self.execute(request)),
+                        share_limits(requests).map(|request| self.execute(request)),
                     )
                     .collect()
                     .await,
@@ -1058,8 +1118,7 @@ impl SchemaInner {
         let extensions = self.create_extensions(session_data);
 
         let stream = self.clone().responses(extensions.clone(), request);
-        extensions
-            .subscribe(stream)
+        OwnRulesStream(extensions.subscribe(stream))
             .map(move |response| complete(response, format, self.error_mapper.as_ref()))
             .boxed()
     }
@@ -1201,6 +1260,7 @@ fn check_variables(
     document: &ExecutableDocument,
     definitions: &[Positioned<VariableDefinition>],
     variables: &Variables,
+    values: Values<'_>,
 ) -> ServerResult<()> {
     for definition in definitions {
         let VariableDefinition {
@@ -1254,7 +1314,7 @@ fn check_variables(
                     segment: QueryPathSegment::Name(name),
                 };
                 let input = Input::Variable(value);
-                match is_valid_input_value(registry, None, ty, input, root) {
+                match is_valid_input_value(registry, None, values, ty, input, root) {
                     Some(mut invalid) => {
                         if registry.is_secret_variable(document, name) {
                             invalid.hide_value();
@@ -1266,6 +1326,7 @@ fn check_variables(
                             invalid.extensions,
                         )
                     }
+                    None if values.is_used_up() => return Err(values.error(Some(definition.pos))),
                     None => continue,
                 }
             }
@@ -1277,6 +1338,17 @@ fn check_variables(
         return Err(err);
     }
     Ok(())
+}
+
+impl Request {
+    /// Has a step count the input values it reads, with those of the batch if the
+    /// request is in one.
+    fn count_values<T>(&self, checks: &Checks, step: impl FnOnce(Values<'_>) -> T) -> T {
+        let own = Spent::default();
+        let spent = self.batch.as_deref().unwrap_or(&own);
+        spent.add_own_values(self.query_bytes, &self.variables);
+        step(Values::new(spent, checks.limits.input_values))
+    }
 }
 
 /// Calls a function that is not needed again. If it were called where it is, an
@@ -1301,8 +1373,14 @@ pub(crate) fn prepare_request<'a>(
         if !extensions.is_empty() {
             extensions.prepare_request(request).await?;
         }
-        let documents = checks.documents.as_ref();
-        let origin = match checks.persisted.origin(request, documents, &extensions) {
+        // Later the cache may have the text.
+        request.query_bytes = u32::try_from(request.query.len()).unwrap_or(u32::MAX);
+        let origin = match checks.persisted.origin(
+            request,
+            // Taken again below, as it would stay in the future otherwise.
+            checks.documents.as_ref(),
+            &extensions,
+        ) {
             Lookup::Done(origin) => origin,
             #[cfg(feature = "persisted-queries")]
             Lookup::Store(origin) => origin.await,
@@ -1319,7 +1397,10 @@ pub(crate) fn prepare_request<'a>(
         extensions.attach_query_data(SharedData::from(std::mem::take(&mut request.data)));
 
         // A document that is there already says nothing about the query text.
-        let documents = documents.filter(|_| request.parsed_query.is_none());
+        let documents = checks
+            .documents
+            .as_ref()
+            .filter(|_| request.parsed_query.is_none());
         let known = match &origin {
             Origin::Text => documents.and_then(|documents| documents.get(&request.query)),
             #[cfg(feature = "persisted-queries")]
@@ -1362,22 +1443,29 @@ pub(crate) fn prepare_request<'a>(
             let operation = selected_operation(&document, request.operation_name.as_deref());
             let definitions =
                 operation.map_or(&[][..], |operation| &operation.node.variable_definitions);
-            check_variables(registry, &document, definitions, &request.variables).map_err(Box::new)
+            request
+                .count_values(checks, |values| {
+                    check_variables(registry, &document, definitions, &request.variables, values)
+                })
+                .map_err(Box::new)
         });
 
         // check rules
         // What to look for in the variables of one that passed.
         let mut passed = None;
         let validate = || {
-            let result = check_rules(
-                registry,
-                &document,
-                // Wrong ones say nothing about the document, whose errors go first.
-                variables_checked.is_ok().then_some(&request.variables),
-                request.operation_name.as_deref(),
-                checks,
-                known.as_deref(),
-            );
+            let result = request.count_values(checks, |values| {
+                check_rules(
+                    registry,
+                    &document,
+                    // Wrong ones say nothing about the document, whose errors go first.
+                    variables_checked.is_ok().then_some(&request.variables),
+                    request.operation_name.as_deref(),
+                    checks,
+                    known.as_deref(),
+                    values,
+                )
+            });
             passed = result.as_ref().ok().map(|checked| checked.misfits);
             if passed.is_some()
                 && let Err(err) = &variables_checked
@@ -1386,12 +1474,15 @@ pub(crate) fn prepare_request<'a>(
             }
             result.map(|checked| checked.costs)
         };
-        let cache_control = if extensions.is_empty() {
+        let costs = if extensions.is_empty() {
             call(validate)
         } else {
             extensions.validation(validate).await
-        }?
-        .cache_control;
+        }?;
+        if let Some(batch) = &request.batch {
+            batch.add_selections(costs.selections, checks.limits.selections)?;
+        }
+        let cache_control = costs.cache_control;
         let mut keep = None;
         let known = if known.is_none()
             && let Some(documents) = documents
@@ -1432,6 +1523,9 @@ pub(crate) fn prepare_request<'a>(
             return Err(Refusal::NeedsPost);
         }
 
+        let answer = Answer::default();
+        let spent = request.batch.as_deref().unwrap_or(&answer.spent);
+        spent.add_own_values(request.query_bytes, &request.variables);
         let env = QueryEnvInner {
             extensions,
             variables: std::mem::take(&mut request.variables),
@@ -1439,7 +1533,10 @@ pub(crate) fn prepare_request<'a>(
             uploads: std::mem::take(&mut request.uploads),
             http_headers: Default::default(),
             introspection_mode: request.introspection_mode,
-            errors: Default::default(),
+            max_errors: checks.limits.execution_errors,
+            max_values: checks.limits.input_values,
+            answer,
+            batch: request.batch.take(),
         };
         Ok((QueryEnv::new(env), cache_control))
     }

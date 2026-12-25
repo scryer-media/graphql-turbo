@@ -5,7 +5,6 @@ description = "A GraphQL server library implemented in Rust"
 documentation = "https://docs.rs/graphql-turbo/"
 edition = "2024"
 rust-version = "1.97.0"
-homepage = "https://github.com/scryer-media/graphql-turbo"
 keywords = ["futures", "async", "graphql"]
 license = "MIT OR Apache-2.0"
 name = "graphql-turbo"

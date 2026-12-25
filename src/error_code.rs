@@ -129,6 +129,22 @@ error_codes! {
     /// The selection sets are nested deeper than `limit_recursive_depth`
     /// allows. The extensions have the `limit`.
     RecursionLimitExceeded = "RECURSION_LIMIT_EXCEEDED",
+    /// An operation has more selections, with its fragments written out, than
+    /// `limit_selections` allows. The extensions have the `limit`.
+    TooManySelections = "TOO_MANY_SELECTIONS",
+    /// The lists of an introspection query are nested deeper than
+    /// `limit_introspection_depth` allows. The extensions have the `limit`.
+    IntrospectionTooDeep = "INTROSPECTION_TOO_DEEP",
+    /// More fields of a response have an error than `limit_execution_errors` allows.
+    /// This is the last error, and the others are left out. The extensions have the
+    /// `limit`.
+    TooManyExecutionErrors = "TOO_MANY_EXECUTION_ERRORS",
+    /// The arguments of a request take more values than `limit_input_values`
+    /// allows. The extensions have the `limit`.
+    TooManyInputValues = "TOO_MANY_INPUT_VALUES",
+    /// A client opens more operations over one connection than `max_operations` of
+    /// a WebSocket allows. The extensions have the `limit`.
+    TooManyOperations = "TOO_MANY_OPERATIONS",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.
     AliasLimitExceeded = "ALIAS_LIMIT_EXCEEDED",
@@ -251,6 +267,11 @@ impl ErrorCode {
             | Self::QueryTooDeep
             | Self::QueryTooComplex
             | Self::RecursionLimitExceeded
+            | Self::TooManySelections
+            | Self::IntrospectionTooDeep
+            | Self::TooManyExecutionErrors
+            | Self::TooManyInputValues
+            | Self::TooManyOperations
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded
             | Self::BatchTooLarge

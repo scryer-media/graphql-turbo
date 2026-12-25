@@ -293,6 +293,7 @@ mod request;
 mod response;
 mod schema;
 mod schema_only;
+mod spent;
 mod subscription;
 mod validation;
 

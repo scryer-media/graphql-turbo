@@ -521,6 +521,21 @@ pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> Tok
     }
 }
 
+fn is_context(reference: &TypeReference) -> bool {
+    let mut ty = &*reference.elem;
+    while let Type::Group(group) = ty {
+        ty = &group.elem;
+    }
+    match ty {
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|it| it.ident == "Context"),
+        _ => false,
+    }
+}
+
 pub fn extract_input_args(
     crate_name: &syn::Path,
     method: &mut ImplItemFn,
@@ -560,19 +575,23 @@ pub fn extract_input_args(
             };
             Text::check(ty)?;
             match (&*pat.pat, ty) {
-                (Pat::Ident(arg_ident), Type::Reference(TypeReference { elem, .. })) => {
-                    if let Type::Path(path) = elem.as_ref() {
-                        if idx != 1 || path.path.segments.last().unwrap().ident != "Context" {
-                            args.push((
-                                arg_ident.clone(),
-                                pat.ty.as_ref().clone(),
-                                parse_graphql_attrs(&pat.attrs)?.unwrap_or_default(),
-                            ));
-                            remove_graphql_attrs(&mut pat.attrs);
-                        } else {
-                            create_ctx = false;
-                        }
+                (_, Type::Reference(reference)) if is_context(reference) => {
+                    if idx != 1 {
+                        return Err(Error::new_spanned(
+                            ty,
+                            "The `&Context` must come right after `&self`.",
+                        )
+                        .into());
                     }
+                    create_ctx = false;
+                }
+                (_, Type::Reference(_)) if Text::of(ty).is_none() => {
+                    return Err(Error::new_spanned(
+                        ty,
+                        "Only text can be borrowed from the request: take a `&str`, or the value itself. \
+                         An alias for `str` or `&str` is not recognised.",
+                    )
+                    .into());
                 }
                 (Pat::Ident(arg_ident), ty) => {
                     args.push((

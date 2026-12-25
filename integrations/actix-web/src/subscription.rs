@@ -10,12 +10,18 @@ use actix_web::{Error, HttpRequest, HttpResponse, web, web::Bytes};
 use futures_util::{Stream, StreamExt};
 use graphql_turbo::{
     AnyExecutor, Data, Executor, Result, Value,
-    http::{DEFAULT_CONNECTION_INIT_TIMEOUT, WebSocket, WebSocketProtocols, WsMessage},
+    http::{
+        DEFAULT_CONNECTION_INIT_TIMEOUT, DEFAULT_MAX_OPERATIONS, WebSocket, WebSocketProtocols,
+        WsMessage,
+    },
     runtime::TokioTimer,
 };
 use tokio::sync::mpsc;
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+/// How many messages of a client wait while a callback of the connection runs.
+/// Nothing more is read then.
+const MAX_WAITING: usize = 16;
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
@@ -36,6 +42,7 @@ pub struct GraphQLSubscription {
     callbacks: Vec<SetCallback>,
     keepalive_timeout: Option<Duration>,
     connection_init_timeout: Option<Duration>,
+    max_operations: usize,
 }
 
 /// Gives a callback to the connection, which is there once `start` has found the
@@ -43,7 +50,7 @@ pub struct GraphQLSubscription {
 type SetCallback = Box<dyn FnOnce(WebSocket<Received>) -> WebSocket<Received> + Send>;
 
 /// The messages of the client.
-struct Received(mpsc::UnboundedReceiver<Bytes>);
+struct Received(mpsc::Receiver<Bytes>);
 
 impl Stream for Received {
     type Item = Bytes;
@@ -62,6 +69,7 @@ impl GraphQLSubscription {
             callbacks: Vec::new(),
             keepalive_timeout: None,
             connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
+            max_operations: DEFAULT_MAX_OPERATIONS,
         }
     }
 
@@ -120,6 +128,17 @@ impl GraphQLSubscription {
         }
     }
 
+    /// Sets how many operations a connection has at once. The default is
+    /// [`DEFAULT_MAX_OPERATIONS`], and one more is answered with an `error`
+    /// message.
+    #[must_use]
+    pub fn max_operations(self, max: usize) -> Self {
+        Self {
+            max_operations: max,
+            ..self
+        }
+    }
+
     /// Sets how a connection that is no longer used is noticed.
     ///
     /// With the `graphql-transport-ws` protocol the connection is closed if no
@@ -135,13 +154,18 @@ impl GraphQLSubscription {
     }
 
     /// Start the WebSocket subscription handler.
+    ///
+    /// A message that comes in parts can have
+    /// [`max_json_size`](graphql_turbo::http::RequestOptions::max_json_size) bytes,
+    /// as set in the `app_data`.
     pub fn start(self, request: &HttpRequest, stream: web::Payload) -> Result<HttpResponse, Error> {
         let protocol = protocol(request)?;
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(MAX_WAITING);
         let connection = WebSocket::new(self.executor, Received(rx), protocol)
             .connection_data(self.data)
             .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout)
-            .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout);
+            .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout)
+            .max_operations(self.max_operations);
         let connection = self
             .callbacks
             .into_iter()
@@ -169,9 +193,10 @@ fn serve(
     request: &HttpRequest,
     stream: web::Payload,
     protocol: WebSocketProtocols,
-    tx: mpsc::UnboundedSender<Bytes>,
+    tx: mpsc::Sender<Bytes>,
     mut gql_stream: WebSocket<Received>,
 ) -> Result<HttpResponse, Error> {
+    let max_message_size = crate::request::options(request).max_json_size;
     let (mut response, mut session, msg_stream) = actix_ws::handle(request, stream)?;
 
     // Echo back the negotiated subprotocol so clients can verify it.
@@ -192,7 +217,7 @@ fn serve(
 
         loop {
             tokio::select! {
-                ws_msg = msg_stream.next() => {
+                ws_msg = msg_stream.next(), if tx.capacity() > 0 => {
                     match ws_msg {
                         Some(Ok(actix_ws::Message::Ping(bytes))) => {
                             last_heartbeat = Instant::now();
@@ -204,16 +229,24 @@ fn serve(
                             last_heartbeat = Instant::now();
                         }
                         Some(Ok(actix_ws::Message::Text(text))) => {
-                            if tx.send(text.into_bytes()).is_err() {
+                            if tx.try_send(text.into_bytes()).is_err() {
                                 break;
                             }
                         }
                         Some(Ok(actix_ws::Message::Binary(bytes))) => {
-                            if tx.send(bytes).is_err() {
+                            if tx.try_send(bytes).is_err() {
                                 break;
                             }
                         }
                         Some(Ok(actix_ws::Message::Continuation(item))) => {
+                            let (actix_ws::Item::FirstText(bytes)
+                            | actix_ws::Item::FirstBinary(bytes)
+                            | actix_ws::Item::Continue(bytes)
+                            | actix_ws::Item::Last(bytes)) = &item;
+                            if continuation.len() + bytes.len() > max_message_size {
+                                let _ = session.close(Some(too_large())).await;
+                                break;
+                            }
                             match item {
                                 actix_ws::Item::FirstText(bytes)
                                 | actix_ws::Item::FirstBinary(bytes) => {
@@ -225,7 +258,7 @@ fn serve(
                                 actix_ws::Item::Last(bytes) => {
                                     continuation.extend_from_slice(&bytes);
                                     let message = std::mem::take(&mut continuation);
-                                    if tx.send(message.into()).is_err() {
+                                    if tx.try_send(message.into()).is_err() {
                                         break;
                                     }
                                 }
@@ -256,6 +289,10 @@ fn serve(
                     }
                 }
                 _ = heartbeat.tick() => {
+                    // What the client answered is not read yet.
+                    if tx.capacity() == 0 {
+                        last_heartbeat = Instant::now();
+                    }
                     if Instant::now().duration_since(last_heartbeat) > CLIENT_TIMEOUT {
                         break;
                     }
@@ -268,4 +305,11 @@ fn serve(
     });
 
     Ok(response)
+}
+
+fn too_large() -> actix_ws::CloseReason {
+    actix_ws::CloseReason {
+        code: actix_ws::CloseCode::Size,
+        description: Some("The message is too large".to_string()),
+    }
 }
