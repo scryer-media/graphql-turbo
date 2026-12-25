@@ -1,6 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Attribute, Error, ImplItem, ItemImpl, Type};
+use syn::{Attribute, Error, ImplItem, ItemImpl, Type, ext::IdentExt};
 
 use crate::{
     Mode,
@@ -112,13 +112,47 @@ pub fn generate(
                         });
                         key_names.push(name.clone());
                     }
+                    let ident = &ident.ident;
+                    let mutable = arg.process_with.is_some().then(|| quote!(mut));
+                    let process = arg
+                        .process_with
+                        .as_ref()
+                        .map(|process| quote!(#process(&mut #ident);));
+                    let validators = arg.validator.clone().unwrap_or_default().create_validators(
+                        &crate_name,
+                        quote!(&#ident),
+                        &|check| {
+                            quote! {
+                                if let ::std::result::Result::Err(err) = #check {
+                                    return ::std::option::Option::Some(
+                                        #crate_name::resolver_utils::Call::fail(
+                                            err.into_server_error(ctx.item.pos),
+                                        ),
+                                    );
+                                }
+                            }
+                        },
+                    );
+                    if let Some(pattern) = crate::validators::pattern(&arg.validator) {
+                        let method = method.sig.ident.unraw().to_string();
+                        create_entity_types.push(quote! {
+                            registry.check_entity_pattern(
+                                &<#entity_type as #crate_name::OutputType>::type_name(),
+                                #method,
+                                #name,
+                                #pattern,
+                            );
+                        });
+                    }
                     getters.push(quote! {
-                        let #ident: #ty = match #crate_name::resolver_utils::entity_param(params, #name, ctx) {
+                        let #mutable #ident: #ty = match #crate_name::resolver_utils::entity_param(params, #name, ctx) {
                             ::std::result::Result::Ok(value) => value,
                             ::std::result::Result::Err(err) => {
                                 return ::std::option::Option::Some(#crate_name::resolver_utils::Call::fail(err));
                             }
                         };
+                        #process
+                        #validators
                     });
                     use_keys.push(ident);
                 }

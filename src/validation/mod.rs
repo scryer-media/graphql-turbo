@@ -11,6 +11,7 @@ mod visitor;
 
 pub(crate) use costs::Limits;
 pub(crate) use rules::MAX_COMPARISONS;
+pub(crate) use usage::{DefinitionIndex, Variables as Definitions};
 pub(crate) use utils::{Input, invalid_default, is_valid_input_value};
 pub(crate) use visitor::Misfits;
 pub use visitor::VisitorContext;

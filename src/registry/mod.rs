@@ -1902,6 +1902,25 @@ impl Registry {
         self.add_keys(ty, keys);
     }
 
+    /// Checks the pattern of an argument that is not in the schema: that of a
+    /// resolver for an entity.
+    #[doc(hidden)]
+    pub fn check_entity_pattern(&mut self, ty: &str, method: &str, name: &str, pattern: &str) {
+        #[cfg(feature = "regex")]
+        if self.error.is_none()
+            && let Err(error) = crate::validators::compile(pattern)
+        {
+            self.error = Some(SchemaError::InvalidPattern {
+                at: format!("{ty}: {method}({name}:)"),
+                pattern: pattern.to_owned(),
+                error,
+            });
+        }
+        // The macro names `Pattern` as well, which is not there either.
+        #[cfg(not(feature = "regex"))]
+        let _ = (ty, method, name, pattern);
+    }
+
     /// `within` holds the input objects around the key, so that one that
     /// contains itself ends.
     fn write_key<'a>(

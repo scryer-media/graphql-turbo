@@ -1,6 +1,5 @@
-use time::{Date, format_description::FormatItem, macros::format_description};
+use time::Date;
 
-use super::text_view;
 use crate::{
     DateError, InputValueResult, ScalarType, Value,
     resolver_utils::{Returned, View},
@@ -9,8 +8,6 @@ use crate::{
         native::{native_scalar, parse_as},
     },
 };
-
-const DATE_FORMAT: &[FormatItem<'_>] = format_description!("[year]-[month]-[day]");
 
 impl TryFrom<Date> for crate::Date {
     type Error = DateError;
@@ -33,11 +30,11 @@ impl TryFrom<crate::Date> for Date {
     }
 }
 
-/// The date itself, or its text if it has a year of more than four digits.
+/// The date itself, or an error if it has no year of four digits.
 fn view(date: Date) -> View<'static> {
-    match date.try_into() {
+    match crate::Date::try_from(date) {
         Ok(date) => View::short(ShortScalar::Date(date)),
-        Err(_) => text_view(date.format(&DATE_FORMAT)),
+        Err(err) => View::error(crate::Error::from(err)),
     }
 }
 
@@ -49,11 +46,11 @@ impl ScalarType for Date {
     }
 
     fn to_value(&self) -> Value {
-        self.format(&DATE_FORMAT).map_or(Value::Null, Value::String)
+        self.try_to_value(None).unwrap_or_default()
     }
 
     fn try_to_value(&self, _name: Option<&str>) -> crate::Result<Value> {
-        Ok(Value::String(self.format(&DATE_FORMAT)?))
+        Ok(crate::Date::try_from(*self)?.into())
     }
 
     fn scalar_view(&self) -> View<'_> {

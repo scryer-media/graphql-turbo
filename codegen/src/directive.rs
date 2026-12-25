@@ -87,8 +87,14 @@ pub fn generate(
             }
             None => quote! { ::std::option::Option::None },
         };
+        let mutable = marks.process_with.is_some().then(|| quote!(mut));
+        let process = marks
+            .process_with
+            .as_ref()
+            .map(|process| quote!(#process(&mut #arg_ident);));
         get_params.push(quote! {
-            let (__pos, #arg_ident) = ctx.param_value::<#arg_ty>(#name, #default)?;
+            let (__pos, #mutable #arg_ident) = ctx.param_value::<#arg_ty>(#name, #default)?;
+            #process
             #validators
         });
 
