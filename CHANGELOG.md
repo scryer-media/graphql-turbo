@@ -209,6 +209,11 @@ What a crate that implements the traits of the library itself has to change:
   answer 415. `Upload` is there without them, so a schema that uses it compiles
   and every upload is refused, with a message that names the feature.
 - The macros of `futures-util` are not built.
+- The feature `tracing` is built without `tracing-futures`, `futures`, `pin-project`
+  and the macros of `tracing`. The spans have the same names, and a future is now
+  also dropped in its span. A crate that uses `#[tracing::instrument]` has to
+  activate the feature `attributes` of `tracing` itself, unless it uses the default
+  features of `tracing`.
 - `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
   dependencies of the library any more. A few lines of code took their place.
 - The hooks of `Extension` and `CustomDirective` are plain functions that return

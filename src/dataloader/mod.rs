@@ -83,12 +83,28 @@ use futures_util::{
 };
 use rustc_hash::FxBuildHasher;
 #[cfg(feature = "tracing")]
-use tracing::{Instrument, info_span, instrument};
+use tracing::{Instrument, info_span};
 
 use crate::{
     hash::{self, HashState},
     runtime::Timer,
 };
+
+/// Runs the body of an `async fn` in a span. It is the body as it is without the
+/// feature `tracing`.
+#[cfg(feature = "tracing")]
+macro_rules! in_span {
+    ($name:literal, $body:block) => {
+        async move $body.instrument(info_span!($name)).await
+    };
+}
+
+#[cfg(not(feature = "tracing"))]
+macro_rules! in_span {
+    ($name:literal, $body:block) => {
+        $body
+    };
+}
 
 // Every key type of every loader gets its own copy of any code that is generic
 // over it, and a large schema has hundreds. So the keys, the cache and the
@@ -818,22 +834,22 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     }
 
     /// Use this `DataLoader` load a data.
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
     pub async fn load_one<K>(&self, key: K) -> Result<Option<T::Value>, LoadError<T::Error>>
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        let answer = match self.submit_one(&key) {
-            Ok(cached) => return Ok(Some(cached)),
-            Err(answer) => answer,
-        };
-        let mut state = answer.wait().await;
-        Ok(state.values()?.take(&key))
+        in_span!("load_one", {
+            let answer = match self.submit_one(&key) {
+                Ok(cached) => return Ok(Some(cached)),
+                Err(answer) => answer,
+            };
+            let mut state = answer.wait().await;
+            Ok(state.values()?.take(&key))
+        })
     }
 
     /// Use this `DataLoader` to load some data.
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
     pub async fn load_many<K, I>(
         &self,
         keys: I,
@@ -843,20 +859,21 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         I: IntoIterator<Item = K>,
         T: Loader<K>,
     {
-        let submitted = self.submit(keys.into_iter().collect()).values().await?;
-        Ok(submitted
-            .keys
-            .into_iter()
-            .zip(submitted.found)
-            .filter_map(|(key, value)| Some((key, value?)))
-            .collect())
+        in_span!("load_many", {
+            let submitted = self.submit(keys.into_iter().collect()).values().await?;
+            Ok(submitted
+                .keys
+                .into_iter()
+                .zip(submitted.found)
+                .filter_map(|(key, value)| Some((key, value?)))
+                .collect())
+        })
     }
 
     /// Use this `DataLoader` to load one value for each key, in the order of
     /// the keys, and `None` for those that are `None` or have no value.
     ///
     /// This is what a `#[graphql(batch)]` resolver returns.
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
     pub async fn load_each<K, I>(
         &self,
         keys: I,
@@ -866,16 +883,18 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         I: IntoIterator<Item = Option<K>>,
         T: Loader<K>,
     {
-        let mut some = Vec::new();
-        let asked: Vec<bool> = keys
-            .into_iter()
-            .map(|key| key.map(|key| some.push(key)).is_some())
-            .collect();
-        let mut values = self.submit(some).values().await?.found.into_iter();
-        Ok(asked
-            .into_iter()
-            .map(|asked| if asked { values.next()? } else { None })
-            .collect())
+        in_span!("load_each", {
+            let mut some = Vec::new();
+            let asked: Vec<bool> = keys
+                .into_iter()
+                .map(|key| key.map(|key| some.push(key)).is_some())
+                .collect();
+            let mut values = self.submit(some).values().await?.found.into_iter();
+            Ok(asked
+                .into_iter()
+                .map(|asked| if asked { values.next()? } else { None })
+                .collect())
+        })
     }
 
     /// The value of a key if the cache has it, or else what waits for it.
@@ -924,43 +943,46 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     ///
     /// **NOTE: If the cache type is [NoCache], this function will not take
     /// effect. **
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
     pub async fn feed_many<K, I>(&self, values: I)
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         I: IntoIterator<Item = (K, T::Value)>,
         T: Loader<K>,
     {
-        self.with_cache_of::<K>(|cache| {
-            for (key, value) in values {
-                cache.insert(Cow::Owned(key), Cow::Owned(value));
-            }
-        });
+        in_span!("feed_many", {
+            self.with_cache_of::<K>(|cache| {
+                for (key, value) in values {
+                    cache.insert(Cow::Owned(key), Cow::Owned(value));
+                }
+            });
+        })
     }
 
     /// Feed some data into the cache.
     ///
     /// **NOTE: If the cache type is [NoCache], this function will not take
     /// effect. **
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
     pub async fn feed_one<K>(&self, key: K, value: T::Value)
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
-        self.with_cache_of::<K>(|cache| cache.insert(Cow::Owned(key), Cow::Owned(value)));
+        in_span!("feed_one", {
+            self.with_cache_of::<K>(|cache| cache.insert(Cow::Owned(key), Cow::Owned(value)));
+        })
     }
 
     /// Clear a specific entry from the cache.
     ///
     /// **NOTE: if the cache type is [NoCache], this function will not take
     /// effect. **
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
     pub fn clear_one<K>(&self, key: &K)
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
+        #[cfg(feature = "tracing")]
+        let _in_span = info_span!("clear_one").entered();
         self.with_cache_of::<K>(|cache| cache.remove(key));
     }
 
@@ -968,12 +990,13 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
     ///
     /// **NOTE: If the cache type is [NoCache], this function will not take
     /// effect. **
-    #[cfg_attr(feature = "tracing", instrument(skip_all))]
     pub fn clear<K>(&self)
     where
         K: Send + Sync + Hash + Eq + Clone + 'static,
         T: Loader<K>,
     {
+        #[cfg(feature = "tracing")]
+        let _in_span = info_span!("clear").entered();
         self.with_cache_of::<K>(|cache| cache.clear());
     }
 
