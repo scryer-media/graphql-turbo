@@ -46,6 +46,15 @@ impl Key {
         }
     }
 
+    /// The JSON, with the comma first.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        match &self.0 {
+            Text::Short { len, text } => text.get(..usize::from(*len)).unwrap_or(text),
+            Text::Long(json) => json,
+        }
+    }
+
     /// Appends the JSON. The first field of an object has the brace that opens
     /// the object in place of the comma.
     #[cfg(feature = "json")]
