@@ -70,11 +70,15 @@ impl<'a> Visitor<'a> for NoUnusedVariables<'a> {
                         vec![*pos],
                         format!(
                             r#"Variable "${}" is not used by operation "{}""#,
-                            var, op_name
+                            crate::echo(var),
+                            crate::echo(op_name)
                         ),
                     );
                 } else {
-                    ctx.report_error(vec![*pos], format!(r#"Variable "${}" is not used"#, var));
+                    ctx.report_error(
+                        vec![*pos],
+                        format!(r#"Variable "${}" is not used"#, crate::echo(var)),
+                    );
                 }
             }
         }

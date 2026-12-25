@@ -35,7 +35,7 @@ impl<'a> Visitor<'a> for PossibleFragmentSpreads<'a> {
                             vec![fragment_spread.pos],
                             format!(
                                 "Fragment \"{}\" cannot be spread here as objects of type \"{}\" can never be of type \"{}\"",
-                                fragment_spread.node.fragment_name.node, current_type.name(), fragment_type
+                                crate::echo(&fragment_spread.node.fragment_name.node), current_type.name(), fragment_type
                             ),
                         );
         }

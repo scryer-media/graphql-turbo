@@ -219,6 +219,44 @@ async fn persisted_queries_have_these_messages() {
     }
 }
 
+/// The client chose these names, and a message goes to logs and back to it.
+#[tokio::test]
+async fn messages_have_only_the_start_of_a_name() {
+    let schema = build().finish();
+    let long = "n".repeat(100_000);
+    for (query, variables) in [
+        (format!("{{ {long} }}"), json!({})),
+        (format!("{{ value({long}: 1) }}"), json!({})),
+        (format!("{{ value(n: {long}) }}"), json!({})),
+        (format!("{{ value(n: ${long}) }}"), json!({})),
+        (format!("{{ value @{long} }}"), json!({})),
+        (format!("{{ ...{long} }}"), json!({})),
+        (format!("{{ ... on {long} {{ value }} }}"), json!({})),
+        (format!("query(${long}: Int) {{ value }}"), json!({})),
+        (format!("query($n: {long}) {{ value(n: $n) }}"), json!({})),
+        (
+            format!("query(${long}: Int) {{ value(n: ${long}) }}"),
+            json!({ (long.clone()): "a" }),
+        ),
+        (
+            "query($n: Int) { value(n: $n) }".to_string(),
+            json!({ "n": long }),
+        ),
+    ] {
+        let request = Request::new(query.clone()).variables(Variables::from_json(variables));
+        let response = schema.execute(request).await;
+        assert!(!response.errors.is_empty(), "{:.40}", query);
+        for err in &response.errors {
+            assert!(err.message.len() < 1000, "{:.40}", query);
+        }
+    }
+
+    // It cannot end the line of a log.
+    let request = Request::new("{ value }").operation_name("a\nb\u{1b}[2J");
+    let message = &schema.execute(request).await.errors[0].message;
+    assert!(message.contains("a\\u{a}b\\u{1b}[2J"), "{message}");
+}
+
 #[tokio::test]
 async fn errors_of_a_resolver_keep_what_they_have() {
     let schema = build().finish();

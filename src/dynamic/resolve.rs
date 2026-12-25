@@ -434,7 +434,7 @@ pub(super) fn collect_fields(
                                     ErrorCode::ValidationFailed,
                                     format!(
                                         "Unknown fragment \"{}\".",
-                                        spread.node.fragment_name.node
+                                        crate::echo(&spread.node.fragment_name.node)
                                     ),
                                     Some(spread.pos),
                                 )

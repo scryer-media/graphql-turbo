@@ -175,6 +175,7 @@ pub mod assertions;
 mod base;
 mod custom_directive;
 mod document_cache;
+mod echo;
 mod error;
 mod error_code;
 mod executor;
@@ -214,6 +215,7 @@ pub use base::{
 pub use context::ContextSelectionSet;
 pub use context::*;
 pub use custom_directive::{CustomDirective, CustomDirectiveFactory, TypeDirective};
+pub(crate) use echo::echo;
 #[cfg(feature = "multipart")]
 #[cfg_attr(docsrs, doc(cfg(feature = "multipart")))]
 pub use error::MultipartError;

@@ -77,7 +77,7 @@ impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
                         vec![name.pos],
                         format!(
                             "Unknown argument \"{}\" on field \"{}\" of type \"{}\".{}",
-                            name,
+                            crate::echo(name),
                             field_name,
                             type_name,
                             if ctx.registry.enable_suggestions {
@@ -93,7 +93,7 @@ impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
                         vec![name.pos],
                         format!(
                             "Unknown argument \"{}\" on directive \"{}\".{}",
-                            name,
+                            crate::echo(name),
                             directive_name,
                             self.get_suggestion(name.node.as_str())
                         ),

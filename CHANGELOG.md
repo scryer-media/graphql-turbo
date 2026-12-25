@@ -199,6 +199,9 @@ Changes made to that work since are listed in the sections below.
   they ask the client to send the query. Any other request that is refused has
   `Cache-Control: no-store`. `Response::cache_control_header` and
   `BatchResponse::cache_control_header` have the value.
+- A name or a value from the request has at most 64 characters in the message of
+  an error, and the path to a value at most 256, and control characters in it are
+  escaped. The extensions have the `variable` and the `path` in full.
 - A client that accepts neither type is refused with status 406, before anything
   is executed. `RequestOptions::accept_check` turns this off.
 - Each variable of a request is checked against the type that the operation

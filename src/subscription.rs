@@ -74,7 +74,7 @@ pub(crate) fn collect_subscription_streams<'a>(
                             ErrorCode::ValidationFailed,
                             format!(
                                 r#"Cannot query field "{}" on type "{}"."#,
-                                field_name,
+                                crate::echo(&field_name),
                                 root.type_name()
                             ),
                             Some(ctx.item.pos),

@@ -469,7 +469,7 @@ fn expected_type(type_name: fn() -> Cow<'static, str>, actual: Value) -> Box<Inp
     InputErrorParts::new(format!(
         r#"Expected input type "{}", found {}."#,
         type_name(),
-        actual
+        crate::echo(&actual)
     ))
 }
 

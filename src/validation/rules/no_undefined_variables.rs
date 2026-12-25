@@ -70,11 +70,15 @@ impl<'a> Visitor<'a> for NoUndefinedVariables<'a> {
                         vec![*def_pos, pos],
                         format!(
                             r#"Variable "${}" is not defined by operation "{}""#,
-                            var, op_name
+                            crate::echo(&var),
+                            crate::echo(op_name)
                         ),
                     );
                 } else {
-                    ctx.report_error(vec![pos], format!(r#"Variable "${}" is not defined"#, var));
+                    ctx.report_error(
+                        vec![pos],
+                        format!(r#"Variable "${}" is not defined"#, crate::echo(&var)),
+                    );
                 }
             }
         }

@@ -43,7 +43,7 @@ impl<'a> Visitor<'a> for FieldsOnCorrectType {
                     vec![field.pos],
                     format!(
                         "Unknown field \"{}\" on type \"{}\".{}",
-                        field.node.name,
+                        crate::echo(&field.node.name),
                         parent_type.name(),
                         if ctx.registry.enable_suggestions {
                             make_suggestion(

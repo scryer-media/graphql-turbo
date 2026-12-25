@@ -587,7 +587,7 @@ impl<'a, T> ContextBase<'a, T> {
             .ok_or_else(|| {
                 ServerError::coded(
                     ErrorCode::BadUserInput,
-                    format!("Variable {} is not defined.", name),
+                    format!("Variable {} is not defined.", crate::echo(&name)),
                     Some(pos),
                 )
             })?;

@@ -23,7 +23,7 @@ impl<'a> Visitor<'a> for DefaultValuesOfCorrectType {
         {
             ctx.report_error(
                 vec![variable_definition.pos],
-                format!(r#"Unknown type "{}""#, vtype_name),
+                format!(r#"Unknown type "{}""#, crate::echo(vtype_name)),
             );
             return;
         }

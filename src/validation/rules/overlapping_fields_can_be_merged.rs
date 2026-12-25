@@ -84,14 +84,14 @@ impl<'a> FindConflicts<'a, '_> {
                 self.ctx.report_error(
                     vec![prev_field.pos, field.pos],
                     format!("Fields \"{}\" conflict because \"{}\" and \"{}\" are different fields. Use different aliases on the fields to fetch both if this was intentional.",
-                            name, prev_field.node.name.node, field.node.name.node));
+                            crate::echo(&name), crate::echo(&prev_field.node.name.node), crate::echo(&field.node.name.node)));
             }
 
             // check arguments
             if prev_field.node.arguments.len() != field.node.arguments.len() {
                 self.ctx.report_error(
                     vec![prev_field.pos, field.pos],
-                    format!("Fields \"{}\" conflict because they have differing arguments. Use different aliases on the fields to fetch both if this was intentional.", name));
+                    format!("Fields \"{}\" conflict because they have differing arguments. Use different aliases on the fields to fetch both if this was intentional.", crate::echo(&name)));
             }
 
             for (name, value) in &prev_field.node.arguments {
@@ -99,7 +99,7 @@ impl<'a> FindConflicts<'a, '_> {
                     Some(other_value) if value == other_value => {}
                     _=> self.ctx.report_error(
                         vec![prev_field.pos, field.pos],
-                        format!("Fields \"{}\" conflict because they have differing arguments. Use different aliases on the fields to fetch both if this was intentional.", name)),
+                        format!("Fields \"{}\" conflict because they have differing arguments. Use different aliases on the fields to fetch both if this was intentional.", crate::echo(&name))),
                 }
             }
         } else {

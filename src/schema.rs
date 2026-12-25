@@ -887,7 +887,7 @@ fn check_max_directives(doc: &ExecutableDocument, max_directives: usize) -> Serv
                             ErrorCode::DirectiveLimitExceeded,
                             format!(
                                 "The number of directives on the field `{}` cannot be greater than `{}`",
-                                field.node.name.node, limit_directives
+                                crate::echo(&field.node.name.node), limit_directives
                             ),
                             Some(field.pos),
                         )
@@ -1169,12 +1169,20 @@ fn check_variables(
         let (message, path) = match variables.get(name) {
             None if ty.nullable || default_value.is_some() => continue,
             None => (
-                format!("Variable \"${name}\" of the required type \"{ty}\" was not provided."),
+                format!(
+                    "Variable \"${}\" of the required type \"{}\" was not provided.",
+                    crate::echo(name),
+                    crate::echo(ty)
+                ),
                 Vec::new(),
             ),
             Some(Value::Null) if ty.nullable => continue,
             Some(Value::Null) => (
-                format!("Variable \"${name}\" of the type \"{ty}\" must not be null."),
+                format!(
+                    "Variable \"${}\" of the type \"{}\" must not be null.",
+                    crate::echo(name),
+                    crate::echo(ty)
+                ),
                 Vec::new(),
             ),
             Some(value) => {
