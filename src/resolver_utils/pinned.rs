@@ -267,8 +267,8 @@ pub(super) struct Together {
     /// How much there is, or will be.
     room: u32,
     used: u32,
-    /// How much the futures need that wait, and how many these are.
-    wanted: (u32, u32),
+    /// How much the futures need that wait.
+    wanted: u32,
 }
 
 /// What comes first in that memory.
@@ -326,7 +326,7 @@ impl Together {
                 room as u32
             },
             used: 0,
-            wanted: (0, 0),
+            wanted: 0,
         }
     }
 
@@ -366,13 +366,9 @@ impl Together {
         }
     }
 
-    /// How much room the futures need that wait. A single one needs none, as it
-    /// has a place already.
+    /// How much room the futures need that wait.
     pub(super) const fn wanted(&self) -> usize {
-        match self.wanted {
-            (_, 0 | 1) => 0,
-            (size, _) => size as usize,
-        }
+        self.wanted as usize
     }
 
     /// Calls a resolver. The future it returns goes here, if there is room.
@@ -405,8 +401,7 @@ impl Together {
     #[inline]
     fn place(&mut self, size: usize) -> Option<NonNull<u8>> {
         let size = (size_of::<Before>() + size).next_multiple_of(ALIGN) as u32;
-        self.wanted.0 = self.wanted.0.saturating_add(size);
-        self.wanted.1 = self.wanted.1.saturating_add(1);
+        self.wanted = self.wanted.saturating_add(size);
         if size > self.room - self.used {
             return None;
         }
@@ -1479,8 +1474,8 @@ mod tests {
         assert_eq!(poll(&mut future), 1);
         let mut empty: Number = together.lend_to(|| call(poll_once(())));
         assert_eq!(poll(&mut empty), 0);
-        // One alone is no reason to have room for more.
-        assert_eq!(together.wanted(), 0);
+        // One alone is reason enough to have room for it the next time.
+        assert_eq!(together.wanted(), ALIGN);
         let mut all: Vec<Number> = (0..100)
             .map(|at| together.lend_to(|| call(count::<100>(at))))
             .collect();
