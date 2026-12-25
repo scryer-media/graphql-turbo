@@ -5,8 +5,9 @@ use indexmap::map::Entry;
 
 use super::{BoxFieldStream, Messages, RootSubscription, Start, Subscribed};
 use crate::{
-    Context, ContextSelectionSet, Data, ErrorCode, Name, Positioned, QueryPathNode,
+    Context, ContextSelectionSet, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
     QueryPathSegment, Response, ServerError, ServerResult, Value,
+    context::QueryEnv,
     error_order::sort_errors,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
@@ -66,8 +67,19 @@ pub(crate) fn collect_subscription_streams<'a>(
                 let type_name = root.type_name();
                 match root.subscribe(&ctx).messages(&ctx, &type_name).await {
                     Ok(mut messages) => {
+                        // Other fields go on at the same time, and their errors
+                        // are not of this one. Each response takes those that are
+                        // there out, so the next message finds none.
+                        let env = ctx.query_env.with_fresh_errors();
+                        let return_type = return_type(&ctx, &type_name);
+                        let field = MessageField {
+                            ctx: &ctx,
+                            env: &env,
+                            parent_type: &type_name,
+                            return_type,
+                        };
                         while let Some(message) = messages.next().await {
-                            let response = respond(&ctx, &type_name, message.value).await;
+                            let response = field.respond(message.value).await;
                             yielder.yield_item(response).await;
                             if message.is_last {
                                 break;
@@ -132,37 +144,54 @@ fn collect_root_fields<'a>(
     }
 }
 
-/// The response to a message, which is executed like a query of its own.
-async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) -> Response {
-    let (schema_env, query_env, field) = (ctx.schema_env, ctx.query_env, ctx.item);
-    let name = field.node.name.node.as_str();
-    let return_type = schema_env
-        .registry
-        .types
+/// The type of the field in the schema.
+fn return_type<'a>(ctx: &Context<'a>, parent_type: &str) -> &'a str {
+    let types = &ctx.schema_env.registry.types;
+    types
         .get(parent_type)
-        .and_then(|ty| ty.field_by_name(name))
-        .map_or("", |field| &field.ty);
+        .and_then(|ty| ty.field_by_name(&ctx.item.node.name.node))
+        .map_or("", |field| &field.ty)
+}
 
-    let run = |execute_data: Option<Data>| async move {
-        // Other fields go on at the same time, and their errors are not of this
-        // message.
-        let env = query_env.with_fresh_errors();
+/// A field of the root whose messages have a response each.
+struct MessageField<'a> {
+    ctx: &'a Context<'a>,
+    /// With the errors of the message that is executed.
+    env: &'a QueryEnv,
+    parent_type: &'a str,
+    return_type: &'a str,
+}
+
+impl MessageField<'_> {
+    /// The response to a message, which is executed like a query of its own.
+    async fn respond(&self, message: Returned<'_>) -> Response {
+        let (extensions, prepared) = (&self.env.extensions, &self.env.prepared);
+        if extensions.is_empty() {
+            // Without a future of its own for each message.
+            return self.execute(message, None).await;
+        }
+        let run = |data: Option<Data>| async move { self.execute(message, data).await };
+        extensions.execute(prepared.name.as_deref(), run).await
+    }
+
+    async fn execute(&self, message: Returned<'_>, execute_data: Option<Data>) -> Response {
+        let (env, field, return_type) = (self.env, self.ctx.item, self.return_type);
         let key = &field.node.response_key().node;
         let path_node = QueryPathNode {
             parent: None,
             segment: QueryPathSegment::Name(key),
         };
         let ctx = env.create_context(
-            schema_env,
+            self.ctx.schema_env,
             Some(path_node),
             &field.node.selection_set,
             execute_data.as_ref(),
         );
         let info = ResolveInfo {
             path_node: &path_node,
-            parent_type,
+            parent_type: self.parent_type,
             return_type,
-            name,
+            name: field.node.name.node.as_str(),
             alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
             is_for_introspection: false,
             field: &field.node,
@@ -181,18 +210,22 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
             result => result,
         };
         let mut response = match result {
-            Ok(value) => Response::new(Value::Object(IndexMap::from_iter([(
-                key.clone(),
-                value.unwrap_or_default(),
-            )]))),
+            Ok(value) => Response::new(object(key, value.unwrap_or_default())),
             Err(err) => Response::from_errors(vec![err]),
         };
         response.errors.append(&mut env.errors().lock().unwrap());
         sort_errors(&mut response.errors, &env.prepared);
         response
-    };
-    query_env
-        .extensions
-        .execute(query_env.prepared.name.as_deref(), run)
-        .await
+    }
+}
+
+/// An object with one field, as text.
+fn object(key: &Name, value: Value) -> Value {
+    let mut out = JsonWriter::with_capacity(value.json_size_hint().max(16) + key.len() + 5);
+    out.raw("{\"");
+    out.raw(key);
+    out.raw("\":");
+    out.put(value);
+    out.raw("}");
+    out.finish()
 }

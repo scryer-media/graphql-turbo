@@ -656,6 +656,9 @@ impl ServerMessage<'_> {
             }
             Self::ConnectionAck => out.extend_from_slice(b"{\"type\":\"connection_ack\""),
             Self::Next(protocol, id, response) => {
+                // Mostly exactly as long as the message.
+                let around = r#"{"type":"next","id":"","payload":{"data":}}"#.len();
+                out.reserve_exact(around + id.len() + response.json_size_hint());
                 out.extend_from_slice(match protocol {
                     Protocols::SubscriptionsTransportWS => b"{\"type\":\"data\",\"id\":",
                     Protocols::GraphQLWS => b"{\"type\":\"next\",\"id\":",

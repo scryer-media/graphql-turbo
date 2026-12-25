@@ -295,6 +295,10 @@ What a crate that implements the traits of the library itself has to change:
   place of 51. A body that came in one piece is read where it is, in one future
   for the whole request, and the headers of a response are moved. actix-web reads
   its bodies in the same way.
+- An event of a subscription takes one allocation, for the message that is sent, in
+  place of 12, and less than a third of the instructions, for a field with a number.
+  The object around the field is written as text, so the `data` of such a response
+  is a `Value::Rendered`, as for a query.
 - `Response::into_json_text` puts a short answer into memory of its exact size, and
   the buffer of the answer is used for the next one.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,

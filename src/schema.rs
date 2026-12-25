@@ -1113,7 +1113,15 @@ impl SchemaInner {
             } else {
                 &*self.subscription
             };
-            let mut stream = stream::select_all(collect_subscription_streams(&ctx, root));
+            let mut fields = collect_subscription_streams(&ctx, root);
+            // An operation that passed the checks has one field.
+            let mut stream = match fields.pop() {
+                Some(field) if fields.is_empty() => field,
+                last => {
+                    fields.extend(last);
+                    Box::pin(stream::select_all(fields))
+                }
+            };
             while let Some(resp) = stream.next().await {
                 yielder.yield_item(resp).await;
             }
