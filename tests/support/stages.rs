@@ -5,36 +5,51 @@
 //! more that has something to answer: 100 objects with lists of objects in them.
 //!
 //! The generated files refer to each other from the root of the crate, so the root
-//! has to say `use support::stages::*;`.
+//! has to say `use support::stages::*;`. They stay as their generator writes them, and
+//! this is the only way that `cargo fmt` gets to them.
 
 #![allow(dead_code, unused_imports)]
 
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/common.rs"]
 pub mod common;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/merged.rs"]
 pub mod merged;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/mutation.rs"]
 pub mod mutation;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part0.rs"]
 pub mod part0;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part1.rs"]
 pub mod part1;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part2.rs"]
 pub mod part2;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part3.rs"]
 pub mod part3;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part4.rs"]
 pub mod part4;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part5.rs"]
 pub mod part5;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part6.rs"]
 pub mod part6;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part7.rs"]
 pub mod part7;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part8.rs"]
 pub mod part8;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/part9.rs"]
 pub mod part9;
+#[rustfmt::skip]
 #[path = "../../benches/compile-schema/src/query.rs"]
 pub mod query;
 
