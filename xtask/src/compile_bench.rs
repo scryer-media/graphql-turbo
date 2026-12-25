@@ -11,6 +11,7 @@ mod kinds;
 mod profile;
 mod schema;
 mod shapes;
+mod versus;
 mod wide;
 
 use std::{
@@ -68,6 +69,16 @@ cargo xtask compile-bench features [<feature>...]
     features, and again with each other feature, and prints how many
     instructions the runs of rustc take. These are the numbers in the README.
     It runs on macOS, whose /usr/bin/time counts them.
+
+cargo xtask compile-bench versus [--sizes <names>] [--runs <n>] [--release] [--json <file>]
+    Builds one schema with this library and with async-graphql 8.0.0-rc.5, which
+    it was forked at, and prints what each build took: the time, the
+    instructions of rustc and the most memory it held. The schema is that of a
+    shop, in five sizes from 24 types to 2,752. Each library is built from
+    nothing, and each size on top of that, once with its default features and
+    once with every feature. It runs on macOS, whose /usr/bin/time counts the
+    instructions.
+    --sizes <names>  s, m, l, xl and xxl, with commas between
 
 cargo xtask compile-bench generate
     Writes the sources of benches/compile-schema.
@@ -254,6 +265,7 @@ pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
     let result = match args[..] {
         ["generate"] => generate(),
         ["features", ref names @ ..] => features::report(names),
+        ["versus", ref rest @ ..] => versus::report(rest),
         ["ir-report", "--binary", ref rest @ ..] | ["ir-report", ref rest @ .., "--binary"] => {
             match report_options(rest, 40) {
                 Some(options) if options.json.is_none() && options.consumer == Consumer::Schema => {

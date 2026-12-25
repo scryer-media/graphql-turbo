@@ -13,7 +13,7 @@ use super::{SCRATCH, Step, at, cargo, clear, root, run};
 
 /// Set where Cargo runs this program in place of rustc, to the folder for what
 /// each run took.
-const COUNTS: &str = "XTASK_COUNTS_EACH_RUSTC";
+pub(super) const COUNTS: &str = "XTASK_COUNTS_EACH_RUSTC";
 /// Prints what a program took, the instructions among it.
 const TIME: &str = "/usr/bin/time";
 
@@ -54,7 +54,7 @@ pub fn report(names: &[&str]) -> Step {
 }
 
 /// The names in the table `[features]` of a manifest.
-fn features(manifest: &str) -> Vec<&str> {
+pub(super) fn features(manifest: &str) -> Vec<&str> {
     manifest
         .lines()
         .skip_while(|line| *line != "[features]")
@@ -92,7 +92,7 @@ fn count(root: &Path, args: &[&str]) -> Step<f64> {
     Ok(sum as f64 / 1e9)
 }
 
-fn instructions(text: &str) -> Option<u64> {
+pub(super) fn instructions(text: &str) -> Option<u64> {
     let mut lines = text.lines();
     lines.find_map(|line| {
         line.trim()

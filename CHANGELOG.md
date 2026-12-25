@@ -1850,6 +1850,10 @@ Documents that are read differently:
 - `benches/versus` runs one schema with this library and with async-graphql
   8.0.0-rc.5, and compares instructions, allocations and time, also over HTTP. It
   is a workspace of its own, which no other command builds.
+- `cargo xtask compile-bench versus` builds one schema with this library and with
+  async-graphql 8.0.0-rc.5, in five sizes from 24 types to 2,752, with the default
+  features and with all of them, and prints the time, the instructions of rustc and
+  the memory of each build.
 - `cargo bench --bench request_stages` measures what each stage of a request
   takes, and how much it allocates.
 
