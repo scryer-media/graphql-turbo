@@ -1053,6 +1053,61 @@ impl Loader<u64> for UserLoader {
 
 A loader that already has a map passes that: `in_order(keys, map)`. If `load` returns more or fewer values than there are keys, all who wait for it get `LoadError::NotLoaded`, and with the feature `tracing` the log says which loader it was.
 
+A body that makes a map, and leaves with `?` or `return` in several places, can stay as it is in a block of its own. In a macro that writes many loaders this is one change for all of them:
+
+Before:
+
+```rust,ignore
+async fn load(&self, ids: &[u64]) -> Result<HashMap<u64, User>, StoreError> {
+    let mut users = HashMap::new();
+    for page in ids.chunks(1000) {
+        users.extend(self.store.users(page).await?);
+    }
+    Ok(users)
+}
+```
+
+Now:
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use std::collections::HashMap;
+# use graphql_turbo::{dataloader::{DataLoader, Loader, in_order}, runtime::{TokioSpawner, TokioTimer}};
+# #[derive(Clone, Debug, PartialEq)]
+# struct User { id: u64 }
+# #[derive(Clone, Debug, PartialEq)]
+# struct StoreError;
+# struct Store;
+# impl Store {
+#     async fn users(&self, ids: &[u64]) -> Result<Vec<(u64, User)>, StoreError> {
+#         Ok(ids.iter().rev().filter(|id| **id != 7).map(|id| (*id, User { id: *id })).collect())
+#     }
+# }
+# struct UserLoader { store: Store }
+# impl Loader<u64> for UserLoader {
+#     type Value = User;
+#     type Error = StoreError;
+async fn load(&self, ids: &[u64]) -> Result<Vec<Option<User>>, StoreError> {
+    let users: Result<HashMap<u64, User>, StoreError> = async {
+        let mut users = HashMap::new();
+        for page in ids.chunks(1000) {
+            users.extend(self.store.users(page).await?);
+        }
+        Ok(users)
+    }
+    .await;
+    Ok(in_order(ids, users?))
+}
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# let loader = DataLoader::new(UserLoader { store: Store }, TokioSpawner::current(), TokioTimer::default());
+# let users = loader.load_each([3, 7, 1].map(Some)).await;
+# assert_eq!(users, Ok(vec![Some(User { id: 3 }), None, Some(User { id: 1 })]));
+# }
+```
+
 `load_many` and `get_cached_values` return a `graphql_turbo::hash::HashMap`, which is the map of the standard library with the hash function of this library. Code that names the type changes, and code that has to have the one of the standard library collects it again. `load_each` returns the values in the order of the keys, without a map:
 
 Before:
@@ -1101,6 +1156,8 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 ```
 
 Outside of a request, as in a task of its own, the default is still a millisecond.
+
+A loader that already calls `.delay(Duration::from_millis(1))`, which was the default, still waits that long for every batch. Remove the call to load without a wait.
 
 ### DataLoader keys
 

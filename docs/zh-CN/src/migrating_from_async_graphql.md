@@ -1053,6 +1053,61 @@ impl Loader<u64> for UserLoader {
 
 已经有映射的加载器可以直接传入：`in_order(keys, map)`。如果 `load` 返回的值的数量与键的数量不同，所有等待它的调用都得到 `LoadError::NotLoaded`；启用 `tracing` 特性时，日志会指出是哪个加载器。
 
+如果函数体生成映射，并在多处用 `?` 或 `return` 返回，可以把它原样放进一个块中。对于用宏生成多个加载器的代码，只需修改一处：
+
+以前：
+
+```rust,ignore
+async fn load(&self, ids: &[u64]) -> Result<HashMap<u64, User>, StoreError> {
+    let mut users = HashMap::new();
+    for page in ids.chunks(1000) {
+        users.extend(self.store.users(page).await?);
+    }
+    Ok(users)
+}
+```
+
+现在：
+
+```rust
+# extern crate graphql_turbo;
+# extern crate tokio;
+# use std::collections::HashMap;
+# use graphql_turbo::{dataloader::{DataLoader, Loader, in_order}, runtime::{TokioSpawner, TokioTimer}};
+# #[derive(Clone, Debug, PartialEq)]
+# struct User { id: u64 }
+# #[derive(Clone, Debug, PartialEq)]
+# struct StoreError;
+# struct Store;
+# impl Store {
+#     async fn users(&self, ids: &[u64]) -> Result<Vec<(u64, User)>, StoreError> {
+#         Ok(ids.iter().rev().filter(|id| **id != 7).map(|id| (*id, User { id: *id })).collect())
+#     }
+# }
+# struct UserLoader { store: Store }
+# impl Loader<u64> for UserLoader {
+#     type Value = User;
+#     type Error = StoreError;
+async fn load(&self, ids: &[u64]) -> Result<Vec<Option<User>>, StoreError> {
+    let users: Result<HashMap<u64, User>, StoreError> = async {
+        let mut users = HashMap::new();
+        for page in ids.chunks(1000) {
+            users.extend(self.store.users(page).await?);
+        }
+        Ok(users)
+    }
+    .await;
+    Ok(in_order(ids, users?))
+}
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+# let loader = DataLoader::new(UserLoader { store: Store }, TokioSpawner::current(), TokioTimer::default());
+# let users = loader.load_each([3, 7, 1].map(Some)).await;
+# assert_eq!(users, Ok(vec![Some(User { id: 3 }), None, Some(User { id: 1 })]));
+# }
+```
+
 `load_many` 和 `get_cached_values` 返回 `graphql_turbo::hash::HashMap`，即使用本库哈希函数的标准库映射。写明该类型的代码需要修改；必须使用标准库默认映射的代码可以重新收集。`load_each` 按键的顺序返回值，不使用映射：
 
 以前：
@@ -1101,6 +1156,8 @@ let loader = DataLoader::new(UserLoader, TokioSpawner::current(), TokioTimer::de
 ```
 
 在请求之外，例如单独的任务中，默认值仍然是一毫秒。
+
+如果加载器已经调用了 `.delay(Duration::from_millis(1))`（以前的默认值），每个批次仍然会等待这么久。删除该调用即可不再等待。
 
 ### DataLoader 的键
 
