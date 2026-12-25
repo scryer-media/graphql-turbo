@@ -156,7 +156,7 @@ pub struct Resolvers<'a> {
 /// What a method adds to the fields.
 pub enum Read {
     /// The fields of this type.
-    Flattened(Type),
+    Flattened(Box<Type>),
     Field(Box<ReadField>),
 }
 
@@ -250,7 +250,7 @@ impl Resolvers<'_> {
             },
             field.guard.as_ref().or(self.guard),
         );
-        self.fields.push(Read::Flattened(ty.value_type()));
+        self.fields.push(Read::Flattened(Box::new(ty.value_type())));
         Ok(())
     }
 

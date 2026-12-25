@@ -66,7 +66,7 @@ fn alphabet(text: &str, max_bytes: u32) -> Result<&'static Base64, BytesError> {
     if u32::try_from(bytes).map_or(true, |bytes| bytes > max_bytes) {
         return Err(BytesError::TooLong);
     }
-    if digits % 4 == 1 || padding > 0 && (padding > 2 || text.len() % 4 != 0) {
+    if digits % 4 == 1 || padding > 0 && (padding > 2 || !text.len().is_multiple_of(4)) {
         return Err(BytesError::Length);
     }
     // Without an early end, many are compared at once.
