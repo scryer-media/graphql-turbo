@@ -160,6 +160,8 @@ Changes made to that work since are listed in the sections below.
   as well, `validator`, `default` and others on the field of an object, and `key` on a
   method that is no entity. `cache_control` on a `MergedObject` and `input_name` in the
   `concrete` of a `OneofObject` did nothing, and work now.
+- What an `entity` resolver has no use for is an error on it and on its arguments, such as
+  `name`, `default` and `visible`: it is not in the schema.
 - `Description` can be derived next to the other macros on a type with arguments of
   theirs in `#[graphql(..)]`.
 - An input object can contain itself through `Box`, `Option<Box<_>>` or `Vec<_>`.

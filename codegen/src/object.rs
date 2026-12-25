@@ -1,5 +1,5 @@
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::{Attribute, Error, ImplItem, ItemImpl, Type, ext::IdentExt};
 
 use crate::{
@@ -85,6 +85,13 @@ pub fn generate(
                 if method.sig.asyncness.is_none() {
                     return Err(Error::new_spanned(method, "Must be asynchronous").into());
                 }
+                if let Some(name) = method_args.unused_by_entity() {
+                    let at = method
+                        .attrs
+                        .iter()
+                        .find(|attr| attr.path().is_ident("graphql"));
+                    return Err(no_use(at, "An entity resolver", name).into());
+                }
 
                 let args = extract_input_args(&crate_name, method)?;
 
@@ -107,6 +114,14 @@ pub fn generate(
 
                 for (ident, ty, arg) in &args {
                     Text::refuse(ty, "an entity resolver")?;
+                    if let Some(name) = arg.unused_by_entity() {
+                        return Err(no_use(
+                            &ident.ident,
+                            "An argument of an entity resolver",
+                            name,
+                        )
+                        .into());
+                    }
                     let is_key = all_key || arg.key;
                     let name = arg_name(ident, arg, object_args.rename_args);
 
@@ -455,4 +470,10 @@ fn description(
         ))));
     }
     Ok(get_rustdoc(&Docs::of(attrs))?.map(|docs| some_text(Some(&docs))))
+}
+
+/// An error for what is given a value that nothing reads.
+fn no_use(at: impl ToTokens, whose: &str, name: &str) -> Error {
+    let message = format!("{whose} has no use for `{name}`: it is not in the schema.");
+    Error::new_spanned(at, message)
 }

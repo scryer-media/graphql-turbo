@@ -181,6 +181,54 @@ fn arguments_without_a_use() {
 }
 
 /// `Description` has no arguments of its own, so those of the type are for the others.
+/// It is no field of the schema, and its arguments are none either.
+#[test]
+fn arguments_of_an_entity_resolver() {
+    let entity = |more: &str, arg: &str| {
+        let item = format!(
+            "impl A {{ #[graphql(entity{more})] async fn a(&self, {arg} b: i32) -> A {{ A }} }}"
+        );
+        errors(MacroKind::Object, "", &item)
+    };
+    let all = "#[graphql(key, name = \"c\", validator(maximum = 1), process_with = f, secret)]";
+    assert_eq!(entity(", guard = A", all), [""; 0]);
+    for (more, name) in [
+        ("skip", "skip"),
+        ("name = \"b\"", "name"),
+        ("deprecation = \"no\"", "deprecation"),
+        ("cache_control(max_age = 1)", "cache_control"),
+        ("visible = false", "visible"),
+        ("complexity = 5", "complexity"),
+        ("flatten", "flatten"),
+        ("tag = \"b\"", "tag"),
+        ("shareable", "shareable"),
+    ] {
+        let expected =
+            format!("An entity resolver has no use for `{name}`: it is not in the schema.");
+        assert_eq!(entity(&format!(", {more}"), ""), [expected], "{more}");
+    }
+    for (arg, name) in [
+        ("desc = \"b\"", "desc"),
+        ("default = 1", "default"),
+        ("default", "default"),
+        ("default_with = \"1\"", "default_with"),
+        ("visible = false", "visible"),
+        ("inaccessible", "inaccessible"),
+        ("deprecation", "deprecation"),
+        ("tag = \"b\"", "tag"),
+        ("directive = a::apply()", "directive"),
+    ] {
+        let expected = format!(
+            "An argument of an entity resolver has no use for `{name}`: it is not in the schema."
+        );
+        assert_eq!(
+            entity("", &format!("#[graphql({arg})]")),
+            [expected],
+            "{arg}"
+        );
+    }
+}
+
 #[test]
 fn arguments_of_a_description() {
     let item =

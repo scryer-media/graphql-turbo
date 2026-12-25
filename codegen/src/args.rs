@@ -120,6 +120,12 @@ pub enum Deprecation {
     },
 }
 
+impl Deprecation {
+    fn is_set(&self) -> bool {
+        matches!(self, Self::Deprecated { .. })
+    }
+}
+
 impl FromMeta for Deprecation {
     fn from_word() -> Result<Self> {
         Ok(Deprecation::Deprecated { reason: None })
@@ -305,6 +311,29 @@ attributes! {
     }
 }
 
+/// The first of these that has been set.
+fn first_set(all: &[(&'static str, bool)]) -> Option<&'static str> {
+    all.iter()
+        .find(|(_, is_set)| *is_set)
+        .map(|(name, _)| *name)
+}
+
+impl Argument {
+    /// What an entity resolver does nothing with, as its arguments are not in the schema.
+    pub fn unused_by_entity(&self) -> Option<&'static str> {
+        first_set(&[
+            ("desc", self.desc.is_some()),
+            ("default", self.default.is_some()),
+            ("default_with", self.default_with.is_some()),
+            ("visible", self.visible.is_some()),
+            ("inaccessible", self.inaccessible),
+            ("deprecation", self.deprecation.is_set()),
+            ("tag", !self.tags.is_empty()),
+            ("directive", !self.directives.is_empty()),
+        ])
+    }
+}
+
 attributes! {
     #[derive(Default)]
     pub struct Object from list
@@ -362,6 +391,37 @@ attributes! {
         derived: DerivedField,
         directives("directive"): Expr,
         requires_scopes: String,
+    }
+}
+
+impl ObjectField {
+    /// What an entity resolver does nothing with, as it is not in the schema.
+    pub fn unused_by_entity(&self) -> Option<&'static str> {
+        let cache = &self.cache_control;
+        first_set(&[
+            ("skip", self.skip),
+            ("name", self.name.is_some()),
+            ("deprecation", self.deprecation.is_set()),
+            (
+                "cache_control",
+                cache.public.is_some()
+                    || cache.private
+                    || cache.no_cache
+                    || cache.max_age.is_some(),
+            ),
+            ("external", self.external),
+            ("provides", self.provides.is_some()),
+            ("requires", self.requires.is_some()),
+            ("shareable", self.shareable),
+            ("inaccessible", self.inaccessible),
+            ("override_from", self.override_from.is_some()),
+            ("visible", self.visible.is_some()),
+            ("complexity", self.complexity.is_some()),
+            ("flatten", self.flatten),
+            ("tag", !self.tags.is_empty()),
+            ("directive", !self.directives.is_empty()),
+            ("requires_scopes", !self.requires_scopes.is_empty()),
+        ])
     }
 }
 
