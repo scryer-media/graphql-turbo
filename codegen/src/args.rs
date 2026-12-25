@@ -20,7 +20,7 @@ pub struct CacheControl {
     public: bool,
     private: bool,
     pub no_cache: bool,
-    pub max_age: usize,
+    pub max_age: Option<usize>,
 }
 
 impl Default for CacheControl {
@@ -29,7 +29,7 @@ impl Default for CacheControl {
             public: true,
             private: false,
             no_cache: false,
-            max_age: 0,
+            max_age: None,
         }
     }
 }

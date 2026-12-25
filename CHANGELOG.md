@@ -176,6 +176,9 @@ What a crate that uses the library has to change:
 
 - An argument whose variable the request leaves out takes its default.
 - An entity key with a value of the wrong type is an error that says so.
+- `cache_control(max_age = 0)` means that the response is not stored. It was the
+  same as no max age. In a merged object the max age of one member does not
+  cover the fields of the others.
 - `DataLoader` returns `LoadError`, which is the loader's own error or
   `NotLoaded`. A load whose task the runtime refuses or drops ends with
   `NotLoaded`; it used to wait forever, along with every later load of the same

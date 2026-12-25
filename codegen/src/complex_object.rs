@@ -228,24 +228,7 @@ pub fn generate(
                 }
                 None => quote! { ::std::option::Option::None },
             };
-            let cache_control = {
-                let public = method_args.cache_control.is_public();
-                let max_age = if method_args.cache_control.no_cache {
-                    -1
-                } else {
-                    method_args.cache_control.max_age as i32
-                };
-                quote! {
-                    #crate_name::CacheControl {
-                        public: #public,
-                        max_age: #max_age,
-                    }
-                }
-            };
-
-            let has_cache_control = method_args.cache_control.no_cache
-                || method_args.cache_control.max_age != 0
-                || !method_args.cache_control.is_public();
+            let cache_control = static_desc::cache_control(&crate_name, &method_args.cache_control);
             let has_deprecation =
                 !matches!(method_args.deprecation, args::Deprecation::NoDeprecated);
             let has_external = external;
@@ -439,7 +422,7 @@ pub fn generate(
             if has_deprecation {
                 field_sets.push(quote!(field.deprecation = #field_deprecation;));
             }
-            if has_cache_control {
+            if let Some(cache_control) = &cache_control {
                 field_sets.push(quote!(field.cache_control = #cache_control;));
             }
             if has_external {

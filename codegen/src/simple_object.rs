@@ -216,24 +216,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             field.owned
         };
 
-        let cache_control = {
-            let public = field.cache_control.is_public();
-            let max_age = if field.cache_control.no_cache {
-                -1
-            } else {
-                field.cache_control.max_age as i32
-            };
-            quote! {
-            #crate_name::CacheControl {
-                        public: #public,
-                        max_age: #max_age,
-                    }
-                }
-        };
-
-        let has_cache_control = field.cache_control.no_cache
-            || field.cache_control.max_age != 0
-            || !field.cache_control.is_public();
+        let cache_control = static_desc::cache_control(&crate_name, &field.cache_control);
         let has_deprecation = !matches!(field.deprecation, args::Deprecation::NoDeprecated);
         let has_external = external;
         let has_shareable = shareable;
@@ -307,7 +290,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             if has_deprecation {
                 field_sets.push(quote!(field.deprecation = #field_deprecation;));
             }
-            if has_cache_control {
+            if let Some(cache_control) = &cache_control {
                 field_sets.push(quote!(field.cache_control = #cache_control;));
             }
             if has_external {
@@ -442,20 +425,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         .into());
     }
 
-    let cache_control = {
-        let public = object_args.cache_control.is_public();
-        let max_age = if object_args.cache_control.no_cache {
-            -1
-        } else {
-            object_args.cache_control.max_age as i32
-        };
-        quote! {
-            #crate_name::CacheControl {
-                public: #public,
-                max_age: #max_age,
-            }
-        }
-    };
+    let cache_control = static_desc::cache_control(&crate_name, &object_args.cache_control);
     let key_string = match &object_args.resolvability {
         Resolvability::Resolvable => None,
         Resolvability::Unresolvable { key: Some(key) } => Some(key.clone()),
@@ -491,9 +461,6 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     };
 
     let visible = visible_fn(&object_args.visible);
-    let has_cache_control = object_args.cache_control.no_cache
-        || object_args.cache_control.max_age != 0
-        || !object_args.cache_control.is_public();
     let has_keys = !matches!(object_args.resolvability, Resolvability::Resolvable);
     let has_visible = !matches!(object_args.visible, None | Some(args::Visible::None));
     let has_tags = !object_args.tags.is_empty();
@@ -506,7 +473,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
     if has_desc {
         object_builder_base.push(quote!(.description(#desc)));
     }
-    if has_cache_control {
+    if let Some(cache_control) = &cache_control {
         object_builder_base.push(quote!(.cache_control(#cache_control)));
     }
     if extends {

@@ -710,3 +710,51 @@ mod issue_1647 {
         );
     }
 }
+
+#[tokio::test]
+pub async fn test_max_age_of_one_member() {
+    #[derive(SimpleObject)]
+    #[graphql(cache_control(max_age = 30))]
+    struct Inner {
+        value: i32,
+    }
+
+    #[derive(SimpleObject)]
+    #[graphql(cache_control(max_age = 10))]
+    struct Cached {
+        cached: i32,
+        inner: Inner,
+        #[graphql(cache_control(max_age = 5))]
+        shorter: i32,
+    }
+
+    #[derive(SimpleObject)]
+    struct NotCached {
+        not_cached: i32,
+        #[graphql(cache_control(max_age = 0))]
+        never_cached: i32,
+    }
+
+    #[derive(MergedObject)]
+    struct Query(Cached, NotCached);
+
+    let query = Query(
+        Cached {
+            cached: 1,
+            inner: Inner { value: 2 },
+            shorter: 3,
+        },
+        NotCached {
+            not_cached: 4,
+            never_cached: 5,
+        },
+    );
+    let schema = Schema::new(query, EmptyMutation, EmptySubscription);
+    let max_age = async |query: &str| schema.execute(query).await.cache_control.max_age;
+    assert_eq!(max_age("{ cached }").await, 10);
+    assert_eq!(max_age("{ cached shorter }").await, 5);
+    assert_eq!(max_age("{ inner { value } }").await, 10);
+    // Neither has one: this member says nothing, and that one says no.
+    assert!(max_age("{ notCached }").await <= 0);
+    assert!(max_age("{ cached neverCached }").await < 0);
+}

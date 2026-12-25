@@ -1510,25 +1510,58 @@ impl Registry {
         &mut self,
         members: &[fn(&mut Registry) -> String],
     ) -> (IndexMap<String, MetaField>, CacheControl) {
+        let names: Vec<String> = members
+            .iter()
+            .map(|create_type_info| create_type_info(self))
+            .collect();
+        let members: Vec<_> = names
+            .iter()
+            .filter_map(|name| {
+                let name = MetaTypeName::concrete_typename(name);
+                match self.types.get(name)? {
+                    MetaType::Object {
+                        fields,
+                        cache_control,
+                        ..
+                    } => Some((fields, cache_control)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let mut merged_cache_control = members
+            .iter()
+            .fold(CacheControl::default(), |merged, (_, it)| merged.merge(it));
+        // The max age of one member says nothing about the fields of another. If
+        // some have none, those that do say it for each of their fields.
+        let is_mixed = members.iter().any(|(_, it)| it.max_age == 0);
+        if is_mixed {
+            merged_cache_control.max_age = 0;
+        }
         let mut merged = IndexMap::new();
-        let mut merged_cache_control = CacheControl::default();
-        for create_type_info in members {
-            let name = create_type_info(self);
-            if let Some(MetaType::Object {
-                fields,
-                cache_control,
-                ..
-            }) = self.types.get(MetaTypeName::concrete_typename(&name))
-            {
-                merged.extend(
-                    fields
-                        .iter()
-                        .map(|(name, field)| (name.clone(), field.clone())),
-                );
-                merged_cache_control = merged_cache_control.merge(cache_control);
-            }
+        for (fields, cache_control) in members {
+            merged.extend(fields.iter().map(|(name, field)| {
+                let mut field = field.clone();
+                if is_mixed && cache_control.max_age != 0 {
+                    self.set_max_age(&mut field, cache_control.max_age);
+                }
+                (name.clone(), field)
+            }));
         }
         (merged, merged_cache_control)
+    }
+
+    /// Gives a field the max age of the object it is in, unless it has one.
+    fn set_max_age(&self, field: &mut MetaField, max_age: i32) {
+        if field.cache_control.max_age != 0 {
+            return;
+        }
+        field.cache_control.max_age = match self.concrete_type_by_name(&field.ty) {
+            // An object answers for the field, and so does its lack of a max age.
+            Some(MetaType::Object { cache_control, .. }) if cache_control.max_age == 0 => 0,
+            Some(MetaType::Object { cache_control, .. }) => cache_control.max_age.min(max_age),
+            Some(ty) if ty.is_composite() => 0,
+            _ => max_age,
+        };
     }
 
     pub fn create_fake_input_type<T: InputType>(&mut self) -> MetaType {

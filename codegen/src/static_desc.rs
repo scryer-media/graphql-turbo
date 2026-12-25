@@ -164,14 +164,19 @@ pub fn deprecation(deprecation: &args::Deprecation) -> TokenStream {
     }
 }
 
-pub fn cache_control(crate_name: &syn::Path, cache_control: &CacheControl) -> TokenStream {
+/// How long something may be cached. `None` if the attribute is not there.
+pub fn cache_control(crate_name: &syn::Path, cache_control: &CacheControl) -> Option<TokenStream> {
     let public = cache_control.is_public();
-    let max_age = if cache_control.no_cache {
-        -1
-    } else {
-        cache_control.max_age as i32
+    // The library has 0 for a max age that is not given, and constants for no
+    // cache and no store. The latter is what a max age of 0 asks for.
+    let max_age = match cache_control.max_age {
+        _ if cache_control.no_cache => -1,
+        Some(0) => -2,
+        Some(seconds) => i32::try_from(seconds).unwrap_or(i32::MAX),
+        None => 0,
     };
-    quote!(#crate_name::CacheControl { public: #public, max_age: #max_age })
+    (!public || max_age != 0)
+        .then(|| quote!(#crate_name::CacheControl { public: #public, max_age: #max_age }))
 }
 
 /// A `visible` function for a static: `None` when its path mentions `Self`.
@@ -329,9 +334,9 @@ pub fn field(crate_name: &syn::Path, field: &Field<'_>) -> Option<TokenStream> {
     } = field;
     let ty_ref = type_ref(crate_name, ty, false);
     let description = opt_str(*description);
-    let has_cache_control = cc.no_cache || cc.max_age != 0 || !cc.is_public();
+    let cc = cache_control(crate_name, cc);
     let has_extra = !matches!(dep, args::Deprecation::NoDeprecated)
-        || has_cache_control
+        || cc.is_some()
         || *external
         || requires.is_some()
         || provides.is_some()
@@ -343,11 +348,7 @@ pub fn field(crate_name: &syn::Path, field: &Field<'_>) -> Option<TokenStream> {
         || !requires_scopes.is_empty();
     let extra = if has_extra {
         let dep = deprecation(dep);
-        let cc = if has_cache_control {
-            cache_control(crate_name, cc)
-        } else {
-            opt_str(None)
-        };
+        let cc = cc.unwrap_or_else(|| opt_str(None));
         let requires = opt_str(*requires);
         let provides = opt_str(*provides);
         let vis = visible(vis)?;
@@ -429,11 +430,7 @@ pub fn object(
         Some(complex) => quote!(::std::option::Option::Some(#complex)),
         None => quote!(::std::option::Option::None),
     };
-    let cc = if cc.no_cache || cc.max_age != 0 || !cc.is_public() {
-        cache_control(crate_name, cc)
-    } else {
-        opt_str(None)
-    };
+    let cc = cache_control(crate_name, cc).unwrap_or_else(|| opt_str(None));
     let not_resolvable = !resolvable;
     let keys = opt_str(keys.as_deref());
     let vis = visible(vis)?;
