@@ -404,7 +404,7 @@ mod tests {
             assert_eq!(number.to_string(), "0.0", "{json}");
         }
         // It can still be written.
-        assert_eq!(to_string(&ConstValue::from(-0.0)).unwrap(), "-0.0");
+        assert_eq!(to_string(&ConstValue::from_f64(-0.0)).unwrap(), "-0.0");
     }
 
     #[test]
@@ -555,7 +555,7 @@ mod tests {
             [
                 ("max", ConstValue::from(u64::MAX)),
                 ("min", ConstValue::from(i64::MIN)),
-                ("float", ConstValue::from(1e16)),
+                ("float", ConstValue::from_f64(1e16).unwrap()),
                 ("bytes", ConstValue::Binary(vec![0, 7, 255].into())),
                 ("list", ConstValue::List(vec![ConstValue::Null])),
                 ("enum", ConstValue::Enum(Name::new("A"))),

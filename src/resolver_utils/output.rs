@@ -344,7 +344,7 @@ impl<'a> Returned<'a> {
             Kind::UInt(value) => Value::from(value),
             Kind::WideInt(value) if signed_fits(value) => Value::from(value),
             Kind::WideUInt(value) if unsigned_fits(value) => Value::from(value),
-            Kind::Float(value) if value.is_finite() => Value::from(value),
+            Kind::Float(value) if let Some(value) = Value::from_f64(value) => value,
             Kind::Str(value) => Value::from(value),
             Kind::Enum(name) => Value::Enum(Name::new(name)),
             Kind::Value(value) => value,

@@ -545,6 +545,10 @@ What a crate that uses the library has to change:
   specification has it, also inside a `Json`, a map or a type of `scalar!`. It was
   written as `null`, also where the type does not allow that. `to_value` and
   `value!` fail for one, and `JsonWriter::float` returns a `Result`.
+- `Value` and `Number` are made from an `f64` or an `f32` with `TryFrom`, which
+  fails for a float that is infinite or not a number. `From` is gone: it gave
+  `null` for one. `Value::from_f64` returns an `Option`, and `From<Number>` is new.
+  Such a float is also refused when a `Value` is read from a format that has them.
 - `CursorType::encode_cursor` and `write_cursor` return a `Result`, and a cursor
   that cannot be written, such as an `OpaqueCursor` of a value that has no JSON, is
   an error at its field. It was an empty cursor. An `OpaqueCursor` with a float in

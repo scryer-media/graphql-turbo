@@ -107,7 +107,7 @@ mod tests {
             assert_eq!(read(text), Ok(ConstValue::Number(number)));
             assert_eq!(read(text), Ok(Value::Number(number)));
         }
-        assert!(read::<ConstValue>("-0").is_ok_and(|zero| zero == ConstValue::from(0.0)));
+        assert_eq!(read::<ConstValue>("-0").ok(), ConstValue::from_f64(0.0));
         assert!(read::<ConstValue>("1e999").is_err());
         assert!(read::<Value>("1e999").is_err());
 
@@ -118,7 +118,7 @@ mod tests {
         }
         assert_eq!(
             to_value([Written { number: "-0.5" }]).unwrap(),
-            ConstValue::List(vec![ConstValue::from(-0.5)])
+            ConstValue::List(ConstValue::from_f64(-0.5).into_iter().collect())
         );
     }
 

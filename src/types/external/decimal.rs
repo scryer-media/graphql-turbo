@@ -48,6 +48,7 @@ mod tests {
             Decimal::parse(u64::MAX.into()).unwrap(),
             Decimal::from(u64::MAX)
         );
-        assert_eq!(Decimal::parse(1.5.into()).unwrap().to_string(), "1.5");
+        let half = Value::from_f64(1.5).unwrap();
+        assert_eq!(Decimal::parse(half).unwrap().to_string(), "1.5");
     }
 }

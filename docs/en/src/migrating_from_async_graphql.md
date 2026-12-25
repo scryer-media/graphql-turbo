@@ -107,6 +107,7 @@ They are in the order in which a build shows them: first what Cargo and the impo
 | ``the `?` operator can only be applied to values that implement `Try` `` | [A resolver that is called directly](#a-resolver-that-is-called-directly), [Uploads](#uploads) |
 | ``method `encode_cursor` has an incompatible type for trait`` | [Connections](#connections) |
 | ``method `to_value` has an incompatible type for trait`` | [Types by hand](#types-by-hand) |
+| ``the trait bound `Value: From<f64>` is not satisfied`` | [Errors in nullable fields](#errors-in-nullable-fields) |
 | ``missing field `code` in initializer`` | [Errors with a code](#errors-with-a-code) |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [The document cache](#the-document-cache) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [Maps](#maps) |
@@ -643,6 +644,8 @@ type Query { user: User, version: String! }
 If the resolver of `user` fails, the response has `{"user": null, "version": "1.0"}` and the error. Return `Result<User>` and not `Result<Option<User>>` for a field without which its object makes no sense.
 
 A float that is infinite or not a number, and a scalar that cannot be serialized, are errors at their field, also inside a `Json`, a map or a type of `scalar!`. They were written as `null`, also in a field of the type `Float!`.
+
+`Value` is no longer made from an `f64` or an `f32` with `From`, which gave `null` for such a float. Use `Value::try_from(float)?`, or `Value::from_f64(float)`, which returns an `Option`. This is also for a float given to `FieldValue::value`, `InputValue::default_value`, `Error::with_extension` or `ErrorExtensionValues::set`.
 
 ### HTTP statuses and content types
 

@@ -27,7 +27,7 @@ impl Query {
     async fn fails(&self) -> Result<i32> {
         Err(Error::new("no \"such\"\nthing").extend_with(|_, e| {
             e.set("code", u64::MAX);
-            e.set("ratio", 2.5);
+            e.set("ratio", Value::from_f64(2.5));
         }))
     }
 }

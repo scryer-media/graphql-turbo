@@ -1009,7 +1009,7 @@ mod tests {
             }) else {
                 unreachable!()
             };
-            assert_eq!(rendered.to_value().unwrap(), ConstValue::from(number));
+            assert_eq!(rendered.to_value().ok(), ConstValue::from_f64(number));
             assert_eq!(
                 serde_json::to_string(&rendered).unwrap(),
                 serde_json::to_string(&number).unwrap()

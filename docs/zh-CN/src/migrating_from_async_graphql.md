@@ -107,6 +107,7 @@ graphql-turbo-axum = { version = "8.0.0", default-features = false, features = [
 | ``the `?` operator can only be applied to values that implement `Try` `` | [直接调用解析函数](#直接调用解析函数)、[上传](#上传) |
 | ``method `encode_cursor` has an incompatible type for trait`` | [游标连接](#游标连接) |
 | ``method `to_value` has an incompatible type for trait`` | [手写的类型](#手写的类型) |
+| ``the trait bound `Value: From<f64>` is not satisfied`` | [可空字段中的错误](#可空字段中的错误) |
 | ``missing field `code` in initializer`` | [带错误码的错误](#带错误码的错误) |
 | ``expected `DocumentCacheOptions`, found `NonZero<usize>` `` | [文档缓存](#文档缓存) |
 | ``found struct `IndexMap<_, _, RandomState>` `` | [映射](#映射) |
@@ -643,6 +644,8 @@ type Query { user: User, version: String! }
 如果 `user` 的解析函数失败，响应包含 `{"user": null, "version": "1.0"}` 和该错误。如果缺少某个字段时对象就没有意义，请返回 `Result<User>` 而不是 `Result<Option<User>>`。
 
 无穷大或非数字的浮点数，以及无法序列化的标量，是其字段的错误，在 `Json`、映射或 `scalar!` 的类型内部也是如此。以前它们会写成 `null`，即使字段的类型是 `Float!`。
+
+`Value` 不再能通过 `From` 从 `f64` 或 `f32` 转换，以前这类浮点数会变成 `null`。请使用 `Value::try_from(float)?`，或返回 `Option` 的 `Value::from_f64(float)`。传给 `FieldValue::value`、`InputValue::default_value`、`Error::with_extension` 或 `ErrorExtensionValues::set` 的浮点数也是如此。
 
 ### HTTP 状态码和内容类型
 
