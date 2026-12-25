@@ -482,6 +482,9 @@ What a crate that implements the traits of the library itself has to change:
 
 - The future of `DataLoader::load_one` takes 24 bytes for a number as the key, and
   does not have to be pinned.
+- `ApolloTracing` gives each event of a subscription its own resolvers. It kept those of
+  all events before, and sent them again with each one. A response has the first 10,000
+  resolvers; 100,000 of them took 300 MB.
 - `HashMapCache` holds at most 100,000 entries for each type of keys of a
   `DataLoader`, and `max_entries` sets another number. It grew without a limit.
   Once it is full, it forgets entries that nobody asked for in a while.

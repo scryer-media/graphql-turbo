@@ -2,6 +2,8 @@
 
 `Apollo Tracing`提供了查询每个步骤的性能分析结果，它是一个`Schema`扩展，性能分析结果保存在`QueryResponse`中。
 
+一个响应包含最先运行的 10,000 个解析器，其余的不会被测量。
+
 启用`Apollo Tracing`扩展需要在创建`Schema`的时候添加该扩展。
 
 ```rust
