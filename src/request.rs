@@ -4,14 +4,16 @@ use std::{
     sync::Arc,
 };
 
-use serde::{
-    Deserialize, Deserializer, Serialize,
+use serde_core::{
+    Deserialize, Deserializer, Serialize, Serializer,
     de::{Error as _, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
+    ser::SerializeStruct,
 };
 
 use crate::{
     Data, Extensions, ParseRequestError, ServerError, UploadValue, Value, Variables,
     http::ResponseFormat,
+    members::read_members,
     parser::{parse_query, types::ExecutableDocument},
     schema::IntrospectionMode,
 };
@@ -23,8 +25,6 @@ use crate::{
 /// `operationName`). Other names are left out. The query has to be there, unless
 /// there are `extensions` that can tell which one it is.
 #[non_exhaustive]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Request {
     /// The query source of the request.
     pub query: String,
@@ -37,54 +37,44 @@ pub struct Request {
 
     /// Uploads sent with the request, one for each variable that is set to a
     /// file.
-    #[serde(skip)]
     pub uploads: Vec<Arc<UploadValue>>,
 
     /// The data of the request that can be accessed through `Context::data`.
     ///
     /// **This data is only valid for this request**
-    #[serde(skip)]
     pub data: Data,
 
     /// The extensions config of the request.
     pub extensions: Extensions,
 
-    #[serde(skip)]
     pub(crate) parsed_query: Option<Arc<ExecutableDocument>>,
 
     /// Sets the introspection mode for this request (defaults to
     /// [IntrospectionMode::Enabled]).
-    #[serde(skip)]
     pub introspection_mode: IntrospectionMode,
 
     /// Whether a mutation or a subscription is refused, as it has to be for a
     /// request that came with the HTTP method `GET`.
     /// [`parse_query_string`](crate::http::parse_query_string) sets this.
-    #[serde(skip)]
     pub queries_only: bool,
 
     /// The content type that the client accepts for the response, which the
     /// [`Response`](crate::Response) takes over.
     /// [`response_format`](crate::http::response_format) tells it.
-    #[serde(skip)]
     pub response_format: ResponseFormat,
 }
 
-/// What a request has in JSON.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RequestFields {
-    #[serde(default)]
-    query: Option<String>,
-    #[serde(default)]
-    operation_name: Option<String>,
-    #[serde(default)]
-    variables: Variables,
-    #[serde(default)]
-    extensions: Extensions,
+impl Serialize for Request {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut request = serializer.serialize_struct("Request", 4)?;
+        request.serialize_field("query", &self.query)?;
+        request.serialize_field("operationName", &self.operation_name)?;
+        request.serialize_field("variables", &self.variables)?;
+        request.serialize_field("extensions", &self.extensions)?;
+        request.end()
+    }
 }
 
-// The derived implementation would accept a list of the fields as well.
 impl<'de> Deserialize<'de> for Request {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_map(RequestVisitor)
@@ -101,17 +91,24 @@ impl<'de> Visitor<'de> for RequestVisitor {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Request, A::Error> {
-        let fields = RequestFields::deserialize(MapAccessDeserializer::new(map))?;
+        let fields = read_members!(MapAccessDeserializer::new(map), "a request", {
+            query = "query": Option<String>,
+            operation_name = "operationName": Option<String>,
+            variables = "variables": Variables,
+            extensions = "extensions": Extensions,
+        })?;
+        let query = fields.query.flatten();
+        let extensions = fields.extensions.unwrap_or_default();
         // An extension of the schema may know the query by something else, such as
         // its hash.
-        if fields.query.is_none() && fields.extensions.is_empty() {
+        if query.is_none() && extensions.is_empty() {
             return Err(A::Error::missing_field("query"));
         }
         Ok(Request {
-            operation_name: fields.operation_name,
-            variables: fields.variables,
-            extensions: fields.extensions,
-            ..Request::new(fields.query.unwrap_or_default())
+            operation_name: fields.operation_name.flatten(),
+            variables: fields.variables.unwrap_or_default(),
+            extensions,
+            ..Request::new(query.unwrap_or_default())
         })
     }
 }

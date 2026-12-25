@@ -9,16 +9,24 @@ use std::{
 };
 
 use graphql_turbo_value::json;
-use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
+use serde_core::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{Error as DeError, Unexpected, Visitor},
+    ser::SerializeStruct,
+};
 
 use crate::{
-    ErrorCode, InputType, Pos, Response, UploadError, Value, http::ResponseFormat, parser,
+    ErrorCode, InputType, Pos, Response, UploadError, Value,
+    http::ResponseFormat,
+    members::{read_members, transparent},
+    parser,
 };
 
 /// Extensions to the error.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ErrorExtensionValues(BTreeMap<String, Value>);
+
+transparent!(ErrorExtensionValues);
 
 impl ErrorExtensionValues {
     /// Whether there are none.
@@ -205,24 +213,21 @@ impl Serialize for ServerError {
 
 impl<'de> Deserialize<'de> for ServerError {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Fields {
-            message: String,
-            #[serde(default)]
-            locations: Vec<Pos>,
-            #[serde(default)]
-            path: Vec<PathSegment>,
-            #[serde(default)]
-            extensions: Option<ErrorExtensionValues>,
-        }
-
-        let fields = Fields::deserialize(deserializer)?;
-        let mut extensions = fields.extensions.unwrap_or_default();
-        let mut err = Self::new(fields.message, None);
+        let fields = read_members!(deserializer, "an error", {
+            message = "message": String,
+            locations = "locations": Vec<Pos>,
+            path = "path": Vec<PathSegment>,
+            extensions = "extensions": Option<ErrorExtensionValues>,
+        })?;
+        let Some(message) = fields.message else {
+            return Err(DeError::missing_field("message"));
+        };
+        let mut extensions = fields.extensions.flatten().unwrap_or_default();
+        let mut err = Self::new(message, None);
         err.code = take_code(&mut extensions);
         Ok(err
-            .with_locations(fields.locations)
-            .with_path(fields.path)
+            .with_locations(fields.locations.unwrap_or_default())
+            .with_path(fields.path.unwrap_or_default())
             .with_extensions(extensions))
     }
 }
@@ -479,13 +484,57 @@ impl From<parser::Error> for ServerError {
 ///
 /// This is like [`QueryPathSegment`](enum.QueryPathSegment.html), but owned and
 /// used as a part of errors instead of during execution.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathSegment {
     /// A field in an object.
     Field(String),
     /// An index in a list.
     Index(usize),
+}
+
+impl Serialize for PathSegment {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Field(name) => serializer.serialize_str(name),
+            Self::Index(index) => index.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PathSegment {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Segment;
+
+        impl Visitor<'_> for Segment {
+            type Value = PathSegment;
+
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+                f.write_str("a name or an index")
+            }
+
+            fn visit_str<E: DeError>(self, name: &str) -> Result<PathSegment, E> {
+                Ok(PathSegment::Field(name.to_string()))
+            }
+
+            fn visit_string<E: DeError>(self, name: String) -> Result<PathSegment, E> {
+                Ok(PathSegment::Field(name))
+            }
+
+            fn visit_u64<E: DeError>(self, index: u64) -> Result<PathSegment, E> {
+                let index = usize::try_from(index)
+                    .map_err(|_| E::invalid_value(Unexpected::Unsigned(index), &self))?;
+                Ok(PathSegment::Index(index))
+            }
+
+            fn visit_i64<E: DeError>(self, index: i64) -> Result<PathSegment, E> {
+                let index = usize::try_from(index)
+                    .map_err(|_| E::invalid_value(Unexpected::Signed(index), &self))?;
+                Ok(PathSegment::Index(index))
+            }
+        }
+
+        deserializer.deserialize_any(Segment)
+    }
 }
 
 /// Alias for `Result<T, ServerError>`.

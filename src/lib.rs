@@ -289,6 +289,7 @@ mod guard;
 mod int_width;
 mod introspection;
 mod look_ahead;
+mod members;
 mod model;
 mod request;
 mod response;

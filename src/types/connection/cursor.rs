@@ -7,7 +7,7 @@ use std::{
     str::ParseBoolError,
 };
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde_core::{Serialize, de::DeserializeOwned};
 
 use base64_simd::{AsOut, URL_SAFE_NO_PAD};
 
@@ -343,7 +343,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
+    use serde::{Deserialize, Serialize};
 
     use super::*;
 

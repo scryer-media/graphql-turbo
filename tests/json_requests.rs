@@ -711,3 +711,151 @@ fn test_errors_do_not_quote_values() {
     assert!(!err.to_string().contains("hunter2"), "{err}");
     assert_eq!(err.kind(), json::ErrorKind::Structure);
 }
+
+#[test]
+fn a_client_message_is_read_in_any_order() {
+    let read = |text: &str| ClientMessage::from_bytes(text);
+    let query = r#"{"query":"{ value }","variables":{"a":[1,18446744073709551615,0.5]}}"#;
+    for ty in ["subscribe", "start"] {
+        for text in [
+            format!(r#"{{"id":"1","type":"{ty}","payload":{query}}}"#),
+            format!(r#"{{"type":"{ty}","more":[{{"type":1}}],"payload":{query},"id":"1"}}"#),
+            format!(r#"{{"payload":{query},"id":"1","type":"{ty}"}}"#),
+        ] {
+            let (id, payload) = match read(&text) {
+                Ok(ClientMessage::Start { id, payload }) if ty == "start" => (id, payload),
+                Ok(ClientMessage::Subscribe { id, payload }) if ty != "start" => (id, payload),
+                _ => panic!("{text}"),
+            };
+            assert_eq!(id, "1");
+            assert_eq!(payload.query, "{ value }");
+            assert_eq!(
+                payload.variables,
+                Variables::from_value(value!({ "a": [1, (u64::MAX), 0.5] }))
+            );
+        }
+    }
+
+    let answer = |text: &str| match read(text) {
+        Ok(ClientMessage::ConnectionInit { payload }) => ("init", payload),
+        Ok(ClientMessage::Ping { payload }) => ("ping", payload),
+        Ok(ClientMessage::Pong { payload }) => ("pong", payload),
+        Ok(ClientMessage::ConnectionTerminate) => ("terminate", None),
+        Ok(ClientMessage::Stop { id }) => ("stop", Some(id.into())),
+        Ok(ClientMessage::Complete { id }) => ("complete", Some(id.into())),
+        _ => ("refused", None),
+    };
+    for (text, expected) in [
+        (r#"{"type":"connection_init"}"#, ("init", None)),
+        (
+            r#"{"type":"connection_init","payload":null}"#,
+            ("init", None),
+        ),
+        (
+            r#"{"payload":{"a":1},"type":"connection_init"}"#,
+            ("init", Some(value!({ "a": 1 }))),
+        ),
+        (
+            r#"{"type":"ping","payload":[true],"id":1}"#,
+            ("ping", Some(value!([true]))),
+        ),
+        (
+            r#"{"type":"pong","payload":{}}"#,
+            ("pong", Some(value!({}))),
+        ),
+        (
+            r#"{"type":"connection_terminate","payload":1}"#,
+            ("terminate", None),
+        ),
+        (r#"{"type":"stop","id":"a"}"#, ("stop", Some(value!("a")))),
+        (
+            r#"{"id":"\u0062","type":"complete"}"#,
+            ("complete", Some(value!("b"))),
+        ),
+        // There is no such message, or something is missing or not what it has to be.
+        ("{}", ("refused", None)),
+        ("[]", ("refused", None)),
+        (r#"["ping",null]"#, ("refused", None)),
+        (r#"{"type":null}"#, ("refused", None)),
+        (r#"{"type":"Ping"}"#, ("refused", None)),
+        (r#"{"type":"ping","type":"ping"}"#, ("refused", None)),
+        (
+            r#"{"type":"ping","payload":1,"payload":1}"#,
+            ("refused", None),
+        ),
+        (r#"{"type":"stop","id":"a","id":"a"}"#, ("refused", None)),
+        (r#"{"type":"stop"}"#, ("refused", None)),
+        (r#"{"type":"stop","id":1}"#, ("refused", None)),
+        (r#"{"type":"start","id":"a"}"#, ("refused", None)),
+        (
+            r#"{"type":"start","payload":{"query":"{a}"}}"#,
+            ("refused", None),
+        ),
+        (
+            r#"{"type":"start","id":"a","payload":null}"#,
+            ("refused", None),
+        ),
+        (
+            r#"{"id":"a","payload":{"query":1},"type":"start"}"#,
+            ("refused", None),
+        ),
+        (
+            r#"{"id":"a","payload":{},"type":"start"}"#,
+            ("refused", None),
+        ),
+    ] {
+        assert_eq!(answer(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn what_the_payload_of_a_message_says_is_not_quoted() {
+    for text in [
+        r#"{"payload":{"query":["hunter2"]},"id":"a","type":"start"}"#,
+        r#"{"payload":"hunter2","id":"a","type":"start"}"#,
+        r#"{"type":"start","payload":"hunter2","id":"a"}"#,
+        r#"{"type":"stop","id":["hunter2"]}"#,
+    ] {
+        let err = ClientMessage::from_bytes(text).err().unwrap();
+        assert!(!err.to_string().contains("hunter2"), "{err}");
+        assert_eq!(err.kind(), json::ErrorKind::Structure);
+    }
+}
+
+#[test]
+fn the_types_of_the_library_come_back_from_json() {
+    let mut request = Request::new("query A { a }")
+        .operation_name("A")
+        .variables(Variables::from_value(value!({ "a": 1 })));
+    request.extensions.insert("b".to_string(), value!([null]));
+    let text = r#"{"query":"query A { a }","operationName":"A","variables":{"a":1},"extensions":{"b":[null]}}"#;
+    assert_eq!(json::to_string(&request).unwrap(), text);
+    assert_eq!(
+        json::to_string(&json::from_slice::<Request>(text.as_bytes()).unwrap()).unwrap(),
+        text
+    );
+
+    let text = r#"{"message":"m","locations":[{"line":1,"column":2}],"path":["a",3],"extensions":{"b":"c"}}"#;
+    let error: ServerError = json::from_slice(text.as_bytes()).unwrap();
+    assert_eq!(
+        error.path(),
+        [PathSegment::Field("a".to_string()), PathSegment::Index(3)]
+    );
+    assert_eq!(json::to_string(&error).unwrap(), text);
+    for path in ["-1", "0.5", "null", "[]", "18446744073709551616"] {
+        let text = format!(r#"{{"message":"m","path":[{path}]}}"#);
+        assert!(
+            json::from_slice::<ServerError>(text.as_bytes()).is_err(),
+            "{path}"
+        );
+    }
+    assert!(json::from_slice::<ServerError>(b"{\"path\":[]}").is_err());
+
+    assert_eq!(
+        json::to_string(&(ID::from("a"), Json([1]), Long(-1))).unwrap(),
+        r#"["a",[1],-1]"#
+    );
+    let (id, list, long): (ID, Json<Vec<i32>>, Long) =
+        json::from_slice(br#"["a",[1],-1]"#).unwrap();
+    assert_eq!((&*id.0, list.0, long.0), ("a", vec![1], -1));
+}

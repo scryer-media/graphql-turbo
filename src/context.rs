@@ -10,7 +10,7 @@ use std::{
 use graphql_turbo_parser::types::ConstDirective;
 use graphql_turbo_value::{Value as InputValue, Variables};
 use rustc_hash::{FxBuildHasher, FxHashMap};
-use serde::{
+use serde_core::{
     Serialize,
     ser::{SerializeSeq, Serializer},
 };
@@ -123,13 +123,21 @@ pub type ContextDirective<'a> = ContextBase<'a, &'a Positioned<Directive>>;
 ///
 /// This is a borrowed form of [`PathSegment`](enum.PathSegment.html) used
 /// during execution instead of passed back when errors occur.
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, Copy)]
 pub enum QueryPathSegment<'a> {
     /// We are currently resolving an element in a list.
     Index(usize),
     /// We are currently resolving a field in an object.
     Name(&'a str),
+}
+
+impl Serialize for QueryPathSegment<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Index(index) => index.serialize(serializer),
+            Self::Name(name) => serializer.serialize_str(name),
+        }
+    }
 }
 
 /// A path to the current query.
@@ -144,7 +152,7 @@ pub struct QueryPathNode<'a> {
     pub segment: QueryPathSegment<'a>,
 }
 
-impl serde::Serialize for QueryPathNode<'_> {
+impl Serialize for QueryPathNode<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut seq = serializer.serialize_seq(None)?;
         self.try_for_each(|segment| seq.serialize_element(segment))?;

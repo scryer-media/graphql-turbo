@@ -1,12 +1,13 @@
 use std::{fmt, sync::Arc};
 
-use serde::Deserialize;
+use serde_core::{Deserialize, Deserializer, de::Error as _};
 
 use super::QueryHash;
 use crate::{
     ServerError,
     document_cache::{KnownDocument, Passed},
     hash::HashMap,
+    members::read_members,
     parser::parse_query,
     registry::Registry,
     schema::Checks,
@@ -28,51 +29,60 @@ use crate::{
 ///   ]
 /// }
 /// ```
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(try_from = "ManifestFields")]
+#[derive(Clone, Debug, Default)]
 pub struct PersistedQueryManifest {
     /// The queries.
     pub operations: Vec<PersistedOperation>,
 }
 
 /// One query of a [`PersistedQueryManifest`].
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct PersistedOperation {
     /// The SHA-256 hash of the body, as hexadecimal digits.
     pub id: String,
     /// What errors about it call it.
-    #[serde(default)]
     pub name: Option<String>,
     /// The text of the query.
     pub body: String,
 }
 
-#[derive(Deserialize)]
-struct ManifestFields {
-    version: u32,
-    #[serde(default)]
-    hash: HashFunction,
-    operations: Vec<PersistedOperation>,
-}
-
-#[derive(Default, Deserialize)]
-enum HashFunction {
-    #[default]
-    #[serde(rename = "sha256")]
-    Sha256,
-}
-
-impl TryFrom<ManifestFields> for PersistedQueryManifest {
-    type Error = &'static str;
-
-    fn try_from(fields: ManifestFields) -> Result<Self, Self::Error> {
-        let HashFunction::Sha256 = fields.hash;
-        if fields.version != 1 {
-            return Err("the version of the manifest is not 1");
+impl<'de> Deserialize<'de> for PersistedQueryManifest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = read_members!(deserializer, "a manifest", {
+            version = "version": u32,
+            hash = "hash": String,
+            operations = "operations": Vec<PersistedOperation>,
+        })?;
+        match fields.version {
+            Some(1) => {}
+            Some(_) => return Err(D::Error::custom("the version of the manifest is not 1")),
+            None => return Err(D::Error::missing_field("version")),
         }
-        Ok(Self {
-            operations: fields.operations,
-        })
+        if fields.hash.is_some_and(|hash| hash != "sha256") {
+            return Err(D::Error::custom("the hash of the manifest is not sha256"));
+        }
+        let Some(operations) = fields.operations else {
+            return Err(D::Error::missing_field("operations"));
+        };
+        Ok(Self { operations })
+    }
+}
+
+impl<'de> Deserialize<'de> for PersistedOperation {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let fields = read_members!(deserializer, "an operation of a manifest", {
+            id = "id": String,
+            name = "name": Option<String>,
+            body = "body": String,
+        })?;
+        let Some(id) = fields.id else {
+            return Err(D::Error::missing_field("id"));
+        };
+        let Some(body) = fields.body else {
+            return Err(D::Error::missing_field("body"));
+        };
+        let name = fields.name.flatten();
+        Ok(Self { id, name, body })
     }
 }
 

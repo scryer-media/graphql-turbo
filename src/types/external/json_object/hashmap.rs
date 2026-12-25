@@ -7,7 +7,7 @@ use std::{
 };
 
 use graphql_turbo_value::from_value;
-use serde::{Serialize, de::DeserializeOwned};
+use serde_core::{Serialize, de::DeserializeOwned};
 
 use super::{AnyObject, json_object};
 use crate::{

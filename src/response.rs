@@ -1,11 +1,11 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use graphql_turbo_value::{JsonPieces, json};
-use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
+use serde_core::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
 use crate::{
     CacheControl, ErrorCode, Result, ServerError, Value, error_code::status_for,
-    http::ResponseFormat,
+    http::ResponseFormat, members::read_members,
 };
 
 /// Query response
@@ -73,31 +73,22 @@ impl Serialize for Response {
 
 impl<'de> Deserialize<'de> for Response {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        struct Fields {
-            #[serde(default)]
-            errors: Vec<ServerError>,
-            // `None` only if it is not there.
-            #[serde(default, deserialize_with = "present")]
-            data: Option<Value>,
-            #[serde(default)]
-            extensions: BTreeMap<String, Value>,
-        }
-
-        fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
-            Value::deserialize(deserializer).map(Some)
-        }
-
-        let fields = Fields::deserialize(deserializer)?;
+        let fields = read_members!(deserializer, "a response", {
+            errors = "errors": Vec<ServerError>,
+            data = "data": Value,
+            extensions = "extensions": BTreeMap<String, Value>,
+        })?;
+        let errors = fields.errors.unwrap_or_default();
         Ok(Self {
-            outcome: if fields.data.is_none() && !fields.errors.is_empty() {
-                Outcome::Refused(refusal_code(&fields.errors))
+            // The data of an operation that ran is there, even if it is `null`.
+            outcome: if fields.data.is_none() && !errors.is_empty() {
+                Outcome::Refused(refusal_code(&errors))
             } else {
                 Outcome::Executed
             },
-            errors: fields.errors,
+            errors,
             data: fields.data.unwrap_or_default(),
-            extensions: fields.extensions,
+            extensions: fields.extensions.unwrap_or_default(),
             ..Default::default()
         })
     }
@@ -382,14 +373,22 @@ impl Response {
 
 /// Response for batchable queries
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
+#[derive(Debug)]
 pub enum BatchResponse {
     /// Response for single queries
     Single(Response),
 
     /// Response for batch queries
     Batch(Vec<Response>),
+}
+
+impl Serialize for BatchResponse {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Single(response) => response.serialize(serializer),
+            Self::Batch(responses) => responses.serialize(serializer),
+        }
+    }
 }
 
 impl BatchResponse {

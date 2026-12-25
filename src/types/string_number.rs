@@ -1,15 +1,15 @@
 use std::fmt::Display;
 
 use num_traits::Num;
-use serde::{Deserialize, Serialize};
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value, members::transparent};
 
 /// A numeric value represented by a string.
-#[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Clone, Ord, PartialOrd, Eq, PartialEq, Hash, Debug)]
 #[cfg_attr(docsrs, doc(cfg(feature = "string_number")))]
 pub struct StringNumber<T: Num + Display>(pub T);
+
+transparent!(StringNumber<T: Num: Display>);
 
 impl<T: Num + Display + Default> Default for StringNumber<T> {
     #[inline]

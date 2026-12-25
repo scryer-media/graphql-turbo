@@ -168,8 +168,8 @@ macro_rules! native_text {
             }
         }
 
-        impl ::serde::Serialize for $ty {
-            fn serialize<S: ::serde::Serializer>(
+        impl ::serde_core::Serialize for $ty {
+            fn serialize<S: ::serde_core::Serializer>(
                 &self,
                 serializer: S,
             ) -> ::std::result::Result<S::Ok, S::Error> {
@@ -177,20 +177,20 @@ macro_rules! native_text {
             }
         }
 
-        impl<'de> ::serde::Deserialize<'de> for $ty {
-            fn deserialize<D: ::serde::Deserializer<'de>>(
+        impl<'de> ::serde_core::Deserialize<'de> for $ty {
+            fn deserialize<D: ::serde_core::Deserializer<'de>>(
                 deserializer: D,
             ) -> ::std::result::Result<Self, D::Error> {
                 struct Text;
 
-                impl ::serde::de::Visitor<'_> for Text {
+                impl ::serde_core::de::Visitor<'_> for Text {
                     type Value = $ty;
 
                     fn expecting(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                         f.write_str(<$ty as $crate::types::NativeScalar>::EXPECTED)
                     }
 
-                    fn visit_str<E: ::serde::de::Error>(
+                    fn visit_str<E: ::serde_core::de::Error>(
                         self,
                         text: &str,
                     ) -> ::std::result::Result<$ty, E> {

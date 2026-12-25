@@ -195,6 +195,9 @@ What a crate that implements the traits of the library itself has to change:
 - `graphql-turbo-value` does not wait for the derive macros of serde. The types of a
   parsed query implement the traits of serde with the new feature `serde` of
   `graphql-turbo-parser`; `Pos` always does.
+- `graphql-turbo` does not wait for the derive macros of serde either: it depends on
+  `serde_core`. A `Response`, a `ServerError` and a `PersistedQueryManifest` are read
+  from objects only, no longer from arrays of their members.
 - `tempfile` needs no `blocking` any more, which brought ten other crates. Files are
   written and read on the threads that tokio has for this. Outside of a tokio
   runtime, `UploadValue::into_async_read` reads in the task that polls it.
