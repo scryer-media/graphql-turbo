@@ -232,6 +232,15 @@ pub async fn test_literal_default_in_schema() {
         async fn float(&self, #[graphql(default = 3)] number: f64) -> f64 {
             number
         }
+
+        async fn left_out(
+            &self,
+            #[graphql(default)] text: String,
+            #[graphql(default)] flag: bool,
+            #[graphql(default)] number: u8,
+        ) -> String {
+            format!("{text}{flag}{number}")
+        }
     }
 
     struct Expression;
@@ -267,6 +276,15 @@ pub async fn test_literal_default_in_schema() {
         async fn float(&self, #[graphql(default_with = "1.0 + 2.0")] number: f64) -> f64 {
             number
         }
+
+        async fn left_out(
+            &self,
+            #[graphql(default_with = "String::default()")] text: String,
+            #[graphql(default_with = "bool::default()")] flag: bool,
+            #[graphql(default_with = "u8::default()")] number: u8,
+        ) -> String {
+            format!("{text}{flag}{number}")
+        }
     }
 
     let literal = Schema::new(Literal, EmptyMutation, EmptySubscription).unwrap();
@@ -278,10 +296,10 @@ pub async fn test_literal_default_in_schema() {
             .contains(r#"plain(text: String! = "it's a_b, 1/2")"#)
     );
 
-    let query = "{ plain escaped empty flag number float }";
+    let query = "{ plain escaped empty flag number float leftOut }";
     let expected = value!({
         "plain": "it's a_b, 1/2", "escaped": "\"é\\\n\u{7f}", "empty": "",
-        "flag": true, "number": -3, "float": 3.0,
+        "flag": true, "number": -3, "float": 3.0, "leftOut": "false0",
     });
     assert_eq!(
         literal.execute(query).await.into_result().unwrap().data,

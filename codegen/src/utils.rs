@@ -218,8 +218,18 @@ pub fn generate_default(
 /// The default as the schema has it, if it is known without the library. It is
 /// for the types whose values the library writes as they are here.
 pub fn default_text(default: &Option<args::DefaultValue>, ty: &Type) -> Option<String> {
-    let Some(args::DefaultValue::Value(lit)) = default else {
-        return None;
+    let lit = match default.as_ref()? {
+        args::DefaultValue::Value(lit) => lit,
+        args::DefaultValue::Default => {
+            return match simple_name(ty)?.as_str() {
+                "String" => Some("\"\"".to_owned()),
+                "bool" => Some("false".to_owned()),
+                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                    Some("0".to_owned())
+                }
+                _ => None,
+            };
+        }
     };
     match (lit, simple_name(ty)?.as_str()) {
         (Lit::Str(text), "String") => {
