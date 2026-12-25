@@ -8,6 +8,7 @@ mod utils;
 mod visitor;
 mod visitors;
 
+pub(crate) use utils::is_valid_input_value;
 pub use visitor::VisitorContext;
 use visitor::{VisitorNil, visit};
 
@@ -45,6 +46,9 @@ pub enum ValidationMode {
 /// `known` is for when `doc` is a document that passed before (see
 /// [`SchemaBuilder::document_cache`](crate::SchemaBuilder::document_cache)):
 /// only what depends on the values of variables, and the limits, run.
+///
+/// `variables` is `None` if they are wrong, so that the request is refused in any
+/// case. Then only the document is checked, and not what it costs.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_rules(
     registry: &Registry,
@@ -63,6 +67,7 @@ pub(crate) fn check_rules(
 
     let mut ctx = VisitorContext::new(registry, doc, variables, operation_name);
     let errors = match (mode, known) {
+        (_, Some(_)) if variables.is_none() => Vec::new(),
         (_, Some(known)) => {
             if matches!(mode, ValidationMode::Strict) && known.has_variables {
                 // The one rule that reads the values of variables.
@@ -115,12 +120,21 @@ pub(crate) fn check_rules(
                 .with(rules::UploadFile);
             visit(&mut visitor, &mut ctx, doc);
 
+            if variables.is_some() {
+                let mut visitor = VisitorNil
+                    .with(visitors::CacheControlCalculate {
+                        cache_control: &mut cache_control,
+                    })
+                    .with(visitors::ComplexityCalculate::new(&mut complexity))
+                    .with(visitors::DepthCalculate::new(&mut depth));
+                visit(&mut visitor, &mut ctx, doc);
+            }
+            ctx.errors
+        }
+        (ValidationMode::Fast, None) if variables.is_none() => {
             let mut visitor = VisitorNil
-                .with(visitors::CacheControlCalculate {
-                    cache_control: &mut cache_control,
-                })
-                .with(visitors::ComplexityCalculate::new(&mut complexity))
-                .with(visitors::DepthCalculate::new(&mut depth));
+                .with(rules::NoFragmentCycles::default())
+                .with(rules::UploadFile);
             visit(&mut visitor, &mut ctx, doc);
             ctx.errors
         }
@@ -146,6 +160,7 @@ pub(crate) fn check_rules(
     if let Some(known) = known
         && !computed
         && errors.is_empty()
+        && variables.is_some()
     {
         let _ = known.costs.set(result);
     }

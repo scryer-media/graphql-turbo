@@ -16,22 +16,22 @@ use graphql_turbo_parser::types::ExecutableDocument;
 
 use crate::{
     BatchRequest, BatchResponse, CacheControl, ContextBase, EmptyMutation, EmptySubscription,
-    ErrorCode, Executor, InputType, ObjectType, OutputType, QueryEnv, Request, Response,
-    ServerError, ServerResult, SubscriptionType, Value, Variables,
-    context::{Data, QueryEnvInner},
+    ErrorCode, Executor, InputType, ObjectType, OutputType, QueryEnv, QueryPathSegment, Request,
+    Response, ServerError, ServerResult, SubscriptionType, Value, Variables,
+    context::{Data, QueryEnvInner, QueryPathNode},
     custom_directive::CustomDirectiveFactory,
-    document_cache::{DocumentCache, Prepared, PreparedOperation},
+    document_cache::{DocumentCache, Prepared, PreparedOperation, variable_definitions},
     extensions::{ExtensionFactory, Extensions},
     http::ResponseFormat,
     parser::{
         Positioned, parse_query,
-        types::{OperationDefinition, OperationType, Selection, SelectionSet},
+        types::{OperationType, Selection, SelectionSet, VariableDefinition},
     },
-    registry::{Registry, SDLExportOptions},
+    registry::{MetaTypeName, Registry, SDLExportOptions},
     resolver_utils::resolve_container_dyn,
     subscription::{RootSubscription, collect_subscription_streams},
     types::{MutationRoot, QueryRoot, RootObject},
-    validation::{ValidationMode, check_rules},
+    validation::{ValidationMode, check_rules, is_valid_input_value},
 };
 
 /// Introspection mode
@@ -1148,37 +1148,68 @@ impl From<ServerError> for Refusal {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-/// A variable that cannot be null and has no default needs a value, also where
-/// the argument that it is for does not need one.
-fn check_required_variables(
-    operation: &Positioned<OperationDefinition>,
+/// Checks the variables of a request against the types that the operation declares
+/// for them, whether or not it uses them.
+///
+/// This is the only place that does, so what uses a variable does not have to check
+/// its value again.
+fn check_variables(
+    registry: &Registry,
+    definitions: &[Positioned<VariableDefinition>],
     variables: &Variables,
 ) -> ServerResult<()> {
-    for definition in &operation.node.variable_definitions {
-        let ty = &definition.node.var_type.node;
-        if ty.nullable {
-            continue;
-        }
-        let name = &definition.node.name.node;
-        let message = match variables.get(name) {
-            None if definition.node.default_value.is_none() => {
-                format!("Variable \"${name}\" of the required type \"{ty}\" was not provided.")
+    for definition in definitions {
+        let VariableDefinition {
+            name,
+            var_type,
+            default_value,
+            ..
+        } = &definition.node;
+        let (name, ty) = (&name.node, &var_type.node);
+        let (message, path) = match variables.get(name) {
+            None if ty.nullable || default_value.is_some() => continue,
+            None => (
+                format!("Variable \"${name}\" of the required type \"{ty}\" was not provided."),
+                Vec::new(),
+            ),
+            Some(Value::Null) if ty.nullable => continue,
+            Some(Value::Null) => (
+                format!("Variable \"${name}\" of the type \"{ty}\" must not be null."),
+                Vec::new(),
+            ),
+            Some(value) => {
+                let ty = ty.to_string();
+                // Without all rules of validation the type may not be there. Then
+                // no argument can take the variable.
+                if !registry
+                    .types
+                    .contains_key(MetaTypeName::concrete_typename(&ty))
+                {
+                    continue;
+                }
+                let root = QueryPathNode {
+                    parent: None,
+                    segment: QueryPathSegment::Name(name),
+                };
+                match is_valid_input_value(registry, &ty, value, root) {
+                    Some(invalid) => (
+                        format!("Invalid value for variable {invalid}"),
+                        // Without the variable itself.
+                        invalid.path.into_iter().skip(1).collect(),
+                    ),
+                    None => continue,
+                }
             }
-            Some(Value::Null) => {
-                format!("Variable \"${name}\" of the type \"{ty}\" must not be null.")
-            }
-            _ => continue,
         };
-        return Err(ServerError::coded(
-            ErrorCode::BadUserInput,
-            message,
-            Some(definition.pos),
-        ));
+        let err = ServerError::coded(ErrorCode::BadUserInput, message, Some(definition.pos))
+            .with_extension("variable", name.to_string())
+            .with_extension("path", Value::List(path));
+        return Err(err);
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn prepare_request(
     mut extensions: Extensions,
     request: Request,
@@ -1255,6 +1286,10 @@ pub(crate) async fn prepare_request(
     let known = known.filter(|known| Arc::ptr_eq(&known.document, &document));
     let parsed = parsed.filter(|parsed| Arc::ptr_eq(parsed, &document));
 
+    let operation_name = request.operation_name.as_deref();
+    let definitions = variable_definitions(&document, operation_name);
+    let variables_checked = check_variables(registry, definitions, &request.variables);
+
     // check rules
     let mut passed = false;
     let validation_result = {
@@ -1262,14 +1297,18 @@ pub(crate) async fn prepare_request(
             let result = check_rules(
                 registry,
                 &document,
-                Some(&request.variables),
-                request.operation_name.as_deref(),
+                // Wrong ones say nothing about the document, whose errors go first.
+                variables_checked.is_ok().then_some(&request.variables),
+                operation_name,
                 validation_mode,
                 complexity,
                 depth,
                 known.as_deref(),
             );
             passed = result.is_ok();
+            if passed && let Err(err) = &variables_checked {
+                return Err(vec![err.clone()]);
+            }
             result
         };
         futures_util::pin_mut!(validation_fut);
@@ -1279,7 +1318,7 @@ pub(crate) async fn prepare_request(
     let parsed = parsed.filter(|_| passed);
     let known = known.or_else(|| Some(documents?.insert(&request.query, parsed?)));
 
-    let operation_name = request.operation_name.as_deref();
+    variables_checked?;
     let prepared = match known {
         Some(known) => known.prepare(operation_name, &request.variables),
         None => PreparedOperation::new(
@@ -1292,7 +1331,6 @@ pub(crate) async fn prepare_request(
     if request.queries_only && prepared.operation.node.ty != OperationType::Query {
         return Err(Refusal::NeedsPost);
     }
-    check_required_variables(&prepared.operation, &request.variables)?;
 
     let env = QueryEnvInner {
         extensions,

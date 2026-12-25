@@ -196,8 +196,14 @@ Changes made to that work since are listed in the sections below.
   back for responses of the type `application/json`.
 - A client that accepts neither type is refused with status 406, before anything
   is executed. `RequestOptions::accept_check` turns this off.
-- A request without a value for a variable that needs one, or with `null` for it, is
-  refused, also if the argument that uses the variable does not need a value.
+- Each variable of a request is checked against the type that the operation
+  declares for it, whether or not it is used, and in both validation modes. A
+  request with one that does not fit is refused before it is executed. The
+  extensions of the error have the name of the `variable` and the `path` to the
+  wrong part of its value. A variable that needs a value has to have one, also if
+  the argument that uses it does not need one.
+- The validation refuses a value for an input object that is not an object. It was
+  an error of the field.
 - A subscription that is sent to `Schema::execute` is refused before it is
   executed, so the response has no `data`.
 - With `ApolloPersistedQueries`, a query is saved only after it passed the

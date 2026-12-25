@@ -314,7 +314,7 @@ fn collect_conditions(selection_set: &SelectionSet, conditions: &mut Vec<Directi
 
 /// The variables of the operation a request asks for. None if there is no such
 /// operation, which is an error once it is to be prepared.
-fn variable_definitions<'a>(
+pub(crate) fn variable_definitions<'a>(
     document: &'a ExecutableDocument,
     operation_name: Option<&str>,
 ) -> &'a [Positioned<VariableDefinition>] {
@@ -322,7 +322,10 @@ fn variable_definitions<'a>(
         (DocumentOperations::Single(operation), None) => Some(operation),
         (DocumentOperations::Single(_), Some(_)) => None,
         (DocumentOperations::Multiple(operations), Some(name)) => operations.get(name),
-        (DocumentOperations::Multiple(operations), None) => operations.values().next(),
+        (DocumentOperations::Multiple(operations), None) => {
+            let mut operations = operations.values();
+            operations.next().filter(|_| operations.next().is_none())
+        }
     };
     operation.map_or(&[], |operation| {
         operation.node.variable_definitions.as_slice()

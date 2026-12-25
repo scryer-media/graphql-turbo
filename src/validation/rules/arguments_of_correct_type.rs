@@ -1,4 +1,4 @@
-use graphql_turbo_value::Value;
+use graphql_turbo_value::{ConstValue, Value};
 use indexmap::map::IndexMap;
 
 use crate::{
@@ -62,6 +62,19 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
             .current_args
             .and_then(|args| args.get(name.node.as_str()))
         {
+            // The value of a variable is checked against the type of the variable,
+            // and that one fits the argument. Only `null` may still not: the type of
+            // a variable with a default can be nullable where that of the argument
+            // is not.
+            if let Value::Variable(name) = &value.node {
+                let is_null = ctx
+                    .variables
+                    .and_then(|variables| variables.get(name))
+                    .is_some_and(|value| *value == ConstValue::Null);
+                if !is_null || !arg.ty.ends_with('!') {
+                    return;
+                }
+            }
             let value = value
                 .node
                 .clone()

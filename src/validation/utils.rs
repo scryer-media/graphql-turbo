@@ -1,4 +1,7 @@
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    fmt::{self, Display, Formatter},
+};
 
 use graphql_turbo_value::{ConstValue, Value};
 
@@ -10,8 +13,33 @@ pub enum Scope<'a> {
     Fragment(&'a str),
 }
 
-fn valid_error(path_node: &QueryPathNode, msg: String) -> String {
-    format!("\"{}\", {}", path_node, msg)
+/// What is wrong with a value for a type.
+#[derive(Debug)]
+pub struct InvalidValue {
+    /// The names and indexes on the way to the wrong part of the value, after the
+    /// name of what has the value.
+    pub path: Vec<ConstValue>,
+    message: String,
+}
+
+impl Display for InvalidValue {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+fn valid_error(path_node: &QueryPathNode, msg: String) -> InvalidValue {
+    let mut path = Vec::new();
+    path_node.for_each(|segment| {
+        path.push(match segment {
+            QueryPathSegment::Name(name) => ConstValue::from(*name),
+            QueryPathSegment::Index(idx) => ConstValue::from(*idx),
+        });
+    });
+    InvalidValue {
+        path,
+        message: format!("\"{}\", {}", path_node, msg),
+    }
 }
 
 pub fn referenced_variables(value: &Value) -> Vec<&str> {
@@ -40,7 +68,7 @@ pub fn is_valid_input_value(
     type_name: &str,
     value: &ConstValue,
     path_node: QueryPathNode,
-) -> Option<String> {
+) -> Option<InvalidValue> {
     match registry::MetaTypeName::create(type_name) {
         registry::MetaTypeName::NonNull(type_name) => match value {
             ConstValue::Null => Some(valid_error(
@@ -188,7 +216,10 @@ pub fn is_valid_input_value(
 
                         None
                     }
-                    _ => None,
+                    _ => Some(valid_error(
+                        &path_node,
+                        format!("expected type \"{}\"", type_name),
+                    )),
                 },
                 _ => None,
             }
