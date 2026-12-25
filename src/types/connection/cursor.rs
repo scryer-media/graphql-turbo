@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{ID, json};
+use crate::{ID, JsonWriter, json};
 
 /// Cursor type
 ///
@@ -24,6 +24,12 @@ pub trait CursorType: Sized {
 
     /// Encode cursor to string.
     fn encode_cursor(&self) -> String;
+
+    /// Write the string `encode_cursor` gives. There is one for every edge, so
+    /// it is worth it to write a cursor without making a `String` first.
+    fn write_cursor(&self, out: &mut JsonWriter) {
+        out.string(&self.encode_cursor());
+    }
 }
 
 macro_rules! cursor_type_int_impl {
@@ -37,6 +43,10 @@ macro_rules! cursor_type_int_impl {
 
             fn encode_cursor(&self) -> String {
                 self.to_string()
+            }
+
+            fn write_cursor(&self, out: &mut JsonWriter) {
+                out.display(self);
             }
         }
     )*}
@@ -54,6 +64,10 @@ impl CursorType for f32 {
     fn encode_cursor(&self) -> String {
         self.to_string()
     }
+
+    fn write_cursor(&self, out: &mut JsonWriter) {
+        out.display(self);
+    }
 }
 
 impl CursorType for f64 {
@@ -65,6 +79,10 @@ impl CursorType for f64 {
 
     fn encode_cursor(&self) -> String {
         self.to_string()
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) {
+        out.display(self);
     }
 }
 
@@ -78,6 +96,10 @@ impl CursorType for char {
     fn encode_cursor(&self) -> String {
         self.to_string()
     }
+
+    fn write_cursor(&self, out: &mut JsonWriter) {
+        out.string(self.encode_utf8(&mut [0; 4]));
+    }
 }
 
 impl CursorType for bool {
@@ -89,6 +111,10 @@ impl CursorType for bool {
 
     fn encode_cursor(&self) -> String {
         self.to_string()
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) {
+        out.display(self);
     }
 }
 
@@ -102,6 +128,10 @@ impl CursorType for String {
     fn encode_cursor(&self) -> String {
         self.clone()
     }
+
+    fn write_cursor(&self, out: &mut JsonWriter) {
+        out.string(self);
+    }
 }
 
 impl CursorType for ID {
@@ -113,6 +143,10 @@ impl CursorType for ID {
 
     fn encode_cursor(&self) -> String {
         self.to_string()
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) {
+        out.string(self);
     }
 }
 
@@ -140,6 +174,10 @@ impl CursorType for jiff::Timestamp {
     fn encode_cursor(&self) -> String {
         self.to_string()
     }
+
+    fn write_cursor(&self, out: &mut JsonWriter) {
+        out.display(self);
+    }
 }
 
 #[cfg(feature = "uuid")]
@@ -152,6 +190,10 @@ impl CursorType for uuid::Uuid {
 
     fn encode_cursor(&self) -> String {
         self.to_string()
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) {
+        out.display(self);
     }
 }
 

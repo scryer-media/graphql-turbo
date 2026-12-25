@@ -118,7 +118,7 @@ pub enum Source {
 }
 
 impl Plans {
-    /// The plan made for a table, if the table says which type it is of.
+    /// The plan made for a table.
     #[inline]
     #[must_use]
     pub fn of_table(&self, table: usize) -> Option<&Plan> {
@@ -139,7 +139,6 @@ impl Plans {
     /// Fails if `build` does, and keeps nothing.
     pub fn get_or_build<E>(
         &self,
-        type_name: &str,
         table: usize,
         build: impl FnOnce() -> Result<Plan, E>,
     ) -> Result<&Plan, E> {
@@ -149,7 +148,7 @@ impl Plans {
         loop {
             if let Some(node) = slot.get() {
                 // Two Rust types may share a name, but then not their table.
-                if node.plan.table == table && *node.plan.type_name == *type_name {
+                if node.plan.table == table {
                     return Ok(&node.plan);
                 }
                 slot = &node.next;
@@ -186,10 +185,10 @@ impl fmt::Debug for Plans {
 mod tests {
     use super::*;
 
-    fn plan(type_name: &str) -> Result<Plan, ()> {
+    fn plan(type_name: &str, table: usize) -> Result<Plan, ()> {
         Ok(Plan {
             type_name: type_name.into(),
-            table: 0,
+            table,
             fields: Vec::new(),
             immediate: AtomicBool::new(true),
             size: AtomicUsize::new(0),
@@ -205,27 +204,26 @@ mod tests {
     #[test]
     fn a_plan_is_made_once_per_type() {
         let plans = Plans::default();
-        let first = plans.get_or_build("A", 0, || plan("A")).unwrap();
-        plans.get_or_build("B", 0, || plan("B")).unwrap();
-        let again = plans.get_or_build("A", 0, || Err(())).unwrap();
+        let first = plans.get_or_build(0, || plan("A", 0)).unwrap();
+        plans.get_or_build(1, || plan("B", 1)).unwrap();
+        let again = plans.get_or_build(0, || Err(())).unwrap();
         assert!(std::ptr::eq(first, again));
-        assert!(plans.get_or_build("B", 0, || Err(())).is_ok());
-        assert!(plans.get_or_build("C", 0, || Err(())).is_err());
-        assert!(plans.clone().get_or_build("A", 0, || Err(())).is_err());
+        assert!(plans.get_or_build(1, || Err(())).is_ok());
+        assert!(plans.get_or_build(2, || Err(())).is_err());
+        assert!(plans.clone().get_or_build(0, || Err(())).is_err());
     }
 
     #[test]
     fn threads_agree_on_the_plan() {
         let plans = Plans::default();
         let seen: Vec<usize> = std::thread::scope(|scope| {
-            let threads: Vec<_> = (0..8)
-                .map(|n| {
+            let threads: Vec<_> = (8..16)
+                .map(|number| {
                     let plans = &plans;
                     scope.spawn(move || {
-                        let other = format!("T{n}");
-                        plans.get_or_build(&other, 0, || plan(&other)).unwrap();
-                        std::ptr::from_ref(plans.get_or_build("A", 0, || plan("A")).unwrap())
-                            as usize
+                        let other = format!("T{number}");
+                        plans.get_or_build(number, || plan(&other, number)).unwrap();
+                        std::ptr::from_ref(plans.get_or_build(0, || plan("A", 0)).unwrap()) as usize
                     })
                 })
                 .collect();

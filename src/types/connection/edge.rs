@@ -1,10 +1,10 @@
 use std::{borrow::Cow, marker::PhantomData};
 
 use crate::{
-    ObjectType, OutputType, TypeName, Value,
+    JsonWriter, ObjectType, OutputType, TypeName, Value,
     connection::{DefaultEdgeName, EmptyFields},
     registry::{MetaTypeId, ObjectBuilder, Registry, add_field},
-    resolver_utils::{ContainerType, ObjectName, ObjectTable, Output, View},
+    resolver_utils::{ContainerType, Leaf, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EdgeNameType},
 };
 
@@ -45,13 +45,30 @@ where
     fn held(&self, slot: u16) -> View<'_> {
         match slot {
             0 => self.node.view(),
-            1 => View::value(Value::String(self.cursor.encode_cursor())),
+            1 => View::scalar(self),
             _ => View::null(),
         }
     }
 
     fn part(&self, _number: u16) -> View<'_> {
         self.additional_fields.view()
+    }
+}
+
+/// The cursor.
+impl<Cursor, Node, EdgeFields, Name> Leaf for Edge<Cursor, Node, EdgeFields, Name>
+where
+    Cursor: CursorType + Send + Sync,
+    Node: OutputType,
+    EdgeFields: ObjectType,
+    Name: EdgeNameType,
+{
+    fn write(&self, out: &mut JsonWriter) {
+        self.cursor.write_cursor(out);
+    }
+
+    fn value(&self) -> Value {
+        Value::String(self.cursor.encode_cursor())
     }
 }
 

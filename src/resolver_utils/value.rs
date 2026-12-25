@@ -168,6 +168,58 @@ fn write_in(
     }
 }
 
+/// The room in the text for a list.
+///
+/// Text that grows as it goes is copied each time, into twice as much memory as
+/// there was. The items of a list are much alike, so when the memory runs out
+/// those that are there tell how much the others need.
+#[derive(Default)]
+pub(super) struct Room {
+    start: usize,
+    /// Where the last item began.
+    last: usize,
+    len: usize,
+}
+
+/// The most room that is made at once for items that are not written yet, unless
+/// there is more than that already: then the text may double.
+const MAX_ROOM: usize = 1 << 20;
+
+impl Room {
+    pub(super) fn new(out: &JsonWriter, len: usize) -> Self {
+        Self {
+            start: out.len(),
+            last: out.len(),
+            len,
+        }
+    }
+
+    /// Call it before each item, with how many there are in the text.
+    #[inline]
+    pub(super) fn make(&mut self, out: &mut JsonWriter, done: usize) {
+        let before = std::mem::replace(&mut self.last, out.len());
+        if out.room() < out.len().saturating_sub(before) {
+            self.grow(out, done);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&self, out: &mut JsonWriter, done: usize) {
+        let written = out.len().saturating_sub(self.start);
+        let each = written / done.max(1) + 1;
+        let left = each.saturating_mul(self.len.saturating_sub(done));
+        // Some more, for items that are longer and for what comes after.
+        let left = left.saturating_add(left / 8 + 64);
+        out.reserve_exact(left.min(MAX_ROOM.max(written)));
+    }
+}
+
+/// The most room for `count` texts that are about `size` long.
+pub(super) fn room_for(size: usize, count: usize) -> usize {
+    size.saturating_mul(count).min(MAX_ROOM)
+}
+
 fn write_items(
     items: Items<'_>,
     scope: &WriteScope<'_>,
@@ -175,7 +227,10 @@ fn write_items(
     out: &mut JsonWriter,
 ) -> Wrote {
     out.raw("[");
-    for index in 0..items.len() {
+    let len = items.len();
+    let mut room = Room::new(out, len);
+    for index in 0..len {
+        room.make(out, index);
         if index > 0 {
             out.raw(",");
         }

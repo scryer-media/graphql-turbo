@@ -13,7 +13,7 @@ use crate::{
         output::{List, View},
         rows::{may_batch, resolve_list_rows},
         turns::Turns,
-        value::{BoxValue, Wrote, resolve_view, write_view},
+        value::{BoxValue, Room, Wrote, resolve_view, write_view},
     },
 };
 
@@ -68,6 +68,7 @@ struct ItemTexts<'a> {
     written: usize,
     /// How many items are in the text, with those before the first that waits.
     in_text: usize,
+    room: Room,
     turns: Turns,
 }
 
@@ -86,6 +87,7 @@ impl<'a> ItemTexts<'a> {
     }
 
     fn write(&mut self, value: Value) {
+        self.room.make(&mut self.out, self.in_text);
         self.separate();
         self.out.put(value);
         self.in_text += 1;
@@ -185,8 +187,10 @@ pub(super) async fn resolve_items<'a>(
             return texts.poll(cx.waker(), false);
         }
         started = true;
-        texts.out.raw("[");
         let len = items.len();
+        texts.out = JsonWriter::with_capacity(0);
+        texts.out.raw("[");
+        texts.room = Room::new(&texts.out, len);
         for index in 0..len {
             let item = items.at(index);
             if !hooks {
@@ -195,6 +199,7 @@ pub(super) async fn resolve_items<'a>(
                     segment: QueryPathSegment::Index(index),
                 };
                 if texts.is_open() {
+                    texts.room.make(&mut texts.out, texts.in_text);
                     let mark = texts.out.mark();
                     texts.separate();
                     match write_view(&item, &scope, Some(&at), field, &mut texts.out) {

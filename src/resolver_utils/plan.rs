@@ -14,7 +14,7 @@ use crate::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{Plan, PlannedField, Source},
     },
-    resolver_utils::container::{ContainerType, Found, Located, ObjectName, locate},
+    resolver_utils::container::{ContainerType, Found, Located, locate},
 };
 
 /// What writing a value needs to know about the request.
@@ -68,30 +68,15 @@ impl<'a> WriteScope<'a> {
         selection_set: &'s SelectionSet,
         object: &dyn ContainerType,
     ) -> ServerResult<&'s Plan> {
+        // A table has the name of its type, or the code that tells it, so the
+        // name is only asked for once per table.
         let table = object.table();
-        // Tables that are the same have the same name, unless it takes code to
-        // tell it.
-        if let ObjectName::Static(_) = table.name
-            && let Some(plan) = selection_set.plans.of_table(table.address())
-        {
+        if let Some(plan) = selection_set.plans.of_table(table.address()) {
             return Ok(plan);
         }
-        self.named_plan(selection_set, object)
-    }
-
-    #[inline(never)]
-    fn named_plan<'s>(
-        &self,
-        selection_set: &'s SelectionSet,
-        object: &dyn ContainerType,
-    ) -> ServerResult<&'s Plan> {
-        let table = object.table();
-        let type_name = table.type_name();
-        selection_set
-            .plans
-            .get_or_build(&type_name, table.address(), || {
-                self.build(selection_set, &type_name, object)
-            })
+        selection_set.plans.get_or_build(table.address(), || {
+            self.build(selection_set, &table.type_name(), object)
+        })
     }
 
     /// Kept out of line: it runs once per type and selection set.

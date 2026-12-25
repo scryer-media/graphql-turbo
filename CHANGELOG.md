@@ -125,6 +125,15 @@ What a crate that implements the traits of the library itself has to change:
   longer calls the type non-null.
 - Dates, times, decimals, addresses, URLs, time zones, durations and characters
   are written into a response without a `String` for each.
+- An edge of a connection takes no allocation of its own. A page of 100 edges takes
+  28 in all; it was about 290. A cursor type can write its text straight into the
+  response with the new `CursorType::write_cursor`.
+- The text of a long list is not made by doubling a short one: the items that are
+  written tell how much room the others need, at most 1 MiB at a time unless there
+  is more already. A query whose answer is 242 KB peaks at 392 KB; it was 508 KB.
+- A response is printed as GraphQL, with `to_string` or `{:?}`, from its text and
+  not from a tree of values made for it: 17 allocations for that answer in place of
+  45,441.
 
 ### Guards
 

@@ -2,6 +2,7 @@
 //! bytes that are sent instead of building a tree of values first.
 
 use std::{
+    borrow::Cow,
     cell::{Cell, RefCell},
     fmt,
     ops::Range,
@@ -13,7 +14,7 @@ use serde::{
     ser::{Error as _, SerializeMap, SerializeSeq},
 };
 
-use crate::{ConstValue, Key, Name, json};
+use crate::{ConstValue, Key, Name, Number, json, write_quoted};
 
 /// A value that is already JSON text.
 ///
@@ -78,7 +79,16 @@ impl Rendered {
     /// When the text is nested deeper than [`json::MAX_DEPTH`], or when a
     /// custom scalar wrote something that is not JSON.
     pub fn to_value(&self) -> json::Result<ConstValue> {
-        json::from_slice(&self.to_text())
+        json::from_slice(&self.text())
+    }
+
+    /// The text, copied only if there are values beside it.
+    fn text(&self) -> Cow<'_, [u8]> {
+        if self.0.holes.is_empty() {
+            Cow::Borrowed(&self.0.text)
+        } else {
+            Cow::Owned(self.to_text())
+        }
     }
 
     fn to_text(&self) -> Vec<u8> {
@@ -174,7 +184,7 @@ impl PartialEq for Rendered {
     fn eq(&self, other: &Self) -> bool {
         match (self.to_value(), other.to_value()) {
             (Ok(value), Ok(other)) => value == other,
-            (Err(_), Err(_)) => self.to_text() == other.to_text(),
+            (Err(_), Err(_)) => self.text() == other.text(),
             _ => false,
         }
     }
@@ -186,18 +196,118 @@ impl fmt::Debug for Rendered {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.to_value() {
             Ok(value) => fmt::Debug::fmt(&value, f),
-            Err(_) => f.write_str(&String::from_utf8_lossy(&self.to_text())),
+            Err(_) => f.write_str(&String::from_utf8_lossy(&self.text())),
         }
     }
 }
 
 /// As GraphQL. Text that cannot be read is written as it is.
+///
+/// It goes from the one text to the other without the values in between.
 impl fmt::Display for Rendered {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.to_value() {
-            Ok(value) => fmt::Display::fmt(&value, f),
-            Err(_) => f.write_str(&String::from_utf8_lossy(&self.to_text())),
+        let text = self.text();
+        if json::check(&text).is_err() {
+            return f.write_str(&String::from_utf8_lossy(&text));
         }
+        json::visit(&text, GraphQl { f, name: false }).map_err(|_| fmt::Error)?
+    }
+}
+
+/// Writes the value it is handed as GraphQL.
+struct GraphQl<'f, 'w> {
+    f: &'f mut fmt::Formatter<'w>,
+    /// Whether it is the name of a field, which has no quotes.
+    name: bool,
+}
+
+impl<'w> GraphQl<'_, 'w> {
+    fn number(self, number: impl Into<Number>) -> fmt::Result {
+        number.into().with_text(|text| self.f.write_str(text))
+    }
+
+    fn part(&mut self, name: bool) -> GraphQl<'_, 'w> {
+        GraphQl { f: self.f, name }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for GraphQl<'_, '_> {
+    type Value = fmt::Result;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<fmt::Result, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for GraphQl<'_, '_> {
+    type Value = fmt::Result;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<fmt::Result, E> {
+        Ok(self.f.write_str("null"))
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<fmt::Result, E> {
+        Ok(fmt::Display::fmt(&value, self.f))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<fmt::Result, E> {
+        Ok(self.number(value))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<fmt::Result, E> {
+        Ok(self.number(value))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<fmt::Result, E> {
+        Ok(match Number::read_f64(value) {
+            Some(number) => self.number(number),
+            None => self.f.write_str("null"),
+        })
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<fmt::Result, E> {
+        Ok(if self.name {
+            self.f.write_str(value)
+        } else {
+            write_quoted(value, self.f)
+        })
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut items: A) -> Result<fmt::Result, A::Error> {
+        let mut done = self.f.write_str("[");
+        let mut between = "";
+        while let Some(item) = items.next_element_seed(Between(between, self.part(false)))? {
+            done = done.and(item);
+            between = ", ";
+        }
+        Ok(done.and(self.f.write_str("]")))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut fields: A) -> Result<fmt::Result, A::Error> {
+        let mut done = self.f.write_str("{");
+        let mut between = "";
+        while let Some(name) = fields.next_key_seed(Between(between, self.part(true)))? {
+            done = done.and(name);
+            done = done.and(fields.next_value_seed(Between(": ", self.part(false)))?);
+            between = ", ";
+        }
+        Ok(done.and(self.f.write_str("}")))
+    }
+}
+
+/// Writes something before a value.
+struct Between<'f, 'w>(&'static str, GraphQl<'f, 'w>);
+
+impl<'de> DeserializeSeed<'de> for Between<'_, '_> {
+    type Value = fmt::Result;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<fmt::Result, D::Error> {
+        let before = self.1.f.write_str(self.0);
+        Ok(before.and(self.1.deserialize(deserializer)?))
     }
 }
 
@@ -242,7 +352,7 @@ impl Serialize for Content<'_> {
             HAND_OVER.set(HandOver::Given(self.0.clone()));
             return serializer.serialize_unit();
         }
-        let text = self.0.to_text();
+        let text = self.0.text();
         json::visit(&text, Transcoder(serializer)).map_err(S::Error::custom)?
     }
 }
@@ -524,10 +634,17 @@ impl JsonWriter {
         self.0.0.holes[hole].value = value;
     }
 
-    /// Makes room for `bytes` more.
+    /// Makes room for `bytes` more, and no more than that.
     #[doc(hidden)]
-    pub fn reserve(&mut self, bytes: usize) {
-        self.0.0.text.reserve(bytes);
+    pub fn reserve_exact(&mut self, bytes: usize) {
+        self.0.0.text.reserve_exact(bytes);
+    }
+
+    /// How much more fits in the memory that is there.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn room(&self) -> usize {
+        self.0.0.text.capacity() - self.0.0.text.len()
     }
 
     /// Writes a value that is not needed any more. Text is copied, so that the
@@ -727,6 +844,29 @@ impl<'de, S: SerializeSeq> DeserializeSeed<'de> for Item<'_, S> {
     }
 }
 
+/// Reads one field's name into the serializer of the object.
+struct FieldName<'s, S>(&'s mut S);
+
+impl<'de, S: SerializeMap> DeserializeSeed<'de> for FieldName<'_, S> {
+    type Value = Result<(), S::Error>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
+    }
+}
+
+impl<'de, S: SerializeMap> Visitor<'de> for FieldName<'_, S> {
+    type Value = Result<(), S::Error>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the name of a field")
+    }
+
+    fn visit_str<E>(self, name: &str) -> Result<Self::Value, E> {
+        Ok(self.0.serialize_key(name))
+    }
+}
+
 /// Reads one field's value into the serializer of the object.
 struct Entry<'s, S>(&'s mut S);
 
@@ -787,8 +927,8 @@ impl<'de, S: Serializer> Visitor<'de> for Transcoder<S> {
             Ok(map) => map,
             Err(err) => return Ok(Err(err)),
         };
-        while let Some(name) = fields.next_key::<String>()? {
-            map.serialize_key(&name).map_err(A::Error::custom)?;
+        while let Some(written) = fields.next_key_seed(FieldName(&mut map))? {
+            written.map_err(A::Error::custom)?;
             fields
                 .next_value_seed(Entry(&mut map))?
                 .map_err(A::Error::custom)?;
@@ -907,6 +1047,30 @@ mod tests {
         assert_eq!(rendered.to_string(), tree.to_string());
         assert_ne!(rendered, ConstValue::Null);
         assert_eq!(rendered.into_tree().unwrap(), tree);
+    }
+
+    #[test]
+    fn as_graphql_like_the_tree() {
+        for json in [
+            "null",
+            "[]",
+            "{}",
+            "[[],{},[null]]",
+            r#"{"a":{"b":[1,-1,0.5,1e300,-0.0,18446744073709551615]},"c":[true,false]}"#,
+            r#""a \"quote\", \\, \u0001, \n and é \ud83c\udf0d""#,
+            r#"{"with \"quote\"":""}"#,
+        ] {
+            let tree: ConstValue = serde_json::from_str(json).unwrap();
+            let rendered = Rendered::from_json(json).unwrap();
+            assert_eq!(rendered.to_string(), tree.to_string());
+            // Also what is beside the text.
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            let hole = out.hole();
+            out.fill(hole, rendered.into());
+            out.raw(",1]");
+            assert_eq!(out.finish().to_string(), format!("[{tree}, 1]"));
+        }
     }
 
     #[test]

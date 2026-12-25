@@ -22,7 +22,7 @@ use crate::{
         list::Items,
         output::{Kind, View},
         turns::Turns,
-        value::{BoxValue, Wrote, resolve_view, write_view},
+        value::{BoxValue, Wrote, resolve_view, room_for, write_view},
     },
 };
 
@@ -441,7 +441,7 @@ impl<'a> Each<'a> for EachValue<'a> {
 /// Resolves values one by one, side by side. `size` is about how long the text
 /// of one is.
 async fn resolve_each<'r>(each: &dyn Each<'r>, len: usize, size: usize) -> Column {
-    let mut out = JsonWriter::with_capacity(size * len);
+    let mut out = JsonWriter::with_capacity(room_for(size, len));
     let mut cells = Vec::with_capacity(len);
     let mut waiting: Vec<(usize, BoxValue<'r>)> = Vec::new();
     for at in 0..len {
@@ -624,7 +624,7 @@ async fn resolve_objects<'a>(
     let columns = resolve_columns(objects, way, &place.base, &others).await;
 
     let size = plan.size.load(std::sync::atomic::Ordering::Relaxed);
-    let mut out = JsonWriter::with_capacity((size + 1) * first.len());
+    let mut out = JsonWriter::with_capacity(room_for(size + 1, first.len()));
     let mut cells = Vec::with_capacity(first.len());
     let mut late = Vec::new();
     for (at, path) in objects_at.iter().enumerate() {

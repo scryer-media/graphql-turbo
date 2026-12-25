@@ -9,7 +9,9 @@ use std::{
 
 use futures_util::FutureExt;
 use graphql_turbo::{
-    EmptyMutation, EmptySubscription, Object, Request, Schema, SimpleObject, Variables, value,
+    EmptyMutation, EmptySubscription, Object, Request, Schema, SimpleObject, Variables,
+    connection::{Connection, Edge},
+    value,
 };
 
 struct Counting;
@@ -87,6 +89,16 @@ impl Query {
         &self.items[..first]
     }
 
+    /// The items as a page of them.
+    async fn page(&self, first: usize) -> Connection<i32, &Item> {
+        let mut page = Connection::new(false, true);
+        page.edges.reserve_exact(first);
+        for item in &self.items[..first] {
+            page.edges.push(Edge::new(item.id, item));
+        }
+        page
+    }
+
     /// The items behind resolvers.
     async fn shown(&self, first: usize) -> Vec<Shown<'_>> {
         self.items[..first].iter().map(Shown).collect()
@@ -146,6 +158,37 @@ fn held_fields_and_resolvers_that_do_not_wait_allocate_nothing() {
             "{fields}: {few} for 100, {many} for 400"
         );
     }
+}
+
+#[test]
+fn an_edge_allocates_nothing() {
+    let schema = schema();
+    let fields =
+        "page(first: $first) { edges { cursor node { id title } } pageInfo { endCursor } }";
+    let (few, _) = run(&schema, fields, 100);
+    let (many, _) = run(&schema, fields, 400);
+    assert!(few <= 60, "{few}");
+    assert!(many <= few + GROWTH, "{few} for 100, {many} for 400");
+}
+
+/// The text of a list is not made by doubling a small one over and over, which
+/// takes more than twice the memory of the answer.
+#[test]
+fn the_text_of_a_list_is_made_once() {
+    let schema = schema();
+    let answer = |first: usize| {
+        let request = Request::new(format!("{{ items(first: {first}) {{ id title note }} }}"));
+        schema.execute(request).now_or_never().unwrap()
+    };
+    let text = answer(400).to_json().len();
+    let fields = "items(first: $first) { id title note }";
+    let (_, few) = run(&schema, fields, 1);
+    let (_, many) = run(&schema, fields, 400);
+    assert!(text > 30_000, "{text}");
+    assert!(
+        many - few < text + text / 2,
+        "{few} for 1, {many} for 400, which are {text} long"
+    );
 }
 
 /// An object that waits takes two, its own future and the contexts its fields
