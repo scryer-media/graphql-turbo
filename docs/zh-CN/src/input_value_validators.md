@@ -4,14 +4,14 @@
 
 - **maximum=N** 指定数字不能大于`N`
 - **minimum=N** 指定数字不能小于`N`
-- **multiple_of=N** 指定数字必须是`N`的倍数
+- **multiple_of=N** 指定数字必须是`N`的倍数，且不能是 0
 - **max_items=N** 指定列表的长度不能大于`N`
 - **min_items=N** 指定列表的长度不能小于`N`
-- **max_length=N** 字符串的长度不能大于`N`
-- **min_length=N** 字符串的长度不能小于`N`
+- **max_length=N** 字符串的长度（UTF-8 字节数）不能大于`N`
+- **min_length=N** 字符串的长度（UTF-8 字节数）不能小于`N`
 - **chars_max_length=N** 字符串中 unicode 字符的数量不能大于`N`
 - **chars_min_length=N** 字符串中 unicode 字符的数量不能小于`N`
-- **regex=RE** 匹配正则表达式。需要启用 `regex` 特性，默认不启用
+- **regex=RE** 字符串中必须有一部分匹配 `RE`。要匹配整个字符串，请让表达式以 `^` 开头并以 `$` 结尾。需要启用 `regex` 特性，默认不启用
 - **custom=EXPR** 由 `EXPR` 创建的[自定义校验器](#自定义校验器)
 
 对于电子邮件地址、URL、IP 地址或 UUID，请使用只能容纳有效值的类型：`graphql-turbo-extras` 的 `EmailAddress`、`url::Url`、`std::net::IpAddr` 或 `uuid::Uuid`。
@@ -48,6 +48,30 @@ impl Query {
     }
 }
 ```
+
+## 客户端得到什么
+
+校验器的错误带有错误码，并在扩展中给出相关的数据：
+
+| 校验器 | `code` | 扩展 |
+| --- | --- | --- |
+| `maximum` | `VALUE_TOO_LARGE` | `limit`、`actual` |
+| `minimum` | `VALUE_TOO_SMALL` | `limit`、`actual` |
+| `multiple_of` | `VALUE_NOT_MULTIPLE` | `limit`、`actual` |
+| `max_length`、`chars_max_length` | `VALUE_TOO_LONG` | `limit`、`actual`、`unit` |
+| `min_length`、`chars_min_length` | `VALUE_TOO_SHORT` | `limit`、`actual`、`unit` |
+| `max_items` | `TOO_MANY_ITEMS` | `limit`、`actual` |
+| `min_items` | `TOO_FEW_ITEMS` | `limit`、`actual` |
+| `regex` | `VALUE_PATTERN_MISMATCH` | `pattern` |
+| `custom` | `BAD_USER_INPUT` | 你设置的内容 |
+
+`unit` 是 `BYTES` 或 `CHARACTERS`。
+
+## 校验器中的错误
+
+什么都不拒绝或拒绝一切的校验器是宏的编译错误：`min_length = 5, max_length = 3`、`multiple_of = 0`，或没有成员校验器的 `list`。用在无法校验的类型上也是编译错误。要在自己的标量上使用 `minimum`、`maximum` 和 `multiple_of`，请实现 `validators::Number`。
+
+不是正则表达式的模式会在构建 schema 时成为 `SchemaError::InvalidPattern`，其中指出参数以及模式中出错的位置。
 
 ## 自定义校验器
 

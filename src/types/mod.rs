@@ -49,7 +49,7 @@ pub(crate) use native::{NativeScalar, ShortScalar};
 #[cfg(feature = "dynamic-schema")]
 pub(crate) use query_root::check_introspection;
 pub(crate) use query_root::{introspection_only, resolve_meta_field};
-#[cfg(feature = "chrono")]
+#[cfg(any(feature = "chrono", feature = "time"))]
 pub(crate) use short_text::ShortText;
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;

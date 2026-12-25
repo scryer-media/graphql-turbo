@@ -222,6 +222,16 @@ pub(crate) enum ShortScalar {
     NaiveTime(chrono::NaiveTime),
     #[cfg(feature = "chrono")]
     NaiveDateTime(chrono::NaiveDateTime),
+    #[cfg(feature = "time")]
+    OffsetDateTime(time::OffsetDateTime),
+    #[cfg(feature = "time")]
+    PrimitiveDateTime(time::PrimitiveDateTime),
+    #[cfg(feature = "jiff")]
+    JiffDate(jiff::civil::Date),
+    #[cfg(feature = "jiff")]
+    JiffTime(jiff::civil::Time),
+    #[cfg(feature = "jiff")]
+    JiffTimestamp(jiff::Timestamp),
 }
 
 impl ShortScalar {
@@ -240,6 +250,16 @@ impl ShortScalar {
             Self::NaiveTime(value) => value,
             #[cfg(feature = "chrono")]
             Self::NaiveDateTime(value) => value,
+            #[cfg(feature = "time")]
+            Self::OffsetDateTime(value) => value,
+            #[cfg(feature = "time")]
+            Self::PrimitiveDateTime(value) => value,
+            #[cfg(feature = "jiff")]
+            Self::JiffDate(value) => value,
+            #[cfg(feature = "jiff")]
+            Self::JiffTime(value) => value,
+            #[cfg(feature = "jiff")]
+            Self::JiffTimestamp(value) => value,
         }
     }
 }

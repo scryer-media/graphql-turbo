@@ -305,6 +305,72 @@ fn dates_of_chrono_are_not_made_into_strings() {
     assert_eq!(response.data, value!({ "made": made }));
 }
 
+#[cfg(all(feature = "time", feature = "jiff"))]
+#[test]
+fn times_of_time_and_jiff_are_not_made_into_strings() {
+    use jiff::civil;
+
+    struct Made;
+
+    #[Object]
+    impl Made {
+        async fn at(&self) -> time::OffsetDateTime {
+            time::OffsetDateTime::UNIX_EPOCH + time::Duration::milliseconds(1_250)
+        }
+
+        async fn day(&self) -> time::Date {
+            time::OffsetDateTime::UNIX_EPOCH.date()
+        }
+
+        async fn local(&self) -> time::PrimitiveDateTime {
+            time::OffsetDateTime::UNIX_EPOCH.date().midnight()
+        }
+
+        async fn jiff_at(&self) -> jiff::Timestamp {
+            jiff::Timestamp::UNIX_EPOCH
+        }
+
+        async fn jiff_day(&self) -> civil::Date {
+            civil::Date::ZERO
+        }
+
+        async fn jiff_time(&self) -> civil::Time {
+            civil::Time::MAX
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn made(&self, first: usize) -> Vec<Made> {
+            (0..first).map(|_| Made).collect()
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let run = |first: usize| {
+        let fields = "at day local jiffAt jiffDay jiffTime";
+        let request = || format!("{{ made(first: {first}) {{ {fields} }} }}");
+        schema.execute(request()).now_or_never().unwrap();
+        let request = request();
+        let (allocations, _, response) = count(|| schema.execute(request).now_or_never().unwrap());
+        assert!(response.is_ok(), "{:?}", response.errors);
+        (allocations, response.data)
+    };
+    let ((few, _), (many, _)) = (run(100), run(400));
+    assert!(many <= few + GROWTH, "{few} for 100, {many} for 400");
+    let made = value!([{
+        "at": "1970-01-01T00:00:01.25Z",
+        "day": "1970-01-01",
+        "local": "1970-01-01T00:00:00.0",
+        "jiffAt": "1970-01-01T00:00:00Z",
+        "jiffDay": "0000-01-01",
+        "jiffTime": "23:59:59.999999999",
+    }]);
+    assert_eq!(run(1).1, value!({ "made": made }));
+}
+
 #[test]
 fn an_edge_allocates_nothing() {
     let schema = schema();

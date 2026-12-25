@@ -191,6 +191,7 @@ pub fn input_value(
         inaccessible,
         tags,
         secret,
+        pattern,
     } = value;
     let ty_ref = type_ref(crate_name, ty, true);
     let description = opt_str(description);
@@ -216,7 +217,8 @@ pub fn input_value(
         || has_visible(vis)
         || *inaccessible
         || !tags.is_empty()
-        || *secret;
+        || *secret
+        || pattern.is_some();
     let extra = if has_extra {
         let dep = deprecation(dep);
         let vis = visible(vis)?;
@@ -229,6 +231,7 @@ pub fn input_value(
                 ("inaccessible", quote!(#inaccessible)),
                 ("tags", tags),
                 ("is_secret", quote!(#secret)),
+                ("pattern", opt_str(*pattern)),
             ],
         );
         quote!(::std::option::Option::Some(&#extra))

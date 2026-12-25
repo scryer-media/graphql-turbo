@@ -1178,6 +1178,7 @@ dependencies = [
  "num-traits",
  "pin-project-lite",
  "regex",
+ "regex-syntax",
  "rust_decimal",
  "rustc-hash",
  "secrecy",

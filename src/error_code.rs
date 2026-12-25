@@ -82,9 +82,35 @@ error_codes! {
     /// The selections of fields with one name are merged in more combinations than
     /// `limit_field_comparisons` allows. The extensions have the `limit`.
     TooManyFieldComparisons = "TOO_MANY_FIELD_COMPARISONS",
-    /// An argument or a variable has a value that its type or a validator does
-    /// not allow.
+    /// An argument or a variable has a value that its type or a validator of your
+    /// own does not allow. The validators of the library have codes of their own.
     BadUserInput = "BAD_USER_INPUT",
+    /// A number is greater than `maximum` allows. The extensions have the `limit`
+    /// and the `actual` number.
+    ValueTooLarge = "VALUE_TOO_LARGE",
+    /// A number is less than `minimum` allows. The extensions have the `limit` and
+    /// the `actual` number.
+    ValueTooSmall = "VALUE_TOO_SMALL",
+    /// A number is 0, or not a multiple of that in `multiple_of`, which is the
+    /// `limit` in the extensions. They have the `actual` number as well.
+    ValueNotMultiple = "VALUE_NOT_MULTIPLE",
+    /// A string is longer than `max_length` or `chars_max_length` allows. The
+    /// extensions have the `limit`, the `actual` length and the `unit` of both,
+    /// `BYTES` or `CHARACTERS`.
+    ValueTooLong = "VALUE_TOO_LONG",
+    /// A string is shorter than `min_length` or `chars_min_length` allows. The
+    /// extensions have the `limit`, the `actual` length and the `unit` of both,
+    /// `BYTES` or `CHARACTERS`.
+    ValueTooShort = "VALUE_TOO_SHORT",
+    /// A list has more items than `max_items` allows. The extensions have the
+    /// `limit` and the `actual` number of them.
+    TooManyItems = "TOO_MANY_ITEMS",
+    /// A list has fewer items than `min_items` allows. The extensions have the
+    /// `limit` and the `actual` number of them.
+    TooFewItems = "TOO_FEW_ITEMS",
+    /// A string does not match the pattern of the validator `regex`. The
+    /// extensions have the `pattern`.
+    ValuePatternMismatch = "VALUE_PATTERN_MISMATCH",
     /// The document has no operation of the requested name, or has several and
     /// the request names none.
     OperationResolutionFailure = "OPERATION_RESOLUTION_FAILURE",
@@ -211,6 +237,14 @@ impl ErrorCode {
             | Self::TooManyValidationErrors
             | Self::TooManyFieldComparisons
             | Self::BadUserInput
+            | Self::ValueTooLarge
+            | Self::ValueTooSmall
+            | Self::ValueNotMultiple
+            | Self::ValueTooLong
+            | Self::ValueTooShort
+            | Self::TooManyItems
+            | Self::TooFewItems
+            | Self::ValuePatternMismatch
             | Self::OperationResolutionFailure
             | Self::OperationNotSupported
             | Self::BadRequest

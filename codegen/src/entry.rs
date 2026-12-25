@@ -88,6 +88,8 @@ pub struct InputValue<'a> {
     pub inaccessible: bool,
     pub tags: &'a [String],
     pub secret: bool,
+    /// That of its `regex` validator.
+    pub pattern: Option<&'a str>,
 }
 
 impl InputValue<'_> {
@@ -131,6 +133,7 @@ impl InputValue<'_> {
                 ("inaccessible", yes(self.inaccessible)),
                 ("tags", text_list(self.tags)),
                 ("is_secret", yes(self.secret)),
+                ("pattern", text_option(self.pattern)),
                 ("directive_invocations", list(directives)),
             ],
         )

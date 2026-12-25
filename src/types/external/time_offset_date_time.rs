@@ -2,9 +2,12 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 use super::text_view;
 use crate::{
-    DateTimeError, Error, InputValueResult, ScalarType, Value,
+    DateTimeError, Error, InputValueResult, JsonWriter, ScalarType, Value,
     resolver_utils::{Returned, View},
-    types::native::{native_scalar, parse_as},
+    types::{
+        ShortScalar, ShortText,
+        native::{native_scalar, parse_as},
+    },
 };
 
 /// The RFC3339 text, for years that it has four digits for.
@@ -13,6 +16,16 @@ fn format(time: OffsetDateTime) -> Result<String, Error> {
         .ok_or("The time is out of range.")?
         .format(&Rfc3339)
         .map_err(Error::from)
+}
+
+/// The time itself, or why it has no text.
+fn view(time: OffsetDateTime) -> View<'static> {
+    match time.checked_to_offset(UtcOffset::UTC) {
+        Some(utc) if (0..10_000).contains(&utc.year()) => {
+            View::short(ShortScalar::OffsetDateTime(utc))
+        }
+        _ => text_view(format(time)),
+    }
 }
 
 native_scalar!(OffsetDateTime as crate::DateTime);
@@ -31,12 +44,40 @@ impl ScalarType for OffsetDateTime {
         Ok(Value::String(format(*self)?))
     }
 
+    fn write_json(&self, out: &mut JsonWriter) {
+        let mut text = ShortText::new();
+        let utc = self.checked_to_offset(UtcOffset::UTC);
+        let written = utc.and_then(|utc| {
+            text.year_month_day(
+                u32::try_from(utc.year()).ok()?,
+                u8::from(utc.month()).into(),
+                utc.day().into(),
+            );
+            text.push(b'T');
+            text.hour_minute_second(
+                utc.hour().into(),
+                utc.minute().into(),
+                utc.second().into(),
+                0,
+            );
+            if utc.nanosecond() > 0 {
+                text.shortest_fraction(utc.nanosecond());
+            }
+            text.push(b'Z');
+            text.as_str()
+        });
+        match written {
+            Some(text) => out.raw(text),
+            None => out.value(&self.to_value()),
+        }
+    }
+
     fn scalar_view(&self) -> View<'_> {
-        text_view(format(*self))
+        view(*self)
     }
 
     fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
-        Returned::view(text_view(format(self)))
+        Returned::view(view(self))
     }
 }
 

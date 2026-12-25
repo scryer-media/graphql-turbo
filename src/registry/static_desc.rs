@@ -360,6 +360,7 @@ pub struct InputValueExtra {
     pub inaccessible: bool,
     pub tags: &'static [&'static str],
     pub is_secret: bool,
+    pub pattern: Option<&'static str>,
 }
 
 impl InputValueExtra {
@@ -370,6 +371,7 @@ impl InputValueExtra {
         inaccessible: false,
         tags: &[],
         is_secret: false,
+        pattern: None,
     };
 }
 
@@ -571,6 +573,7 @@ impl Registry {
             value.inaccessible = extra.inaccessible;
             value.tags = strings(extra.tags);
             value.is_secret = extra.is_secret;
+            value.pattern = extra.pattern.map(Text::Borrowed);
         }
     }
 }

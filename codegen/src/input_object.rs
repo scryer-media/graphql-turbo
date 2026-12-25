@@ -149,6 +149,7 @@ pub fn generate(object_args: &args::InputObject, mode: Mode) -> GeneratorResult<
             inaccessible: field.inaccessible,
             tags: &field.tags,
             secret: field.secret,
+            pattern: crate::validators::pattern(&field.validator),
         };
         if !field.directives.is_empty() {
             static_fields = None;

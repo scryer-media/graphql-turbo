@@ -871,6 +871,8 @@ A body with a `Content-Encoding` that nothing in front of the handler decoded is
 
 Each error that the library makes has a code in `extensions.code`, such as `GRAPHQL_PARSE_FAILED`, `GRAPHQL_VALIDATION_FAILED`, `BAD_USER_INPUT` or `QUERY_TOO_DEEP`. Many messages have other words than before, and values from the request are cut off in them. Match the code and not the message. `ErrorCode` lists all of them. An error of your resolvers keeps the code you gave it, and gets none if it has none.
 
+An error of a validator such as `maximum` has [a code of its own](input_value_validators.md#what-a-client-gets), `VALUE_TOO_LARGE`, with the limit and the value in its extensions. A pattern of `regex` that is not valid, which refused every value, is an error of `finish`.
+
 Fields that ask for the schema are an error with the code `INTROSPECTION_DISABLED` where introspection is turned off. They were `null`.
 
 ### Persisted queries
