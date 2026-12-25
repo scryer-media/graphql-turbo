@@ -1,0 +1,96 @@
+# Compile time
+
+This is about a schema that is a crate of its own, over other crates that do the work.
+
+## Asynchronous methods of another crate
+
+The compiler makes the code of an `async fn` in the crate that awaits it, if the function is in an `impl`. It does so again
+in each crate that awaits it. A resolver that awaits `store.user(id)` therefore has the whole body of `Store::user` compiled
+into the crate of the schema, and that body is compiled again whenever the schema changes. This is what rustc does, with or
+without this library.
+
+An `async fn` outside of an `impl` that is `pub` is compiled once, in its own crate. The module around it can be private. So
+let the method pass on to such a function:
+
+```rust
+# extern crate graphql_turbo;
+use std::{collections::HashMap, future::Future};
+
+use graphql_turbo::{dataloader::Loader, *};
+
+pub struct Store;
+
+impl Store {
+    /// What the resolvers call.
+    pub fn user(&self, id: u64) -> impl Future<Output = Result<String>> + Send + '_ {
+        body::user(self, id)
+    }
+}
+
+pub struct SignedIn;
+
+impl Guard for SignedIn {
+    fn check(&self, ctx: &Context<'_>) -> impl Future<Output = Result<()>> + Send {
+        body::signed_in(ctx.data_opt::<u64>().copied())
+    }
+}
+
+pub struct UserNames;
+
+impl Loader<u64> for UserNames {
+    type Value = String;
+    type Error = Error;
+
+    fn load(&self, keys: &[u64]) -> impl Future<Output = Result<HashMap<u64, String>>> + Send {
+        body::user_names(keys)
+    }
+}
+
+/// Compiled in this crate alone.
+mod body {
+    use super::*;
+
+    pub async fn user(_store: &Store, id: u64) -> Result<String> {
+        Ok(format!("user {id}"))
+    }
+
+    pub async fn signed_in(user: Option<u64>) -> Result<()> {
+        user.map(drop).ok_or_else(|| "sign in first".into())
+    }
+
+    pub async fn user_names(keys: &[u64]) -> Result<HashMap<u64, String>> {
+        Ok(keys.iter().map(|id| (*id, format!("user {id}"))).collect())
+    }
+}
+# fn main() {}
+```
+
+The same goes for `Guard::check` and `Loader::load`, as above, when they are in another crate than the schema. The functions in
+`body` have to be `pub`: a private one is copied as well. A method that returns a boxed future, such as
+`Box::pin(async move { .. })` with the type `BoxFuture`, is not copied either.
+
+The resolvers themselves need none of this. The library calls them through tables of function pointers, so an `Object`,
+a `ComplexObject` or a `Subscription` that another crate merges is not compiled again there.
+
+What it takes to build a schema of 200 resolvers that each await a method of another crate, in billions of instructions of
+rustc 1.97.1 for a debug build on an Apple M5 Max:
+
+| The methods                    | The crate of the schema | The crate of the methods |
+|--------------------------------|------------------------:|-------------------------:|
+| are `async fn`                 |                    65.4 |                      8.4 |
+| pass on to a `pub async fn`    |                    37.4 |                     37.0 |
+| return a boxed future          |                    36.6 |                     38.2 |
+
+The sum is the same with one schema. What gets shorter is a build in which only the schema has changed, which no longer
+compiles the methods. With a second crate that awaits them, such as one for tests, the sum is less as well.
+
+## A program that exports the schema
+
+A program that only writes the [SDL](sdl_export.md) to a file needs no resolvers. The feature `schema-only` leaves them out:
+
+```shell
+cargo run --bin export-schema --features graphql-turbo/schema-only > schema.graphql
+```
+
+The text is the same as without the feature. The crates that only resolvers use can be left out too, when they are optional
+dependencies of the schema. The documentation of the crate has an example, under "Writing the schema to a file".
