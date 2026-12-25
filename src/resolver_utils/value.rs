@@ -11,6 +11,7 @@ use crate::{
         list::{Items, resolve_items},
         output::{Kind, Returned, View, signed_fits, unsigned_fits},
         pinned::Pinned,
+        plan::CHARGED_AT_ONCE,
     },
 };
 
@@ -60,7 +61,7 @@ pub(super) async fn resolve_view<'a>(
     };
     match result {
         Err(err) if nullable => {
-            ctx.add_error(ctx.complete_error_path(err));
+            ctx.add_error_for_null(ctx.complete_error_path(err))?;
             Ok(Value::Null)
         }
         result => result,
@@ -239,10 +240,12 @@ fn write_in(
     let mark = out.mark();
     match write_object_now(object, scope, at, field, out) {
         Wrote::Failed(err) => {
-            scope.add_error(*err);
             out.rollback(mark);
             out.null();
-            Wrote::Done
+            match scope.add_error_for_null(*err) {
+                Ok(()) => Wrote::Done,
+                Err(err) => Wrote::Failed(err),
+            }
         }
         wrote => wrote,
     }
@@ -281,15 +284,22 @@ impl Room {
         }
     }
 
-    /// Call it before each item, with how many there are in the text.
+    /// Call it before each item, with how many there are in the text. It is an
+    /// error if the response is too long already.
     #[inline]
-    pub(super) fn make(&mut self, out: &mut JsonWriter, done: usize) {
+    pub(super) fn make(
+        &mut self,
+        out: &mut JsonWriter,
+        done: usize,
+        scope: &WriteScope<'_>,
+    ) -> Result<(), Box<ServerError>> {
         if done == 1 {
             self.expect(out.len().saturating_sub(self.start));
         }
         if out.room() < self.want {
-            self.grow(out, done);
+            return self.grow(out, done, scope);
         }
+        Ok(())
     }
 
     /// Items are about `each` long. The next may be longer, and a string asks
@@ -300,14 +310,24 @@ impl Room {
 
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, out: &mut JsonWriter, done: usize) {
+    fn grow(
+        &mut self,
+        out: &mut JsonWriter,
+        done: usize,
+        scope: &WriteScope<'_>,
+    ) -> Result<(), Box<ServerError>> {
+        scope.check(out)?;
         let written = out.len().saturating_sub(self.start);
         let each = written / done.max(1) + 1;
         self.expect(each);
         let left = each.saturating_mul(self.len.saturating_sub(done));
         // Some more, for items that are longer and for what comes after.
         let left = left.saturating_add(left / 8 + 64);
-        out.reserve_exact(left.min(MAX_ROOM.max(written)));
+        // No more than what the response may have, and so that it can get longer than
+        // that.
+        let most = scope.bytes_left().saturating_add(CHARGED_AT_ONCE);
+        out.reserve_exact(left.min(MAX_ROOM.max(written)).min(most.max(self.want)));
+        Ok(())
     }
 }
 
@@ -327,8 +347,8 @@ fn write_items(
     let mut room = Room::new(out.len(), len);
     let is_long = len > FEW;
     for index in 0..len {
-        if is_long {
-            room.make(out, index);
+        if is_long && let Err(err) = room.make(out, index, scope) {
+            return Wrote::Failed(err);
         }
         if index > 0 {
             out.raw(",");

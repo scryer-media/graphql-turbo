@@ -4,17 +4,25 @@ use graphql_turbo_value::Key;
 
 use crate::hash::HashSet;
 use crate::{
-    Context, ContextBase, Data, ErrorCode, Name, Positioned, QueryPathNode, QueryPathSegment,
-    SchemaEnv, ServerError, ServerResult,
+    Context, ContextBase, Data, ErrorCode, JsonWriter, Name, Positioned, QueryPathNode,
+    QueryPathSegment, SchemaEnv, ServerError, ServerResult, Value,
     context::QueryEnv,
     hash::{IndexMap, IndexSet},
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
-        plan::{Plan, PlannedField, Source},
+        plan::{IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Source},
     },
     registry::{MetaField, MetaType, MetaTypeName},
     resolver_utils::container::{ContainerType, Found, Located, locate},
 };
+
+/// How much text there is before it is noted. All threads that work on a batch
+/// count together, so this is not done for each value.
+pub(super) const CHARGED_AT_ONCE: usize = 64 * 1024;
+
+/// The same for text that is kept on its own. There can be one for each item of a
+/// list.
+const CHARGED_ALONE: usize = 256;
 
 /// What writing a value needs to know about the request.
 #[derive(Clone, Copy)]
@@ -40,8 +48,66 @@ impl<'a> WriteScope<'a> {
         self.schema_env.registry.int_width == crate::IntWidth::Bits64
     }
 
-    pub(super) fn add_error(&self, err: ServerError) {
-        self.query_env.add_error(err);
+    /// Reports an error of a value that is null because of it, see
+    /// [`ContextBase::add_error_for_null`].
+    #[cold]
+    pub(super) fn add_error_for_null(&self, err: ServerError) -> Result<(), Box<ServerError>> {
+        self.query_env.add_error(self.schema_env, err);
+        self.check_over()
+    }
+
+    /// Whether the response is refused already.
+    pub(super) fn is_over(&self) -> bool {
+        self.query_env.spent().is_over(&self.schema_env.limits)
+    }
+
+    /// The error if it is.
+    #[cold]
+    pub(super) fn check_over(&self) -> Result<(), Box<ServerError>> {
+        let spent = self.query_env.spent();
+        spent.check(&self.schema_env.limits).map_err(Box::new)
+    }
+
+    /// How much longer the response may get.
+    pub(super) fn bytes_left(&self) -> usize {
+        self.query_env.spent().bytes_left(&self.schema_env.limits)
+    }
+
+    /// Notes how long the text is, once there is some more. It is an error if the
+    /// response is too long with it.
+    #[inline]
+    pub(super) fn check(&self, out: &mut JsonWriter) -> Result<(), Box<ServerError>> {
+        if out.uncharged() < CHARGED_AT_ONCE {
+            return Ok(());
+        }
+        self.charge(out)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn charge(&self, out: &mut JsonWriter) -> Result<(), Box<ServerError>> {
+        let len = out.uncharged();
+        out.charge();
+        self.add_bytes(len)
+    }
+
+    /// Notes some of the response that is no text yet.
+    pub(crate) fn add_bytes(&self, len: usize) -> Result<(), Box<ServerError>> {
+        self.query_env.spent().add_bytes(len);
+        if self.is_over() {
+            self.check_over()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Ends a text that is kept until there is what goes before it.
+    pub(super) fn finish(&self, mut out: JsonWriter) -> ServerResult<Value> {
+        // What is less is noted with the text it goes into.
+        if out.uncharged() >= CHARGED_ALONE {
+            self.charge(&mut out).map_err(|err| *err)?;
+        }
+        Ok(out.finish())
     }
 
     /// The context of a field of the object at `parent`.
@@ -126,15 +192,22 @@ impl<'a> WriteScope<'a> {
         let any =
             |wanted: &dyn Fn(&Source) -> bool| fields.iter().any(|field| wanted(&field.source));
         let calls = any(&|source| matches!(source, Source::Quick(_) | Source::Ready(_)));
+        let is_checked = self.query_env.has_many_fields;
+        let immediate = !any(&|source| {
+            !matches!(
+                source,
+                Source::Typename | Source::Now(_) | Source::Nested(_)
+            )
+        });
         Ok(Plan {
             type_name: type_name.into(),
             table: object.table().address(),
-            immediate: AtomicBool::new(!any(&|source| {
-                !matches!(
-                    source,
-                    Source::Typename | Source::Now(_) | Source::Nested(_)
-                )
-            })),
+            immediate: AtomicU8::new(match (immediate, is_checked) {
+                (false, _) => NOT_IMMEDIATE,
+                (true, false) => IMMEDIATE,
+                (true, true) => IMMEDIATE_CHECKED,
+            }),
+            is_checked,
             batches: any(&|source| matches!(source, Source::Batch(_))),
             calls,
             settled: AtomicU8::new(0),

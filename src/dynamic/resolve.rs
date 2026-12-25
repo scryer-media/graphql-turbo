@@ -14,8 +14,7 @@ use crate::{
     hash::{HashSet, IndexMap},
     int_width::InputRules,
     parser::types::Selection,
-    resolver_utils::INT_TOO_WIDE,
-    resolver_utils::{create_value_object, resolve_field_with_hooks},
+    resolver_utils::{INT_TOO_WIDE, WriteScope, create_value_object, resolve_field_with_hooks},
     types::check_introspection,
 };
 
@@ -117,7 +116,7 @@ fn collect_type_field<'a>(
         async move {
             let ctx_field = ctx.with_field(field);
             if let Err(error) = check_introspection(&ctx_field) {
-                ctx.add_error(error);
+                ctx.add_error_for_null(error)?;
                 return Ok((field.node.response_key().node.clone(), Value::Null));
             }
             let (_, type_name) = ctx_field.param_value::<String>("name", None)?;
@@ -290,9 +289,15 @@ fn collect_field<'a>(
                         err
                     }
                 }) {
-                Ok(value) => value.unwrap_or_default(),
+                Ok(value) => {
+                    let len = field.node.response_key().node.len() + 4;
+                    WriteScope::new(&ctx_field)
+                        .add_bytes(len)
+                        .map_err(|err| *err)?;
+                    value.unwrap_or_default()
+                }
                 Err(err) if field_def.ty.is_nullable() => {
-                    ctx_field.add_error(err);
+                    ctx_field.add_error_for_null(err)?;
                     Value::Null
                 }
                 Err(err) => return Err(err),
@@ -523,11 +528,7 @@ async fn resolve_list<'a>(
             {
                 Ok(value) => Ok(value.unwrap_or_default()),
                 Err(err) if type_ref.is_nullable() => {
-                    ctx_item.add_error(if err.path().is_empty() {
-                        ctx_item.set_error_path(err)
-                    } else {
-                        err
-                    });
+                    ctx_item.add_error_for_null(ctx_item.complete_error_path(err))?;
                     Ok(Value::Null)
                 }
                 Err(err) => Err(err),
@@ -560,6 +561,8 @@ async fn resolve_value(
         (Type::Scalar(scalar), FieldValueInner::Value(value))
             if InputRules::UNLIMITED.apply(|| scalar.validate(value)) =>
         {
+            let len = value.json_len();
+            WriteScope::new(ctx).add_bytes(len).map_err(|err| *err)?;
             Ok(Some(match value {
                 // An ID is always text in a response.
                 Value::Number(number) if scalar.name == TypeRef::ID => {

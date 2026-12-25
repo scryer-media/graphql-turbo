@@ -368,7 +368,7 @@ impl Subscription {
                                         }
                                         Err(err) => Response::from_errors(vec![err]),
                                     };
-                                    event_env.finish(&mut response);
+                                    event_env.finish(&schema.0.env, &mut response);
                                     response
                                 }
                             };

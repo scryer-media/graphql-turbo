@@ -394,7 +394,7 @@ pub(super) fn failed(ctx: &Context<'_>, nullable: bool, err: ServerError) -> Ser
     if !nullable {
         return Err(err);
     }
-    ctx.add_error(err);
+    ctx.add_error_for_null(err)?;
     Ok(Value::Null)
 }
 

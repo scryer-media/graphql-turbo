@@ -186,7 +186,7 @@ async fn respond(ctx: &Context<'_>, parent_type: &str, message: Returned<'_>) ->
             )]))),
             Err(err) => Response::from_errors(vec![err]),
         };
-        env.finish(&mut response);
+        env.finish(schema_env, &mut response);
         response
     };
     query_env

@@ -35,10 +35,14 @@ pub(crate) fn check_introspection(ctx: &Context<'_>) -> ServerResult<()> {
 
 /// Finds the entity of a representation, or gives null and an error for it. The
 /// others are not affected.
-async fn find_entity(root: &dyn ContainerType, ctx: Context<'_>, representation: &Value) -> Value {
+async fn find_entity(
+    root: &dyn ContainerType,
+    ctx: Context<'_>,
+    representation: &Value,
+) -> ServerResult<Value> {
     let error = match find_entity_params(&ctx, representation) {
         Ok(Some((params, typename))) => match resolve_entity(root, &ctx, typename, params).await {
-            Ok(Some(entity)) => return entity,
+            Ok(Some(entity)) => return Ok(entity),
             Ok(None) => None,
             Err(error) => Some(error),
         },
@@ -49,8 +53,8 @@ async fn find_entity(root: &dyn ContainerType, ctx: Context<'_>, representation:
         let message = "No entity resolver takes this representation.";
         ServerError::coded(ErrorCode::BadUserInput, message, Some(ctx.item.pos))
     });
-    ctx.add_error(ctx.complete_error_path(error));
-    Value::Null
+    ctx.add_error_for_null(ctx.complete_error_path(error))?;
+    Ok(Value::Null)
 }
 
 /// Resolves one of the fields that every query object has. `None` for any other.
@@ -73,7 +77,7 @@ pub(crate) async fn resolve_meta_field(
         .map(Some);
     } else if ctx.item.node.name.node == "__type" {
         if let Err(error) = check_introspection(ctx) {
-            ctx.add_error(error);
+            ctx.add_error_for_null(error)?;
             return Ok(Some(Value::Null));
         }
         let (_, type_name) = ctx.param_value::<String>("name", None)?;
@@ -106,7 +110,7 @@ pub(crate) async fn resolve_meta_field(
             let (_, representations) = ctx.param_value::<Vec<Any>>("representations", None)?;
             let find = representations.iter().enumerate();
             let find = find.map(|(idx, item)| find_entity(root, ctx.with_index(idx), &item.0));
-            let res = futures_util::future::join_all(find).await;
+            let res = futures_util::future::try_join_all(find).await?;
             return Ok(Some(Value::List(res)));
         } else if ctx.item.node.name.node == "_service" {
             let mut ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);

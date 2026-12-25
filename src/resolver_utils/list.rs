@@ -92,23 +92,33 @@ impl<'a> ItemTexts<'a> {
         }
     }
 
-    fn write(&mut self, value: Value) {
-        self.room.make(&mut self.out, self.in_text);
+    fn write(&mut self, value: Value, scope: &WriteScope<'_>) -> ServerResult<()> {
+        self.room
+            .make(&mut self.out, self.in_text, scope)
+            .map_err(|err| *err)?;
         self.separate();
         self.out.put(value);
         self.in_text += 1;
+        // Long text does not go into this one, so there may be room for ever.
+        scope.check(&mut self.out).map_err(|err| *err)
     }
 
     /// Adds an item that needs a future, and polls it.
     #[inline(never)]
-    fn start(&mut self, mut future: BoxValue<'a>, left: usize, task: &Waker) -> ServerResult<()> {
+    fn start(
+        &mut self,
+        mut future: BoxValue<'a>,
+        left: usize,
+        task: &Waker,
+        scope: &WriteScope<'_>,
+    ) -> ServerResult<()> {
         let at = self.items.len();
         let waker = self.turns.waker(at, task);
         let polled = future
             .as_mut()
             .poll(&mut std::task::Context::from_waker(waker))?;
         match polled {
-            Poll::Ready(value) if self.is_open() => self.write(value),
+            Poll::Ready(value) if self.is_open() => self.write(value, scope)?,
             Poll::Ready(value) => self.items.push(Item::Done(value)),
             Poll::Pending => {
                 if at == 0 {
@@ -123,7 +133,12 @@ impl<'a> ItemTexts<'a> {
 
     /// Polls the items that may go on, and writes those whose turn has come.
     #[inline(never)]
-    fn poll(&mut self, task: &Waker, started: bool) -> Poll<ServerResult<Value>> {
+    fn poll(
+        &mut self,
+        task: &Waker,
+        started: bool,
+        scope: &WriteScope<'_>,
+    ) -> Poll<ServerResult<Value>> {
         if !started {
             self.turns.begin(task);
             let mut turns = std::mem::take(&mut self.turns);
@@ -133,33 +148,33 @@ impl<'a> ItemTexts<'a> {
                 {
                     if at == self.written {
                         self.items[at] = Item::Written;
-                        self.write(value);
+                        self.write(value, scope)?;
                         self.written += 1;
                     } else {
                         self.items[at] = Item::Done(value);
                     }
                 }
-                self.write_done();
-                ServerResult::Ok(())
+                self.write_done(scope)
             })?;
             self.turns = turns;
         }
-        self.write_done();
+        self.write_done(scope)?;
         if self.is_open() {
             self.out.raw("]");
-            Poll::Ready(Ok(std::mem::take(&mut self.out).finish()))
+            Poll::Ready(scope.finish(std::mem::take(&mut self.out)))
         } else {
             Poll::Pending
         }
     }
 
-    fn write_done(&mut self) {
+    fn write_done(&mut self, scope: &WriteScope<'_>) -> ServerResult<()> {
         while let Some(item @ Item::Done(_)) = self.items.get_mut(self.written) {
             if let Item::Done(value) = std::mem::replace(item, Item::Written) {
-                self.write(value);
+                self.write(value, scope)?;
             }
             self.written += 1;
         }
+        Ok(())
     }
 }
 
@@ -188,7 +203,7 @@ pub(super) fn begin_items(
     let is_long = len > FEW;
     for index in 0..len {
         if is_long {
-            room.make(out, index);
+            room.make(out, index, scope)?;
         }
         let mark = out.mark();
         if index > 0 {
@@ -214,6 +229,7 @@ pub(super) fn begin_items(
         }
     }
     out.raw("]");
+    scope.check(out)?;
     Ok(None)
 }
 
@@ -250,7 +266,7 @@ pub(super) async fn resolve_items<'a>(
                 let at = ctx.path_node.as_ref();
                 match begin_items(items, &scope, at, field, &mut out) {
                     Ok(Some(index)) => first = index,
-                    Ok(None) => return Ok(out.finish()),
+                    Ok(None) => return scope.finish(out),
                     Err(err) => return Err(*err),
                 }
             }
@@ -266,7 +282,7 @@ pub(super) async fn resolve_items<'a>(
     };
     poll_fn(move |cx| {
         if started {
-            return texts.poll(cx.waker(), false);
+            return texts.poll(cx.waker(), false, &scope);
         }
         started = true;
         let len = items.len();
@@ -281,7 +297,10 @@ pub(super) async fn resolve_items<'a>(
                     segment: QueryPathSegment::Index(index),
                 };
                 if texts.is_open() {
-                    texts.room.make(&mut texts.out, texts.in_text);
+                    texts
+                        .room
+                        .make(&mut texts.out, texts.in_text, &scope)
+                        .map_err(|err| *err)?;
                     let mark = texts.out.mark();
                     texts.separate();
                     match write_view(&item, &scope, Some(&at), field, &mut texts.out) {
@@ -296,7 +315,7 @@ pub(super) async fn resolve_items<'a>(
                     let mut out = beside.take().unwrap_or_default();
                     match write_view(&item, &scope, Some(&at), field, &mut out) {
                         Wrote::Done => {
-                            texts.items.push(Item::Done(out.finish()));
+                            texts.items.push(Item::Done(scope.finish(out)?));
                             continue;
                         }
                         Wrote::Failed(err) => return Poll::Ready(Err(*err)),
@@ -309,9 +328,9 @@ pub(super) async fn resolve_items<'a>(
             }
             let ctx = ctx.with_index(index);
             let future = box_item(item, ctx, field, ty, hooks);
-            texts.start(future, len - index, cx.waker())?;
+            texts.start(future, len - index, cx.waker(), &scope)?;
         }
-        texts.poll(cx.waker(), true)
+        texts.poll(cx.waker(), true, &scope)
     })
     .await
 }

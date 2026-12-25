@@ -12,7 +12,7 @@ use crate::{
     ServerError, ServerResult, Value,
     parser::types::{
         Field,
-        plan::{Plan, PlannedField, Source},
+        plan::{IMMEDIATE, IMMEDIATE_CHECKED, NOT_IMMEDIATE, Plan, PlannedField, Source},
     },
     resolver_utils::{
         WriteScope,
@@ -252,7 +252,7 @@ impl<'a> Came<'a> {
         if ctx.item.node.selection_set.node.items.is_empty() {
             let mut out = JsonWriter::default();
             if let Wrote::Done = write_view(&returned.0, scope, None, ctx.item, &mut out) {
-                return Ok(Ok(out.finish()));
+                return scope.finish(out).map(Ok);
             }
         }
         let mut future = finish_field(returned, ctx, nullable);
@@ -372,7 +372,7 @@ fn write_returned(
             Err(err) if view.nullable => {
                 out.rollback(mark);
                 out.null();
-                ctx.add_error(*err);
+                ctx.add_error_for_null(*err)?;
                 Ok(None)
             }
             Err(err) => Err(err),
@@ -505,7 +505,8 @@ impl<'a> Fields<'a> {
             self.step = Step::WaitLate;
         }
         if self.late_left == 0 {
-            Poll::Ready(Ok(self.out.take().unwrap_or_default().finish()))
+            let out = self.out.take().unwrap_or_default();
+            Poll::Ready(set.scope.finish(out))
         } else {
             Poll::Pending
         }
@@ -522,6 +523,9 @@ impl<'a> Fields<'a> {
         let mut contexts = contexts.iter();
         let mut out = text_of(plan);
         for (number, planned) in plan.fields.iter().enumerate() {
+            if plan.is_checked {
+                scope.check(&mut out).map_err(|err| *err)?;
+            }
             begin_field(planned, number, &mut out);
             let resolver = match planned.source {
                 Source::Typename => {
@@ -594,6 +598,7 @@ impl<'a> Fields<'a> {
             {
                 if let Some(out) = out {
                     out.fill(field.hole, value);
+                    scope.check(out).map_err(|err| *err)?;
                 }
                 late[at] = None;
                 *left -= 1;
@@ -670,6 +675,7 @@ impl<'a> Fields<'a> {
             let from = out.mark();
             let left = came.write(cx, &set.scope, out)?;
             if left.is_none() {
+                set.scope.check(out).map_err(|err| *err)?;
                 self.slots[at] = Slot::Beside(from, out.mark());
                 self.unresolved -= 1;
                 return Ok(true);
@@ -747,7 +753,7 @@ impl<'a> Fields<'a> {
                     *slot = Slot::Written;
                 }
                 Slot::Beside(from, to) => {
-                    if let Some(beside) = &self.beside {
+                    if let Some(beside) = &mut self.beside {
                         out.copy(beside, *from, *to);
                     }
                     *slot = Slot::Written;
@@ -786,6 +792,7 @@ impl<'a> Fields<'a> {
         begin_field(planned, self.written, &mut out);
         let left = came.write(cx, &set.scope, &mut out)?;
         if left.is_none() {
+            set.scope.check(&mut out).map_err(|err| *err)?;
             self.out = Some(out);
         } else {
             out.rollback(mark);
@@ -832,6 +839,9 @@ impl<'a> Fields<'a> {
                     let from = out.mark();
                     write_quick(set.object, planned, slot, &set.scope, &ctx, out)
                         .map_err(|err| *err)?;
+                    if set.plan.is_checked {
+                        set.scope.check(out).map_err(|err| *err)?;
+                    }
                     Slot::Beside(from, out.mark())
                 }
                 _ => {
@@ -877,6 +887,9 @@ impl<'a> Fields<'a> {
         let plan = set.plan;
         let mut out = self.out.take().unwrap_or_else(|| text_of(plan));
         while let Some(planned) = plan.fields.get(self.written) {
+            if plan.is_checked {
+                set.scope.check(&mut out).map_err(|err| *err)?;
+            }
             begin_field(planned, self.written, &mut out);
             let mark = out.mark();
             if self.write_field(set, planned, &mut out) == Some(true) {
@@ -1021,8 +1034,7 @@ fn finish_quick(
         Err(err) if planned.nullable => {
             out.rollback(mark);
             out.null();
-            ctx.add_error(*err);
-            Ok(())
+            Ok(ctx.add_error_for_null(*err)?)
         }
         result => result,
     }
@@ -1139,27 +1151,50 @@ pub(super) fn write_object_now(
     let Ok(plan) = scope.plan(&field.node.selection_set.node, object) else {
         return Wrote::Waits;
     };
-    if !plan.immediate.load(Ordering::Relaxed) {
-        return match at {
-            // Once a resolver was called there is no way back, so this is only
-            // for objects in which nothing has to wait.
-            Some(at) if plan.settled() == Some(true) => {
-                match write_calls(object, plan, scope, at, out) {
-                    Ok(()) => Wrote::Done,
-                    Err(err) => Wrote::Failed(err),
-                }
-            }
-            _ => Wrote::Waits,
-        };
+    let immediate = plan.immediate.load(Ordering::Relaxed);
+    if immediate == IMMEDIATE {
+        return write_all_held::<false>(object, plan, scope, out);
     }
+    if immediate == IMMEDIATE_CHECKED {
+        return write_all_held::<true>(object, plan, scope, out);
+    }
+    let written = match at {
+        // Once a resolver was called there is no way back, so this is only
+        // for objects in which nothing has to wait.
+        Some(at) if plan.settled() == Some(true) => {
+            if plan.is_checked {
+                write_calls::<true>(object, plan, scope, at, out)
+            } else {
+                write_calls::<false>(object, plan, scope, at, out)
+            }
+        }
+        _ => return Wrote::Waits,
+    };
+    match written {
+        Ok(()) => Wrote::Done,
+        Err(err) => Wrote::Failed(err),
+    }
+}
+
+/// Writes an object that holds all of its fields. `CHECK` is
+/// [`Plan::is_checked`].
+fn write_all_held<const CHECK: bool>(
+    object: &dyn ContainerType,
+    plan: &Plan,
+    scope: &WriteScope<'_>,
+    out: &mut JsonWriter,
+) -> Wrote {
     for (number, planned) in plan.fields.iter().enumerate() {
+        if CHECK && let Err(err) = scope.check(out) {
+            return Wrote::Failed(err);
+        }
         begin_field(planned, number, out);
         match planned.source {
             Source::Typename => out.string(&plan.type_name),
             Source::Now(slot) | Source::Nested(slot)
                 if write_held(object, planned, slot, scope, out) => {}
             _ => {
-                plan.immediate.store(false, Ordering::Relaxed);
+                plan.immediate.store(NOT_IMMEDIATE, Ordering::Relaxed);
                 return Wrote::Waits;
             }
         }
@@ -1170,7 +1205,7 @@ pub(super) fn write_object_now(
 
 /// The same for an object with resolvers to call, in it or in an object that it
 /// has. From here on nothing is resolved a second time: what fails is an error.
-fn write_calls(
+fn write_calls<const CHECK: bool>(
     object: &dyn ContainerType,
     plan: &Plan,
     scope: &WriteScope<'_>,
@@ -1185,6 +1220,9 @@ fn write_calls(
     // one each time.
     let mut ctx = scope.context(Some(at), first);
     for (number, planned) in plan.fields.iter().enumerate() {
+        if CHECK {
+            scope.check(out)?;
+        }
         begin_field(planned, number, out);
         match planned.source {
             Source::Typename => out.string(&plan.type_name),

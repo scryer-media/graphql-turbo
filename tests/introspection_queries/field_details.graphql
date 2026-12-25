@@ -1,0 +1,50 @@
+query TypeDetails($name: String!) {
+  __type(name: $name) {
+    kind
+    name
+    description
+    fields(includeDeprecated: true) {
+      name
+      type {
+        kind
+        name
+        fields {
+          name
+          type {
+            kind
+            name
+            ofType {
+              kind
+              name
+            }
+          }
+        }
+        possibleTypes {
+          name
+        }
+        ofType {
+          kind
+          name
+          fields {
+            name
+          }
+        }
+      }
+    }
+    possibleTypes {
+      name
+      interfaces {
+        name
+      }
+      fields {
+        name
+      }
+    }
+    interfaces {
+      name
+      possibleTypes {
+        name
+      }
+    }
+  }
+}
