@@ -274,6 +274,13 @@ What a crate that uses the library has to change:
 - Subscriptions over WebSockets need the new `ws` feature of the axum and
   actix-web integrations, which is off by default. The multipart subscriptions
   over HTTP do not.
+- The actix-web integration answers a `GET` request that it cannot read with
+  status 400; it used to be 500.
+- The body of a rejected request is the text of the error in both integrations.
+  With axum it was the `Debug` form of `ParseRequestError`, and it was empty for a
+  request that is too large.
+- `parse_query_string` fails with `ParseRequestError::InvalidRequest` for
+  `variables` or `extensions` that are not valid JSON; it used to be `Io`.
 - The fork supports axum and actix-web.
 - `async-graphql-poem`, `async-graphql-rocket` and `async-graphql-warp` are
   removed; they are not carried by the fork.

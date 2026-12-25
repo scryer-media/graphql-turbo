@@ -218,3 +218,42 @@ async fn test_count() {
             .into_bytes()
     );
 }
+
+#[actix_rt::test]
+async fn test_invalid_requests() {
+    let srv = test::init_service(
+        App::new()
+            .app_data(Data::new(Schema::new(
+                AddQueryRoot,
+                EmptyMutation,
+                EmptySubscription,
+            )))
+            .service(web::resource("/").to(gql_handle_schema::<
+                AddQueryRoot,
+                EmptyMutation,
+                EmptySubscription,
+            >)),
+    )
+    .await;
+    for (request, message) in [
+        (
+            test::TestRequest::with_uri("/?variables=%7Bhunter2"),
+            "Invalid request: the parameter `variables` is invalid: ",
+        ),
+        (
+            test::TestRequest::post().set_payload("{hunter2"),
+            "Invalid request: ",
+        ),
+        (
+            test::TestRequest::post().set_payload(r#"[{"query":"{ hunter2 }"}]"#),
+            "Batch requests are not supported",
+        ),
+    ] {
+        let response = srv.call(request.to_request()).await.unwrap();
+        assert_eq!(response.status(), 400);
+        let body = actix_web::body::to_bytes(response.into_body()).await;
+        let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+        assert!(body.starts_with(message), "{body}");
+        assert!(!body.contains("hunter2"), "{body}");
+    }
+}

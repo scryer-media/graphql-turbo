@@ -44,13 +44,8 @@ impl FromRequest for GraphQLRequest {
     type Future = future::Map<<GraphQLBatchRequest as FromRequest>::Future, BatchToRequestMapper>;
 
     fn from_request(req: &HttpRequest, payload: &mut Payload) -> Self::Future {
-        GraphQLBatchRequest::from_request(req, payload).map(|res| {
-            Ok(Self(
-                res?.0
-                    .into_single()
-                    .map_err(actix_web::error::ErrorBadRequest)?,
-            ))
-        })
+        GraphQLBatchRequest::from_request(req, payload)
+            .map(|res| Ok(Self(res?.0.into_single().map_err(reject)?)))
     }
 }
 
@@ -79,8 +74,7 @@ impl FromRequest for GraphQLBatchRequest {
             .unwrap_or_default();
 
         if req.method() == Method::GET {
-            let res = graphql_turbo::http::parse_query_string(req.query_string())
-                .map_err(io::Error::other);
+            let res = graphql_turbo::http::parse_query_string(req.query_string()).map_err(reject);
             Box::pin(async move { Ok(Self(graphql_turbo::BatchRequest::Single(res?))) })
         } else if req.method() == Method::POST {
             let content_type = req
@@ -131,15 +125,7 @@ impl FromRequest for GraphQLBatchRequest {
                         config,
                     )
                     .await
-                    .map_err(|err| match err {
-                        ParseRequestError::PayloadTooLarge => {
-                            actix_web::error::ErrorPayloadTooLarge(err)
-                        }
-                        ParseRequestError::UnsupportedMultipart => {
-                            actix_web::error::ErrorUnsupportedMediaType(err)
-                        }
-                        _ => actix_web::error::ErrorBadRequest(err),
-                    })?,
+                    .map_err(reject)?,
                 ))
             })
         } else {
@@ -149,6 +135,15 @@ impl FromRequest for GraphQLBatchRequest {
                 ))
             })
         }
+    }
+}
+
+/// The response to a request that cannot be read.
+fn reject(err: ParseRequestError) -> Error {
+    match err {
+        ParseRequestError::PayloadTooLarge => actix_web::error::ErrorPayloadTooLarge(err),
+        ParseRequestError::UnsupportedMultipart => actix_web::error::ErrorUnsupportedMediaType(err),
+        _ => actix_web::error::ErrorBadRequest(err),
     }
 }
 

@@ -3,6 +3,8 @@ use std::{
     fmt::{self, Display, Formatter},
 };
 
+use graphql_turbo_value::json;
+
 /// The parameters of a request that are in the query of its URL.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Parameters {
@@ -12,22 +14,32 @@ pub(super) struct Parameters {
     pub(super) extensions: Option<String>,
 }
 
-/// A parameter is there more than once.
-#[derive(Debug, PartialEq)]
-pub(super) struct DuplicateParameter(&'static str);
+/// What is wrong with the parameters of a request.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum ParameterError {
+    /// The parameter is there more than once.
+    Duplicate(&'static str),
+    /// The value of the parameter is not the JSON it has to be.
+    Invalid(&'static str, json::Error),
+}
 
-impl Display for DuplicateParameter {
+impl Display for ParameterError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "the parameter `{}` is there more than once", self.0)
+        match self {
+            Self::Duplicate(name) => {
+                write!(f, "the parameter `{name}` is there more than once")
+            }
+            Self::Invalid(name, err) => write!(f, "the parameter `{name}` is invalid: {err}"),
+        }
     }
 }
 
-impl std::error::Error for DuplicateParameter {}
+impl std::error::Error for ParameterError {}
 
 impl Parameters {
     /// Reads `application/x-www-form-urlencoded` text. Parameters with other
     /// names are left out.
-    pub(super) fn parse(input: &str) -> Result<Self, DuplicateParameter> {
+    pub(super) fn parse(input: &str) -> Result<Self, ParameterError> {
         let mut parameters = Self::default();
         for pair in input.split('&') {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -41,7 +53,7 @@ impl Parameters {
                 _ => continue,
             };
             if slot.replace(decode(value).into_owned()).is_some() {
-                return Err(DuplicateParameter(name));
+                return Err(ParameterError::Duplicate(name));
             }
         }
         Ok(parameters)
@@ -117,11 +129,11 @@ mod tests {
         );
         assert_eq!(
             Parameters::parse("query=a&query=b"),
-            Err(DuplicateParameter("query"))
+            Err(ParameterError::Duplicate("query"))
         );
         assert_eq!(
             Parameters::parse("operation_name=a&operationName=b"),
-            Err(DuplicateParameter("operationName"))
+            Err(ParameterError::Duplicate("operationName"))
         );
     }
 }
