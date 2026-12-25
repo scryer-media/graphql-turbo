@@ -284,6 +284,21 @@ impl<'a> VisitorContext<'a> {
             .map(|(_, value)| value)
     }
 
+    /// The value of an argument, unless the field leaves it out.
+    #[cfg(feature = "dynamic-schema")]
+    pub(crate) fn argument_value(
+        &self,
+        variable_definitions: &[Positioned<VariableDefinition>],
+        field: &Field,
+        name: &str,
+    ) -> ServerResult<Option<crate::Value>> {
+        let mut argument = self.argument(variable_definitions, field, name);
+        match argument.failed() {
+            Some(err) => Err(*err),
+            None => Ok(argument.take()),
+        }
+    }
+
     fn argument(
         &self,
         variable_definitions: &[Positioned<VariableDefinition>],

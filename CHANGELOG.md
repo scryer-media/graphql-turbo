@@ -936,6 +936,23 @@ What a crate that uses the library has to change:
   number in hexadecimal. It was in decimal, which stands for another character.
 - "Variable of type X used in position expecting type Y" names the two types the
   right way round.
+- The types of a dynamic schema have what attributes say in a static one:
+  - `InputValue::validator`, with the functions of `validators` and their codes, or
+    a function of your own. `InputObject::validator` checks an object as a whole.
+  - `InputValue::process_with` and `InputValue::secret`.
+  - `guard` and `complexity` of `Field` and `SubscriptionField`.
+  - `cache_control` of `Object` and `Field`, and `SchemaBuilder::default_max_age`.
+  - `visible` of each type, field, argument, input field, enum value and
+    `DirectiveDefinition`.
+  - `directive` of `Subscription` and `SubscriptionField`.
+  - `SchemaBuilder::directive`, for the directives of queries that `#[Directive]`
+    makes.
+  - `Schema::names` and `Schema::data`.
+- The fields of an object in a dynamic schema run at the same time, as they do in a
+  static one. Only those of the query root did, and all others ran one after
+  another.
+- The fields of a `dynamic::InputObject` have their own `inaccessible` and `tags` in
+  the SDL for federation. They had those of the object.
 
 ### GraphQL specification
 

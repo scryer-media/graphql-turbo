@@ -62,6 +62,7 @@ pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] = &[
 /// # }).unwrap();
 /// ```
 pub struct Scalar {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) specified_by_url: Option<Text>,
@@ -90,6 +91,7 @@ impl Scalar {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             specified_by_url: None,
@@ -119,6 +121,7 @@ impl Scalar {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_inaccessible!();
     impl_set_tags!();
     impl_directive!();
@@ -175,7 +178,7 @@ impl Scalar {
                 name: self.name.clone(),
                 description: self.description.clone(),
                 check: self.validator.clone(),
-                visible: None,
+                visible: self.visible,
                 inaccessible: self.inaccessible,
                 tags: self.tags.clone(),
                 specified_by_url: self.specified_by_url.clone(),

@@ -1,9 +1,10 @@
-use super::{Directive, directive::to_meta_directive_invocation, insert};
+use super::{Directive, checks::Steps, directive::to_meta_directive_invocation, insert};
 use crate::hash::IndexMap;
 use crate::{
+    CustomValidator, InputType,
     dynamic::InputValue,
     registry::Text,
-    registry::{MetaInputValue, MetaType, Registry, SchemaCoordinate},
+    registry::{MetaType, Registry, SchemaCoordinate},
 };
 
 /// A GraphQL input object type
@@ -52,6 +53,7 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct InputObject {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     pub(crate) name: Text,
     pub(crate) description: Option<Text>,
     pub(crate) fields: IndexMap<Text, InputValue>,
@@ -61,6 +63,7 @@ pub struct InputObject {
     inaccessible: bool,
     tags: Vec<Text>,
     directives: Vec<Directive>,
+    pub(crate) steps: Steps,
 }
 
 impl InputObject {
@@ -68,6 +71,7 @@ impl InputObject {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
@@ -76,10 +80,12 @@ impl InputObject {
             inaccessible: false,
             tags: Vec::new(),
             directives: Vec::new(),
+            steps: Steps::default(),
         }
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_inaccessible!();
     impl_set_tags!();
     impl_directive!();
@@ -89,6 +95,19 @@ impl InputObject {
     pub fn field(mut self, field: InputValue) -> Self {
         let name = field.name.clone();
         insert(&mut self.fields, &mut self.duplicate, name, field);
+        self
+    }
+
+    /// Check the object after the values of its fields, before the resolver gets
+    /// it.
+    ///
+    /// `T` is the Rust type that it is read as, such as [`Any`](crate::Any), which
+    /// has the [`Value`](crate::Value).
+    pub fn validator<T: InputType>(
+        mut self,
+        validator: impl CustomValidator<T> + Send + Sync + 'static,
+    ) -> Self {
+        self.steps.validate(validator);
         self
     }
 
@@ -115,25 +134,7 @@ impl InputObject {
         let mut input_fields = IndexMap::default();
 
         for field in self.fields.values() {
-            input_fields.insert(
-                field.name.clone(),
-                MetaInputValue {
-                    name: field.name.clone(),
-                    description: field.description.clone(),
-                    ty: Text::Owned(field.ty.to_string()),
-                    deprecation: field.deprecation.clone(),
-                    default_value: field
-                        .default_value
-                        .as_ref()
-                        .map(|it| Text::Owned(it.to_string())),
-                    visible: None,
-                    inaccessible: self.inaccessible,
-                    tags: self.tags.clone(),
-                    is_secret: false,
-                    pattern: None,
-                    directive_invocations: to_meta_directive_invocation(field.directives.clone()),
-                },
-            );
+            input_fields.insert(field.name.clone(), field.to_meta_input_value());
         }
 
         registry.types.insert(
@@ -142,7 +143,7 @@ impl InputObject {
                 name: self.name.clone(),
                 description: self.description.clone(),
                 input_fields,
-                visible: None,
+                visible: self.visible,
                 inaccessible: self.inaccessible,
                 tags: self.tags.clone(),
                 rust_typename: None,

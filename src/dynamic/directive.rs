@@ -37,6 +37,7 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct DirectiveDefinition {
+    pub(crate) visible: Option<fn(&crate::Context<'_>) -> bool>,
     name: Text,
     description: Option<Text>,
     arguments: IndexMap<Text, InputValue>,
@@ -51,6 +52,7 @@ impl DirectiveDefinition {
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
+            visible: None,
             name: Text::Owned(name.into()),
             description: None,
             arguments: IndexMap::default(),
@@ -62,6 +64,7 @@ impl DirectiveDefinition {
     }
 
     impl_set_description!();
+    impl_set_visible!();
     impl_set_deprecation!();
 
     /// Add an argument
@@ -110,7 +113,7 @@ impl TypeDirective for DirectiveDefinition {
                 .collect(),
             is_repeatable: self.is_repeatable,
             deprecation: self.deprecation.clone(),
-            visible: None,
+            visible: self.visible,
             composable: None,
         });
     }

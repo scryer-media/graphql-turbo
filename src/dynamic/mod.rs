@@ -32,6 +32,7 @@
 #[macro_use]
 mod macros;
 
+mod checks;
 mod directive;
 mod r#enum;
 mod field;

@@ -15,7 +15,7 @@ use crate::{
     int_width::InputRules,
     parser::types::Selection,
     resolver_utils::INT_TOO_WIDE,
-    resolver_utils::create_value_object,
+    resolver_utils::{create_value_object, resolve_field_with_hooks},
     types::check_introspection,
 };
 
@@ -254,41 +254,34 @@ fn collect_field<'a>(
         async move {
             let ctx_field = ctx.with_field(field);
 
-            let resolve_info = ResolveInfo {
-                path_node: ctx_field.path_node.as_ref().unwrap(),
-                parent_type: &object.name,
-                return_type: &field_def.ty_str,
-                name: &field.node.name.node,
-                alias: field.node.alias.as_ref().map(|alias| &*alias.node),
-                is_for_introspection: ctx_field.is_for_introspection,
-                field: &field.node,
-            };
-            let resolve_fut = async {
-                let arguments = coerce_arguments(schema, &ctx_field, &field_def.arguments)?;
-                let field_future = (field_def.resolver_fn)(ResolverContext {
-                    ctx: &ctx_field,
-                    args: arguments,
-                    parent_value,
-                });
-
-                let field_value = match field_future {
-                    FieldFuture::Value(field_value) => field_value,
-                    FieldFuture::Future(future) => future.await.map_err(|err| {
+            let resolve_fut =
+                async {
+                    field_def.guards.check(&ctx_field).await.map_err(|err| {
                         ctx_field.set_error_path(err.into_server_error(field.pos))
-                    })?,
+                    })?;
+                    let arguments = coerce_arguments(schema, &ctx_field, &field_def.arguments)?;
+                    let field_future = (field_def.resolver_fn)(ResolverContext {
+                        ctx: &ctx_field,
+                        args: arguments,
+                        parent_value,
+                    });
+
+                    let field_value = match field_future {
+                        FieldFuture::Value(field_value) => field_value,
+                        FieldFuture::Future(future) => future.await.map_err(|err| {
+                            ctx_field.set_error_path(err.into_server_error(field.pos))
+                        })?,
+                    };
+
+                    let value =
+                        resolve(schema, &ctx_field, &field_def.ty, field_value.as_ref()).await?;
+
+                    Ok(value)
                 };
-
-                let value =
-                    resolve(schema, &ctx_field, &field_def.ty, field_value.as_ref()).await?;
-
-                Ok(value)
-            };
             futures_util::pin_mut!(resolve_fut);
 
-            let res_value = match ctx_field
-                .query_env
-                .extensions
-                .resolve(resolve_info, &mut resolve_fut)
+            let type_name = Cow::Borrowed(object.name.as_ref());
+            let res_value = match resolve_field_with_hooks(&ctx_field, type_name, &mut resolve_fut)
                 .await
                 .map_err(|err| {
                     if err.path().is_empty() {
@@ -589,7 +582,7 @@ async fn resolve_value(
                 object,
                 &ctx.with_selection_set(&ctx.item.node.selection_set),
                 value,
-                true,
+                false,
             )
             .await
         }
@@ -671,7 +664,7 @@ async fn resolve_value(
                 object_type,
                 &ctx.with_selection_set(&ctx.item.node.selection_set),
                 value,
-                true,
+                false,
             )
             .await
         }
@@ -717,7 +710,7 @@ async fn resolve_value(
                 object_type,
                 &ctx.with_selection_set(&ctx.item.node.selection_set),
                 value,
-                true,
+                false,
             )
             .await
         }
