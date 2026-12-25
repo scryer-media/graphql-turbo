@@ -7,8 +7,8 @@ use crate::{
     Value as ConstValue,
     parser::{parse_const_value, types::OperationType},
     registry::{
-        Deprecation, MetaField, MetaInputValue, MetaType, MetaTypeName, Registry, SchemaCoordinate,
-        Text,
+        Deprecation, MetaDirectiveInvocation, MetaField, MetaInputValue, MetaType, MetaTypeName,
+        Registry, SchemaCoordinate, Text,
     },
     validation::invalid_default,
 };
@@ -229,6 +229,13 @@ pub enum SchemaError {
         /// The last use on the way back to it.
         at: String,
     },
+    /// A directive that is not repeatable is used twice on one thing.
+    RepeatedDirective {
+        /// What it is on.
+        at: String,
+        /// The directive.
+        directive: String,
+    },
     /// A directive that can be nowhere.
     NoLocations {
         /// The directive.
@@ -358,6 +365,10 @@ impl Display for SchemaError {
                     "\"{at}\" uses a directive in the definition of that directive"
                 )
             }
+            Self::RepeatedDirective { at, directive } => write!(
+                f,
+                "\"{at}\" has \"{directive}\" twice, which is not repeatable"
+            ),
             Self::NoLocations { at } => write!(f, "\"{at}\" has no locations"),
         }
     }
@@ -458,6 +469,15 @@ impl Registry {
     fn check_type(&self, name: &str, ty: &MetaType) -> Result {
         let at = SchemaCoordinate::Type(name);
         check_name(name, at)?;
+        let own = match ty {
+            MetaType::Scalar {
+                specified_by_url: Some(_),
+                ..
+            } => Some("specifiedBy"),
+            MetaType::InputObject { oneof: true, .. } => Some("oneOf"),
+            _ => None,
+        };
+        self.check_directives(at, own, ty.directive_invocations())?;
         let is_empty = match ty {
             MetaType::Scalar { .. } => false,
             MetaType::Object { fields, .. } | MetaType::Interface { fields, .. } => {
@@ -485,8 +505,10 @@ impl Registry {
                 possible_types.is_empty()
             }
             MetaType::Enum { enum_values, .. } => {
-                for value in enum_values.keys() {
+                for (value, meta) in enum_values {
                     let at = at.member(value);
+                    let own = deprecated(&meta.deprecation);
+                    self.check_directives(at, own, &meta.directive_invocations)?;
                     if matches!(value.as_ref(), "true" | "false" | "null") {
                         return Err(SchemaError::ReservedName { at: at.to_string() });
                     }
@@ -546,7 +568,33 @@ impl Registry {
                 ty: field.ty.to_string(),
             });
         }
+        let own = deprecated(&field.deprecation);
+        self.check_directives(at, own, &field.directive_invocations)?;
         self.check_arguments(at, &field.args)
+    }
+
+    /// Checks that what is not repeatable is used once. `own` is a directive that
+    /// the element has without an invocation of it.
+    fn check_directives(
+        &self,
+        at: SchemaCoordinate<'_>,
+        own: Option<&str>,
+        directives: &[MetaDirectiveInvocation],
+    ) -> Result {
+        for (idx, directive) in directives.iter().enumerate() {
+            let name = &*directive.name;
+            let mut before = directives.iter().take(idx);
+            let is_repeated = own == Some(name) || before.any(|it| it.name == name);
+            // One that is not defined says nothing about it.
+            let definition = self.directives.get(name);
+            if is_repeated && definition.is_some_and(|it| !it.is_repeatable) {
+                return Err(SchemaError::RepeatedDirective {
+                    at: at.to_string(),
+                    directive: SchemaCoordinate::Directive(name).to_string(),
+                });
+            }
+        }
+        Ok(())
     }
 
     fn check_arguments(
@@ -561,6 +609,8 @@ impl Registry {
 
     fn check_input_value(&self, value: &MetaInputValue, at: SchemaCoordinate<'_>) -> Result {
         check_name(&value.name, at)?;
+        let own = deprecated(&value.deprecation);
+        self.check_directives(at, own, &value.directive_invocations)?;
         if !self.known(at, &value.ty)?.is_input() {
             return Err(SchemaError::NotInputType {
                 at: at.to_string(),
@@ -923,6 +973,11 @@ type Coordinate<'a> = (&'a str, &'a str);
 
 fn is_required(value: &MetaInputValue) -> bool {
     value.default_value.is_none() && MetaTypeName::create(&value.ty).is_non_null()
+}
+
+/// The directive of what is deprecated.
+fn deprecated(deprecation: &Deprecation) -> Option<&'static str> {
+    deprecation.is_deprecated().then_some("deprecated")
 }
 
 fn check_name(name: &str, at: SchemaCoordinate<'_>) -> Result {

@@ -100,6 +100,9 @@ type SimpleValue @testDirective(scope: "simple object type", input: 1, opt: 3) {
 directive @testDirective(scope: String!, input: Int!, opt: Long) on FIELD_DEFINITION | OBJECT
 ```
 
+A directive can be on one thing once. With `repeatable` in the macro it can be there
+more often; without it the second is an error of `finish()`.
+
 Both macros take `deprecation`, or `deprecation = "the reason"`. The directive has
 `@deprecated` in the SDL then, and introspection lists it only for
 `directives(includeDeprecated: true)`. The SDL for federation leaves the

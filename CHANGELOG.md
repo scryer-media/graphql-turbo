@@ -1073,6 +1073,9 @@ follows the specification now:
   which a deprecated one is not listed. `@deprecated` and `__DirectiveLocation`
   have the location `DIRECTIVE_DEFINITION`, which a client that knows all the
   locations by name has to add. `registry::MetaDirective` has a `deprecation`.
+- A directive that is on something twice without being `repeatable` is
+  `SchemaError::RepeatedDirective`. So is `@deprecated`, `@specifiedBy` or `@oneOf`
+  on something that is already deprecated and so on by its own attribute.
 - `parse_schema` reads directives on the definition of a directive.
   `DirectiveDefinition` has `directives`, and `DirectiveLocation` has
   `DirectiveDefinition`.

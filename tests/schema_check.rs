@@ -6,8 +6,8 @@ use graphql_turbo::{
     EmptyMutation, EmptySubscription, InputObject as StaticInputObject, Interface as Shape, Name,
     Object as StaticObject, SchemaError, Value,
     dynamic::{
-        Directive, Enum, Field, FieldFuture, InputObject, InputValue, Interface, InterfaceField,
-        Object, Scalar, Schema, SchemaBuilder, Subscription, SubscriptionField,
+        Directive, Enum, EnumItem, Field, FieldFuture, InputObject, InputValue, Interface,
+        InterfaceField, Object, Scalar, Schema, SchemaBuilder, Subscription, SubscriptionField,
         SubscriptionFieldFuture, Type, TypeRef, Union,
     },
     parser::types::OperationType,
@@ -808,4 +808,181 @@ fn what_dynamic_types_have_twice() {
             ty: "Query"
         }
     );
+}
+
+/// `@once`, `@often`, and uses of them on every kind of thing.
+mod directives {
+    use graphql_turbo::TypeDirective;
+
+    use super::*;
+
+    #[TypeDirective(
+        location = "ArgumentDefinition",
+        location = "Enum",
+        location = "EnumValue",
+        location = "FieldDefinition",
+        location = "InputFieldDefinition",
+        location = "InputObject",
+        location = "Interface",
+        location = "Object",
+        location = "Scalar"
+    )]
+    fn once(note: Option<String>) {}
+
+    #[TypeDirective(location = "FieldDefinition", location = "Object", repeatable)]
+    fn often(note: Option<String>) {}
+
+    fn refused(ty: impl Into<Type>) -> String {
+        let schema = builder([ty.into()])
+            .type_directive(once)
+            .type_directive(often);
+        match schema.finish().map(drop) {
+            Err(SchemaError::RepeatedDirective { at, directive }) => format!("{directive} {at}"),
+            other => panic!("not a directive that is there twice: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_that_is_not_repeatable_is_used_once() {
+        let a = || Directive::new("once");
+        let b = || Directive::new("once").argument("note", value!("b"));
+        let number = || field("a", "Int");
+        let old = || Directive::new("deprecated");
+        for (ty, expected) in [
+            (
+                Object::new("A")
+                    .directive(a())
+                    .directive(b())
+                    .field(number())
+                    .into(),
+                "@once A",
+            ),
+            (
+                Object::new("A")
+                    .field(number().directive(a()).directive(b()))
+                    .into(),
+                "@once A.a",
+            ),
+            (
+                Object::new("A")
+                    .field(number().argument(input("b", "Int").directive(a()).directive(b())))
+                    .into(),
+                "@once A.a(b:)",
+            ),
+            (
+                Interface::new("A")
+                    .directive(a())
+                    .directive(b())
+                    .field(InterfaceField::new("a", ty("Int")))
+                    .into(),
+                "@once A",
+            ),
+            (
+                Scalar::new("A").directive(a()).directive(b()).into(),
+                "@once A",
+            ),
+            (
+                Scalar::new("A")
+                    .specified_by_url("https://example.com/")
+                    .directive(Directive::new("specifiedBy"))
+                    .into(),
+                "@specifiedBy A",
+            ),
+            (
+                Enum::new("A")
+                    .item("B")
+                    .directive(a())
+                    .directive(b())
+                    .into(),
+                "@once A",
+            ),
+            (
+                Enum::new("A")
+                    .item(EnumItem::new("B").directive(a()).directive(b()))
+                    .into(),
+                "@once A.B",
+            ),
+            (
+                InputObject::new("A")
+                    .directive(a())
+                    .directive(b())
+                    .field(input("a", "Int"))
+                    .into(),
+                "@once A",
+            ),
+            (
+                InputObject::new("A")
+                    .field(input("a", "Int").directive(a()).directive(b()))
+                    .into(),
+                "@once A.a",
+            ),
+            (
+                InputObject::new("A")
+                    .oneof()
+                    .field(input("a", "Int"))
+                    .directive(Directive::new("oneOf"))
+                    .into(),
+                "@oneOf A",
+            ),
+            (
+                Object::new("A")
+                    .field(number().deprecation(None).directive(old()))
+                    .into(),
+                "@deprecated A.a",
+            ),
+        ] as [(Type, &str); 12]
+        {
+            assert_eq!(refused(ty), expected);
+        }
+    }
+
+    #[test]
+    fn another_one_can_be_used_twice() {
+        let of = |name: &str| {
+            let directive = || Directive::new(name);
+            Object::new("A")
+                .directive(directive())
+                .directive(directive())
+                .field(
+                    field("a", "Int")
+                        .directive(Directive::new("once"))
+                        .directive(directive())
+                        .directive(directive()),
+                )
+        };
+        for name in ["often", "notDefined"] {
+            let schema = builder([of(name).into()])
+                .type_directive(once)
+                .type_directive(often);
+            let sdl = schema.finish().unwrap().sdl();
+            assert!(sdl.contains(&format!("type A @{name} @{name} {{")), "{sdl}");
+        }
+    }
+
+    #[test]
+    fn in_rust_types() {
+        struct Twice;
+
+        #[StaticObject]
+        impl Twice {
+            #[graphql(directive = once::apply(None), directive = once::apply(None))]
+            async fn field(&self) -> i32 {
+                1
+            }
+        }
+
+        let schema = graphql_turbo::Schema::new(Twice, EmptyMutation, EmptySubscription);
+        let error = schema.map(drop).unwrap_err();
+        assert_eq!(
+            error,
+            SchemaError::RepeatedDirective {
+                at: "Twice.field".into(),
+                directive: "@once".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            r#""Twice.field" has "@once" twice, which is not repeatable"#
+        );
+    }
 }

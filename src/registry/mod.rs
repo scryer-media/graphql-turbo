@@ -1159,6 +1159,36 @@ impl InputObjectBuilder {
 }
 
 impl MetaType {
+    /// The directives of the type itself.
+    pub(crate) fn directive_invocations(&self) -> &[MetaDirectiveInvocation] {
+        match self {
+            MetaType::Scalar {
+                directive_invocations,
+                ..
+            }
+            | MetaType::Object {
+                directive_invocations,
+                ..
+            }
+            | MetaType::Interface {
+                directive_invocations,
+                ..
+            }
+            | MetaType::Union {
+                directive_invocations,
+                ..
+            }
+            | MetaType::Enum {
+                directive_invocations,
+                ..
+            }
+            | MetaType::InputObject {
+                directive_invocations,
+                ..
+            } => directive_invocations,
+        }
+    }
+
     /// A scalar whose values are never looked at, for a build without `resolvers`.
     #[allow(clippy::too_many_arguments)]
     pub fn scalar(
