@@ -16,7 +16,8 @@ cargo xtask ci <check>...
   clippy  lints of the core crates, the integrations and this task
   build   the core crates and the integrations, with their default features and
           with all of them, and the root crate and the actix-web integration
-          with sonic-rs in place of their default features
+          with sonic-rs in place of their default features, and the value,
+          parser and derive crates by themselves
   test    their tests, for which cargo-nextest has to be installed, with each
           JSON library and with both, and with each hasher, and their
           documentation examples
@@ -169,6 +170,10 @@ fn build() -> bool {
             "--features",
             "sonic-rs",
         ]])
+        // Alone, since the other crates activate features of these.
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-value", "--no-default-features"]])
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-parser", "--no-default-features"]])
+        & cargo(&[&["build", "--locked", "-p", "graphql-turbo-derive"]])
 }
 
 fn test() -> bool {
