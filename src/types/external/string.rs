@@ -2,7 +2,9 @@ use std::borrow::Cow;
 
 use crate::{
     InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Scalar,
-    ScalarType, Value, registry, registry::Registry, resolver_utils::View,
+    ScalarType, Value, registry,
+    registry::Registry,
+    resolver_utils::{Returned, View},
 };
 
 /// The `String` scalar type represents textual data, represented as UTF-8
@@ -33,8 +35,8 @@ impl ScalarType for String {
         View::string(self)
     }
 
-    fn into_scalar_value(self) -> Value {
-        Value::String(self)
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::value(Value::String(self))
     }
 }
 

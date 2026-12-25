@@ -101,19 +101,32 @@ impl<'a> View<'a> {
         Self::of(Kind::Bool(value))
     }
 
-    /// A signed number.
+    /// A signed number of 32 bits or less.
     #[must_use]
     pub const fn int(value: i64) -> Self {
         Self::of(Kind::Int(value))
     }
 
-    /// An unsigned number.
+    /// An unsigned number of 16 bits or less.
     #[must_use]
     pub const fn uint(value: u64) -> Self {
         Self::of(Kind::UInt(value))
     }
 
-    /// A number with a fraction; `null` unless it is finite.
+    /// A signed number that an `Int` of the specification may not hold. All
+    /// types that are that wide come through here.
+    #[must_use]
+    pub const fn long(value: i64) -> Self {
+        Self::of(Kind::Int(value))
+    }
+
+    /// The same for an unsigned number.
+    #[must_use]
+    pub const fn ulong(value: u64) -> Self {
+        Self::of(Kind::UInt(value))
+    }
+
+    /// A number with a fraction. An error unless it is finite.
     #[must_use]
     pub const fn float(value: f64) -> Self {
         Self::of(Kind::Float(value))
@@ -271,6 +284,7 @@ impl<'a> Returned<'a> {
             Kind::Bool(value) => Value::Boolean(value),
             Kind::Int(value) => Value::from(value),
             Kind::UInt(value) => Value::from(value),
+            Kind::Float(value) if value.is_finite() => Value::from(value),
             Kind::Str(value) => Value::from(value),
             Kind::Enum(name) => Value::Enum(Name::new(name)),
             Kind::Value(value) => value,

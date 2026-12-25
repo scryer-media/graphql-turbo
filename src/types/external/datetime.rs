@@ -1,11 +1,13 @@
-use chrono::{DateTime, FixedOffset, Local, Offset, TimeZone, Utc};
+use chrono::{DateTime, Datelike, FixedOffset, Local, Offset, TimeZone, Utc};
 
 use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 /// Writes the RFC3339 text, which chrono itself only gives as a `String`.
 fn write_rfc3339<Tz: TimeZone>(value: &DateTime<Tz>, out: &mut JsonWriter) {
     let offset = value.offset().fix();
-    if offset.local_minus_utc() % 60 == 0 {
+    // The local time of a date at the very end of what there is may be past it.
+    let usual = (0..=9999).contains(&value.naive_utc().year());
+    if usual && offset.local_minus_utc() % 60 == 0 {
         out.display(format_args!("{:?}{offset}", value.naive_local()));
     } else {
         // The offset is rounded to a minute.

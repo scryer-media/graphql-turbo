@@ -1,6 +1,10 @@
 use time::{Date, format_description::FormatItem, macros::format_description};
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use super::text_view;
+use crate::{
+    InputValueError, InputValueResult, Scalar, ScalarType, Value,
+    resolver_utils::{Returned, View},
+};
 
 const DATE_FORMAT: &[FormatItem<'_>] = format_description!("[year]-[month]-[day]");
 
@@ -21,10 +25,15 @@ impl ScalarType for Date {
     }
 
     fn to_value(&self) -> Value {
-        Value::String(
-            self.format(&DATE_FORMAT)
-                .unwrap_or_else(|e| panic!("Failed to format `Date`: {}", e)),
-        )
+        self.format(&DATE_FORMAT).map_or(Value::Null, Value::String)
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        text_view(self.format(&DATE_FORMAT))
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(text_view(self.format(&DATE_FORMAT)))
     }
 }
 

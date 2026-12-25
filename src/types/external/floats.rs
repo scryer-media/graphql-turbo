@@ -1,6 +1,6 @@
 use crate::{
     InputValueError, InputValueResult, JsonWriter, Number, Scalar, ScalarType, Value,
-    resolver_utils::View,
+    resolver_utils::{Returned, View},
 };
 
 /// The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).
@@ -34,6 +34,10 @@ impl ScalarType for f32 {
     fn scalar_view(&self) -> View<'_> {
         View::float(*self as f64)
     }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::float(self as f64))
+    }
 }
 
 /// The `Float` scalar type represents signed double-precision fractional values as specified by [IEEE 754](https://en.wikipedia.org/wiki/IEEE_floating_point).
@@ -66,5 +70,9 @@ impl ScalarType for f64 {
 
     fn scalar_view(&self) -> View<'_> {
         View::float(*self)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::float(self))
     }
 }

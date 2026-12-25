@@ -39,6 +39,13 @@ pub(super) async fn resolve_view<'a>(
             let err = Clone::clone(&**err).into_server_error(field.pos);
             Err(ctx.set_error_path(err))
         }
+        Kind::Float(value) if !value.is_finite() => {
+            let err = ServerError::new(
+                format!("Float cannot represent the value {value}."),
+                Some(field.pos),
+            );
+            Err(ctx.set_error_path(err))
+        }
         kind => Ok(leaf(kind)),
     };
     match result {
@@ -129,7 +136,7 @@ pub(super) fn write_leaf(view: &View<'_>, out: &mut JsonWriter) -> bool {
         Kind::Bool(value) => out.bool(*value),
         Kind::Int(value) => out.int(*value),
         Kind::UInt(value) => out.uint(*value),
-        Kind::Float(value) => out.float(*value),
+        Kind::Float(value) if value.is_finite() => out.float(*value),
         Kind::Str(value) => out.string(value),
         Kind::Enum(name) => out.string(name),
         Kind::Leaf(leaf) => leaf.write(out),

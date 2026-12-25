@@ -1,6 +1,6 @@
 use crate::{
     InputValueError, InputValueResult, JsonWriter, Number, Scalar, ScalarType, Value,
-    resolver_utils::View,
+    resolver_utils::{Returned, View},
 };
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -39,6 +39,10 @@ impl ScalarType for i8 {
 
     fn scalar_view(&self) -> View<'_> {
         View::int(*self as i64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::int(self as i64))
     }
 }
 
@@ -79,6 +83,10 @@ impl ScalarType for i16 {
     fn scalar_view(&self) -> View<'_> {
         View::int(*self as i64)
     }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::int(self as i64))
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -118,6 +126,10 @@ impl ScalarType for i32 {
     fn scalar_view(&self) -> View<'_> {
         View::int(*self as i64)
     }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::int(self as i64))
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -144,7 +156,11 @@ impl ScalarType for i64 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::int(*self)
+        View::long(*self)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::long(self))
     }
 }
 
@@ -185,6 +201,10 @@ impl ScalarType for u8 {
     fn scalar_view(&self) -> View<'_> {
         View::uint(*self as u64)
     }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::uint(self as u64))
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -224,6 +244,10 @@ impl ScalarType for u16 {
     fn scalar_view(&self) -> View<'_> {
         View::uint(*self as u64)
     }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::uint(self as u64))
+    }
 }
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
@@ -261,7 +285,11 @@ impl ScalarType for u32 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::uint(*self as u64)
+        View::ulong(*self as u64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::ulong(self as u64))
     }
 }
 
@@ -289,7 +317,11 @@ impl ScalarType for u64 {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::uint(*self)
+        View::ulong(*self)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::ulong(self))
     }
 }
 
@@ -328,7 +360,11 @@ impl ScalarType for usize {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::uint(*self as u64)
+        View::ulong(*self as u64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::ulong(self as u64))
     }
 }
 
@@ -367,6 +403,10 @@ impl ScalarType for isize {
     }
 
     fn scalar_view(&self) -> View<'_> {
-        View::int(*self as i64)
+        View::long(*self as i64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::long(self as i64))
     }
 }

@@ -138,7 +138,7 @@ pub fn generate(
             where
                 Self: '__gql,
             {
-                #crate_name::resolver_utils::Returned::value(#crate_name::ScalarType::into_scalar_value(self))
+                #crate_name::ScalarType::into_scalar_returned(self)
             }
         }
     };

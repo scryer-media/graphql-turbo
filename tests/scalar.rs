@@ -61,12 +61,13 @@ pub async fn test_float_inf() {
 
     let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
     assert_eq!(
-        schema
-            .execute("{ value }")
-            .await
-            .into_result()
-            .unwrap()
-            .data,
-        value!({ "value": null })
+        schema.execute("{ value }").await.into_result().unwrap_err(),
+        vec![ServerError {
+            message: "Float cannot represent the value inf.".to_string(),
+            source: None,
+            locations: vec![Pos { line: 1, column: 3 }],
+            path: vec![PathSegment::Field("value".to_owned().into())],
+            extensions: None,
+        }]
     );
 }

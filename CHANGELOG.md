@@ -217,6 +217,12 @@ What a crate that uses the library has to change:
   type the field has in the schema decides. The object around it used to fail
   with it. The same goes for an item of a list whose Rust type is
   `Result<Option<T>>`.
+- A float that is infinite or not a number is an error at its field, as the
+  specification has it. It was written as `null`, also where the type does not
+  allow that.
+- A value of the `time` crate that has no text, such as a year before 0 as
+  RFC3339, is an error at its field. It used to panic.
+- `Decimal` keeps all digits of a whole number in its input.
 - When a batch resolver or its guard fails, every field that is `null` for it has
   an error with its own path. A guard used to report only the first.
 - `requires`, `provides` and `override_from` of a field of an `Interface` are in

@@ -1,6 +1,10 @@
 use time::{PrimitiveDateTime, format_description::FormatItem, macros::format_description};
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use super::text_view;
+use crate::{
+    InputValueError, InputValueResult, Scalar, ScalarType, Value,
+    resolver_utils::{Returned, View},
+};
 
 const PRIMITIVE_DATE_TIME_FORMAT: &[FormatItem<'_>] =
     format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond]");
@@ -19,10 +23,16 @@ impl ScalarType for PrimitiveDateTime {
     }
 
     fn to_value(&self) -> Value {
-        Value::String(
-            self.format(&PRIMITIVE_DATE_TIME_FORMAT)
-                .unwrap_or_else(|e| panic!("Failed to format `PrimitiveDateTime`: {}", e)),
-        )
+        self.format(&PRIMITIVE_DATE_TIME_FORMAT)
+            .map_or(Value::Null, Value::String)
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        text_view(self.format(&PRIMITIVE_DATE_TIME_FORMAT))
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(text_view(self.format(&PRIMITIVE_DATE_TIME_FORMAT)))
     }
 }
 

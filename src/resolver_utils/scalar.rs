@@ -1,4 +1,7 @@
-use crate::{InputValueResult, JsonWriter, Value, resolver_utils::View};
+use crate::{
+    InputValueResult, JsonWriter, Value,
+    resolver_utils::{Returned, View},
+};
 
 /// A GraphQL scalar.
 ///
@@ -57,10 +60,10 @@ pub trait ScalarType: Sized + Send {
         View::scalar(self)
     }
 
-    /// The scalar as a `Value`, when it is not needed any more.
+    /// The same for a scalar that is not needed any more.
     #[doc(hidden)]
-    fn into_scalar_value(self) -> Value {
-        self.to_value()
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::value(self.to_value())
     }
 }
 
@@ -262,7 +265,7 @@ macro_rules! scalar_internal_output {
             where
                 Self: '__a,
             {
-                $crate::resolver_utils::Returned::value($crate::ScalarType::into_scalar_value(self))
+                $crate::ScalarType::into_scalar_returned(self)
             }
         }
     };

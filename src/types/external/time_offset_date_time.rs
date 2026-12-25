@@ -1,6 +1,18 @@
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use super::text_view;
+use crate::{
+    Error, InputValueError, InputValueResult, Scalar, ScalarType, Value,
+    resolver_utils::{Returned, View},
+};
+
+/// The RFC3339 text, for years that it has four digits for.
+fn format(time: OffsetDateTime) -> Result<String, Error> {
+    time.checked_to_offset(UtcOffset::UTC)
+        .ok_or("The time is out of range.")?
+        .format(&Rfc3339)
+        .map_err(Error::from)
+}
 
 /// A datetime with timezone offset.
 ///
@@ -22,11 +34,15 @@ impl ScalarType for OffsetDateTime {
     }
 
     fn to_value(&self) -> Value {
-        Value::String(
-            self.to_offset(UtcOffset::UTC)
-                .format(&Rfc3339)
-                .unwrap_or_else(|e| panic!("Failed to format `OffsetDateTime`: {}", e)),
-        )
+        format(*self).map_or(Value::Null, Value::String)
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        text_view(format(*self))
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(text_view(format(self)))
     }
 }
 

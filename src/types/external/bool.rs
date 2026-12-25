@@ -1,5 +1,6 @@
 use crate::{
-    InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value, resolver_utils::View,
+    InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value,
+    resolver_utils::{Returned, View},
 };
 
 /// The `Boolean` scalar type represents `true` or `false`.
@@ -26,5 +27,9 @@ impl ScalarType for bool {
 
     fn scalar_view(&self) -> View<'_> {
         View::bool(*self)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::bool(self))
     }
 }

@@ -3,7 +3,10 @@ use std::num::{
     NonZeroU64, NonZeroUsize,
 };
 
-use crate::{InputValueError, InputValueResult, Number, Scalar, ScalarType, Value};
+use crate::{
+    InputValueError, InputValueResult, Number, Scalar, ScalarType, Value,
+    resolver_utils::{Returned, View},
+};
 
 /// The `Int` scalar type represents non-fractional whole numeric values.
 #[Scalar(internal, name = "Int")]
@@ -21,7 +24,7 @@ impl ScalarType for NonZeroI8 {
                         i8::MAX
                     )));
                 }
-                Ok(NonZeroI8::new(n as i8).unwrap())
+                NonZeroI8::new(n as i8).ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -33,6 +36,14 @@ impl ScalarType for NonZeroI8 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get() as i64))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::int(self.get() as i64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::int(self.get() as i64))
     }
 }
 
@@ -52,7 +63,7 @@ impl ScalarType for NonZeroI16 {
                         i16::MAX
                     )));
                 }
-                Ok(NonZeroI16::new(n as i16).unwrap())
+                NonZeroI16::new(n as i16).ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -64,6 +75,14 @@ impl ScalarType for NonZeroI16 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get() as i64))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::int(self.get() as i64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::int(self.get() as i64))
     }
 }
 
@@ -83,7 +102,7 @@ impl ScalarType for NonZeroI32 {
                         i32::MAX
                     )));
                 }
-                Ok(NonZeroI32::new(n as i32).unwrap())
+                NonZeroI32::new(n as i32).ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -95,6 +114,14 @@ impl ScalarType for NonZeroI32 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get() as i64))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::int(self.get() as i64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::int(self.get() as i64))
     }
 }
 
@@ -110,7 +137,7 @@ impl ScalarType for NonZeroI64 {
                 if n == 0 {
                     return Err(InputValueError::from("Only non zero are accepted."));
                 }
-                Ok(NonZeroI64::new(n).unwrap())
+                NonZeroI64::new(n).ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -122,6 +149,14 @@ impl ScalarType for NonZeroI64 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get()))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::long(self.get())
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::long(self.get()))
     }
 }
 
@@ -141,7 +176,8 @@ impl ScalarType for NonZeroIsize {
                         isize::MAX
                     )));
                 }
-                Ok(NonZeroIsize::new(n as isize).unwrap())
+                NonZeroIsize::new(n as isize)
+                    .ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -153,6 +189,14 @@ impl ScalarType for NonZeroIsize {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get() as i64))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::long(self.get() as i64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::long(self.get() as i64))
     }
 }
 
@@ -172,7 +216,7 @@ impl ScalarType for NonZeroU8 {
                         u8::MAX
                     )));
                 }
-                Ok(NonZeroU8::new(n as u8).unwrap())
+                NonZeroU8::new(n as u8).ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -184,6 +228,14 @@ impl ScalarType for NonZeroU8 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get() as u64))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::uint(self.get() as u64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::uint(self.get() as u64))
     }
 }
 
@@ -203,7 +255,7 @@ impl ScalarType for NonZeroU16 {
                         u16::MAX
                     )));
                 }
-                Ok(NonZeroU16::new(n as u16).unwrap())
+                NonZeroU16::new(n as u16).ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -215,6 +267,14 @@ impl ScalarType for NonZeroU16 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get() as u64))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::uint(self.get() as u64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::uint(self.get() as u64))
     }
 }
 
@@ -234,7 +294,7 @@ impl ScalarType for NonZeroU32 {
                         u32::MAX
                     )));
                 }
-                Ok(NonZeroU32::new(n as u32).unwrap())
+                NonZeroU32::new(n as u32).ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -246,6 +306,14 @@ impl ScalarType for NonZeroU32 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get() as u64))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::ulong(self.get() as u64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::ulong(self.get() as u64))
     }
 }
 
@@ -261,7 +329,7 @@ impl ScalarType for NonZeroU64 {
                 if n == 0 {
                     return Err(InputValueError::from("Only non zero are accepted."));
                 }
-                Ok(NonZeroU64::new(n).unwrap())
+                NonZeroU64::new(n).ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -273,6 +341,14 @@ impl ScalarType for NonZeroU64 {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get()))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::ulong(self.get())
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::ulong(self.get()))
     }
 }
 
@@ -292,7 +368,8 @@ impl ScalarType for NonZeroUsize {
                         usize::MAX
                     )));
                 }
-                Ok(NonZeroUsize::new(n as usize).unwrap())
+                NonZeroUsize::new(n as usize)
+                    .ok_or_else(|| InputValueError::expected_type(n.into()))
             }
             _ => Err(InputValueError::expected_type(value)),
         }
@@ -304,5 +381,13 @@ impl ScalarType for NonZeroUsize {
 
     fn to_value(&self) -> Value {
         Value::Number(Number::from(self.get() as u64))
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::ulong(self.get() as u64)
+    }
+
+    fn into_scalar_returned<'a>(self) -> Returned<'a> {
+        Returned::view(View::ulong(self.get() as u64))
     }
 }

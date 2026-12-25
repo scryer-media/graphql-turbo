@@ -76,6 +76,14 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
             fn write_json(&self, out: &mut #crate_name::JsonWriter) {
                 <#inner_ty as #crate_name::ScalarType>::write_json(&self.0, out)
             }
+
+            fn scalar_view(&self) -> #crate_name::resolver_utils::View<'_> {
+                <#inner_ty as #crate_name::ScalarType>::scalar_view(&self.0)
+            }
+
+            fn into_scalar_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql> {
+                <#inner_ty as #crate_name::ScalarType>::into_scalar_returned(self.0)
+            }
         }
 
         impl #impl_generics ::std::convert::From<#inner_ty> for #ident #ty_generics #where_clause {
@@ -138,7 +146,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
             where
                 Self: '__gql,
             {
-                #crate_name::resolver_utils::Returned::value(#crate_name::ScalarType::into_scalar_value(self))
+                #crate_name::ScalarType::into_scalar_returned(self)
             }
         }
     };
