@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "instructions.rs"]
+mod instructions;
+
 #[derive(Clone, Copy)]
 struct Counts {
     allocations: u64,
@@ -65,6 +68,9 @@ static ALLOCATOR: Counting = Counting;
 #[derive(Clone, Copy, Debug)]
 pub struct Cost {
     pub time: Duration,
+    /// Of the whole process, and 0 where nobody counts them. Asking takes about
+    /// seven thousand of them.
+    pub instructions: u64,
     /// A buffer that grows counts again, with its new size.
     pub allocations: u64,
     pub bytes: u64,
@@ -78,6 +84,7 @@ pub struct Cost {
 /// order.
 pub struct Start {
     before: Counts,
+    instructions: u64,
     at: Instant,
 }
 
@@ -90,12 +97,14 @@ impl Start {
         });
         Self {
             before,
+            instructions: instructions::retired().unwrap_or(0),
             at: Instant::now(),
         }
     }
 
     pub fn cost(self) -> Cost {
         let time = self.at.elapsed();
+        let instructions = instructions::retired().unwrap_or(0) - self.instructions;
         let counts = COUNTS.get();
         COUNTS.set(Counts {
             peak: counts.peak.max(self.before.peak),
@@ -103,6 +112,7 @@ impl Start {
         });
         Cost {
             time,
+            instructions,
             allocations: counts.allocations - self.before.allocations,
             bytes: counts.bytes - self.before.bytes,
             peak: counts.peak - self.before.live,

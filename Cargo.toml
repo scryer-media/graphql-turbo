@@ -54,6 +54,10 @@ name = "static_schema"
 
 [[bench]]
 harness = false
+name = "instructions"
+
+[[bench]]
+harness = false
 name = "request_stages"
 required-features = ["chrono", "dataloader", "tokio"]
 
