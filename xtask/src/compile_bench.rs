@@ -38,12 +38,15 @@ cargo xtask compile-bench passes [--server | --schema-only] [--top <n>] [--json 
     and how much each macro expands to. The times include what profiling costs.
     The build stays in target/compile-ir.
 
-cargo xtask compile-bench ir-report [--server | --schema-only] [--top <n>]
+cargo xtask compile-bench ir-report [--server | --schema-only | --binary] [--top <n>]
     Prints what the LLVM IR of the consumer is made of: how many lines come from
     each function of the source, over all of its copies, and how many of those
     there are. The first 40 are printed of the consumer, of this library and of
     all other crates. The build stays in target/compile-ir, so the next report
     builds only what changed.
+    --binary       reports on benches/compile-server instead: the last crate of
+                   an application, which builds a schema that other crates
+                   define, and serves it
 
 cargo xtask compile-bench generate
     Writes the sources of benches/compile-schema.
@@ -52,6 +55,8 @@ The sizes do not depend on what else the machine is doing. The times do.";
 
 const CONSUMER: &str = "compile-schema";
 const CONSUMER_DIR: &str = "benches/compile-schema";
+const BINARY: &str = "compile-server";
+const BINARY_DIR: &str = "benches/compile-server";
 /// Cleared before and after a run.
 const SCRATCH: &str = "target/compile-bench";
 /// Kept from one report to the next.
@@ -155,15 +160,39 @@ enum Consumer {
     Server,
     /// The schema, and nothing that executes a request.
     SchemaOnly,
+    /// A program that serves a schema of other crates.
+    Binary,
 }
 
 impl Consumer {
     /// What Cargo is told to build it.
     fn features(self) -> &'static [&'static str] {
         match self {
-            Self::Schema => &[],
+            Self::Schema | Self::Binary => &[],
             Self::Server => &["--features", "server"],
             Self::SchemaOnly => &["--no-default-features"],
+        }
+    }
+
+    fn package(self) -> &'static str {
+        match self {
+            Self::Binary => BINARY,
+            Self::Schema | Self::Server | Self::SchemaOnly => CONSUMER,
+        }
+    }
+
+    fn dir(self) -> &'static str {
+        match self {
+            Self::Binary => BINARY_DIR,
+            Self::Schema | Self::Server | Self::SchemaOnly => CONSUMER_DIR,
+        }
+    }
+
+    /// What Cargo is told to give the options for rustc to.
+    fn target(self) -> &'static str {
+        match self {
+            Self::Binary => "--bins",
+            Self::Schema | Self::Server | Self::SchemaOnly => "--lib",
         }
     }
 
@@ -203,6 +232,20 @@ pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["generate"] => generate(),
+        ["ir-report", "--binary", ref rest @ ..] | ["ir-report", ref rest @ .., "--binary"] => {
+            match report_options(rest, 40) {
+                Some(options) if options.json.is_none() && options.consumer == Consumer::Schema => {
+                    ir_report(&ReportOptions {
+                        consumer: Consumer::Binary,
+                        ..options
+                    })
+                }
+                _ => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
         ["ir-report", ref rest @ ..] => match report_options(rest, 40) {
             Some(options) if options.json.is_none() => ir_report(&options),
             _ => {
@@ -295,13 +338,18 @@ fn report_options(args: &[&str], top: usize) -> Option<ReportOptions> {
 /// `cargo xtask ci`.
 pub fn check() -> bool {
     let root = root();
-    let result = lock(&root).and_then(|manifest| {
+    let result = lock(&root, Consumer::Server).and_then(|manifest| {
         let mut check = cargo("check", &manifest);
         check
             .args(["--locked", "--target-dir"])
             .arg(root.join(IR_SCRATCH))
             .args(Consumer::Server.features());
         run(check)?;
+        let mut binary = cargo("check", &lock(&root, Consumer::Binary)?);
+        binary
+            .args(["--locked", "--target-dir"])
+            .arg(root.join(IR_SCRATCH));
+        run(binary)?;
         let full = sdl(Consumer::Schema, &root, &manifest)?;
         if full == sdl(Consumer::SchemaOnly, &root, &manifest)? {
             Ok(())
@@ -384,7 +432,11 @@ fn bench(options: &Options) -> Step {
 fn passes(options: &ReportOptions) -> Step {
     let root = root();
     let conditions = conditions(options.consumer)?;
-    let profile = profile(options.consumer, &lock(&root)?, &root.join(IR_SCRATCH))?;
+    let profile = profile(
+        options.consumer,
+        &lock(&root, options.consumer)?,
+        &root.join(IR_SCRATCH),
+    )?;
     let values = profile.values();
     let of = |name: &str| values.iter().find(|((known, ..), _)| *known == name);
     let all: f64 = profile.activities.iter().map(|one| one.seconds).sum();
@@ -448,12 +500,12 @@ fn passes(options: &ReportOptions) -> Step {
 
 fn ir_report(options: &ReportOptions) -> Step {
     let root = root();
-    let manifest = lock(&root)?;
+    let manifest = lock(&root, options.consumer)?;
     let file = emit_ir(options.consumer, &manifest, &root.join(IR_SCRATCH))?;
     let (lines, functions) = count_ir(&file)?;
     let text = BufReader::new(File::open(&file).map_err(|error| at(&file, error))?);
-    let groups =
-        ir::groups(text, "compile_schema", "graphql_turbo").map_err(|error| at(&file, error))?;
+    let name = options.consumer.package().replace('-', "_");
+    let groups = ir::groups(text, &name, "graphql_turbo").map_err(|error| at(&file, error))?;
 
     let percent = |part: u64| part as f64 / lines * 100.0;
     println!("{} lines, {} functions", show(IR_LINES, lines), functions);
@@ -499,18 +551,19 @@ fn ir_report(options: &ReportOptions) -> Step {
 
 /// Gives the consumer the versions the repository is tested with, and returns
 /// its manifest.
-fn lock(root: &Path) -> Step<PathBuf> {
-    let manifest = root.join(CONSUMER_DIR).join("Cargo.toml");
+fn lock(root: &Path, consumer: Consumer) -> Step<PathBuf> {
+    let dir = root.join(consumer.dir());
+    let manifest = dir.join("Cargo.toml");
     // Cargo removes from the copy what the consumer does not use, so `fetch`
     // cannot have `--locked`.
-    let lock = root.join(CONSUMER_DIR).join("Cargo.lock");
+    let lock = dir.join("Cargo.lock");
     fs::copy(root.join("Cargo.lock"), &lock).map_err(|error| at(&lock, error))?;
     run(cargo("fetch", &manifest))?;
     Ok(manifest)
 }
 
 fn measure(consumer: Consumer, root: &Path, scratch: &Path, runs: u32) -> Step<(Values, Profile)> {
-    let manifest = lock(root)?;
+    let manifest = lock(root, consumer)?;
     let mut best: Values = Vec::new();
     for _ in 0..runs {
         clear(scratch)?;
@@ -591,7 +644,7 @@ impl Profile {
 /// Builds the consumer once more, with rustc profiling itself. The options for
 /// that are unstable, and `rustc_wrapper` has this toolchain accept them.
 fn profile(consumer: Consumer, manifest: &Path, scratch: &Path) -> Step<Profile> {
-    clean_consumer(manifest, scratch)?;
+    clean_consumer(consumer, manifest, scratch)?;
     let dir = scratch.join("profile");
     clear(&dir)?;
     fs::create_dir_all(&dir).map_err(|error| at(&dir, error))?;
@@ -599,7 +652,7 @@ fn profile(consumer: Consumer, manifest: &Path, scratch: &Path) -> Step<Profile>
     let this = env::current_exe().map_err(|error| format!("the path of this task: {error}"))?;
     let mut build = cargo("rustc", manifest);
     build
-        .args(["--locked", "--lib", "--target-dir"])
+        .args(["--locked", consumer.target(), "--target-dir"])
         .arg(scratch)
         .args(consumer.features())
         .args(["--", "-Ztime-passes", "-Ztime-passes-format=json"])
@@ -657,10 +710,10 @@ pub fn rustc_wrapper() -> Option<ExitCode> {
 
 /// A folder that was used before may hold the consumer built against other
 /// dependencies, under another file name.
-fn clean_consumer(manifest: &Path, scratch: &Path) -> Step {
+fn clean_consumer(consumer: Consumer, manifest: &Path, scratch: &Path) -> Step {
     let mut clean = cargo("clean", manifest);
     clean
-        .args(["--locked", "--package", CONSUMER, "--target-dir"])
+        .args(["--locked", "--package", consumer.package(), "--target-dir"])
         .arg(scratch);
     run(clean)
 }
@@ -668,7 +721,7 @@ fn clean_consumer(manifest: &Path, scratch: &Path) -> Step {
 /// Builds the consumer once more, for its LLVM IR. One codegen unit makes one
 /// file, and the IR is taken as rustc hands it to LLVM.
 fn emit_ir(consumer: Consumer, manifest: &Path, scratch: &Path) -> Step<PathBuf> {
-    clean_consumer(manifest, scratch)?;
+    clean_consumer(consumer, manifest, scratch)?;
     let mut stale = Vec::new();
     if scratch.exists() {
         find("ll", scratch, &mut stale)?;
@@ -678,7 +731,7 @@ fn emit_ir(consumer: Consumer, manifest: &Path, scratch: &Path) -> Step<PathBuf>
     }
 
     let mut emit = cargo("rustc", manifest);
-    emit.args(["--locked", "--lib", "--target-dir"])
+    emit.args(["--locked", consumer.target(), "--target-dir"])
         .arg(scratch)
         .args(consumer.features())
         .args(["--", "--emit=llvm-ir", "-Ccodegen-units=1"])

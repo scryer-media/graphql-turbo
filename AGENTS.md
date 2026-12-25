@@ -14,7 +14,7 @@ Bind every change + review, agent or human. Terse on purpose. Maintainer = the h
 - Root = `graphql-turbo` crate. `value/`, `parser/`: crates it is built from. `codegen/`: macro generator as a library. `derive/`: the proc-macro wrapper around it.
 - `integrations/`: axum, actix-web. No others.
 - `extras/`: optional extensions. `docs/`: the book, English + Chinese; `docs/book-tests` compiles its examples.
-- `xtask/`: repository tasks, CI steps, release. `benches/compile-schema`: what `cargo xtask compile-bench` builds; own workspace, generated from `xtask/src/compile_bench/schema.rs`.
+- `xtask/`: repository tasks, CI steps, release. `benches/compile-schema`: what `cargo xtask compile-bench` builds; own workspace, generated from `xtask/src/compile_bench/schema.rs`. `benches/compile-server`: a program that serves that schema, for `ir-report --binary`; own workspace.
 - Generated file: never edited by hand; the test or task that owns it rewrites it.
 
 ## Task execution
