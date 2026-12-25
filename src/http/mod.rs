@@ -121,7 +121,8 @@ pub async fn receive_json(body: impl AsyncRead) -> Result<Request, ParseRequestE
 
 /// Receive a GraphQL batch request from a body as JSON.
 pub async fn receive_batch_json(body: impl AsyncRead) -> Result<BatchRequest, ParseRequestError> {
-    let mut data = Vec::new();
+    // Most requests fit, so what is read is not moved as it grows.
+    let mut data = Vec::with_capacity(4096);
     pin!(body)
         .read_to_end(&mut data)
         .await

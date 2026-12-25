@@ -93,6 +93,12 @@ Changes made to that work since are listed in the sections below.
   a boundary does not stand at the start of a line, if the headers of a part are
   not UTF-8, or if a part has a second `Content-Disposition` or `Content-Type`,
   or a `Content-Disposition` other than `form-data`.
+- A request is read in one pass. Whether a body is one request or a batch is seen
+  from its first byte, where all of it used to be kept in another form first.
+- A list is always a batch: the fields of a request are no longer read from a list
+  in their order, and an empty list is an error.
+- A field of a request that has no meaning must be valid JSON, but which character
+  an escape or which number a literal in it stands for is not looked at.
 
 ### JSON
 
@@ -110,6 +116,8 @@ Changes made to that work since are listed in the sections below.
   (`json::MAX_DEPTH`), at most 4 GiB of text, integers beyond 64 bits as the
   nearest float, a negative zero in a GraphQL value as `0.0`, and a number that
   no float can hold as an error.
+- JSON in a field that nothing reads is refused with `sonic-rs` as well when a
+  `\u` in it has something else than four digits after it.
 
 What a crate that uses the library has to change:
 

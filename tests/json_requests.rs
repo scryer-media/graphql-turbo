@@ -7,7 +7,7 @@ use graphql_turbo::{
     futures_util::{FutureExt, Stream, StreamExt, stream},
     http::{
         ClientMessage, MultipartOptions, WebSocket, WebSocketProtocols, WsMessage,
-        receive_batch_body, receive_json,
+        receive_batch_body, receive_batch_json, receive_json,
     },
     *,
 };
@@ -330,9 +330,97 @@ pub async fn test_bad_bodies() {
 }
 
 #[tokio::test]
-pub async fn test_an_empty_list_is_an_empty_request() {
-    let request = receive_json(&b"[]"[..]).await.unwrap();
-    assert!(request.query.is_empty());
+pub async fn test_what_is_a_request() {
+    async fn read(body: &str) -> Result<BatchRequest, json::ErrorKind> {
+        receive_batch_json(body.as_bytes())
+            .await
+            .map_err(|err| match err {
+                ParseRequestError::InvalidRequest(err) => {
+                    err.downcast_ref::<json::Error>().unwrap().kind()
+                }
+                err => panic!("{err}"),
+            })
+    }
+
+    for body in [
+        // A list is a batch, never the fields of a request in their order.
+        "[]",
+        "[[]]",
+        r#"["{ a }"]"#,
+        r#"["{ a }", null, {}, {}]"#,
+        r#"[["{ a }"]]"#,
+        r#"[{"query":"{ a }"},[]]"#,
+        "null",
+        "1",
+        r#""{ a }""#,
+        r#"{"query":null}"#,
+        r#"{"query":"{ a }","query":"{ b }"}"#,
+        r#"{"operationName":null,"operationName":"A"}"#,
+        r#"{"variables":{},"variables":{}}"#,
+        r#"{"extensions":{},"extensions":{}}"#,
+        r#"{"query":"{ a }","variables":[]}"#,
+    ] {
+        let kind = read(body).await.map(|_| ()).unwrap_err();
+        assert_eq!(kind, json::ErrorKind::Structure, "{body}");
+    }
+
+    let BatchRequest::Single(request) = read("{}").await.unwrap() else {
+        panic!("not a single request");
+    };
+    assert_eq!(request.query, "");
+    assert_eq!(request.operation_name, None);
+    assert!(request.variables.is_empty());
+    assert!(request.extensions.is_empty());
+
+    let body = r#" [{"other":[{"query":1}],"extensions":{"b":1},"variables":{"a":"\u00e4"},
+        "operation_name":"B","operationName":"A","query":"{ \"a\" }"},
+        {"query":"{ b }","operationName":null,"variables":null,"extensions":null,"other":2,"other":3}]"#;
+    let BatchRequest::Batch(requests) = read(body).await.unwrap() else {
+        panic!("not a batch");
+    };
+    let [first, second] = requests.as_slice() else {
+        panic!("not two requests");
+    };
+    assert_eq!(first.query, "{ \"a\" }");
+    assert_eq!(first.operation_name.as_deref(), Some("A"));
+    assert_eq!(first.variables.clone().into_value(), value!({"a": "\u{e4}"}));
+    assert_eq!(first.extensions["b"], value!(1));
+    assert_eq!(second.query, "{ b }");
+    assert_eq!(second.operation_name, None);
+    assert!(second.variables.is_empty());
+    assert!(second.extensions.is_empty());
+}
+
+/// A field that nothing reads must still be JSON, for either library. What
+/// its strings and numbers stand for is not looked at.
+#[tokio::test]
+pub async fn test_unknown_fields_are_checked() {
+    for (value, ok) in [
+        (r#""\ud83d\ude00""#, true),
+        (r#""\ud800""#, true),
+        (r#""\udc00""#, true),
+        (r#""\ud800\u0041""#, true),
+        (r#""\u12g4""#, false),
+        (r#""\x""#, false),
+        ("1e400", true),
+        ("-0.0e-7", true),
+        ("01", false),
+        ("1.", false),
+        ("-", false),
+        ("tru", false),
+        ("[1,]", false),
+        (r#"{"a" 1}"#, false),
+        ("{1:2}", false),
+        ("\"\u{1}\"", false),
+        ("[[],{},[{}]]", true),
+    ] {
+        for body in [
+            format!(r#"{{"query":"{{ a }}","other":{value}}}"#),
+            format!(r#"{{"other":[{value},1],"query":"{{ a }}"}}"#),
+        ] {
+            assert_eq!(receive_json(body.as_bytes()).await.is_ok(), ok, "{body}");
+        }
+    }
 }
 
 #[tokio::test]

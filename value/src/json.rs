@@ -144,6 +144,21 @@ fn check_limits(json: &[u8]) -> Result<()> {
             .err()
             .unwrap_or_else(|| Error::new(ErrorKind::TooDeep)));
     }
+    // In what nothing reads, `sonic-rs` takes any four bytes for the digits.
+    #[cfg(feature = "sonic-rs")]
+    {
+        let after = json.get(1..).unwrap_or_default();
+        let escapes = json
+            .iter()
+            .zip(after)
+            .filter(|(first, second)| (**first == b'\\') & (**second == b'u'))
+            .count();
+        if escapes > 0 && check::has_bad_escape(json) {
+            return Err(check(json)
+                .err()
+                .unwrap_or_else(|| Error::new(ErrorKind::Syntax)));
+        }
+    }
     Ok(())
 }
 
