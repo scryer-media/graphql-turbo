@@ -104,7 +104,7 @@ Some limits have a default, because a short query can ask for a lot without them
 | Method | Default | Error code | Counts |
 |---|---|---|---|
 | `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation, or of those of a batch together. A fragment counts each time it is spread. |
-| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | The lists `fields`, `interfaces`, `possibleTypes` and `inputFields` of an introspection query that are in each other. The queries of tools need one. |
+| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | The lists `fields`, `interfaces`, `possibleTypes` and `inputFields` of an introspection query that are in each other. The queries of tools need one, and graphql-js allows two as well. |
 | `limit_execution_errors` | 10,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch. The code is that of the last one if there are more, and the rest of the response stays. |
 | `limit_input_values` | 2,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the request, or the batch, reads and does not have itself: a variable is read wherever it is used, and an argument for each object whose field has it. 64 bytes of text count as one, and so do 4 fields of the type of an input object. |
 
