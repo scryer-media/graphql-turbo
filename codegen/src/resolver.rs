@@ -3,11 +3,11 @@
 
 use std::str::FromStr;
 
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::{Ident, Span, TokenStream};
 use quote::{ToTokens, quote};
 use syn::{
     Attribute, Error, Expr, FnArg, GenericArgument, ImplItem, ImplItemFn, Pat, PatIdent,
-    PathArguments, ReturnType, Signature, Type, ext::IdentExt, parse_quote,
+    PathArguments, ReturnType, Signature, Type, ext::IdentExt, parse_quote, spanned::Spanned,
 };
 
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
     utils::{
         GeneratorResult, InputArg, Names, Text, allow_async, default_text, extract_input_args,
         gen_complexity, gen_directive_calls, generate_default, get_cfg_attrs, get_rustdoc,
-        parse_graphql_attrs, schema_type,
+        parse_graphql_attrs, quiet, schema_type,
     },
     wait,
 };
@@ -254,6 +254,7 @@ impl Resolvers<'_> {
         self.table.flatten(
             Method {
                 ident: &method.sig.ident,
+                at: quiet(&method.sig.ident),
                 is_async: method.sig.asyncness.is_some(),
                 fallible: matches!(ty, OutputType::Result(_)),
                 args: Vec::new(),
@@ -365,8 +366,14 @@ impl Resolvers<'_> {
             self.table.keep(outer);
             is_async = false;
         }
+        let returned = match (&method.sig.output, args.as_slice()) {
+            // It can only be about what it returns.
+            (ReturnType::Type(_, ty), []) => Span::call_site().located_at(ty.span()),
+            _ => quiet(&method.sig.ident),
+        };
         let resolver = Method {
             ident: &method.sig.ident,
+            at: returned,
             is_async,
             fallible: matches!(ty, OutputType::Result(_)),
             args,
@@ -496,7 +503,7 @@ pub fn refuse_unknown(method: &ImplItemFn, is_set: bool, name: &str) -> Result<(
         .attrs
         .iter()
         .find(|attr| attr.path().is_ident("graphql"));
-    Err(Error::new_spanned(at, format!("Unknown field: `{name}`")))
+    Err(Error::new_spanned(at, format!("Unknown option: `{name}`")))
 }
 
 /// Takes the first parameter of a `batch` resolver, the objects, and puts a

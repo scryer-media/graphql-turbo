@@ -1,4 +1,4 @@
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote};
 use syn::{Error, FnArg, ItemFn, Pat, Visibility, ext::IdentExt};
 
@@ -88,7 +88,7 @@ pub fn generate(
             .clone()
             .unwrap_or_default()
             .create_validators(
-                &crate_name,
+                (&crate_name, Span::call_site()),
                 quote!(&#read),
                 marks.secret,
                 &|Check { result, complete }| {

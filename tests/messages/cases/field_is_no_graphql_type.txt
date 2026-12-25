@@ -1,0 +1,5 @@
+total: Money, @ Money
+
+`Money` is no GraphQL output type
+a field cannot return this
+derive `SimpleObject`, `Enum`, `Union`, `Interface` or `NewType` for it

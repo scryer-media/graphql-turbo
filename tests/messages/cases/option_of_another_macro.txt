@@ -1,0 +1,4 @@
+#[graphql(skip_output)] @ skip_output
+
+Unknown option: `skip_output`.
+use `skip` for one that is in neither

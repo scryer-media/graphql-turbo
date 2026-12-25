@@ -16,6 +16,7 @@ use futures_util::{
 use super::SubscriptionType;
 use crate::{
     Context, Error, OutputType, Response, ServerError,
+    base::{EventStream, ResolverError},
     resolver_utils::{Assured, AssuredThen, Output, Returned, Sent},
 };
 
@@ -79,7 +80,7 @@ where
 #[doc(hidden)]
 pub fn subscribe<'a, S, F>(both_are: (Sent<F>, Sent<S>), future: F) -> Subscribed<'a>
 where
-    S: Stream + 'a,
+    S: EventStream + 'a,
     S::Item: OutputType + 'a,
     F: Future<Output = S> + 'a,
 {
@@ -94,9 +95,9 @@ where
 #[doc(hidden)]
 pub fn try_subscribe<'a, S, E, F>(both_are: (Sent<F>, Sent<S>), future: F) -> Subscribed<'a>
 where
-    S: Stream + 'a,
+    S: EventStream + 'a,
     S::Item: OutputType + 'a,
-    E: Into<Error>,
+    E: ResolverError,
     F: Future<Output = Result<S, E>> + 'a,
 {
     Subscribed(Start::Later(Box::into_pin(Box::new(AssuredThen::new(

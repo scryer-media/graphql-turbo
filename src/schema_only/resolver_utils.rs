@@ -41,6 +41,8 @@ pub use supplied::{Supplied, read_scalar};
 pub use futures_core::Stream;
 
 #[doc(hidden)]
+pub use crate::base::{EventStream, ResolverError};
+#[doc(hidden)]
 pub use crate::error::InputErrorParts;
 /// What the macros need of `std`, whose name may be that of another crate where they
 /// are used.
@@ -51,6 +53,7 @@ pub mod mem {
         mem::{MaybeUninit, align_of},
         module_path,
         option::Option,
+        stringify,
     };
 }
 #[doc(hidden)]
@@ -317,7 +320,7 @@ pub fn now<'a, T: OutputType + 'a>(_value: T) -> Call<'a> {
 }
 
 #[doc(hidden)]
-pub fn try_now<'a, T: OutputType + 'a, E: Into<Error>>(_result: Result<T, E>) -> Call<'a> {
+pub fn try_now<'a, T: OutputType + 'a, E: ResolverError>(_result: Result<T, E>) -> Call<'a> {
     Call::none()
 }
 
@@ -334,7 +337,7 @@ where
 pub fn try_later<'a, T, E, F>(_future: F) -> Call<'a>
 where
     T: OutputType + 'a,
-    E: Into<Error> + 'a,
+    E: ResolverError + 'a,
     F: Future<Output = Result<T, E>> + Send + 'a,
 {
     Call::none()

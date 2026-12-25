@@ -1,0 +1,4 @@
+number: i32, @ number
+
+There is a field `id` already.
+`#[graphql(name = "...")]`

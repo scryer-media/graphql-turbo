@@ -44,6 +44,14 @@ pub fn generate(object_args: &args::SimpleObject, mode: Mode) -> GeneratorResult
         concretes: &object_args.concretes,
     };
     expanded.extend(derived.assert_also(Also::Input, object_args.for_input()));
+    if object_args.complex {
+        let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
+        let ident = &object_args.ident;
+        let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
+        expanded.extend(quote! {
+            impl #impl_generics #crate_name::HasComplex for #ident #ty_generics #where_clause {}
+        });
+    }
     Ok(expanded)
 }
 
@@ -290,6 +298,7 @@ fn expand(
             } else {
                 let held = Held {
                     field: base_ident.clone(),
+                    at: field.ty.span(),
                     name: field_name,
                     description: described.unwrap_or_default(),
                     extra,

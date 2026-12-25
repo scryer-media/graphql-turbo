@@ -9,6 +9,7 @@ use std::{future::Future, pin::Pin, task::Poll};
 use crate::{
     Context, Error, ErrorCode, Guard, InputType, JsonWriter, Name, Number, OutputType, ScalarType,
     ServerError, ServerResult, Value,
+    base::ResolverError,
     context::Argument,
     resolver_utils::{
         ContainerType, HeldObject, ObjectRef,
@@ -685,7 +686,7 @@ pub fn now<'a, T: OutputType + 'a>(value: T) -> Call<'a> {
 
 /// The resolver returned a value or an error.
 #[doc(hidden)]
-pub fn try_now<'a, T: OutputType + 'a, E: Into<Error>>(result: Result<T, E>) -> Call<'a> {
+pub fn try_now<'a, T: OutputType + 'a, E: ResolverError>(result: Result<T, E>) -> Call<'a> {
     Call(Called::Now(match result {
         Ok(value) => Ok(value.into_returned()),
         Err(err) => Err(err.into()),

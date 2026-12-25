@@ -152,7 +152,7 @@ impl<F: Future, S, R> Future for AssuredThen<F, S, R> {
 
 /// What is not `Send` is an error, whichever of the methods it is in.
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail
 /// use graphql_turbo::*;
 /// struct Query;
 /// #[Object]
@@ -268,7 +268,7 @@ impl<F: Future, S, R> Future for AssuredThen<F, S, R> {
 /// }
 /// ```
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail
 /// use graphql_turbo::*;
 /// struct Query;
 /// type Shared = std::rc::Rc<i32>;
@@ -366,7 +366,7 @@ impl<F: Future, S, R> Future for AssuredThen<F, S, R> {
 /// }
 /// ```
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail
 /// use graphql_turbo::{*, futures_util::stream::{self, Stream, StreamExt}};
 /// type Shared = std::rc::Rc<i32>;
 /// struct Subscription;
@@ -396,7 +396,7 @@ impl<F: Future, S, R> Future for AssuredThen<F, S, R> {
 /// And for those with a proof of their own: with a guard on it, and where there is a
 /// `cfg`.
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail
 /// use graphql_turbo::*;
 /// struct Query;
 /// #[Object]

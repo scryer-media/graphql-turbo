@@ -943,15 +943,24 @@ macro_rules! __table {
     };
 }
 
-/// The name of a type with that of its module.
+/// The name of a type with that of its module. It is used in `unsafe` blocks, so it takes a
+/// name or a literal and calls nothing that could be another crate's.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __rust_name {
     ($ty:ident) => {
-        ::core::concat!(::core::module_path!(), "::", ::core::stringify!($ty))
+        $crate::resolver_utils::mem::concat!(
+            $crate::resolver_utils::mem::module_path!(),
+            "::",
+            $crate::resolver_utils::mem::stringify!($ty)
+        )
     };
     ($name:literal) => {
-        ::core::concat!(::core::module_path!(), "::", $name)
+        $crate::resolver_utils::mem::concat!(
+            $crate::resolver_utils::mem::module_path!(),
+            "::",
+            $name
+        )
     };
 }
 
@@ -1006,7 +1015,8 @@ impl Registry {
     #[doc(hidden)]
     pub fn create_implementors(&mut self, one_of: TypeRef, interface: Text) -> IndexSet<Text> {
         let TypeKind::OneOf(members) = one_of.table().kind else {
-            return IndexSet::default();
+            // An interface without implementors would be a wrong schema.
+            unreachable!("`Interface` gives a `OneOf` with the implementors")
         };
         let names = self.create_members(members);
         for name in &names {

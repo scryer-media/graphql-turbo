@@ -205,6 +205,13 @@ Changes made to that work since are listed in the sections below.
   `concrete` of a `OneofObject` did nothing, and work now.
 - What an `entity` resolver has no use for is an error on it and on its arguments, such as
   `name`, `default` and `visible`: it is not in the schema.
+- A mistake with a macro has an error at what is wrong, which names the type of the
+  application and says what to write: a field that is no GraphQL type, an argument that
+  is no input type, a guard, a validator or an error of the wrong type, a subscription
+  that returns no stream, and others.
+- A `ComplexObject` for a type without `#[graphql(complex)]` does not compile. Its
+  resolvers were not in the schema. Nor does an `Option` in a variant of a
+  `OneofObject`, whose field is never null.
 - `Description` can be derived next to the other macros on a type with arguments of
   theirs in `#[graphql(..)]`.
 - An input object can contain itself through `Box`, `Option<Box<_>>` or `Vec<_>`.

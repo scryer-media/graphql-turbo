@@ -49,13 +49,16 @@ fn arguments_of_a_type() {
         ),
         ("rename_fields = \"lowercase\"", &[]),
         // Its fields have no arguments.
-        ("rename_args(snake_case)", &["Unknown field: `rename_args`"]),
+        (
+            "rename_args(snake_case)",
+            &["Unknown option: `rename_args`"],
+        ),
         (
             "nam = \"B\"",
-            &["Unknown field: `nam`. Did you mean `name`?"],
+            &["Unknown option: `nam`. Did you mean `name`?"],
         ),
-        ("fake_it", &["Unknown field: `fake_it`"]),
-        ("a::b = 1", &["Unknown field: `a::b`"]),
+        ("fake_it", &["Unknown option: `fake_it`"]),
+        ("a::b = 1", &["Unknown option: `a::b`"]),
         ("name = 1", &["Unexpected type `int`"]),
         ("name", &["Unexpected meta-item format `word`"]),
         ("name(x)", &["Unexpected meta-item format `list`"]),
@@ -80,7 +83,7 @@ fn arguments_of_a_type() {
         (
             "rename_fields(kebab)",
             &[
-                "Unknown field: `kebab`. Available values: `PascalCase`, `SCREAMING_SNAKE_CASE`, \
+                "Unknown option: `kebab`. Available values: `PascalCase`, `SCREAMING_SNAKE_CASE`, \
                `UPPERCASE`, `camelCase`, `lowercase`, `snake_case`",
             ],
         ),
@@ -103,7 +106,7 @@ fn arguments_of_a_type() {
             "name = 1, serail, complex = 4",
             &[
                 "Unexpected type `int`",
-                "Unknown field: `serail`. Did you mean `serial`?",
+                "Unknown option: `serail`. Did you mean `serial`?",
                 "Unexpected type `int`",
             ],
         ),
@@ -124,8 +127,8 @@ fn arguments_of_fields_are_read_with_those_of_the_type() {
     assert_eq!(
         errors(MacroKind::SimpleObject, "", item),
         [
-            "Unknown field: `foo`",
-            "Unknown field: `bar`",
+            "Unknown option: `foo`",
+            "Unknown option: `bar`",
             "Unexpected type `int`"
         ]
     );
@@ -136,12 +139,12 @@ fn arguments_of_attribute_macros() {
     let item = "impl A { async fn a(&self) -> i32 { 0 } }";
     assert_eq!(
         errors(MacroKind::Object, "extend", item),
-        ["Unknown field: `extend`. Did you mean `extends`?"]
+        ["Unknown option: `extend`. Did you mean `extends`?"]
     );
     let item = "impl A { #[graphql(foo)] async fn a(&self) -> i32 { 0 } }";
     assert_eq!(
         errors(MacroKind::Object, "", item),
-        ["Unknown field: `foo`"]
+        ["Unknown option: `foo`"]
     );
     let item = "impl A { async fn a(&self, #[graphql(default = x)] b: i32) -> i32 { b } }";
     assert_eq!(
@@ -484,6 +487,6 @@ fn swapped_letters() {
             "",
             "struct A { #[graphql(nmae = \"b\")] a: i32 }"
         ),
-        ["Unknown field: `nmae`. Did you mean `name`?"]
+        ["Unknown option: `nmae`. Did you mean `name`?"]
     );
 }

@@ -659,8 +659,8 @@ pub fn extract_input_args(
 
     if method.sig.inputs.is_empty() {
         return Err(Error::new_spanned(
-            &method.sig,
-            "The self receiver must be the first parameter.",
+            &method.sig.ident,
+            "A resolver takes the object that it is for: write `&self` as the first parameter.",
         )
         .into());
     }
@@ -668,17 +668,15 @@ pub fn extract_input_args(
     for (idx, arg) in method.sig.inputs.iter_mut().enumerate() {
         if let FnArg::Receiver(receiver) = arg {
             if idx != 0 {
-                return Err(Error::new_spanned(
-                    receiver,
-                    "The self receiver must be the first parameter.",
-                )
-                .into());
+                return Err(
+                    Error::new_spanned(receiver, "`&self` must be the first parameter.").into(),
+                );
             }
         } else if let FnArg::Typed(pat) = arg {
             if idx == 0 {
                 return Err(Error::new_spanned(
                     pat,
-                    "The self receiver must be the first parameter.",
+                    "A resolver takes the object that it is for: write `&self` before this.",
                 )
                 .into());
             }

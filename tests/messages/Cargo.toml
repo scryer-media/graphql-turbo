@@ -1,0 +1,9 @@
+# What the compiler says of the mistakes that are made with the macros. See `tests/messages.rs`.
+[package]
+name = "graphql-turbo-messages"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+serde_json.workspace = true

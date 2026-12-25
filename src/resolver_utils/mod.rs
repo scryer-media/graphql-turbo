@@ -46,11 +46,23 @@ pub use layout::{
     Places0, Places1, Places2, Places3, Places4, Places5, Places6, Places7, Places8, Places9,
     Places10, Places11, Places12, Places13, Places14, Places15, Places16, PlacesThen,
 };
+/// These alone, for the macros to import, with names that a type of the user has not.
+/// Nothing that is `unsafe` may be in here.
+#[doc(hidden)]
+pub mod places {
+    pub use super::layout::{
+        Places0 as __Places0, Places1 as __Places1, Places2 as __Places2, Places3 as __Places3,
+        Places4 as __Places4, Places5 as __Places5, Places6 as __Places6, Places7 as __Places7,
+        Places8 as __Places8, Places9 as __Places9, Places10 as __Places10, Places11 as __Places11,
+        Places12 as __Places12, Places13 as __Places13, Places14 as __Places14,
+        Places15 as __Places15, Places16 as __Places16, PlacesThen as __PlacesThen,
+    };
+}
 pub use layout::{
     ArgPlace, Args, Dropped, Fields, Given, HeldColumns, HeldField, HeldFields, HeldMore,
     HeldObject, HeldTable, NotDropped, Options, ReadColumns, ReadField, ReadFields, ReadTable,
-    Reads, Refusal, Shows, args, from_read, held, held_fields, plain, plain_coded, read_fields,
-    read_object, refusal, rejected, write_object,
+    Readable, Reads, Refusal, Shows, args, from_read, held, held_fields, held_table, plain,
+    plain_coded, read_fields, read_object, read_table, readable, refusal, rejected, write_object,
 };
 #[cfg(feature = "resolvers")]
 pub(crate) use list::Told;
@@ -95,8 +107,11 @@ pub mod mem {
         mem::{MaybeUninit, align_of},
         module_path,
         option::Option,
+        stringify,
     };
 }
+#[doc(hidden)]
+pub use crate::base::{EventStream, ResolverError};
 #[doc(hidden)]
 pub use crate::error::InputErrorParts;
 #[doc(hidden)]

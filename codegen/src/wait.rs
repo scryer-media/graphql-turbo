@@ -132,16 +132,17 @@ fn opaque(output: &ReturnType) -> bool {
 /// token takes the macros several times as long. What is in a literal may look like code
 /// that waits. The method stays as it is then, which only takes longer to compile.
 fn may_wait(code: &str) -> bool {
-    let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii();
+    // Outside of ASCII only names have a place next to these, whatever they are made of.
+    let is_word = |it: char| it.is_ascii_alphanumeric() || it == '_' || !it.is_ascii();
     let waits = code.match_indices("await").any(|(at, word)| {
-        let (before, after) = (&code.as_bytes()[..at], &code.as_bytes()[at + word.len()..]);
-        !before.last().is_some_and(is_word) && !after.first().is_some_and(is_word)
+        let (before, after) = (&code[..at], &code[at + word.len()..]);
+        !before.ends_with(is_word) && !after.starts_with(is_word)
     });
     waits
         || code.match_indices('!').any(|(at, _)| {
             let opens = code[at + 1..].trim_start().starts_with(['(', '[', '{']);
             let before = code[..at].trim_end();
-            let name = before.trim_end_matches(|it: char| it.is_alphanumeric() || it == '_');
+            let name = before.trim_end_matches(is_word);
             let name = &before[name.len()..];
             // As in `if !(a)`.
             opens
@@ -220,6 +221,11 @@ mod tests {
             }),
             true,
         );
+        // Names that end in what is neither a letter nor a digit, or are made of such.
+        check(quote!({ क्!(a) }), true);
+        check(quote!({ self.awaitक् }), false);
+        check(quote!({ self.né.await }), true);
+        check(quote!({ self.né != (b) }), false);
         // Not worth to be told apart.
         check(quote!({ "to await it" }), true);
     }

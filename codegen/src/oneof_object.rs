@@ -12,7 +12,7 @@ use crate::{
     static_desc,
     utils::{
         GeneratorResult, Names, description, gen_directive_calls, get_crate_path, get_rustdoc,
-        refuse, texts, type_name_of, visible_fn,
+        quiet, refuse, texts, type_name_of, visible_fn,
     },
 };
 
@@ -120,7 +120,19 @@ fn expand(
             ty => ty,
         };
 
-        if let Type::Path(_) = ty {
+        if let Type::Path(path) = ty {
+            if path
+                .path
+                .segments
+                .last()
+                .is_some_and(|it| it.ident == "Option")
+            {
+                return Err(Error::new_spanned(
+                    ty,
+                    "The one field that is there is never null: write the type without `Option`.",
+                )
+                .into());
+            }
             enum_names.push(enum_name);
 
             let value = InputValue {
@@ -171,7 +183,7 @@ fn expand(
                 .filter(|_| mode == Mode::Full)
                 .unwrap_or_default()
                 .create_validators(
-                    &crate_name,
+                    (&crate_name, quiet(enum_name)),
                     quote!(&__gql_value),
                     variant.secret,
                     &|check| refuse(check, Some(&field_name)),

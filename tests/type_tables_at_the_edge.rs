@@ -311,3 +311,36 @@ async fn types_may_say_self_and_be_in_a_function() {
         value!({ "type": 4, "next": null, "list": [] })
     );
 }
+
+/// The macros use something of the library with this name for a type of two fields.
+#[derive(SimpleObject, InputObject)]
+#[graphql(input_name = "PlacesInput")]
+struct Places2 {
+    first: i32,
+    #[graphql(default = 2)]
+    second: i32,
+}
+
+struct Named;
+
+#[Object]
+impl Named {
+    async fn places(&self, input: Places2) -> Places2 {
+        input
+    }
+}
+
+#[tokio::test]
+async fn a_type_has_a_name_of_the_library() {
+    let schema = Schema::new(Named, EmptyMutation, EmptySubscription).unwrap();
+    let data = schema
+        .execute("{ places(input: { first: 1 }) { first second } }")
+        .await
+        .into_result()
+        .unwrap()
+        .data;
+    assert_eq!(
+        data.into_json().unwrap(),
+        json!({ "places": { "first": 1, "second": 2 } })
+    );
+}

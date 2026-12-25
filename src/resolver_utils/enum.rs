@@ -141,16 +141,16 @@ pub const fn enum_ref<T: EnumType>() -> TypeRef {
 #[macro_export]
 macro_rules! __enum {
     (
-        $(#[$allow:meta])?
+        $(#[allow($allow:ident)])?
         [$($value:ident)?] $ty:ident $name:literal $description:literal
         [$($names:literal)*] [$($values:ident)*] [$($texts:literal)*] $($more:tt)*
     ) => {
-        $(#[$allow])?
+        $(#[allow($allow)])?
         impl $crate::resolver_utils::EnumType for $ty {
             const TABLE: $crate::resolver_utils::EnumTable<Self> =
                 $crate::__enum_table! {
-                    [$($value)?] [$crate::__rust_name!($ty), $name, $description]
-                    [$($names),*] [$(Self::$values),*] [$($texts),*]
+                    [$($value)?] [$ty $name $description]
+                    [$($names)*] [$(Self::$values),*] [$($texts)*]
                 }$($more)*;
         }
         $crate::__enum_type! { [$($value)?] $ty }
@@ -161,16 +161,34 @@ macro_rules! __enum {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __enum_table {
-    ([] $about:tt $names:tt $values:tt $texts:tt) => {
-        $crate::resolver_utils::EnumTable::new($about, &$names, &$values, &$texts)
+    (
+        [] [$ty:ident $name:literal $description:literal]
+        [$($names:literal)*] $values:tt [$($texts:literal)*]
+    ) => {
+        $crate::resolver_utils::EnumTable::new(
+            [$crate::__rust_name!($ty), $name, $description],
+            &[$($names),*],
+            &$values,
+            &[$($texts),*],
+        )
     };
-    ([$value:ident] $about:tt $names:tt $values:tt $texts:tt) => {{
+    (
+        [$value:ident] [$ty:ident $name:literal $description:literal]
+        [$($names:literal)*] $values:tt [$($texts:literal)*]
+    ) => {{
         let __gql_values: &'static [Self] = &$values;
         // Of the types that are made here, only an enum without fields can be cast.
         let _ = __gql_values[0] as ::core::primitive::isize;
         // SAFETY: as it can be cast, all bytes of a value have been written if it has
-        // but one.
-        unsafe { $crate::resolver_utils::EnumTable::whole($about, &$names, __gql_values, &$texts) }
+        // but one. What comes from outside is not in here, but for literals.
+        unsafe {
+            $crate::resolver_utils::EnumTable::whole(
+                [$crate::__rust_name!($ty), $name, $description],
+                &[$($names),*],
+                __gql_values,
+                &[$($texts),*],
+            )
+        }
     }};
 }
 

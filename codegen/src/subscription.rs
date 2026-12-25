@@ -1,6 +1,9 @@
 use proc_macro2::{Span, TokenStream};
-use quote::quote;
-use syn::{Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound, ext::IdentExt};
+use quote::{quote, quote_spanned};
+use syn::{
+    Error, Ident, ImplItem, ItemImpl, Type, TypeImplTrait, TypeParamBound, ext::IdentExt,
+    spanned::Spanned,
+};
 
 use crate::{
     Mode,
@@ -11,12 +14,12 @@ use crate::{
     output_type::OutputType,
     resolver::{Arguments, output_type, register_args},
     schema_only, static_desc,
-    table::{Sent, check, read_args, sent_pair_alone},
+    table::{Sent, check, located, read_args, sent_pair_alone},
     utils::{
         GeneratorResult, Names, allow_async, allow_signatures, description, extract_input_args,
         gen_complexity, gen_directive_calls, get_cfg_attrs, get_crate_path, get_rustdoc,
-        get_type_path_and_name, parse_graphql_attrs, quiet, remove_graphql_attrs, some_text,
-        type_name_of, visible_fn, without_lifetimes,
+        get_type_path_and_name, parse_graphql_attrs, remove_graphql_attrs, some_text, type_name_of,
+        visible_fn, without_lifetimes,
     },
 };
 
@@ -193,15 +196,18 @@ pub fn generate(
                 &params,
             );
             let use_params = params.iter().map(|arg| &arg.ident.ident);
-            let call = quote!(self.#ident(__ctx, #(#use_params),*));
+            let at = Span::call_site().located_at(ty.value_type().span());
+            let mut its_name = ident.clone();
+            its_name.set_span(at);
+            let call = quote_spanned!(at=> self.#its_name(__ctx, #(#use_params),*));
             let fallible = matches!(ty, OutputType::Result(_));
-            // It is where the method is, so that errors about what it returns are
+            // It is where the type is, so that errors about what the method returns are
             // too.
-            let constructor = |name| Ident::new(name, quiet(&ident));
+            let constructor = |name| located(&crate_name, &Ident::new(name, at), at);
             let its = if cfg_attrs.is_empty() {
-                sent.stream(&ident)
+                sent.stream(&ident, at)
             } else {
-                sent_pair_alone(&crate_name)
+                sent_pair_alone(&crate_name, at)
             };
             let subscribe = match field.guard.as_ref().or(subscription_args.guard.as_ref()) {
                 Some(guard) => {
@@ -213,7 +219,7 @@ pub fn generate(
                         quote!(#crate_name::Result::Ok(#call.await))
                     };
                     code! {[crate_name, constructor, check, result, its]
-                        #crate_name::resolver_utils::#constructor(#its, async move {
+                        #constructor(#its, async move {
                             #check
                             let result: #crate_name::Result<_> = #result;
                             result
@@ -226,7 +232,7 @@ pub fn generate(
                     } else {
                         "subscribe"
                     });
-                    quote!(#crate_name::resolver_utils::#constructor(#its, #call))
+                    quote!(#constructor(#its, #call))
                 }
             };
             subscribes.push(code! {[field_name, read_args, subscribe; cfg_attrs]

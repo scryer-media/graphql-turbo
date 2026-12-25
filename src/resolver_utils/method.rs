@@ -19,7 +19,7 @@ use super::{
     pinned::{moved_beside, own},
     sent::Sent,
 };
-use crate::{Context, Error, InputType, OutputType};
+use crate::{Context, InputType, OutputType, base::ResolverError};
 
 macro_rules! methods {
     ($(($now:ident $try_now:ident $later:ident $try_later:ident) $($arg:ident $value:ident)*;)*) => {$(
@@ -37,7 +37,7 @@ macro_rules! methods {
 
         /// The method returns a value or an error.
         #[doc(hidden)]
-        pub fn $try_now<'a, S: ?Sized, $($arg: InputType,)* T: OutputType + 'a, E: Into<Error>>(
+        pub fn $try_now<'a, S: ?Sized, $($arg: InputType,)* T: OutputType + 'a, E: ResolverError>(
             method: fn(&'a S, &'a Context<'a>, $($arg),*) -> Result<T, E>,
             this: &'a S,
             ctx: &'a Context<'a>,
@@ -80,7 +80,7 @@ macro_rules! methods {
         ) -> Call<'a>
         where
             T: OutputType + 'a,
-            E: Into<Error>,
+            E: ResolverError,
             F: Future<Output = Result<T, E>> + 'a,
         {
             methods!(@ read ctx names $($arg $value)*);

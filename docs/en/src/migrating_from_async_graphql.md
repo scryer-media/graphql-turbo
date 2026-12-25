@@ -1540,6 +1540,8 @@ These did nothing either and are an error now. Remove them:
 
 Two others did nothing and work now, so look at them before you upgrade. `cache_control` on a `MergedObject` is part of the `Cache-Control` of a response that has the object, and `input_name` in a `concrete` of a `OneofObject` is the name of the type in the schema.
 
+A `ComplexObject` whose type has no `#[graphql(complex)]` is an error too, since its resolvers were not in the schema: add `complex`, or remove the impl. So is an `Option` in a variant of a `OneofObject`, whose field is never null: write the type without `Option`.
+
 ### Types by hand
 
 This is only for code that implements the traits of the library itself, without its macros.

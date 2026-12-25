@@ -1,0 +1,3 @@
+async fn count(&self, first: i32, ctx: &Context<'_>) -> i32 { @ &Context<'_>
+
+The `&Context` must come right after `&self`.
