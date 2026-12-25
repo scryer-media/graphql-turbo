@@ -262,6 +262,23 @@ follows the specification now:
 - `__Type.interfaces` is a list for interfaces, and not null.
 - `_service` and `_entities` of dynamic schemas answer if introspection is
   disabled.
+- `SchemaBuilder::finish` of a dynamic schema checks all that the specification
+  says about type systems. Refused now, where it was not before: a type that is
+  registered twice (the last one was used); names with other characters, or that
+  begin with `__`, of anything; interfaces, unions, enums, input objects and roots
+  with nothing in them; roots that are the same type; an interface that does not
+  exist; an interface that a type implements through another one, but does not
+  name; an argument whose type is not that of the interface; a default that is not
+  of its type, such as a string for an enum; and a required argument or input field
+  that is deprecated. A field may return a member of the union, or a type that
+  implements the interface, that the field of its interface returns, which was
+  refused before.
+- `SchemaError` is an enum with a variant for each cause, whose fields say where in
+  the schema it is. It was a text.
+- `Schema::check` checks a schema of Rust types in the same way. Nothing calls it
+  by itself: it is for a test.
+- The interfaces that an interface of a dynamic schema implements are in the SDL
+  and in introspection.
 
 ### Cache control
 
@@ -312,6 +329,7 @@ What a crate that uses the library has to change:
 - `Error::Syntax` has a `kind`, a `SyntaxError`, and a `pos` in place of a
   message and two positions. `Error::RecursionLimitExceeded` has a `pos`. The
   messages of syntax errors are different.
+- `parse_const_value` reads a single value without variables.
 - The first error in the document is the one returned. A duplicate operation, for
   example, is reported before a syntax error after it.
 

@@ -22,7 +22,7 @@ use crate::{
     document_cache::{DocumentCache, Prepared, PreparedOperation},
     extensions::{ExtensionFactory, Extensions},
     parser::{parse_query, types::OperationType},
-    registry::{Registry, SDLExportOptions},
+    registry::{Registry, SDLExportOptions, SchemaError},
     resolver_utils::resolve_container_dyn,
     subscription::{RootSubscription, collect_subscription_streams},
     types::{MutationRoot, QueryRoot, RootObject},
@@ -515,6 +515,19 @@ where
     #[allow(unused)]
     pub(crate) fn registry(&self) -> &Registry {
         &self.0.env.registry
+    }
+
+    /// Checks the schema against the rules of the specification for type systems.
+    ///
+    /// Rust, and the macros, rule out only some of what is not valid: an
+    /// interface whose object does not have one of its arguments, for example,
+    /// compiles. Call it in a test.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first rule that the schema breaks.
+    pub fn check(&self) -> Result<(), SchemaError> {
+        self.0.env.registry.check()
     }
 
     /// Returns SDL(Schema Definition Language) of this schema.

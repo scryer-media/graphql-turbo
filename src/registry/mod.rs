@@ -1,4 +1,5 @@
 mod cache_control;
+mod check;
 mod export_sdl;
 #[allow(unsafe_code)]
 mod static_desc;
@@ -12,6 +13,7 @@ use std::{
 };
 
 pub use cache_control::CacheControl;
+pub use check::SchemaError;
 pub use export_sdl::SDLExportOptions;
 use indexmap::{map::IndexMap, set::IndexSet};
 #[doc(hidden)]

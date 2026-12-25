@@ -464,3 +464,15 @@ fn descriptions_in_executable_documents() {
     assert_eq!(names, [("a", pos(1, 37)), ("b", pos(1, 59))]);
     assert_eq!(document.fragments["B"].pos, pos(2, 18));
 }
+
+#[test]
+fn a_value_by_itself() {
+    let value = graphql_turbo_parser::parse_const_value(" {a: [1, RED, null]} # end").unwrap();
+    assert_eq!(value.to_string(), "{a: [1, RED, null]}");
+    for text in ["", "1 2", "$a", "[$a]", "{a: 1"] {
+        assert!(
+            graphql_turbo_parser::parse_const_value(text).is_err(),
+            "{text}"
+        );
+    }
+}

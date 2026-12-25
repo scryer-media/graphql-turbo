@@ -129,6 +129,8 @@ pub enum Expected {
     DirectiveLocation,
     /// This punctuation character.
     Punctuator(char),
+    /// Nothing more.
+    End,
     /// This keyword.
     Keyword(&'static str),
 }
@@ -218,6 +220,7 @@ impl Display for Expected {
             Self::ConstValue => "a value without variables",
             Self::OperationType => "`query`, `mutation` or `subscription`",
             Self::DirectiveLocation => "a directive location",
+            Self::End => "nothing more",
             Self::Punctuator(punctuator) => return write!(f, "`{punctuator}`"),
             Self::Keyword(keyword) => return write!(f, "`{keyword}`"),
         })

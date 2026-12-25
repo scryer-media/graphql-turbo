@@ -301,7 +301,10 @@ mod tests {
             .register(myinput)
             .finish()
             .unwrap_err();
-        assert_eq!(err.0, "Field \"MyInput.b\" must be nullable".to_string());
+        let expected = SchemaError::InvalidOneOfField {
+            at: "MyInput.b".to_string(),
+        };
+        assert_eq!(err, expected);
 
         let myinput = InputObject::new("MyInput")
             .oneof()
@@ -323,10 +326,7 @@ mod tests {
             .register(myinput)
             .finish()
             .unwrap_err();
-        assert_eq!(
-            err.0,
-            "Field \"MyInput.b\" must not have a default value".to_string()
-        );
+        assert_eq!(err, expected);
     }
 
     #[tokio::test]

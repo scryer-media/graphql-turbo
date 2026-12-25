@@ -10,6 +10,7 @@ mod utils;
 mod visitor;
 
 pub(crate) use costs::Limits;
+pub(crate) use utils::invalid_default;
 pub use visitor::VisitorContext;
 use visitor::{RuleError, VisitorNil, visit};
 

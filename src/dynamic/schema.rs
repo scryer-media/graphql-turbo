@@ -24,6 +24,8 @@ pub struct SchemaBuilder {
     mutation_type: Option<String>,
     subscription_type: Option<String>,
     types: IndexMap<String, Type>,
+    /// The first name of which two types are registered.
+    duplicate: Option<String>,
     data: Data,
     extensions: Vec<Box<dyn ExtensionFactory>>,
     validation_mode: ValidationMode,
@@ -43,7 +45,10 @@ impl SchemaBuilder {
     #[must_use]
     pub fn register(mut self, ty: impl Into<Type>) -> Self {
         let ty = ty.into();
-        self.types.insert(ty.name().to_string(), ty);
+        let name = ty.name().to_string();
+        if self.types.insert(name.clone(), ty).is_some() {
+            self.duplicate.get_or_insert(name);
+        }
         self
     }
 
@@ -180,6 +185,9 @@ impl SchemaBuilder {
             ignore_name_conflicts: Default::default(),
             enable_suggestions: self.enable_suggestions,
         };
+        if let Some(name) = self.duplicate {
+            return Err(SchemaError::DuplicateType { name });
+        }
         registry.add_system_types();
 
         for ty in self.types.values() {
@@ -221,6 +229,8 @@ impl SchemaBuilder {
                 .insert("_Entity".to_string(), Type::Union(entity));
         }
 
+        registry.check()?;
+
         let inner = SchemaInner {
             env: SchemaEnv(Arc::new(SchemaEnvInner {
                 registry,
@@ -237,7 +247,6 @@ impl SchemaBuilder {
             validation_mode: self.validation_mode,
             entity_resolver: self.entity_resolver,
         };
-        inner.check()?;
         Ok(Schema(Arc::new(inner)))
     }
 }
@@ -276,6 +285,7 @@ impl Schema {
             mutation_type: mutation.map(ToString::to_string),
             subscription_type: subscription.map(ToString::to_string),
             types: Default::default(),
+            duplicate: None,
             data: Default::default(),
             extensions: Default::default(),
             validation_mode: ValidationMode::Strict,

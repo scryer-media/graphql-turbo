@@ -115,6 +115,25 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// Says what is wrong with the default of an argument or input field.
+pub(crate) fn invalid_default(
+    registry: &Registry,
+    definition: &MetaInputValue,
+    default: &ConstValue,
+) -> Option<String> {
+    let path_node = QueryPathNode {
+        parent: None,
+        segment: QueryPathSegment::Name(&definition.name),
+    };
+    is_valid_input_value(
+        registry,
+        None,
+        &definition.ty,
+        Input::Const(default),
+        path_node,
+    )
+}
+
 /// Says what is wrong with a value for a type, if anything is.
 ///
 /// Nothing is said about the place of a variable that `variables` does not have,

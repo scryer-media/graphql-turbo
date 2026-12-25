@@ -31,6 +31,20 @@ enum Variables {
     Refused,
 }
 
+/// Parse a value without variables, such as the default of an argument.
+///
+/// # Errors
+///
+/// Fails if the text is anything else.
+pub fn parse_const_value<T: AsRef<str>>(input: T) -> Result<ConstValue> {
+    let cursor = &mut Cursor::new(input.as_ref());
+    let value = cursor.positioned_value(Variables::Refused)?.node;
+    match value.into_const() {
+        Some(value) if cursor.peek().is_none() => Ok(value),
+        _ => Err(cursor.unexpected(Expected::End)),
+    }
+}
+
 impl Cursor<'_> {
     /// Reads all of a list: `open`, one item or more, and `close`. The result is
     /// empty if the list is not there.

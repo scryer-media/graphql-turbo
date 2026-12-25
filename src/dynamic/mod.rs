@@ -32,11 +32,8 @@
 #[macro_use]
 mod macros;
 
-mod base;
-mod check;
 mod directive;
 mod r#enum;
-mod error;
 mod field;
 mod input_object;
 mod input_value;
@@ -54,7 +51,6 @@ mod value_accessor;
 
 pub use directive::Directive;
 pub use r#enum::{Enum, EnumItem};
-pub use error::SchemaError;
 pub use field::{Field, FieldFuture, FieldValue, ResolverContext};
 pub use indexmap;
 pub use input_object::InputObject;
@@ -69,3 +65,5 @@ pub use r#type::Type;
 pub use type_ref::TypeRef;
 pub use union::Union;
 pub use value_accessor::{ListAccessor, ObjectAccessor, ValueAccessor};
+
+pub use crate::registry::SchemaError;
