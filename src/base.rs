@@ -127,11 +127,23 @@ impl<T: OutputType + ?Sized> Output for Weak<T> {
     }
 }
 
-impl<T: Output, E: Into<Error> + Send + Sync + Clone> Output for Result<T, E> {
+/// An error where a value would be, which may be `null` or not.
+#[cold]
+#[inline(never)]
+fn no_value<'a>(err: Error, type_name: fn() -> registry::Text) -> View<'a> {
+    let view = View::error(err);
+    if type_name().ends_with('!') {
+        view
+    } else {
+        view.nullable()
+    }
+}
+
+impl<T: OutputType, E: Into<Error> + Send + Sync + Clone> Output for Result<T, E> {
     fn view(&self) -> View<'_> {
         match self {
             Ok(value) => value.view(),
-            Err(err) => View::error(err.clone()),
+            Err(err) => no_value(err.clone().into(), T::qualified_type_name),
         }
     }
 
@@ -141,7 +153,7 @@ impl<T: Output, E: Into<Error> + Send + Sync + Clone> Output for Result<T, E> {
     {
         match self {
             Ok(value) => value.into_returned(),
-            Err(err) => Returned::view(View::error(err)),
+            Err(err) => Returned::view(no_value(err.into(), T::qualified_type_name)),
         }
     }
 }

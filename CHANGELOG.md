@@ -211,6 +211,14 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- An error in a field that may be `null` makes that field `null`, and nothing
+  else, as the specification has it: also when the resolver itself fails, an
+  argument is not accepted, or an extension or a directive returns the error. The
+  type the field has in the schema decides. The object around it used to fail
+  with it. The same goes for an item of a list whose Rust type is
+  `Result<Option<T>>`.
+- When a batch resolver or its guard fails, every field that is `null` for it has
+  an error with its own path. A guard used to report only the first.
 - `requires`, `provides` and `override_from` of a field of an `Interface` are in
   the federation SDL. They were left out.
 - The concrete types of a generic object keep its `requires_scopes`.

@@ -12,10 +12,10 @@ use crate::{
     entry::{Field, FieldCode, Object},
     resolver::register_flattened,
     static_desc,
-    table::{Guard, ObjectImpl, Table, object_name},
+    table::{ObjectImpl, Table, object_name},
     utils::{
         GeneratorResult, gen_complexity, gen_directive_calls, get_crate_path, get_rustdoc,
-        is_option_type, some_text, type_name_of,
+        some_text, type_name_of,
     },
 };
 
@@ -190,14 +190,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
             )
         });
 
-        let guard = field
-            .guard
-            .as_ref()
-            .or(object_args.guard.as_ref())
-            .map(|expr| Guard {
-                expr,
-                nullable: is_option_type(ty),
-            });
+        let guard = field.guard.as_ref().or(object_args.guard.as_ref());
 
         let with_function = derived.as_ref().and_then(|x| x.with.as_ref());
 
@@ -254,7 +247,7 @@ pub fn generate(object_args: &args::SimpleObject) -> GeneratorResult<TokenStream
         } else {
             let part = quote!(&self.#base_ident);
             match guard {
-                Some(guard) => table.guarded_part(part, guard.expr),
+                Some(guard) => table.guarded_part(part, guard),
                 None => table.part(part),
             }
         }

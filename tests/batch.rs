@@ -429,11 +429,16 @@ async fn errors_are_where_they_belong() {
         errors_[0].0,
         r#"[Field("maybe"), Index(2), Field("place"), Field("near"), Index(0), Field("strict")]"#
     );
-    // The list fails with its first item.
+    // One error is that of every object, and each of them says so.
     let (errors, data) = errors("batch", "{ saves(first: 20) { id failing } }").await;
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].0.contains("Index(0)"), "{errors:?}");
-    assert_eq!(data, "null");
+    assert_eq!(errors.len(), 20);
+    for (at, (path, _)) in (0..20).zip(&errors) {
+        // They are sorted as text.
+        let mut indexes: Vec<_> = (0..20).map(|at| format!("Index({at})")).collect();
+        indexes.sort();
+        assert!(path.contains(&indexes[at]), "{errors:?}");
+    }
+    assert_eq!(data.matches(r#""failing":null"#).count(), 20);
 }
 
 #[tokio::test]
@@ -447,51 +452,51 @@ async fn a_shared_object_reports_an_error_once() {
 
 #[tokio::test]
 async fn what_the_resolver_must_not_do() {
-    for (query, message) in [
+    for (query, count, message) in [
         (
             "{ saves(first: 3) { short } }",
+            3,
             "The resolver returned 2 values for 3 objects.",
         ),
         (
             "{ one { short } }",
+            1,
             "The resolver returned 0 values for 1 objects.",
         ),
-        ("{ saves(first: 3) { guarded } }", "never"),
-        ("{ one { guarded } }", "never"),
+        ("{ saves(first: 3) { guarded } }", 3, "never"),
+        ("{ one { guarded } }", 1, "never"),
         (
             "{ saves(first: 3) { label(times: 6) } }",
+            1,
             "Failed to parse \"Int\": the value is 6, must be less than or equal to 5",
         ),
     ] {
         let (errors, _) = errors("batch", query).await;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].1, message);
+        assert_eq!(errors.len(), count, "{errors:?}");
+        assert!(errors.iter().all(|error| error.1 == message), "{errors:?}");
     }
 }
 
 /// A guard on a field that may be null does not take the objects with it.
 #[tokio::test]
 async fn a_failed_guard_makes_the_field_null() {
-    for (query, data, path) in [
+    for (query, data, paths) in [
         (
             "{ saves(first: 2) { id guarded } }",
             r#"{"saves":[{"id":"s0","guarded":null},{"id":"s1","guarded":null}]}"#,
-            r#"["saves",0,"guarded"]"#,
+            r#"[["saves",0,"guarded"],["saves",1,"guarded"]]"#,
         ),
         (
             "{ one { id guarded } }",
             r#"{"one":{"id":"s8","guarded":null}}"#,
-            r#"["one","guarded"]"#,
+            r#"[["one","guarded"]]"#,
         ),
     ] {
         let response = batch::build().finish().execute(query).await;
         assert_eq!(serde_json::to_string(&response.data).unwrap(), data);
-        assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
-        assert_eq!(response.errors[0].message, "never");
-        assert_eq!(
-            serde_json::to_string(&response.errors[0].path).unwrap(),
-            path
-        );
+        assert!(response.errors.iter().all(|err| err.message == "never"));
+        let found: Vec<_> = response.errors.iter().map(|err| &err.path).collect();
+        assert_eq!(serde_json::to_string(&found).unwrap(), paths);
     }
 }
 

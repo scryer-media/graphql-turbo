@@ -132,18 +132,11 @@ impl Method<'_> {
     }
 }
 
-/// A guard, and the method whose arguments it may use.
-pub struct Guard<'a> {
-    pub expr: &'a Expr,
-    /// Whether the field is `null` when it refuses.
-    pub nullable: bool,
-}
-
 struct Slot {
     cfg: Vec<Attribute>,
     name: String,
     body: TokenStream,
-    guard: Option<(TokenStream, bool)>,
+    guard: Option<TokenStream>,
 }
 
 /// The fields of an object.
@@ -186,7 +179,7 @@ impl Table {
     }
 
     /// Adds a field whose value the object holds: `value` is a reference to it.
-    pub fn hold(&mut self, name: String, value: TokenStream, guard: Option<Guard<'_>>) {
+    pub fn hold(&mut self, name: String, value: TokenStream, guard: Option<&Expr>) {
         let crate_name = &self.crate_name;
         let body = quote!(#crate_name::resolver_utils::Output::view(#value));
         let guard = self.guard(guard, &[]);
@@ -199,7 +192,7 @@ impl Table {
     }
 
     /// Adds a field whose value is made each time it is asked for.
-    pub fn make(&mut self, name: String, value: TokenStream, guard: Option<Guard<'_>>) {
+    pub fn make(&mut self, name: String, value: TokenStream, guard: Option<&Expr>) {
         let crate_name = &self.crate_name;
         let body = quote!(#crate_name::resolver_utils::now(#value));
         let guard = self.guard(guard, &[]);
@@ -224,7 +217,7 @@ impl Table {
     }
 
     /// Adds a field with a resolver.
-    pub fn call(&mut self, name: String, method: Method<'_>, guard: Option<Guard<'_>>) {
+    pub fn call(&mut self, name: String, method: Method<'_>, guard: Option<&Expr>) {
         let crate_name = &self.crate_name;
         let guard = self.guard(guard, &method.args);
         let (ident, constructor) = (method.ident, method.constructor());
@@ -257,7 +250,7 @@ impl Table {
     }
 
     /// Adds a field with a resolver that takes many objects at once.
-    pub fn batch(&mut self, name: String, method: Method<'_>, guard: Option<Guard<'_>>) {
+    pub fn batch(&mut self, name: String, method: Method<'_>, guard: Option<&Expr>) {
         let crate_name = &self.crate_name;
         let guard = self.guard(guard, &method.args);
         let (ident, constructor, shim) = (method.ident, method.constructor(), method.shim());
@@ -315,8 +308,8 @@ impl Table {
     }
 
     /// The code that asks a guard, which reads the arguments it uses.
-    fn guard(&self, guard: Option<Guard<'_>>, args: &[Arg<'_>]) -> Option<(TokenStream, bool)> {
-        let Guard { expr, nullable } = guard?;
+    fn guard(&self, guard: Option<&Expr>, args: &[Arg<'_>]) -> Option<TokenStream> {
+        let expr = guard?;
         let crate_name = &self.crate_name;
         let tokens = expr.to_token_stream();
         let args: Vec<_> = args
@@ -328,19 +321,15 @@ impl Table {
             #expr
         });
         if args.is_empty() {
-            return Some((
-                quote!(#crate_name::resolver_utils::Call::guard(#guard, ctx)),
-                nullable,
-            ));
+            return Some(quote!(#crate_name::resolver_utils::Call::guard(#guard, ctx)));
         }
         let read = read_args(crate_name, "Call", args.into_iter());
-        let code = quote!({
+        Some(quote!({
             #read
             #crate_name::resolver_utils::Call::check(async move {
                 #crate_name::Guard::check(&#guard, ctx).await
             })
-        });
-        Some((code, nullable))
+        }))
     }
 
     fn slots(&self) -> impl Iterator<Item = &Slot> {
@@ -374,11 +363,8 @@ impl Table {
         }
         let guards: Vec<_> = (0..)
             .zip(self.slots())
-            .filter_map(|(number, slot)| {
-                let (_, nullable) = slot.guard.as_ref()?;
-                let number = Literal::u16_unsuffixed(number);
-                Some(quote!((#number, #nullable)))
-            })
+            .filter(|(_, slot)| slot.guard.is_some())
+            .map(|(number, _)| Literal::u16_unsuffixed(number))
             .collect();
         if !guards.is_empty() {
             sets.push(quote!(guards: &[ #(#guards),* ]));
@@ -527,7 +513,7 @@ impl Table {
     fn guard_arms(&self) -> Vec<TokenStream> {
         let mut arms: Vec<(String, Vec<Literal>, &[Attribute], &TokenStream)> = Vec::new();
         for (number, slot) in (0..).zip(self.slots()) {
-            let Some((guard, _)) = &slot.guard else {
+            let Some(guard) = &slot.guard else {
                 continue;
             };
             let number = Literal::u16_unsuffixed(number);

@@ -343,21 +343,6 @@ impl<'a> Call<'a> {
         Self(Called::Now(Ok(Returned::view(View::null()))))
     }
 
-    /// Waits for a guard, and says whether it agrees. When it refuses and the
-    /// field is `nullable`, the error is reported here.
-    pub(super) async fn agrees(self, ctx: &Context<'_>, nullable: bool) -> ServerResult<bool> {
-        // It was not asked if there is something wrong with an argument.
-        let nullable = nullable && !matches!(self.0, Called::Failed(_));
-        match self.wait(ctx).await {
-            Ok(_) => Ok(true),
-            Err(err) if nullable => {
-                ctx.add_error(err);
-                Ok(false)
-            }
-            Err(err) => Err(err),
-        }
-    }
-
     /// What there is to wait for.
     pub(super) fn start(self, ctx: &Context<'_>) -> ServerResult<Started<'a>> {
         match self.0 {

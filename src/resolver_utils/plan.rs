@@ -106,9 +106,16 @@ impl<'a> WriteScope<'a> {
         let mut selected = IndexMap::new();
         self.select(selection_set, type_name, &mut selected, &mut HashSet::new())?;
 
+        let ty = self.schema_env.registry.types.get(type_name);
         let fields: Vec<_> = selected
             .into_iter()
-            .map(|(key, field)| plan_field(object, Key::new(&key), field))
+            .map(|(key, field)| {
+                let mut planned = plan_field(object, Key::new(&key), field);
+                planned.nullable = ty
+                    .and_then(|ty| ty.field_by_name(&planned.field.node.name.node))
+                    .is_some_and(|field| !field.ty.ends_with('!'));
+                planned
+            })
             .collect();
         let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
         self.query_env
@@ -233,7 +240,8 @@ fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) ->
         source: Source::Typename,
         parts: Box::default(),
         table: object.table().address(),
-        guard: None,
+        guard: false,
+        nullable: false,
         field,
     };
     let field = &planned.field.node;
@@ -253,12 +261,10 @@ fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) ->
     };
     let plain = field.directives.is_empty();
     planned.source = match place.found {
-        Found::Held if place.guard.is_some() || !plain => Source::Held(place.slot),
+        Found::Held if place.guard || !plain => Source::Held(place.slot),
         Found::Held if field.selection_set.node.items.is_empty() => Source::Now(place.slot),
         Found::Held => Source::Nested(place.slot),
-        Found::Quick
-            if plain && place.guard.is_none() && field.selection_set.node.items.is_empty() =>
-        {
+        Found::Quick if plain && !place.guard && field.selection_set.node.items.is_empty() => {
             Source::Quick(place.slot)
         }
         Found::Call | Found::Quick => Source::Call(place.slot),

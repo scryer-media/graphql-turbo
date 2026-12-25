@@ -14,7 +14,8 @@ use crate::{
     resolver_utils::{
         WriteScope,
         container::{
-            BoxFieldResult, ContainerType, Way, finish, finish_field, part_of, resolve_field,
+            BoxFieldResult, ContainerType, Way, failed, finish, finish_field, part_of,
+            resolve_field,
         },
         output::{BoxReturned, Kept, Returned, Started, resolver_error},
         turns::Turns,
@@ -90,13 +91,21 @@ struct LateField<'a> {
     resolver: Resolver<'a>,
 }
 
+/// A field that has nothing but a resolver.
+#[derive(Clone, Copy)]
+struct Plain<'a> {
+    ctx: &'a Context<'a>,
+    /// See [`PlannedField::nullable`].
+    nullable: bool,
+}
+
 /// How far the resolver of a field is.
 enum Resolver<'a> {
     /// It is called once it is polled. There is no guard, and nothing else that
     /// comes before it.
-    Plain(&'a dyn ContainerType, u16, &'a Context<'a>),
+    Plain(&'a dyn ContainerType, u16, Plain<'a>),
     /// It was called, and has not returned.
-    Called(BoxReturned<'a>, &'a Context<'a>),
+    Called(BoxReturned<'a>, Plain<'a>),
     /// All there is to do for the field.
     Whole(BoxFieldResult<'a>),
 }
@@ -110,24 +119,35 @@ impl<'a> Resolver<'a> {
         scope: &WriteScope<'_>,
         out: &mut JsonWriter,
     ) -> ServerResult<Option<Self>> {
-        if let Self::Plain(object, slot, ctx) = self {
-            let result = match object.call(slot, ctx).start(ctx)? {
-                Started::Returned(result) => Poll::Ready(result),
-                Started::Waits(mut future) => match future.as_mut().poll(cx) {
-                    Poll::Pending => return Ok(Some(Self::Called(future, ctx))),
-                    ready => ready,
+        if let Self::Plain(object, slot, plain) = self {
+            let ctx = plain.ctx;
+            let result = match object.call(slot, ctx).start(ctx) {
+                Ok(Started::Returned(result)) => result.map_err(|err| resolver_error(ctx, err)),
+                Ok(Started::Waits(mut future)) => match future.as_mut().poll(cx) {
+                    Poll::Pending => return Ok(Some(Self::Called(future, plain))),
+                    Poll::Ready(result) => result.map_err(|err| resolver_error(ctx, err)),
                 },
+                Err(err) => Err(err),
             };
-            if let Poll::Ready(result) = result {
-                let returned = result.map_err(|err| resolver_error(ctx, err))?;
-                let mark = out.mark();
-                let at = ctx.path_node.as_ref();
-                match write_returned(&returned, scope, at, ctx.item, out) {
-                    Wrote::Done => return Ok(None),
-                    Wrote::Failed(err) => return Err(*err),
-                    Wrote::Waits => out.rollback(mark),
+            let mark = out.mark();
+            let err = match result {
+                Ok(returned) => {
+                    let at = ctx.path_node.as_ref();
+                    match write_returned(&returned, scope, at, ctx.item, out) {
+                        Wrote::Done => return Ok(None),
+                        Wrote::Failed(err) => Some(*err),
+                        Wrote::Waits => {
+                            self = Self::Whole(finish_field(returned, ctx, plain.nullable));
+                            None
+                        }
+                    }
                 }
-                self = Self::Whole(finish_field(returned, ctx));
+                Err(err) => Some(err),
+            };
+            out.rollback(mark);
+            if let Some(err) = err {
+                out.put(failed(ctx, plain.nullable, err)?);
+                return Ok(None);
             }
         }
         match self.poll(cx, scope)? {
@@ -144,26 +164,33 @@ impl<'a> Resolver<'a> {
         cx: &mut std::task::Context<'_>,
         scope: &WriteScope<'_>,
     ) -> Poll<ServerResult<Value>> {
-        let (result, ctx) = match self {
-            Self::Plain(object, slot, ctx) => {
-                let ctx = *ctx;
-                match object.call(*slot, ctx).start(ctx)? {
-                    Started::Returned(result) => (result, ctx),
-                    Started::Waits(mut future) => match future.as_mut().poll(cx) {
-                        Poll::Ready(result) => (result, ctx),
+        let (result, plain) = match self {
+            Self::Plain(object, slot, plain) => {
+                let plain = *plain;
+                match object.call(*slot, plain.ctx).start(plain.ctx) {
+                    Ok(Started::Returned(result)) => (result, plain),
+                    Ok(Started::Waits(mut future)) => match future.as_mut().poll(cx) {
+                        Poll::Ready(result) => (result, plain),
                         Poll::Pending => {
-                            *self = Self::Called(future, ctx);
+                            *self = Self::Called(future, plain);
                             return Poll::Pending;
                         }
                     },
+                    Err(err) => return Poll::Ready(failed(plain.ctx, plain.nullable, err)),
                 }
             }
-            Self::Called(future, ctx) => (ready!(future.as_mut().poll(cx)), *ctx),
+            Self::Called(future, plain) => (ready!(future.as_mut().poll(cx)), *plain),
             Self::Whole(future) => {
                 return future.as_mut().poll(cx).map_ok(Option::unwrap_or_default);
             }
         };
-        let returned = result.map_err(|err| resolver_error(ctx, err))?;
+        let Plain { ctx, nullable } = plain;
+        let returned = match result {
+            Ok(returned) => returned,
+            Err(err) => {
+                return Poll::Ready(failed(ctx, nullable, resolver_error(ctx, err)));
+            }
+        };
         let returned = match returned.into_value() {
             Ok(value) => return Poll::Ready(Ok(value)),
             Err(returned) => returned,
@@ -175,7 +202,7 @@ impl<'a> Resolver<'a> {
                 return Poll::Ready(Ok(out.finish()));
             }
         }
-        *self = Self::Whole(finish_field(returned, ctx));
+        *self = Self::Whole(finish_field(returned, ctx, nullable));
         self.poll(cx, scope)
     }
 }
@@ -591,7 +618,8 @@ impl<'a> Set<'a> {
             && let Some(ctx) = contexts.next()
             && let Some(part) = part_of(self.object, planned)
         {
-            return Resolver::Plain(part, slot, ctx);
+            let nullable = planned.nullable;
+            return Resolver::Plain(part, slot, Plain { ctx, nullable });
         }
         Resolver::Whole(self.resolve(planned))
     }
@@ -631,8 +659,28 @@ pub(super) fn write_held(
 }
 
 /// Calls the resolver of a [`Source::Quick`] field, and writes what it returns.
-/// An error comes with its path.
+/// An error comes with its path. It is reported here if the field may be `null`.
 pub(super) fn write_quick(
+    object: &dyn ContainerType,
+    planned: &PlannedField,
+    slot: u16,
+    scope: &WriteScope<'_>,
+    ctx: &Context<'_>,
+    out: &mut JsonWriter,
+) -> Result<(), Box<ServerError>> {
+    let mark = out.mark();
+    match call_quick(object, planned, slot, scope, ctx, out) {
+        Err(err) if planned.nullable => {
+            out.rollback(mark);
+            out.null();
+            ctx.add_error(*err);
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn call_quick(
     object: &dyn ContainerType,
     planned: &PlannedField,
     slot: u16,
@@ -762,6 +810,7 @@ pub(super) fn write_object_now(
                 part_of(object, planned)
                     .ok_or_else(|| Box::new(no_value(&ctx)))
                     .and_then(|part| settle(Returned::view(part.held(slot)), &ctx))
+                    .or_else(|err| failed(&ctx, planned.nullable, *err).map_err(Box::new))
                     .map(|value| out.put(value))
             }
             Source::Quick(slot) => {

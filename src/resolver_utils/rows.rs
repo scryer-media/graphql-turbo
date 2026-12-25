@@ -317,26 +317,19 @@ fn with_field<'a, T>(
 async fn resolve_batch<'a>(
     objects: Vec<&'a dyn ContainerType>,
     slot: u16,
-    guard: Option<bool>,
+    planned: &'a PlannedField,
     ctx: Context<'a>,
     paths: &'a [QueryPathNode<'a>],
 ) -> ServerResult<Column> {
     let Some(first) = objects.first() else {
         return Ok(Column::default());
     };
-    if let Some(nullable) = guard
-        && !first
+    if planned.guard {
+        first
             .guard(slot, &ctx)
-            .agrees(&ctx, nullable)
+            .wait(&ctx)
             .await
-            .map_err(without_path)?
-    {
-        // There is one error, at the first object's path.
-        return Ok(Column {
-            out: JsonWriter::default(),
-            cells: vec![Cell::Null],
-            picks: vec![0; paths.len()],
-        });
+            .map_err(without_path)?;
     }
     let values = first
         .batch(slot, &objects, &ctx)
@@ -351,6 +344,23 @@ async fn resolve_batch<'a>(
         paths,
     };
     Ok(resolve_rows(views, place).await)
+}
+
+/// The column of a field that is `null` in every object for the same reason.
+#[cold]
+fn all_failed(ctx: &Context<'_>, err: &ServerError, paths: &[QueryPathNode<'_>]) -> Column {
+    for path in paths {
+        let ctx = ContextBase {
+            path_node: Some(*path),
+            ..ctx.clone()
+        };
+        ctx.add_error(ctx.complete_error_path(err.clone()));
+    }
+    Column {
+        cells: vec![Cell::Null],
+        picks: vec![0; paths.len()],
+        ..Column::default()
+    }
 }
 
 /// An error all of the objects have. Each one reports it at its own path.
@@ -728,7 +738,14 @@ async fn resolve_columns<'r>(
                 .map(|object| object.filter(|object| object.as_any().is_some()))
                 .collect();
             if let Some(objects) = same {
-                return Box::pin(resolve_batch(objects, slot, planned.guard, ctx, paths));
+                let nullable = planned.nullable;
+                return Box::pin(async move {
+                    let column = resolve_batch(objects, slot, planned, ctx.clone(), paths).await;
+                    match column {
+                        Err(err) if nullable => Ok(all_failed(&ctx, &err, paths)),
+                        column => column,
+                    }
+                });
             }
         }
         let each = EachField {

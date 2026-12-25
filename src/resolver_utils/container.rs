@@ -157,9 +157,8 @@ pub struct ObjectTable {
     pub now: u16,
     /// The fields [`ContainerType::batch`] knows.
     pub batches: &'static [&'static str],
-    /// The slots of the fields with a guard, and whether the field is `null`
-    /// when it refuses.
-    pub guards: &'static [(u16, bool)],
+    /// The slots of the fields with a guard.
+    pub guards: &'static [u16],
     /// How many parts [`ContainerType::part`] knows.
     pub parts: u16,
     /// How many resolvers [`ContainerType::flattened`] knows.
@@ -234,11 +233,8 @@ impl ObjectTable {
         slot(self.batches).map(|slot| (Found::Batch, self.held.len() + self.calls.len() + slot))
     }
 
-    fn guard(&self, slot: usize) -> Option<bool> {
-        self.guards
-            .iter()
-            .find(|(it, _)| usize::from(*it) == slot)
-            .map(|(_, nullable)| *nullable)
+    fn has_guard(&self, slot: usize) -> bool {
+        self.guards.iter().any(|it| usize::from(*it) == slot)
     }
 }
 
@@ -258,7 +254,7 @@ pub(super) struct Place {
     pub table: usize,
     pub found: Found,
     pub slot: u16,
-    pub guard: Option<bool>,
+    pub guard: bool,
 }
 
 /// Whether an object has a field.
@@ -293,7 +289,7 @@ fn locate_in(
             table: table.address(),
             found,
             slot: u16::try_from(from + slot).ok()?,
-            guard: of.guard(slot),
+            guard: of.has_guard(slot),
         })
     };
     if let Some(found) = table.find(name) {
@@ -371,10 +367,29 @@ pub(super) fn resolve_field<'a>(
         return Box::pin(async move {
             let ty = item_type(&ctx, way);
             let mut future = Box::pin(run_field(object, planned, way, &ctx, ty));
-            resolve_field_with_hooks(&ctx, Cow::Borrowed(way.type_name), &mut future).await
+            resolve_field_with_hooks(&ctx, Cow::Borrowed(way.type_name), &mut future)
+                .await
+                .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
         });
     }
-    Box::pin(async move { run_field(object, planned, way, &ctx, None).await })
+    Box::pin(async move {
+        run_field(object, planned, way, &ctx, None)
+            .await
+            .or_else(|err| failed(&ctx, planned.nullable, err).map(Some))
+    })
+}
+
+/// What becomes of a field with an error in it: `null` if it may be that, and
+/// the error is reported. Otherwise the object it is in fails.
+#[cold]
+#[inline(never)]
+pub(super) fn failed(ctx: &Context<'_>, nullable: bool, err: ServerError) -> ServerResult<Value> {
+    let err = ctx.complete_error_path(err);
+    if !nullable {
+        return Err(err);
+    }
+    ctx.add_error(err);
+    Ok(Value::Null)
 }
 
 /// The type a field has in the schema, when extensions are to be told.
@@ -429,14 +444,12 @@ async fn run_slot<'a>(
     object: &'a dyn ContainerType,
     found: Found,
     slot: u16,
-    guard: Option<bool>,
+    guard: bool,
     ctx: &'a Context<'a>,
     ty: Option<&'a str>,
 ) -> ServerResult<Value> {
-    if let Some(nullable) = guard
-        && !object.guard(slot, ctx).agrees(ctx, nullable).await?
-    {
-        return Ok(Value::Null);
+    if guard {
+        object.guard(slot, ctx).wait(ctx).await?;
     }
     let returned = match found {
         Found::Held => Returned::view(object.held(slot)),
@@ -475,12 +488,16 @@ pub(super) async fn finish(
 }
 
 /// Resolves what the resolver of a plain field returned.
-pub(super) fn finish_field<'a>(returned: Returned<'a>, ctx: &'a Context<'a>) -> BoxFieldResult<'a> {
+pub(super) fn finish_field<'a>(
+    returned: Returned<'a>,
+    ctx: &'a Context<'a>,
+    nullable: bool,
+) -> BoxFieldResult<'a> {
     Box::pin(async move {
-        match finish(returned, ctx, None).await {
-            Ok(value) => Ok(Some(value)),
-            Err(err) => Err(ctx.complete_error_path(err)),
-        }
+        finish(returned, ctx, None)
+            .await
+            .or_else(|err| failed(ctx, nullable, err))
+            .map(Some)
     })
 }
 

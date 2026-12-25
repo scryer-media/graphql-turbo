@@ -264,7 +264,7 @@ async fn errors_say_where_and_nulls_go_up() {
     let ask = async |query: &str| text(&schema.execute(query).await);
     assert_eq!(
         ask("{ places { id maybeStars } }").await,
-        r#"{"errors":[{"message":"no stars","locations":[{"line":1,"column":15}],"path":["places",1,"maybeStars"]}],"data":null}"#
+        r#"{"errors":[{"message":"no stars","locations":[{"line":1,"column":15}],"path":["places",1,"maybeStars"]}],"data":{"places":[{"id":"1","maybeStars":5},{"id":"2","maybeStars":null},{"id":"1","maybeStars":5}]}}"#
     );
     assert_eq!(
         ask("{ maybePlaces { id stars } }").await,

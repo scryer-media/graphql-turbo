@@ -71,9 +71,11 @@ pub struct PlannedField {
     pub parts: Box<[u16]>,
     /// Stands for the table the slot in `source` counts in.
     pub table: usize,
-    /// Set when the field has a guard: whether the field is `null` when it
-    /// refuses, rather than an error.
-    pub guard: Option<bool>,
+    /// Whether the field has a guard.
+    pub guard: bool,
+    /// Whether the field may be `null`: then it is when there is an error in
+    /// it, and otherwise the object it is in fails with it.
+    pub nullable: bool,
 }
 
 impl PlannedField {
@@ -82,7 +84,7 @@ impl PlannedField {
     #[must_use]
     pub fn is_plain(&self) -> bool {
         matches!(self.source, Source::Call(_))
-            && self.guard.is_none()
+            && !self.guard
             && self.field.node.directives.is_empty()
     }
 }

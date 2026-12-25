@@ -19,10 +19,10 @@ use crate::{
     entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
     static_desc,
-    table::{Arg, Guard, Method, Table},
+    table::{Arg, Method, Table},
     utils::{
         GeneratorResult, InputArg, extract_input_args, gen_complexity, gen_directive_calls,
-        generate_default, get_cfg_attrs, get_rustdoc, is_option_type, parse_graphql_attrs,
+        generate_default, get_cfg_attrs, get_rustdoc, parse_graphql_attrs,
     },
     wait,
 };
@@ -252,10 +252,7 @@ impl Resolvers<'_> {
             args: arguments.params,
             cfg,
         };
-        let guard = field.guard.as_ref().or(self.guard).map(|expr| Guard {
-            expr,
-            nullable: is_option_type(&schema_ty),
-        });
+        let guard = field.guard.as_ref().or(self.guard);
         match field.batch {
             true => self.table.batch(name.clone(), resolver, guard),
             false => self.table.call(name.clone(), resolver, guard),

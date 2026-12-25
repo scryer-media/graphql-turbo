@@ -54,15 +54,6 @@ pub fn get_crate_path(crate_path: &Option<syn::Path>, internal: bool) -> syn::Pa
     }
 }
 
-pub fn is_option_type(ty: &Type) -> bool {
-    if let Type::Path(path) = ty {
-        if let Some(segment) = path.path.segments.last() {
-            return segment.ident == "Option";
-        }
-    }
-    false
-}
-
 pub fn get_rustdoc(attrs: &[Attribute]) -> GeneratorResult<Option<TokenStream>> {
     let mut full_docs: Vec<TokenStream> = vec![];
     let mut combined_docs_literal = String::new();
