@@ -971,10 +971,11 @@ follows the specification now:
   schema builders, 1,000,000 by default, is for documents that merge ever new
   combinations of selections. The error has the code
   `ErrorCode::TooManyFieldComparisons` and the `limit`.
-- An operation has at most 250,000 selections with its fragments written out, and
-  one with more is refused with the code `ErrorCode::TooManySelections`. How a
+- An operation has at most 250,000 selections with its fragments written out, as
+  have the operations of a batch together, and one with more is refused with the code `ErrorCode::TooManySelections`. How a
   field is resolved is worked out for each place it is asked for in, so 16 KB of
-  fragments took 118 MiB. `limit_selections` of the schema builders changes it.
+  fragments took 118 MiB. `limit_selections` of the schema builders changes it, and
+  `ValidationResult::selections` is the number.
 - The lists `fields`, `interfaces`, `possibleTypes` and `inputFields` of an
   introspection query are at most 2 deep in each other. They lead from a type back
   to itself: 110 bytes were answered with 8 MB for an interface of 500 types, and

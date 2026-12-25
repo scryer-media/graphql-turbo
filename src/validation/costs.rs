@@ -145,6 +145,7 @@ pub(super) fn calculate<'a>(
             cache_control: walk.cache_control,
             complexity: measure.complexity,
             depth: measure.depth,
+            selections: measure.selections,
         },
         computed: walk.computed,
         errors: walk.errors,

@@ -15,6 +15,8 @@ use crate::{
 /// Counts for one request, or for all requests of a batch together.
 #[derive(Debug, Default)]
 pub(crate) struct Spent {
+    /// The selections of the operations.
+    selections: AtomicUsize,
     /// The errors of fields.
     errors: AtomicUsize,
     /// The input values that were read, see [`Values`].
@@ -24,6 +26,20 @@ pub(crate) struct Spent {
 }
 
 impl Spent {
+    /// Counts the selections of a request of a batch, which keeps the limit itself.
+    pub(crate) fn add_selections(&self, count: usize, limit: usize) -> ServerResult<()> {
+        let before = self.selections.fetch_add(count, Ordering::Relaxed);
+        if before.saturating_add(count) <= limit {
+            return Ok(());
+        }
+        Err(ServerError::coded(
+            ErrorCode::TooManySelections,
+            format!("The requests of the batch have more than `{limit}` selections with their fragments written out"),
+            None,
+        )
+        .with_limit(limit, None))
+    }
+
     /// Notes what a request has itself, for each of the steps that reads it: the
     /// check of the variables, the validation, and the fields. To read it once takes
     /// no more than the request.

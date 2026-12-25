@@ -303,7 +303,8 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     ///
     /// A fragment counts each time it is spread, so a short query can have a lot
     /// of them. One with more is refused with the code
-    /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections).
+    /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections). The
+    /// requests of a batch count together.
     #[must_use]
     pub fn limit_selections(mut self, max_selections: usize) -> Self {
         self.parts.checks.limits.selections = max_selections;
@@ -1390,12 +1391,15 @@ pub(crate) fn prepare_request<'a>(
             }
             result.map(|checked| checked.costs)
         };
-        let cache_control = if extensions.is_empty() {
+        let costs = if extensions.is_empty() {
             call(validate)
         } else {
             extensions.validation(validate).await
-        }?
-        .cache_control;
+        }?;
+        if let Some(batch) = &request.batch {
+            batch.add_selections(costs.selections, checks.limits.selections)?;
+        }
+        let cache_control = costs.cache_control;
         let mut keep = None;
         let known = if known.is_none()
             && let Some(documents) = documents

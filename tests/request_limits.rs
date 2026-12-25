@@ -337,3 +337,25 @@ async fn objects_without_their_fields_count_too() {
     assert_eq!(response.data, value!({ "items": 900 }));
     assert_too_many_values(&schema.execute(variable(2000)).await, 100_000);
 }
+
+#[tokio::test]
+async fn the_requests_of_a_batch_have_so_many_selections_only() {
+    // The second time the costs are known.
+    let schema = build()
+        .limit_selections(5)
+        .document_cache(Default::default())
+        .finish()
+        .unwrap();
+    for _ in 0..2 {
+        let batch = (0..3).map(|_| Request::new("{ item { id } }")).collect();
+        let batch = BatchRequest::Batch(batch);
+        let BatchResponse::Batch(responses) = schema.execute_batch(batch).await else {
+            panic!("one response");
+        };
+        let mut responses = responses.into_iter();
+        assert_eq!(responses.next().unwrap().errors, []);
+        assert_eq!(responses.next().unwrap().errors, []);
+        let refused = refusal(responses.next().unwrap());
+        assert_eq!(refused, (ErrorCode::TooManySelections, 5));
+    }
+}

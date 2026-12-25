@@ -37,6 +37,9 @@ pub struct ValidationResult {
 
     /// Query depth
     pub depth: usize,
+
+    /// How many selections the operation has with its fragments written out
+    pub selections: usize,
 }
 
 /// Validation mode

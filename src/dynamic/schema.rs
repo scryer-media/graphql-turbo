@@ -187,7 +187,8 @@ impl SchemaBuilder {
     ///
     /// A fragment counts each time it is spread, so a short query can have a lot
     /// of them. One with more is refused with the code
-    /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections).
+    /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections). The
+    /// requests of a batch count together.
     #[must_use]
     pub fn limit_selections(mut self, max_selections: usize) -> Self {
         self.checks.limits.selections = max_selections;
