@@ -342,3 +342,66 @@ type IntEdge {
         }})
     );
 }
+
+/// What the types are called and what is said about them can be set, and the
+/// schema has nothing but what the Relay specification asks for.
+#[tokio::test]
+pub async fn test_connection_descriptions() {
+    struct Page;
+
+    impl ConnectionNameType for Page {
+        fn type_name<T: OutputType>() -> String {
+            format!("{}Page", T::type_name())
+        }
+
+        fn description<T: OutputType>() -> Option<std::borrow::Cow<'static, str>> {
+            Some(format!("A page of {}s.", T::type_name()).into())
+        }
+    }
+
+    impl EdgeNameType for Page {
+        fn type_name<T: OutputType>() -> String {
+            format!("{}PageEdge", T::type_name())
+        }
+
+        fn description<T: OutputType>() -> Option<std::borrow::Cow<'static, str>> {
+            None
+        }
+    }
+
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn page(
+            &self,
+        ) -> Connection<i32, bool, EmptyFields, EmptyFields, Page, Page, DisableNodesField>
+        {
+            Connection::new(false, false)
+        }
+
+        async fn default(&self) -> Connection<i32, i32> {
+            Connection::new(false, false)
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let sdl = schema.sdl();
+    for part in [
+        "\"\"\"\nA page of Booleans.\n\"\"\"\ntype BooleanPage {",
+        "}\n\ntype BooleanPageEdge {",
+        "\"\"\"\nOne page of a list.\n\"\"\"\ntype IntConnection {",
+        "\"\"\"\nAn edge in a connection.\n\"\"\"\ntype IntEdge {",
+        "\"\"\"\nInformation about pagination in a connection\n\"\"\"\ntype PageInfo {",
+    ] {
+        assert!(sdl.contains(part), "{part}\nis not in\n{sdl}");
+    }
+    let query = r#"{ __type(name: "BooleanPage") { description fields { name } } }"#;
+    assert_eq!(
+        schema.execute(query).await.into_result().unwrap().data,
+        value!({ "__type": {
+            "description": "A page of Booleans.",
+            "fields": [{ "name": "pageInfo" }, { "name": "edges" }],
+        } })
+    );
+}

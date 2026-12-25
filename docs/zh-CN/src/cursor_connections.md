@@ -45,3 +45,36 @@ impl Query {
 }
 
 ```
+
+## 名称、描述和字段
+
+连接有规范要求的字段 `pageInfo` 和 `edges`，以及规范没有要求的 `nodes`。`DisableNodesField` 去掉 `nodes`。trait `ConnectionNameType` 和 `EdgeNameType` 设置这两个类型的名称和描述。用类型别名可以把这些放在一处：
+
+```rust
+# extern crate graphql_turbo;
+# use std::borrow::Cow;
+use graphql_turbo::*;
+use graphql_turbo::types::connection::*;
+
+struct Page;
+
+impl ConnectionNameType for Page {
+    fn type_name<T: OutputType>() -> String { format!("{}Page", T::type_name()) }
+
+    fn description<T: OutputType>() -> Option<Cow<'static, str>> {
+        Some(format!("A page of {}s.", T::type_name()).into())
+    }
+}
+
+type PageOf<T> = Connection<usize, T, EmptyFields, EmptyFields, Page, DefaultEdgeName, DisableNodesField>;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn numbers(&self) -> PageOf<i32> { Connection::new(false, false) }
+}
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# assert!(schema.sdl().contains("A page of Ints."));
+# assert!(!schema.sdl().contains("nodes"));
+```

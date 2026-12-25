@@ -1457,6 +1457,8 @@ let first = connection.edges.first().map(|edge| edge.cursor.0);
 assert_eq!(first, Some(5));
 ```
 
+连接的类型现在有描述，导出的 SDL 会因此变化。`ConnectionNameType::description` 和 `EdgeNameType::description` 可以[设置或去掉它](cursor_connections.md#名称描述和字段)。
+
 `CursorType::write_cursor` 是新增的，可以不实现。它把文本直接写入响应，不必为每条边创建 `String`。
 
 ### 映射

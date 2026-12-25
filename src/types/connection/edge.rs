@@ -111,6 +111,7 @@ where
         create_type_info(
             registry,
             <Self as TypeName>::type_name(),
+            Name::description::<Node>,
             std::any::type_name::<Self>(),
             Node::TYPE_REF,
             EdgeFields::create_type_info,
@@ -121,6 +122,7 @@ where
 fn create_type_info(
     registry: &mut Registry,
     name: crate::registry::Text,
+    description: fn() -> Option<Cow<'static, str>>,
     rust_typename: &'static str,
     node: TypeRef,
     additional_fields: fn(&mut Registry) -> crate::registry::Text,
@@ -136,7 +138,7 @@ fn create_type_info(
         add_field(&mut fields, "cursor", cursor).description =
             Some("A cursor for use in pagination".into());
         ObjectBuilder::new(name.clone(), fields)
-            .description(Some("An edge in a connection.".into()))
+            .description(description().map(Into::into))
             .shareable(true)
             .rust_typename(rust_typename)
             .build()

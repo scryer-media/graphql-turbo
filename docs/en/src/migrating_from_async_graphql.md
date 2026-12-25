@@ -1457,6 +1457,8 @@ let first = connection.edges.first().map(|edge| edge.cursor.0);
 assert_eq!(first, Some(5));
 ```
 
+The type of a connection has a description now, which changes the exported SDL. `ConnectionNameType::description` and `EdgeNameType::description` [set or remove it](cursor_connections.md#names-descriptions-and-fields).
+
 `CursorType::write_cursor` is new and optional. It writes the text into the response, without a `String` for each edge.
 
 ### Maps

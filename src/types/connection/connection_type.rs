@@ -239,6 +239,7 @@ where
         create_type_info(
             registry,
             <Self as TypeName>::type_name(),
+            Name::description::<Node>,
             std::any::type_name::<Self>(),
             Edge::<Cursor, Node, EdgeFields, EdgeName>::TYPE_REF,
             if NodesField::NODES {
@@ -254,6 +255,7 @@ where
 fn create_type_info(
     registry: &mut Registry,
     name: crate::registry::Text,
+    description: fn() -> Option<Cow<'static, str>>,
     rust_typename: &'static str,
     edge: TypeRef,
     node: Option<TypeRef>,
@@ -288,6 +290,7 @@ fn create_type_info(
         }
         fields.extend(registry.merged_fields(&[additional_fields]).0);
         ObjectBuilder::new(name.clone(), fields)
+            .description(description().map(Into::into))
             .shareable(true)
             .rust_typename(rust_typename)
             .build()

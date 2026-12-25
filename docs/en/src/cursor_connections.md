@@ -43,3 +43,36 @@ impl Query {
 }
 
 ```
+
+## Names, descriptions and fields
+
+A connection has the fields `pageInfo` and `edges`, which the specification asks for, and `nodes`, which it does not. `DisableNodesField` leaves `nodes` out. The traits `ConnectionNameType` and `EdgeNameType` set the names and the descriptions of the two types. A type alias keeps this in one place:
+
+```rust
+# extern crate graphql_turbo;
+# use std::borrow::Cow;
+use graphql_turbo::*;
+use graphql_turbo::types::connection::*;
+
+struct Page;
+
+impl ConnectionNameType for Page {
+    fn type_name<T: OutputType>() -> String { format!("{}Page", T::type_name()) }
+
+    fn description<T: OutputType>() -> Option<Cow<'static, str>> {
+        Some(format!("A page of {}s.", T::type_name()).into())
+    }
+}
+
+type PageOf<T> = Connection<usize, T, EmptyFields, EmptyFields, Page, DefaultEdgeName, DisableNodesField>;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn numbers(&self) -> PageOf<i32> { Connection::new(false, false) }
+}
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# assert!(schema.sdl().contains("A page of Ints."));
+# assert!(!schema.sdl().contains("nodes"));
+```

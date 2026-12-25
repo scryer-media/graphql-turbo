@@ -779,6 +779,9 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- The type of a `Connection` has a description, "One page of a list."
+  `ConnectionNameType::description` and `EdgeNameType::description` set those of
+  the connection and the edge, or leave them out.
 - Look-ahead can ask about one type. `Lookahead::for_type("Movie")`,
   `Lookahead::on::<Movie>()` and `SelectionField::for_type` leave out the
   selections in fragments on other types. Without a type a field that is selected
