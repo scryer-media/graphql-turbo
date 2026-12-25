@@ -228,24 +228,24 @@ async fn a_variable_is_not_read_without_an_end() {
         let items = "{numbers: $n}".repeat(uses);
         Request::new(format!("query($n: [Int!]) {{ count(numbers: [{items}]) }}"))
     };
-    // 20 KB for 6,000,000 numbers, and those of the request.
-    let response = schema.execute(query(1000).variables(numbers(6000))).await;
-    assert_too_many_values(&response, 2_000_000);
+    // 40 KB for 12,000,000 numbers, and those of the request.
+    let response = schema.execute(query(2000).variables(numbers(6000))).await;
+    assert_too_many_values(&response, 10_000_000);
     let response = schema.execute(query(300).variables(numbers(6000))).await;
     assert_eq!(response.data, value!({ "count": 1_800_000 }));
 
     // The same as defaults, and in fields of their own.
     let default = vec!["1"; 6000].join(" ");
-    let fields = (0..1000).map(|n| format!("a{n}: length(text: $t) "));
+    let fields = (0..2000).map(|n| format!("a{n}: length(text: $t) "));
     let text = Variables::from_value(value!({ "t": ("a".repeat(400_000)) }));
     let request = Request::new(format!(
         "query($t: String!) {{ {} }}",
         fields.collect::<String>()
     ));
-    assert_too_many_values(&schema.execute(request.variables(text)).await, 2_000_000);
-    let items = "{numbers: $n}".repeat(1000);
+    assert_too_many_values(&schema.execute(request.variables(text)).await, 10_000_000);
+    let items = "{numbers: $n}".repeat(2000);
     let query = format!("query($n: [Int!] = [{default}]) {{ count(numbers: [{items}]) }}");
-    assert_too_many_values(&schema.execute(query).await, 2_000_000);
+    assert_too_many_values(&schema.execute(query).await, 10_000_000);
 }
 
 #[tokio::test]

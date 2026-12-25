@@ -34,8 +34,9 @@ const MAX_EXECUTION_ERRORS: usize = 100_000;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 
 /// How many input values a request reads at most without its own, unless the schema
-/// says otherwise. One takes up to about 80 bytes while a field runs.
-const MAX_INPUT_VALUES: usize = 2_000_000;
+/// says otherwise. One takes up to 64 bytes while a field runs, and 4 in a list of
+/// `i32`. A list of 1,000 ids to filter by for each of 10,000 objects is as many.
+const MAX_INPUT_VALUES: usize = 10_000_000;
 
 /// The limits of a schema.
 #[derive(Copy, Clone, Debug)]

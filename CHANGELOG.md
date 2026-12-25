@@ -1073,7 +1073,7 @@ follows the specification now:
   The operation ends with one more in the same way, the response has a few of the
   errors and the code `ErrorCode::TooManyExecutionErrors`, and
   `limit_execution_errors` changes the number.
-- The fields of a request read at most 2,000,000 input values more than it has
+- The fields of a request read at most 10,000,000 input values more than it has
   itself, and so do the requests of a batch together. A variable is copied wherever
   it is used: 65 KB with one list in 4,000 places took 4.7 GB. A field that needs
   more has an error with the code `ErrorCode::TooManyInputValues`, and

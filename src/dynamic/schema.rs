@@ -228,7 +228,7 @@ impl SchemaBuilder {
         self
     }
 
-    /// Set how many input values a request may read. (default: 2,000,000)
+    /// Set how many input values a request may read. (default: 10,000,000)
     ///
     /// The value of a variable is read wherever the variable is used, and each
     /// argument for each object whose field has it, so a request can read a lot more
