@@ -1,6 +1,6 @@
 //! What waits, in every order it can come back: nothing may end up in the
 //! wrong place, and nothing may start later than it could.
-#![cfg(all(feature = "dataloader", feature = "tokio"))]
+#![cfg(all(feature = "resolvers", feature = "dataloader", feature = "tokio"))]
 
 use std::{
     collections::HashMap,

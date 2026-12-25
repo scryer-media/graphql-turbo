@@ -1,6 +1,8 @@
 //! What a schema keeps of the queries it has seen, for queries that are made to
 //! take a lot. On its own, since it counts every allocation of the process.
 
+#![cfg(feature = "resolvers")]
+
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     sync::atomic::{AtomicUsize, Ordering},

@@ -560,6 +560,10 @@ pub trait Loader<K: Send + Sync + Hash + Eq + Clone + 'static>: Send + Sync + 's
 
     /// Load the data set specified by the `keys`. Each is there once, in the
     /// order they were first asked for.
+    ///
+    /// The compiler copies an `async fn load` into each crate that loads with it. To
+    /// compile it once, return the future of a `pub async fn` that is not in an
+    /// `impl`.
     fn load(
         &self,
         keys: &[K],

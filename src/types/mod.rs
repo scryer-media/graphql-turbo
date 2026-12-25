@@ -23,6 +23,8 @@ mod short_text;
 #[cfg(feature = "string_number")]
 mod string_number;
 mod upload;
+#[cfg(feature = "tempfile")]
+mod upload_io;
 mod uuid;
 
 mod external;
@@ -54,8 +56,10 @@ pub(crate) use short_text::ShortText;
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
 #[cfg(feature = "tempfile")]
-pub(crate) use upload::FILE_BUFFER;
-#[cfg(feature = "tempfile")]
 pub use upload::UploadFile;
 pub use upload::{Upload, UploadError, UploadValue};
+#[cfg(all(test, feature = "tempfile"))]
+pub(crate) use upload_io::FILE_BUFFER;
+#[cfg(all(feature = "resolvers", feature = "tempfile"))]
+pub(crate) use upload_io::FileWriter;
 pub use uuid::{Uuid, UuidError};

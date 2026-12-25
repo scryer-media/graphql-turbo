@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::*;
 
 /// No type and no field says anything about caches unless its name does.

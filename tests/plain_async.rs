@@ -1,6 +1,8 @@
 //! Resolvers that are `async fn`s and never wait. They are called like plain
 //! functions, and nothing may be different because of it.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

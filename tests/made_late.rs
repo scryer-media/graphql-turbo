@@ -1,6 +1,8 @@
 //! Values that are only made when they are written. Nobody who asks can tell
 //! them from values that were there before.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

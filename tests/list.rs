@@ -1,3 +1,4 @@
+#![cfg(feature = "resolvers")]
 #![allow(clippy::uninlined_format_args)]
 
 use std::{

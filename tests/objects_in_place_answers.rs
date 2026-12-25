@@ -1,3 +1,4 @@
+#![cfg(feature = "resolvers")]
 //! An object that is written in place gives the same answer as one that has to be
 //! waited for: the same data, and the same errors in the same order.
 

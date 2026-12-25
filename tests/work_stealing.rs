@@ -1,6 +1,8 @@
 //! Requests with resolvers that wait, on a runtime that moves tasks between its
 //! threads: what one thread began, another one goes on with, and drops.
 
+#![cfg(feature = "resolvers")]
+
 use graphql_turbo::*;
 
 struct Item(usize);

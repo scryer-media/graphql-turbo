@@ -1,6 +1,8 @@
 //! A value that a scalar refuses is an error of the request, whether it is that of
 //! a variable or written in the query, and nothing is executed.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use graphql_turbo::*;

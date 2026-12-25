@@ -1,6 +1,8 @@
 //! An error in a field, or in an item of a list, makes `null` the nearest place
 //! around it that may be `null`, and nothing else.
 
+#![cfg(feature = "resolvers")]
+
 use std::sync::Arc;
 
 use futures_util::{StreamExt, future::BoxFuture, stream};

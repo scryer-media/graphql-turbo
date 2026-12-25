@@ -1,7 +1,7 @@
 use std::fmt::{self, Display, Formatter};
 
 use graphql_turbo_value::Name;
-use serde::{Serialize, Serializer};
+use serde_core::{Serialize, Serializer};
 
 use crate::{Pos, types::OperationType};
 

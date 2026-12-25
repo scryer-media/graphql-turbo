@@ -9,6 +9,10 @@ use crate::{Context, Result};
 /// returned, otherwise an error is returned.
 pub trait Guard {
     /// Check whether the guard will allow access to the field.
+    ///
+    /// The compiler copies an `async fn check` into each crate with a field that
+    /// has the guard. To compile it once, return the future of a `pub async fn` that
+    /// is not in an `impl`.
     fn check(&self, ctx: &Context<'_>) -> impl Future<Output = Result<()>> + Send;
 }
 

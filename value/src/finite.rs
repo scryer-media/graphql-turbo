@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Display};
 
-use serde::{
+use serde_core::{
     Serialize,
     ser::{
         self, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple,

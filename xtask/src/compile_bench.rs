@@ -23,8 +23,8 @@ cargo xtask compile-bench [--server | --schema-only] [--runs <n>] [--keep] [--js
     the debug profile, and prints what that cost.
     --server       also builds an HTTP and WebSocket server for the schema. The
                    numbers cannot be compared with those of a run without it
-    --schema-only  builds only what writes the schema to a file, with the feature
-                   of this name
+    --schema-only  builds only what writes the schema to a file, without the
+                   feature `resolvers`
     --runs <n>     builds n times and prints the best of each measure
     --keep         leaves the build in target/compile-bench
     --json <file>  also writes the measures to a file, for `compare`
@@ -163,7 +163,7 @@ impl Consumer {
         match self {
             Self::Schema => &[],
             Self::Server => &["--features", "server"],
-            Self::SchemaOnly => &["--features", "graphql-turbo/schema-only"],
+            Self::SchemaOnly => &["--no-default-features"],
         }
     }
 
@@ -291,7 +291,8 @@ fn report_options(args: &[&str], top: usize) -> Option<ReportOptions> {
     Some(options)
 }
 
-/// Whether the consumer compiles, for `cargo xtask ci`.
+/// Whether the consumer compiles, and has the same schema without resolvers, for
+/// `cargo xtask ci`.
 pub fn check() -> bool {
     let root = root();
     let result = lock(&root).and_then(|manifest| {
@@ -300,12 +301,36 @@ pub fn check() -> bool {
             .args(["--locked", "--target-dir"])
             .arg(root.join(IR_SCRATCH))
             .args(Consumer::Server.features());
-        run(check)
+        run(check)?;
+        let full = sdl(Consumer::Schema, &root, &manifest)?;
+        if full == sdl(Consumer::SchemaOnly, &root, &manifest)? {
+            Ok(())
+        } else {
+            Err("a build without `resolvers` changes the SDL of the consumer".into())
+        }
     });
     if let Err(problem) = &result {
         eprintln!("compile-bench: {problem}");
     }
     result.is_ok()
+}
+
+/// The schema that a build of the consumer writes.
+fn sdl(consumer: Consumer, root: &Path, manifest: &Path) -> Step<Vec<u8>> {
+    let mut example = cargo("run", manifest);
+    example
+        .args(["--locked", "--example", "sdl", "--target-dir"])
+        .arg(root.join(IR_SCRATCH))
+        .args(consumer.features())
+        .stderr(Stdio::inherit());
+    let output = example
+        .output()
+        .map_err(|error| format!("{example:?}: {error}"))?;
+    if output.status.success() && !output.stdout.is_empty() {
+        Ok(output.stdout)
+    } else {
+        Err("the consumer wrote no schema".into())
+    }
 }
 
 fn root() -> PathBuf {

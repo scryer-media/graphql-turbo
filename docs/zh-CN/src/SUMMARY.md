@@ -38,3 +38,4 @@
     - [优化查询（解决 N+1 问题）](dataloader.md)
     - [自定义指令](custom_directive.md)
     - [Apollo Federation 集成](apollo_federation.md)
+    - [编译时间](compile_time.md)

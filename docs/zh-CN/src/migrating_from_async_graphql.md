@@ -58,11 +58,13 @@ axum = "0.8"
 | 特性 `bson`、`cbor`、`hashbrown` 和 `smol_str` | [自定义标量](custom_scalars.md) |
 | 主包中的扩展 `OpenTelemetry` | `graphql-turbo-extras` 中的同名扩展，需要其特性 `opentelemetry` |
 | 特性 `custom-error-conversion` | trait `ErrorExtensions` |
-| 特性 `tokio-sync`、`tokio-timer` 和 `unblock` | 定时器使用 `tokio`；`tempfile` 已包含 `unblock` |
+| 特性 `tokio-sync`、`tokio-timer` 和 `unblock` | 定时器使用 `tokio`；`tempfile` 使用 tokio 的线程 |
 
 ### 特性
 
-默认只启用 `serde_json`。async-graphql 的默认特性还包括 `dynamic-schema`、`graphiql` 和 `tempfile`。
+**如果写了 `default-features = false`，请写明 `resolvers`。**这是一个新的默认特性，没有它，宏不会编译你的 resolver。这样的构建用于[把 Schema 写入文件](compile_time.md)的程序：它可以编译，但对其他所有请求都返回错误码 `SCHEMA_ONLY`。axum 和 actix-web 的集成会启用它。
+
+默认只启用 `resolvers` 和 `serde_json`。async-graphql 的默认特性还包括 `dynamic-schema`、`graphiql` 和 `tempfile`。
 
 | 你使用了 | 现在 |
 | --- | --- |
@@ -78,20 +80,21 @@ axum = "0.8"
 
 | 特性 | 作用 |
 | --- | --- |
+| `resolvers` | 编译 resolver 以及执行请求所需的其他代码。默认启用 |
 | `serde_json` | 用 serde_json 读写 JSON，并提供与其类型之间的转换。默认启用 |
 | `sonic-rs` | 用 sonic-rs 读写 JSON，即使同时启用了 `serde_json` |
 | `hash-rapidhash` | 库内部的哈希表使用 rapidhash 代替 foldhash |
 | `hash-siphash` | 使用标准库的哈希算法，即使同时启用了 `hash-rapidhash` |
 
-`serde_json` 和 `sonic-rs` 必须启用其中一个，所以写 `default-features = false` 时要写明一个：
+`serde_json` 和 `sonic-rs` 必须启用其中一个，所以写 `default-features = false` 时要写明一个，并写明 `resolvers`：
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["sonic-rs", "tempfile"] }
+graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs", "tempfile"] }
 graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs", "ws"] }
 ```
 
-`graphql-turbo-extras` 和两个集成也有这两个特性。
+`graphql-turbo-extras` 和两个集成也有这两个 JSON 特性。
 
 ## 编译错误
 
@@ -991,6 +994,7 @@ fn schema_is_valid() {
 ## 检查清单
 
 - [ ] 依赖已改名或设置了别名，构建中没有 crate 仍依赖 `async-graphql`。
+- [ ] 写了 `default-features = false` 的地方都启用了 `resolvers`。
 - [ ] 接受上传时启用了 `multipart` 或 `tempfile`，提供订阅时启用了 `ws`。
 - [ ] 构建没有错误，并在测试中构建了模式。
 - [ ] 模式中的每个 `i64`、`u64`、`usize`、`isize` 和 `u32` 都在 32 位范围内，或是 `Long` 这样的标量，或设置了 `int_width`。

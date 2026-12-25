@@ -1,3 +1,5 @@
+#![cfg(feature = "resolvers")]
+
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},

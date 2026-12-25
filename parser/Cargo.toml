@@ -14,7 +14,12 @@ version = "8.0.0"
 [dependencies]
 graphql-turbo-value.workspace = true
 indexmap.workspace = true
-serde.workspace = true
+serde = { workspace = true, optional = true }
+serde_core.workspace = true
+
+[features]
+# Serialize and deserialize the types of a parsed query.
+serde = ["dep:serde"]
 
 [dev-dependencies]
 serde_json.workspace = true

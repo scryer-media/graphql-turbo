@@ -1,4 +1,4 @@
-#![cfg(feature = "chrono")]
+#![cfg(all(feature = "resolvers", feature = "chrono"))]
 #![allow(clippy::uninlined_format_args)]
 #![allow(clippy::diverging_sub_expression)]
 

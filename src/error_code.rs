@@ -194,7 +194,7 @@ error_codes! {
     /// What the request says about its persisted query is malformed, or of a
     /// version that the server does not know.
     PersistedQueryInvalid = "PERSISTED_QUERY_INVALID",
-    /// The server was built with the feature `schema-only`, so it only answers
+    /// The server was built without the feature `resolvers`, so it only answers
     /// questions about its schema.
     SchemaOnly = "SCHEMA_ONLY",
 }

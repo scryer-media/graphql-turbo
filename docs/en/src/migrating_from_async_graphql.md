@@ -58,11 +58,13 @@ From 7.x, these are gone as well. The release candidates of 8.0.0 had already re
 | The features `bson`, `cbor`, `hashbrown` and `smol_str` | A [custom scalar](custom_scalars.md) |
 | The extension `OpenTelemetry` of the main crate | The one of `graphql-turbo-extras`, with its feature `opentelemetry` |
 | The feature `custom-error-conversion` | The trait `ErrorExtensions` |
-| The features `tokio-sync`, `tokio-timer` and `unblock` | `tokio` for the timer; `tempfile` includes `unblock` |
+| The features `tokio-sync`, `tokio-timer` and `unblock` | `tokio` for the timer; `tempfile` uses the threads of tokio |
 
 ### Features
 
-Only `serde_json` is on by default. async-graphql also had `dynamic-schema`, `graphiql` and `tempfile` in its defaults.
+**If you write `default-features = false`, name `resolvers`.** It is new and a default, and without it the macros do not compile your resolvers. Such a build is for a program that [writes the schema to a file](compile_time.md#a-program-that-exports-the-schema): it compiles, and answers every other request with the code `SCHEMA_ONLY`. The integrations with axum and actix-web turn it on.
+
+Only `resolvers` and `serde_json` are on by default. async-graphql also had `dynamic-schema`, `graphiql` and `tempfile` in its defaults.
 
 | You used | Now |
 | --- | --- |
@@ -78,20 +80,21 @@ These are new:
 
 | Feature | What it does |
 | --- | --- |
+| `resolvers` | Compiles the resolvers, and all else that executes a request. A default |
 | `serde_json` | Reads and writes JSON with serde_json, and converts from and to its types. A default |
 | `sonic-rs` | Reads and writes JSON with sonic-rs, also if `serde_json` is on |
 | `hash-rapidhash` | Hashes with rapidhash in the tables of the library, in place of foldhash |
 | `hash-siphash` | Hashes with the hasher of the standard library, also if `hash-rapidhash` is on |
 
-One of `serde_json` and `sonic-rs` has to be on, so name one if you write `default-features = false`:
+One of `serde_json` and `sonic-rs` has to be on, so name one, and `resolvers`, if you write `default-features = false`:
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", default-features = false, features = ["sonic-rs", "tempfile"] }
+graphql-turbo = { version = "8.0.0", default-features = false, features = ["resolvers", "sonic-rs", "tempfile"] }
 graphql-turbo-axum = { version = "8.0.0", default-features = false, features = ["sonic-rs", "ws"] }
 ```
 
-`graphql-turbo-extras` and both integrations have the same two features.
+`graphql-turbo-extras` and both integrations have the same two features for JSON.
 
 ## Compile errors
 
@@ -991,6 +994,7 @@ In a federated graph, `_entities` answers for each representation on its own: on
 ## Checklist
 
 - [ ] The dependencies are renamed, or have an alias, and no crate of the build still depends on `async-graphql`.
+- [ ] `resolvers` is on wherever `default-features = false` is written.
 - [ ] `multipart` or `tempfile` is on if you take uploads, and `ws` if you serve subscriptions.
 - [ ] The build has no errors, and the schema is built in a test.
 - [ ] Each `i64`, `u64`, `usize`, `isize` and `u32` in the schema fits into 32 bits, is a scalar such as `Long`, or `int_width` is set.

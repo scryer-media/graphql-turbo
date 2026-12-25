@@ -1,14 +1,15 @@
 use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::Error;
 
 use crate::{
+    Mode,
     args::{self, NewTypeName, RenameTarget},
-    utils::{GeneratorResult, description, get_crate_path, texts, visible_fn},
+    utils::{GeneratorResult, description, get_crate_path, some_text, texts, visible_fn},
 };
 
-pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
+pub fn generate(newtype_args: &args::NewType, mode: Mode) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&newtype_args.crate_path, newtype_args.internal);
     let ident = &newtype_args.ident;
     let (impl_generics, ty_generics, where_clause) = newtype_args.generics.split_for_impl();
@@ -56,7 +57,9 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
     };
     let create_type_info = if let Some(name) = &gql_typename {
         let specified_by_url = match &newtype_args.specified_by_url {
-            Some(specified_by_url) => quote! { ::std::option::Option::Some(#specified_by_url) },
+            Some(specified_by_url) => {
+                quote! { ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#specified_by_url)) }
+            }
             None => quote! { ::std::option::Option::None },
         };
 
@@ -77,6 +80,91 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
     } else {
         quote! { <#inner_ty as #crate_name::InputType>::create_type_info(registry) }
     };
+
+    if mode == Mode::SchemaOnly {
+        let create_type_info = match &gql_typename {
+            Some(name) => {
+                let specified_by_url = some_text(
+                    newtype_args
+                        .specified_by_url
+                        .as_ref()
+                        .map(|url| url as &dyn ToTokens),
+                );
+                quote! {
+                    registry.create_input_type::<#ident, _>(#crate_name::registry::MetaTypeId::Scalar, |_| {
+                        #crate_name::registry::MetaType::scalar(
+                            ::std::borrow::Cow::Borrowed(#name),
+                            #desc,
+                            #visible,
+                            #inaccessible,
+                            ::std::vec![ #(#tags),* ],
+                            #specified_by_url,
+                            ::std::vec::Vec::new(),
+                            ::std::vec::Vec::new(),
+                            ::std::any::type_name::<#ident>(),
+                        )
+                    })
+                }
+            }
+            None => create_type_info,
+        };
+        // A default may be written as what is inside, and is shown in the schema.
+        return Ok(quote! {
+            #[allow(clippy::all, clippy::pedantic)]
+            impl #impl_generics #crate_name::ScalarType for #ident #ty_generics #where_clause {
+                fn parse(_: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
+                    #crate_name::resolver_utils::schema_only_input()
+                }
+
+                #[inline]
+                fn to_value(&self) -> #crate_name::Value {
+                    <#inner_ty as #crate_name::ScalarType>::to_value(&self.0)
+                }
+
+                #[inline]
+                fn try_to_value(&self, name: ::std::option::Option<&::std::primitive::str>) -> #crate_name::Result<#crate_name::Value> {
+                    #outermost
+                    <#inner_ty as #crate_name::ScalarType>::try_to_value(&self.0, name)
+                }
+            }
+
+            impl #impl_generics ::std::convert::From<#inner_ty> for #ident #ty_generics #where_clause {
+                fn from(value: #inner_ty) -> Self {
+                    Self(value)
+                }
+            }
+
+            #[allow(clippy::all, clippy::pedantic)]
+            impl #impl_generics #crate_name::InputType for #ident #ty_generics #where_clause {
+                type RawValueType = <#inner_ty as #crate_name::InputType>::RawValueType;
+
+                fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+                    #type_name
+                }
+
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    #create_type_info
+                }
+
+                #[inline]
+                fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                    <#ident as #crate_name::ScalarType>::try_to_value(self, ::std::option::Option::None)
+                }
+            }
+
+            impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
+                fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+                    <Self as #crate_name::InputType>::type_name()
+                }
+
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                    <Self as #crate_name::InputType>::create_type_info(registry)
+                }
+            }
+
+            impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {}
+        });
+    }
 
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]

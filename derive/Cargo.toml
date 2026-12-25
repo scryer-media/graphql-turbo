@@ -16,7 +16,8 @@ proc-macro = true
 
 [features]
 # See the feature of the same name of `graphql-turbo`.
-schema-only = []
+default = ["resolvers"]
+resolvers = []
 
 [dependencies]
 graphql-turbo-codegen.workspace = true
