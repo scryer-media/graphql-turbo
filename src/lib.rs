@@ -54,9 +54,10 @@
 //!
 //! ## Crate features
 //!
-//! This crate offers the following features. Only `serde_json` is activated by
-//! default. One of `serde_json` and `sonic-rs` has to be; to build without
-//! `serde_json`, turn the default features off and `sonic-rs` on.
+//! This crate offers the following features. Only `resolvers` and `serde_json` are
+//! activated by default. With `resolvers`, one of `serde_json` and `sonic-rs` has to
+//! be too; to build without `serde_json`, turn the default features off, and
+//! `resolvers` and `sonic-rs` on.
 //!
 //! | feature                        | enables                                                                                                                                                                                       |
 //! |:-------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|

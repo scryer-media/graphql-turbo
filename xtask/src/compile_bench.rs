@@ -1,6 +1,7 @@
 //! `cargo xtask compile-bench`: what a crate with a large schema costs to build
 //! with this library.
 
+mod features;
 mod ir;
 mod json;
 mod profile;
@@ -47,6 +48,12 @@ cargo xtask compile-bench ir-report [--server | --schema-only | --binary] [--top
     --binary       reports on benches/compile-server instead: the last crate of
                    an application, which builds a schema that other crates
                    define, and serves it
+
+cargo xtask compile-bench features [<feature>...]
+    Builds this library and what it depends on from nothing with its default
+    features, and again with each other feature, and prints how many
+    instructions the runs of rustc take. These are the numbers in the README.
+    It runs on macOS, whose /usr/bin/time counts them.
 
 cargo xtask compile-bench generate
     Writes the sources of benches/compile-schema.
@@ -232,6 +239,7 @@ pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["generate"] => generate(),
+        ["features", ref names @ ..] => features::report(names),
         ["ir-report", "--binary", ref rest @ ..] | ["ir-report", ref rest @ .., "--binary"] => {
             match report_options(rest, 40) {
                 Some(options) if options.json.is_none() && options.consumer == Consumer::Schema => {
@@ -694,6 +702,9 @@ const WRAPPER: &str = "XTASK_WRAPS_RUSTC";
 /// Runs the rustc that Cargo names, with the unstable options of a nightly one.
 /// `None` when Cargo did not start this program for that.
 pub fn rustc_wrapper() -> Option<ExitCode> {
+    if let Some(wrapped) = features::rustc_wrapper() {
+        return Some(wrapped);
+    }
     env::var_os(WRAPPER)?;
     let mut args = env::args_os().skip(1);
     let mut rustc = Command::new(args.next()?);
