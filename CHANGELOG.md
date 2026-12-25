@@ -195,8 +195,14 @@ What a crate that implements the traits of the library itself has to change:
   first item that has to wait. It was resolved on its own and then copied, when its
   items are objects with resolvers. The objects of `benches/static_schema.rs` take
   a fifth fewer instructions.
+- An object that a resolver returns is written into the object around it too, when
+  nothing in it can have to wait: its resolvers have no `.await` and no guard, and
+  the same holds for all types of objects in it. Such an object took a future of
+  its own. It takes a quarter of the instructions beside those of its fields.
+- What a resolver returns after it waited is written in place.
 - `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
   returns, also for a value that is kept in a box.
+- `View::value` and `Returned::value` are no longer `const fn`.
 - Strings of less than 16 bytes and numbers of up to three digits are written with
   fewer instructions: a list of 1,000 numbers takes a tenth fewer.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,

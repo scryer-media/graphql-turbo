@@ -499,6 +499,14 @@ impl<'a> Call<'a> {
         }
     }
 
+    /// The future of the resolver, if there is one.
+    pub(super) const fn waiting(&mut self) -> Option<&mut Waiting<'a>> {
+        match &mut self.0 {
+            Called::Later(future) => Some(future),
+            _ => None,
+        }
+    }
+
     /// What there is to wait for.
     pub(super) fn start(self, ctx: &Context<'_>) -> ServerResult<Started<'a>> {
         match self.0 {

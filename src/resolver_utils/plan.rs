@@ -1,4 +1,7 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, AtomicUsize},
+};
 
 use graphql_turbo_value::Key;
 
@@ -7,11 +10,12 @@ use crate::{
     Context, ContextBase, Data, ErrorCode, Name, Positioned, QueryPathNode, QueryPathSegment,
     SchemaEnv, ServerError, ServerResult,
     context::QueryEnv,
-    hash::IndexMap,
+    hash::{IndexMap, IndexSet},
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
         plan::{Plan, PlannedField, Source},
     },
+    registry::{MetaType, MetaTypeName},
     resolver_utils::container::{ContainerType, Found, Located, locate},
 };
 
@@ -41,6 +45,10 @@ impl<'a> WriteScope<'a> {
 
     pub(super) fn add_error(&self, err: ServerError) {
         self.query_env.errors().lock().unwrap().push(err);
+    }
+
+    pub(super) fn retain_errors(&self, keep: impl FnMut(&ServerError) -> bool) {
+        self.query_env.errors().lock().unwrap().retain(keep);
     }
 
     /// The context of a field of the object at `parent`.
@@ -101,9 +109,9 @@ impl<'a> WriteScope<'a> {
             .into_iter()
             .map(|(key, field)| {
                 let mut planned = plan_field(object, Key::new(&key), field);
-                planned.nullable = ty
-                    .and_then(|ty| ty.field_by_name(&planned.field.node.name.node))
-                    .is_some_and(|field| !field.ty.ends_with('!'));
+                let field = ty.and_then(|ty| ty.field_by_name(&planned.field.node.name.node));
+                planned.nullable = field.is_some_and(|field| !field.ty.ends_with('!'));
+                planned.types = field.map_or(0, |field| self.types_in(&field.ty));
                 planned
             })
             .collect();
@@ -115,19 +123,19 @@ impl<'a> WriteScope<'a> {
             .grew(size_of::<Plan>() + size_of_val(fields.as_slice()) + keys);
         let any =
             |wanted: &dyn Fn(&Source) -> bool| fields.iter().any(|field| wanted(&field.source));
-        let quick = any(&|source| matches!(source, Source::Quick(_)));
+        let calls = any(&|source| matches!(source, Source::Quick(_) | Source::Ready(_)));
         Ok(Plan {
             type_name: type_name.into(),
             table: object.table().address(),
-            // Once a resolver was called there is no way back, so nothing that
-            // may have to wait can be beside one.
-            immediate: AtomicBool::new(!any(&|source| match source {
-                Source::Typename | Source::Now(_) | Source::Quick(_) => false,
-                Source::Nested(_) => quick,
-                _ => true,
+            immediate: AtomicBool::new(!any(&|source| {
+                !matches!(
+                    source,
+                    Source::Typename | Source::Now(_) | Source::Nested(_)
+                )
             })),
             batches: any(&|source| matches!(source, Source::Batch(_))),
-            quick,
+            calls,
+            settled: OnceLock::new(),
             size: AtomicUsize::new(0),
             slots: fields
                 .iter()
@@ -207,6 +215,20 @@ impl<'a> WriteScope<'a> {
         Ok(())
     }
 
+    /// How many types of objects there may be in a field of this type.
+    fn types_in(self, ty: &str) -> usize {
+        match self
+            .schema_env
+            .registry
+            .types
+            .get(MetaTypeName::concrete_typename(ty))
+        {
+            Some(MetaType::Object { .. }) => 1,
+            Some(ty) => ty.possible_types().map_or(0, IndexSet::len),
+            None => 0,
+        }
+    }
+
     /// Whether a fragment is about objects of a type: the type itself, an
     /// interface it implements, or a union it is in.
     fn applies(self, condition: Option<&Positioned<TypeCondition>>, type_name: &str) -> bool {
@@ -248,6 +270,7 @@ fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) ->
         table: object.table().address(),
         guard: false,
         nullable: false,
+        types: 0,
         field,
     };
     let field = &planned.field.node;
@@ -273,6 +296,7 @@ fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) ->
         Found::Quick if plain && !place.guard && field.selection_set.node.items.is_empty() => {
             Source::Quick(place.slot)
         }
+        Found::Quick if plain && !place.guard => Source::Ready(place.slot),
         Found::Call | Found::Quick => Source::Call(place.slot),
         Found::Batch if plain => Source::Batch(place.slot),
         Found::Batch => Source::BatchOfOne(place.slot),

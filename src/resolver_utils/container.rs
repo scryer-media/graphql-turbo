@@ -434,7 +434,7 @@ async fn run_field<'a>(
         (Source::Now(slot) | Source::Nested(slot) | Source::Held(slot), Some(part)) => {
             run_slot(part, Found::Held, slot, planned.guard, ctx, ty).await
         }
-        (Source::Quick(slot) | Source::Call(slot), Some(part)) => {
+        (Source::Quick(slot) | Source::Ready(slot) | Source::Call(slot), Some(part)) => {
             run_slot(part, Found::Call, slot, planned.guard, ctx, ty).await
         }
         (Source::Batch(slot) | Source::BatchOfOne(slot), Some(part)) => {

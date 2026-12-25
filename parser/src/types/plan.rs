@@ -36,8 +36,9 @@ pub struct Plan {
     pub table: usize,
     /// What to write, in order.
     pub fields: Vec<PlannedField>,
-    /// Whether every field may be written without waiting. Turns false for good
-    /// when one could not be, since the next object is likely the same.
+    /// Whether every field may be written without waiting, and without calling a
+    /// resolver. Turns false for good when one could not be, since the next
+    /// object is likely the same.
     pub immediate: AtomicBool,
     /// How many bytes to make room for: about what the last objects took.
     pub size: AtomicUsize,
@@ -47,8 +48,10 @@ pub struct Plan {
     pub plain: usize,
     /// Whether one of the fields is a [`Source::Batch`].
     pub batches: bool,
-    /// Whether one of the fields is a [`Source::Quick`].
-    pub quick: bool,
+    /// Whether one of the fields is a [`Source::Quick`] or a [`Source::Ready`].
+    pub calls: bool,
+    /// See [`Plan::settled`].
+    pub settled: OnceLock<bool>,
     /// Whether an object inside one of these had to wait. Turns true for good
     /// when one had to, since the next one is likely the same.
     pub nested_waits: AtomicBool,
@@ -76,14 +79,73 @@ pub struct PlannedField {
     /// Whether the field may be `null`: then it is when there is an error in
     /// it, and otherwise the object it is in fails with it.
     pub nullable: bool,
+    /// How many types of objects there may be in it: those that the type it has
+    /// in the schema stands for. Zero if there is no telling.
+    pub types: usize,
+}
+
+impl Plan {
+    /// Whether nothing in such an object has to wait, whatever its resolvers
+    /// return. `None` as long as some type that may be in it was not seen.
+    ///
+    /// A resolver is always followed by the same Rust code, so it returns
+    /// objects of the types that the schema tells, and the plans of these are
+    /// with its selection set.
+    #[inline]
+    pub fn settled(&self) -> Option<bool> {
+        self.settled.get().copied().or_else(|| self.settle())
+    }
+
+    #[inline(never)]
+    fn settle(&self) -> Option<bool> {
+        let mut all = Some(true);
+        for field in &self.fields {
+            match field.settled() {
+                Some(true) => {}
+                Some(false) => {
+                    all = Some(false);
+                    break;
+                }
+                None => all = None,
+            }
+        }
+        all.map(|all| *self.settled.get_or_init(|| all))
+    }
 }
 
 impl PlannedField {
+    /// The same for what is in one of the fields.
+    #[must_use]
+    pub fn settled(&self) -> Option<bool> {
+        match self.source {
+            Source::Typename | Source::Now(_) | Source::Quick(_) => return Some(true),
+            Source::Ready(_) | Source::Nested(_) if self.types > 0 => {}
+            _ => return Some(false),
+        }
+        let plans = &self.field.node.selection_set.node.plans;
+        let mut all = Some(true);
+        let mut types = 0;
+        for (at, plan) in plans.iter().enumerate() {
+            // Two Rust types may share a name.
+            let seen = plans
+                .iter()
+                .take(at)
+                .any(|it| it.type_name == plan.type_name);
+            types += usize::from(!seen);
+            match plan.settled() {
+                Some(true) => {}
+                Some(false) => return Some(false),
+                None => all = None,
+            }
+        }
+        if types < self.types { None } else { all }
+    }
+
     /// Whether all there is to do is to call a resolver: there is no guard to
     /// ask, and no directive to run.
     #[must_use]
     pub fn is_plain(&self) -> bool {
-        matches!(self.source, Source::Call(_))
+        matches!(self.source, Source::Call(_) | Source::Ready(_))
             && !self.guard
             && self.field.node.directives.is_empty()
     }
@@ -105,6 +167,9 @@ pub enum Source {
     /// It has a resolver that returns without waiting, and there is nothing in
     /// what it returns that could: no selections, no guard, no directives.
     Quick(u16),
+    /// The same, but there are selections, so there may be objects in what it
+    /// returns that have to wait.
+    Ready(u16),
     /// It has a resolver.
     Call(u16),
     /// It has a resolver that takes many objects at once.
@@ -118,6 +183,11 @@ pub enum Source {
 }
 
 impl Plans {
+    fn iter(&self) -> impl Iterator<Item = &Plan> {
+        let first = self.first.get();
+        std::iter::successors(first, |node| node.next.get()).map(|node| &node.plan)
+    }
+
     /// The plan made for a table.
     #[inline]
     #[must_use]
@@ -184,6 +254,7 @@ impl fmt::Debug for Plans {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::Selection;
 
     fn plan(type_name: &str, table: usize) -> Result<Plan, ()> {
         Ok(Plan {
@@ -195,7 +266,8 @@ mod tests {
             slots: 0,
             plain: 0,
             batches: false,
-            quick: false,
+            calls: false,
+            settled: OnceLock::new(),
             nested_waits: AtomicBool::new(false),
             waits: AtomicBool::new(false),
         })
@@ -211,6 +283,73 @@ mod tests {
         assert!(plans.get_or_build(1, || Err(())).is_ok());
         assert!(plans.get_or_build(2, || Err(())).is_err());
         assert!(plans.clone().get_or_build(0, || Err(())).is_err());
+    }
+
+    fn field(source: Source, types: usize) -> PlannedField {
+        let operation = crate::parse_query("{ a { b } }").unwrap();
+        let (_, operation) = operation.operations.iter().next().unwrap();
+        let Selection::Field(field) = &operation.node.selection_set.node.items[0].node else {
+            panic!("it is a field");
+        };
+        PlannedField {
+            key: Key::new("a"),
+            source,
+            parts: Box::default(),
+            table: 0,
+            guard: false,
+            nullable: false,
+            types,
+            field: field.clone(),
+        }
+    }
+
+    fn with(type_name: &str, table: usize, fields: Vec<PlannedField>) -> Result<Plan, ()> {
+        Ok(Plan {
+            fields,
+            ..plan(type_name, table)?
+        })
+    }
+
+    fn inside(field: &PlannedField) -> &Plans {
+        &field.field.node.selection_set.node.plans
+    }
+
+    #[test]
+    fn whether_nothing_has_to_wait() {
+        let settled = |fields| with("A", 0, fields).unwrap().settled();
+        assert_eq!(settled(Vec::new()), Some(true));
+        assert_eq!(
+            settled(vec![field(Source::Quick(0), 0), field(Source::Now(1), 0)]),
+            Some(true)
+        );
+        assert_eq!(
+            settled(vec![field(Source::Quick(0), 0), field(Source::Call(1), 0)]),
+            Some(false)
+        );
+        // Of a type that the schema does not have.
+        assert_eq!(settled(vec![field(Source::Ready(0), 0)]), Some(false));
+    }
+
+    #[test]
+    fn it_is_not_known_before_all_types_were_seen() {
+        let outer = with("Query", 9, vec![field(Source::Ready(0), 2)]).unwrap();
+        assert_eq!(outer.settled(), None);
+        let plans = inside(&outer.fields[0]);
+        plans
+            .get_or_build(0, || with("A", 0, vec![field(Source::Quick(0), 0)]))
+            .unwrap();
+        assert_eq!(outer.settled(), None);
+        // Another Rust type of the same name does not count.
+        plans.get_or_build(1, || plan("A", 1)).unwrap();
+        assert_eq!(outer.settled(), None);
+        plans.get_or_build(2, || plan("B", 2)).unwrap();
+        assert_eq!(outer.settled(), Some(true));
+
+        let outer = with("Query", 9, vec![field(Source::Nested(0), 2)]).unwrap();
+        inside(&outer.fields[0])
+            .get_or_build(0, || with("A", 0, vec![field(Source::Call(0), 0)]))
+            .unwrap();
+        assert_eq!(outer.settled(), Some(false));
     }
 
     #[test]
