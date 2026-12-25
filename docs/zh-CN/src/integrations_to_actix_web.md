@@ -73,3 +73,5 @@ async fn index_ws(
     GraphQLSubscription::new(Schema::clone(&*schema)).start(&req, payload)
 }
 ```
+
+客户端有 3 秒时间初始化连接；`connection_init_timeout` 可以更改它。

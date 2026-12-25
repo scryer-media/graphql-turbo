@@ -67,3 +67,5 @@ use axum::Router;
 let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
+
+A client has 3 seconds to initialise the connection; `connection_init_timeout` changes this.

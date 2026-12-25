@@ -70,3 +70,5 @@ async fn index_ws(
     GraphQLSubscription::new(Schema::clone(&*schema)).start(&req, payload)
 }
 ```
+
+A client has 3 seconds to initialise the connection; `connection_init_timeout` changes this.

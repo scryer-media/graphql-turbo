@@ -30,9 +30,9 @@ use query_string::ParameterError;
 use request_options::BodyType;
 pub use request_options::{RequestOptions, RequestSource, check_request};
 pub use websocket::{
-    ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DefaultOnConnInitType, DefaultOnPingType,
-    Protocols as WebSocketProtocols, WebSocket, WsMessage, default_on_connection_init,
-    default_on_ping,
+    ALL_WEBSOCKET_PROTOCOLS, ClientMessage, DEFAULT_CONNECTION_INIT_TIMEOUT, DefaultOnConnInitType,
+    DefaultOnPingType, Protocols as WebSocketProtocols, WebSocket, WsMessage,
+    default_on_connection_init, default_on_ping,
 };
 
 use crate::{BatchRequest, ParseRequestError, Request, request::BatchVisitor};

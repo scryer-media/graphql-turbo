@@ -60,7 +60,7 @@ pub async fn test_subscription_ws_transport() {
 
     tx.send(
         serde_json::to_string(&value!({
-            "type": "start",
+            "type": "subscribe",
             "id": "1",
             "payload": {
                 "query": "subscription { values }"
@@ -152,7 +152,7 @@ pub async fn test_subscription_ws_transport_with_token() {
 
     tx.send(
         serde_json::to_string(&value!({
-            "type": "start",
+            "type": "subscribe",
             "id": "1",
             "payload": {
                 "query": "subscription { values }"
@@ -206,7 +206,7 @@ pub async fn test_subscription_ws_transport_with_token() {
 
     tx.send(
         serde_json::to_string(&value!({
-            "type": "start",
+            "type": "subscribe",
             "id": "1",
             "payload": {
                 "query": "subscription { values }"
@@ -294,7 +294,7 @@ pub async fn test_subscription_ws_transport_error() {
 
     tx.send(
         serde_json::to_string(&value!({
-            "type": "start",
+            "type": "subscribe",
             "id": "1",
             "payload": {
                 "query": "subscription { events { value } }"
@@ -368,7 +368,7 @@ pub async fn test_subscription_init_error() {
     .unwrap();
 
     assert_eq!(
-        (1002, "Error!".to_string()),
+        (4403, "Error!".to_string()),
         dbg!(stream.next().await.unwrap()).unwrap_close()
     );
 }
@@ -423,7 +423,7 @@ pub async fn test_subscription_too_many_initialisation_requests_error() {
     .unwrap();
 
     assert_eq!(
-        (4429, "Too many initialisation requests.".to_string()),
+        (4429, "Too many initialisation requests".to_string()),
         stream.next().await.unwrap().unwrap_close()
     );
 }
@@ -461,7 +461,7 @@ pub async fn test_query_over_websocket() {
 
     tx.send(
         serde_json::to_string(&value!({
-            "type": "start",
+            "type": "subscribe",
             "id": "1",
             "payload": {
                 "query": "query { value }"
@@ -507,7 +507,7 @@ pub async fn test_start_before_connection_init() {
 
     tx.send(
         serde_json::to_string(&value!({
-            "type": "start",
+            "type": "subscribe",
             "id": "1",
             "payload": {
                 "query": "query { value }"
@@ -520,7 +520,7 @@ pub async fn test_start_before_connection_init() {
 
     assert_eq!(
         stream.next().await.unwrap().unwrap_close(),
-        (1011, "The handshake is not completed.".to_string())
+        (4401, "Unauthorized".to_string())
     );
 }
 
@@ -601,7 +601,7 @@ pub async fn test_stream_drop() {
 
     tx.send(
         serde_json::to_string(&value!({
-            "type": "start",
+            "type": "subscribe",
             "id": "1",
             "payload": {
                 "query": "subscription { values }"
@@ -625,14 +625,16 @@ pub async fn test_stream_drop() {
 
     tx.send(
         serde_json::to_string(&value!({
-            "type": "stop",
+            "type": "complete",
             "id": "1",
         }))
         .unwrap(),
     )
     .await
     .unwrap();
+    tx.send(r#"{"type":"ping"}"#.to_string()).await.unwrap();
 
+    // The client knows that it completed the operation, so nothing says so.
     loop {
         let value = serde_json::from_str(&stream.next().await.unwrap().unwrap_text()).unwrap();
         if value
@@ -644,13 +646,7 @@ pub async fn test_stream_drop() {
         {
             continue;
         } else {
-            assert_eq!(
-                Some(value!({
-                    "type": "complete",
-                    "id": "1",
-                })),
-                value
-            );
+            assert_eq!(Some(value!({ "type": "pong" })), value);
             break;
         }
     }
@@ -784,11 +780,13 @@ pub async fn test_connection_terminate() {
     .await
     .unwrap();
 
+    // Only the older protocol has this message.
+    assert_eq!(stream.next().await.unwrap().unwrap_close().0, 4400);
     assert!(stream.next().await.is_none());
     assert!(stream.next().await.is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 pub async fn test_keepalive_timeout_1() {
     struct Query;
 
@@ -844,7 +842,7 @@ pub async fn test_keepalive_timeout_1() {
     assert!(stream.next().await.is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 pub async fn test_keepalive_timeout_2() {
     struct Query;
 
@@ -989,4 +987,240 @@ pub async fn test_on_ping() {
             }
         }),
     );
+}
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn value(&self) -> i32 {
+        10
+    }
+
+    async fn fails(&self) -> Result<i32> {
+        Err("failed".into())
+    }
+}
+
+struct Subscription;
+
+#[Subscription]
+impl Subscription {
+    async fn never(&self) -> impl Stream<Item = i32> {
+        futures_util::stream::pending()
+    }
+
+    async fn refused(&self) -> Result<impl Stream<Item = i32>> {
+        Err::<futures_util::stream::Empty<i32>, _>("refused".into())
+    }
+}
+
+type Socket = http::WebSocket<
+    futures_util::stream::Map<mpsc::UnboundedReceiver<String>, FromBytes>,
+    Schema<Query, EmptyMutation, Subscription>,
+    http::DefaultOnConnInitType,
+    http::DefaultOnPingType,
+>;
+type FromBytes = fn(String) -> json::Result<http::ClientMessage>;
+
+fn connect(protocol: WebSocketProtocols) -> (mpsc::UnboundedSender<String>, Socket) {
+    let (tx, rx) = mpsc::unbounded();
+    let schema = Schema::new(Query, EmptyMutation, Subscription);
+    (tx, http::WebSocket::new(schema, rx, protocol))
+}
+
+fn text(message: &str) -> Option<WsMessage> {
+    Some(WsMessage::Text(message.to_string()))
+}
+
+const INIT: &str = r#"{"type":"connection_init"}"#;
+const ACK: &str = r#"{"type":"connection_ack"}"#;
+
+fn subscribe(id: &str, query: &str) -> String {
+    format!(r#"{{"type":"subscribe","id":"{id}","payload":{{"query":"{query}"}}}}"#)
+}
+
+#[tokio::test]
+async fn test_close_codes() {
+    let never = subscribe("1", "subscription { never }");
+    for (messages, code) in [
+        (vec!["{}"], 4400),
+        (vec!["hunter2"], 4400),
+        (vec![r#"{"type":"hunter2"}"#], 4400),
+        (vec![r#"{"type":"subscribe","id":"1"}"#], 4400),
+        (vec![INIT, r#"{"type":"stop","id":"1"}"#], 4400),
+        (
+            vec![
+                INIT,
+                r#"{"type":"start","id":"1","payload":{"query":"{ value }"}}"#,
+            ],
+            4400,
+        ),
+        (vec![&never], 4401),
+        (vec![INIT, &never, &never], 4409),
+        (vec![INIT, INIT], 4429),
+    ] {
+        let (tx, mut socket) = connect(WebSocketProtocols::GraphQLWS);
+        for message in &messages {
+            tx.unbounded_send(message.to_string()).unwrap();
+        }
+        let mut closed = socket.next().await;
+        if messages[0] == INIT {
+            assert_eq!(closed, text(ACK));
+            closed = socket.next().await;
+        }
+        let (closed, reason) = closed.unwrap().unwrap_close();
+        assert_eq!(closed, code, "{messages:?}");
+        assert!(!reason.contains("hunter2"), "{reason}");
+        assert_eq!(socket.next().await, None);
+    }
+}
+
+#[tokio::test]
+async fn test_messages_while_the_connection_is_not_accepted_yet() {
+    for (message, code) in [
+        (subscribe("1", "{ value }"), 4401),
+        (INIT.to_string(), 4429),
+    ] {
+        let (tx, socket) = connect(WebSocketProtocols::GraphQLWS);
+        let mut socket = socket.on_connection_init(|_| futures_util::future::pending());
+        tx.unbounded_send(INIT.to_string()).unwrap();
+        tx.unbounded_send(message).unwrap();
+        assert_eq!(socket.next().await.unwrap().unwrap_close().0, code);
+    }
+
+    // The older protocol lets them wait.
+    let (tx, socket) = connect(WebSocketProtocols::SubscriptionsTransportWS);
+    let (accept, accepted) = futures_channel::oneshot::channel::<()>();
+    let mut socket = socket.on_connection_init(|_| async move {
+        accepted.await.map_err(|_| "not accepted")?;
+        Ok(Data::default())
+    });
+    tx.unbounded_send(INIT.to_string()).unwrap();
+    tx.unbounded_send(r#"{"type":"start","id":"1","payload":{"query":"{ value }"}}"#.to_string())
+        .unwrap();
+    assert!(futures_util::poll!(socket.next()).is_pending());
+    accept.send(()).unwrap();
+    assert_eq!(socket.next().await, text(ACK));
+    assert_eq!(
+        socket.next().await,
+        text(r#"{"type":"data","id":"1","payload":{"data":{"value":10}}}"#)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_connection_init_timeout() {
+    let timeout = http::DEFAULT_CONNECTION_INIT_TIMEOUT;
+    for (protocol, refused) in [
+        (
+            WebSocketProtocols::GraphQLWS,
+            WsMessage::Close(4408, "Connection initialisation timeout".to_string()),
+        ),
+        (
+            WebSocketProtocols::SubscriptionsTransportWS,
+            WsMessage::Text(
+                r#"{"type":"connection_error","payload":{"message":"Connection initialisation timeout"}}"#
+                    .to_string(),
+            ),
+        ),
+    ] {
+        let start = tokio::time::Instant::now();
+        let (tx, socket) = connect(protocol);
+        let mut socket = socket.connection_init_timeout(TokioTimer::default(), timeout);
+        // Any other message changes nothing.
+        tx.unbounded_send(r#"{"type":"pong"}"#.to_string()).unwrap();
+        assert_eq!(socket.next().await, Some(refused));
+        assert!(start.elapsed() >= timeout);
+        assert_eq!(socket.next().await, None);
+
+        // The message counts, not when it is accepted.
+        let (tx, socket) = connect(protocol);
+        let mut socket = socket
+            .connection_init_timeout(TokioTimer::default(), timeout)
+            .on_connection_init(move |_| async move {
+                tokio::time::sleep(timeout * 2).await;
+                Ok(Data::default())
+            });
+        tx.unbounded_send(INIT.to_string()).unwrap();
+        assert_eq!(socket.next().await, text(ACK));
+        assert!(
+            tokio::time::timeout(timeout * 2, socket.next())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_an_operation_that_is_not_executed_ends_with_one_error() {
+    let field = r#"{"message":"Unknown field \"other\" on type \"Query\".","locations":[{"line":1,"column":3}]}"#;
+    let refused =
+        r#"{"message":"refused","locations":[{"line":1,"column":16}],"path":["refused"]}"#;
+    for (protocol, list, next) in [
+        (WebSocketProtocols::GraphQLWS, true, "next"),
+        (WebSocketProtocols::SubscriptionsTransportWS, false, "data"),
+    ] {
+        let (tx, mut socket) = connect(protocol);
+        tx.unbounded_send(INIT.to_string()).unwrap();
+        assert_eq!(socket.next().await, text(ACK));
+        for (query, error) in [("{ other }", field), ("subscription { refused }", refused)] {
+            // The id can be used again, as the operation is over.
+            for _ in 0..2 {
+                tx.unbounded_send(match protocol {
+                    WebSocketProtocols::GraphQLWS => subscribe("1", query),
+                    WebSocketProtocols::SubscriptionsTransportWS => {
+                        subscribe("1", query).replace("subscribe", "start")
+                    }
+                })
+                .unwrap();
+                let payload = if list {
+                    format!("[{error}]")
+                } else {
+                    error.to_string()
+                };
+                assert_eq!(
+                    socket.next().await,
+                    text(&format!(
+                        r#"{{"type":"error","id":"1","payload":{payload}}}"#
+                    ))
+                );
+                assert!(futures_util::poll!(socket.next()).is_pending());
+            }
+        }
+
+        // This one was executed.
+        tx.unbounded_send(match protocol {
+            WebSocketProtocols::GraphQLWS => subscribe("2", "{ fails }"),
+            WebSocketProtocols::SubscriptionsTransportWS => {
+                subscribe("2", "{ fails }").replace("subscribe", "start")
+            }
+        })
+        .unwrap();
+        let answer = socket.next().await.unwrap().unwrap_text();
+        assert!(
+            answer.starts_with(&format!(r#"{{"type":"{next}","id":"2""#)),
+            "{answer}"
+        );
+        assert!(answer.ends_with(r#""data":null}}"#), "{answer}");
+        assert_eq!(socket.next().await, text(r#"{"type":"complete","id":"2"}"#));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_keep_alive_messages_of_the_older_protocol() {
+    let interval = Duration::from_secs(10);
+    let start = tokio::time::Instant::now();
+    let (tx, socket) = connect(WebSocketProtocols::SubscriptionsTransportWS);
+    let mut socket = socket.keepalive_timeout(TokioTimer::default(), interval);
+    assert!(
+        tokio::time::timeout(interval * 2, socket.next())
+            .await
+            .is_err()
+    );
+    tx.unbounded_send(INIT.to_string()).unwrap();
+    assert_eq!(socket.next().await, text(ACK));
+    for n in 0..3 {
+        assert_eq!(socket.next().await, text(r#"{"type":"ka"}"#));
+        assert!(start.elapsed() >= interval * (n + 2));
+    }
 }

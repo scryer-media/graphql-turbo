@@ -524,9 +524,13 @@ fn test_websocket_messages() {
     let received: Vec<_> = NUMBERS.iter().map(|(_, received)| *received).collect();
     let (sent, received) = (sent.join(","), received.join(","));
 
-    for (protocol, kind) in [
-        (WebSocketProtocols::GraphQLWS, "next"),
-        (WebSocketProtocols::SubscriptionsTransportWS, "data"),
+    for (protocol, start, kind) in [
+        (WebSocketProtocols::GraphQLWS, "subscribe", "next"),
+        (
+            WebSocketProtocols::SubscriptionsTransportWS,
+            "start",
+            "data",
+        ),
     ] {
         let answers = talk(
             protocol,
@@ -535,7 +539,7 @@ fn test_websocket_messages() {
                 format!(r#"{{"type":"ping","payload":[{sent},"\"\n"]}}"#),
                 // The kind of a message may come last.
                 format!(
-                    r#"{{"id":"a\"1","payload":{{"query":"subscription($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":[{sent}]}}}},"type":"start"}}"#
+                    r#"{{"id":"a\"1","payload":{{"query":"subscription($v: JSON!) {{ echo(value: $v) }}","variables":{{"v":[{sent}]}}}},"type":"{start}"}}"#
                 ),
             ],
         );
@@ -559,7 +563,7 @@ fn test_bad_websocket_messages() {
         r#"{"type":"ping"} hunter2"#,
     ] {
         let answers = talk(WebSocketProtocols::GraphQLWS, vec![message.to_string()]);
-        let [WsMessage::Close(1002, reason)] = &answers[..] else {
+        let [WsMessage::Close(4400, reason)] = &answers[..] else {
             panic!("{answers:?}");
         };
         assert!(!reason.contains("hunter2"), "{reason}");

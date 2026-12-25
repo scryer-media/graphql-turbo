@@ -259,6 +259,39 @@ Documents that are read differently:
 - A `Response` cannot be written as a literal any more, as it has a field that is
   not public. `Response::new` and `Response::default` make one.
 
+### WebSockets
+
+With the `graphql-transport-ws` protocol, a connection is closed with the codes
+of the protocol:
+
+- 4400 for a message that is not one of the protocol, which includes `start`,
+  `stop` and `connection_terminate` of the older one. It was 1002, or the message
+  was accepted.
+- 4401 for a `subscribe` before the connection is accepted. It was 1011.
+- 4403 if `on_connection_init` fails. It was 1002.
+- 4408 if there is no `connection_init` in time. `connection_init_timeout` is new
+  and sets the time, which is 3 seconds in the integrations.
+- 4409 for an id that is in use. The new operation used to take the place of the
+  old one.
+- 4429 for a second `connection_init`, also while the first one is not accepted
+  yet.
+
+And with both protocols:
+
+- An operation that is refused before it is executed ends with one `error`
+  message. There used to be a response in a `next` or `data` message, and a
+  `complete`. The payload is the list of the errors, and the first error with the
+  older protocol.
+- A `complete` of the client is not answered with another one. The older protocol
+  still answers `stop`.
+- With the older protocol, `keepalive_timeout` sets how often a `ka` message is
+  sent, the first one directly after the connection is accepted. It used to close
+  a connection on which the client sent nothing.
+- A callback `on_ping` that takes long does not hold back the responses.
+- A reason to close is cut off where it does not fit into the frame.
+- `ClientMessage` has the variants `Subscribe` and `Complete`; they were read as
+  `Start` and `Stop`.
+
 ### JSON
 
 - The feature `serde_json`, a default one, reads and writes JSON with
@@ -313,6 +346,8 @@ What a crate that uses the library has to change:
   replace `MultipartOptions`, which has no effect in `app_data` any more.
 - A method other than `GET` and `POST` is answered with status 405 and `Allow:
   GET, POST`. The axum integration used to read a request of any other method.
+- `GraphQLSubscription` and `GraphQLWebSocket` close a connection that is not
+  initialised in 3 seconds. `connection_init_timeout` changes this.
 - `parse_query_string` fails with `ParseRequestError::InvalidRequest` for
   `variables` or `extensions` that are not valid JSON; it used to be `Io`.
 - The fork supports axum and actix-web.

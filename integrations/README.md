@@ -33,6 +33,7 @@ they must all internally use the below functions.
 	   `Content-Type` header to `application/graphql-response+json`.
 - GraphQL over websocket support:
 	1. Create an `graphql_turbo::http::WebSocket` using `graphql_turbo::http::WebSocket::new`.
+	1. Set a `connection_init_timeout`, by default `DEFAULT_CONNECTION_INIT_TIMEOUT`.
 	1. Support the basics of the websocket protocol:
 		- Respond to ping messages with pong messages.
 		- Treat continuation messages identically to data messages.
