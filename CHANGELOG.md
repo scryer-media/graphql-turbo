@@ -294,8 +294,12 @@ What a crate that implements the traits of the library itself has to change:
   An argument of a directive or an entity resolver cannot be borrowed.
 - The futures of resolvers no longer take an allocation each. A thread keeps the
   memory of those that are gone for the next ones of about the same size, 4 KiB at
-  most, until it ends. A future that waits long holds nothing but its own memory. A
-  field whose resolver waits takes a third fewer instructions.
+  most, until it ends. A future that waits alone in its object holds nothing but
+  its own memory. A field whose resolver waits takes a third fewer instructions.
+- The memory that the futures of one object share is freed with the last of them.
+  Its size follows what those of earlier objects of the same selection needed, and
+  is never over 4 KiB. A request holds at most that for each object with fields that
+  wait, besides the futures that have memory of their own.
 - The dates and times of `time` and `jiff` that a resolver returns are written
   into the response without a `String` for each, as those of `chrono` are. A
   `jiff::Zoned`, and a `jiff::Span` whose text is longer than 22 bytes, still take
