@@ -68,8 +68,10 @@ impl<Tz: TimeZone> TryFrom<chrono::DateTime<Tz>> for crate::DateTime {
     fn try_from(value: chrono::DateTime<Tz>) -> Result<Self, Self::Error> {
         // `chrono` has a leap second as one with too many nanoseconds.
         match value.timestamp_subsec_nanos() {
-            nanos @ ..1_000_000_000 => Self::from_unix(value.timestamp(), nanos)?
-                .with_offset(value.offset().fix().local_minus_utc()),
+            nanos @ ..1_000_000_000 => {
+                let offset = value.offset().fix().local_minus_utc();
+                Self::new(value.timestamp(), nanos, offset)
+            }
             _ => Err(DateTimeError::LeapSecond),
         }
     }

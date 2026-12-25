@@ -104,18 +104,23 @@ impl TryFrom<Timestamp> for crate::DateTime {
     type Error = DateTimeError;
 
     fn try_from(value: Timestamp) -> Result<Self, Self::Error> {
-        // Before 1970 the nanoseconds are negative too.
-        let nanos = value.subsec_nanosecond();
-        let seconds = value.as_second() - i64::from(nanos < 0);
-        Self::from_unix(seconds, nanos.rem_euclid(1_000_000_000).unsigned_abs())
+        with_offset(value, 0)
     }
+}
+
+fn with_offset(value: Timestamp, offset: i32) -> Result<crate::DateTime, DateTimeError> {
+    // Before 1970 the nanoseconds are negative too.
+    let nanos = value.subsec_nanosecond();
+    let seconds = value.as_second() - i64::from(nanos < 0);
+    let nanos = nanos.rem_euclid(1_000_000_000).unsigned_abs();
+    crate::DateTime::new(seconds, nanos, offset)
 }
 
 impl TryFrom<&Zoned> for crate::DateTime {
     type Error = DateTimeError;
 
     fn try_from(value: &Zoned) -> Result<Self, Self::Error> {
-        Self::try_from(value.timestamp())?.with_offset(value.offset().seconds())
+        with_offset(value.timestamp(), value.offset().seconds())
     }
 }
 
