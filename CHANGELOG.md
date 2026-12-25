@@ -90,10 +90,23 @@ Changes made to that work since are listed in the sections below.
   a boundary does not stand at the start of a line, if the headers of a part are
   not UTF-8, or if a part has a second `Content-Disposition` or `Content-Type`,
   or a `Content-Disposition` other than `form-data`.
-- The limits on recursion depth, directives and aliases go into each fragment
-  once, however many spreads lead to it. So do the calculations of complexity,
-  depth and cache control, for each operation and type it is spread on. What they
-  find wrong in a fragment is reported once for each of these.
+- The limits on recursion depth, directives, aliases, complexity and depth, and
+  the cache control of the response, are for the operation that is run and the
+  fragments it reaches. Another operation of the document no longer has a request
+  refused, or its response not stored. All of the document is still validated.
+- One walk of the operation finds all of these, and goes into each fragment once
+  for each type it is spread on, however many spreads lead to it. The document
+  cache keeps what it found for each operation.
+- The limits are checked before the rules of validation, whose errors are not
+  reported for a request that exceeds one. All of them are checked in
+  `Extension::validation`, where the ones on recursion depth, directives and
+  aliases were part of `Extension::parse_query`: an extension that answers for
+  validation answers for these too, and a document that an extension puts in the
+  place of the parsed one is checked for them.
+- The complexity and cache control of the fields of an object are its own in a
+  named fragment that is spread on an interface or a union, and under the type
+  condition of an interface or a union. Those of the interface, or none, were
+  taken before.
 - The complexity of a query stops at the greatest number instead of wrapping
   around. A complexity expression is given a `child_complexity` of at most
   `u32::MAX`.

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fmt::{self, Display, Formatter},
 };
 
@@ -30,19 +30,6 @@ pub struct VisitorContext<'a> {
     /// Whether the argument or input field that is visited has a default.
     pub(crate) has_default: bool,
     fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
-    /// How many operations were entered.
-    operations: usize,
-    /// The fragments that were visited in the place of a spread.
-    inlined: HashSet<InlinedFragment<'a>>,
-}
-
-/// A fragment where it is spread. The visitors make the same of it wherever
-/// this is equal.
-#[derive(Copy, Clone, Eq, PartialEq, Hash)]
-pub(crate) struct InlinedFragment<'a> {
-    name: &'a str,
-    parent_type: Option<*const registry::MetaType>,
-    operation: usize,
 }
 
 impl<'a> VisitorContext<'a> {
@@ -62,8 +49,6 @@ impl<'a> VisitorContext<'a> {
             input_type: Default::default(),
             has_default: false,
             fragments: &doc.fragments,
-            operations: 0,
-            inlined: Default::default(),
         }
     }
 
@@ -162,19 +147,7 @@ impl<'a> VisitorContext<'a> {
     }
 }
 
-#[derive(Copy, Clone, Eq, PartialEq)]
-pub(crate) enum VisitMode {
-    Normal,
-    /// Visits a fragment where it is spread. One that is spread again, on the
-    /// same type of the same operation, is not visited again.
-    Inline,
-}
-
 pub(crate) trait Visitor<'a> {
-    fn mode(&self) -> VisitMode {
-        VisitMode::Normal
-    }
-
     fn enter_document(&mut self, _ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {}
     fn exit_document(&mut self, _ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {}
 
@@ -291,14 +264,6 @@ pub(crate) trait Visitor<'a> {
     ) {
     }
 
-    /// The selections of a fragment follow, up to
-    /// [`exit_inlined`](Self::exit_inlined).
-    fn enter_inlined(&mut self, _fragment: InlinedFragment<'a>) {}
-    fn exit_inlined(&mut self, _fragment: InlinedFragment<'a>) {}
-
-    /// Stands for the visit of a fragment that was visited before.
-    fn repeat_inlined(&mut self, _fragment: InlinedFragment<'a>) {}
-
     fn enter_inline_fragment(
         &mut self,
         _ctx: &mut VisitorContext<'a>,
@@ -309,23 +274,6 @@ pub(crate) trait Visitor<'a> {
         &mut self,
         _ctx: &mut VisitorContext<'a>,
         _inline_fragment: &'a Positioned<InlineFragment>,
-    ) {
-    }
-
-    fn enter_input_value(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _pos: Pos,
-        _expected_type: &Option<MetaTypeName<'a>>,
-        _value: &'a Value,
-    ) {
-    }
-    fn exit_input_value(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _pos: Pos,
-        _expected_type: &Option<MetaTypeName<'a>>,
-        _value: &Value,
     ) {
     }
 }
@@ -353,10 +301,6 @@ where
     A: Visitor<'a> + 'a,
     B: Visitor<'a> + 'a,
 {
-    fn mode(&self) -> VisitMode {
-        self.0.mode()
-    }
-
     fn enter_document(&mut self, ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
         self.0.enter_document(ctx, doc);
         self.1.enter_document(ctx, doc);
@@ -535,21 +479,6 @@ where
         self.1.exit_fragment_spread(ctx, fragment_spread);
     }
 
-    fn enter_inlined(&mut self, fragment: InlinedFragment<'a>) {
-        self.0.enter_inlined(fragment);
-        self.1.enter_inlined(fragment);
-    }
-
-    fn exit_inlined(&mut self, fragment: InlinedFragment<'a>) {
-        self.0.exit_inlined(fragment);
-        self.1.exit_inlined(fragment);
-    }
-
-    fn repeat_inlined(&mut self, fragment: InlinedFragment<'a>) {
-        self.0.repeat_inlined(fragment);
-        self.1.repeat_inlined(fragment);
-    }
-
     fn enter_inline_fragment(
         &mut self,
         ctx: &mut VisitorContext<'a>,
@@ -601,7 +530,6 @@ fn visit_operation_definition<'a, V: Visitor<'a>>(
     name: Option<&'a Name>,
     operation: &'a Positioned<OperationDefinition>,
 ) {
-    ctx.operations += 1;
     v.enter_operation_definition(ctx, name, operation);
     if let Some(root_type) = ctx.root_type(operation.node.ty) {
         ctx.with_type(Some(root_type), |ctx| {
@@ -700,7 +628,7 @@ fn visit_field<'a, V: Visitor<'a>>(
             .parent_type()
             .and_then(|ty| ty.field_by_name(&field.node.name.node))
             .and_then(|schema_field| schema_field.args.get(&*name.node));
-        visit_input_position(v, ctx, field.pos, expected, &value.node);
+        visit_input_position(ctx, field.pos, expected, &value.node);
         v.exit_argument(ctx, name, value);
     }
 
@@ -710,8 +638,7 @@ fn visit_field<'a, V: Visitor<'a>>(
 }
 
 /// Visits the value of an argument.
-fn visit_input_position<'a, V: Visitor<'a>>(
-    v: &mut V,
+fn visit_input_position<'a>(
     ctx: &mut VisitorContext<'a>,
     pos: Pos,
     expected: Option<&'a MetaInputValue>,
@@ -720,19 +647,16 @@ fn visit_input_position<'a, V: Visitor<'a>>(
     let expected_ty = expected.map(|expected| MetaTypeName::create(&expected.ty));
     ctx.has_default = expected.is_some_and(|expected| expected.default_value.is_some());
     ctx.with_input_type(expected_ty, |ctx| {
-        visit_input_value(v, ctx, pos, expected_ty, value)
+        visit_input_value(ctx, pos, expected_ty, value)
     });
 }
 
-fn visit_input_value<'a, V: Visitor<'a>>(
-    v: &mut V,
+fn visit_input_value<'a>(
     ctx: &mut VisitorContext<'a>,
     pos: Pos,
     expected_ty: Option<MetaTypeName<'a>>,
     value: &'a Value,
 ) {
-    v.enter_input_value(ctx, pos, &expected_ty, value);
-
     match value {
         Value::Variable(name) => {
             if let Some(ty) = expected_ty {
@@ -750,13 +674,7 @@ fn visit_input_value<'a, V: Visitor<'a>>(
                 if let MetaTypeName::List(expected_ty) = elem_ty {
                     values.iter().for_each(|value| {
                         ctx.has_default = false;
-                        visit_input_value(
-                            v,
-                            ctx,
-                            pos,
-                            Some(MetaTypeName::create(expected_ty)),
-                            value,
-                        )
+                        visit_input_value(ctx, pos, Some(MetaTypeName::create(expected_ty)), value)
                     });
                 }
             }
@@ -774,7 +692,6 @@ fn visit_input_value<'a, V: Visitor<'a>>(
                         if let Some(input_value) = input_fields.get(item_key.as_str()) {
                             ctx.has_default = input_value.default_value.is_some();
                             visit_input_value(
-                                v,
                                 ctx,
                                 pos,
                                 Some(MetaTypeName::create(&input_value.ty)),
@@ -787,8 +704,6 @@ fn visit_input_value<'a, V: Visitor<'a>>(
         }
         _ => {}
     }
-
-    v.exit_input_value(ctx, pos, &expected_ty, value);
 }
 
 fn visit_variable_definitions<'a, V: Visitor<'a>>(
@@ -817,7 +732,7 @@ fn visit_directives<'a, V: Visitor<'a>>(
             ctx.usage.note_argument(name.pos, &value.node);
             let expected = schema_directive
                 .and_then(|schema_directive| schema_directive.args.get(&*name.node));
-            visit_input_position(v, ctx, d.pos, expected, &value.node);
+            visit_input_position(ctx, d.pos, expected, &value.node);
             v.exit_argument(ctx, name, value);
         }
 
@@ -831,12 +746,10 @@ fn visit_fragment_definition<'a, V: Visitor<'a>>(
     name: &'a Name,
     fragment: &'a Positioned<FragmentDefinition>,
 ) {
-    if v.mode() == VisitMode::Normal {
-        v.enter_fragment_definition(ctx, name, fragment);
-        visit_directives(v, ctx, &fragment.node.directives);
-        visit_selection_set(v, ctx, &fragment.node.selection_set);
-        v.exit_fragment_definition(ctx, name, fragment);
-    }
+    v.enter_fragment_definition(ctx, name, fragment);
+    visit_directives(v, ctx, &fragment.node.directives);
+    visit_selection_set(v, ctx, &fragment.node.selection_set);
+    v.exit_fragment_definition(ctx, name, fragment);
 }
 
 fn visit_fragment_spread<'a, V: Visitor<'a>>(
@@ -847,24 +760,6 @@ fn visit_fragment_spread<'a, V: Visitor<'a>>(
     ctx.usage.note_spread(fragment_spread);
     v.enter_fragment_spread(ctx, fragment_spread);
     visit_directives(v, ctx, &fragment_spread.node.directives);
-    if v.mode() == VisitMode::Inline
-        && let Some(fragment) = ctx
-            .fragments
-            .get(fragment_spread.node.fragment_name.node.as_str())
-    {
-        let inlined = InlinedFragment {
-            name: &fragment_spread.node.fragment_name.node,
-            parent_type: ctx.current_type().map(std::ptr::from_ref),
-            operation: ctx.operations,
-        };
-        if ctx.inlined.insert(inlined) {
-            v.enter_inlined(inlined);
-            visit_selection_set(v, ctx, &fragment.node.selection_set);
-            v.exit_inlined(inlined);
-        } else {
-            v.repeat_inlined(inlined);
-        }
-    }
     v.exit_fragment_spread(ctx, fragment_spread);
 }
 
