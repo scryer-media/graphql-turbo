@@ -7,7 +7,6 @@
 //! future that is ready, since an `async fn` would be a state machine that the
 //! compiler builds only to call a function.
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::{ToTokens, format_ident};
 use syn::{
     Attribute, FnArg, Ident, ImplItemFn, Pat, PatIdent, ReturnType, Visibility, ext::IdentExt,
@@ -61,7 +60,7 @@ pub fn split(method: &mut ImplItemFn) -> Option<ImplItemFn> {
         .iter()
         .all(|attr| known(attr, KEPT) || known(attr, MOVED) || known(attr, &["graphql"]))
         || opaque(&method.sig.output)
-        || may_wait(method.block.to_token_stream())
+        || may_wait(&method.block.to_token_stream().to_string())
     {
         return None;
     }
@@ -119,54 +118,72 @@ fn opaque(output: &ReturnType) -> bool {
 }
 
 /// Whether code waits for something, or may do so in a macro.
-fn may_wait(code: TokenStream) -> bool {
-    let mut last = None;
-    let mut called = None;
-    code.into_iter().any(|token| {
-        let (before, name) = (last.take(), called.take());
-        match token {
-            TokenTree::Ident(ident) => {
-                let waits = ident == "await";
-                last = Some(ident);
-                waits
-            }
-            TokenTree::Punct(punct) if punct.as_char() == '!' => {
-                // As in `if !(a)`.
-                called = before
-                    .filter(|name: &Ident| syn::parse2::<Ident>(name.to_token_stream()).is_ok());
-                false
-            }
-            TokenTree::Group(group) => {
-                let unknown = group.delimiter() != Delimiter::None
-                    && name.is_some_and(|name| !KNOWN.iter().any(|known| name == known));
-                unknown || may_wait(group.stream())
-            }
-            _ => false,
-        }
-    })
+///
+/// It looks at the text, which the compiler makes of all tokens at once. To ask for each
+/// token takes the macros several times as long. What is in a literal may look like code
+/// that waits. The method stays as it is then, which only takes longer to compile.
+fn may_wait(code: &str) -> bool {
+    let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii();
+    let waits = code.match_indices("await").any(|(at, word)| {
+        let (before, after) = (&code.as_bytes()[..at], &code.as_bytes()[at + word.len()..]);
+        !before.last().is_some_and(is_word) && !after.first().is_some_and(is_word)
+    });
+    waits
+        || code.match_indices('!').any(|(at, _)| {
+            let opens = code[at + 1..].trim_start().starts_with(['(', '[', '{']);
+            let before = code[..at].trim_end();
+            let name = before.trim_end_matches(|it: char| it.is_alphanumeric() || it == '_');
+            let name = &before[name.len()..];
+            // As in `if !(a)`.
+            opens
+                && !name.is_empty()
+                && !KNOWN.contains(&name)
+                && (before.ends_with(&format!("r#{name}")) || syn::parse_str::<Ident>(name).is_ok())
+        })
 }
 
 #[cfg(test)]
 mod tests {
+    use proc_macro2::TokenStream;
     use quote::quote;
 
     use super::*;
 
     #[test]
     fn code_that_waits() {
-        assert!(!may_wait(quote!({ Ok(self.name.as_str())? })));
-        assert!(!may_wait(quote!({
-            if !(a) && b != (c) {
+        let check = |code: TokenStream, waits: bool| {
+            assert_eq!(may_wait(&code.to_string()), waits, "{code}");
+        };
+        check(quote!({ Ok(self.name.as_str())? }), false);
+        check(
+            quote!({
+                if !(a) && b != (c) {
+                    return !(d);
+                }
                 format!("{a}")
-            }
-        })));
-        assert!(may_wait(quote!({ self.load().await })));
-        assert!(may_wait(quote!({
-            if a {
-                [x.await]
-            }
-        })));
-        assert!(may_wait(quote!({ vec![x.await] })));
-        assert!(may_wait(quote!({ tokio::join!(a, b) })));
+            }),
+            false,
+        );
+        check(quote!({ self.awaited(await_it, "né", 'é') }), false);
+        check(quote!({ self.load().await }), true);
+        check(
+            quote!({
+                if a {
+                    [x.await]
+                }
+            }),
+            true,
+        );
+        check(quote!({ vec![x.await] }), true);
+        check(quote!({ vec![one!(x)] }), true);
+        check(quote!({ tokio::join!(a, b) }), true);
+        check(
+            quote!({
+                r#try! {a}
+            }),
+            true,
+        );
+        // Not worth to be told apart.
+        check(quote!({ "to await it" }), true);
     }
 }
