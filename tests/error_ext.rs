@@ -217,3 +217,25 @@ fn an_error_keeps_what_it_is_given() {
         .with_extensions(ErrorExtensionValues::default());
     assert_eq!(err, ServerError::coded(ErrorCode::BadUserInput, "no", None));
 }
+
+#[test]
+fn errors_are_errors_of_the_standard_library() {
+    fn texts(err: &dyn std::error::Error) -> String {
+        err.to_string()
+    }
+
+    use graphql_turbo::{
+        ErrorCode, ParseRequestError, ServerError, UploadError, http::RequestRefusal,
+    };
+
+    assert_eq!(texts(&ServerError::new("no", None)), "no");
+    let refusal = RequestRefusal::from(ParseRequestError::Io(std::io::Error::other("broken")));
+    assert_eq!(texts(&refusal), texts(&refusal.error));
+
+    let err = UploadError::MissingFile;
+    assert_eq!(texts(&err), "The request has no such file");
+    // `?` keeps the code.
+    let err = Error::from(err);
+    assert_eq!(err.message, "The request has no such file");
+    assert_eq!(err.code, Some(ErrorCode::UploadMissingFile));
+}

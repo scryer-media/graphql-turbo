@@ -205,6 +205,8 @@ impl Display for SyntaxError {
     }
 }
 
+impl std::error::Error for SyntaxError {}
+
 impl Display for Expected {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {

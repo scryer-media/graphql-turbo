@@ -10,7 +10,9 @@ use std::{
 use graphql_turbo_value::json;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
-use crate::{ErrorCode, InputType, Pos, Response, Value, http::ResponseFormat, parser};
+use crate::{
+    ErrorCode, InputType, Pos, Response, UploadError, Value, http::ResponseFormat, parser,
+};
 
 /// Extensions to the error.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -406,6 +408,8 @@ impl Display for ServerError {
     }
 }
 
+impl std::error::Error for ServerError {}
+
 impl From<ServerError> for Vec<ServerError> {
     fn from(single: ServerError) -> Self {
         vec![single]
@@ -575,6 +579,10 @@ impl<T: InputType, E: Display> From<E> for InputValueError<T> {
 pub type InputValueResult<T> = Result<T, InputValueError<T>>;
 
 /// An error with a message and optional extensions.
+///
+/// Everything that implements `Display` becomes one with `?`. For this reason it
+/// does not implement `Display` itself: the text is in
+/// [`message`](Self::message).
 #[derive(Clone)]
 pub struct Error {
     /// The error message.
@@ -635,6 +643,7 @@ impl Error {
     /// The error of a source, compiled once for all of them.
     fn of_source(message: String, source: Arc<dyn Any + Send + Sync>) -> Self {
         let mut err = Self::new(message);
+        err.code = source.downcast_ref().map(UploadError::code);
         err.details.get_mut().source = Some(source);
         err
     }

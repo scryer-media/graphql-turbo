@@ -33,6 +33,8 @@ impl<R> GraphQLRequest<R> {
 
 /// Rejection response types.
 pub mod rejection {
+    use std::fmt::{self, Display, Formatter};
+
     use axum::response::{IntoResponse, Response};
     use graphql_turbo::http::RequestRefusal;
 
@@ -40,7 +42,20 @@ pub mod rejection {
 
     /// Rejection used for [`GraphQLRequest`](GraphQLRequest). It answers with a
     /// GraphQL response that has the error.
+    #[derive(Debug)]
     pub struct GraphQLRejection(pub RequestRefusal);
+
+    impl Display for GraphQLRejection {
+        fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+
+    impl std::error::Error for GraphQLRejection {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            self.0.source()
+        }
+    }
 
     impl IntoResponse for GraphQLRejection {
         fn into_response(self) -> Response {

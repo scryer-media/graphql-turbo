@@ -387,6 +387,12 @@ What a crate that implements the traits of the library itself has to change:
   `ServerError`, `with_locations` and `with_path` set it. `extensions()` returns an `ErrorExtensionValues`, which is
   empty where there was a `None`. That type can be collected from pairs and has
   `is_empty`.
+- Every public error type implements `Display` and `std::error::Error`, now also
+  `ServerError`, `http::RequestRefusal`, `parser::SyntaxError` and the
+  `GraphQLRejection` of the axum integration. `Error` and `InputValueError` do not:
+  they are made of everything that implements `Display`.
+- `Upload::value` returns an `UploadError`, which was an `Error`. `?` makes an
+  `Error` with the same text and code of it.
 - `SchemaBuilder::map_errors` takes a function that is called once for each error
   before it is sent, and can change it. Dynamic schemas have it as well.
 - `ErrorCode`, `ParseRequestError` and `MultipartError` are `#[non_exhaustive]`: a
