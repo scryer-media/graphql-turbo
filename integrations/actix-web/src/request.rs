@@ -111,7 +111,8 @@ fn read(
     let source = check_request(req.method().as_str(), all(), &options);
     let content_type = match source {
         Ok(RequestSource::Json) => None,
-        Ok(RequestSource::Multipart) => content_type.map(ToString::to_string),
+        // One that is no text is refused, and is not taken for that of JSON.
+        Ok(RequestSource::Multipart) => Some(content_type.unwrap_or_default().to_string()),
         Ok(RequestSource::QueryString) => {
             let request = parse_query_string(req.query_string())
                 .map(|request| request.conditional(all(), &options));

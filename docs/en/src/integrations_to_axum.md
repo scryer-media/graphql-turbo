@@ -19,7 +19,7 @@ let app: Router = Router::new()
 
 ## Data of the HTTP request
 
-`GraphQL::request_data` and `GraphQLSubscription::request_data` take a function that sees what is before the body, such as the headers, the URI and the extensions that a layer has set, and puts data into the request or the connection. A resolver finds it with `Context::data`. This needs the `ws` feature for the second one:
+`GraphQL::request_data` and `GraphQLSubscription::request_data` take a function that sees what is before the body, such as the headers, the URI and the extensions that a layer has set, and puts data into the request or the connection. A resolver finds it with `Context::data`. What `on_connection_init` returns is added to that of the connection, and takes the place of what has the same type. This needs the `ws` feature for the second one:
 
 ```rust
 # extern crate graphql_turbo_axum;

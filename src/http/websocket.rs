@@ -202,9 +202,8 @@ impl<S: Stream> WebSocket<S> {
     /// Specify a connection data.
     ///
     /// This data usually comes from HTTP requests.
-    /// When the `GQL_CONNECTION_INIT` message is received, this data will be
-    /// merged with the data returned by the closure specified by
-    /// `with_initializer` into the final subscription context data.
+    /// The data that [`on_connection_init`](Self::on_connection_init) returns is
+    /// added to it, and takes the place of what has the same type.
     #[must_use]
     pub fn connection_data(mut self, data: Data) -> Self {
         self.connection.connection_data = Some(data);
@@ -343,18 +342,6 @@ impl Connection {
             return Poll::Ready(Some(ServerMessage::KeepAlive.into()));
         }
 
-        // The older protocol has nothing to keep alive before the connection is
-        // accepted.
-        if (self.protocol == Protocols::GraphQLWS || self.data.is_some())
-            && let Some(keepalive_timer) = &mut self.keepalive_timer
-            && let Poll::Ready(Some(())) = keepalive_timer.poll_next_unpin(cx)
-        {
-            return Poll::Ready(Some(match self.protocol {
-                Protocols::SubscriptionsTransportWS => ServerMessage::KeepAlive.into(),
-                Protocols::GraphQLWS => self.close(3008, "timeout"),
-            }));
-        }
-
         loop {
             if let Some(init_fut) = &mut self.init_fut
                 && let Poll::Ready(res) = init_fut.poll_unpin(cx)
@@ -411,6 +398,21 @@ impl Connection {
         {
             self.init_timer = None;
             return Poll::Ready(Some(self.refuse(4408, "Connection initialisation timeout")));
+        }
+
+        // After the messages, for each of them starts its time again, and a new timer
+        // wakes this task only once it was asked.
+        //
+        // The older protocol has nothing to keep alive before the connection is
+        // accepted.
+        if (self.protocol == Protocols::GraphQLWS || self.data.is_some())
+            && let Some(keepalive_timer) = &mut self.keepalive_timer
+            && let Poll::Ready(Some(())) = keepalive_timer.poll_next_unpin(cx)
+        {
+            return Poll::Ready(Some(match self.protocol {
+                Protocols::SubscriptionsTransportWS => ServerMessage::KeepAlive.into(),
+                Protocols::GraphQLWS => self.close(3008, "timeout"),
+            }));
         }
 
         // Those from its turn on, and then the ones before it.

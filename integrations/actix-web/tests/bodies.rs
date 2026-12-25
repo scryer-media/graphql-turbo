@@ -285,3 +285,20 @@ async fn refusals_say_whether_they_can_be_kept() {
         );
     }
 }
+
+/// The core and this crate have to agree on what the body is.
+#[actix_rt::test]
+async fn a_content_type_that_is_no_text_is_not_json() {
+    let app = App::new().route("/", web::post().to(handler()));
+    let app = test::init_service(app).await;
+    let content_type = "multipart/form-data; boundary=\"\u{e9}\"".as_bytes();
+    let content_type = actix_web::http::header::HeaderValue::from_bytes(content_type).unwrap();
+    let mut request = post(JSON)
+        .set_payload(r#"{"query":"{ value }"}"#)
+        .to_request();
+    request
+        .headers_mut()
+        .insert(actix_web::http::header::CONTENT_TYPE, content_type);
+    let (status, body) = read(test::call_service(&app, request).await).await;
+    assert_eq!(status, 415, "{body}");
+}

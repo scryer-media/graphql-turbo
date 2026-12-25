@@ -14,6 +14,19 @@ static PREFLIGHT_HEADERS: [Cow<'static, str>; 2] = [
 static CREDENTIAL_HEADERS: [Cow<'static, str>; 2] =
     [Cow::Borrowed("authorization"), Cow::Borrowed("cookie")];
 
+/// See [`RequestOptions::etag_seed`].
+#[cfg(feature = "persisted-queries")]
+#[derive(Clone, Copy)]
+pub(crate) struct EtagSeed(pub(crate) u64);
+
+#[cfg(feature = "persisted-queries")]
+impl std::fmt::Debug for EtagSeed {
+    // With it, someone could look for two responses with one tag.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("..")
+    }
+}
+
 /// What a server accepts as a GraphQL request over HTTP.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -75,17 +88,27 @@ pub struct RequestOptions {
     ///   each time.
     /// - It is `private` if the request has one of the
     ///   [`credential_headers`](RequestOptions::credential_headers), whatever the
-    ///   schema says.
+    ///   schema or a resolver says.
     /// - `Vary` names `accept` and those headers.
+    ///
+    /// The hash has a seed that is another one in each process. See
+    /// [`etag_seed`](RequestOptions::etag_seed) for several servers, or for tags that
+    /// are still good after a restart.
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     pub conditional_get: bool,
     /// The headers that say who the client is, for
     /// [`conditional_get`](RequestOptions::conditional_get). `authorization` and
     /// `cookie` by default.
+    ///
+    /// Every other header that a resolver reads has to be here as well, or a cache
+    /// gives one client the response of another.
     #[cfg(feature = "persisted-queries")]
     #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
     pub credential_headers: Cow<'static, [Cow<'static, str>]>,
+    /// See [`etag_seed`](RequestOptions::etag_seed).
+    #[cfg(feature = "persisted-queries")]
+    pub(crate) etag_seed: Option<EtagSeed>,
 }
 
 impl Default for RequestOptions {
@@ -103,6 +126,8 @@ impl Default for RequestOptions {
             conditional_get: false,
             #[cfg(feature = "persisted-queries")]
             credential_headers: Cow::Borrowed(&CREDENTIAL_HEADERS),
+            #[cfg(feature = "persisted-queries")]
+            etag_seed: None,
         }
     }
 }
@@ -212,6 +237,27 @@ impl RequestOptions {
     ) -> Self {
         Self {
             credential_headers: headers.into_iter().map(Into::into).collect(),
+            ..self
+        }
+    }
+
+    /// Set the seed of the hash in an `ETag`, for
+    /// [`conditional_get`](RequestOptions#structfield.conditional_get).
+    ///
+    /// Without one, each process makes up a seed when it starts. So no tag is good
+    /// after a restart, and two servers have two tags for one response. Several
+    /// servers behind one cache or one load balancer need the same seed.
+    ///
+    /// Choose a random number, and keep it to yourself: the hash is not a
+    /// cryptographic one, and someone who knows the seed and has a say in the
+    /// responses could make two that have one tag. The features that choose the hash
+    /// function of the tables choose this one too.
+    #[cfg(feature = "persisted-queries")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "persisted-queries")))]
+    #[must_use]
+    pub fn etag_seed(self, seed: u64) -> Self {
+        Self {
+            etag_seed: Some(EtagSeed(seed)),
             ..self
         }
     }

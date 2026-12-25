@@ -524,6 +524,9 @@ impl BatchResponse {
             headers.insert(CACHE_CONTROL, value);
         }
         headers.extend(own);
+        if is_ok {
+            condition.restrict_headers(headers);
+        }
         // A cache is not to give it to a client that wants another type. What a
         // resolver depends on stays there.
         if is_ok && headers.contains_key(CACHE_CONTROL) {

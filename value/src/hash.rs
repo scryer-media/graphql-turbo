@@ -55,20 +55,28 @@ pub fn set<T>() -> IndexSet<T> {
     IndexSet::default()
 }
 
-/// The hash of some bytes, which is the same in each process, unlike that of a
-/// table. It takes the same hash function, and is no protection from someone who
-/// looks for bytes with the hash of others.
+/// The hash of some bytes, which is the same in each process that has the same seed,
+/// unlike that of a table. It takes the hash function of the tables, and is no
+/// cryptographic one.
 #[doc(hidden)]
 #[must_use]
-pub fn fixed(bytes: &[u8]) -> u64 {
-    #[cfg(all(not(feature = "hash-siphash"), feature = "hash-rapidhash"))]
-    return rapidhash::v3::rapidhash_v3(bytes);
-    #[cfg(any(feature = "hash-siphash", not(feature = "hash-rapidhash")))]
+pub fn seeded(seed: u64, bytes: &[u8]) -> u64 {
+    #[cfg(feature = "hash-siphash")]
     {
-        #[cfg(feature = "hash-siphash")]
         let mut hasher = std::hash::DefaultHasher::new();
-        #[cfg(not(feature = "hash-siphash"))]
-        let mut hasher = foldhash::quality::FixedState::default().build_hasher();
+        hasher.write_u64(seed);
+        hasher.write(bytes);
+        hasher.finish()
+    }
+    #[cfg(all(not(feature = "hash-siphash"), feature = "hash-rapidhash"))]
+    {
+        use rapidhash::v3::{RapidSecrets, rapidhash_v3_seeded};
+        rapidhash_v3_seeded(bytes, &RapidSecrets::seed(seed))
+    }
+    #[cfg(all(not(feature = "hash-siphash"), not(feature = "hash-rapidhash")))]
+    {
+        let shared = foldhash::SharedSeed::from_u64(seed);
+        let mut hasher = foldhash::quality::FoldHasher::with_seed(seed, &shared);
         hasher.write(bytes);
         hasher.finish()
     }
@@ -132,16 +140,17 @@ mod tests {
 
     /// Several servers have to come to the same one.
     #[test]
-    fn a_fixed_hash_is_the_same_in_each_process() {
+    fn a_seeded_hash_is_the_same_in_each_process() {
         let expected = if cfg!(feature = "hash-siphash") {
-            905950001922833596
+            3605406560926305033
         } else if cfg!(feature = "hash-rapidhash") {
-            15592130975007074559
+            40267514590574689
         } else {
-            15477733248049185267
+            7108623394475243914
         };
-        assert_eq!(fixed(b"{\"data\":{\"value\":1}}"), expected);
-        assert_ne!(fixed(b"{\"data\":{\"value\":2}}"), expected);
+        assert_eq!(seeded(7, b"{\"data\":{\"value\":1}}"), expected);
+        assert_ne!(seeded(7, b"{\"data\":{\"value\":2}}"), expected);
+        assert_ne!(seeded(8, b"{\"data\":{\"value\":1}}"), expected);
     }
 
     #[test]

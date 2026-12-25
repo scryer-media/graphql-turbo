@@ -238,6 +238,44 @@ pub async fn test_subscription_ws_transport_with_token() {
     );
 }
 
+/// What the client says who it is takes the place of what its headers say.
+#[tokio::test]
+async fn what_the_client_says_is_who_it_is() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn seen(&self, ctx: &Context<'_>) -> [u16; 2] {
+            [
+                u16::from(*ctx.data_unchecked::<u8>()),
+                *ctx.data_unchecked(),
+            ]
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let mut data = Data::default();
+    data.insert(1_u8);
+    data.insert(1_u16);
+    let (tx, rx) = mpsc::unbounded();
+    let mut socket = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
+        .connection_data(data)
+        .on_connection_init(|_| async {
+            let mut data = Data::default();
+            data.insert(2_u8);
+            Ok(data)
+        });
+    for message in [
+        r#"{"type":"connection_init"}"#,
+        r#"{"type":"subscribe","id":"1","payload":{"query":"{ seen }"}}"#,
+    ] {
+        tx.unbounded_send(message.to_string()).unwrap();
+    }
+    assert!(socket.next().await.is_some());
+    let answer = socket.next().await.unwrap().unwrap_text();
+    assert!(answer.contains("[2,1]"), "{answer}");
+}
+
 #[tokio::test]
 pub async fn test_subscription_ws_transport_error() {
     struct Event {
@@ -1376,5 +1414,51 @@ struct AnyQuery;
 impl AnyQuery {
     async fn value(&self) -> i32 {
         10
+    }
+}
+
+/// A client that says nothing more is noticed also if there was no answer to the
+/// last thing it said.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_went_silent_is_closed() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            1
+        }
+    }
+
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn never(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::pending()
+        }
+    }
+
+    for last in [
+        r#"{"type":"subscribe","id":"1","payload":{"query":"subscription { never }"}}"#,
+        r#"{"type":"complete","id":"1"}"#,
+        r#"{"type":"pong"}"#,
+    ] {
+        let schema = Schema::new(Query, EmptyMutation, Subscription).unwrap();
+        let (tx, rx) = mpsc::unbounded();
+        let mut socket = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS)
+            .keepalive_timeout(TokioTimer::default(), Duration::from_secs(3));
+        tx.unbounded_send(r#"{"type":"connection_init"}"#.to_string())
+            .unwrap();
+        assert!(matches!(socket.next().await, Some(WsMessage::Text(_))));
+        let start = tokio::time::Instant::now();
+        tx.unbounded_send(last.to_string()).unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(60), socket.next()).await;
+        assert_eq!(end, Ok(Some(WsMessage::Close(3008, "timeout".into()))));
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "{last}: {:?}",
+            start.elapsed()
+        );
     }
 }

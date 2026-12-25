@@ -682,6 +682,8 @@ of the protocol:
   old one.
 - 4429 for a second `connection_init`, also while the first one is not accepted
   yet.
+- 3008 for a client that says nothing in the time of `keepalive_timeout`, also if
+  the last thing it said had no answer. It stayed connected then.
 
 And with both protocols:
 
@@ -1318,7 +1320,11 @@ follows the specification now:
   none. `Cache-Control` is `private` if the request has `Authorization` or
   `Cookie`, or one of the headers in `RequestOptions::credential_headers`, and
   `Vary` names them. It is `no-cache` if the schema says nothing. A resolver can set
-  the `ETag` itself, and then the response is not hashed.
+  the `ETag` itself, and then the response is not hashed. A `Cache-Control` of a
+  resolver takes the place of the other one, but stays `private` for a request with
+  credentials.
+- The hash in an `ETag` has a random seed for each process. Several servers behind
+  one cache need the same one, which `RequestOptions::etag_seed` sets.
 
 ### Federation
 
@@ -1408,6 +1414,8 @@ Documents that are read differently:
   over HTTP do not.
 - The actix-web integration uses a channel of `tokio`, which `actix-web` needs
   anyway, in place of `async-channel`.
+- A multipart request whose `Content-Type` is not ASCII is answered with status 415
+  by the actix-web integration. Its body was read as JSON.
 - The actix-web integration answers a `GET` request that it cannot read with
   status 400; it used to be 500.
 - The body of a rejected request is a GraphQL response with the error and its code

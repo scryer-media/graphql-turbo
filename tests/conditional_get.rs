@@ -33,6 +33,12 @@ impl Query {
     async fn forgotten(&self) -> i32 {
         1
     }
+
+    #[graphql(cache_control(max_age = 60))]
+    async fn shared(&self, ctx: &Context<'_>) -> i32 {
+        ctx.insert_http_header("cache-control", "Public, max-age=60");
+        1
+    }
 }
 
 struct Plain;
@@ -167,4 +173,40 @@ async fn who_may_keep_it() {
     assert_eq!(header(&response, "cache-control"), "no-cache, private");
     let response = send(Plain, "{ value }", &[], &RequestOptions::default()).await;
     assert_eq!(header(&response, "cache-control"), "");
+}
+
+/// Options can be made without the function that sets them.
+#[tokio::test]
+async fn headers_that_are_static_are_named() {
+    static HEADERS: [std::borrow::Cow<'static, str>; 1] = [std::borrow::Cow::Borrowed("x-tenant")];
+    let mut options = on();
+    options.credential_headers = std::borrow::Cow::Borrowed(&HEADERS);
+    let response = send(Query, "{ kept }", &[], &options).await;
+    assert_eq!(header(&response, "vary"), "accept, x-tenant");
+}
+
+/// What is for one client is not for others, whatever a resolver says.
+#[tokio::test]
+async fn a_resolver_cannot_share_what_is_for_one_client() {
+    let headers: Headers<'_> = &[("authorization", "a")];
+    let response = send(Query, "{ shared }", headers, &on()).await;
+    let control = header(&response, "cache-control");
+    assert_eq!(control, "max-age=60, private");
+    let response = send(Query, "{ shared }", &[], &on()).await;
+    assert_eq!(header(&response, "cache-control"), "Public, max-age=60");
+}
+
+/// Two servers with one seed have the same tags, and others do not.
+#[tokio::test]
+async fn servers_with_one_seed_have_the_same_tags() {
+    let tag = async |options: &RequestOptions| {
+        header(&send(Query, "{ kept }", &[], options).await, "etag")
+    };
+    let (one, other) = (on().etag_seed(1), on().etag_seed(2));
+    assert_eq!(tag(&one).await, tag(&one.clone()).await);
+    assert_ne!(tag(&one).await, tag(&other).await);
+    assert_ne!(tag(&one).await, tag(&on()).await);
+    assert_eq!(tag(&on()).await, tag(&on()).await);
+    // It is not to be found in a log.
+    assert!(!format!("{:?}", on().etag_seed(123_456)).contains("123"));
 }

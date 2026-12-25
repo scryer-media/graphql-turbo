@@ -19,7 +19,7 @@ let app: Router = Router::new()
 
 ## HTTP 请求中的数据
 
-`GraphQL::request_data` 和 `GraphQLSubscription::request_data` 接受一个函数。它可以读取请求体之前的内容，例如请求头、URI 以及某个层设置的扩展，并把数据放入请求或连接。解析器用 `Context::data` 取得这些数据。后者需要 `ws` 特性：
+`GraphQL::request_data` 和 `GraphQLSubscription::request_data` 接受一个函数。它可以读取请求体之前的内容，例如请求头、URI 以及某个层设置的扩展，并把数据放入请求或连接。解析器用 `Context::data` 取得这些数据。`on_connection_init` 返回的数据会加入连接的数据，类型相同时取而代之。后者需要 `ws` 特性：
 
 ```rust
 # extern crate graphql_turbo_axum;

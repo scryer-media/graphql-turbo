@@ -239,13 +239,18 @@ impl KnownDocument {
     /// counts the rest.
     fn trim(&self) {
         let mut prepared = lock(&self.prepared);
-        let sizes = prepared.iter().map(|(_, operation)| operation.size());
-        let mut size: usize = sizes.sum();
-        let mut gone = 0;
-        while size > MAX_PREPARED_SIZE {
-            size -= prepared[gone].1.size();
-            gone += 1;
+        let mut size = 0;
+        let mut kept = 0;
+        for (_, operation) in prepared.iter().rev() {
+            // Other requests may add to it meanwhile, so it is asked for once.
+            let with_it = size + operation.size();
+            if with_it > MAX_PREPARED_SIZE {
+                break;
+            }
+            size = with_it;
+            kept += 1;
         }
+        let gone = prepared.len() - kept;
         prepared.drain(..gone);
 
         let mut account = lock(&self.account);

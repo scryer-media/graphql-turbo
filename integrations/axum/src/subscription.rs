@@ -134,7 +134,8 @@ impl GraphQLSubscription {
     /// resolver finds with `Context::data`. It is called before the connection is
     /// accepted.
     ///
-    /// The data of [`on_connection_init`](Self::on_connection_init) is added to it.
+    /// The data of [`on_connection_init`](Self::on_connection_init) is added to it, and
+    /// takes the place of what has the same type.
     #[must_use]
     pub fn request_data(mut self, set: impl Fn(&Parts, &mut Data) + Send + Sync + 'static) -> Self {
         self.settings().request_data = Some(Arc::new(set));

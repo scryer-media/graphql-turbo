@@ -7,11 +7,19 @@ pub(crate) use on::Condition;
 
 #[cfg(all(feature = "persisted-queries", feature = "resolvers"))]
 mod on {
-    use std::{borrow::Cow, fmt::Write};
+    use std::{
+        borrow::Cow,
+        fmt::Write,
+        hash::{BuildHasher, RandomState},
+        sync::LazyLock,
+    };
 
     use http::{HeaderMap, HeaderValue, StatusCode, header};
 
     use crate::{CacheControl, hash, http::RequestOptions};
+
+    /// The seed of a server that has none set.
+    static SEED: LazyLock<u64> = LazyLock::new(|| RandomState::new().hash_one(()));
 
     /// What decides whether the client has the response already, if the request
     /// asked for that.
@@ -26,6 +34,8 @@ mod on {
         credentials: bool,
         /// The value of `Vary`.
         vary: Cow<'static, str>,
+        /// Of the hash in a tag.
+        seed: u64,
     }
 
     impl Condition {
@@ -50,9 +60,11 @@ mod on {
                     .iter()
                     .any(|header| header.eq_ignore_ascii_case(name));
             }
-            let vary = match &options.credential_headers {
-                Cow::Borrowed(_) => Cow::Borrowed("accept, authorization, cookie"),
-                Cow::Owned(names) => names
+            let vary = match &*options.credential_headers {
+                [one, two] if one == "authorization" && two == "cookie" => {
+                    Cow::Borrowed("accept, authorization, cookie")
+                }
+                names => names
                     .iter()
                     .fold("accept".to_string(), |mut vary, name| {
                         let _ = write!(vary, ", {name}");
@@ -64,6 +76,7 @@ mod on {
                 tags,
                 credentials,
                 vary,
+                seed: options.etag_seed.map_or_else(|| *SEED, |seed| seed.0),
             })))
         }
 
@@ -76,6 +89,29 @@ mod on {
             if !cache_control.has_max_age() {
                 cache_control.max_age = CacheControl::NO_CACHE;
             }
+        }
+
+        /// The same for what a resolver set, which knows nothing of the client.
+        pub(crate) fn restrict_headers(&self, headers: &mut HeaderMap) {
+            if !self.0.as_ref().is_some_and(|asked| asked.credentials) {
+                return;
+            }
+            let values = headers.get_all(header::CACHE_CONTROL).iter();
+            let directives = values.flat_map(|value| value.as_bytes().split(|byte| *byte == b','));
+            let mut control = Vec::new();
+            for directive in directives.map(<[u8]>::trim_ascii) {
+                if !["", "public", "private"]
+                    .iter()
+                    .any(|name| directive.eq_ignore_ascii_case(name.as_bytes()))
+                {
+                    control.extend_from_slice(directive);
+                    control.extend_from_slice(b", ");
+                }
+            }
+            control.extend_from_slice(b"private");
+            let control = HeaderValue::from_bytes(&control);
+            let control = control.unwrap_or_else(|_| HeaderValue::from_static("no-store"));
+            headers.insert(header::CACHE_CONTROL, control);
         }
 
         /// What `Vary` has to say.
@@ -98,7 +134,9 @@ mod on {
                 return;
             }
             let own = response.headers().get(header::ETAG);
-            let tag = own.cloned().unwrap_or_else(|| tag_of(response.body()));
+            let tag = own
+                .cloned()
+                .unwrap_or_else(|| tag_of(asked.seed, response.body()));
             if matches(&asked.tags, tag.as_bytes()) {
                 *response.status_mut() = StatusCode::NOT_MODIFIED;
                 response.headers_mut().remove(header::CONTENT_TYPE);
@@ -119,10 +157,10 @@ mod on {
 
     /// The hash and the length of the body. The tag is a weak one, as a layer may
     /// compress the body after this.
-    fn tag_of(body: &[u8]) -> HeaderValue {
+    fn tag_of(seed: u64, body: &[u8]) -> HeaderValue {
         const DIGITS: &[u8; 16] = b"0123456789abcdef";
         let mut tag = *b"W/\"________________________________\"";
-        let parts = [hash::fixed(body), body.len() as u64];
+        let parts = [hash::seeded(seed, body), body.len() as u64];
         let bytes = parts.into_iter().flat_map(u64::to_be_bytes);
         for (digits, byte) in tag[3..35].as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
             *digits = [byte >> 4, byte & 15].map(|digit| DIGITS[usize::from(digit)]);
@@ -170,6 +208,8 @@ mod off {
         }
 
         pub(crate) fn restrict(&self, _cache_control: &mut crate::CacheControl) {}
+
+        pub(crate) fn restrict_headers(&self, _headers: &mut http::HeaderMap) {}
 
         pub(crate) fn vary(&self) -> Option<http::HeaderValue> {
             None
