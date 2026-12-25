@@ -105,8 +105,8 @@ Changes made to that work since are listed in the sections below.
   that writes the SDL to a file: the macros generate no resolvers, guards,
   validators or complexities, and give
   the methods of the program empty bodies. The SDL and introspection are the same.
-  The LLVM IR of the crate of `benches/compile-schema` goes from 284,299 to 22,026
-  lines, and the instructions that rustc 1.97.1 takes for it from 24.9 to 7.7
+  The LLVM IR of the crate of `benches/compile-schema` goes from 278,734 to 11,371
+  lines, and the instructions that rustc 1.97.1 takes for it from 23.4 to 6.0
   billion on an Apple M5. Everything but introspection is refused with the new
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
   The integrations turn the feature on. A crate that uses `graphql-turbo` with
@@ -114,10 +114,12 @@ Changes made to that work since are listed in the sections below.
   An enum with `remote` has no conversions then, and the type is not named. Nor
   has a union, an interface or an enum its other `From` impls, an interface its
   methods, a simple object its getters or a `NewType` its `Into`. A crate of 100
-  enums, 100 input objects and 200 simple objects of 10 fields takes 8.6 billion
-  instructions of rustc 1.97.1 without `resolvers` and 21.1 billion with it.
+  enums, 100 input objects and 200 simple objects of 10 fields takes 8.7 billion
+  instructions of rustc 1.97.1 without `resolvers` and 21.2 billion with it.
   The module `http` only has `ResponseFormat` then, no documents are kept, and
   `asynk-strim`, `lru` and `mime` are not built.
+- `Object` and `ComplexObject` make the code that registers a type only when a
+  static table cannot describe it.
 - Enums are read from tables, and the code for the fields of an input object is
   shorter. A crate of 100 enums and 100 input objects of 8 fields compiles to
   369,408 bytes instead of 467,340 in a debug build with rustc 1.97.1. Requests
@@ -1093,6 +1095,8 @@ Documents that are read differently:
 - Subscriptions over WebSockets need the new `ws` feature of the axum and
   actix-web integrations, which is off by default. The multipart subscriptions
   over HTTP do not.
+- The actix-web integration uses a channel of `tokio`, which `actix-web` needs
+  anyway, in place of `async-channel`.
 - The actix-web integration answers a `GET` request that it cannot read with
   status 400; it used to be 500.
 - The body of a rejected request is a GraphQL response with the error and its code
