@@ -106,7 +106,7 @@ pub(crate) fn check_rules(
                 .with(rules::VariablesAreInputTypes)
                 .with(rules::VariableInAllowedPosition)
                 .with(rules::ScalarLeafs)
-                .with(rules::PossibleFragmentSpreads::default())
+                .with(rules::PossibleFragmentSpreads)
                 .with(rules::ProvidedNonNullArguments)
                 .with(rules::KnownDirectives::default())
                 .with(rules::DirectivesUnique)

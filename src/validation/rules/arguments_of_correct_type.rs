@@ -1,11 +1,8 @@
 use graphql_turbo_value::Value;
-use indexmap::map::IndexMap;
 
 use crate::{
     Name, Positioned, QueryPathSegment,
     context::QueryPathNode,
-    parser::types::{Directive, Field},
-    registry::MetaInputValue,
     validation::{
         utils::{Input, is_valid_input_value},
         visitor::{Visitor, VisitorContext},
@@ -13,12 +10,11 @@ use crate::{
 };
 
 #[derive(Default)]
-pub struct ArgumentsOfCorrectType<'a> {
-    current_args: Option<&'a IndexMap<String, MetaInputValue>>,
+pub struct ArgumentsOfCorrectType {
     in_unselected_operation: bool,
 }
 
-impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
+impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
     fn enter_operation_definition(
         &mut self,
         ctx: &mut VisitorContext<'a>,
@@ -32,36 +28,13 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
                     selected_operation != current_operation.as_str()
                 })
     }
-    fn enter_directive(
-        &mut self,
-        ctx: &mut VisitorContext<'a>,
-        directive: &'a Positioned<Directive>,
-    ) {
-        self.current_args = ctx
-            .registry
-            .directives
-            .get(directive.node.name.node.as_str())
-            .map(|d| &d.args);
-    }
-
-    fn exit_directive(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _directive: &'a Positioned<Directive>,
-    ) {
-        self.current_args = None;
-    }
-
     fn enter_argument(
         &mut self,
         ctx: &mut VisitorContext<'a>,
         name: &'a Positioned<Name>,
         value: &'a Positioned<Value>,
     ) {
-        if let Some(arg) = self
-            .current_args
-            .and_then(|args| args.get(name.node.as_str()))
-        {
+        if let Some(arg) = ctx.argument {
             // The variables are for the operation that is selected.
             let variables = ctx.variables.filter(|_| !self.in_unselected_operation);
             if let Some(reason) = is_valid_input_value(
@@ -81,24 +54,13 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
             }
         }
     }
-
-    fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
-        self.current_args = ctx
-            .parent_type()
-            .and_then(|p| p.field_by_name(&field.node.name.node))
-            .map(|f| &f.args);
-    }
-
-    fn exit_field(&mut self, _ctx: &mut VisitorContext<'a>, _field: &'a Positioned<Field>) {
-        self.current_args = None;
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    pub fn factory<'a>() -> ArgumentsOfCorrectType<'a> {
+    pub fn factory() -> ArgumentsOfCorrectType {
         ArgumentsOfCorrectType::default()
     }
 

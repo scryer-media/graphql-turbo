@@ -21,10 +21,7 @@ impl<'a> Visitor<'a> for FieldsOnCorrectType {
                 return;
             }
 
-            if parent_type
-                .fields()
-                .and_then(|fields| fields.get(field.node.name.node.as_str()))
-                .is_none()
+            if ctx.field.is_none()
                 && !field
                     .node
                     .directives

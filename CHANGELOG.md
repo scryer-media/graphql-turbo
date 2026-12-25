@@ -97,6 +97,10 @@ Changes made to that work since are listed in the sections below.
 - One walk of the operation finds all of these, and goes into each fragment once
   for each type it is spread on, however many spreads lead to it. The document
   cache keeps what it found for each operation.
+- Validation takes about a quarter of the time. What a rule needs to know about a
+  field, an argument or a directive is looked up once for all of them.
+- An argument of a field that does not exist is no longer reported as an unknown
+  argument of the field around it.
 - The limits are checked before the rules of validation, whose errors are not
   reported for a request that exceeds one. All of them are checked in
   `Extension::validation`, where the ones on recursion depth, directives and

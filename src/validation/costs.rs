@@ -267,11 +267,11 @@ impl<'a> Walk<'a, '_> {
         let meta_field = place
             .ty
             .filter(|_| !is_typename)
-            .and_then(|ty| ty.field_by_name(&node.name.node));
+            .and_then(|ty| self.ctx.field_by_name(ty, &node.name.node));
         let uses_cache_control = self.ctx.registry.uses_cache_control;
         let ty = meta_field
             .filter(|_| has_selections || uses_cache_control)
-            .and_then(|field| self.ctx.registry.concrete_type_by_name(&field.ty));
+            .and_then(|field| self.ctx.concrete_type_by_name(&field.ty));
         if uses_cache_control
             && let Some(parent) = place.ty
             && let Some(meta_field) = meta_field
@@ -317,13 +317,13 @@ impl<'a> Walk<'a, '_> {
 
     /// The place under a type condition. An object stays what it is under that of
     /// an interface or a union.
-    fn narrow(&self, place: Place<'a>, condition: &TypeCondition) -> Place<'a> {
+    fn narrow(&self, place: Place<'a>, condition: &'a TypeCondition) -> Place<'a> {
         if let Some(ty) = place.ty
             && ty.name() == condition.on.node.as_str()
         {
             return place;
         }
-        let condition = self.ctx.registry.types.get(condition.on.node.as_str());
+        let condition = self.ctx.type_by_name(&condition.on.node);
         let stays = matches!(place.ty, Some(MetaType::Object { .. }))
             && condition.is_some_and(MetaType::is_abstract);
         Place {

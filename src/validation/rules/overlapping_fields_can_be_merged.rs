@@ -7,8 +7,13 @@ use crate::{
     Positioned,
     parser::types::{ExecutableDocument, Field, Selection, SelectionSet},
     registry::{MetaType, MetaTypeName, Registry},
-    validation::visitor::{RuleError, Visitor, VisitorContext},
+    validation::{
+        usage::Definition,
+        visitor::{RuleError, Visitor, VisitorContext},
+    },
 };
+
+type Items<'a> = slice::Iter<'a, Positioned<Selection>>;
 
 /// Checks that the fields with one name in a response can be one field.
 ///
@@ -20,11 +25,18 @@ use crate::{
 #[derive(Default)]
 pub struct OverlappingFieldsCanBeMerged<'a> {
     /// What is left to look at.
-    pending: Vec<(Check, Vec<Source<'a>>)>,
-    /// The sets that were looked at, by the addresses of their sources.
-    seen: HashSet<(Check, Vec<(usize, usize)>)>,
-    /// The fragments that were looked at.
-    fragments: HashSet<&'a str>,
+    ///
+    /// Each has the sources from an index on, up to those of the next one.
+    pending: Vec<(Check, usize)>,
+    sources: Vec<Source<'a>>,
+    /// The sets of one source that were looked at.
+    seen: HashSet<(Check, SourceKey)>,
+    /// The sets of several.
+    seen_merged: HashSet<(Check, Vec<SourceKey>)>,
+    /// For each fragment the last set that it was found in, counted from 1.
+    fragments: Vec<usize>,
+    /// How many sets were looked at.
+    sets: usize,
     errors: Vec<RuleError>,
     /// The pairs of fields in `errors`.
     reported: HashSet<(usize, usize)>,
@@ -49,6 +61,9 @@ enum Check {
     Both,
 }
 
+/// The addresses of a source.
+type SourceKey = (usize, usize);
+
 /// A selection set, and the type it is on.
 #[derive(Copy, Clone)]
 struct Source<'a> {
@@ -56,13 +71,44 @@ struct Source<'a> {
     on_type: Option<&'a MetaType>,
 }
 
+impl Source<'_> {
+    fn key(&self) -> SourceKey {
+        (
+            std::ptr::from_ref(self.selection_set).addr(),
+            self.on_type.map_or(0, |ty| std::ptr::from_ref(ty).addr()),
+        )
+    }
+}
+
 #[derive(Copy, Clone)]
 struct FieldUse<'a> {
     name: &'a str,
+    /// The first bytes of the name, which most names differ in.
+    start: u64,
+    /// Where it is among the fields that are looked at.
+    index: usize,
     field: &'a Positioned<Field>,
     parent: Option<&'a MetaType>,
+}
+
+impl<'a> FieldUse<'a> {
     /// The type that the field returns, if it is known.
-    ty: Option<&'a str>,
+    fn ty(&self, ctx: &VisitorContext<'a>) -> Option<&'a str> {
+        let name = self.field.node.name.node.as_str();
+        if name == "__typename" {
+            return Some("String!");
+        }
+        let field = ctx.field_by_name(self.parent?, name)?;
+        Some(&field.ty)
+    }
+}
+
+/// Compares like the name, as far as it goes.
+fn start_of(name: &str) -> u64 {
+    let mut start = [0; 8];
+    let len = name.len().min(8);
+    start[..len].copy_from_slice(&name.as_bytes()[..len]);
+    u64::from_be_bytes(start)
 }
 
 impl<'a> Visitor<'a> for OverlappingFieldsCanBeMerged<'a> {
@@ -74,17 +120,21 @@ impl<'a> Visitor<'a> for OverlappingFieldsCanBeMerged<'a> {
         self.steps += STEPS_PER_SELECTION * selection_set.node.items.len();
     }
 
-    fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, doc: &'a ExecutableDocument) {
+    fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
         self.steps += MIN_STEPS;
-        for (_, operation) in doc.operations.iter() {
+        self.fragments = vec![0; ctx.usage.fragments().len()];
+        for index in ctx.usage.operations() {
+            let (_, operation) = ctx.usage.operation(index);
             let on_type = ctx.root_type(operation.node.ty);
             self.check(ctx, &operation.node.selection_set, on_type);
         }
         // Those that no operation leads to.
-        for (name, fragment) in &doc.fragments {
-            if !self.fragments.contains(name.as_str()) {
+        for index in ctx.usage.fragments() {
+            if self.fragments[index] == 0
+                && let Definition::Fragment(_, fragment) = ctx.usage.definition(index)
+            {
                 let on_type = &fragment.node.type_condition.node.on.node;
-                let on_type = ctx.registry.types.get(on_type.as_str());
+                let on_type = ctx.type_by_name(on_type);
                 self.check(ctx, &fragment.node.selection_set, on_type);
             }
         }
@@ -105,24 +155,26 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         if self.is_exhausted {
             return;
         }
-        self.push(
-            Check::Both,
-            vec![Source {
-                selection_set: &selection_set.node,
-                on_type,
-            }],
-        );
+        self.sources.push(Source {
+            selection_set: &selection_set.node,
+            on_type,
+        });
+        self.push(Check::Both, 0);
         let mut fields = Vec::new();
-        while let Some((check, sources)) = self.pending.pop() {
+        let mut stack = Vec::new();
+        while let Some((check, start)) = self.pending.pop() {
             fields.clear();
-            self.collect(ctx, sources, &mut fields);
+            self.collect(ctx, start, &mut stack, &mut fields);
             // Keeps the fields with one name in the order of the document.
-            fields.sort_by_key(|field| field.name);
+            fields.sort_unstable_by(|a, b| {
+                (a.start, a.name, a.index).cmp(&(b.start, b.name, b.index))
+            });
             for group in fields.chunk_by(|a, b| a.name == b.name) {
                 self.check_group(ctx, check, group);
             }
             if self.is_exhausted {
                 self.pending.clear();
+                self.sources.clear();
                 self.errors = vec![RuleError::new(
                     vec![selection_set.pos],
                     "Too many combinations of fields that are merged with each other.",
@@ -132,93 +184,86 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         }
     }
 
-    /// Adds a set to look at, if that was not done yet.
-    fn push(&mut self, check: Check, mut sources: Vec<Source<'a>>) {
-        if sources.is_empty() {
-            return;
-        }
-        let key = |source: &Source<'_>| {
-            (
-                std::ptr::from_ref(source.selection_set).addr(),
-                source.on_type.map_or(0, |ty| std::ptr::from_ref(ty).addr()),
-            )
+    /// Adds the sources from `start` on as a set to look at, if that was not done
+    /// yet.
+    fn push(&mut self, check: Check, start: usize) {
+        let is_new = match &self.sources[start..] {
+            [] => false,
+            [source] => self.seen.insert((check, source.key())),
+            [first, others @ ..] if others.iter().all(|source| source.key() == first.key()) => {
+                self.sources.truncate(start + 1);
+                self.seen.insert((check, self.sources[start].key()))
+            }
+            sources => {
+                let mut keys = sources.iter().map(Source::key).collect::<Vec<_>>();
+                keys.sort_unstable();
+                keys.dedup();
+                if keys.len() < sources.len() {
+                    // Stays in the order of the document.
+                    let mut seen = HashSet::with_capacity(keys.len());
+                    let sources = self.sources.split_off(start);
+                    let sources = sources.into_iter();
+                    self.sources
+                        .extend(sources.filter(|source| seen.insert(source.key())));
+                }
+                self.seen_merged.insert((check, keys))
+            }
         };
-        let mut keys = sources.iter().map(key).collect::<Vec<_>>();
-        if keys.len() > 1 {
-            // Stays in the order of the document.
-            let mut seen = HashSet::with_capacity(keys.len());
-            sources.retain(|source| seen.insert(key(source)));
-            keys.sort_unstable();
-            keys.dedup();
-        }
-        if self.seen.insert((check, keys)) {
-            self.pending.push((check, sources));
+        if is_new {
+            self.pending.push((check, start));
+        } else {
+            self.sources.truncate(start);
         }
     }
 
-    /// Finds the fields of selection sets, also those of their fragments.
+    /// Finds the fields of the selection sets from `start` on, also those of their
+    /// fragments, and takes these off the sources.
     fn collect(
         &mut self,
         ctx: &VisitorContext<'a>,
-        sources: Vec<Source<'a>>,
+        start: usize,
+        stack: &mut Vec<(Items<'a>, Option<&'a MetaType>)>,
         fields: &mut Vec<FieldUse<'a>>,
     ) {
-        type Items<'a> = slice::Iter<'a, Positioned<Selection>>;
-
-        let mut fragments = HashSet::new();
-        let mut stack: Vec<(Items<'a>, Option<&'a MetaType>)> = Vec::new();
-        for Source {
-            selection_set,
-            on_type,
-        } in sources
-        {
-            stack.push((selection_set.items.iter(), on_type));
-            while let Some((items, on_type)) = stack.last_mut() {
-                let on_type = *on_type;
-                let Some(item) = items.next() else {
-                    stack.pop();
-                    continue;
-                };
-                if !self.spend(1) {
-                    return;
+        self.sets += 1;
+        stack.clear();
+        // The last one is on top.
+        let sources = self.sources.drain(start..).rev();
+        stack.extend(sources.map(|source| (source.selection_set.items.iter(), source.on_type)));
+        while let Some((items, on_type)) = stack.last_mut() {
+            let on_type = *on_type;
+            let Some(item) = items.next() else {
+                stack.pop();
+                continue;
+            };
+            if !self.spend(1) {
+                return;
+            }
+            match &item.node {
+                Selection::Field(field) => {
+                    let name = field.node.response_key().node.as_str();
+                    fields.push(FieldUse {
+                        name,
+                        start: start_of(name),
+                        index: fields.len(),
+                        field,
+                        parent: on_type,
+                    });
                 }
-                match &item.node {
-                    Selection::Field(field) => {
-                        let name = field.node.name.node.as_str();
-                        fields.push(FieldUse {
-                            name: &field.node.response_key().node,
-                            field,
-                            parent: on_type,
-                            ty: if name == "__typename" {
-                                Some("String!")
-                            } else {
-                                on_type
-                                    .and_then(|ty| ty.field_by_name(name))
-                                    .map(|field| field.ty.as_str())
-                            },
-                        });
-                    }
-                    Selection::InlineFragment(fragment) => {
-                        let on_type = match &fragment.node.type_condition {
-                            Some(condition) => {
-                                ctx.registry.types.get(condition.node.on.node.as_str())
-                            }
-                            None => on_type,
-                        };
+                Selection::InlineFragment(fragment) => {
+                    let on_type = match &fragment.node.type_condition {
+                        Some(condition) => ctx.type_by_name(&condition.node.on.node),
+                        None => on_type,
+                    };
+                    stack.push((fragment.node.selection_set.node.items.iter(), on_type));
+                }
+                Selection::FragmentSpread(spread) => {
+                    if let Some(index) = ctx.usage.fragment(&spread.node.fragment_name.node)
+                        && std::mem::replace(&mut self.fragments[index], self.sets) != self.sets
+                        && let Definition::Fragment(_, fragment) = ctx.usage.definition(index)
+                    {
+                        let on_type = ctx.type_by_name(&fragment.node.type_condition.node.on.node);
                         stack.push((fragment.node.selection_set.node.items.iter(), on_type));
-                    }
-                    Selection::FragmentSpread(spread) => {
-                        let name = spread.node.fragment_name.node.as_str();
-                        if let Some(fragment) = ctx.fragment(name)
-                            && fragments.insert(name)
-                        {
-                            self.fragments.insert(name);
-                            let condition = &fragment.node.type_condition.node.on.node;
-                            stack.push((
-                                fragment.node.selection_set.node.items.iter(),
-                                ctx.registry.types.get(condition.as_str()),
-                            ));
-                        }
                     }
                 }
             }
@@ -270,7 +315,7 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
             }
         }
         if check != Check::Field {
-            self.check_same_shape(ctx.registry, group);
+            self.check_same_shape(ctx, group);
         }
 
         match check {
@@ -282,17 +327,17 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
 
     /// Notes to look at the merged selections of fields.
     fn push_selections(&mut self, ctx: &VisitorContext<'a>, check: Check, fields: &[FieldUse<'a>]) {
-        let sources = fields
-            .iter()
-            .filter(|field| !field.field.node.selection_set.node.items.is_empty())
-            .map(|field| Source {
-                selection_set: &field.field.node.selection_set.node,
-                on_type: field
-                    .ty
-                    .and_then(|ty| ctx.registry.concrete_type_by_name(ty)),
-            })
-            .collect();
-        self.push(check, sources);
+        let start = self.sources.len();
+        for field in fields {
+            let selection_set = &field.field.node.selection_set.node;
+            if !selection_set.items.is_empty() {
+                self.sources.push(Source {
+                    selection_set,
+                    on_type: field.ty(ctx).and_then(|ty| ctx.concrete_type_by_name(ty)),
+                });
+            }
+        }
+        self.push(check, start);
     }
 
     /// Uses up some of the steps. Returns `false` if there are too few left.
@@ -322,15 +367,15 @@ impl<'a> OverlappingFieldsCanBeMerged<'a> {
         }
     }
 
-    fn check_same_shape(&mut self, registry: &Registry, fields: &[FieldUse<'a>]) {
+    fn check_same_shape(&mut self, ctx: &VisitorContext<'a>, fields: &[FieldUse<'a>]) {
         let mut fields = fields
             .iter()
-            .filter_map(|field| Some((field.name, field.field, field.ty?)));
+            .filter_map(|field| Some((field.name, field.field, field.ty(ctx)?)));
         let Some((_, first, first_ty)) = fields.next() else {
             return;
         };
         for (name, field, ty) in fields {
-            if ty != first_ty && !same_shape(registry, first_ty, ty) {
+            if ty != first_ty && !same_shape(ctx.registry, first_ty, ty) {
                 self.report(name, first, field, || {
                     format!("they return conflicting types \"{first_ty}\" and \"{ty}\"")
                 });

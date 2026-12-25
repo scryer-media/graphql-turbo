@@ -109,6 +109,11 @@ impl<'a> Usage<'a> {
         }
     }
 
+    /// The index of a fragment.
+    pub(crate) fn fragment(&self, name: &str) -> Option<usize> {
+        self.fragments.get(name).copied()
+    }
+
     /// The indices of the fragments and the operations.
     pub(crate) fn definitions(&self) -> Range<usize> {
         0..self.definitions.len()
@@ -147,7 +152,7 @@ impl<'a> Usage<'a> {
         self.spreads.push(Spread {
             name,
             pos: spread.pos,
-            fragment: self.fragments.get(name).copied(),
+            fragment: self.fragment(name),
         });
     }
 
@@ -211,11 +216,14 @@ pub(crate) struct Reached {
     order: Vec<usize>,
     seen: Vec<bool>,
     pending: Vec<usize>,
+    /// The definition that all of them are reached from, if it is one.
+    from: Option<usize>,
 }
 
 impl Reached {
     /// Goes on from another definition. What was reached before is not again.
     pub(crate) fn follow(&mut self, usage: &Usage<'_>, from: usize) {
+        self.from = None;
         self.seen.resize(usage.definitions.len(), false);
         self.pending.push(from);
         while let Some(index) = self.pending.pop() {
@@ -231,10 +239,14 @@ impl Reached {
 
     /// The definition itself and all that it leads to.
     pub(crate) fn only_from(&mut self, usage: &Usage<'_>, from: usize) -> &[usize] {
-        for index in self.order.drain(..) {
-            self.seen[index] = false;
+        // Most documents have one operation, which several rules ask for.
+        if self.from != Some(from) {
+            for index in self.order.drain(..) {
+                self.seen[index] = false;
+            }
+            self.follow(usage, from);
+            self.from = Some(from);
         }
-        self.follow(usage, from);
         &self.order
     }
 

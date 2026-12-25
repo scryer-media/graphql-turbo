@@ -1,16 +1,17 @@
-use std::collections::HashSet;
-
 use graphql_turbo_value::Value;
 
 use crate::{
     Name, Positioned,
     parser::types::{Directive, Field},
-    validation::visitor::{Visitor, VisitorContext},
+    validation::{
+        utils::UniqueNames,
+        visitor::{Visitor, VisitorContext},
+    },
 };
 
 #[derive(Default)]
 pub struct UniqueArgumentNames<'a> {
-    names: HashSet<&'a str>,
+    names: UniqueNames<'a>,
 }
 
 impl<'a> Visitor<'a> for UniqueArgumentNames<'a> {

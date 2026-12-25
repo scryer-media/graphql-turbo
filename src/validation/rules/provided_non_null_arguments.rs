@@ -14,11 +14,7 @@ impl<'a> Visitor<'a> for ProvidedNonNullArguments {
         ctx: &mut VisitorContext<'a>,
         directive: &'a Positioned<Directive>,
     ) {
-        if let Some(schema_directive) = ctx
-            .registry
-            .directives
-            .get(directive.node.name.node.as_str())
-        {
+        if let Some(schema_directive) = ctx.directive {
             for arg in schema_directive.args.values() {
                 if MetaTypeName::create(&arg.ty).is_non_null()
                     && arg.default_value.is_none()
@@ -40,7 +36,7 @@ impl<'a> Visitor<'a> for ProvidedNonNullArguments {
 
     fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
         if let Some(parent_type) = ctx.parent_type()
-            && let Some(schema_field) = parent_type.field_by_name(&field.node.name.node)
+            && let Some(schema_field) = ctx.field
         {
             for arg in schema_field.args.values() {
                 if MetaTypeName::create(&arg.ty).is_non_null()

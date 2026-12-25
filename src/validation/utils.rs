@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use graphql_turbo_value::{ConstValue, Name, Value, Variables, indexmap::IndexMap};
 
 use crate::{
@@ -8,6 +10,41 @@ use crate::{
 
 fn valid_error(path_node: &QueryPathNode, msg: String) -> String {
     format!("\"{}\", {}", path_node, msg)
+}
+
+/// Names that have to differ.
+#[derive(Default)]
+pub struct UniqueNames<'a> {
+    names: Vec<&'a str>,
+    /// All of them, once there are many. Few are compared sooner than hashed.
+    many: HashSet<&'a str>,
+}
+
+impl<'a> UniqueNames<'a> {
+    const FEW: usize = 16;
+
+    pub fn clear(&mut self) {
+        self.names.clear();
+        // Not `clear`, which goes over the room there is for each field.
+        if !self.many.is_empty() {
+            self.many = HashSet::new();
+        }
+    }
+
+    /// Returns `false` if the name is there.
+    pub fn insert(&mut self, name: &'a str) -> bool {
+        if self.names.len() < Self::FEW {
+            let is_new = !self.names.contains(&name);
+            if is_new {
+                self.names.push(name);
+            }
+            return is_new;
+        }
+        if self.many.is_empty() {
+            self.many.extend(&self.names);
+        }
+        self.many.insert(name)
+    }
 }
 
 /// A value from a document or from the variables of a request.
@@ -220,4 +257,24 @@ fn one_of_error(variables: Option<&Variables>, fields: Fields<'_>) -> Option<&'s
     is_null.then_some(
         "Oneof Input Objects require that exactly one field must be supplied and that field must not be null",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_unique_however_many_there_are() {
+        let all = (0..40).map(|n| format!("name{n}")).collect::<Vec<_>>();
+        let mut names = UniqueNames::default();
+        for count in [3, 40, 16, 17] {
+            names.clear();
+            for name in &all[..count] {
+                assert!(names.insert(name), "{name} of {count}");
+            }
+            for name in &all[..count] {
+                assert!(!names.insert(name), "{name} of {count}");
+            }
+        }
+    }
 }

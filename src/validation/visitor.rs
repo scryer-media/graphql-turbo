@@ -1,9 +1,11 @@
 use std::{
+    cell::Cell,
     collections::HashMap,
     fmt::{self, Display, Formatter},
 };
 
 use graphql_turbo_value::Value;
+use indexmap::IndexMap;
 
 use crate::{
     InputType, Name, Pos, Positioned, ServerError, ServerResult, Variables,
@@ -13,8 +15,8 @@ use crate::{
         OperationDefinition, OperationType, Selection, SelectionSet, TypeCondition,
         VariableDefinition,
     },
-    registry::{self, MetaInputValue, MetaType, MetaTypeName},
-    validation::usage::{Definition, Usage, VariablePosition},
+    registry::{self, MetaDirective, MetaField, MetaInputValue, MetaType, MetaTypeName},
+    validation::usage::{Definition, Reached, Usage, VariablePosition},
 };
 
 #[doc(hidden)]
@@ -25,11 +27,68 @@ pub struct VisitorContext<'a> {
     pub(crate) errors: Vec<RuleError>,
     /// What the definitions that were visited use.
     pub(crate) usage: Usage<'a>,
+    /// The fragments that the operation looked at last leads to.
+    pub(crate) reached: Reached,
+    /// What the schema has for the field that was entered last.
+    pub(crate) field: Option<&'a MetaField>,
+    /// What the schema has for the directive that was entered last.
+    pub(crate) directive: Option<&'a MetaDirective>,
+    /// The arguments that the schema has for the field or directive whose
+    /// arguments are visited.
+    pub(crate) arguments: Option<&'a IndexMap<String, MetaInputValue>>,
+    /// What the schema has for the argument that was entered last.
+    pub(crate) argument: Option<&'a MetaInputValue>,
+    /// The fragment that is spread where one was entered last.
+    pub(crate) spread: Option<&'a Positioned<FragmentDefinition>>,
     type_stack: Vec<Option<&'a registry::MetaType>>,
-    input_type: Vec<Option<MetaTypeName<'a>>>,
+    known_types: Memo<'a, MetaType, 32>,
+    known_fields: Memo<'a, MetaField, 64>,
     /// Whether the argument or input field that is visited has a default.
     pub(crate) has_default: bool,
     fragments: &'a HashMap<Name, Positioned<FragmentDefinition>>,
+}
+
+/// What was found by its name, for the names that were looked for last. A document
+/// has the same few again and again.
+///
+/// `on` is what the name is looked for in.
+struct Memo<'a, T, const N: usize>([Cell<Option<Found<'a, T>>>; N]);
+
+struct Found<'a, T> {
+    on: usize,
+    name: &'a str,
+    value: Option<&'a T>,
+}
+
+impl<T> Copy for Found<'_, T> {}
+
+impl<T> Clone for Found<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, T, const N: usize> Memo<'a, T, N> {
+    fn new() -> Self {
+        Self(std::array::from_fn(|_| Cell::new(None)))
+    }
+
+    fn get(&self, on: usize, name: &'a str, find: impl FnOnce() -> Option<&'a T>) -> Option<&'a T> {
+        // A type is larger than the bits that are dropped.
+        let hash = name.bytes().fold(on >> 4, |hash, byte| {
+            hash.wrapping_mul(31).wrapping_add(byte.into())
+        });
+        let place = &self.0[hash % N];
+        if let Some(found) = place.get()
+            && found.on == on
+            && found.name == name
+        {
+            return found.value;
+        }
+        let value = find();
+        place.set(Some(Found { on, name, value }));
+        value
+    }
 }
 
 impl<'a> VisitorContext<'a> {
@@ -45,8 +104,15 @@ impl<'a> VisitorContext<'a> {
             operation_name,
             errors: Default::default(),
             usage: Default::default(),
+            reached: Default::default(),
+            field: None,
+            directive: None,
+            arguments: None,
+            argument: None,
+            spread: None,
             type_stack: Default::default(),
-            input_type: Default::default(),
+            known_types: Memo::new(),
+            known_fields: Memo::new(),
             has_default: false,
             fragments: &doc.fragments,
         }
@@ -68,16 +134,6 @@ impl<'a> VisitorContext<'a> {
         self.type_stack.push(ty);
         f(self);
         self.type_stack.pop();
-    }
-
-    pub(crate) fn with_input_type<F: FnMut(&mut VisitorContext<'a>)>(
-        &mut self,
-        ty: Option<MetaTypeName<'a>>,
-        mut f: F,
-    ) {
-        self.input_type.push(ty);
-        f(self);
-        self.input_type.pop();
     }
 
     pub(crate) fn parent_type(&self) -> Option<&'a registry::MetaType> {
@@ -104,8 +160,19 @@ impl<'a> VisitorContext<'a> {
         name.map(|name| &self.registry.types[name])
     }
 
-    pub(crate) fn is_known_fragment(&self, name: &str) -> bool {
-        self.fragments.contains_key(name)
+    pub(crate) fn type_by_name(&self, name: &'a str) -> Option<&'a MetaType> {
+        self.known_types
+            .get(0, name, || self.registry.types.get(name))
+    }
+
+    /// The type that is left without the lists and non-nulls around it.
+    pub(crate) fn concrete_type_by_name(&self, name: &'a str) -> Option<&'a MetaType> {
+        self.type_by_name(MetaTypeName::concrete_typename(name))
+    }
+
+    pub(crate) fn field_by_name(&self, ty: &'a MetaType, name: &'a str) -> Option<&'a MetaField> {
+        let on = std::ptr::from_ref(ty).addr();
+        self.known_fields.get(on, name, || ty.field_by_name(name))
     }
 
     pub(crate) fn fragment(&self, name: &str) -> Option<&'a Positioned<FragmentDefinition>> {
@@ -187,26 +254,12 @@ pub(crate) trait Visitor<'a> {
         _variable_definition: &'a Positioned<VariableDefinition>,
     ) {
     }
-    fn exit_variable_definition(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _variable_definition: &'a Positioned<VariableDefinition>,
-    ) {
-    }
-
     fn enter_directive(
         &mut self,
         _ctx: &mut VisitorContext<'a>,
         _directive: &'a Positioned<Directive>,
     ) {
     }
-    fn exit_directive(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _directive: &'a Positioned<Directive>,
-    ) {
-    }
-
     fn enter_argument(
         &mut self,
         _ctx: &mut VisitorContext<'a>,
@@ -214,40 +267,12 @@ pub(crate) trait Visitor<'a> {
         _value: &'a Positioned<Value>,
     ) {
     }
-    fn exit_argument(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _name: &'a Positioned<Name>,
-        _value: &'a Positioned<Value>,
-    ) {
-    }
-
     fn enter_selection_set(
         &mut self,
         _ctx: &mut VisitorContext<'a>,
         _selection_set: &'a Positioned<SelectionSet>,
     ) {
     }
-    fn exit_selection_set(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _selection_set: &'a Positioned<SelectionSet>,
-    ) {
-    }
-
-    fn enter_selection(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _selection: &'a Positioned<Selection>,
-    ) {
-    }
-    fn exit_selection(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _selection: &'a Positioned<Selection>,
-    ) {
-    }
-
     fn enter_field(&mut self, _ctx: &mut VisitorContext<'a>, _field: &'a Positioned<Field>) {}
     fn exit_field(&mut self, _ctx: &mut VisitorContext<'a>, _field: &'a Positioned<Field>) {}
 
@@ -368,15 +393,6 @@ where
         self.1.enter_variable_definition(ctx, variable_definition);
     }
 
-    fn exit_variable_definition(
-        &mut self,
-        ctx: &mut VisitorContext<'a>,
-        variable_definition: &'a Positioned<VariableDefinition>,
-    ) {
-        self.0.exit_variable_definition(ctx, variable_definition);
-        self.1.exit_variable_definition(ctx, variable_definition);
-    }
-
     fn enter_directive(
         &mut self,
         ctx: &mut VisitorContext<'a>,
@@ -384,15 +400,6 @@ where
     ) {
         self.0.enter_directive(ctx, directive);
         self.1.enter_directive(ctx, directive);
-    }
-
-    fn exit_directive(
-        &mut self,
-        ctx: &mut VisitorContext<'a>,
-        directive: &'a Positioned<Directive>,
-    ) {
-        self.0.exit_directive(ctx, directive);
-        self.1.exit_directive(ctx, directive);
     }
 
     fn enter_argument(
@@ -405,16 +412,6 @@ where
         self.1.enter_argument(ctx, name, value);
     }
 
-    fn exit_argument(
-        &mut self,
-        ctx: &mut VisitorContext<'a>,
-        name: &'a Positioned<Name>,
-        value: &'a Positioned<Value>,
-    ) {
-        self.0.exit_argument(ctx, name, value);
-        self.1.exit_argument(ctx, name, value);
-    }
-
     fn enter_selection_set(
         &mut self,
         ctx: &mut VisitorContext<'a>,
@@ -422,33 +419,6 @@ where
     ) {
         self.0.enter_selection_set(ctx, selection_set);
         self.1.enter_selection_set(ctx, selection_set);
-    }
-
-    fn exit_selection_set(
-        &mut self,
-        ctx: &mut VisitorContext<'a>,
-        selection_set: &'a Positioned<SelectionSet>,
-    ) {
-        self.0.exit_selection_set(ctx, selection_set);
-        self.1.exit_selection_set(ctx, selection_set);
-    }
-
-    fn enter_selection(
-        &mut self,
-        ctx: &mut VisitorContext<'a>,
-        selection: &'a Positioned<Selection>,
-    ) {
-        self.0.enter_selection(ctx, selection);
-        self.1.enter_selection(ctx, selection);
-    }
-
-    fn exit_selection(
-        &mut self,
-        ctx: &mut VisitorContext<'a>,
-        selection: &'a Positioned<Selection>,
-    ) {
-        self.0.exit_selection(ctx, selection);
-        self.1.exit_selection(ctx, selection);
     }
 
     fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
@@ -511,7 +481,7 @@ pub(crate) fn visit<'a, V: Visitor<'a>>(
         match ctx.usage.definition(index) {
             Definition::Fragment(name, fragment) => {
                 let condition = &fragment.node.type_condition.node.on.node;
-                ctx.with_type(ctx.registry.types.get(condition.as_str()), |ctx| {
+                ctx.with_type(ctx.type_by_name(condition.as_str()), |ctx| {
                     visit_fragment_definition(v, ctx, name, fragment)
                 });
             }
@@ -557,7 +527,6 @@ fn visit_selection_set<'a, V: Visitor<'a>>(
         for selection in &selection_set.node.items {
             visit_selection(v, ctx, selection);
         }
-        v.exit_selection_set(ctx, selection_set);
     }
 }
 
@@ -566,17 +535,16 @@ fn visit_selection<'a, V: Visitor<'a>>(
     ctx: &mut VisitorContext<'a>,
     selection: &'a Positioned<Selection>,
 ) {
-    v.enter_selection(ctx, selection);
     match &selection.node {
         Selection::Field(field) => {
             if field.node.name.node != "__typename" {
+                let schema_field = ctx
+                    .current_type()
+                    .and_then(|ty| ctx.field_by_name(ty, &field.node.name.node));
                 ctx.with_type(
-                    ctx.current_type()
-                        .and_then(|ty| ty.field_by_name(&field.node.name.node))
-                        .and_then(|schema_field| {
-                            ctx.registry.concrete_type_by_name(&schema_field.ty)
-                        }),
+                    schema_field.and_then(|field| ctx.concrete_type_by_name(&field.ty)),
                     |ctx| {
+                        ctx.field = schema_field;
                         visit_field(v, ctx, field);
                     },
                 );
@@ -603,7 +571,7 @@ fn visit_selection<'a, V: Visitor<'a>>(
                 .as_ref()
                 .map(|c| &c.node)
             {
-                ctx.with_type(ctx.registry.types.get(name.node.as_str()), |ctx| {
+                ctx.with_type(ctx.type_by_name(name.node.as_str()), |ctx| {
                     visit_inline_fragment(v, ctx, inline_fragment)
                 });
             } else {
@@ -611,7 +579,6 @@ fn visit_selection<'a, V: Visitor<'a>>(
             }
         }
     }
-    v.exit_selection(ctx, selection);
 }
 
 fn visit_field<'a, V: Visitor<'a>>(
@@ -620,48 +587,41 @@ fn visit_field<'a, V: Visitor<'a>>(
     field: &'a Positioned<Field>,
 ) {
     v.enter_field(ctx, field);
-
-    for (name, value) in &field.node.arguments {
-        v.enter_argument(ctx, name, value);
-        ctx.usage.note_argument(name.pos, &value.node);
-        let expected = ctx
-            .parent_type()
-            .and_then(|ty| ty.field_by_name(&field.node.name.node))
-            .and_then(|schema_field| schema_field.args.get(&*name.node));
-        visit_input_position(ctx, field.pos, expected, &value.node);
-        v.exit_argument(ctx, name, value);
-    }
-
+    ctx.arguments = ctx.field.map(|field| &field.args);
+    visit_arguments(v, ctx, field.pos, &field.node.arguments);
     visit_directives(v, ctx, &field.node.directives);
     visit_selection_set(v, ctx, &field.node.selection_set);
     v.exit_field(ctx, field);
 }
 
-/// Visits the value of an argument.
-fn visit_input_position<'a>(
+fn visit_arguments<'a, V: Visitor<'a>>(
+    v: &mut V,
     ctx: &mut VisitorContext<'a>,
     pos: Pos,
-    expected: Option<&'a MetaInputValue>,
-    value: &'a Value,
+    arguments: &'a [(Positioned<Name>, Positioned<Value>)],
 ) {
-    let expected_ty = expected.map(|expected| MetaTypeName::create(&expected.ty));
-    ctx.has_default = expected.is_some_and(|expected| expected.default_value.is_some());
-    ctx.with_input_type(expected_ty, |ctx| {
-        visit_input_value(ctx, pos, expected_ty, None, value)
-    });
+    for (name, value) in arguments {
+        ctx.argument = ctx
+            .arguments
+            .and_then(|arguments| arguments.get(name.node.as_str()));
+        v.enter_argument(ctx, name, value);
+        ctx.usage.note_argument(name.pos, &value.node);
+        if let Some(argument) = ctx.argument {
+            ctx.has_default = argument.default_value.is_some();
+            let ty = MetaTypeName::create(&argument.ty);
+            visit_input_value(ctx, pos, ty, None, &value.node);
+        }
+    }
 }
 
 /// `one_of` is the OneOf input object that has the value in a field.
 fn visit_input_value<'a>(
     ctx: &mut VisitorContext<'a>,
     pos: Pos,
-    expected_ty: Option<MetaTypeName<'a>>,
+    ty: MetaTypeName<'a>,
     one_of: Option<&'a str>,
     value: &'a Value,
 ) {
-    let Some(ty) = expected_ty else {
-        return;
-    };
     match value {
         Value::Variable(name) => ctx.usage.note_position(VariablePosition {
             name,
@@ -675,7 +635,7 @@ fn visit_input_value<'a>(
                 let ty = MetaTypeName::create(ty);
                 for value in values {
                     ctx.has_default = false;
-                    visit_input_value(ctx, pos, Some(ty), None, value);
+                    visit_input_value(ctx, pos, ty, None, value);
                 }
             }
         }
@@ -687,14 +647,14 @@ fn visit_input_value<'a>(
                 input_fields,
                 oneof,
                 ..
-            }) = ctx.registry.types.get(MetaTypeName::concrete_typename(ty))
+            }) = ctx.concrete_type_by_name(ty)
             {
                 let one_of = oneof.then_some(name.as_str());
                 for (name, value) in values {
                     if let Some(field) = input_fields.get(name.as_str()) {
                         ctx.has_default = field.default_value.is_some();
                         let ty = MetaTypeName::create(&field.ty);
-                        visit_input_value(ctx, pos, Some(ty), one_of, value);
+                        visit_input_value(ctx, pos, ty, one_of, value);
                     }
                 }
             }
@@ -710,7 +670,6 @@ fn visit_variable_definitions<'a, V: Visitor<'a>>(
 ) {
     for d in variable_definitions {
         v.enter_variable_definition(ctx, d);
-        v.exit_variable_definition(ctx, d);
     }
 }
 
@@ -720,20 +679,10 @@ fn visit_directives<'a, V: Visitor<'a>>(
     directives: &'a [Positioned<Directive>],
 ) {
     for d in directives {
+        ctx.directive = ctx.registry.directives.get(d.node.name.node.as_str());
         v.enter_directive(ctx, d);
-
-        let schema_directive = ctx.registry.directives.get(d.node.name.node.as_str());
-
-        for (name, value) in &d.node.arguments {
-            v.enter_argument(ctx, name, value);
-            ctx.usage.note_argument(name.pos, &value.node);
-            let expected = schema_directive
-                .and_then(|schema_directive| schema_directive.args.get(&*name.node));
-            visit_input_position(ctx, d.pos, expected, &value.node);
-            v.exit_argument(ctx, name, value);
-        }
-
-        v.exit_directive(ctx, d);
+        ctx.arguments = ctx.directive.map(|directive| &directive.args);
+        visit_arguments(v, ctx, d.pos, &d.node.arguments);
     }
 }
 
@@ -755,6 +704,7 @@ fn visit_fragment_spread<'a, V: Visitor<'a>>(
     fragment_spread: &'a Positioned<FragmentSpread>,
 ) {
     ctx.usage.note_spread(fragment_spread);
+    ctx.spread = ctx.fragment(&fragment_spread.node.fragment_name.node);
     v.enter_fragment_spread(ctx, fragment_spread);
     visit_directives(v, ctx, &fragment_spread.node.directives);
     v.exit_fragment_spread(ctx, fragment_spread);
@@ -815,6 +765,24 @@ impl From<RuleError> for ServerError {
             locations: e.locations,
             path: Vec::new(),
             extensions: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_memo_tells_apart_what_shares_a_place() {
+        let values = [1, 2];
+        let memo = Memo::<_, 1>::new();
+        for _ in 0..2 {
+            assert_eq!(memo.get(0, "a", || Some(&values[0])), Some(&1));
+            assert_eq!(memo.get(0, "a", || unreachable!()), Some(&1));
+            assert_eq!(memo.get(16, "a", || Some(&values[1])), Some(&2));
+            assert_eq!(memo.get(16, "b", || None), None);
+            assert_eq!(memo.get(16, "b", || unreachable!()), None);
         }
     }
 }

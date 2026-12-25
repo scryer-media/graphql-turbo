@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::{
     parser::types::ExecutableDocument,
     validation::{
-        usage::{Reached, Variables},
+        usage::Variables,
         visitor::{RuleError, Visitor, VisitorContext},
     },
 };
@@ -12,8 +12,8 @@ pub struct NoUndefinedVariables;
 
 impl<'a> Visitor<'a> for NoUndefinedVariables {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
+        let mut reached = std::mem::take(&mut ctx.reached);
         let usage = &ctx.usage;
-        let mut reached = Reached::default();
         let mut errors = Vec::new();
         for index in usage.operations() {
             let (name, operation) = usage.operation(index);
@@ -46,6 +46,7 @@ impl<'a> Visitor<'a> for NoUndefinedVariables {
             }
         }
         ctx.append_errors(errors);
+        ctx.reached = reached;
     }
 }
 

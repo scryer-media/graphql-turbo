@@ -1,7 +1,8 @@
 use crate::{
     Name, Pos, Positioned,
-    parser::types::{FragmentDefinition, InlineFragment, TypeCondition, VariableDefinition},
-    registry::MetaTypeName,
+    parser::types::{
+        BaseType, FragmentDefinition, InlineFragment, Type, TypeCondition, VariableDefinition,
+    },
     validation::visitor::{Visitor, VisitorContext},
 };
 
@@ -26,7 +27,7 @@ impl<'a> Visitor<'a> for KnownTypeNames {
     ) {
         validate_type(
             ctx,
-            MetaTypeName::concrete_typename(&variable_definition.node.var_type.to_string()),
+            concrete_name(&variable_definition.node.var_type.node),
             variable_definition.pos,
         );
     }
@@ -47,8 +48,15 @@ impl<'a> Visitor<'a> for KnownTypeNames {
     }
 }
 
-fn validate_type(ctx: &mut VisitorContext<'_>, type_name: &str, pos: Pos) {
-    if !ctx.registry.types.contains_key(type_name) {
+fn concrete_name(ty: &Type) -> &str {
+    match &ty.base {
+        BaseType::Named(name) => name,
+        BaseType::List(ty) => concrete_name(ty),
+    }
+}
+
+fn validate_type<'a>(ctx: &mut VisitorContext<'a>, type_name: &'a str, pos: Pos) {
+    if ctx.type_by_name(type_name).is_none() {
         ctx.report_error(vec![pos], format!(r#"Unknown type "{}""#, type_name));
     }
 }

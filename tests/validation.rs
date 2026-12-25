@@ -392,3 +392,14 @@ async fn literals_are_checked_around_variables() {
         ]
     );
 }
+
+#[tokio::test]
+async fn an_argument_of_an_unknown_field() {
+    // The arguments of the field around it say nothing about it.
+    let query = "query($by: By!) { find(by: $by) { nothing(other: 1) } }";
+    let expected = [
+        "1:19 Field \"find\" must not have a selection since type \"String\" has no subfields",
+        "1:35 Unknown field \"nothing\" on type \"String\".",
+    ];
+    assert_eq!(search(query, value!({ "by": { "id": 1 } })).await, expected);
+}

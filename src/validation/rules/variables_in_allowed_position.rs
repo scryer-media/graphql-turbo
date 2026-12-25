@@ -4,7 +4,7 @@ use crate::{
     parser::types::{BaseType, ExecutableDocument, Type},
     registry::MetaTypeName,
     validation::{
-        usage::{Reached, Variables},
+        usage::Variables,
         visitor::{RuleError, Visitor, VisitorContext},
     },
 };
@@ -13,8 +13,8 @@ pub struct VariableInAllowedPosition;
 
 impl<'a> Visitor<'a> for VariableInAllowedPosition {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
+        let mut reached = std::mem::take(&mut ctx.reached);
         let usage = &ctx.usage;
-        let mut reached = Reached::default();
         let mut errors = Vec::new();
         for index in usage.operations() {
             let definitions = &usage.operation(index).1.node.variable_definitions;
@@ -59,6 +59,7 @@ impl<'a> Visitor<'a> for VariableInAllowedPosition {
             }
         }
         ctx.append_errors(errors);
+        ctx.reached = reached;
     }
 }
 

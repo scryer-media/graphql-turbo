@@ -1,7 +1,7 @@
 use crate::{
     parser::types::ExecutableDocument,
     validation::{
-        usage::{Definition, Reached},
+        usage::Definition,
         visitor::{RuleError, Visitor, VisitorContext},
     },
 };
@@ -10,12 +10,16 @@ pub struct NoUnusedFragments;
 
 impl<'a> Visitor<'a> for NoUnusedFragments {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
-        let usage = &ctx.usage;
-        if usage.fragments().is_empty() {
+        if ctx.usage.fragments().is_empty() {
             return;
         }
-        let mut reached = Reached::default();
-        for operation in usage.operations() {
+        let mut reached = std::mem::take(&mut ctx.reached);
+        let usage = &ctx.usage;
+        let mut operations = usage.operations();
+        if let Some(operation) = operations.next() {
+            reached.only_from(usage, operation);
+        }
+        for operation in operations {
             reached.follow(usage, operation);
         }
 
@@ -31,6 +35,7 @@ impl<'a> Visitor<'a> for NoUnusedFragments {
             }
         }
         ctx.append_errors(errors);
+        ctx.reached = reached;
     }
 }
 

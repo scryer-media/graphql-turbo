@@ -1,7 +1,7 @@
 use crate::{
     parser::types::ExecutableDocument,
     validation::{
-        usage::{Reached, Variables},
+        usage::Variables,
         visitor::{RuleError, Visitor, VisitorContext},
     },
 };
@@ -10,8 +10,8 @@ pub struct NoUnusedVariables;
 
 impl<'a> Visitor<'a> for NoUnusedVariables {
     fn exit_document(&mut self, ctx: &mut VisitorContext<'a>, _doc: &'a ExecutableDocument) {
+        let mut reached = std::mem::take(&mut ctx.reached);
         let usage = &ctx.usage;
-        let mut reached = Reached::default();
         let mut errors = Vec::new();
         for index in usage.operations() {
             let (name, operation) = usage.operation(index);
@@ -46,6 +46,7 @@ impl<'a> Visitor<'a> for NoUnusedVariables {
             }
         }
         ctx.append_errors(errors);
+        ctx.reached = reached;
     }
 }
 

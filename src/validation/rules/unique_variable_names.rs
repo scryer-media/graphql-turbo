@@ -1,14 +1,15 @@
-use std::collections::HashSet;
-
 use crate::{
     Name, Positioned,
     parser::types::{OperationDefinition, VariableDefinition},
-    validation::visitor::{Visitor, VisitorContext},
+    validation::{
+        utils::UniqueNames,
+        visitor::{Visitor, VisitorContext},
+    },
 };
 
 #[derive(Default)]
 pub struct UniqueVariableNames<'a> {
-    names: HashSet<&'a str>,
+    names: UniqueNames<'a>,
 }
 
 impl<'a> Visitor<'a> for UniqueVariableNames<'a> {
