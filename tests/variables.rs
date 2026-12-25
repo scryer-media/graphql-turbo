@@ -540,6 +540,70 @@ pub async fn test_variables_are_checked_against_their_types() {
     }
 }
 
+/// The same for a schema that is made at run time.
+#[cfg(feature = "dynamic-schema")]
+#[tokio::test]
+pub async fn test_variables_of_a_dynamic_schema_are_checked() {
+    use graphql_turbo::dynamic::{
+        Field, FieldFuture, InputObject, InputValue, Object, Schema, TypeRef,
+    };
+
+    let point = InputObject::new("Point")
+        .field(InputValue::new("x", TypeRef::named_nn(TypeRef::INT)))
+        .field(InputValue::new(
+            "tags",
+            TypeRef::named_nn_list(TypeRef::STRING),
+        ));
+    let query = Object::new("Query").field(
+        Field::new("value", TypeRef::named_nn(TypeRef::INT), |ctx| {
+            FieldFuture::new(async move {
+                let n = ctx.args.try_get("n")?.i64()?;
+                Ok(Some(Value::from(n)))
+            })
+        })
+        .argument(InputValue::new("n", TypeRef::named(TypeRef::INT)).default_value(7))
+        .argument(InputValue::new("points", TypeRef::named_nn_list("Point"))),
+    );
+    let schema = Schema::build("Query", None, None)
+        .register(point)
+        .register(query)
+        .finish()
+        .unwrap();
+    // They are only used by a field that is skipped.
+    const QUERY: &str = "query($p: [Point!], $n: Int = 1) { \
+        value ... @skip(if: true) { other: value(points: $p, n: $n) } }";
+    let execute = |query: &str, variables| {
+        let variables = Variables::from_value(variables);
+        schema.execute(Request::new(query).variables(variables))
+    };
+    const USED: &str = "query($n: Int = 1) { value(n: $n) }";
+    let response = execute(USED, value!({ "n": 3 })).await;
+    assert_eq!(response.into_result().unwrap().data, value!({"value": 3}));
+    for (query, variables, name, path) in [
+        (USED, value!({"n": "a"}), "n", value!([])),
+        (QUERY, value!({"n": "a"}), "n", value!([])),
+        (QUERY, value!({"p": 1}), "p", value!([])),
+        (QUERY, value!({"p": [{"x": 1}, null]}), "p", value!([1])),
+        (QUERY, value!({"p": [{}]}), "p", value!([0])),
+        (QUERY, value!({"p": [{"x": 1, "y": 1}]}), "p", value!([0])),
+        (
+            QUERY,
+            value!({"p": [{"x": 1, "tags": ["a", 1]}]}),
+            "p",
+            value!([0, "tags", 1]),
+        ),
+    ] {
+        let response = execute(query, variables.clone()).await;
+        assert_eq!(response.http_status(), 422, "{variables}");
+        assert!(response.is_request_error());
+        let err = &response.errors[0];
+        assert_eq!(err.code, Some(ErrorCode::BadUserInput), "{err:?}");
+        let extensions = err.extensions.as_ref().unwrap();
+        assert_eq!(extensions.get("variable"), Some(&value!(name)));
+        assert_eq!(extensions.get("path"), Some(&path), "{variables}");
+    }
+}
+
 /// The type of the variable is one that takes `null`, and that of the argument is
 /// not.
 #[tokio::test]

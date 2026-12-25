@@ -80,7 +80,10 @@ impl<'a> Visitor<'a> for KnownDirectives {
         } else {
             ctx.report_error(
                 vec![directive.pos],
-                format!("Unknown directive \"{}\"", directive.node.name.node),
+                format!(
+                    "Unknown directive \"{}\"",
+                    crate::echo(&directive.node.name.node)
+                ),
             );
         }
     }

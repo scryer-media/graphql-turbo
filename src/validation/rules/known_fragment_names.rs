@@ -18,7 +18,7 @@ impl<'a> Visitor<'a> for KnownFragmentNames {
                 vec![fragment_spread.pos],
                 format!(
                     r#"Unknown fragment: "{}""#,
-                    fragment_spread.node.fragment_name.node
+                    crate::echo(&fragment_spread.node.fragment_name.node)
                 ),
             );
         }

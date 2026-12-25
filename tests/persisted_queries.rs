@@ -154,15 +154,14 @@ async fn send<E: Executor>(
             }
         }
     };
-    let cache_control = response.http_headers.get(::http::header::CACHE_CONTROL);
-    let cache_control = cache_control.map(|value| value.to_str().unwrap().to_string());
+    let cache_control = response.cache_control_header();
     let outcome = outcome(serde_json::to_value(&response).unwrap());
     let code = outcome.as_ref().err().map(|codes| codes[0].as_str());
     let expected = match code {
         Some("PERSISTED_QUERY_NOT_FOUND" | "PERSISTED_QUERY_NOT_SUPPORTED") => {
             Some("private, no-cache, must-revalidate")
         }
-        Some(code) if code.starts_with("PERSISTED_QUERY_") => Some("no-store"),
+        Some(_) => Some("no-store"),
         _ => None,
     };
     assert_eq!(cache_control.as_deref(), expected, "{outcome:?}");

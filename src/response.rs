@@ -1,9 +1,12 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use graphql_turbo_value::{JsonPieces, json};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
-use crate::{CacheControl, ErrorCode, Result, ServerError, Value, http::ResponseFormat};
+use crate::{
+    CacheControl, ErrorCode, Result, ServerError, Value, error_code::status_for,
+    http::ResponseFormat,
+};
 
 /// Query response
 #[non_exhaustive]
@@ -28,14 +31,14 @@ pub struct Response {
     format: ResponseFormat,
 }
 
-/// The status for a request that is refused with these errors. They are of one
-/// kind, as each step only runs if the one before it had none.
-fn refusal_status(errors: &[ServerError]) -> http::StatusCode {
-    errors
-        .first()
-        .and_then(|err| err.code)
-        .map_or(http::StatusCode::BAD_REQUEST, ErrorCode::refusal_status)
+/// What a request is refused for with these errors. They are of one kind, as each
+/// step only runs if the one before it had none.
+fn refusal_code(errors: &[ServerError]) -> Option<ErrorCode> {
+    errors.first().and_then(|err| err.code)
 }
+
+/// The value of `Cache-Control` for what no cache is to keep.
+const NO_STORE: &str = "no-store";
 
 /// How far a request came.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +47,7 @@ enum Outcome {
     #[default]
     Executed,
     /// It was a GraphQL request, and was refused before that.
-    Refused(http::StatusCode),
+    Refused(Option<ErrorCode>),
     /// It was not one that HTTP lets the server take.
     NotTaken(http::StatusCode),
 }
@@ -88,7 +91,7 @@ impl<'de> Deserialize<'de> for Response {
         let fields = Fields::deserialize(deserializer)?;
         Ok(Self {
             outcome: if fields.data.is_none() && !fields.errors.is_empty() {
-                Outcome::Refused(refusal_status(&fields.errors))
+                Outcome::Refused(refusal_code(&fields.errors))
             } else {
                 Outcome::Executed
             },
@@ -127,7 +130,7 @@ impl Response {
     #[must_use]
     pub fn from_request_errors(errors: Vec<ServerError>) -> Self {
         Self {
-            outcome: Outcome::Refused(refusal_status(&errors)),
+            outcome: Outcome::Refused(refusal_code(&errors)),
             errors,
             ..Default::default()
         }
@@ -177,17 +180,40 @@ impl Response {
     /// of the first error says that the server is at fault, and 400 if that error
     /// has no code, as one of an extension may.
     ///
+    /// A persisted query that the server does not know, or persisted queries that
+    /// it does not have, are no failure but the start of an exchange: the client
+    /// sends the request again with its query. These have 200 as well.
+    ///
     /// Only [`ResponseFormat::LegacyJson`] has 200 instead of 400, 422 and 500.
     #[must_use]
     pub fn http_status(&self) -> http::StatusCode {
         match self.outcome {
             Outcome::NotTaken(status) => status,
-            Outcome::Refused(status)
-                if self.is_request_error() && self.format != ResponseFormat::LegacyJson =>
-            {
-                status
-            }
+            Outcome::Refused(code) if self.is_request_error() => status_for(code, self.format),
             Outcome::Refused(_) | Outcome::Executed => http::StatusCode::OK,
+        }
+    }
+
+    /// The value of the header `Cache-Control` of the HTTP response to send this
+    /// with, if it has one.
+    ///
+    /// For a request that was executed without an error it is that of
+    /// [`cache_control`](Response#structfield.cache_control), and what depends on
+    /// the header `Accept` needs `Vary: accept` with it. A request that was refused
+    /// has `no-store`: another server, or this one with another schema, may take
+    /// it. The two answers that ask for the query of a persisted query have
+    /// `private, no-cache, must-revalidate`, as the next request may find it.
+    #[must_use]
+    pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
+        if self.is_ok() {
+            return self.cache_control.value().map(Cow::Owned);
+        }
+        match self.outcome {
+            _ if !self.is_request_error() => None,
+            Outcome::Refused(Some(code)) if code.is_protocol_reply() => {
+                Some(Cow::Borrowed("private, no-cache, must-revalidate"))
+            }
+            _ => Some(Cow::Borrowed(NO_STORE)),
         }
     }
 
@@ -448,6 +474,22 @@ impl BatchResponse {
             BatchResponse::Batch(resp) => resp.iter().fold(CacheControl::default(), |acc, item| {
                 acc.merge(&item.cache_control)
             }),
+        }
+    }
+
+    /// The value of the header `Cache-Control`, if there is one. See
+    /// [`Response::cache_control_header`].
+    ///
+    /// A list with a request that was refused has `no-store`.
+    #[must_use]
+    pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
+        match self {
+            BatchResponse::Single(response) => response.cache_control_header(),
+            batch if batch.is_ok() => batch.cache_control().value().map(Cow::Owned),
+            BatchResponse::Batch(responses) => responses
+                .iter()
+                .any(Response::is_request_error)
+                .then_some(Cow::Borrowed(NO_STORE)),
         }
     }
 

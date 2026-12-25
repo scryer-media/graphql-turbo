@@ -35,11 +35,11 @@ pub(super) async fn receive_batch_multipart(
                         "a multipart request inside a multipart request".into(),
                     ));
                 }
-                let body = multipart.content().await?;
+                let body = multipart.content(request_opts.max_json_size).await?;
                 request = Some(super::parse_batch(&body, request_opts)?);
             }
             Some("map") => {
-                let body = multipart.content().await?;
+                let body = multipart.content(request_opts.max_json_size).await?;
                 map = Some(read_map(&body, &opts)?);
             }
             _ => {
@@ -65,7 +65,7 @@ pub(super) async fn receive_batch_multipart(
                     };
 
                     #[cfg(not(feature = "tempfile"))]
-                    let content = bytes::Bytes::from(multipart.content().await?);
+                    let content = bytes::Bytes::from(multipart.content(usize::MAX).await?);
 
                     files.push((name, filename, content_type, content));
                 }

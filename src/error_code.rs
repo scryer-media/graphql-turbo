@@ -2,7 +2,7 @@ use std::fmt::{self, Display, Formatter};
 
 use http::StatusCode;
 
-use crate::Value;
+use crate::{Value, http::ResponseFormat};
 
 macro_rules! error_codes {
     ($($(#[$doc:meta])* $variant:ident = $wire:literal,)*) => {
@@ -114,13 +114,17 @@ error_codes! {
     MethodNotAllowed = "METHOD_NOT_ALLOWED",
     /// The content type of the request is not one the server reads.
     UnsupportedMediaType = "UNSUPPORTED_MEDIA_TYPE",
+    /// The body is compressed, and nothing in front of the server decodes it.
+    UnsupportedContentEncoding = "UNSUPPORTED_CONTENT_ENCODING",
+    /// The body is not encoded the way its headers say, so it cannot be decoded.
+    InvalidBodyEncoding = "INVALID_BODY_ENCODING",
     /// The client accepts no content type that the server answers with.
     NotAcceptable = "NOT_ACCEPTABLE",
     /// Any web page could have made a browser send the request, and it has no
     /// header that shows otherwise.
     PreflightRequired = "PREFLIGHT_REQUIRED",
-    /// A file is larger than the server allows. The extensions have the
-    /// `limit`, in bytes.
+    /// The request or a file in it is larger than the server allows. The
+    /// extensions have the `limit`, in bytes, if it is one of this library.
     PayloadTooLarge = "PAYLOAD_TOO_LARGE",
     /// The multipart body, or the map of its files, is malformed.
     UploadMalformed = "UPLOAD_MALFORMED",
@@ -129,6 +133,9 @@ error_codes! {
     /// The multipart body has more files, parts or headers than the server
     /// allows. The extensions have the `limit`.
     UploadLimitExceeded = "UPLOAD_LIMIT_EXCEEDED",
+    /// A part of the multipart body has a `Content-Transfer-Encoding` that the
+    /// server does not decode. The extensions have the name of the `part`.
+    UploadEncodingNotSupported = "UPLOAD_ENCODING_NOT_SUPPORTED",
     /// A [`DataLoader`](crate::dataloader::DataLoader) ended without a result.
     DataNotLoaded = "DATA_NOT_LOADED",
     /// The server does not know the query of this hash. The client can send the
@@ -136,25 +143,49 @@ error_codes! {
     PersistedQueryNotFound = "PERSISTED_QUERY_NOT_FOUND",
     /// The server has no persisted queries.
     PersistedQueryNotSupported = "PERSISTED_QUERY_NOT_SUPPORTED",
-    /// The hash is not the one of the query that came with it.
+    /// The hash that came with a query is not the one of that query.
     PersistedQueryHashMismatch = "PERSISTED_QUERY_HASH_MISMATCH",
-    /// The server only runs the queries of a list, and this is none of them.
+    /// The server only executes the queries of its list, and this is none of them.
     PersistedQueryNotInList = "PERSISTED_QUERY_NOT_IN_LIST",
-    /// The extension for persisted queries does not have the form it should.
+    /// What the request says about its persisted query is malformed, or of a
+    /// version that the server does not know.
     PersistedQueryInvalid = "PERSISTED_QUERY_INVALID",
 }
 
+/// The status of the HTTP response to a GraphQL request that was read, but is
+/// refused before it is executed. `code` is that of the first error. An extension
+/// may refuse a request without one.
+///
+/// It is 400 for a document that cannot be parsed, and 422 for one that can but is
+/// not to be executed with this schema and these variables.
+pub(crate) const fn status_for(code: Option<ErrorCode>, negotiated: ResponseFormat) -> StatusCode {
+    match (negotiated, code) {
+        (ResponseFormat::LegacyJson, _) => StatusCode::OK,
+        (_, Some(code)) => code.refusal_status(),
+        (_, None) => StatusCode::BAD_REQUEST,
+    }
+}
+
 impl ErrorCode {
-    /// The status of the HTTP response to a GraphQL request that was read, but is
-    /// refused for this before it is executed.
+    /// Whether this tells the client to send the request again with its query,
+    /// which it does by itself, and so is no failure.
     ///
-    /// It is 400 for a document that cannot be parsed, and 422 for one that can
-    /// but is not to be executed with this schema and these variables.
-    pub(crate) const fn refusal_status(self) -> StatusCode {
+    /// These have the status 200, whatever content type was negotiated. Another
+    /// one makes proxies and some clients drop the body that says what to do.
+    pub(crate) const fn is_protocol_reply(self) -> bool {
+        matches!(
+            self,
+            Self::PersistedQueryNotFound | Self::PersistedQueryNotSupported
+        )
+    }
+
+    const fn refusal_status(self) -> StatusCode {
         match self {
-            Self::ParseFailed | Self::PersistedQueryHashMismatch | Self::PersistedQueryInvalid => {
-                StatusCode::BAD_REQUEST
-            }
+            Self::PersistedQueryNotFound | Self::PersistedQueryNotSupported => StatusCode::OK,
+            Self::ParseFailed
+            | Self::InvalidBodyEncoding
+            | Self::PersistedQueryHashMismatch
+            | Self::PersistedQueryInvalid => StatusCode::BAD_REQUEST,
             Self::ValidationFailed
             | Self::BadUserInput
             | Self::OperationResolutionFailure
@@ -168,18 +199,19 @@ impl ErrorCode {
             | Self::BatchTooLarge
             | Self::BatchNotSupported
             | Self::IntrospectionDisabled
-            | Self::PersistedQueryNotFound
-            | Self::PersistedQueryNotSupported
             | Self::PersistedQueryNotInList => StatusCode::UNPROCESSABLE_ENTITY,
             Self::InternalServerError | Self::DataNotLoaded => StatusCode::INTERNAL_SERVER_ERROR,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
-            Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Self::UnsupportedMediaType | Self::UnsupportedContentEncoding => {
+                StatusCode::UNSUPPORTED_MEDIA_TYPE
+            }
             Self::NotAcceptable => StatusCode::NOT_ACCEPTABLE,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::PreflightRequired
             | Self::UploadMalformed
             | Self::UploadMissingFile
-            | Self::UploadLimitExceeded => StatusCode::BAD_REQUEST,
+            | Self::UploadLimitExceeded
+            | Self::UploadEncodingNotSupported => StatusCode::BAD_REQUEST,
         }
     }
 }

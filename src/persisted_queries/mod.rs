@@ -77,20 +77,9 @@ impl PersistedQueryError {
         }
     }
 
-    /// No cache may keep it: the same request can succeed a moment later.
     pub(crate) fn into_response(self) -> Response {
         let error = ServerError::coded(self.code(), self.message(), None);
-        let cache = match self {
-            // What Apollo Server sends, for the caches that are set up for it.
-            Self::NotFound | Self::NotSupported => "private, no-cache, must-revalidate",
-            Self::HashMismatch | Self::NotInList | Self::Invalid => "no-store",
-        };
-        let mut response = Response::from_request_errors(vec![error]);
-        response.http_headers.insert(
-            http::header::CACHE_CONTROL,
-            http::HeaderValue::from_static(cache),
-        );
-        response
+        Response::from_request_errors(vec![error])
     }
 }
 

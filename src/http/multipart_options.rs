@@ -9,7 +9,9 @@
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct MultipartOptions {
-    /// The maximum file size, in bytes. It holds for every other part as well.
+    /// The maximum file size, in bytes. It holds for every other part as well, and
+    /// counts what is left after a layer in front of the server decompressed the
+    /// body.
     /// There is none by default.
     pub max_file_size: Option<usize>,
     /// The maximum number of files. There is none by default, but a file is a

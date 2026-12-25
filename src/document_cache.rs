@@ -512,7 +512,7 @@ impl PreparedOperation {
             .ok_or_else(|| {
                 ServerError::coded(
                     ErrorCode::OperationResolutionFailure,
-                    format!(r#"Unknown operation named "{}""#, name),
+                    format!(r#"Unknown operation named "{}""#, crate::echo(&name)),
                     None,
                 )
             })?

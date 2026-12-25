@@ -14,7 +14,7 @@ use actix_web::{
 };
 use futures_util::{StreamExt, TryStreamExt, future::LocalBoxFuture};
 use graphql_turbo::{
-    BatchRequest,
+    BatchRequest, ParseRequestError,
     http::{
         MultipartOptions, RequestOptions, RequestRefusal, RequestSource, check_request,
         parse_query_string, receive_batch_body, response_format,
@@ -102,8 +102,10 @@ fn read(
     let content_type = headers
         .get(http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok());
-    let has_header = |name: &str| headers.get(name).is_some_and(|value| !value.is_empty());
-    let source = check_request(req.method().as_str(), content_type, &has_header, &options);
+    let all = headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_bytes()));
+    let source = check_request(req.method().as_str(), all, &options);
     let content_type = match source {
         Ok(RequestSource::Body) => content_type.map(ToString::to_string),
         Ok(RequestSource::QueryString) => {
@@ -141,14 +143,16 @@ fn read(
 
 fn body_error(err: PayloadError) -> io::Error {
     match err {
-        PayloadError::Incomplete(Some(e)) | PayloadError::Io(e) => e,
+        // The first two are of a decoder that decompresses, and the third is for a
+        // body whose chunks are malformed. A connection that ends has no error in
+        // `Incomplete`.
+        PayloadError::Incomplete(Some(_))
+        | PayloadError::Io(_)
+        | PayloadError::EncodingCorrupted => {
+            io::Error::other(ParseRequestError::InvalidBodyEncoding)
+        }
         PayloadError::Incomplete(None) => io::Error::from(ErrorKind::UnexpectedEof),
-        PayloadError::EncodingCorrupted => {
-            io::Error::new(ErrorKind::InvalidData, "cannot decode content-encoding")
-        }
-        PayloadError::Overflow => {
-            io::Error::new(ErrorKind::InvalidData, "a payload reached size limit")
-        }
+        PayloadError::Overflow => io::Error::other(ParseRequestError::BodyTooLarge),
         PayloadError::UnknownLength => io::Error::other("a payload length is unknown"),
         #[cfg(feature = "http2")]
         PayloadError::Http2Payload(e) if e.is_io() => {
@@ -201,12 +205,12 @@ impl Responder for GraphQLResponse {
 fn respond(response: graphql_turbo::BatchResponse) -> HttpResponse {
     let mut builder = HttpResponse::build(status(response.http_status().as_u16()));
 
-    if response.is_ok()
-        && let Some(cache_control) = response.cache_control().value()
-    {
-        builder.append_header((http::header::CACHE_CONTROL, cache_control));
-        // A cache is not to give it to a client that wants another type.
-        builder.append_header((http::header::VARY, "accept"));
+    if let Some(cache_control) = response.cache_control_header() {
+        builder.append_header((http::header::CACHE_CONTROL, cache_control.as_ref()));
+        if response.is_ok() {
+            // A cache is not to give it to a client that wants another type.
+            builder.append_header((http::header::VARY, "accept"));
+        }
     }
 
     let headers = response.http_headers_iter();

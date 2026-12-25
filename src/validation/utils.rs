@@ -35,7 +35,7 @@ fn valid_error(path_node: &QueryPathNode, msg: String) -> InvalidValue {
     });
     InvalidValue {
         path,
-        message: format!("\"{}\", {}", path_node, msg),
+        message: format!("\"{}\", {}", crate::echo::echo_path(path_node), msg),
     }
 }
 
@@ -124,7 +124,8 @@ pub fn is_valid_input_value(
                                 &path_node,
                                 format!(
                                     "enumeration type \"{}\" does not contain the value \"{}\"",
-                                    enum_name, name
+                                    enum_name,
+                                    crate::echo(name)
                                 ),
                             ))
                         } else {
@@ -137,7 +138,8 @@ pub fn is_valid_input_value(
                                 &path_node,
                                 format!(
                                     "enumeration type \"{}\" does not contain the value \"{}\"",
-                                    enum_name, name
+                                    enum_name,
+                                    crate::echo(name)
                                 ),
                             ))
                         } else {
@@ -207,7 +209,11 @@ pub fn is_valid_input_value(
                         if let Some(name) = input_names.iter().next() {
                             return Some(valid_error(
                                 &path_node,
-                                format!("unknown field \"{}\" of type \"{}\"", name, object_name),
+                                format!(
+                                    "unknown field \"{}\" of type \"{}\"",
+                                    crate::echo(name),
+                                    object_name
+                                ),
                             ));
                         }
 

@@ -26,7 +26,8 @@ impl From<graphql_turbo::BatchResponse> for GraphQLResponse {
 
 impl IntoResponse for GraphQLResponse {
     fn into_response(self) -> Response {
-        let cache_control = self.0.is_ok().then(|| self.0.cache_control().value());
+        let is_ok = self.0.is_ok();
+        let cache_control = self.0.cache_control_header();
         let headers = self.0.http_headers();
         let status = self.0.http_status();
         let content_type = self.0.content_type();
@@ -36,14 +37,16 @@ impl IntoResponse for GraphQLResponse {
             http::header::CONTENT_TYPE,
             HeaderValue::from_static(content_type),
         );
-        if let Some(Some(cache_control)) = cache_control
+        if let Some(cache_control) = cache_control
             && let Ok(value) = HeaderValue::from_str(&cache_control)
         {
             resp.headers_mut()
                 .insert(http::header::CACHE_CONTROL, value);
-            // A cache is not to give it to a client that wants another type.
-            resp.headers_mut()
-                .insert(http::header::VARY, HeaderValue::from_static("accept"));
+            if is_ok {
+                // A cache is not to give it to a client that wants another type.
+                resp.headers_mut()
+                    .insert(http::header::VARY, HeaderValue::from_static("accept"));
+            }
         }
 
         resp.headers_mut().extend(headers);

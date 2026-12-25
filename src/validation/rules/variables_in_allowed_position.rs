@@ -52,7 +52,7 @@ impl<'a> VariableInAllowedPosition<'a> {
                             vec![def.pos, *usage_pos],
                             format!(
                                 "Variable \"{}\" of type \"{}\" used in position expecting type \"{}\"",
-                                var_name, var_type, expected_type
+                                crate::echo(var_name), crate::echo(&var_type), expected_type
                             ),
                         );
                     }
