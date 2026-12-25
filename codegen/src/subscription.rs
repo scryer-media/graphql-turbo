@@ -62,7 +62,7 @@ pub fn generate(
         && !subscription_args.use_type_description)
         .then(Vec::new);
 
-    allow_signatures(&mut item_impl.attrs);
+    allow_signatures(&mut item_impl.attrs, mode);
     let mut names = Names::of("a field");
     for item in &mut item_impl.items {
         if let ImplItem::Fn(method) = item {

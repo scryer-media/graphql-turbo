@@ -133,4 +133,4 @@ The header shows that no other web page made the browser send this request: a pa
 
 ## Lints
 
-What the macros generate compiles in a crate with `#![forbid(unsafe_code)]`, `#![forbid(clippy::all)]` or `#![forbid(missing_docs)]`. There are four lints of `clippy::pedantic` that a resolver may have to go against, since the library or the schema asks for its signature: `unused_async`, `unused_self`, `unnecessary_wraps` and `trivially_copy_pass_by_ref`. The macros allow them for resolvers, and a lint that is forbidden cannot be allowed. So use `deny` for `clippy::pedantic` or for these four, not `forbid`.
+What the macros generate compiles in a crate with `#![forbid(unsafe_code)]` or `#![forbid(missing_docs)]`.

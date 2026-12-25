@@ -1,5 +1,5 @@
 //! Uses every macro in the way a crate with strict lints does: `unsafe` is
-//! forbidden, and so is each warning, also those of Clippy. The library has another
+//! forbidden, and so is each warning of rustc. The library has another
 //! name here. What the macros expand to has to compile, and be silent, with and
 //! without the feature `resolvers`.
 

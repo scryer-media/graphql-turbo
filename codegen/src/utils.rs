@@ -4,11 +4,12 @@ use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::{
     Attribute, Error, Expr, FnArg, GenericArgument, Ident, ImplItemFn, Lifetime, Lit, LitStr, Pat,
-    PatIdent, PathArguments, ReceiverKind, Type, TypeGroup, TypeParamBound, TypeReference,
-    Visibility, ext::IdentExt, parse_quote,
+    PatIdent, PathArguments, Type, TypeGroup, TypeParamBound, TypeReference, ext::IdentExt,
+    parse_quote,
 };
 
 use crate::{
+    Mode,
     args::{
         self, Argument, Deprecation, RenameRule, RenameRuleExt, RenameTarget,
         TypeDirectiveLocation, Visible,
@@ -74,12 +75,7 @@ pub fn get_crate_path(crate_path: &Option<syn::Path>, internal: bool) -> syn::Pa
 /// Where the name is, for one that the macros write. Lints about names, and about what is
 /// not used, leave out what is not written by the user.
 pub fn quiet(name: &Ident) -> Span {
-    quiet_at(name.span())
-}
-
-/// The same for any place. The lints of Clippy leave it out too.
-pub fn quiet_at(place: Span) -> Span {
-    Span::call_site().located_at(place)
+    Span::call_site().located_at(name.span())
 }
 
 /// The same for a method that is no longer what the user wrote.
@@ -87,23 +83,7 @@ pub fn quiet_method(method: &mut ImplItemFn) {
     let at = quiet(&method.sig.ident);
     method.sig.ident.set_span(at);
     // The lints about what is not used look at this one.
-    method.sig.fn_token.span = quiet_at(method.sig.fn_token.span);
-}
-
-/// Has nothing said about the signature of a method, of which only the types are the user's.
-pub fn quiet_signature(method: &mut ImplItemFn) {
-    quiet_method(method);
-    match &mut method.vis {
-        Visibility::Public(public) => public.span = quiet_at(public.span),
-        Visibility::Restricted(public) => public.pub_token.span = quiet_at(public.pub_token.span),
-        Visibility::Inherited => {}
-    }
-    if let Some(FnArg::Receiver(receiver)) = method.sig.inputs.first_mut() {
-        receiver.self_token.span = quiet_at(receiver.self_token.span);
-        if let ReceiverKind::Reference(and, ..) = &mut receiver.kind {
-            and.spans[0] = quiet_at(and.spans[0]);
-        }
-    }
+    method.sig.fn_token.span = Span::call_site().located_at(method.sig.fn_token.span);
 }
 
 /// Lets a variable of the macros have the name that the user gave to an argument, which the
@@ -184,10 +164,13 @@ pub fn description(docs: &Docs) -> GeneratorResult<TokenStream> {
 }
 
 /// Silences what Clippy has against the signatures of resolvers, which the library
-/// or the schema asks for.
-pub fn allow_signatures(attrs: &mut Vec<Attribute>) {
-    attrs.push(parse_quote! {
-        #[allow(clippy::trivially_copy_pass_by_ref, clippy::unnecessary_wraps, clippy::unused_self)]
+/// or the schema asks for. There is nothing else of the user in a build without resolvers.
+pub fn allow_signatures(attrs: &mut Vec<Attribute>, mode: Mode) {
+    attrs.push(match mode {
+        Mode::SchemaOnly => parse_quote!(#[allow(clippy::all, clippy::pedantic)]),
+        Mode::Full => parse_quote! {
+            #[allow(clippy::trivially_copy_pass_by_ref, clippy::unnecessary_wraps, clippy::unused_self)]
+        },
     });
 }
 

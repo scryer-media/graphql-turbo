@@ -121,12 +121,10 @@ pub mod shadow {
         pub f: ::std::primitive::f64,
     }
 
-    #[allow(clippy::trivially_copy_pass_by_ref, clippy::unnecessary_wraps)]
     fn check(_: &Int) -> ::std::result::Result<(), Text> {
         ::std::result::Result::Ok(())
     }
 
-    #[allow(clippy::unnecessary_wraps)]
     fn check_all(_: &All) -> ::std::result::Result<(), Text> {
         ::std::result::Result::Ok(())
     }
@@ -371,7 +369,6 @@ pub mod shadow {
         }
     }
 
-    #[allow(clippy::unnecessary_wraps)]
     fn check_text(_: &Text) -> ::std::result::Result<(), Text> {
         ::std::result::Result::Ok(())
     }

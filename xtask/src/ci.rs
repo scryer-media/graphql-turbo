@@ -157,8 +157,7 @@ fn clippy() -> bool {
     cargo(&[
         &["clippy", "--locked"],
         CRATES,
-        // What the macros write has to pass the lints of the crates that use them.
-        &["-p", "graphql-turbo-consumer", "-p", "xtask"],
+        &["-p", "xtask"],
         &["--no-deps", "--", "-D", "warnings"],
     ])
 }

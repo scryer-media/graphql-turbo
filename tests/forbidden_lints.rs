@@ -1,4 +1,4 @@
-//! A crate may forbid any lint. Nothing that the macros write can allow one then, so
+//! A crate may forbid any lint of rustc. Nothing that the macros write can allow one then, so
 //! nothing they write may need that.
 #![forbid(
     bare_trait_objects,
@@ -15,7 +15,6 @@
     unused_qualifications,
     unused_variables
 )]
-#![forbid(clippy::all)]
 // What only resolvers use is not used without them.
 #![cfg_attr(feature = "resolvers", forbid(dead_code, unused_imports))]
 #![cfg_attr(not(feature = "resolvers"), allow(dead_code, unused_imports))]

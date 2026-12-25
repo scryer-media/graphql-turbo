@@ -133,4 +133,4 @@ curl localhost:8000 \
 
 ## Lint
 
-宏生成的代码可以在使用 `#![forbid(unsafe_code)]`、`#![forbid(clippy::all)]` 或 `#![forbid(missing_docs)]` 的 crate 中编译。`clippy::pedantic` 中有四个 lint 是 resolver 可能不得不违反的，因为其签名由库或 schema 决定：`unused_async`、`unused_self`、`unnecessary_wraps` 和 `trivially_copy_pass_by_ref`。宏会为 resolver 允许（allow）它们，而被 `forbid` 的 lint 无法再被允许。因此对 `clippy::pedantic` 或这四个 lint 请使用 `deny`，而不要使用 `forbid`。
+宏生成的代码可以在使用 `#![forbid(unsafe_code)]` 或 `#![forbid(missing_docs)]` 的 crate 中编译。

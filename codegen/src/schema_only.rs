@@ -7,7 +7,7 @@ use syn::{
     parse_quote, punctuated::Punctuated,
 };
 
-use crate::utils::quiet_signature;
+use crate::utils::quiet_method;
 
 /// Attributes that say something about a method and do not look into it. Another one,
 /// such as `#[instrument]`, may need the body or the type that are gone.
@@ -52,7 +52,7 @@ pub fn empty(crate_name: &syn::Path, method: &mut ImplItemFn) {
     };
     method.block = parse_quote!({ #value });
     // It does not use what it is given, and nothing may call it.
-    quiet_signature(method);
+    quiet_method(method);
     for input in &mut method.sig.inputs {
         if let FnArg::Typed(input) = input {
             input.pat = parse_quote!(_);
