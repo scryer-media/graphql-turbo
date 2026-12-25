@@ -1,7 +1,7 @@
 #![no_main]
 use graphql_turbo::{
-    BatchRequest, Rendered, Request, Value,
     json::{self, ErrorKind},
+    BatchRequest, Rendered, Request, Value,
 };
 use libfuzzer_sys::fuzz_target;
 use serde::de::IgnoredAny;
@@ -21,7 +21,9 @@ fuzz_target!(|data: &[u8]| {
     // So does the scanner that finds out what is wrong and where.
     if let Ok(text) = std::str::from_utf8(data) {
         assert_eq!(
-            Rendered::from_json(text).map(drop).map_err(|err| err.kind()),
+            Rendered::from_json(text)
+                .map(drop)
+                .map_err(|err| err.kind()),
             value.as_ref().map(drop).map_err(|err| err.kind())
         );
     }
