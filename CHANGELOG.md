@@ -779,6 +779,9 @@ What a crate that uses the library has to change:
 
 ### Behaviour
 
+- A response still has its headers after `insert_http_header` or
+  `append_http_header` panicked about a name that is none, and an extension made
+  an error of that. It panicked a second time.
 - Two fields, arguments or enum items with the same name in one type are an
   error of the macro. The last one took the place of the first. So is `flatten`
   on something that is not an object, which left the field out.
