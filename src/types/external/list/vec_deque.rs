@@ -51,7 +51,7 @@ impl<T: OutputType> OutputType for VecDeque<T> {
 }
 
 impl<T: Output> List for VecDeque<T> {
-    fn len(&self) -> usize {
+    fn count(&self) -> usize {
         Self::len(self)
     }
 

@@ -307,7 +307,7 @@ fn write_short(out: &mut Vec<u8>, bytes: &[u8]) {
 #[inline]
 pub(crate) fn append(out: &mut Vec<u8>, bytes: &[u8]) {
     let len = bytes.len();
-    if len < 4 || len > 32 {
+    if !(4..=32).contains(&len) {
         out.extend_from_slice(bytes);
         return;
     }
@@ -348,7 +348,7 @@ macro_rules! write_two {
         #[inline]
         pub(super) fn write_two(out: &mut Vec<u8>, bytes: &[u8]) {
             let len = bytes.len();
-            assert!(len >= $width && len <= 2 * $width);
+            assert!(($width..=2 * $width).contains(&len));
             out.reserve(len + 2);
             // SAFETY: `len` is at least a vector, so both are read within
             // `bytes`, and written within the `len` bytes after the first quote,

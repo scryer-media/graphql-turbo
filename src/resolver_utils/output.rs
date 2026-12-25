@@ -83,7 +83,8 @@ impl<T: ScalarType + Sync> Leaf for T {
 /// A list whose items can be asked for in any order.
 #[doc(hidden)]
 pub trait List: Send + Sync {
-    fn len(&self) -> usize;
+    /// How many there are.
+    fn count(&self) -> usize;
     fn at(&self, index: usize) -> View<'_>;
 }
 

@@ -27,7 +27,7 @@ pub(super) enum Items<'a> {
 impl<'a> Items<'a> {
     pub(super) fn len(self) -> usize {
         match self {
-            Self::List(list) => list.len(),
+            Self::List(list) => list.count(),
             Self::Views(views) => views.len(),
         }
     }

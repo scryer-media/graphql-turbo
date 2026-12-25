@@ -1,5 +1,7 @@
 //! The rules of section 3 of the specification, for what a schema is.
 
+#![cfg(feature = "dynamic-schema")]
+
 use graphql_turbo::{
     EmptyMutation, EmptySubscription, InputObject as StaticInputObject, Interface as Shape, Name,
     Object as StaticObject, SchemaError, Value,

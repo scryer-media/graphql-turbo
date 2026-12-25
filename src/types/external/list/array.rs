@@ -64,7 +64,7 @@ impl<T: OutputType, const N: usize> OutputType for [T; N] {
 }
 
 impl<T: Output, const N: usize> List for [T; N] {
-    fn len(&self) -> usize {
+    fn count(&self) -> usize {
         N
     }
 

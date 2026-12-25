@@ -135,7 +135,7 @@ fn check() -> Step {
         Some((heading, _)) if !is_dated(heading) => problems.push(format!(
             "{CHANGELOG} gives no date for {version}: '{heading}'"
         )),
-        Some((_, notes)) if notes.is_empty() => {
+        Some((_, "")) => {
             problems.push(format!("{CHANGELOG} says nothing about {version}"));
         }
         Some(_) => {}

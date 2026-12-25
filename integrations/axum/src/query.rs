@@ -18,7 +18,9 @@ use futures_util::{
 };
 use graphql_turbo::{
     BatchRequest, Executor, Request, Response,
-    http::{RequestOptions, create_multipart_mixed_stream, is_accept_multipart_mixed},
+    http::{
+        RequestOptions, RequestRefusal, create_multipart_mixed_stream, is_accept_multipart_mixed,
+    },
     runtime::TokioTimer,
 };
 use tower_service::Service;
@@ -84,7 +86,7 @@ where
                 Ok(Operation::MultipartMixed(request)) => {
                     multipart_mixed(executor.execute_stream(request, None))
                 }
-                Err(response) => response,
+                Err(refusal) => GraphQLRejection(refusal).into_response(),
             })
         })
     }
@@ -101,7 +103,7 @@ enum Operation {
 fn read(
     req: HttpRequest<Body>,
     options: Option<RequestOptions>,
-) -> BoxFuture<'static, Result<Operation, HttpResponse<Body>>> {
+) -> BoxFuture<'static, Result<Operation, RequestRefusal>> {
     Box::pin(async move {
         let is_accept_multipart_mixed = req
             .headers()
@@ -112,7 +114,7 @@ fn read(
 
         let mut options = options.unwrap_or_else(|| extract::options(&req));
         options.allow_batch &= !is_accept_multipart_mixed;
-        let request = read_batch(req, options).await.and_then(|request| {
+        read_batch(req, options).await.and_then(|request| {
             Ok(if is_accept_multipart_mixed {
                 let request = extract::single(request)?;
                 if request.queries_only {
@@ -123,8 +125,7 @@ fn read(
             } else {
                 Operation::Batch(request)
             })
-        });
-        request.map_err(|err| GraphQLRejection(err).into_response())
+        })
     })
 }
 

@@ -29,7 +29,7 @@ pub fn union_<T: UnionType + ?Sized>() {}
 /// ```compile_fail,E0277
 /// const _: fn() = graphql_turbo::assertions::input_object::<String>;
 /// ```
-pub fn input_object<T: InputObjectType + ?Sized>() {}
+pub fn input_object<T: InputObjectType>() {}
 
 /// The kind is inferred, and only can be if the type is an object or an
 /// interface.

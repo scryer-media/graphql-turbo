@@ -65,8 +65,8 @@ pub fn response_format<'a>(
     decide(&mut accept.into_iter(), opts)
 }
 
-fn decide<'a>(
-    accept: &mut dyn Iterator<Item = &'a str>,
+fn decide(
+    accept: &mut dyn Iterator<Item = &str>,
     opts: &RequestOptions,
 ) -> Result<ResponseFormat, ParseRequestError> {
     let mut graphql = Weight::default();

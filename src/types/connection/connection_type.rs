@@ -180,7 +180,7 @@ where
     EdgeName: EdgeNameType,
     NodesField: NodesFieldSwitcherSealed,
 {
-    fn len(&self) -> usize {
+    fn count(&self) -> usize {
         self.edges.len()
     }
 

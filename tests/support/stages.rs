@@ -318,15 +318,22 @@ pub fn body(sent: Sent) -> Vec<u8> {
         },
         "long": true,
     });
-    let mut request = value!({
+    let request = value!({
         "operationName": "Feed",
         "query": QUERY,
         "variables": variables,
     });
-    #[cfg(feature = "persisted-queries")]
-    if sent != Sent::Text
-        && let Value::Object(request) = &mut request
-    {
+    let request = match sent {
+        Sent::Text => request,
+        #[cfg(feature = "persisted-queries")]
+        Sent::TextAndHash | Sent::Hash => with_hash(request, sent),
+    };
+    graphql_turbo_value::json::to_vec(&request).unwrap()
+}
+
+#[cfg(feature = "persisted-queries")]
+fn with_hash(mut request: Value, sent: Sent) -> Value {
+    if let Value::Object(request) = &mut request {
         let hash = persisted_queries::QueryHash::of(QUERY).to_string();
         let extensions = value!({ "persistedQuery": { "version": 1, "sha256Hash": hash } });
         request.insert(Name::new("extensions"), extensions);
@@ -334,7 +341,7 @@ pub fn body(sent: Sent) -> Vec<u8> {
             request.shift_remove("query");
         }
     }
-    graphql_turbo_value::json::to_vec(&request).unwrap()
+    request
 }
 
 pub type BenchSchema = Schema<Queries, mutation::Mutation, EmptySubscription>;

@@ -57,7 +57,7 @@ impl<T: OutputType> OutputType for Vec<T> {
 }
 
 impl<T: Output> List for Vec<T> {
-    fn len(&self) -> usize {
+    fn count(&self) -> usize {
         self.as_slice().len()
     }
 

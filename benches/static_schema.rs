@@ -26,7 +26,7 @@ pub struct StarWars {
 }
 
 impl StarWars {
-    #[allow(clippy::new_without_default)]
+    #[expect(clippy::new_without_default, reason = "it is only made once, by name")]
     pub fn new() -> Self {
         let mut chars = Slab::new();
 

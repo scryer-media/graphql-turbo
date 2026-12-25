@@ -88,7 +88,7 @@ impl_input_slice_for_smart_ptr!(Box<[T]>);
 impl_input_slice_for_smart_ptr!(Arc<[T]>);
 
 impl<T: Output> List for &[T] {
-    fn len(&self) -> usize {
+    fn count(&self) -> usize {
         <[T]>::len(self)
     }
 
@@ -107,7 +107,7 @@ impl<T: Output> Output for &[T] {
 }
 
 impl<T: Output> List for Box<[T]> {
-    fn len(&self) -> usize {
+    fn count(&self) -> usize {
         <[T]>::len(self)
     }
 
@@ -126,7 +126,7 @@ impl<T: Output> Output for Box<[T]> {
 }
 
 impl<T: Output> List for Arc<[T]> {
-    fn len(&self) -> usize {
+    fn count(&self) -> usize {
         <[T]>::len(self)
     }
 
