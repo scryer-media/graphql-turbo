@@ -603,11 +603,9 @@ pub async fn test_stream_drop() {
     impl Subscription {
         async fn values(&self, ctx: &Context<'_>) -> impl Stream<Item = i32> {
             TestStream {
-                inner: Box::pin(asynk_strim::stream_fn(|mut yielder| async move {
-                    loop {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                        yielder.yield_item(10).await;
-                    }
+                inner: Box::pin(futures_util::stream::repeat(10).then(|value| async move {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    value
                 })),
                 dropped: ctx.data_unchecked::<Dropped>().clone(),
             }
@@ -1344,6 +1342,83 @@ async fn a_connection_has_so_many_operations_at_once() {
     }
 }
 
+/// What a client sends stays as long as the operation it is for.
+#[tokio::test]
+async fn the_operations_of_a_connection_have_a_size_together() {
+    struct Subscription;
+
+    #[Subscription]
+    impl Subscription {
+        async fn never(&self) -> impl Stream<Item = i32> {
+            futures_util::stream::pending()
+        }
+    }
+
+    let connect = || {
+        let schema = Schema::new(AnyQuery, EmptyMutation, Subscription).unwrap();
+        let (tx, rx) = mpsc::unbounded();
+        let send = move |message: Value| {
+            tx.unbounded_send(serde_json::to_string(&message).unwrap())
+                .unwrap();
+        };
+        send(value!({ "type": "connection_init" }));
+        let stream = http::WebSocket::new(schema, rx, WebSocketProtocols::GraphQLWS);
+        (send, stream)
+    };
+    let subscribe = |id: i32, values: usize| {
+        let payload = value!({
+            "query": "subscription { never }",
+            // Nothing uses them, and they are there all the same.
+            "variables": { "v": vec![Value::List(Vec::new()); values] },
+        });
+        value!({ "type": "subscribe", "id": id.to_string(), "payload": payload })
+    };
+
+    let (send, stream) = connect();
+    // About 8 MB each.
+    let mut stream = stream.max_operations_size(20 << 20);
+    stream.next().await.unwrap();
+    for id in 0..5 {
+        send(subscribe(id, 100_000));
+    }
+    send(value!({ "type": "ping" }));
+    let mut refused = Vec::new();
+    loop {
+        let message = stream.next().await.unwrap().unwrap_text();
+        let message: serde_json::Value = serde_json::from_str(&message).unwrap();
+        if message["type"] == "pong" {
+            break;
+        }
+        assert_eq!(message["type"], "error", "{message}");
+        assert_eq!(
+            message["payload"][0]["extensions"],
+            serde_json::json!({ "code": "TOO_MANY_OPERATIONS", "limit": 20 << 20, "unit": "BYTES" })
+        );
+        refused.push(message["id"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(refused, ["2", "3", "4"]);
+
+    // One alone may have any size that a message can have.
+    let (send, stream) = connect();
+    let mut stream = stream.max_operations_size(1);
+    stream.next().await.unwrap();
+    send(subscribe(0, 1_000));
+    send(subscribe(1, 1_000));
+    let message = stream.next().await.unwrap().unwrap_text();
+    assert!(message.contains(r#""id":"1""#), "{message}");
+
+    // Nor is there any end to what one message has.
+    let (send, mut stream) = connect();
+    stream.next().await.unwrap();
+    send(subscribe(0, 1_000_000));
+    let message = stream.next().await.unwrap();
+    assert!(
+        matches!(&message, http::WsMessage::Close(1009, _)),
+        "{message:?}"
+    );
+    assert!(stream.next().await.is_none());
+}
+
 /// Only those that run at the same time count.
 #[tokio::test]
 async fn a_connection_can_have_any_number_of_operations_one_after_the_other() {
@@ -1409,6 +1484,39 @@ async fn operations_take_turns() {
         counts[message["id"].as_str().unwrap().parse::<usize>().unwrap()] += 1;
     }
     assert_eq!(counts, [5; 20]);
+}
+
+#[tokio::test]
+async fn a_client_that_never_pauses_gets_its_answers() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn value(&self) -> i32 {
+            10
+        }
+    }
+
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    let sent = Arc::new(Mutex::new(0));
+    let counted = sent.clone();
+    let first = [
+        r#"{"type":"connection_init"}"#,
+        r#"{"type":"subscribe","id":"1","payload":{"query":"{ value }"}}"#,
+    ];
+    let messages = first
+        .into_iter()
+        .chain(std::iter::repeat_n(r#"{"type":"pong"}"#, 10_000))
+        .inspect(move |_| *counted.lock().unwrap() += 1);
+    let messages = futures_util::stream::iter(messages);
+    let mut stream = http::WebSocket::new(schema, messages, WebSocketProtocols::GraphQLWS);
+
+    for (kind, most) in [("connection_ack", 1), ("next", 200), ("complete", 400)] {
+        let text = stream.next().await.unwrap().unwrap_text();
+        assert!(text.contains(kind), "{text}");
+        let sent = *sent.lock().unwrap();
+        assert!(sent <= most, "{kind} after {sent} messages");
+    }
 }
 
 #[tokio::test]

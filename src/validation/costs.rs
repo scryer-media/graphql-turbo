@@ -71,6 +71,7 @@ pub(super) fn calculate<'a>(
         aliases: 0,
         selections: 0,
         refused_directives: None,
+        refused_nested: None,
         refused_aliases: None,
         cache_control: CacheControl::default(),
         computed: false,
@@ -91,7 +92,11 @@ pub(super) fn calculate<'a>(
         is_entity: false,
     };
     let measure = walk.selection_set(&operation.node.selection_set, place, 0)?;
-    if let Some(err) = walk.refused_directives.or(walk.refused_aliases) {
+    if let Some(err) = walk
+        .refused_directives
+        .or(walk.refused_nested)
+        .or(walk.refused_aliases)
+    {
         return Err(err);
     }
 
@@ -130,6 +135,8 @@ struct Measure {
     selections: usize,
     /// How many lists of the types of a schema are in each other.
     introspection_lists: usize,
+    /// How many custom directives run inside of each other.
+    directives: usize,
     complexity: usize,
     /// How many fields are in each other.
     depth: usize,
@@ -148,6 +155,7 @@ struct Walk<'a, 'w> {
     /// How many selections there are so far.
     selections: usize,
     refused_directives: Option<ServerError>,
+    refused_nested: Option<ServerError>,
     refused_aliases: Option<ServerError>,
     /// The lowest max age, and the scope, that were met.
     cache_control: CacheControl,
@@ -221,6 +229,7 @@ impl<'a> Walk<'a, '_> {
             sum.levels = sum.levels.max(measure.levels);
             sum.depth = sum.depth.max(measure.depth);
             sum.introspection_lists = sum.introspection_lists.max(measure.introspection_lists);
+            sum.directives = sum.directives.max(measure.directives);
             // Fragments that spread others more than once double it with each.
             sum.complexity = sum.complexity.saturating_add(measure.complexity);
 
@@ -297,6 +306,33 @@ impl<'a> Walk<'a, '_> {
                 .with_limit(max_directives, Some(directives.len())),
             );
         }
+    }
+
+    /// Counts the custom directives of a field, which run around those `inside`.
+    fn nested_directives(&mut self, field: &Positioned<Field>, inside: usize) -> usize {
+        // The two that are not run are the ones that every query may have many of.
+        let own = field
+            .node
+            .directives
+            .iter()
+            .filter(|it| !matches!(it.node.name.node.as_str(), "include" | "skip"))
+            .count();
+        let count = inside.saturating_add(own);
+        let limit = self.limits.nested_directives;
+        if count > limit && self.refused_nested.is_none() {
+            self.refused_nested = Some(
+                ServerError::coded(
+                    ErrorCode::TooManyNestedDirectives,
+                    format!(
+                        "The number of directives on fields inside of each other cannot be greater \
+                         than `{limit}`"
+                    ),
+                    Some(field.pos),
+                )
+                .with_limit(limit, None),
+            );
+        }
+        count
     }
 
     fn count_selections(&mut self, more: usize, pos: Pos) -> ServerResult<()> {
@@ -382,6 +418,7 @@ impl<'a> Walk<'a, '_> {
             measure.introspection_lists =
                 self.introspection_lists(field, place, measure.introspection_lists)?;
         }
+        measure.directives = self.nested_directives(field, measure.directives);
         if is_typename {
             measure.complexity = 0;
             measure.depth = 0;
@@ -608,6 +645,7 @@ mod tests {
         input_values: usize::MAX,
         response_bytes: usize::MAX,
         directives: usize::MAX,
+        nested_directives: usize::MAX,
         aliases: None,
         complexity: None,
         depth: None,

@@ -3,7 +3,7 @@
 //! # Examples
 //!
 //! The spawner and the timer here are those of the feature `tokio`. Without it, any
-//! [`Spawn`] and any [`Timer`](crate::runtime::Timer) do.
+//! [`Spawn`] and any [`Timer`] do.
 //!
 #![cfg_attr(feature = "tokio", doc = "```rust")]
 #![cfg_attr(not(feature = "tokio"), doc = "```rust,ignore")]
@@ -868,6 +868,7 @@ impl Asked {
 
     /// Waits for the answers, the last one first, and gives each of them to `take`
     /// with the places of its keys.
+    #[expect(clippy::type_complexity, reason = "the type is used in this one place")]
     fn poll<E>(
         &mut self,
         cx: &mut Context<'_>,
@@ -1015,11 +1016,9 @@ impl<T, C: CacheFactory> DataLoader<T, C> {
         self
     }
 
-    /// pub fn Specify the max batch size for loading data, the default is
-    /// `1000`.
+    /// Set how many keys are loaded at once at most. (default: 1,000)
     ///
-    /// If the keys waiting to be loaded reach the threshold, they are loaded
-    /// immediately.
+    /// When so many keys wait, they are loaded without waiting for more.
     #[must_use]
     pub fn max_batch_size(mut self, max_batch_size: usize) -> Self {
         self.schedule.max_batch_size = max_batch_size;
@@ -1593,6 +1592,16 @@ mod tests {
                 assert_eq!(loader.load_one(key).await.unwrap(), Some(value), "{cap}");
             }
         }
+    }
+
+    #[test]
+    fn a_hash_map_cache_has_an_end_of_its_own() {
+        let mut cache = HashMapCache::default().create::<i32, i32>();
+        for key in 0..50_000 {
+            cache.insert(Cow::Owned(key), Cow::Owned(key));
+        }
+        let kept = cache.iter().count();
+        assert!((5_000..=10_000).contains(&kept), "{kept}");
     }
 
     #[test]

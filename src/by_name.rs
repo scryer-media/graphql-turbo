@@ -5,7 +5,7 @@ use crate::{hash::IndexMap, registry::Text};
 
 /// Where each item was before, in the order of the names. Those with one name stay
 /// in their order.
-fn order<'a>(names: &mut dyn ExactSizeIterator<Item = &'a str>) -> Vec<usize> {
+fn order(names: &mut dyn ExactSizeIterator<Item = &str>) -> Vec<usize> {
     let mut order = Vec::with_capacity(names.len());
     order.extend(names.enumerate().map(|(index, name)| (name, index)));
     order.sort_unstable();

@@ -254,7 +254,7 @@ impl Desc {
 
     /// All that a type needs, from a macro of the library. `None` if that is not for a
     /// type with these fields. `members` is what goes between the types and the rest.
-    pub fn from_library(
+    pub fn by_library(
         &self,
         crate_name: &syn::Path,
         make: &str,

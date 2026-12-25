@@ -16,15 +16,30 @@ use serde_core::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 
 use crate::{
     AnyExecutor, Data, Error, ErrorCode, Executor, Request, Response, Result, ServerError, Value,
-    http::operations::Operations, members::OneOf, runtime::Timer as RtTimer,
+    document_cache::size_of_request,
+    http::{
+        json_values::{MAX_JSON_VALUES, has_more_values},
+        operations::Operations,
+    },
+    members::OneOf,
+    runtime::Timer as RtTimer,
 };
 
 /// How many operations a connection has at once if nothing else is set. An idle
-/// subscription takes about 3 KB.
+/// subscription takes about 1.3 KB beside what
+/// [`DEFAULT_MAX_OPERATIONS_SIZE`] counts.
 pub const DEFAULT_MAX_OPERATIONS: usize = 10_000;
+
+/// About how many bytes the requests of the operations of a connection hold together if
+/// nothing else is set: 64 MiB.
+pub const DEFAULT_MAX_OPERATIONS_SIZE: usize = 64 * 1024 * 1024;
 
 /// How long the id of an operation can be. Each message of it has the id again.
 const MAX_ID: usize = 1_024;
+
+/// How many messages a connection takes before it asks its operations again. A client
+/// that sends without a pause would keep them from running otherwise.
+const MESSAGES_AT_ONCE: usize = 128;
 
 /// How long a server should wait for the message that initialises a connection.
 /// The integrations do so by default.
@@ -125,9 +140,26 @@ pin_project! {
     pub struct WebSocket<S: Stream> {
         #[pin]
         stream: S,
-        parse: fn(S::Item) -> json::Result<ClientMessage>,
+        parse: fn(S::Item, usize) -> Received,
         connection: Connection,
     }
+}
+
+/// A message of the client, or why it was not read.
+type Received = Result<ClientMessage, Unread>;
+
+enum Unread {
+    Invalid(json::Error),
+    /// It has too many values.
+    TooLarge,
+}
+
+/// `max_values` is how many values it may have.
+fn read(message: &[u8], max_values: usize) -> Received {
+    if has_more_values(message, max_values) {
+        return Err(Unread::TooLarge);
+    }
+    ClientMessage::parse(message).map_err(Unread::Invalid)
 }
 
 type OnInit = Box<dyn FnOnce(Value) -> BoxFuture<'static, Result<Data>> + Send>;
@@ -151,6 +183,8 @@ struct Connection {
     data: Option<Arc<Data>>,
     operations: Operations,
     max_operations: usize,
+    max_operations_size: usize,
+    max_json_values: usize,
     protocol: Protocols,
     keepalive_timer: Option<Timer>,
     /// Until the message that initialises the connection is there.
@@ -162,15 +196,14 @@ struct Connection {
 }
 
 /// What gives a connection the messages of the client.
-type Messages<'a> =
-    &'a mut dyn FnMut(&mut Context<'_>) -> Poll<Option<json::Result<ClientMessage>>>;
+type Messages<'a> = &'a mut dyn FnMut(&mut Context<'_>) -> Poll<Option<Received>>;
 
 impl<S: Stream<Item = json::Result<ClientMessage>>> WebSocket<S> {
     /// Create a new websocket from [`ClientMessage`] stream.
     pub fn from_message_stream(executor: impl Executor, stream: S, protocol: Protocols) -> Self {
         WebSocket {
             stream,
-            parse: |message| message,
+            parse: |message, _| message.map_err(Unread::Invalid),
             connection: Connection::new(executor.into_any(), protocol),
         }
     }
@@ -184,7 +217,7 @@ impl<S: Stream> WebSocket<S> {
     {
         WebSocket {
             stream,
-            parse: ClientMessage::from_bytes,
+            parse: |message, max_values| read(message.as_ref(), max_values),
             connection: Connection::new(executor.into_any(), protocol),
         }
     }
@@ -272,6 +305,31 @@ impl<S: Stream> WebSocket<S> {
         self
     }
 
+    /// Sets about how many bytes the requests of the operations hold together,
+    /// [`DEFAULT_MAX_OPERATIONS_SIZE`] by default.
+    ///
+    /// An operation holds its variables and its document until it ends. For the document
+    /// 40 bytes are counted for each one of the query, which few documents take.
+    ///
+    /// One more is refused as with [`max_operations`](Self::max_operations). An operation
+    /// that is the only one is never refused for its size, as
+    /// [`max_json_size`](crate::http::RequestOptions::max_json_size) limits it already.
+    #[must_use]
+    pub fn max_operations_size(mut self, max: usize) -> Self {
+        self.connection.max_operations_size = max;
+        self
+    }
+
+    /// Sets how many values a message of the client has, as
+    /// [`RequestOptions::max_json_values`](crate::http::RequestOptions::max_json_values)
+    /// does for a body, and with the same default. The connection is closed with the code
+    /// 1009 when one has more.
+    #[must_use]
+    pub fn max_json_values(mut self, max: usize) -> Self {
+        self.connection.max_json_values = max;
+        self
+    }
+
     /// Sets how a connection that is no longer used is noticed.
     ///
     /// With the `graphql-transport-ws` protocol the connection is closed if no
@@ -294,12 +352,13 @@ impl<S: Stream> Stream for WebSocket<S> {
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Self::Item>> {
         let mut this = self.project();
         let parse = *this.parse;
+        let max_values = this.connection.max_json_values;
         this.connection.poll(
             &mut |cx| {
                 this.stream
                     .as_mut()
                     .poll_next(cx)
-                    .map(|item| item.map(parse))
+                    .map(|item| item.map(|item| parse(item, max_values)))
             },
             cx,
         )
@@ -319,6 +378,8 @@ impl Connection {
             data: None,
             operations: Operations::new(),
             max_operations: DEFAULT_MAX_OPERATIONS,
+            max_operations_size: DEFAULT_MAX_OPERATIONS_SIZE,
+            max_json_values: MAX_JSON_VALUES,
             protocol,
             keepalive_timer: None,
             init_timer: None,
@@ -337,6 +398,7 @@ impl Connection {
             return Poll::Ready(Some(ServerMessage::KeepAlive.into()));
         }
 
+        let mut left = MESSAGES_AT_ONCE;
         loop {
             if let Some(init_fut) = &mut self.init_fut
                 && let Poll::Ready(res) = init_fut.poll_unpin(cx)
@@ -363,13 +425,22 @@ impl Connection {
                 break;
             }
 
+            if left == 0 {
+                cx.waker().wake_by_ref();
+                break;
+            }
+            left -= 1;
+
             match messages(cx) {
                 Poll::Pending => break,
                 Poll::Ready(None) => {
                     self.close = true;
                     return Poll::Ready(None);
                 }
-                Poll::Ready(Some(Err(err))) => {
+                Poll::Ready(Some(Err(Unread::TooLarge))) => {
+                    return Poll::Ready(Some(self.close(1009, "The message has too many values")));
+                }
+                Poll::Ready(Some(Err(Unread::Invalid(err)))) => {
                     let code = match self.protocol {
                         Protocols::SubscriptionsTransportWS => 1002,
                         Protocols::GraphQLWS => 4400,
@@ -476,10 +547,15 @@ impl Connection {
                     return Some(self.close(4409, "Subscriber for this id already exists"));
                 }
                 if self.operations.len() >= self.max_operations && !self.operations.contains(&id) {
-                    return Some(self.too_many_operations(&id));
+                    return Some(self.too_many_operations(&id, None));
+                }
+                let size = size_of_request(&payload);
+                let beside = self.operations.size_beside(&id);
+                if beside > 0 && beside.saturating_add(size) > self.max_operations_size {
+                    return Some(self.too_many_operations(&id, Some("BYTES")));
                 }
                 let responses = self.executor.execute_stream(payload, Some(data));
-                self.operations.insert(id, responses);
+                self.operations.insert(id, size, responses);
             }
             (protocol, ClientMessage::Stop { id } | ClientMessage::Complete { id }) => {
                 let stopped = self.operations.remove(&id);
@@ -502,11 +578,19 @@ impl Connection {
         None
     }
 
-    fn too_many_operations(&self, id: &str) -> WsMessage {
-        let max = self.max_operations;
-        let message = format!("The connection has more than `{max}` operations at once");
-        let err = ServerError::coded(ErrorCode::TooManyOperations, message, None);
-        ServerMessage::Error(self.protocol, id, &[err.with_limit(max, None)]).into()
+    /// Refuses an operation for how many there are, or for a size with a unit.
+    fn too_many_operations(&self, id: &str, unit: Option<&str>) -> WsMessage {
+        let (max, what) = match unit {
+            None => (self.max_operations, "operations at once"),
+            Some(_) => (self.max_operations_size, "bytes in its operations"),
+        };
+        let message = format!("The connection has more than `{max}` {what}");
+        let mut err =
+            ServerError::coded(ErrorCode::TooManyOperations, message, None).with_limit(max, None);
+        if let Some(unit) = unit {
+            err = err.with_extension("unit", unit);
+        }
+        ServerMessage::Error(self.protocol, id, &[err]).into()
     }
 
     /// The answer to the message that initialises the connection.
@@ -648,6 +732,10 @@ struct Message {
     ty: Option<&'static str>,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a message is the usual case, and a box would be one more allocation for each"
+)]
 enum Read {
     Message(ClientMessage),
     /// It has this type, which came after the payload. So the payload was left out, and

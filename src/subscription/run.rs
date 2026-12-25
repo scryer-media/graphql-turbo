@@ -1,6 +1,5 @@
 use std::{ops::Deref, sync::atomic::AtomicU64};
 
-use asynk_strim::Yielder;
 use futures_util::{
     future::Either,
     stream::{StreamExt, select_all},
@@ -16,6 +15,7 @@ use crate::{
     hash::{HashSet, IndexMap},
     parser::types::{Field, Selection, SelectionSet},
     resolver_utils::{Returned, Told, pin, resolve_returned},
+    response_stream::{ResponseStream, send},
 };
 
 impl<'a> Subscribed<'a> {
@@ -46,7 +46,6 @@ pub(crate) fn run_subscription<'a>(
     schema_env: &'a SchemaEnv,
     env: &'a QueryEnv,
     root: &'a dyn RootSubscription,
-    yielder: Yielder<Response>,
 ) -> impl Future<Output = ()> + Send + 'a {
     let mut fields = root_fields(env, root);
     // An operation that passed the checks has one field.
@@ -56,8 +55,8 @@ pub(crate) fn run_subscription<'a>(
         None
     };
     match single {
-        Some(field) => Either::Left(run_field(schema_env, env, root, field, yielder)),
-        None => Either::Right(pin(run_together(schema_env, env, root, fields, yielder))),
+        Some(field) => Either::Left(run_field(schema_env, env, root, field)),
+        None => Either::Right(pin(run_together(schema_env, env, root, fields))),
     }
 }
 
@@ -66,25 +65,27 @@ async fn run_together(
     env: &QueryEnv,
     root: &dyn RootSubscription,
     fields: Vec<RootField<'_>>,
-    mut yielder: Yielder<Response>,
 ) {
-    let mut responses = select_all(fields.into_iter().map(|field| {
-        Box::pin(asynk_strim::stream_fn(move |yielder| {
-            run_field(schema_env, env, root, field, yielder)
-        }))
-    }));
+    let mut responses = select_all(
+        fields
+            .into_iter()
+            .map(|field| Box::pin(ResponseStream::new(run_field(schema_env, env, root, field)))),
+    );
     while let Some(response) = responses.next().await {
-        yielder.yield_item(response).await;
+        send(response).await;
     }
 }
 
 // Not an `async fn`, which has its arguments twice: as they came, and as variables.
+#[expect(
+    clippy::manual_async_fn,
+    reason = "the bound says once that the future is `Send`"
+)]
 fn run_field<'a>(
     schema_env: &'a SchemaEnv,
     env: &'a QueryEnv,
     root: &'a dyn RootSubscription,
     field: RootField<'a>,
-    mut yielder: Yielder<Response>,
 ) -> impl Future<Output = ()> + Send + 'a {
     async move {
         let path = QueryPathNode {
@@ -100,7 +101,7 @@ fn run_field<'a>(
                     // There is no stream, so this is the only response.
                     let send = pin(async {
                         let response = Response::from_request_errors(vec![err]);
-                        yielder.yield_item(response).await;
+                        send(response).await;
                     });
                     return send.await;
                 }
@@ -115,7 +116,7 @@ fn run_field<'a>(
                     break;
                 };
                 env.restart_answer();
-                let (ctx, env, yielder) = (&ctx, &env, &mut yielder);
+                let (ctx, env) = (&ctx, &env);
                 // In memory that the thread uses again, for the time of one response.
                 let respond = pin(MessageField {
                     ctx,
@@ -123,7 +124,7 @@ fn run_field<'a>(
                     root,
                     told,
                 }
-                .respond(value, yielder));
+                .respond(value));
                 (is_last, respond)
             };
             respond.await;
@@ -252,7 +253,7 @@ struct MessageField<'a> {
 
 impl<'a> MessageField<'a> {
     /// The response to a message, which is executed like a query of its own.
-    async fn respond(self, message: Returned<'a>, yielder: &mut Yielder<Response>) {
+    async fn respond(self, message: Returned<'a>) {
         let extensions = &self.env.extensions;
         let response = if extensions.is_empty() {
             // Without a future of its own for each message.
@@ -265,7 +266,7 @@ impl<'a> MessageField<'a> {
                 .execute(self.env.prepared.name.as_deref(), run)
                 .await
         };
-        yielder.yield_item(response).await;
+        send(response).await;
     }
 
     async fn execute(&self, message: &Returned<'_>, execute_data: Option<&Data>) -> Response {

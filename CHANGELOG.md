@@ -32,6 +32,7 @@ candidates of 8.0.0 had removed. The
   and its feature `apollo_persisted_queries`.
 - `Schema::default`, `SDLExportOptions::include_specified_by`, `async_trait` and
   `static_assertions_next`.
+- `FieldError` and `FieldResult`, which were other names for `Error` and `Result`.
 
 ### Taken from upstream pull requests
 
@@ -145,8 +146,8 @@ Changes made to that work since are listed in the sections below.
   introspection, the modules `extensions`, `http` and `persisted_queries`, and the
   re-export `futures_util`. A signature that names `Stream` takes it from the
   crate `futures-core`; `graphql_turbo::BoxStream` is there with and without.
-  Neither JSON library has to be activated for it. `asynk-strim`, `base64-simd`,
-  `bytes`, `futures-util`, `http`, `lru`, `mime`, `pin-project-lite` and the derive
+  Neither JSON library has to be activated for it. `base64-simd`, `bytes`,
+  `futures-util`, `http`, `lru`, `mime`, `pin-project-lite` and the derive
   macros of `serde` are not built, nor is the clock of `chrono`.
   A first build of the crate of `cargo xtask compile-bench` without `resolvers`, with
   its dependencies, is 105 billion instructions instead of 189.
@@ -302,7 +303,7 @@ What a crate that implements the traits of the library itself has to change:
   `time`, `v4` of `uuid` and the time zone database of `jiff`. A crate that uses one of
   them has to activate it itself. `chrono-tz`, `jiff`, `time`, `url` and `uuid` are
   built without their other default features too, except `std`.
-- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
+- `askama`, `asynk-strim`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
   dependencies of the library any more. A few lines of code took their place.
 - The hooks of `Extension` and `CustomDirective` are plain functions that return
   a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,
@@ -482,9 +483,13 @@ What a crate that implements the traits of the library itself has to change:
 
 - The future of `DataLoader::load_one` takes 24 bytes for a number as the key, and
   does not have to be pinned.
-- `HashMapCache` holds at most 100,000 entries for each type of keys of a
+- `ApolloTracing` gives each event of a subscription its own resolvers. It kept those of
+  all events before, and sent them again with each one. A response has the first 10,000
+  resolvers; 100,000 of them took 300 MB.
+- `HashMapCache` holds at most 10,000 entries for each type of keys of a
   `DataLoader`, and `max_entries` sets another number. It grew without a limit.
-  Once it is full, it forgets entries that nobody asked for in a while.
+  Once it is full, it forgets entries that nobody asked for in a while, and `clear`
+  gives back its memory.
 - A program with `codegen-units = 1` takes about as many instructions as one with the
   default, and 3% more at most.
   What is written for each field was not compiled into the function that writes it
@@ -552,6 +557,8 @@ What a crate that implements the traits of the library itself has to change:
   before one that waits get as much as those of the last such object took. A query of
   80 fields over nested lists with resolvers that wait takes 19% fewer instructions
   with this, and half the allocations.
+- The document cache does not copy the name of an operation for each way to run it. A
+  long name took more than the limit of the cache allows.
 - The registry borrows the names, types, descriptions and default values that a
   program holds as `&'static str` and no longer copies them. Its fields, maps and
   sets are `registry::Text`, which is `Cow<'static, str>`, and so are the results
@@ -619,8 +626,11 @@ What a crate that implements the traits of the library itself has to change:
 - `limit_directives` is for each place that has directives: a field, a fragment, a
   spread of one, a variable and the operation. It was for fields only, so elsewhere
   a request with too many had the error of a rule about each repeated one. It is 32
-  by default. The resolver of a field runs inside of each of its custom directives, and
-  there was no limit on what stack that takes.
+  by default.
+- `limit_nested_directives` is new: at most 64 custom directives of fields run inside of
+  each other, unless the schema says otherwise. The resolver of a field runs inside of
+  each of its custom directives, and there was no limit on what stack that takes. The
+  code is `ErrorCode::TooManyNestedDirectives`.
 - The complexity and cache control of the fields of an object are its own in a
   named fragment that is spread on an interface or a union, and under the type
   condition of an interface or a union. Those of the interface, or none, were
@@ -647,6 +657,8 @@ What a crate that implements the traits of the library itself has to change:
   they have at most 64 MiB together, which is the new
   `MultipartOptions::max_upload_memory`. A request that passes one of them has
   status 413 and the `limit`. The setters take a number, or `None` for no limit.
+- All files of a request have at most 1 GiB together, also with `tempfile`, where 64
+  of them could take 16 GiB on the disk. `MultipartOptions::max_upload_size` changes it.
 - With `tempfile`, all files of a request are in one temporary file, which is open
   once however many files there are and however many variables name them. Each
   file used to be opened once, and once more for each variable.
@@ -690,7 +702,8 @@ What a crate that implements the traits of the library itself has to change:
   an escape or which number a literal in it stands for is not looked at.
 - A request with the HTTP method `GET` only executes queries. A mutation or a
   subscription is answered with status 405 and `Allow: POST`.
-  `parse_query_string` sets the new `Request::queries_only` for this, and
+  `parse_query_string` sets the new `Request::queries_only` for this, as the method of
+  that name does, and
   `Response::http_status` and `BatchResponse::http_status` have the status.
 - A body is only read as a request if its content type is `application/json`,
   `application/graphql-response+json` or, with the feature `multipart`,
@@ -699,8 +712,9 @@ What a crate that implements the traits of the library itself has to change:
 - A multipart request and a `GET` request need the header
   `x-graphql-turbo-preflight` or `apollo-require-preflight`, or are refused with
   status 400, as a web page of anybody could have sent them. For a `GET` request a
-  JSON content type does as well. `RequestOptions` has other names for the
-  headers, and turns the check off.
+  JSON content type does as well. `RequestOptions::also_preflight_headers` adds
+  other headers to these two, `only_preflight_headers` replaces them, and
+  `preflight_check(false)` turns the check off.
 - `http::check_request` decides this for an integration from the method and all
   headers, and `ParseRequestError::http_status` has the status of each refusal.
   `RequestSource` tells a body of JSON from one with parts, as `Json` and `Multipart`
@@ -710,6 +724,9 @@ What a crate that implements the traits of the library itself has to change:
   of a multipart request, each. It had no limit, and that of `axum` or `actix-web`
   did not apply. `RequestOptions::max_json_size` changes it. Reading stops where
   the limit is passed, and the status is 413.
+- The JSON of a request has at most 1,000,000 values, and so does the `map` of a
+  multipart request. 16 MiB of `[]` took 822 MB to read. The status is 413 and the code
+  `TOO_MANY_INPUT_VALUES`, and `RequestOptions::max_json_values` changes the number.
 - A body with a `Content-Encoding` that nothing in front of the handler decoded is
   refused with status 415 and the code `UNSUPPORTED_CONTENT_ENCODING`. It was read
   as if it were JSON.
@@ -850,11 +867,14 @@ What a crate that implements the traits of the library itself has to change:
 - The hash of a persisted query is in `Request::persisted_query`, a `QueryHash`,
   and not in `Request::extensions`. It is read where it is in the text of the
   request, also in a query string, which has no text of its own for each parameter
-  any more. The extension stays in `extensions` if it does not have the right form.
+  any more. A program that builds a request sets it with the method of that name. The extension stays in `extensions` if it does not have the right form.
+- `Request::only_introspection` is `Request::introspection_only`, the name that it has
+  on `BatchRequest` and `SchemaBuilder`.
 - `Extensions` of a request is a `BTreeMap` that takes no memory until something is
   in it. It was a `HashMap` in a public field; `From` makes one from the other.
 - `PersistedQueryManifest::to_json` and `write_json` write a manifest, sorted by the
-  ids, and `PersistedOperation::new` works out an id. `into_list` makes a
+  ids, and `PersistedOperation::new` works out an id. Both refuse one that is too long
+  to be read again, and `write_json` flushes what it writes to. `into_list` makes a
   `PersistedQueryList`, which finds an operation by its hash.
 - `Extension::persisted_query` is told about each hit, miss, registration and
   refusal.
@@ -893,11 +913,21 @@ And with both protocols:
   older protocol.
 - The operations of a connection take turns. One that always had a response could
   be the only one that got any.
+- A connection takes at most 128 messages before its operations get a turn. A client
+  that sent without a pause kept them from running.
 - A connection asks only those of its operations that were woken. Each response was
   looked for in all of them, so 1,000 quiet subscriptions slowed down one busy one.
 - A connection has at most 10,000 operations at once, and `max_operations` changes
   this. One more is answered with an `error` message, which has the code
   `ErrorCode::TooManyOperations`, and the connection stays. There was no limit.
+- The requests of the operations of a connection hold at most about 64 MiB together, and
+  `max_operations_size` changes this. A subscription keeps its variables and its document
+  as long as it runs: a message of 300 KB made 8 MB, and there could be 10,000 of them.
+  One more is answered as one too many, with the `unit` `BYTES`. An operation that is
+  the only one always runs.
+- A message has at most 1,000,000 values, or as many as `max_json_values` says. The
+  connection is closed with the code 1009 for more.
+- A connection gives back the memory of its operations when most of them have ended.
 - The id of an operation has at most 1,024 bytes. The connection is closed for a
   longer one, which would be in each message of its operation.
 - `ClientMessage::from_bytes` keeps no copy of a payload while it reads it, and
@@ -1075,7 +1105,7 @@ What a crate that uses the library has to change:
   `ConnectionNameType::description` and `EdgeNameType::description` set those of
   the connection and the edge, or leave them out.
 - Look-ahead can ask about one type. `Lookahead::for_type("Movie")`,
-  `Lookahead::on::<Movie>()` and `SelectionField::for_type` leave out the
+  `Lookahead::on::<Movie>()` and the same two of `SelectionField` leave out the
   selections in fragments on other types. Without a type a field that is selected
   for one implementer of an interface is selected, as before.
 - `Lookahead::type_conditions` has the types that the fragments of a selection are on.
@@ -1339,8 +1369,8 @@ What a crate that uses the library has to change:
 - What is in a public signature has a name in the crate with the signature.
   `parser::Value` is a value with variables, which `Field::get_argument` and
   `Directive::get_argument` of the parser return, and `parser::ConstValue`, also
-  `ConstValue`, is `Value`. New are `And` and `Or` of `GuardExt`, `BoxStream`,
-  `ParseNumberError`, `http::{Bytes, HeaderMap, HeaderName, HeaderValue,
+  `ConstValue`, is `Value`. New are `guard::And` and `guard::Or`, which `GuardExt`
+  returns, `BoxStream`, `ParseNumberError`, `http::{Bytes, HeaderMap, HeaderName, HeaderValue,
   HttpResponse, StatusCode}` and `runtime::{FutureObj, Spawn, SpawnError}`. The
   integrations export the crates that they are for: `graphql_turbo_axum::axum` and
   `graphql_turbo_actix_web::actix_web`.

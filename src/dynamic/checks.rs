@@ -36,6 +36,7 @@ impl Guards {
     }
 }
 
+#[expect(clippy::type_complexity, reason = "the type is used in this one place")]
 enum Step {
     Process(Box<dyn Fn(&mut Value) + Send + Sync>),
     Validate(Box<dyn Fn(&Value) -> Result<(), InputValueError<Any>> + Send + Sync>),

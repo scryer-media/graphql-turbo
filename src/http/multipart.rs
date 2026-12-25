@@ -5,7 +5,10 @@ use std::{fmt, sync::Arc};
 use graphql_turbo_value::json;
 use serde_core::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
-use super::{MultipartOptions, RequestOptions, multipart_reader::MultipartReader};
+use super::{
+    MultipartOptions, RequestOptions, json_values::has_more_values,
+    multipart_reader::MultipartReader,
+};
 #[cfg(feature = "tempfile")]
 use crate::types::{FileWriter, UploadFile};
 use crate::{BatchRequest, MultipartError, ParseRequestError, UploadValue, hash::HashMap};
@@ -66,6 +69,10 @@ async fn receive(
             }
             Some("map") => {
                 let body = multipart.content(request_opts.max_json_size).await?;
+                if has_more_values(&body, request_opts.max_json_values) {
+                    let max = request_opts.max_json_values;
+                    return Err(ParseRequestError::TooManyValues(max));
+                }
                 map = Some(read_map(&body, &opts)?);
             }
             _ => {
@@ -95,6 +102,11 @@ async fn receive(
                         };
                         let start = contents.len();
                         while let Some(chunk) = multipart.chunk().await? {
+                            if let Some(max) = opts.max_upload_size
+                                && chunk.len() as u64 > (max as u64).saturating_sub(contents.len())
+                            {
+                                return Err(ParseRequestError::PayloadTooLarge(max));
+                            }
                             let written = contents.write(chunk).await;
                             written.map_err(ParseRequestError::UploadStorage)?;
                         }
@@ -102,8 +114,11 @@ async fn receive(
                     };
 
                     #[cfg(not(feature = "tempfile"))]
-                    let content =
-                        keep_in_memory(&mut multipart, &mut kept, opts.max_upload_memory).await?;
+                    let content = {
+                        let limits = [opts.max_upload_memory, opts.max_upload_size];
+                        let max = limits.into_iter().flatten().min();
+                        keep_in_memory(&mut multipart, &mut kept, max).await?
+                    };
 
                     files.push((place, filename, content_type, content));
                 }

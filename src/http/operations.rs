@@ -14,6 +14,9 @@ use futures_util::{StreamExt, stream::BoxStream};
 
 use crate::{Response, hash::HashMap};
 
+/// For how many operations there is always room, once there were as many.
+const KEPT: usize = 64;
+
 /// The operations that run, by their id.
 pub(super) struct Operations {
     /// The numbers are never used again, so what an operation leaves behind in the
@@ -21,10 +24,13 @@ pub(super) struct Operations {
     numbers: HashMap<Arc<str>, u64>,
     running: HashMap<u64, Operation>,
     next: u64,
+    /// About how many bytes they hold together.
+    size: usize,
     queue: Arc<Queue>,
 }
 
 struct Operation {
+    size: usize,
     id: Arc<str>,
     stream: BoxStream<'static, Response>,
     signal: Arc<Signal>,
@@ -85,6 +91,7 @@ impl Operations {
             numbers: HashMap::default(),
             running: HashMap::default(),
             next: 0,
+            size: 0,
             queue: Arc::default(),
         }
     }
@@ -97,9 +104,18 @@ impl Operations {
         self.numbers.contains_key(id)
     }
 
-    /// Starts an operation, instead of the one that has the same id.
-    pub(super) fn insert(&mut self, id: String, stream: BoxStream<'static, Response>) {
+    /// About how many bytes the operations hold that have another id.
+    pub(super) fn size_beside(&self, id: &str) -> usize {
+        let number = self.numbers.get(id);
+        let same = number.and_then(|number| self.running.get(number));
+        self.size - same.map_or(0, |operation| operation.size)
+    }
+
+    /// Starts an operation, instead of the one that has the same id. It holds about
+    /// `size` bytes until it ends.
+    pub(super) fn insert(&mut self, id: String, size: usize, stream: BoxStream<'static, Response>) {
         self.remove(&id);
+        self.size += size;
         let (id, number) = (Arc::<str>::from(id), self.next);
         self.next += 1;
         let signal = Arc::new(Signal {
@@ -111,6 +127,7 @@ impl Operations {
         signal.queue();
         let operation = Operation {
             id: id.clone(),
+            size,
             stream,
             waker: signal.clone().into(),
             signal,
@@ -124,7 +141,19 @@ impl Operations {
         let Some(number) = self.numbers.remove(id) else {
             return false;
         };
-        self.running.remove(&number).is_some()
+        let Some(operation) = self.running.remove(&number) else {
+            return false;
+        };
+        self.size -= operation.size;
+        drop(operation);
+        // A connection may live long after it had many.
+        if self.running.capacity() > KEPT && self.running.len() < self.running.capacity() / 8 {
+            let room = self.running.len() * 2;
+            self.running.shrink_to(room);
+            self.numbers.shrink_to(room);
+            self.queue.lock().numbers.shrink_to(room);
+        }
+        true
     }
 
     /// The next response of any operation, or its end. An operation that had one
@@ -228,7 +257,7 @@ mod tests {
         let mut operations = Operations::new();
         let sources: Vec<Arc<Source>> = (0..100).map(|_| Arc::default()).collect();
         for (id, source) in sources.iter().enumerate() {
-            operations.insert(id.to_string(), source.stream());
+            operations.insert(id.to_string(), 0, source.stream());
         }
         let asked = || sources.iter().map(|source| source.asked.take());
         let next = |operations: &mut Operations| match operations.poll(&cx) {
@@ -256,11 +285,11 @@ mod tests {
         assert!(!operations.remove("3"));
         assert_eq!(next(&mut operations), None);
         sources[4].wake(1);
-        operations.insert("4".to_string(), sources[3].stream());
+        operations.insert("4".to_string(), 0, sources[3].stream());
         assert_eq!(next(&mut operations), Some(("4".to_string(), true)));
         assert_eq!(sources[4].asked.take(), 0);
         assert_eq!((operations.len(), operations.contains("3")), (99, false));
-        operations.insert("5".to_string(), stream::empty().boxed());
+        operations.insert("5".to_string(), 0, stream::empty().boxed());
         assert_eq!(next(&mut operations), Some(("5".to_string(), false)));
         assert!(!operations.contains("5"));
     }
@@ -276,10 +305,38 @@ mod tests {
             cx.waker().wake_by_ref();
             Poll::Pending
         });
-        operations.insert("1".to_string(), restless.boxed());
+        operations.insert("1".to_string(), 0, restless.boxed());
         for _ in 0..3 {
             assert!(operations.poll(&Context::from_waker(&waker)).is_pending());
             assert_eq!(task.take(), 1);
         }
+    }
+
+    #[test]
+    fn what_ended_leaves_no_memory_behind() {
+        let mut operations = Operations::new();
+        let pending = || stream::pending().boxed();
+        for id in 0..10_000 {
+            operations.insert(id.to_string(), 10, pending());
+        }
+        // Instead of the one that is there.
+        operations.insert("0".to_string(), 7, pending());
+        assert_eq!(operations.size, 99_997);
+        assert_eq!(operations.size_beside("0"), 99_990);
+        assert_eq!(operations.size_beside("none"), 99_997);
+        for id in 1..10_000 {
+            assert!(operations.remove(&id.to_string()));
+        }
+        assert!(!operations.remove("1"));
+        assert_eq!((operations.len(), operations.size), (1, 7));
+        let queued = operations.queue.lock().numbers.capacity();
+        for room in [operations.running.capacity(), operations.numbers.capacity()] {
+            assert!(room <= 2 * KEPT, "{room}");
+        }
+        // Those that were never asked are still in there.
+        assert!(queued >= 10_000);
+        let _ = operations.poll(&Context::from_waker(Waker::noop()));
+        assert!(operations.remove("0"));
+        assert_eq!(operations.size, 0);
     }
 }

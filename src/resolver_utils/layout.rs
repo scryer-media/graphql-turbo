@@ -635,6 +635,10 @@ impl<S> Shows<S> {
 }
 
 impl<T: ?Sized> Shows<T> {
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "it is a small value that is passed whole"
+    )]
     pub(super) const fn is_enum(self) -> bool {
         matches!(self.way, Way::Enum(_))
     }
@@ -1154,7 +1158,7 @@ impl Given {
 
 macro_rules! given_one {
     ($($name:ident $([$kind:ident])? ($($arg:ident: $ty:ty),*) $([$($bounds:tt)+])?;)*) => {
-        /// Each with one of the calls on [`Options`], see [`__given!`].
+        /// Each with one of the calls on [`Options`], see `__given!`.
         impl Given {$(
             #[must_use]
             pub const fn $name<T $(, $kind)?>(slot: &*mut T $(, $arg: $ty)*) -> Self
@@ -1281,7 +1285,7 @@ const unsafe fn place_read(
             fields[start + done].ops = ops;
             // SAFETY: as above.
             fields[start + done].offset = unsafe { places[done].offset_from(object) } as usize;
-            if names.len() == 0 {
+            if names.is_empty() {
                 fields[start + done].options.role = Role::Skipped;
             } else {
                 fields[start + done].name = names[done];
@@ -1744,6 +1748,10 @@ impl<T: InputType> Reads<T> {
         );
     }
 
+    #[expect(
+        clippy::wrong_self_convention,
+        reason = "it is a small value that is passed whole"
+    )]
     pub(crate) const fn is_known(self) -> bool {
         self.known.ops.is_some()
     }
@@ -2051,6 +2059,10 @@ impl<const N: usize> ReadTable<N> {
     ///
     /// As for [`read_fields`], with all fields of `S`, each one once, and `this` is the
     /// table that this becomes.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "only the macros of the library call it"
+    )]
     pub const unsafe fn new<
         S,
         P: ReadPlaces,

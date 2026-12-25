@@ -138,6 +138,42 @@ impl<'a> Lookahead<'a> {
     /// object is a question for [`for_type`](Self::for_type), which goes by all of the
     /// fragments around it. [`SelectionField::selections`] has the fragments one by
     /// one.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    ///
+    /// #[derive(SimpleObject)]
+    /// struct Movie {
+    ///     minutes: i32,
+    /// }
+    ///
+    /// #[derive(SimpleObject)]
+    /// struct Series {
+    ///     episodes: i32,
+    /// }
+    ///
+    /// #[derive(Union)]
+    /// enum Media {
+    ///     Movie(Movie),
+    ///     Series(Series),
+    /// }
+    ///
+    /// struct Query;
+    ///
+    /// #[Object]
+    /// impl Query {
+    ///     async fn media(&self, ctx: &Context<'_>) -> Vec<Media> {
+    ///         assert_eq!(ctx.look_ahead().type_conditions(), ["Movie", "Series"]);
+    ///         vec![]
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
+    /// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+    /// let query = "{ media { ... on Movie { minutes } ... on Series { episodes } } }";
+    /// assert!(schema.execute(query).await.is_ok());
+    /// # });
+    /// ```
     #[must_use]
     pub fn type_conditions(&self) -> Vec<&'a str> {
         let mut types = IndexMap::default();

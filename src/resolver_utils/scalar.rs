@@ -78,8 +78,8 @@ pub trait ScalarType: Sized + Send {
         Self::parse(value)
     }
 
-    /// `parse_long` for a value that stays where it is, which is that with a copy of
-    /// the value unless you write it.
+    /// `parse_long` for a value that is only lent. It parses a copy, unless you
+    /// implement it.
     fn parse_long_ref(value: &Value) -> InputValueResult<Self> {
         Self::parse_long(value.clone())
     }

@@ -179,4 +179,4 @@ let app: Router = Router::new()
     .route_service("/ws", GraphQLSubscription::new(schema));
 ```
 
-客户端有 3 秒时间初始化连接；`connection_init_timeout` 可以更改它。此外还有 `on_connection_init`、`on_ping`、`keepalive_timeout` 和 `max_operations`。
+客户端有 3 秒时间初始化连接；`connection_init_timeout` 可以更改它。此外还有 `on_connection_init`、`on_ping`、`keepalive_timeout`、`max_operations` 和 `max_operations_size`。

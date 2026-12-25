@@ -1,4 +1,5 @@
-//! Field guards
+//! What decides whether a field is resolved, and the guards that are made of others.
+
 use std::future::Future;
 
 use crate::{Context, Result};
@@ -45,7 +46,7 @@ pub trait GuardExt: Guard + Sized {
 
 impl<T: Guard> GuardExt for T {}
 
-/// Guard for [`GuardExt::and`](trait.GuardExt.html#method.and).
+/// What [`GuardExt::and`] returns.
 pub struct And<A: Guard, B: Guard>(A, B);
 
 impl<A: Guard + Send + Sync, B: Guard + Send + Sync> Guard for And<A, B> {
@@ -55,7 +56,7 @@ impl<A: Guard + Send + Sync, B: Guard + Send + Sync> Guard for And<A, B> {
     }
 }
 
-/// Guard for [`GuardExt::or`](trait.GuardExt.html#method.or).
+/// What [`GuardExt::or`] returns.
 pub struct Or<A: Guard, B: Guard>(A, B);
 
 impl<A: Guard + Send + Sync, B: Guard + Send + Sync> Guard for Or<A, B> {

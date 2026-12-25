@@ -6,7 +6,7 @@
 use graphql_turbo_value::{ConstValue, Name, Value};
 
 use crate::{
-    Positioned,
+    Positioned, Request,
     hash::IndexMap,
     parser::types::{
         BaseType, Directive, DocumentOperations, ExecutableDocument, FragmentDefinition,
@@ -16,6 +16,10 @@ use crate::{
 
 /// The two counts of an `Arc`.
 const COUNTS: usize = 2 * size_of::<usize>();
+
+/// How many bytes a document takes for one of its text, at most. Only a parser knows it
+/// exactly.
+const PER_QUERY_BYTE: usize = 40;
 
 pub(super) fn document(document: &ExecutableDocument) -> usize {
     let operations = match &document.operations {
@@ -165,6 +169,21 @@ fn value(of: &Value) -> usize {
                     .sum::<usize>()
         }
     }
+}
+
+/// What a client makes a request hold as long as it runs, without its files.
+pub(crate) fn request(request: &Request) -> usize {
+    let variables = request.variables.iter();
+    let extensions = request.extensions.iter();
+    let name_of_operation = request.operation_name.as_ref().map_or(0, String::capacity);
+    request.query.capacity() * PER_QUERY_BYTE
+        + name_of_operation
+        + variables
+            .map(|(key, held)| size_of::<(Name, ConstValue)>() + name(key) + const_value(held))
+            .sum::<usize>()
+        + extensions
+            .map(|(key, held)| size_of::<(String, ConstValue)>() + key.len() + const_value(held))
+            .sum::<usize>()
 }
 
 fn const_value(of: &ConstValue) -> usize {

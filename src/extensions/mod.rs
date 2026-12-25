@@ -173,7 +173,7 @@ pub struct FieldInfo<'a> {
     /// The type of the field without the lists and non-nulls around it.
     pub concrete_type: Option<&'a MetaType>,
 
-    /// If `true` means the field is for introspection.
+    /// Whether the field is for introspection.
     pub is_for_introspection: bool,
 }
 

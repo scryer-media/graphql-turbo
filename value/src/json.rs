@@ -162,7 +162,9 @@ fn check_limits(json: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn check_len(len: usize) -> Result<()> {
+/// Whether JSON of this length may be read.
+#[doc(hidden)]
+pub fn check_len(len: usize) -> Result<()> {
     if len > MAX_LEN {
         return Err(Error::new(ErrorKind::TooLong));
     }
@@ -212,6 +214,10 @@ pub fn from_str<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T> {
 }
 
 /// [`from_str_with`] for bytes.
+///
+/// # Errors
+///
+/// Those of [`from_str_with`], and when the bytes are not UTF-8.
 pub fn from_slice_with<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result<V::Value> {
     from_str_with(
         std::str::from_utf8(json).map_err(|_| Error::refused(json, 0, 0))?,
@@ -222,7 +228,10 @@ pub fn from_slice_with<'a, V: Visitor<'a>>(json: &'a [u8], visitor: V) -> Result
 /// Reads a JSON object or list with a visitor, for a value that is read by what is
 /// only known at run time.
 ///
-/// An error of the visitor loses its message, as every error does.
+/// # Errors
+///
+/// When the text is not JSON, or the visitor returns an error. That loses its
+/// message, as every error does.
 pub fn from_str_with<'a, V: Visitor<'a>>(json: &'a str, visitor: V) -> Result<V::Value> {
     let json = json.as_bytes();
     check_limits(json)?;

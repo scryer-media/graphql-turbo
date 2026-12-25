@@ -202,6 +202,24 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
 
     /// Set the maximum complexity a query can have. By default, there is no
     /// limit.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_complexity(2)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ a: value b: value c: value }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::QueryTooComplex));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_complexity(mut self, complexity: usize) -> Self {
         self.parts.checks.limits.complexity = Some(complexity);
@@ -210,6 +228,24 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
 
     /// Set the maximum amount of aliases a query can have. By default, there is
     /// no limit.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_aliases(1)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ a: value b: value }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::AliasLimitExceeded));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_aliases(mut self, max_aliases: usize) -> Self {
         self.parts.checks.limits.aliases = Some(max_aliases);
@@ -258,6 +294,25 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     }
 
     /// Set the maximum depth a query can have. By default, there is no limit.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn me(&self) -> Query { Query }
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_depth(2)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ me { me { value } } }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::QueryTooDeep));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_depth(mut self, depth: usize) -> Self {
         self.parts.checks.limits.depth = Some(depth);
@@ -268,6 +323,25 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     ///
     /// If the value is too large, stack overflow may occur, usually `32` is
     /// enough.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn me(&self) -> Query { Query }
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_recursive_depth(2)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ me { me { me { value } } } }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::RecursionLimitExceeded));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_recursive_depth(mut self, depth: usize) -> Self {
         self.parts.checks.limits.recursive_depth = depth;
@@ -280,10 +354,44 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// It is checked before the rules of the validation, so a request with too many
     /// has the error of the limit only, and none about each that is repeated.
     ///
-    /// If the value is too large, a field with as many custom directives can overflow
-    /// the stack, as its resolver runs inside of each of them.
+    /// A field can have no more custom directives than
+    /// [`limit_nested_directives`](Self::limit_nested_directives) allows either.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_directives(1)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ value @skip(if: false) @include(if: true) }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::DirectiveLimitExceeded));
+    /// # });
+    /// ```
+    #[must_use]
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.parts.checks.limits.directives = max_directives;
+        self
+    }
+
+    /// Set how many custom directives of fields can run inside of each other: those of a
+    /// field, of the field that it is in, and so on. `@include` and `@skip` do not
+    /// count. (default: 64)
+    ///
+    /// The resolver of a field, with all that is in it, runs inside of each of its
+    /// directives, so these are on the stack together. If the value is too large, or a
+    /// directive has much on the stack itself, that overflows, first in a build without
+    /// optimizations. An operation with more is refused with the code
+    /// [`ErrorCode::TooManyNestedDirectives`](crate::ErrorCode::TooManyNestedDirectives).
+    #[must_use]
+    pub fn limit_nested_directives(mut self, max_directives: usize) -> Self {
+        self.parts.checks.limits.nested_directives = max_directives;
         self
     }
 
@@ -295,6 +403,24 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// a few of the errors, and without `data`. What a mutation did until then is
     /// done. The requests of a batch count together, and each event of a
     /// subscription for itself: that one has null then, and the next ones come.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn fails(&self) -> Result<Option<i32>> { Err("no".into()) }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_execution_errors(1)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ a: fails b: fails }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyExecutionErrors));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_execution_errors(mut self, max_errors: usize) -> Self {
         self.parts.checks.limits.execution_errors = max_errors;
@@ -312,6 +438,24 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// length is an estimate that is a little less. The requests of a batch count
     /// together, and each event of a subscription for itself: one that is too long
     /// has null and the error, and the next ones come.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn text(&self) -> String { "a".repeat(600) }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_response_bytes(1_000)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ a: text b: text }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::ResponseTooLarge));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_response_bytes(mut self, max_bytes: usize) -> Self {
         self.parts.checks.limits.response_bytes = max_bytes;
@@ -328,6 +472,30 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// [`ErrorCode::TooManyInputValues`](crate::ErrorCode::TooManyInputValues), and
     /// the request is refused if its validation does. The requests of a batch
     /// count together.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn count(&self, numbers: Vec<i32>) -> usize { numbers.len() }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_input_values(500)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = {
+    ///     let query = "query($n: [Int!]!) { a: count(numbers: $n) b: count(numbers: $n) }";
+    ///     let variables = Variables::from_value(value!({ "n": (vec![1; 600]) }));
+    ///     schema.execute(Request::new(query).variables(variables))
+    /// }.await;
+    /// // Each field reads the 600 values, and those of the request itself come on top
+    /// // of the limit: the second field is one too many.
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyInputValues));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_input_values(mut self, max_values: usize) -> Self {
         self.parts.checks.limits.input_values = max_values;
@@ -341,6 +509,24 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// of them. One with more is refused with the code
     /// [`ErrorCode::TooManySelections`](crate::ErrorCode::TooManySelections). The
     /// requests of a batch count together.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_selections(3)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ ...F ...F } fragment F on Query { a: value b: value }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::TooManySelections));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_selections(mut self, max_selections: usize) -> Self {
         self.parts.checks.limits.selections = max_selections;
@@ -354,6 +540,24 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// from a type to others and back, and multiply the types with each level. The
     /// queries of tools need one. More than this is refused with the code
     /// [`ErrorCode::IntrospectionTooDeep`](crate::ErrorCode::IntrospectionTooDeep).
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_introspection_depth(1)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ __schema { types { fields { type { fields { name } } } } } }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::IntrospectionTooDeep));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_introspection_depth(mut self, max_depth: usize) -> Self {
         self.parts.checks.limits.introspection_depth = max_depth;
@@ -365,6 +569,28 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// The validation stops at the next one, and an error with the code
     /// [`ErrorCode::TooManyValidationErrors`](crate::ErrorCode::TooManyValidationErrors)
     /// comes after the others.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_validation_errors(1)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ a b c }").await;
+    /// assert_eq!(response.errors.len(), 2);
+    /// assert_eq!(
+    ///     response.errors[1].code,
+    ///     Some(ErrorCode::TooManyValidationErrors)
+    /// );
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_validation_errors(mut self, max_errors: usize) -> Self {
         self.parts.checks.limits.errors = max_errors;
@@ -378,6 +604,25 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// are documents that merge ever new combinations of them. Validation refuses
     /// what takes more steps than this, with the code
     /// [`ErrorCode::TooManyFieldComparisons`](crate::ErrorCode::TooManyFieldComparisons).
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn me(&self) -> Query { Query }
+    /// #     async fn value(&self) -> i32 { 1 }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_field_comparisons(1)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute("{ me { a: value } me { b: value } }").await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::TooManyFieldComparisons));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_field_comparisons(mut self, max_comparisons: usize) -> Self {
         self.parts.checks.limits.comparisons = max_comparisons;
@@ -390,6 +635,26 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// Text for more is refused before it is decoded. What a resolver returns has
     /// no limit. The size of a request over HTTP has a limit of its own, which is
     /// 16 MiB too: raise both.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn len(&self, data: Bytes) -> usize { data.0.len() }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_decoded_bytes(3)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute(r#"{ a: len(data: "Zm9v") }"#).await;
+    /// assert!(response.is_ok());
+    /// let response = schema.execute(r#"{ a: len(data: "Zm9vYg==") }"#).await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+    /// # });
+    /// ```
     #[must_use]
     pub fn limit_decoded_bytes(mut self, max_bytes: u32) -> Self {
         self.parts.registry.input.bytes = max_bytes;
@@ -402,6 +667,24 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     ///
     /// They are counted without an exponent, so `1e3` has four. What a resolver
     /// returns has no limit.
+    ///
+    /// ```
+    /// use graphql_turbo::*;
+    /// # struct Query;
+    /// # #[Object]
+    /// # impl Query {
+    /// #     async fn same(&self, value: BigInt) -> BigInt { value }
+    /// # }
+    ///
+    /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
+    /// let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+    ///     .limit_big_number_digits(4)
+    ///     .finish()
+    ///     .unwrap();
+    /// let response = schema.execute(r#"{ same(value: "12345") }"#).await;
+    /// assert_eq!(response.errors[0].code, Some(ErrorCode::BadUserInput));
+    /// # });
+    /// ```
     #[cfg(feature = "big-numbers")]
     #[must_use]
     pub fn limit_big_number_digits(mut self, max_digits: u32) -> Self {

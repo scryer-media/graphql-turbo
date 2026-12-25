@@ -614,7 +614,7 @@ async fn test_flatten_with_result() {
     #[ComplexObject]
     impl B {
         #[graphql(flatten)]
-        async fn a(&self) -> FieldResult<&A> {
+        async fn a(&self) -> Result<&A> {
             Ok(&self.a)
         }
     }
