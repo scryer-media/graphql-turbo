@@ -100,6 +100,8 @@ fn others_have_what_they_need() {
         (r#"{"type":"complete","id":"1"}"#, true),
         (r#"{"id":"1","type":"stop"}"#, true),
         (r#"{"payload":{"a":1e999},"type":"pong"}"#, true),
+        (r#"{"type":"pong","id":"x","payload":{"a":121e999}}"#, true),
+        (r#"{"payload":{"a":121e999},"id":"x","type":"pong"}"#, true),
         (r#"{"type":"stop","payload":1e999,"id":"1"}"#, true),
         (r#"{"payload":[1e999],"type":"ping"}"#, false),
         (r#"{"type":"ping","payload":[1e999]}"#, false),
