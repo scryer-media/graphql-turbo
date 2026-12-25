@@ -58,7 +58,7 @@ let schema = Schema::new(
     Query::default(),
     EmptyMutation,
     EmptySubscription
-);
+).unwrap();
 ```
 
 > ⚠️ **合并的对象无法在 Interface 中使用。**
@@ -102,5 +102,5 @@ let schema = Schema::new(
     Query::default(),
     EmptyMutation,
     Subscription::default()
-);
+).unwrap();
 ```

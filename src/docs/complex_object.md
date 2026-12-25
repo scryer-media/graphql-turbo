@@ -93,7 +93,7 @@ impl Query {
 }
 
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 let res = schema.execute("{ obj { a b c } }").await.into_result().unwrap().data;
 assert_eq!(res, value!({
     "obj": {

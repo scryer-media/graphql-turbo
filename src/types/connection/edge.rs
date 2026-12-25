@@ -1,14 +1,14 @@
 use std::{borrow::Cow, marker::PhantomData};
 
 use crate::{
-    ComplexObject, ObjectType, OutputType, SimpleObject, TypeName,
+    JsonWriter, ObjectType, OutputType, Result, TypeName, Value,
     connection::{DefaultEdgeName, EmptyFields},
+    registry::{MetaTypeId, ObjectBuilder, Registry, add_field},
+    resolver_utils::{ContainerType, Leaf, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EdgeNameType},
 };
 
 /// An edge in a connection.
-#[derive(SimpleObject)]
-#[graphql(internal, name_type, shareable, complex)]
 pub struct Edge<Cursor, Node, EdgeFields, Name = DefaultEdgeName>
 where
     Cursor: CursorType + Send + Sync,
@@ -16,29 +16,129 @@ where
     EdgeFields: ObjectType,
     Name: EdgeNameType,
 {
-    #[graphql(skip)]
     _mark: PhantomData<Name>,
     /// A cursor for use in pagination
-    #[graphql(skip)]
     pub cursor: Cursor,
     /// The item at the end of the edge
     pub node: Node,
-    #[graphql(flatten)]
     pub(crate) additional_fields: EdgeFields,
 }
 
-#[ComplexObject(internal)]
-impl<Cursor, Node, EdgeFields, Name> Edge<Cursor, Node, EdgeFields, Name>
+impl<Cursor, Node, EdgeFields, Name> ContainerType for Edge<Cursor, Node, EdgeFields, Name>
 where
     Cursor: CursorType + Send + Sync,
     Node: OutputType,
     EdgeFields: ObjectType,
     Name: EdgeNameType,
 {
-    /// A cursor for use in pagination
-    fn cursor(&self) -> String {
-        self.cursor.encode_cursor()
+    fn table(&self) -> &'static ObjectTable {
+        const {
+            &ObjectTable {
+                name: ObjectName::Code(<Self as TypeName>::type_name),
+                held: &["node", "cursor"],
+                parts: 1,
+                ..ObjectTable::EMPTY
+            }
+        }
     }
+
+    fn held(&self, slot: u16) -> View<'_> {
+        match slot {
+            0 => self.node.view(),
+            1 => View::scalar(self),
+            _ => View::null(),
+        }
+    }
+
+    fn part(&self, _number: u16) -> View<'_> {
+        self.additional_fields.view()
+    }
+}
+
+/// The cursor.
+impl<Cursor, Node, EdgeFields, Name> Leaf for Edge<Cursor, Node, EdgeFields, Name>
+where
+    Cursor: CursorType + Send + Sync,
+    Node: OutputType,
+    EdgeFields: ObjectType,
+    Name: EdgeNameType,
+{
+    fn write(&self, out: &mut JsonWriter) -> bool {
+        self.cursor.write_cursor(out).is_ok()
+    }
+
+    fn value(&self) -> Result<Value> {
+        self.cursor.encode_cursor().map(Value::String)
+    }
+}
+
+impl<Cursor, Node, EdgeFields, Name> Output for Edge<Cursor, Node, EdgeFields, Name>
+where
+    Cursor: CursorType + Send + Sync,
+    Node: OutputType,
+    EdgeFields: ObjectType,
+    Name: EdgeNameType,
+{
+    fn view(&self) -> View<'_> {
+        View::object(self)
+    }
+}
+
+impl<Cursor, Node, EdgeFields, Name> ObjectType for Edge<Cursor, Node, EdgeFields, Name>
+where
+    Cursor: CursorType + Send + Sync,
+    Node: OutputType,
+    EdgeFields: ObjectType,
+    Name: EdgeNameType,
+{
+}
+
+impl<Cursor, Node, EdgeFields, Name> OutputType for Edge<Cursor, Node, EdgeFields, Name>
+where
+    Cursor: CursorType + Send + Sync,
+    Node: OutputType,
+    EdgeFields: ObjectType,
+    Name: EdgeNameType,
+{
+    fn type_name() -> Cow<'static, str> {
+        <Self as TypeName>::type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
+        create_type_info(
+            registry,
+            <Self as TypeName>::type_name(),
+            std::any::type_name::<Self>(),
+            Node::create_type_info,
+            EdgeFields::create_type_info,
+        )
+    }
+}
+
+fn create_type_info(
+    registry: &mut Registry,
+    name: crate::registry::Text,
+    rust_typename: &'static str,
+    node: fn(&mut Registry) -> crate::registry::Text,
+    additional_fields: fn(&mut Registry) -> crate::registry::Text,
+) -> crate::registry::Text {
+    let mut create = |registry: &mut Registry| {
+        let mut fields = Default::default();
+        let node = node(registry);
+        add_field(&mut fields, "node", node).description =
+            Some("The item at the end of the edge".into());
+        fields.extend(registry.merged_fields(&[additional_fields]).0);
+        let cursor = <String as OutputType>::create_type_info(registry);
+        add_field(&mut fields, "cursor", cursor).description =
+            Some("A cursor for use in pagination".into());
+        ObjectBuilder::new(name.clone(), fields)
+            .description(Some("An edge in a connection.".into()))
+            .shareable(true)
+            .rust_typename(rust_typename)
+            .build()
+    };
+    registry.create_type(&mut create, name.clone(), rust_typename, MetaTypeId::Object);
+    format!("{name}!").into()
 }
 
 impl<Cursor, Node, EdgeFields, Name> TypeName for Edge<Cursor, Node, EdgeFields, Name>

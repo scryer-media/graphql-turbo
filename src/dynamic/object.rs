@@ -1,8 +1,8 @@
-use indexmap::{IndexMap, IndexSet};
-
-use super::{Directive, directive::to_meta_directive_invocation};
+use super::{Directive, directive::to_meta_directive_invocation, insert};
+use crate::hash::{IndexMap, IndexSet};
 use crate::{
     dynamic::{Field, SchemaError},
+    registry::Text,
     registry::{MetaField, MetaType, Registry},
 };
 
@@ -38,19 +38,23 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct Object {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) fields: IndexMap<String, Field>,
-    pub(crate) implements: IndexSet<String>,
-    keys: Vec<String>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) fields: IndexMap<Text, Field>,
+    pub(crate) implements: IndexSet<Text>,
+    /// The first name that was added twice.
+    duplicate: Option<Text>,
+    /// The first interface that was added twice.
+    duplicate_interface: Option<Text>,
+    keys: Vec<Text>,
     extends: bool,
     shareable: bool,
     resolvable: bool,
     inaccessible: bool,
     interface_object: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
-    requires_scopes: Vec<String>,
+    requires_scopes: Vec<Text>,
 }
 
 impl Object {
@@ -58,10 +62,12 @@ impl Object {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
             implements: Default::default(),
+            duplicate: None,
+            duplicate_interface: None,
             keys: Vec::new(),
             extends: false,
             shareable: false,
@@ -85,25 +91,18 @@ impl Object {
     /// Add an field to the object
     #[inline]
     pub fn field(mut self, field: Field) -> Self {
-        assert!(
-            !self.fields.contains_key(&field.name),
-            "Field `{}` already exists",
-            field.name
-        );
-        self.fields.insert(field.name.clone(), field);
+        let name = field.name.clone();
+        insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
 
     /// Add an implement to the object
     #[inline]
     pub fn implement(mut self, interface: impl Into<String>) -> Self {
-        let interface = interface.into();
-        assert!(
-            !self.implements.contains(&interface),
-            "Implement `{}` already exists",
-            interface
-        );
-        self.implements.insert(interface);
+        let interface = Text::Owned(interface.into());
+        if !self.implements.insert(interface.clone()) {
+            self.duplicate_interface.get_or_insert(interface);
+        }
         self
     }
 
@@ -128,7 +127,7 @@ impl Object {
     ///     .key("c");
     /// ```
     pub fn key(mut self, fields: impl Into<String>) -> Self {
-        self.keys.push(fields.into());
+        self.keys.push(Text::Owned(fields.into()));
         self
     }
 
@@ -152,7 +151,7 @@ impl Object {
     /// resolved by the current subgraph.
     pub fn unresolvable(mut self, fields: impl Into<String>) -> Self {
         self.resolvable = false;
-        self.keys.push(fields.into());
+        self.keys.push(Text::Owned(fields.into()));
         self
     }
 
@@ -163,10 +162,26 @@ impl Object {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
-        let mut fields = IndexMap::new();
+        if let Some(name) = &self.duplicate {
+            return Err(SchemaError::Duplicate {
+                at: format!("{}.{name}", self.name),
+            });
+        }
+        if let Some(interface) = &self.duplicate_interface {
+            return Err(SchemaError::DuplicateInterface {
+                at: self.name.to_string(),
+                interface: interface.to_string(),
+            });
+        }
+        let mut fields = IndexMap::default();
 
         for field in self.fields.values() {
-            let mut args = IndexMap::new();
+            if let Some(argument) = &field.duplicate {
+                return Err(SchemaError::Duplicate {
+                    at: format!("{}.{}({argument}:)", self.name, field.name),
+                });
+            }
+            let mut args = IndexMap::default();
 
             for argument in field.arguments.values() {
                 args.insert(argument.name.clone(), argument.to_meta_input_value());
@@ -178,7 +193,7 @@ impl Object {
                     name: field.name.clone(),
                     description: field.description.clone(),
                     args,
-                    ty: field.ty.to_string(),
+                    ty: Text::Owned(field.ty.to_string()),
                     deprecation: field.deprecation.clone(),
                     cache_control: Default::default(),
                     external: field.external,
@@ -223,15 +238,10 @@ impl Object {
         );
 
         for interface in &self.implements {
-            registry.add_implements(&self.name, interface);
+            registry.add_implements(self.name.clone(), interface.clone());
         }
 
         Ok(())
-    }
-
-    #[inline]
-    pub(crate) fn is_entity(&self) -> bool {
-        !self.keys.is_empty()
     }
 }
 

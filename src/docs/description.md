@@ -26,7 +26,7 @@ struct Query {
 }
 
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription);
+let schema = Schema::new(Query::default(), EmptyMutation, EmptySubscription).unwrap();
 assert_eq!(
     schema
         .execute(r#"{ __type(name: "MyObj") { description } }"#)

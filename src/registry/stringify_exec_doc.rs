@@ -1,215 +1,366 @@
 use std::fmt::{Error, Result as FmtResult, Write};
 
-use graphql_turbo_value::ConstValue;
+use graphql_turbo_value::{ConstValue, Value};
 
 use crate::{
-    Variables,
+    Name, Positioned, Variables,
+    hash::{HashMap, HashSet, IndexMap},
     parser::types::{
-        ExecutableDocument, FragmentDefinition, OperationType, Selection, SelectionSet,
+        Directive, ExecutableDocument, OperationType, Selection, SelectionSet, VariableDefinition,
     },
-    registry::{MetaInputValue, MetaType, MetaTypeName, Registry},
+    registry::{MetaInputValue, MetaType, MetaTypeName, Registry, Text, export_sdl::escape_string},
 };
 
+const SECRET: &str = "\"<secret>\"";
+
 impl Registry {
+    /// Writes a document with the values of its variables in their places, and
+    /// without those of secret arguments and input fields.
     pub(crate) fn stringify_exec_doc(
         &self,
         variables: &Variables,
         doc: &ExecutableDocument,
     ) -> Result<String, Error> {
+        let mut printer = Printer {
+            registry: self,
+            variables,
+            defaults: HashMap::default(),
+            secrets: HashSet::default(),
+        };
+
+        // A fragment does not say which operation it is for.
+        for (_, operation) in doc.operations.iter() {
+            for definition in &operation.node.variable_definitions {
+                if let Some(value) = &definition.node.default_value {
+                    printer
+                        .defaults
+                        .entry(&definition.node.name.node)
+                        .or_insert(&value.node);
+                }
+            }
+        }
         let mut output = String::new();
         for (name, fragment) in &doc.fragments {
-            self.stringify_fragment_definition(
+            let on = &fragment.node.type_condition.node.on.node;
+            write_description(&mut output, &fragment.node.description)?;
+            write!(output, "fragment {name} on {on}")?;
+            printer.directives(&mut output, &fragment.node.directives)?;
+            output.push(' ');
+            printer.selection_set(
                 &mut output,
-                variables,
-                name,
-                self.types
-                    .get(fragment.node.type_condition.node.on.node.as_str()),
-                &fragment.node,
+                &fragment.node.selection_set.node,
+                self.types.get(on.as_str()),
             )?;
+            output.push_str("\n\n");
         }
-        for (name, operation_definition) in doc.operations.iter() {
-            write!(&mut output, "{} ", operation_definition.node.ty)?;
-            if let Some(name) = name {
-                write!(&mut output, "{}", name)?;
 
-                if !operation_definition.node.variable_definitions.is_empty() {
-                    output.push('(');
-                    for (idx, variable_definition) in operation_definition
-                        .node
-                        .variable_definitions
-                        .iter()
-                        .enumerate()
-                    {
-                        if idx > 0 {
-                            output.push_str(", ");
-                        }
-                        write!(
-                            output,
-                            "${}: {}",
-                            variable_definition.node.name.node,
-                            variable_definition.node.var_type.node
-                        )?;
-                        if let Some(default_value) = &variable_definition.node.default_value {
-                            write!(output, " = {}", default_value.node)?;
-                        }
-                    }
-                    output.push(')');
-                }
-
-                output.push(' ');
-            }
-            let root_type = match operation_definition.node.ty {
-                OperationType::Query => self.types.get(&self.query_type),
-                OperationType::Mutation => self
-                    .mutation_type
-                    .as_ref()
-                    .and_then(|name| self.types.get(name)),
-                OperationType::Subscription => self
-                    .subscription_type
-                    .as_ref()
-                    .and_then(|name| self.types.get(name)),
+        // What is secret among the variables is known after all of their uses.
+        let mut bodies = Vec::new();
+        for (_, operation) in doc.operations.iter() {
+            let operation = &operation.node;
+            printer.defaults = operation
+                .variable_definitions
+                .iter()
+                .filter_map(|definition| {
+                    let value = definition.node.default_value.as_ref()?;
+                    Some((&definition.node.name.node, &value.node))
+                })
+                .collect();
+            let root_type = match operation.ty {
+                OperationType::Query => Some(&self.query_type),
+                OperationType::Mutation => self.mutation_type.as_ref(),
+                OperationType::Subscription => self.subscription_type.as_ref(),
             };
-            self.stringify_selection_set(
-                &mut output,
-                variables,
-                &operation_definition.node.selection_set.node,
-                root_type,
+            let mut body = String::new();
+            printer.directives(&mut body, &operation.directives)?;
+            body.push(' ');
+            printer.selection_set(
+                &mut body,
+                &operation.selection_set.node,
+                root_type.and_then(|name| self.types.get(name)),
             )?;
+            bodies.push(body);
+        }
+
+        for (at, ((name, operation), body)) in doc.operations.iter().zip(bodies).enumerate() {
+            if at > 0 {
+                output.push_str("\n\n");
+            }
+            write_description(&mut output, &operation.node.description)?;
+            write!(output, "{}", operation.node.ty)?;
+            if let Some(name) = name {
+                write!(output, " {name}")?;
+            }
+            if !operation.node.variable_definitions.is_empty() {
+                if name.is_none() {
+                    output.push(' ');
+                }
+                printer.variable_definitions(&mut output, &operation.node.variable_definitions)?;
+            }
+            output.push_str(&body);
         }
         Ok(output)
     }
 
-    fn stringify_fragment_definition(
-        &self,
+    /// The fields of an input object, given a type that may be a list of it.
+    fn input_fields(&self, ty: &str) -> Option<&IndexMap<Text, MetaInputValue>> {
+        match self.types.get(MetaTypeName::concrete_typename(ty)) {
+            Some(MetaType::InputObject { input_fields, .. }) => Some(input_fields),
+            _ => None,
+        }
+    }
+}
+
+struct Printer<'a> {
+    registry: &'a Registry,
+    variables: &'a Variables,
+    /// Of the variables that have one, in what is written now.
+    defaults: HashMap<&'a Name, &'a ConstValue>,
+    /// The variables that are used in a secret place.
+    secrets: HashSet<&'a Name>,
+}
+
+/// What is known of the place that a value is for.
+#[derive(Clone, Copy, Default)]
+struct Place<'a> {
+    is_secret: bool,
+    /// If the value is an input object, or a list of them.
+    fields: Option<&'a IndexMap<Text, MetaInputValue>>,
+}
+
+impl<'a> Printer<'a> {
+    fn place(&self, input: Option<&'a MetaInputValue>) -> Place<'a> {
+        input.map_or_else(Place::default, |input| Place {
+            is_secret: input.is_secret,
+            fields: self.registry.input_fields(&input.ty),
+        })
+    }
+
+    fn field_place(&self, object: Place<'a>, name: &Name) -> Place<'a> {
+        self.place(object.fields.and_then(|fields| fields.get(name.as_str())))
+    }
+
+    /// The value of a variable, which has none if the request leaves it out and
+    /// it has no default.
+    fn variable(&self, name: &Name) -> Option<&'a ConstValue> {
+        self.variables
+            .get(name)
+            .or_else(|| self.defaults.get(name).copied())
+    }
+
+    fn is_left_out(&self, value: &Value) -> bool {
+        matches!(value, Value::Variable(name) if self.variable(name).is_none())
+    }
+
+    fn variable_definitions(
+        &mut self,
         output: &mut String,
-        variables: &Variables,
-        name: &str,
-        parent_type: Option<&MetaType>,
-        fragment_definition: &FragmentDefinition,
+        definitions: &'a [Positioned<VariableDefinition>],
     ) -> FmtResult {
-        write!(
-            output,
-            "fragment {} on {}",
-            name, fragment_definition.type_condition.node.on.node
-        )?;
-        self.stringify_selection_set(
-            output,
-            variables,
-            &fragment_definition.selection_set.node,
-            parent_type,
-        )?;
-        output.push_str("}\n\n");
+        output.push('(');
+        for (at, definition) in definitions.iter().map(|it| &it.node).enumerate() {
+            if at > 0 {
+                output.push_str(", ");
+            }
+            let ty = &definition.var_type.node;
+            write_description(output, &definition.description)?;
+            write!(output, "${}: {ty}", definition.name.node)?;
+            if let Some(value) = &definition.default_value {
+                output.push_str(" = ");
+                let place = Place {
+                    is_secret: self.secrets.contains(&definition.name.node),
+                    fields: self.registry.input_fields(&ty.to_string()),
+                };
+                self.const_value(output, &value.node, place)?;
+            }
+            self.directives(output, &definition.directives)?;
+        }
+        output.push(')');
         Ok(())
     }
 
-    fn stringify_input_value(
-        &self,
+    fn directives(
+        &mut self,
         output: &mut String,
-        meta_input_value: Option<&MetaInputValue>,
-        value: &ConstValue,
+        directives: &'a [Positioned<Directive>],
     ) -> FmtResult {
-        if meta_input_value.map(|v| v.is_secret).unwrap_or_default() {
-            output.push_str("\"<secret>\"");
+        for directive in directives {
+            let name = &directive.node.name.node;
+            let args = self.registry.directives.get(name.as_str());
+            write!(output, " @{name}")?;
+            self.arguments(
+                output,
+                &directive.node.arguments,
+                args.map(|directive| &directive.args),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn arguments(
+        &mut self,
+        output: &mut String,
+        arguments: &'a [(Positioned<Name>, Positioned<Value>)],
+        inputs: Option<&'a IndexMap<Text, MetaInputValue>>,
+    ) -> FmtResult {
+        let mut is_empty = true;
+        for (name, value) in arguments {
+            let place = self.place(inputs.and_then(|inputs| inputs.get(name.node.as_str())));
+            if !place.is_secret && self.is_left_out(&value.node) {
+                continue;
+            }
+            output.push_str(if is_empty { "(" } else { ", " });
+            is_empty = false;
+            write!(output, "{}: ", name.node)?;
+            self.value(output, &value.node, place)?;
+        }
+        if !is_empty {
+            output.push(')');
+        }
+        Ok(())
+    }
+
+    fn value(&mut self, output: &mut String, value: &'a Value, place: Place<'a>) -> FmtResult {
+        if place.is_secret {
+            self.keep_secret(value);
+            output.push_str(SECRET);
             return Ok(());
         }
-
         match value {
-            ConstValue::Object(obj) => {
-                let parent_type = meta_input_value.and_then(|input_value| {
-                    self.types
-                        .get(MetaTypeName::concrete_typename(&input_value.ty))
-                });
-                if let Some(MetaType::InputObject { input_fields, .. }) = parent_type {
-                    output.push('{');
-                    for (idx, (key, value)) in obj.iter().enumerate() {
-                        if idx > 0 {
-                            output.push_str(", ");
-                        }
-                        write!(output, "{}: ", key)?;
-                        self.stringify_input_value(output, input_fields.get(key.as_str()), value)?;
-                    }
-                    output.push('}');
-                } else {
-                    write!(output, "{}", value)?;
+            Value::Variable(name) => match self.variable(name) {
+                Some(value) => self.const_value(output, value, place),
+                None => {
+                    output.push_str("null");
+                    Ok(())
                 }
+            },
+            Value::List(items) => {
+                output.push('[');
+                for (at, item) in items.iter().enumerate() {
+                    if at > 0 {
+                        output.push_str(", ");
+                    }
+                    self.value(output, item, place)?;
+                }
+                output.push(']');
+                Ok(())
             }
-            _ => write!(output, "{}", value)?,
+            Value::Object(object) => {
+                output.push('{');
+                let mut is_first = true;
+                for (name, value) in object {
+                    let place = self.field_place(place, name);
+                    if !place.is_secret && self.is_left_out(value) {
+                        continue;
+                    }
+                    if !is_first {
+                        output.push_str(", ");
+                    }
+                    is_first = false;
+                    write!(output, "{name}: ")?;
+                    self.value(output, value, place)?;
+                }
+                output.push('}');
+                Ok(())
+            }
+            _ => write!(output, "{value}"),
         }
-
-        Ok(())
     }
 
-    fn stringify_selection_set(
-        &self,
-        output: &mut String,
-        variables: &Variables,
-        selection_set: &SelectionSet,
-        parent_type: Option<&MetaType>,
-    ) -> FmtResult {
-        output.push_str("{ ");
-        for (idx, selection) in selection_set.items.iter().map(|s| &s.node).enumerate() {
-            if idx > 0 {
-                output.push(' ');
+    fn const_value(&self, output: &mut String, value: &ConstValue, place: Place<'a>) -> FmtResult {
+        if place.is_secret {
+            output.push_str(SECRET);
+            return Ok(());
+        }
+        // Nothing in it can be secret otherwise.
+        if place.fields.is_none() {
+            return write!(output, "{value}");
+        }
+        match value {
+            ConstValue::List(items) => {
+                output.push('[');
+                for (at, item) in items.iter().enumerate() {
+                    if at > 0 {
+                        output.push_str(", ");
+                    }
+                    self.const_value(output, item, place)?;
+                }
+                output.push(']');
+                Ok(())
             }
+            ConstValue::Object(object) => {
+                output.push('{');
+                for (at, (name, value)) in object.iter().enumerate() {
+                    if at > 0 {
+                        output.push_str(", ");
+                    }
+                    write!(output, "{name}: ")?;
+                    self.const_value(output, value, self.field_place(place, name))?;
+                }
+                output.push('}');
+                Ok(())
+            }
+            _ => write!(output, "{value}"),
+        }
+    }
+
+    /// Remembers the variables in a secret value, so that their defaults are not
+    /// written either.
+    fn keep_secret(&mut self, value: &'a Value) {
+        match value {
+            Value::Variable(name) => {
+                self.secrets.insert(name);
+            }
+            Value::List(items) => items.iter().for_each(|item| self.keep_secret(item)),
+            Value::Object(object) => object.values().for_each(|value| self.keep_secret(value)),
+            _ => {}
+        }
+    }
+
+    fn selection_set(
+        &mut self,
+        output: &mut String,
+        selection_set: &'a SelectionSet,
+        parent_type: Option<&'a MetaType>,
+    ) -> FmtResult {
+        let types = &self.registry.types;
+        output.push('{');
+        for selection in selection_set.items.iter().map(|selection| &selection.node) {
+            output.push(' ');
             match selection {
                 Selection::Field(field) => {
-                    if let Some(alias) = &field.node.alias {
-                        write!(output, "{}:", alias.node)?;
+                    let field = &field.node;
+                    if let Some(alias) = &field.alias {
+                        write!(output, "{}: ", alias.node)?;
                     }
-                    write!(output, "{}", field.node.name.node)?;
-                    if !field.node.arguments.is_empty() {
-                        output.push('(');
-                        for (idx, (name, argument)) in field.node.arguments.iter().enumerate() {
-                            let meta_input_value = parent_type
-                                .and_then(|parent_type| {
-                                    parent_type.field_by_name(field.node.name.node.as_str())
-                                })
-                                .and_then(|field| field.args.get(name.node.as_str()));
-                            if idx > 0 {
-                                output.push_str(", ");
-                            }
-                            write!(output, "{}: ", name)?;
-                            let value = argument
-                                .node
-                                .clone()
-                                .into_const_with(|name| variables.get(&name).cloned().ok_or(()))
-                                .unwrap_or_default();
-                            self.stringify_input_value(output, meta_input_value, &value)?;
-                        }
-                        output.push(')');
-                    }
-                    if !field.node.selection_set.node.items.is_empty() {
+                    write!(output, "{}", field.name.node)?;
+                    let meta = parent_type.and_then(|ty| ty.field_by_name(&field.name.node));
+                    self.arguments(output, &field.arguments, meta.map(|meta| &meta.args))?;
+                    self.directives(output, &field.directives)?;
+                    if !field.selection_set.node.items.is_empty() {
                         output.push(' ');
-                        let parent_type = parent_type
-                            .and_then(|ty| ty.field_by_name(field.node.name.node.as_str()))
-                            .and_then(|field| {
-                                self.types.get(MetaTypeName::concrete_typename(&field.ty))
-                            });
-                        self.stringify_selection_set(
-                            output,
-                            variables,
-                            &field.node.selection_set.node,
-                            parent_type,
-                        )?;
+                        let ty = meta
+                            .and_then(|meta| types.get(MetaTypeName::concrete_typename(&meta.ty)));
+                        self.selection_set(output, &field.selection_set.node, ty)?;
                     }
                 }
-                Selection::FragmentSpread(fragment_spread) => {
-                    write!(output, "... {}", fragment_spread.node.fragment_name.node)?;
+                Selection::FragmentSpread(spread) => {
+                    write!(output, "...{}", spread.node.fragment_name.node)?;
+                    self.directives(output, &spread.node.directives)?;
                 }
-                Selection::InlineFragment(inline_fragment) => {
-                    output.push_str("... ");
-                    let parent_type = if let Some(name) = &inline_fragment.node.type_condition {
-                        write!(output, "on {} ", name.node.on.node)?;
-                        self.types.get(name.node.on.node.as_str())
-                    } else {
-                        None
+                Selection::InlineFragment(fragment) => {
+                    let fragment = &fragment.node;
+                    output.push_str("...");
+                    let ty = match &fragment.type_condition {
+                        Some(condition) => {
+                            write!(output, " on {}", condition.node.on.node)?;
+                            types.get(condition.node.on.node.as_str())
+                        }
+                        None => parent_type,
                     };
-                    self.stringify_selection_set(
-                        output,
-                        variables,
-                        &inline_fragment.node.selection_set.node,
-                        parent_type,
-                    )?;
+                    self.directives(output, &fragment.directives)?;
+                    output.push(' ');
+                    self.selection_set(output, &fragment.selection_set.node, ty)?;
                 }
             }
         }
@@ -218,11 +369,18 @@ impl Registry {
     }
 }
 
+fn write_description(output: &mut String, description: &Option<Positioned<String>>) -> FmtResult {
+    match description {
+        Some(description) => write!(output, "\"{}\" ", escape_string(&description.node)),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::diverging_sub_expression)]
 mod tests {
     use super::*;
-    use crate::{parser::parse_query, *};
+    use crate::{Value, parser::parse_query, *};
 
     #[test]
     fn test_stringify() {
@@ -265,6 +423,109 @@ mod tests {
         );
     }
 
+    #[track_caller]
+    fn check(registry: &Registry, variables: Value, query: &str, expected: &str) {
+        let text = registry
+            .stringify_exec_doc(
+                &Variables::from_value(variables),
+                &parse_query(query).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(text, expected);
+        // It is a document again, which is written the same.
+        let again = registry
+            .stringify_exec_doc(&Variables::default(), &parse_query(&text).unwrap())
+            .unwrap();
+        assert_eq!(again, text);
+    }
+
+    #[test]
+    fn test_stringify_keeps_the_order() {
+        check(
+            &Registry::default(),
+            Value::Null,
+            "query F { a } fragment C on T { a } query D { a } \
+             fragment A on T { a } query E { a } fragment B on T { a }",
+            "fragment C on T { a }\n\nfragment A on T { a }\n\nfragment B on T { a }\n\n\
+             query F { a }\n\nquery D { a }\n\nquery E { a }",
+        );
+    }
+
+    #[test]
+    fn test_stringify_everything() {
+        let registry = Registry::default();
+        check(
+            &registry,
+            Value::Null,
+            "mutation($a:Int@x(y:1),$b:[[E!]!]=[[A,B],[]]@z)@d(e:1)@f{a}",
+            "mutation ($a: Int @x(y: 1), $b: [[E!]!] = [[A, B], []] @z) @d(e: 1) @f { a }",
+        );
+        check(
+            &registry,
+            Value::Null,
+            "subscription S @live { a: b @skip(if: true) { ...F @x ...@include(if:false){c} \
+             ... on T @y { d } } } fragment F on T @z(a: [1]) { e }",
+            "fragment F on T @z(a: [1]) { e }\n\n\
+             subscription S @live { a: b @skip(if: true) { ...F @x ... @include(if: false) { c } \
+             ... on T @y { d } } }",
+        );
+        check(
+            &registry,
+            Value::Null,
+            r#"{ a(b: """
+                 one "two"
+                   three\
+               """, c: "\u001f\u007f\t", d: [[1.5, -2], [], [{e: null, f: [X]}]]) }"#,
+            r#"query { a(b: "one \"two\"\n  three\\", c: "\u001f\u007f\t", d: [[1.5, -2], [], [{e: null, f: [X]}]]) }"#,
+        );
+    }
+
+    #[test]
+    fn test_stringify_variables() {
+        let registry = Registry::default();
+        // One that is left out has its default. Without one, what it is the
+        // value of is not there either, but the place in a list is.
+        check(
+            &registry,
+            value!({ "a": { "b": [1, "x"] } }),
+            "query ($a: A, $c: Int = 3, $d: Int) \
+             { f(a: $a, c: $c, d: $d, l: [$c, $d], o: { c: $c, d: $d }) g(d: $d) \
+             h @include(if: $a) }",
+            "query ($a: A, $c: Int = 3, $d: Int) \
+             { f(a: {b: [1, \"x\"]}, c: 3, l: [3, null], o: {c: 3}) g \
+             h @include(if: {b: [1, \"x\"]}) }",
+        );
+        check(
+            &registry,
+            Value::Null,
+            "query A($a: Int = 1) { b(a: $a) ...F } query B($c: Int = 2) { ...F } \
+             fragment F on T { d(a: $a, c: $c) }",
+            "fragment F on T { d(a: 1, c: 2) }\n\n\
+             query A($a: Int = 1) { b(a: 1) ...F }\n\nquery B($c: Int = 2) { ...F }",
+        );
+    }
+
+    #[test]
+    fn test_stringify_descriptions() {
+        let text = |query: &str| {
+            Registry::default()
+                .stringify_exec_doc(&Default::default(), &parse_query(query).unwrap())
+                .unwrap()
+        };
+        let query = concat!(
+            "\"A \\\"fragment\\\"\" fragment F on Query { a }\n\n",
+            "\"An operation\" query A(\"A variable\" $a: Int = 1, $b: Int) { ...F }",
+        );
+        assert_eq!(text(query), query);
+        // It is read as it was written.
+        assert_eq!(text(&text(query)), query);
+        assert_eq!(
+            text("\"\"\"\n  One\n  two\n\"\"\" query (\"b\" $a: Int) { a }"),
+            "\"One\\ntwo\" query (\"b\" $a: Int) { a }"
+        );
+        assert_eq!(text("{ a }"), "query { a }");
+    }
+
     #[test]
     fn test_stringify_secret() {
         #[derive(InputObject)]
@@ -294,7 +555,7 @@ mod tests {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         let registry = schema.registry();
         let s = registry
             .stringify_exec_doc(
@@ -313,5 +574,36 @@ mod tests {
             s,
             r#"query { value(a: 10, b: "<secret>", c: {v1: 1, v2: "<secret>", v3: {v4: 4, v5: "<secret>"}}) }"#
         );
+
+        // However it gets there.
+        let variables = value!({
+            "b": "hidden",
+            "c": { "v2": "hidden", "v3": [{ "v4": 4, "v5": "hidden" }] },
+        });
+        for (query, expected) in [
+            (
+                "query ($b: Int, $c: C) { ... { value(b: $b, c: $c) } }",
+                "query ($b: Int, $c: C) { ... { value(b: \"<secret>\", \
+                 c: {v2: \"<secret>\", v3: [{v4: 4, v5: \"<secret>\"}]}) } }",
+            ),
+            (
+                "{ value(c: [{ v2: $b }, { v3: { v5: $d } }]) }",
+                "query { value(c: [{v2: \"<secret>\"}, {v3: {v5: \"<secret>\"}}]) }",
+            ),
+            (
+                "query ($d: Int = 1, $e: MyInput = {v1: 1, v2: 2}, $f: Int = 3) \
+                 { ...F value(a: $f, c: $e) } fragment F on Query { value(b: $d) }",
+                "fragment F on Query { value(b: \"<secret>\") }\n\n\
+                 query ($d: Int = \"<secret>\", $e: MyInput = {v1: 1, v2: \"<secret>\"}, \
+                 $f: Int = 3) \
+                 { ...F value(a: 3, c: {v1: 1, v2: \"<secret>\"}) }",
+            ),
+        ] {
+            let doc = parse_query(query).unwrap();
+            let text = registry
+                .stringify_exec_doc(&Variables::from_value(variables.clone()), &doc)
+                .unwrap();
+            assert_eq!(text, expected);
+        }
     }
 }

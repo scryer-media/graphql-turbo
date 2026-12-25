@@ -12,7 +12,7 @@ pub use cursor::{CursorType, OpaqueCursor};
 pub use edge::Edge;
 pub use page_info::PageInfo;
 
-use crate::{Error, ObjectType, OutputType, Result, SimpleObject};
+use crate::{Error, ErrorCode, ObjectType, OutputType, Result, SimpleObject};
 
 /// Empty additional fields
 #[derive(Default, Copy, Clone, SimpleObject)]
@@ -50,10 +50,17 @@ impl ConnectionNameType for DefaultConnectionName {
 }
 
 mod private {
-    pub trait NodesFieldSwitcher: Send + Sync {}
+    pub trait NodesFieldSwitcher: Send + Sync {
+        const NODES: bool;
+    }
 
-    impl NodesFieldSwitcher for super::DisableNodesField {}
-    impl NodesFieldSwitcher for super::EnableNodesField {}
+    impl NodesFieldSwitcher for super::DisableNodesField {
+        const NODES: bool = false;
+    }
+
+    impl NodesFieldSwitcher for super::EnableNodesField {
+        const NODES: bool = true;
+    }
 }
 
 /// Allow switch if [`Connection`] contains `nodes` field in GQL output
@@ -121,7 +128,7 @@ pub struct DisableNodesField;
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 ///
 /// assert_eq!(schema.execute("{ numbers(first: 2) { edges { node diff } } }").await.into_result().unwrap().data, value!({
 ///     "numbers": {
@@ -190,7 +197,7 @@ pub struct DisableNodesField;
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 ///
 /// let query = r#"{
 ///     numbers(first: 2) {
@@ -300,8 +307,8 @@ where
 ///                 page_info: PageInfo {
 ///                     has_previous_page: start > 0,
 ///                     has_next_page: end < 10000,
-///                     start_cursor: Some(start.encode_cursor()),
-///                     end_cursor: Some(end.encode_cursor()),
+///                     start_cursor: Some(start.encode_cursor()?),
+///                     end_cursor: Some(end.encode_cursor()?),
 ///                 },
 ///             };
 ///             Ok::<_, Error>(connection)
@@ -310,7 +317,7 @@ where
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 ///
 /// assert_eq!(schema.execute("{ numbers(first: 2) { edges { node diff } } }").await.into_result().unwrap().data, value!({
 ///     "numbers": {
@@ -366,7 +373,7 @@ where
         cursor
             .map(|cursor| Cursor::decode_cursor(&cursor))
             .transpose()
-            .map_err(Error::new_with_source)
+            .map_err(|err| Error::new_with_source(err).with_code(ErrorCode::BadUserInput))
     };
     let first = limit("first", first)?;
     let last = limit("last", last)?;
@@ -379,9 +386,10 @@ fn limit(name: &str, limit: Option<i32>) -> Result<Option<usize>> {
     limit
         .map(|limit| {
             usize::try_from(limit).map_err(|_| {
-                Error::new(format!(
-                    "The \"{name}\" parameter must be a non-negative number"
-                ))
+                Error::coded(
+                    ErrorCode::BadUserInput,
+                    format!("The \"{name}\" parameter must be a non-negative number"),
+                )
             })
         })
         .transpose()

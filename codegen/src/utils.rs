@@ -1,32 +1,43 @@
-use std::collections::BTreeSet;
-
-use darling::FromMeta;
-use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use proc_macro2::{Group, Literal, Span, TokenStream, TokenTree};
+use quote::{ToTokens, quote};
 use syn::{
-    Attribute, Error, Expr, ExprLit, ExprPath, FnArg, Ident, ImplItemFn, Lifetime, Lit, LitStr,
-    Meta, Pat, PatIdent, Type, TypeGroup, TypeParamBound, TypeReference, parse_quote,
-    visit::Visit,
-    visit_mut::{self, VisitMut},
+    Attribute, Error, Expr, ExprLit, FnArg, Ident, ImplItemFn, Lit, LitStr, Meta, Pat, PatIdent,
+    Type, TypeGroup, TypeParamBound, TypeReference, ext::IdentExt, parse_quote,
 };
-use thiserror::Error;
 
-use crate::args::{self, Deprecation, TypeDirectiveLocation, Visible};
+use crate::{
+    args::{
+        self, Argument, Deprecation, RenameRule, RenameRuleExt, RenameTarget,
+        TypeDirectiveLocation, Visible,
+    },
+    attrs::{self, FromMeta},
+};
 
-#[derive(Error, Debug)]
+#[derive(Debug)]
 pub enum GeneratorError {
-    #[error("{0}")]
-    Syn(#[from] syn::Error),
+    /// What a macro is put on is wrong.
+    Item(syn::Error),
+    /// The arguments of a macro are wrong.
+    Arguments(attrs::Error),
+}
 
-    #[error("{0}")]
-    Darling(#[from] darling::Error),
+impl From<syn::Error> for GeneratorError {
+    fn from(err: syn::Error) -> Self {
+        GeneratorError::Item(err)
+    }
+}
+
+impl From<attrs::Error> for GeneratorError {
+    fn from(err: attrs::Error) -> Self {
+        GeneratorError::Arguments(err)
+    }
 }
 
 impl GeneratorError {
     pub fn write_errors(self) -> TokenStream {
         match self {
-            GeneratorError::Syn(err) => err.to_compile_error(),
-            GeneratorError::Darling(err) => err.write_errors(),
+            GeneratorError::Item(err) => err.to_compile_error(),
+            GeneratorError::Arguments(err) => err.write_errors(),
         }
     }
 }
@@ -41,39 +52,6 @@ pub fn get_crate_path(crate_path: &Option<syn::Path>, internal: bool) -> syn::Pa
     } else {
         parse_quote! { ::graphql_turbo }
     }
-}
-
-pub fn generate_guards(
-    crate_name: &syn::Path,
-    expr: &Expr,
-    map_err: TokenStream,
-    nullable: bool,
-) -> GeneratorResult<TokenStream> {
-    let code = quote! {{
-        use #crate_name::GuardExt;
-        #expr
-    }};
-    if nullable {
-        Ok(quote! {
-            if let ::std::result::Result::Err(err) = #crate_name::Guard::check(&#code, &ctx).await #map_err {
-                ctx.add_error(err);
-                return ::std::result::Result::Ok(::std::option::Option::Some(#crate_name::Value::Null));
-            }
-        })
-    } else {
-        Ok(quote! {
-            #crate_name::Guard::check(&#code, &ctx).await #map_err ?;
-        })
-    }
-}
-
-pub fn is_option_type(ty: &Type) -> bool {
-    if let Type::Path(path) = ty {
-        if let Some(segment) = path.path.segments.last() {
-            return segment.ident == "Option";
-        }
-    }
-    false
 }
 
 pub fn get_rustdoc(attrs: &[Attribute]) -> GeneratorResult<Option<TokenStream>> {
@@ -121,15 +99,70 @@ pub fn get_rustdoc(attrs: &[Attribute]) -> GeneratorResult<Option<TokenStream>> 
     })
 }
 
-fn generate_default_value(lit: &Lit) -> GeneratorResult<TokenStream> {
+/// `Some` of a static text as the registry has it, or `None`.
+pub fn some_text(value: Option<&dyn ToTokens>) -> TokenStream {
+    match value {
+        Some(value) => {
+            quote!(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#value)))
+        }
+        None => quote!(::std::option::Option::None),
+    }
+}
+
+/// Static texts as the registry has them.
+pub fn texts(values: &[String]) -> Vec<TokenStream> {
+    values
+        .iter()
+        .map(|value| quote!(::std::borrow::Cow::Borrowed(#value)))
+        .collect()
+}
+
+/// The description of an item: its docs.
+pub fn description(attrs: &[Attribute]) -> GeneratorResult<TokenStream> {
+    let docs = get_rustdoc(attrs)?;
+    Ok(some_text(docs.as_ref().map(|docs| docs as &dyn ToTokens)))
+}
+
+/// The expression for the name of a type: `name`, unless the type says it.
+pub fn type_name_of(crate_name: &syn::Path, name_type: bool, name: &str) -> TokenStream {
+    if name_type {
+        quote!(<Self as #crate_name::TypeName>::type_name())
+    } else {
+        quote!(::std::borrow::Cow::Borrowed(#name))
+    }
+}
+
+/// The name of a type that is no more than one, such as `i32`.
+pub fn simple_name(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(path) if path.qself.is_none() => path.path.get_ident().map(ToString::to_string),
+        Type::Group(group) => simple_name(&group.elem),
+        _ => None,
+    }
+}
+
+fn generate_default_value(lit: &Lit, ty: &Type) -> GeneratorResult<TokenStream> {
     match lit {
         Lit::Str(value) =>{
             let value = value.value();
             Ok(quote!({ ::std::borrow::ToOwned::to_owned(#value) }))
         }
         Lit::Int(value) => {
-            let value = value.base10_parse::<i32>()?;
-            Ok(quote!({ ::std::convert::TryInto::try_into(#value).unwrap_or_default() }))
+            let number = value.base10_parse::<i128>()?;
+            // It has the type that the place asks for, and the compiler refuses one
+            // that does not fit.
+            let mut literal = Literal::i128_unsuffixed(number);
+            literal.set_span(value.span());
+            match simple_name(ty).as_deref() {
+                Some(
+                    "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize",
+                ) => Ok(literal.into_token_stream()),
+                Some("f32" | "f64") => {
+                    Ok(Literal::f64_unsuffixed(number as f64).into_token_stream())
+                }
+                // What the type is made from tells. It is `i32` if there is a choice.
+                _ => Ok(quote!({ ::std::convert::TryInto::try_into(#literal).unwrap_or_default() })),
+            }
         }
         Lit::Float(value) => {
             let value = value.base10_parse::<f64>()?;
@@ -150,19 +183,20 @@ fn generate_default_with(lit: &LitStr) -> GeneratorResult<TokenStream> {
     let str = lit.value();
     let tokens: TokenStream = str
         .parse()
-        .map_err(|err| GeneratorError::Syn(syn::Error::from(err)))?;
+        .map_err(|err| GeneratorError::Item(syn::Error::from(err)))?;
     Ok(quote! { (#tokens) })
 }
 
 pub fn generate_default(
     default: &Option<args::DefaultValue>,
     default_with: &Option<LitStr>,
+    ty: &Type,
 ) -> GeneratorResult<Option<TokenStream>> {
     match (default, default_with) {
         (Some(args::DefaultValue::Default), _) => {
             Ok(Some(quote! { ::std::default::Default::default() }))
         }
-        (Some(args::DefaultValue::Value(lit)), _) => Ok(Some(generate_default_value(lit)?)),
+        (Some(args::DefaultValue::Value(lit)), _) => Ok(Some(generate_default_value(lit, ty)?)),
         (None, Some(lit)) => Ok(Some(generate_default_with(lit)?)),
         (None, None) => Ok(None),
     }
@@ -235,25 +269,52 @@ pub fn visible_fn(visible: &Option<Visible>) -> TokenStream {
     }
 }
 
-pub fn parse_complexity_expr(expr: Expr) -> GeneratorResult<(BTreeSet<String>, Expr)> {
-    #[derive(Default)]
-    struct VisitComplexityExpr {
-        variables: BTreeSet<String>,
-    }
+/// Whether tokens mention a name.
+pub fn mentions(tokens: TokenStream, name: &Ident) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == *name,
+        TokenTree::Group(group) => mentions(group.stream(), name),
+        _ => false,
+    })
+}
 
-    impl<'a> Visit<'a> for VisitComplexityExpr {
-        fn visit_expr_path(&mut self, i: &'a ExprPath) {
-            if let Some(ident) = i.path.get_ident()
-                && ident != "child_complexity"
-            {
-                self.variables.insert(ident.to_string());
-            }
+/// An argument of a resolver: its variable, its type and what it is marked
+/// with.
+pub type InputArg = (PatIdent, Type, Argument);
+
+/// The function that says how complex a field is, if there is an expression
+/// for it. It reads the arguments that the expression mentions.
+pub fn gen_complexity(
+    complexity: Option<&Expr>,
+    args: &[InputArg],
+    rename_args: Option<RenameRule>,
+) -> GeneratorResult<Option<TokenStream>> {
+    let Some(complexity) = complexity else {
+        return Ok(None);
+    };
+    let mut read_args = Vec::new();
+    for (ident, ty, arg) in args {
+        let ident = &ident.ident;
+        if !mentions(complexity.to_token_stream(), ident) {
+            continue;
         }
+        let default = match generate_default(&arg.default, &arg.default_with, ty)? {
+            Some(default) => quote!(::std::option::Option::Some(|| -> #ty { #default })),
+            None => quote!(::std::option::Option::None),
+        };
+        let name = arg.name.clone().unwrap_or_else(|| {
+            rename_args.rename(ident.unraw().to_string(), RenameTarget::Argument)
+        });
+        read_args.push(quote! {
+            let #ident: #ty = __ctx.param_value(__variables_definition, __field, #name, #default)?;
+        });
     }
-
-    let mut visit = VisitComplexityExpr::default();
-    visit.visit_expr(&expr);
-    Ok((visit.variables, expr))
+    Ok(Some(quote! {
+        ::std::option::Option::Some(|__ctx, __variables_definition, __field, child_complexity| {
+            #(#read_args)*
+            ::std::result::Result::Ok(#complexity)
+        })
+    }))
 }
 
 pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> TokenStream {
@@ -264,7 +325,7 @@ pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> Tok
         Deprecation::Deprecated {
             reason: Some(reason),
         } => {
-            quote! { #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::string::ToString::to_string(#reason)) } }
+            quote! { #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::Some(::std::borrow::Cow::Borrowed(#reason)) } }
         }
         Deprecation::Deprecated { reason: None } => {
             quote! { #crate_name::registry::Deprecation::Deprecated { reason: ::std::option::Option::None } }
@@ -272,10 +333,10 @@ pub fn gen_deprecation(deprecation: &Deprecation, crate_name: &syn::Path) -> Tok
     }
 }
 
-pub fn extract_input_args<T: FromMeta + Default>(
+pub fn extract_input_args(
     crate_name: &syn::Path,
     method: &mut ImplItemFn,
-) -> GeneratorResult<Vec<(PatIdent, Type, T)>> {
+) -> GeneratorResult<Vec<InputArg>> {
     let mut args = Vec::new();
     let mut create_ctx = true;
 
@@ -316,7 +377,7 @@ pub fn extract_input_args<T: FromMeta + Default>(
                             args.push((
                                 arg_ident.clone(),
                                 pat.ty.as_ref().clone(),
-                                parse_graphql_attrs::<T>(&pat.attrs)?.unwrap_or_default(),
+                                parse_graphql_attrs(&pat.attrs)?.unwrap_or_default(),
                             ));
                         } else {
                             create_ctx = false;
@@ -327,7 +388,7 @@ pub fn extract_input_args<T: FromMeta + Default>(
                     args.push((
                         arg_ident.clone(),
                         ty.clone(),
-                        parse_graphql_attrs::<T>(&pat.attrs)?.unwrap_or_default(),
+                        parse_graphql_attrs(&pat.attrs)?.unwrap_or_default(),
                     ));
                     remove_graphql_attrs(&mut pat.attrs);
                 }
@@ -346,13 +407,33 @@ pub fn extract_input_args<T: FromMeta + Default>(
     Ok(args)
 }
 
-pub struct RemoveLifetime;
+/// The tokens of a type with other lifetimes: `'_`, or whatever `lifetime` is.
+pub fn with_lifetimes(ty: TokenStream, lifetime: &str) -> TokenStream {
+    let mut after_quote = false;
+    ty.into_iter()
+        .map(|token| {
+            let is_lifetime = std::mem::take(&mut after_quote);
+            match token {
+                TokenTree::Ident(ident) if is_lifetime => Ident::new(lifetime, ident.span()).into(),
+                TokenTree::Group(group) => {
+                    let inner = with_lifetimes(group.stream(), lifetime);
+                    let mut new = Group::new(group.delimiter(), inner);
+                    new.set_span(group.span());
+                    new.into()
+                }
+                token => {
+                    after_quote =
+                        matches!(&token, TokenTree::Punct(punct) if punct.as_char() == '\'');
+                    token
+                }
+            }
+        })
+        .collect()
+}
 
-impl VisitMut for RemoveLifetime {
-    fn visit_lifetime_mut(&mut self, i: &mut Lifetime) {
-        i.ident = Ident::new("_", Span::call_site());
-        visit_mut::visit_lifetime_mut(self, i);
-    }
+/// A type whose lifetimes are left to the compiler.
+pub fn without_lifetimes(ty: &impl ToTokens) -> TokenStream {
+    with_lifetimes(ty.to_token_stream(), "_")
 }
 
 pub fn gen_directive_calls(
@@ -370,18 +451,18 @@ pub fn gen_directive_calls(
             quote!({
                 <#directive_path as #crate_name::registry::location_traits::#identifier>::check();
                 <#directive_path as #crate_name::TypeDirective>::register(&#directive_path, registry);
-                #directive
+                registry.directive_call(#directive)
             })
         })
         .collect::<Vec<_>>()
 }
 
-fn extract_directive_call_path(directive: &Expr) -> Option<syn::Path> {
+pub fn extract_directive_call_path(directive: &Expr) -> Option<syn::Path> {
     if let Expr::Call(expr) = directive
         && let Expr::Path(ref expr) = *expr.func
     {
         let mut path = expr.path.clone();
-        if path.segments.pop()?.value().ident != "apply" {
+        if path.segments.pop()?.ident != "apply" {
             return None;
         }
 
@@ -393,169 +474,6 @@ fn extract_directive_call_path(directive: &Expr) -> Option<syn::Path> {
     None
 }
 
-/// An `OutputType::resolve` for a type whose value is ready without the
-/// selection set or any async work: it returns a ready future instead of being
-/// an `async fn`, so it has no state machine of its own.
-pub fn gen_ready_resolve(crate_name: &syn::Path, value: TokenStream) -> TokenStream {
-    quote! {
-        fn resolve(
-            &self,
-            _: &#crate_name::ContextSelectionSet<'_>,
-            _field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-        ) -> impl ::std::future::Future<Output = #crate_name::ServerResult<#crate_name::Value>> + ::std::marker::Send {
-            ::std::future::ready(::std::result::Result::Ok(#value))
-        }
-    }
-}
-
-/// Generates the expression that resolves a field's value with the field's
-/// selection set. It calls `OutputType::resolve` directly rather than a
-/// generic library helper, so no helper is instantiated once per field or
-/// nested once per type along a chain of object types.
-///
-/// `set_error_path` stamps resolution errors with this field's path, as
-/// `resolve_simple_field_value` does for non-async fields.
-pub fn gen_resolve_field_value(
-    crate_name: &syn::Path,
-    value: TokenStream,
-    set_error_path: bool,
-) -> TokenStream {
-    let map_err = set_error_path.then(|| quote!(.map_err(|err| ctx.set_error_path(err))));
-    quote! {
-        #crate_name::OutputType::resolve(
-            #value,
-            &ctx.with_selection_set(&ctx.item.node.selection_set),
-            ctx.item,
-        )
-        .await
-        .map(::std::option::Option::Some)
-        #map_err
-    }
-}
-
-/// Generates an `ErasedContainer` impl for `&Self` with an `ErasedRoot` impl for
-/// `Self`, the `OutputType::resolve`
-/// body that resolves through it, and a `ContainerType::collect_all_fields`
-/// that collects through it rather than through the generic default.
-///
-/// Interfaces and unions forward `collect_all_fields` to their variants, so
-/// they do not use the third part.
-///
-/// Because the impl is generated per type, resolving one object type and then
-/// the next one goes through no generic library code. rustc counts the
-/// recursion depth of each generic function separately, so a generic step
-/// shared by every type would otherwise nest once per type along a chain of
-/// object types and hit the recursion limit.
-pub fn gen_erased_container(
-    crate_name: &syn::Path,
-    self_ty: &TokenStream,
-    generics: &syn::Generics,
-    serial: bool,
-) -> (TokenStream, TokenStream, TokenStream) {
-    let mut generics = generics.clone();
-    generics.params.insert(0, parse_quote!('__erased));
-    let (impl_generics, _, where_clause) = generics.split_for_impl();
-    let erased_impl = quote! {
-        #[doc(hidden)]
-        #[allow(clippy::all, clippy::pedantic)]
-        impl #impl_generics #crate_name::resolver_utils::ErasedContainer<'__erased> for &'__erased #self_ty #where_clause {
-            fn erased_resolve_field(
-                &self,
-                ctx: #crate_name::Context<'__erased>,
-                hooks: bool,
-            ) -> #crate_name::resolver_utils::BoxFieldResult<'__erased> {
-                // Both paths start from the field's boxed future, so the hooks
-                // wrapper is one non-generic function shared by every type.
-                if hooks {
-                    let resolve_fut = #crate_name::resolver_utils::ContainerType::resolve_field_boxed(
-                        *self,
-                        ::std::clone::Clone::clone(&ctx),
-                    );
-                    #crate_name::resolver_utils::resolve_boxed_field_with_hooks(
-                        ctx,
-                        <#self_ty as #crate_name::OutputType>::type_name(),
-                        resolve_fut,
-                    )
-                } else {
-                    #crate_name::resolver_utils::ContainerType::resolve_field_boxed(*self, ctx)
-                }
-            }
-
-            fn erased_is_abstract(&self) -> bool {
-                <#self_ty as #crate_name::resolver_utils::ContainerType>::is_abstract()
-            }
-
-            fn erased_now_fields(&self) -> &'static [&'static ::std::primitive::str] {
-                <#self_ty as #crate_name::resolver_utils::ContainerType>::now_fields()
-            }
-
-            fn erased_batch_fields(&self) -> &'static [&'static ::std::primitive::str] {
-                <#self_ty as #crate_name::resolver_utils::ContainerType>::batch_fields()
-            }
-
-            fn erased_write_field_now(
-                &self,
-                slot: ::std::primitive::u16,
-                scope: #crate_name::resolver_utils::WriteScope<'_>,
-                field: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-                out: &mut #crate_name::JsonWriter,
-            ) -> bool {
-                #crate_name::resolver_utils::ContainerType::write_field_now(*self, slot, scope, field, out)
-            }
-
-            fn erased_type_name(&self) -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                <#self_ty as #crate_name::OutputType>::type_name()
-            }
-
-            fn erased_introspection_type_name(&self) -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                #crate_name::OutputType::introspection_type_name(*self)
-            }
-
-            fn erased_collect_all_fields(
-                &self,
-                ctx: &#crate_name::ContextSelectionSet<'__erased>,
-                fields: &mut #crate_name::resolver_utils::Fields<'__erased>,
-            ) -> #crate_name::ServerResult<()> {
-                #crate_name::resolver_utils::ContainerType::collect_all_fields(*self, ctx, fields)
-            }
-        }
-
-        #[doc(hidden)]
-        #[allow(clippy::all, clippy::pedantic)]
-        impl #impl_generics #crate_name::resolver_utils::ErasedRoot<'__erased> for #self_ty #where_clause {
-            fn erased_add_to(
-                &'__erased self,
-                ctx: &'__erased #crate_name::ContextSelectionSet<'__erased>,
-                fields: &mut #crate_name::resolver_utils::Fields<'__erased>,
-            ) -> #crate_name::ServerResult<()> {
-                fields.add_set_erased(ctx, &self)
-            }
-        }
-    };
-    let parallel = !serial;
-    // Returns the container's future directly: `OutputType::resolve` gives
-    // `self` and the context one lifetime, so no state machine is needed here.
-    let resolve = quote! {
-        fn resolve<'__resolve>(
-            &'__resolve self,
-            ctx: &'__resolve #crate_name::ContextSelectionSet<'__resolve>,
-            _field: &'__resolve #crate_name::Positioned<#crate_name::parser::types::Field>,
-        ) -> impl ::std::future::Future<Output = #crate_name::ServerResult<#crate_name::Value>> + ::std::marker::Send + '__resolve {
-            #crate_name::resolver_utils::resolve_container_dyn(ctx, self, #parallel)
-        }
-    };
-    let collect_all_fields = quote! {
-        fn collect_all_fields<'__erased>(
-            &'__erased self,
-            ctx: &#crate_name::ContextSelectionSet<'__erased>,
-            fields: &mut #crate_name::resolver_utils::Fields<'__erased>,
-        ) -> #crate_name::ServerResult<()> {
-            fields.add_set_erased(ctx, &self)
-        }
-    };
-    (erased_impl, resolve, collect_all_fields)
-}
-
 /// Whether `ty` is a trait object such as `dyn Trait`, looking through
 /// parentheses and invisible groups.
 pub fn is_trait_object(ty: &Type) -> bool {
@@ -564,5 +482,14 @@ pub fn is_trait_object(ty: &Type) -> bool {
         Type::Paren(paren) => is_trait_object(&paren.elem),
         Type::Group(group) => is_trait_object(&group.elem),
         _ => false,
+    }
+}
+
+/// Returns a validator's error from an input object's `parse`.
+pub fn refuse(crate_name: &syn::Path, check: TokenStream) -> TokenStream {
+    quote! {
+        if let ::std::result::Result::Err(error) = #check {
+            return ::std::result::Result::Err(#crate_name::InputValueError::propagate(error));
+        }
     }
 }

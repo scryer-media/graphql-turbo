@@ -55,6 +55,13 @@ pub enum Error {
         /// The position of the second definition.
         second: Pos,
     },
+    /// An input object has a field more than once.
+    InputFieldDuplicated {
+        /// The name of the field.
+        field: Name,
+        /// The position of the second one.
+        pos: Pos,
+    },
     /// The document does not contain any operation.
     MissingOperation,
     /// Selection sets, values or types are nested too deep.
@@ -99,7 +106,7 @@ pub enum Expected {
     ExecutableDefinition,
     /// A definition or an extension of the type system.
     TypeSystemDefinition,
-    /// The definition of a type or a directive, which is what a description is
+    /// The definition of a type, a directive or the schema, which is what a description is
     /// for.
     DescribedDefinition,
     /// The name of a kind of type or `schema`, after `extend`.
@@ -122,6 +129,8 @@ pub enum Expected {
     DirectiveLocation,
     /// This punctuation character.
     Punctuator(char),
+    /// Nothing more.
+    End,
     /// This keyword.
     Keyword(&'static str),
 }
@@ -135,6 +144,7 @@ impl Error {
         let (first, second) = match *self {
             Self::Syntax { pos, .. }
             | Self::MissingQueryRoot { pos }
+            | Self::InputFieldDuplicated { pos, .. }
             | Self::RecursionLimitExceeded { pos } => (Some(pos), None),
             Self::MultipleRoots { schema, pos, .. } => (Some(pos), Some(schema)),
             Self::MultipleOperations {
@@ -163,6 +173,9 @@ impl Display for Error {
             }
             Self::FragmentDuplicated { fragment, .. } => {
                 write!(f, "fragment {} is defined twice", fragment)
+            }
+            Self::InputFieldDuplicated { field, .. } => {
+                write!(f, "input field {} is given twice", field)
             }
             Self::MissingOperation => f.write_str("document does not contain an operation"),
             Self::RecursionLimitExceeded { .. } => f.write_str("recursion limit exceeded."),
@@ -197,7 +210,7 @@ impl Display for Expected {
         f.write_str(match self {
             Self::ExecutableDefinition => "an operation or a fragment",
             Self::TypeSystemDefinition => "a definition",
-            Self::DescribedDefinition => "the definition of a type or a directive",
+            Self::DescribedDefinition => "the definition of a type, a directive or the schema",
             Self::ExtendedDefinition => "`schema` or a kind of type",
             Self::Extension => "something to extend with",
             Self::Selection => "a selection",
@@ -207,6 +220,7 @@ impl Display for Expected {
             Self::ConstValue => "a value without variables",
             Self::OperationType => "`query`, `mutation` or `subscription`",
             Self::DirectiveLocation => "a directive location",
+            Self::End => "nothing more",
             Self::Punctuator(punctuator) => return write!(f, "`{punctuator}`"),
             Self::Keyword(keyword) => return write!(f, "`{keyword}`"),
         })

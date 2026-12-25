@@ -13,6 +13,7 @@ version = "8.0.0"
 
 [dependencies]
 graphql-turbo-value.workspace = true
+indexmap.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

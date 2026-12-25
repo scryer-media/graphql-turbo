@@ -1,8 +1,8 @@
-use indexmap::IndexSet;
-
 use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     dynamic::SchemaError,
+    hash::IndexSet,
+    registry::Text,
     registry::{MetaType, Registry},
 };
 
@@ -80,11 +80,13 @@ use crate::{
 /// ```
 #[derive(Debug)]
 pub struct Union {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) possible_types: IndexSet<String>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) possible_types: IndexSet<Text>,
+    /// The first type that was added twice.
+    duplicate: Option<Text>,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
 }
 
@@ -93,9 +95,10 @@ impl Union {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             possible_types: Default::default(),
+            duplicate: None,
             inaccessible: false,
             tags: Vec::new(),
             directives: Vec::new(),
@@ -110,7 +113,10 @@ impl Union {
     /// Add a possible type to the union that must be an object
     #[inline]
     pub fn possible_type(mut self, ty: impl Into<String>) -> Self {
-        self.possible_types.insert(ty.into());
+        let ty = Text::Owned(ty.into());
+        if !self.possible_types.insert(ty.clone()) {
+            self.duplicate.get_or_insert(ty);
+        }
         self
     }
 
@@ -121,6 +127,12 @@ impl Union {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
+        if let Some(ty) = &self.duplicate {
+            return Err(SchemaError::DuplicateMember {
+                at: self.name.to_string(),
+                ty: ty.to_string(),
+            });
+        }
         registry.types.insert(
             self.name.clone(),
             MetaType::Union {
@@ -296,17 +308,17 @@ mod tests {
         "#;
         assert_eq!(
             schema.execute(query).await.into_result().unwrap_err(),
-            vec![ServerError {
-                message: "internal: union \"MyUnion\" does not contain object \"MyObjB\""
-                    .to_owned(),
-                source: None,
-                locations: vec![Pos {
-                    column: 17,
-                    line: 3
-                }],
-                path: vec![PathSegment::Field("valueA".to_owned())],
-                extensions: None,
-            }]
+            vec![
+                ServerError::coded(
+                    crate::ErrorCode::InternalServerError,
+                    "internal: union \"MyUnion\" does not contain object \"MyObjB\"",
+                    Some(Pos {
+                        column: 17,
+                        line: 3
+                    })
+                )
+                .with_path(vec![PathSegment::Field("valueA".to_owned())])
+            ]
         );
     }
 

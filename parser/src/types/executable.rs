@@ -11,8 +11,8 @@ use super::*;
 pub struct ExecutableDocument {
     /// The operations of the document.
     pub operations: DocumentOperations,
-    /// The fragments of the document.
-    pub fragments: HashMap<Name, Positioned<FragmentDefinition>>,
+    /// The fragments of the document, in its order.
+    pub fragments: IndexMap<Name, Positioned<FragmentDefinition>>,
 }
 
 /// The operations of a GraphQL document.
@@ -22,12 +22,12 @@ pub struct ExecutableDocument {
 pub enum DocumentOperations {
     /// The document contains a single anonymous operation.
     Single(Positioned<OperationDefinition>),
-    /// The document contains many named operations.
-    Multiple(HashMap<Name, Positioned<OperationDefinition>>),
+    /// The document contains many named operations, which are in its order.
+    Multiple(IndexMap<Name, Positioned<OperationDefinition>>),
 }
 
 impl DocumentOperations {
-    /// Iterate over the operations of the document.
+    /// Iterate over the operations of the document, in its order.
     #[must_use]
     pub fn iter(&self) -> OperationsIter<'_> {
         OperationsIter(match self {
@@ -83,7 +83,7 @@ impl ExactSizeIterator for OperationsIter<'_> {
 #[derive(Debug, Clone)]
 enum OperationsIterInner<'a> {
     Single(Option<&'a Positioned<OperationDefinition>>),
-    Multiple(hash_map::Iter<'a, Name, Positioned<OperationDefinition>>),
+    Multiple(map::Iter<'a, Name, Positioned<OperationDefinition>>),
 }
 
 /// A GraphQL operation, such as `mutation($content:String!) { makePost(content:
@@ -92,6 +92,8 @@ enum OperationsIterInner<'a> {
 /// [Reference](https://spec.graphql.org/October2021/#OperationDefinition).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OperationDefinition {
+    /// What it is for, if the document says so. It changes nothing.
+    pub description: Option<Positioned<String>>,
     /// The type of operation.
     pub ty: OperationType,
     /// The variable definitions.
@@ -108,6 +110,8 @@ pub struct OperationDefinition {
 /// [Reference](https://spec.graphql.org/October2021/#VariableDefinition).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VariableDefinition {
+    /// What it is for, if the document says so. It changes nothing.
+    pub description: Option<Positioned<String>>,
     /// The name of the variable, without the preceding `$`.
     pub name: Positioned<Name>,
     /// The type of the variable.
@@ -175,7 +179,7 @@ pub enum Selection {
 impl Selection {
     /// Get a reference to the directives of the selection.
     #[must_use]
-    pub fn directives(&self) -> &Vec<Positioned<Directive>> {
+    pub fn directives(&self) -> &[Positioned<Directive>] {
         match self {
             Self::Field(field) => &field.node.directives,
             Self::FragmentSpread(spread) => &spread.node.directives,
@@ -184,7 +188,7 @@ impl Selection {
     }
     /// Get a mutable reference to the directives of the selection.
     #[must_use]
-    pub fn directives_mut(&mut self) -> &mut Vec<Positioned<Directive>> {
+    pub fn directives_mut(&mut self) -> &mut Shared<Positioned<Directive>> {
         match self {
             Self::Field(field) => &mut field.node.directives,
             Self::FragmentSpread(spread) => &mut spread.node.directives,
@@ -260,6 +264,8 @@ pub struct InlineFragment {
 /// [Reference](https://spec.graphql.org/October2021/#FragmentDefinition).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FragmentDefinition {
+    /// What it is for, if the document says so. It changes nothing.
+    pub description: Option<Positioned<String>>,
     /// The type this fragment operates on.
     pub type_condition: Positioned<TypeCondition>,
     /// Directives in the fragment.

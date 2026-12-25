@@ -6,15 +6,13 @@ use std::{
     str::FromStr,
 };
 
-use graphql_turbo_parser::{Positioned, types::Field};
-use graphql_turbo_value::{from_value, to_value};
-use indexmap::IndexMap;
+use graphql_turbo_value::from_value;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, Name, OutputType,
-    ServerResult, Value,
+    InputType, InputValueError, InputValueResult, Output, OutputType, Value,
     registry::{MetaType, MetaTypeId, Registry},
+    resolver_utils::View,
 };
 
 impl<K, V, S> InputType for HashMap<K, V, S>
@@ -30,10 +28,10 @@ where
         Cow::Borrowed("JSONObject")
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as InputType>::type_name().to_string(),
-            description: Some("A scalar that can represent any JSON Object value.".to_string()),
+            name: <Self as InputType>::type_name(),
+            description: Some("A scalar that can represent any JSON Object value.".into()),
             is_valid: None,
             visible: None,
             inaccessible: false,
@@ -63,15 +61,8 @@ where
         }
     }
 
-    fn to_value(&self) -> Value {
-        let mut map = IndexMap::new();
-        for (name, value) in self {
-            map.insert(
-                Name::new(name.to_string()),
-                to_value(value).unwrap_or_default(),
-            );
-        }
-        Value::Object(map)
+    fn to_value(&self) -> crate::Result<Value> {
+        super::value(self.iter())
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -89,10 +80,10 @@ where
         Cow::Borrowed("JSONObject")
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         registry.create_output_type::<Self, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as OutputType>::type_name().to_string(),
-            description: Some("A scalar that can represent any JSON Object value.".to_string()),
+            name: <Self as OutputType>::type_name(),
+            description: Some("A scalar that can represent any JSON Object value.".into()),
             is_valid: None,
             visible: None,
             inaccessible: false,
@@ -102,19 +93,15 @@ where
             requires_scopes: Default::default(),
         })
     }
+}
 
-    async fn resolve(
-        &self,
-        _ctx: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        let mut map = IndexMap::new();
-        for (name, value) in self {
-            map.insert(
-                Name::new(name.to_string()),
-                to_value(value).unwrap_or_default(),
-            );
-        }
-        Ok(Value::Object(map))
+impl<K, V, S> Output for HashMap<K, V, S>
+where
+    K: ToString + Eq + Hash + Send + Sync,
+    V: Serialize + Send + Sync,
+    S: Send + Sync,
+{
+    fn view(&self) -> View<'_> {
+        super::view(self.iter())
     }
 }

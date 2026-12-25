@@ -50,7 +50,7 @@ let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
     .data(env_struct)
     .data(s3_storage)
     .data(db_core)
-    .finish();
+    .finish().unwrap();
 ```
 
 ### 请求数据
@@ -67,7 +67,7 @@ let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription)
 # #[derive(Default, SimpleObject)]
 # struct Query { name: String }
 # struct AuthInfo { pub token: Option<String> }
-# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish();
+# let schema = Schema::build(Query::default(), EmptyMutation, EmptySubscription).finish().unwrap();
 use graphql_turbo_axum::{GraphQLRequest, GraphQLResponse};
 use axum::{Router, extract::State, http::HeaderMap, routing::post};
 

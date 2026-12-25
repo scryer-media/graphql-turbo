@@ -1,9 +1,8 @@
-use std::{
-    collections::HashMap,
-    ops::{Deref, DerefMut},
-};
+use std::ops::{Deref, DerefMut};
 
 use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::hash::HashMap;
 
 /// Extensions of a query.
 #[derive(Debug, Clone, Default, Serialize, Eq, PartialEq)]

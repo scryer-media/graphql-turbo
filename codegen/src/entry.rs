@@ -1,0 +1,293 @@
+//! Fields and arguments as the macros read them, and the code that puts them
+//! in the registry while the schema is built. It is for what a static table
+//! ([`static_desc`]) cannot describe, and sets only what is
+//! not at its default.
+
+use proc_macro2::{Ident, Span, TokenStream};
+use quote::{ToTokens, quote};
+use syn::Attribute;
+
+use crate::{
+    args::{CacheControl, Deprecation, Visible},
+    static_desc,
+    utils::{gen_deprecation, some_text, texts, visible_fn},
+};
+
+/// Whether there is something to say about the visibility.
+pub fn has_visible(visible: &Option<Visible>) -> bool {
+    !matches!(visible, None | Some(Visible::None))
+}
+
+/// `Some` of the tokens if the condition holds.
+fn when(holds: bool, value: impl FnOnce() -> TokenStream) -> Option<TokenStream> {
+    holds.then(value)
+}
+
+fn text_option(value: Option<&str>) -> Option<TokenStream> {
+    value.map(|value| some_text(Some(&value)))
+}
+
+fn text_list(values: &[String]) -> Option<TokenStream> {
+    list(&texts(values))
+}
+
+fn list(values: &[TokenStream]) -> Option<TokenStream> {
+    when(!values.is_empty(), || quote!(::std::vec![ #(#values),* ]))
+}
+
+fn yes(value: bool) -> Option<TokenStream> {
+    when(value, || quote!(true))
+}
+
+/// The parts of what `add` adds to the registry that are not at their default.
+type Parts<'a> = Vec<(&'a str, Option<TokenStream>)>;
+
+/// Runs `add`, which returns what it added, and sets the parts of that. The
+/// statements in `first` know it as `variable` too.
+fn add_with(
+    variable: &str,
+    add: TokenStream,
+    first: &[TokenStream],
+    parts: Parts<'_>,
+) -> TokenStream {
+    let variable = Ident::new(variable, Span::call_site());
+    let set = parts.into_iter().filter_map(|(part, value)| {
+        let part = Ident::new(part, Span::call_site());
+        value.map(|value| quote!(#variable.#part = #value;))
+    });
+    let set: TokenStream = set.collect();
+    if set.is_empty() && first.is_empty() {
+        return quote!({ #add; });
+    }
+    quote! {
+        {
+            let #variable = #add;
+            #(#first)*
+            #set
+        }
+    }
+}
+
+/// The map that an argument or an input field goes to.
+#[derive(Clone, Copy)]
+pub enum InputMap {
+    /// The arguments of the field in `field`.
+    Field,
+    /// The arguments of a directive, in `args`.
+    Directive,
+    /// The fields of an input object, in `fields`.
+    Object,
+}
+
+/// An argument or an input field.
+pub struct InputValue<'a> {
+    pub name: &'a str,
+    pub default: Option<TokenStream>,
+    pub deprecation: &'a Deprecation,
+    pub visible: &'a Option<Visible>,
+    pub inaccessible: bool,
+    pub tags: &'a [String],
+    pub secret: bool,
+}
+
+impl InputValue<'_> {
+    /// The statement that puts it in the registry. `directives` are the values
+    /// of its directive invocations.
+    pub fn register(
+        &self,
+        crate_name: &syn::Path,
+        map: InputMap,
+        ty: &dyn ToTokens,
+        description: Option<&dyn ToTokens>,
+        directives: &[TokenStream],
+    ) -> TokenStream {
+        let name = self.name;
+        let ty = ty.to_token_stream();
+        let default = self.default.as_ref().map(|value| {
+            quote! {
+                ::std::option::Option::Some(#crate_name::registry::default_text::<#ty>(&#value))
+            }
+        });
+        let map = match map {
+            InputMap::Field => quote!(field.args),
+            InputMap::Directive => quote!(args),
+            InputMap::Object => quote!(fields),
+        };
+        add_with(
+            "arg",
+            quote! {
+                #crate_name::registry::add_input_value(
+                    &mut #map,
+                    #name,
+                    <#ty as #crate_name::InputType>::create_type_info(registry),
+                )
+            },
+            &[],
+            vec![
+                ("description", description.map(|it| some_text(Some(it)))),
+                ("default_value", default),
+                ("deprecation", deprecated(crate_name, self.deprecation)),
+                ("visible", visible(self.visible)),
+                ("inaccessible", yes(self.inaccessible)),
+                ("tags", text_list(self.tags)),
+                ("is_secret", yes(self.secret)),
+                ("directive_invocations", list(directives)),
+            ],
+        )
+    }
+}
+
+fn deprecated(crate_name: &syn::Path, deprecation: &Deprecation) -> Option<TokenStream> {
+    when(!matches!(deprecation, Deprecation::NoDeprecated), || {
+        gen_deprecation(deprecation, crate_name)
+    })
+}
+
+fn visible(visible: &Option<Visible>) -> Option<TokenStream> {
+    when(has_visible(visible), || visible_fn(visible))
+}
+
+/// A field of an output type.
+pub struct Field<'a> {
+    pub name: &'a str,
+    pub deprecation: &'a Deprecation,
+    pub cache_control: &'a CacheControl,
+    pub external: bool,
+    pub requires: Option<&'a str>,
+    pub provides: Option<&'a str>,
+    pub visible: &'a Option<Visible>,
+    pub shareable: bool,
+    pub inaccessible: bool,
+    pub tags: &'a [String],
+    pub override_from: Option<&'a str>,
+    pub requires_scopes: &'a [String],
+}
+
+/// What only the code that puts a field in the registry can have.
+#[derive(Default)]
+pub struct FieldCode<'a> {
+    pub description: Option<TokenStream>,
+    /// The statements that add its arguments.
+    pub args: &'a [TokenStream],
+    pub complexity: Option<TokenStream>,
+    pub directives: &'a [TokenStream],
+    /// Whether `fields` is a list and not a map.
+    pub to_list: bool,
+}
+
+impl Field<'_> {
+    /// The statement that puts it in the registry.
+    pub fn register(
+        &self,
+        crate_name: &syn::Path,
+        ty: &dyn ToTokens,
+        code: FieldCode<'_>,
+    ) -> TokenStream {
+        let name = self.name;
+        let function = if code.to_list {
+            quote!(push_field)
+        } else {
+            quote!(add_field)
+        };
+        add_with(
+            "field",
+            quote! {
+                #crate_name::registry::#function(
+                    &mut fields,
+                    #name,
+                    <#ty as #crate_name::OutputType>::create_type_info(registry),
+                )
+            },
+            code.args,
+            vec![
+                (
+                    "description",
+                    code.description.map(|it| some_text(Some(&it))),
+                ),
+                ("deprecation", deprecated(crate_name, self.deprecation)),
+                (
+                    "cache_control",
+                    static_desc::cache_control(crate_name, self.cache_control),
+                ),
+                ("external", yes(self.external)),
+                ("provides", text_option(self.provides)),
+                ("requires", text_option(self.requires)),
+                ("shareable", yes(self.shareable)),
+                ("inaccessible", yes(self.inaccessible)),
+                ("tags", text_list(self.tags)),
+                ("override_from", text_option(self.override_from)),
+                ("visible", visible(self.visible)),
+                ("compute_complexity", code.complexity),
+                ("directive_invocations", list(code.directives)),
+                ("requires_scopes", text_list(self.requires_scopes)),
+            ],
+        )
+    }
+}
+
+/// What is known about an object beside its fields.
+pub struct Object<'a> {
+    pub cache_control: &'a CacheControl,
+    pub extends: bool,
+    pub shareable: bool,
+    pub resolvable: bool,
+    pub keys: Option<String>,
+    pub visible: &'a Option<Visible>,
+    pub inaccessible: bool,
+    pub interface_object: bool,
+    pub tags: &'a [String],
+    pub requires_scopes: &'a [String],
+}
+
+impl Object<'_> {
+    /// The calls on an `ObjectBuilder` that say it, with a leading dot each.
+    pub fn build(
+        &self,
+        crate_name: &syn::Path,
+        description: Option<TokenStream>,
+        directives: &[TokenStream],
+    ) -> TokenStream {
+        let keys = self.keys.as_ref().map(|keys| {
+            quote!(::std::option::Option::Some(
+                ::std::vec![ ::std::borrow::Cow::Borrowed(#keys) ]
+            ))
+        });
+        let parts = [
+            (
+                "rust_typename",
+                Some(quote!(::std::any::type_name::<Self>())),
+            ),
+            ("description", description),
+            (
+                "cache_control",
+                static_desc::cache_control(crate_name, self.cache_control),
+            ),
+            ("extends", yes(self.extends)),
+            ("shareable", yes(self.shareable)),
+            ("resolvable", when(!self.resolvable, || quote!(false))),
+            ("keys", keys),
+            ("visible", visible(self.visible)),
+            ("inaccessible", yes(self.inaccessible)),
+            ("interface_object", yes(self.interface_object)),
+            ("tags", text_list(self.tags)),
+            ("directive_invocations", list(directives)),
+            ("requires_scopes", text_list(self.requires_scopes)),
+        ];
+        parts
+            .into_iter()
+            .filter_map(|(part, value)| {
+                let part = Ident::new(part, Span::call_site());
+                value.map(|value| quote!(.#part(#value)))
+            })
+            .collect()
+    }
+}
+
+/// What is known about an input object beside its fields.
+pub struct InputObject<'a> {
+    pub attrs: &'a [Attribute],
+    pub visible: &'a Option<Visible>,
+    pub inaccessible: bool,
+    pub tags: &'a [String],
+    pub oneof: bool,
+}

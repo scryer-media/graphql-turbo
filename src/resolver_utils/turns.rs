@@ -53,6 +53,10 @@ fn lock(task: &Mutex<Waker>) -> std::sync::MutexGuard<'_, Waker> {
 }
 
 impl Turns {
+    pub(crate) const fn new() -> Self {
+        Self(None)
+    }
+
     /// Call at the start of every poll of the task, before any `take`: from
     /// then on this is the waker that brings the task back.
     pub(crate) fn begin(&self, task: &Waker) {

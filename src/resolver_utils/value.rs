@@ -1,0 +1,281 @@
+use std::{future::Future, pin::Pin};
+
+use crate::{
+    ContextSelectionSet, ErrorCode, IntWidth, JsonWriter, Name, Positioned, QueryPathNode,
+    ServerError, ServerResult, Value,
+    parser::types::Field,
+    resolver_utils::{
+        WriteScope,
+        container::{ContainerType, resolve_output},
+        fields::{resolve_object, write_object_now},
+        list::{Items, resolve_items},
+        output::{Kind, Returned, View, signed_fits, unsigned_fits},
+    },
+};
+
+pub(super) type BoxValue<'a> = Pin<Box<dyn Future<Output = ServerResult<Value>> + Send + 'a>>;
+
+/// Resolves a value with the selection set of its field. `ty` is the type it has
+/// in the schema, when extensions are to be told.
+pub(super) async fn resolve_view<'a>(
+    view: &'a View<'a>,
+    ctx: &'a ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    ty: Option<&'a str>,
+) -> ServerResult<Value> {
+    let nullable = view.nullable;
+    let mut view = view;
+    while let Kind::Borrowed(inner) = &view.kind {
+        view = inner;
+    }
+    let result = match &view.kind {
+        Kind::Object(object) => resolve_object(ctx, *object, None).await,
+        Kind::OwnedObject(object) => resolve_object(ctx, &**object, None).await,
+        Kind::List(list) => resolve_items(Items::List(*list), ctx, field, ty).await,
+        Kind::Items(items) => resolve_items(Items::Views(items), ctx, field, ty).await,
+        // There may be another one of these in it, and so on.
+        Kind::Owned(output) => resolve_output(&**output, ctx, field, ty).await,
+        Kind::Error(err) => {
+            let err = Clone::clone(&**err).into_server_error(field.pos);
+            Err(ctx.set_error_path(err))
+        }
+        Kind::Leaf(leaf) => leaf
+            .value()
+            .map_err(|err| ctx.set_error_path(err.into_server_error(field.pos))),
+        kind if let Some(err) = out_of_range(kind, ctx.schema_env.registry.int_width) => {
+            let code = ErrorCode::InternalServerError;
+            Err(ctx.set_error_path(ServerError::coded(code, err, Some(field.pos))))
+        }
+        kind => Ok(simple(kind)),
+    };
+    match result {
+        Err(err) if nullable => {
+            ctx.add_error(ctx.complete_error_path(err));
+            Ok(Value::Null)
+        }
+        result => result,
+    }
+}
+
+pub(crate) const INT_TOO_WIDE: &str = "Int cannot represent a value that does not fit in 32 bits.";
+
+/// What is wrong with a number that its scalar cannot represent.
+fn out_of_range(kind: &Kind<'_>, int_width: IntWidth) -> Option<String> {
+    match kind {
+        Kind::WideInt(_) | Kind::WideUInt(_) if int_width == IntWidth::Bits64 => return None,
+        Kind::WideInt(value) if !signed_fits(*value) => {}
+        Kind::WideUInt(value) if !unsigned_fits(*value) => {}
+        Kind::Float(value) if !value.is_finite() => {
+            return Some(format!("Float cannot represent the value {value}."));
+        }
+        _ => return None,
+    }
+    Some(INT_TOO_WIDE.to_owned())
+}
+
+/// The value of something that has nothing in it. Others are not asked for.
+fn simple(kind: &Kind<'_>) -> Value {
+    match kind {
+        Kind::Bool(value) => Value::Boolean(*value),
+        Kind::Int(value) | Kind::WideInt(value) => Value::from(*value),
+        Kind::UInt(value) | Kind::WideUInt(value) => Value::from(*value),
+        Kind::Float(value) => Value::from(*value),
+        Kind::Str(value) => Value::from(*value),
+        Kind::Enum(name) => Value::Enum(Name::new(name)),
+        Kind::Value(value) => value.clone(),
+        _ => Value::Null,
+    }
+}
+
+/// Resolves what a resolver returned, as [`resolve_view`] does.
+pub(crate) async fn resolve_returned(
+    returned: &Returned<'_>,
+    ctx: &ContextSelectionSet<'_>,
+    field: &Positioned<Field>,
+    ty: Option<&str>,
+) -> ServerResult<Value> {
+    resolve_view(&returned.as_view(), ctx, field, ty).await
+}
+
+/// What became of writing a value.
+#[must_use]
+pub(super) enum Wrote {
+    Done,
+    /// It has to wait for something, or an error in it has to be reported. The
+    /// caller takes back what was written and resolves the value. No resolver
+    /// was called.
+    Waits,
+    /// A resolver was called and there is an error, with its path.
+    Failed(Box<ServerError>),
+}
+
+/// Writes a value as JSON if all of it is there already, as for scalars, enums,
+/// and objects and lists of nothing else.
+///
+/// `at` is the path of the value. Without it, no resolver is called: a list that
+/// has to wait in the end must not have called those of its first items.
+pub(super) fn write_view(
+    view: &View<'_>,
+    scope: &WriteScope<'_>,
+    at: Option<&QueryPathNode<'_>>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> Wrote {
+    if write_leaf(view, out) {
+        return Wrote::Done;
+    }
+    match &view.kind {
+        Kind::Value(value) => out.value(value),
+        Kind::Object(object) => return write_in(*object, view.nullable, scope, at, field, out),
+        Kind::OwnedObject(object) => {
+            return write_in(&**object, view.nullable, scope, at, field, out);
+        }
+        Kind::List(list) => return write_items(Items::List(*list), scope, field, out),
+        Kind::Items(items) => return write_items(Items::Views(items), scope, field, out),
+        Kind::Owned(output) => {
+            let inner = output.view();
+            let nullable = view.nullable || inner.nullable;
+            return write_view(&View { nullable, ..inner }, scope, at, field, out);
+        }
+        Kind::Borrowed(view) => return write_view(view, scope, at, field, out),
+        kind => return write_long(kind, scope, out),
+    }
+    Wrote::Done
+}
+
+/// Writes an `Int` of more than 32 bits, if the schema has these. There is no
+/// text for other values that come to this.
+#[inline(never)]
+fn write_long(kind: &Kind<'_>, scope: &WriteScope<'_>, out: &mut JsonWriter) -> Wrote {
+    match kind {
+        Kind::WideInt(value) if scope.has_long_ints() => out.int(*value),
+        Kind::WideUInt(value) if scope.has_long_ints() => out.uint(*value),
+        _ => return Wrote::Waits,
+    }
+    Wrote::Done
+}
+
+/// Writes a value that has nothing in it and nothing to drop, which most are.
+// Left to itself, the compiler makes this a call, for 1 in 16 instructions of a
+// response that is all plain fields.
+#[inline(always)]
+pub(super) fn write_leaf(view: &View<'_>, out: &mut JsonWriter) -> bool {
+    match &view.kind {
+        Kind::Null => out.null(),
+        Kind::Bool(value) => out.bool(*value),
+        Kind::Int(value) => out.int(*value),
+        Kind::UInt(value) => out.uint(*value),
+        Kind::WideInt(value) if signed_fits(*value) => out.int(*value),
+        Kind::WideUInt(value) if unsigned_fits(*value) => out.uint(*value),
+        Kind::Float(value) => return out.float(*value).is_ok(),
+        Kind::Str(value) => out.string(value),
+        Kind::Enum(name) => out.string(name),
+        Kind::Leaf(leaf) => return leaf.write(out),
+        _ => return false,
+    }
+    true
+}
+
+fn write_in(
+    object: &dyn ContainerType,
+    nullable: bool,
+    scope: &WriteScope<'_>,
+    at: Option<&QueryPathNode<'_>>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> Wrote {
+    if !nullable {
+        return write_object_now(object, scope, at, field, out);
+    }
+    let mark = out.mark();
+    match write_object_now(object, scope, at, field, out) {
+        Wrote::Failed(err) => {
+            scope.add_error(*err);
+            out.rollback(mark);
+            out.null();
+            Wrote::Done
+        }
+        wrote => wrote,
+    }
+}
+
+/// The room in the text for a list.
+///
+/// Text that grows as it goes is copied each time, into twice as much memory as
+/// there was. The items of a list are much alike, so when the memory runs out
+/// those that are there tell how much the others need.
+#[derive(Default)]
+pub(super) struct Room {
+    start: usize,
+    /// Where the last item began.
+    last: usize,
+    len: usize,
+}
+
+/// What a string asks for beyond its length, at least.
+const SPARE: usize = 32;
+
+/// The most room that is made at once for items that are not written yet, unless
+/// there is more than that already: then the text may double.
+const MAX_ROOM: usize = 1 << 20;
+
+impl Room {
+    pub(super) fn new(out: &JsonWriter, len: usize) -> Self {
+        Self {
+            start: out.len(),
+            last: out.len(),
+            len,
+        }
+    }
+
+    /// Call it before each item, with how many there are in the text.
+    #[inline]
+    pub(super) fn make(&mut self, out: &mut JsonWriter, done: usize) {
+        let before = std::mem::replace(&mut self.last, out.len());
+        // The next may be longer, and a string asks for more room than it takes.
+        if out.room() / 2 < out.len().saturating_sub(before) + SPARE {
+            self.grow(out, done);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&self, out: &mut JsonWriter, done: usize) {
+        let written = out.len().saturating_sub(self.start);
+        let each = written / done.max(1) + 1;
+        let left = each.saturating_mul(self.len.saturating_sub(done));
+        // Some more, for items that are longer and for what comes after.
+        let left = left.saturating_add(left / 8 + 64);
+        out.reserve_exact(left.min(MAX_ROOM.max(written)));
+    }
+}
+
+/// The most room for `count` texts that are about `size` long.
+pub(super) fn room_for(size: usize, count: usize) -> usize {
+    size.saturating_mul(count).min(MAX_ROOM)
+}
+
+fn write_items(
+    items: Items<'_>,
+    scope: &WriteScope<'_>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> Wrote {
+    out.raw("[");
+    let len = items.len();
+    let mut room = Room::new(out, len);
+    for index in 0..len {
+        room.make(out, index);
+        if index > 0 {
+            out.raw(",");
+        }
+        if !matches!(
+            write_view(&items.at(index), scope, None, field, out),
+            Wrote::Done
+        ) {
+            return Wrote::Waits;
+        }
+    }
+    out.raw("]");
+    Wrote::Done
+}

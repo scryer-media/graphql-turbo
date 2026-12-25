@@ -6,13 +6,14 @@ use std::{
 };
 
 use futures_util::{Future, FutureExt, future::BoxFuture};
-use indexmap::IndexMap;
 
-use super::Directive;
+use super::{Directive, insert};
 use crate::{
-    Context, Error, Result, Value,
+    Context, Error, ErrorCode, Result, Value,
     dynamic::{InputValue, ObjectAccessor, TypeRef},
+    hash::IndexMap,
     registry::Deprecation,
+    registry::Text,
 };
 
 /// A value returned from the resolver function
@@ -83,6 +84,9 @@ impl<'a, T: Into<FieldValue<'a>>> From<Vec<T>> for FieldValue<'a> {
 
 impl<'a> FieldValue<'a> {
     /// A null value equivalent to `FieldValue::Value(Value::Null)`
+    ///
+    /// It is null for a field of any type. For an object that has no data, whose
+    /// fields do not need any, use `FieldValue::owned_any(())`.
     pub const NULL: FieldValue<'a> = Self(FieldValueInner::Value(Value::Null));
 
     /// A none value equivalent to `None::<FieldValue>`
@@ -218,8 +222,12 @@ impl<'a> FieldValue<'a> {
     /// Like `as_value`, but returns `Result`.
     #[inline]
     pub fn try_to_value(&self) -> Result<&Value> {
-        self.as_value()
-            .ok_or_else(|| Error::new(format!("internal: \"{:?}\" not a Value", self)))
+        self.as_value().ok_or_else(|| {
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("internal: \"{:?}\" not a Value", self),
+            )
+        })
     }
 
     /// If the FieldValue is a list, returns the associated
@@ -236,8 +244,12 @@ impl<'a> FieldValue<'a> {
     /// Like `as_list`, but returns `Result`.
     #[inline]
     pub fn try_to_list(&self) -> Result<&[FieldValue<'_>]> {
-        self.as_list()
-            .ok_or_else(|| Error::new(format!("internal: \"{:?}\" not a List", self)))
+        self.as_list().ok_or_else(|| {
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("internal: \"{:?}\" not a List", self),
+            )
+        })
     }
 
     /// If the FieldValue is a any, returns the associated
@@ -255,11 +267,14 @@ impl<'a> FieldValue<'a> {
     #[inline]
     pub fn try_downcast_ref<T: Any>(&self) -> Result<&T> {
         self.downcast_ref().ok_or_else(|| {
-            Error::new(format!(
-                "internal: \"{:?}\" is not of the expected type \"{}\"",
-                self,
-                std::any::type_name::<T>()
-            ))
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!(
+                    "internal: \"{:?}\" is not of the expected type \"{}\"",
+                    self,
+                    std::any::type_name::<T>()
+                ),
+            )
         })
     }
 }
@@ -320,22 +335,24 @@ pub(crate) type BoxResolverFn =
 
 /// A GraphQL field
 pub struct Field {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) arguments: IndexMap<String, InputValue>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) arguments: IndexMap<Text, InputValue>,
+    /// The first name that was added twice.
+    pub(crate) duplicate: Option<Text>,
     pub(crate) ty: TypeRef,
-    pub(crate) ty_str: String,
+    pub(crate) ty_str: Text,
     pub(crate) resolver_fn: BoxResolverFn,
     pub(crate) deprecation: Deprecation,
     pub(crate) external: bool,
-    pub(crate) requires: Option<String>,
-    pub(crate) provides: Option<String>,
+    pub(crate) requires: Option<Text>,
+    pub(crate) provides: Option<Text>,
     pub(crate) shareable: bool,
     pub(crate) inaccessible: bool,
-    pub(crate) tags: Vec<String>,
-    pub(crate) override_from: Option<String>,
+    pub(crate) tags: Vec<Text>,
+    pub(crate) override_from: Option<Text>,
     pub(crate) directives: Vec<Directive>,
-    pub(crate) requires_scopes: Vec<String>,
+    pub(crate) requires_scopes: Vec<Text>,
 }
 
 impl Debug for Field {
@@ -360,10 +377,11 @@ impl Field {
     {
         let ty = ty.into();
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
-            ty_str: ty.to_string(),
+            duplicate: None,
+            ty_str: Text::Owned(ty.to_string()),
             ty,
             resolver_fn: Box::new(resolver_fn),
             deprecation: Deprecation::NoDeprecated,
@@ -393,7 +411,8 @@ impl Field {
     /// Add an argument to the field
     #[inline]
     pub fn argument(mut self, input_value: InputValue) -> Self {
-        self.arguments.insert(input_value.name.clone(), input_value);
+        let name = input_value.name.clone();
+        insert(&mut self.arguments, &mut self.duplicate, name, input_value);
         self
     }
 }

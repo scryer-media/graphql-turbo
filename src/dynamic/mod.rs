@@ -32,11 +32,8 @@
 #[macro_use]
 mod macros;
 
-mod base;
-mod check;
 mod directive;
 mod r#enum;
-mod error;
 mod field;
 mod input_object;
 mod input_value;
@@ -54,7 +51,6 @@ mod value_accessor;
 
 pub use directive::Directive;
 pub use r#enum::{Enum, EnumItem};
-pub use error::SchemaError;
 pub use field::{Field, FieldFuture, FieldValue, ResolverContext};
 pub use indexmap;
 pub use input_object::InputObject;
@@ -69,3 +65,24 @@ pub use r#type::Type;
 pub use type_ref::TypeRef;
 pub use union::Union;
 pub use value_accessor::{ListAccessor, ObjectAccessor, ValueAccessor};
+
+pub use crate::registry::SchemaError;
+use crate::registry::Text;
+
+/// Adds what a builder is given. Builders do not fail, so a name that is there
+/// already is kept for [`SchemaBuilder::finish`] to report.
+fn insert<T>(
+    all: &mut crate::hash::IndexMap<Text, T>,
+    duplicate: &mut Option<Text>,
+    name: Text,
+    value: T,
+) {
+    match all.entry(name) {
+        indexmap::map::Entry::Vacant(entry) => {
+            entry.insert(value);
+        }
+        indexmap::map::Entry::Occupied(entry) => {
+            duplicate.get_or_insert_with(|| entry.key().clone());
+        }
+    }
+}

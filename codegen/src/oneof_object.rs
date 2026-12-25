@@ -1,14 +1,15 @@
-use darling::ast::{Data, Style};
+use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{ToTokens, quote};
 use syn::{Error, Type};
 
 use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
+    entry::{InputMap, InputObject, InputValue},
     static_desc,
     utils::{
-        GeneratorResult, gen_deprecation, gen_directive_calls, get_crate_path, get_rustdoc,
-        visible_fn,
+        GeneratorResult, description, gen_directive_calls, get_crate_path, get_rustdoc, refuse,
+        texts, type_name_of, visible_fn,
     },
 };
 
@@ -16,40 +17,20 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
     let ident = &object_args.ident;
-    let desc = get_rustdoc(&object_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let desc = description(&object_args.attrs)?;
     let inaccessible = object_args.inaccessible;
-    let tags = object_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
-        .collect::<Vec<_>>();
+    let tags = texts(&object_args.tags);
     let directives = gen_directive_calls(
         &crate_name,
         &object_args.directives,
         TypeDirectiveLocation::InputObject,
     );
-    let gql_typename = if !object_args.name_type {
-        let name = object_args
-            .input_name
-            .clone()
-            .or_else(|| object_args.name.clone())
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !object_args.name_type {
-        let name = object_args
-            .input_name
-            .clone()
-            .or_else(|| object_args.name.clone())
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
-    } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
-    };
+    let type_name = object_args
+        .input_name
+        .clone()
+        .or_else(|| object_args.name.clone())
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
     let s = match &object_args.data {
         Data::Enum(s) => s,
         _ => {
@@ -78,13 +59,6 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 .rename_fields
                 .rename(enum_name.to_string(), RenameTarget::Field)
         });
-        let inaccessible = variant.inaccessible;
-        let tags = variant
-            .tags
-            .iter()
-            .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
-            .collect::<Vec<_>>();
-        let desc = get_rustdoc(&variant.attrs)?;
         let ty = match variant.fields.style {
             Style::Tuple if variant.fields.fields.len() == 1 => &variant.fields.fields[0],
             Style::Tuple => {
@@ -115,107 +89,62 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
             ty => ty,
         };
 
-        let directives = gen_directive_calls(
-            &crate_name,
-            &variant.directives,
-            TypeDirectiveLocation::InputFieldDefinition,
-        );
-
         if let Type::Path(_) = ty {
             enum_names.push(enum_name);
 
-            let secret = variant.secret;
-            let visible = visible_fn(&variant.visible);
-            let deprecation = gen_deprecation(&variant.deprecation, &crate_name);
-
-            let has_desc = desc.is_some();
-            let has_visible = variant.visible.is_some();
-            let has_deprecation = !matches!(variant.deprecation, args::Deprecation::NoDeprecated);
-            let has_tags = !tags.is_empty();
-            let has_directives = !directives.is_empty();
-
-            if let Some(values) = &mut static_fields {
-                let value = variant
-                    .directives
-                    .is_empty()
-                    .then(|| {
-                        let description = static_desc::doc_literal(&variant.attrs).ok()?;
-                        let option_ty: Type = syn::parse_quote!(::std::option::Option<#ty>);
+            let value = InputValue {
+                name: &field_name,
+                default: None,
+                deprecation: &variant.deprecation,
+                visible: &variant.visible,
+                inaccessible: variant.inaccessible,
+                tags: &variant.tags,
+                secret: variant.secret,
+            };
+            let option_ty: Type = syn::parse_quote!(::std::option::Option<#ty>);
+            if !variant.directives.is_empty() {
+                static_fields = None;
+            }
+            if let Some(fields) = &mut static_fields {
+                let entry = static_desc::doc_literal(&variant.attrs)
+                    .ok()
+                    .and_then(|description| {
                         let ty = static_desc::static_type(&option_ty, Some(&self_type))?;
-                        static_desc::input_value(
-                            &crate_name,
-                            &static_desc::InputValue {
-                                name: &field_name,
-                                description: description.as_deref(),
-                                ty: &ty,
-                                default: None,
-                                deprecation: &variant.deprecation,
-                                visible: &variant.visible,
-                                inaccessible,
-                                tags: &variant.tags,
-                                secret,
-                            },
-                        )
-                    })
-                    .flatten();
-                match value {
-                    Some(value) => values.push(value),
+                        static_desc::input_value(&crate_name, &value, &ty, description.as_deref())
+                    });
+                match entry {
+                    Some(entry) => fields.push(entry),
                     None => static_fields = None,
                 }
             }
-
-            let mut input_sets = Vec::new();
-            if has_desc {
-                let desc = desc.as_ref().expect("checked desc");
-                input_sets.push(quote! {
-                    input_value.description = ::std::option::Option::Some(::std::string::ToString::to_string(#desc));
-                });
-            }
-            if has_deprecation {
-                input_sets.push(quote!(input_value.deprecation = #deprecation;));
-            }
-            if has_visible {
-                input_sets.push(quote!(input_value.visible = #visible;));
-            }
-            if inaccessible {
-                input_sets.push(quote!(input_value.inaccessible = true;));
-            }
-            if has_tags {
-                input_sets.push(quote!(input_value.tags = ::std::vec![ #(#tags),* ];));
-            }
-            if secret {
-                input_sets.push(quote!(input_value.is_secret = true;));
-            }
-            if has_directives {
-                input_sets.push(
-                    quote!(input_value.directive_invocations = ::std::vec![ #(#directives),* ];),
-                );
-            }
-
-            schema_fields.push(quote! {
-                {
-                    let mut input_value = #crate_name::registry::MetaInputValue::new(
-                        ::std::string::ToString::to_string(#field_name),
-                        <::std::option::Option<#ty> as #crate_name::InputType>::create_type_info(registry),
-                    );
-                    #(#input_sets)*
-                    fields.insert(::std::borrow::ToOwned::to_owned(#field_name), input_value);
-                }
-            });
+            let desc = get_rustdoc(&variant.attrs)?;
+            schema_fields.push(value.register(
+                &crate_name,
+                InputMap::Object,
+                &option_ty,
+                desc.as_ref().map(|desc| desc as &dyn ToTokens),
+                &gen_directive_calls(
+                    &crate_name,
+                    &variant.directives,
+                    TypeDirectiveLocation::InputFieldDefinition,
+                ),
+            ));
 
             let validators = variant
                 .validator
                 .clone()
                 .unwrap_or_default()
-                .create_validators(
-                    &crate_name,
-                    quote!(&value),
-                    Some(quote!(.map_err(#crate_name::InputValueError::propagate))),
-                )?;
+                .create_validators(&crate_name, quote!(&value), &|check| {
+                    refuse(&crate_name, check)
+                });
 
             parse_item.push(quote! {
-                if obj.contains_key(#field_name) && obj.len() == 1 {
-                    let value = #crate_name::InputType::parse(obj.remove(#field_name)).map_err(#crate_name::InputValueError::propagate)?;
+                if __fields.only(#field_name) {
+                    let ::std::option::Option::Some(value): ::std::option::Option<#ty> =
+                        #crate_name::resolver_utils::input_field(&mut __fields, #field_name)
+                    else {
+                        return __fields.fail();
+                    };
                     #validators
                     return ::std::result::Result::Ok(Self::#enum_name(value));
                 }
@@ -223,7 +152,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
 
             put_fields.push(quote! {
                 Self::#enum_name(value) => {
-                    map.insert(#crate_name::Name::new(#field_name), #crate_name::InputType::to_value(value));
+                    #crate_name::resolver_utils::put_field(&mut __values, #field_name, value);
                 }
             });
         } else {
@@ -231,43 +160,32 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
         }
     }
 
-    let static_desc = static_fields.and_then(|values| {
-        let description = static_desc::doc_literal(&object_args.attrs).ok()?;
-        let description = static_desc::opt_str(description.as_deref());
-        let name = object_args
-            .input_name
-            .clone()
-            .or_else(|| object_args.name.clone())
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        let visible = static_desc::visible(&object_args.visible)?;
-        let tags = static_desc::str_slice(&object_args.tags);
-        Some(static_desc::type_ref_const(
+    let static_desc = static_fields.and_then(|fields| {
+        static_desc::input_object(
             &crate_name,
             &ident.to_string(),
-            quote! {
-                name: #name,
-                description: #description,
-                kind: #crate_name::registry::TypeDescKind::InputObject(#crate_name::registry::InputObjectDesc {
-                    fields: &[ #(#values),* ],
-                    oneof: true,
-                    visible: #visible,
-                    inaccessible: #inaccessible,
-                    tags: #tags,
-                }),
+            &type_name,
+            &InputObject {
+                attrs: &object_args.attrs,
+                visible: &object_args.visible,
+                inaccessible: object_args.inaccessible,
+                tags: &object_args.tags,
+                oneof: true,
             },
-        ))
+            &fields,
+        )
     });
 
     let visible = visible_fn(&object_args.visible);
     let create_type_info = match &static_desc {
         Some(_) => static_desc::create_type_info(&crate_name, quote!(InputType)),
         None => quote! {
-                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
-                        name: #gql_typename_string,
+                        name: #gql_typename,
                         description: #desc,
                         input_fields: {
-                            let mut fields = #crate_name::indexmap::IndexMap::new();
+                            let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },
@@ -295,24 +213,21 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 #create_type_info
 
                 fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                    if let ::std::option::Option::Some(#crate_name::Value::Object(mut obj)) = value {
-                        #(#parse_item)*
-                        ::std::result::Result::Err(#crate_name::InputValueError::expected_type(#crate_name::Value::Object(obj)))
-                    } else {
-                        ::std::result::Result::Err(#crate_name::InputValueError::expected_type(value.unwrap_or_default()))
-                    }
+                    let mut __fields = #crate_name::resolver_utils::input_fields(
+                        value,
+                        <Self as #crate_name::InputType>::type_name,
+                        false,
+                    );
+                    #(#parse_item)*
+                    __fields.fail()
                 }
 
-                fn to_value(&self) -> #crate_name::Value {
-                    let mut map = #crate_name::indexmap::IndexMap::new();
+                fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                    let mut __values = #crate_name::resolver_utils::input_values();
                     match self {
                         #(#put_fields)*
                     }
-                    #crate_name::Value::Object(map)
-                }
-
-                fn federation_fields() -> ::std::option::Option<::std::string::String> {
-                    ::std::option::Option::None
+                    __values.finish()
                 }
 
                 fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
@@ -329,12 +244,12 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
         code.push(quote! {
             #[allow(clippy::all, clippy::pedantic)]
             impl #impl_generics #ident #ty_generics #where_clause {
-                fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &str) -> ::std::string::String where Self: #crate_name::InputType {
+                fn __internal_create_type_info(registry: &mut #crate_name::registry::Registry, name: &'static str) -> #crate_name::registry::Text where Self: #crate_name::InputType {
                     registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::InputObject, |registry| #crate_name::registry::MetaType::InputObject {
-                        name: ::std::borrow::ToOwned::to_owned(name),
+                        name: ::std::borrow::Cow::Borrowed(name),
                         description: #desc,
                         input_fields: {
-                            let mut fields = #crate_name::indexmap::IndexMap::new();
+                            let mut fields = #crate_name::hash::map();
                             #(#schema_fields)*
                             fields
                         },
@@ -348,20 +263,21 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                 }
 
                 fn __internal_parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> where Self: #crate_name::InputType {
-                    if let ::std::option::Option::Some(#crate_name::Value::Object(mut obj)) = value {
-                        #(#parse_item)*
-                        ::std::result::Result::Err(#crate_name::InputValueError::expected_type(#crate_name::Value::Object(obj)))
-                    } else {
-                        ::std::result::Result::Err(#crate_name::InputValueError::expected_type(value.unwrap_or_default()))
-                    }
+                    let mut __fields = #crate_name::resolver_utils::input_fields(
+                        value,
+                        <Self as #crate_name::InputType>::type_name,
+                        false,
+                    );
+                    #(#parse_item)*
+                    __fields.fail()
                 }
 
-                fn __internal_to_value(&self) -> #crate_name::Value where Self: #crate_name::InputType {
-                    let mut map = #crate_name::indexmap::IndexMap::new();
+                fn __internal_to_value(&self) -> #crate_name::Result<#crate_name::Value> where Self: #crate_name::InputType {
+                    let mut __values = #crate_name::resolver_utils::input_values();
                     match self {
                         #(#put_fields)*
                     }
-                    #crate_name::Value::Object(map)
+                    __values.finish()
                 }
             }
         });
@@ -387,7 +303,7 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                         ::std::borrow::Cow::Borrowed(#gql_typename)
                     }
 
-                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+                    fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                         Self::__internal_create_type_info(registry, #gql_typename)
                     }
 
@@ -395,12 +311,8 @@ pub fn generate(object_args: &args::OneofObject) -> GeneratorResult<TokenStream>
                         Self::__internal_parse(value)
                     }
 
-                    fn to_value(&self) -> #crate_name::Value {
+                    fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
                         self.__internal_to_value()
-                    }
-
-                    fn federation_fields() -> ::std::option::Option<::std::string::String> {
-                        ::std::option::Option::None
                     }
 
                     fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {

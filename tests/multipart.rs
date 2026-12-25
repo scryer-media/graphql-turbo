@@ -3,7 +3,7 @@
 use futures_util::AsyncReadExt;
 use graphql_turbo::{
     BatchRequest, MultipartError, ParseRequestError, Schema, Upload,
-    http::{MultipartOptions, receive_batch_body},
+    http::{MultipartOptions, RequestOptions, receive_batch_body},
     *,
 };
 
@@ -31,7 +31,7 @@ async fn receive(
     receive_batch_body(
         Some("multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW"),
         body.as_bytes(),
-        options,
+        RequestOptions::default().multipart(options),
     )
     .await
 }
@@ -75,7 +75,7 @@ impl Mutation {
 }
 
 async fn answer(body: &str) -> serde_json::Value {
-    let schema = Schema::new(Query, Mutation, EmptySubscription);
+    let schema = Schema::new(Query, Mutation, EmptySubscription).unwrap();
     let request = receive(body, MultipartOptions::default()).await.unwrap();
     serde_json::to_value(schema.execute_batch(request).await).unwrap()
 }
@@ -152,29 +152,103 @@ async fn test_batching() {
 #[tokio::test]
 async fn test_file_limits() {
     let body = body(&[
-        ("operations", None, "{}"),
-        ("map", None, "{}"),
-        ("0", Some(("a", "text/plain")), "12345"),
-        ("1", Some(("b", "text/plain")), "12345"),
+        ("operations", None, r#"{"query":"{a}"}"#),
+        ("map", None, r#"{ "0": [], "1": [] }"#),
+        ("0", Some(("a", "text/plain")), "0123456789abcdef"),
+        ("1", Some(("b", "text/plain")), "0123456789abcdef"),
     ]);
     let options = MultipartOptions::default;
     for options in [
         options().max_num_files(2),
-        options().max_file_size(5),
-        options().max_num_files(2).max_file_size(5),
+        options().max_file_size(16),
+        options().max_num_files(2).max_file_size(16),
     ] {
         assert!(receive(&body, options).await.is_ok());
     }
-    for options in [
-        options().max_num_files(1),
-        options().max_file_size(4),
-        options().max_num_files(0),
-    ] {
+    for max in [0, 1] {
         assert!(matches!(
-            receive(&body, options).await,
-            Err(ParseRequestError::PayloadTooLarge)
+            receive(&body, options().max_num_files(max)).await,
+            Err(ParseRequestError::TooManyFiles(limit)) if limit == max
         ));
     }
+    assert!(matches!(
+        receive(&body, options().max_file_size(15)).await,
+        Err(ParseRequestError::PayloadTooLarge(15))
+    ));
+}
+
+#[test]
+fn test_default_limits() {
+    let options = RequestOptions::default();
+    assert_eq!(options.max_json_size, 16 << 20);
+    let options = options.multipart;
+    assert_eq!(options.max_file_size, Some(256 << 20));
+    assert_eq!(options.max_num_files, Some(64));
+    assert_eq!(options.max_upload_memory, Some(64 << 20));
+
+    let options = options
+        .max_file_size(None)
+        .max_num_files(None)
+        .max_upload_memory(None);
+    assert_eq!(options.max_file_size, None);
+    assert_eq!(options.max_num_files, None);
+    assert_eq!(options.max_upload_memory, None);
+}
+
+#[tokio::test]
+async fn test_default_number_of_files() {
+    let options = MultipartOptions::default;
+    assert!(receive(&list_of_files(64, 64), options()).await.is_ok());
+    let body = list_of_files(65, 65);
+    assert!(matches!(
+        receive(&body, options()).await,
+        Err(ParseRequestError::TooManyFiles(64))
+    ));
+    assert!(receive(&body, options().max_num_files(None)).await.is_ok());
+}
+
+/// Only files that are kept in memory have a limit together.
+#[tokio::test]
+async fn test_upload_memory() {
+    let body = list_of_files(3, 3);
+    let options = MultipartOptions::default;
+    let size = 3 * "file 0".len();
+    assert!(
+        receive(&body, options().max_upload_memory(size))
+            .await
+            .is_ok()
+    );
+    let past = receive(&body, options().max_upload_memory(size - 1)).await;
+    if cfg!(feature = "tempfile") {
+        assert!(past.is_ok());
+        return;
+    }
+    let refusal = http::RequestRefusal::from(past.unwrap_err());
+    let response = refusal.to_response().format(http::ResponseFormat::Json);
+    assert_eq!(response.http_status(), 413);
+    let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+    assert_eq!(
+        json["errors"][0]["extensions"],
+        serde_json::json!({ "code": "PAYLOAD_TOO_LARGE", "limit": size - 1 })
+    );
+}
+
+#[tokio::test]
+async fn test_batch_limits() {
+    const BATCH: &str = r#"[{"query":"{a}"},{"query":"{a}"}]"#;
+    let body = body(&[("operations", None, BATCH), ("map", None, "{}")]);
+    let content_type = "multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW";
+    let receive = |options| receive_batch_body(Some(content_type), body.as_bytes(), options);
+    let options = RequestOptions::default;
+    assert!(receive(options().max_batch_size(2)).await.is_ok());
+    assert!(matches!(
+        receive(options().max_batch_size(1)).await,
+        Err(ParseRequestError::BatchTooLarge(1))
+    ));
+    assert!(matches!(
+        receive(options().allow_batch(false)).await,
+        Err(ParseRequestError::UnsupportedBatch)
+    ));
 }
 
 #[tokio::test]
@@ -183,7 +257,7 @@ async fn test_errors() {
         receive_batch_body(
             Some(content_type),
             &b"--a b\r\nhunter2\r\n\r\n\r\n--a b--"[..],
-            MultipartOptions::default(),
+            RequestOptions::default(),
         )
     };
     let err = receive_as("multipart/form-data").await.unwrap_err();
@@ -206,13 +280,13 @@ async fn test_errors() {
     ));
     assert!(!format!("{err} {err:?}").contains("hunter2"));
 
-    let only = |name| body(&[(name, None, "{}")]);
+    let only = |name, content| body(&[(name, None, content)]);
     assert!(matches!(
-        receive(&only("map"), MultipartOptions::default()).await,
+        receive(&only("map", "{}"), MultipartOptions::default()).await,
         Err(ParseRequestError::MissingOperatorsPart)
     ));
     assert!(matches!(
-        receive(&only("operations"), MultipartOptions::default()).await,
+        receive(&only("operations", SINGLE), MultipartOptions::default()).await,
         Err(ParseRequestError::MissingMapPart)
     ));
     let missing = body(&[
@@ -221,8 +295,138 @@ async fn test_errors() {
     ]);
     assert!(matches!(
         receive(&missing, MultipartOptions::default()).await,
-        Err(ParseRequestError::MissingFiles)
+        Err(ParseRequestError::MissingFile(name)) if name == "0"
     ));
+}
+
+/// Each part has one place in the request, and each place has one part.
+#[tokio::test]
+async fn test_parts_without_a_place() {
+    const OPERATIONS: (&str, Option<(&str, &str)>, &str) = ("operations", None, LIST);
+    const MAP: (&str, Option<(&str, &str)>, &str) = (
+        "map",
+        None,
+        r#"{ "0": ["variables.files.0"], "1": ["variables.files.1"] }"#,
+    );
+    const TWICE: (&str, Option<(&str, &str)>, &str) = (
+        "map",
+        None,
+        r#"{ "0": ["variables.files.0"], "\u0030": ["variables.files.1"] }"#,
+    );
+    let file = |name| (name, Some(("a", "text/plain")), "hunter2");
+    let duplicate = "UPLOAD_DUPLICATE_PART";
+    let unmapped = "UPLOAD_UNMAPPED_FILE";
+    let missing = "UPLOAD_MISSING_FILE";
+    for (parts, code, part) in [
+        (vec![OPERATIONS, OPERATIONS], duplicate, "operations"),
+        (vec![OPERATIONS, MAP, MAP], duplicate, "map"),
+        (vec![OPERATIONS, TWICE], duplicate, "0"),
+        (vec![OPERATIONS, MAP, file("0"), file("0")], duplicate, "0"),
+        (vec![file("0"), file("0"), OPERATIONS, MAP], duplicate, "0"),
+        (vec![file("0"), OPERATIONS, MAP, file("0")], duplicate, "0"),
+        (vec![OPERATIONS, MAP, file("2")], unmapped, "2"),
+        (vec![file("2"), OPERATIONS, MAP], unmapped, "2"),
+        (vec![OPERATIONS, MAP, file("1")], missing, "0"),
+        (vec![OPERATIONS, MAP, file("0")], missing, "1"),
+        // What is no file has no place either.
+        (
+            vec![OPERATIONS, MAP, file("0"), ("1", None, "a")],
+            missing,
+            "1",
+        ),
+    ] {
+        let err = receive(&body(&parts), MultipartOptions::default())
+            .await
+            .unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("hunter2"));
+        let response = err.to_response(http::ResponseFormat::Json);
+        assert_eq!(response.http_status(), 400);
+        let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+        assert_eq!(
+            json["errors"][0]["extensions"],
+            serde_json::json!({ "code": code, "part": part }),
+            "{parts:?}"
+        );
+    }
+
+    let nameless = body(&[OPERATIONS, MAP, file("0")]).replace("name=\"0\"; ", "");
+    let err = receive(&nameless, MultipartOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ParseRequestError::InvalidMultipart(MultipartError::UnmappedFile(None))
+    ));
+
+    // The order does not matter, and neither does a field that is no file.
+    let body = body(&[
+        file("1"),
+        ("extra", None, "a"),
+        MAP,
+        ("extra", None, "b"),
+        file("0"),
+        OPERATIONS,
+    ]);
+    assert!(receive(&body, MultipartOptions::default()).await.is_ok());
+}
+
+#[tokio::test]
+async fn test_encoded_file() {
+    let file = [
+        ("operations", None, SINGLE),
+        ("map", None, r#"{ "0": ["variables.file"] }"#),
+        ("0", Some(("a", "text/plain")), "aGVsbG8="),
+    ];
+    let body = body(&file).replace(
+        "Content-Type: text/plain",
+        "Content-Type: text/plain\r\nContent-Transfer-Encoding: base64",
+    );
+    let err = receive(&body, MultipartOptions::default())
+        .await
+        .unwrap_err();
+    let refusal = http::RequestRefusal::from(err);
+    let response = refusal.to_response().format(http::ResponseFormat::Json);
+    assert_eq!(response.http_status(), 400);
+    let json: serde_json::Value = serde_json::from_slice(&response.to_json()).unwrap();
+    assert_eq!(
+        json["errors"][0]["extensions"],
+        serde_json::json!({ "code": "UPLOAD_ENCODING_NOT_SUPPORTED", "part": "0" })
+    );
+}
+
+/// The parts that are JSON have a limit of their own, which a file does not have.
+#[tokio::test]
+async fn test_json_limit() {
+    let map = r#"{ "0": ["variables.file"] }"#;
+    let file = "x".repeat(4096);
+    let body = body(&[
+        ("operations", None, SINGLE),
+        ("map", None, map),
+        ("0", Some(("a", "text/plain")), &file),
+    ]);
+    let larger = SINGLE.len().max(map.len());
+    for (max, fits) in [(larger, true), (larger - 1, false)] {
+        let result = receive_batch_body(
+            Some("multipart/form-data; boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW"),
+            body.as_bytes(),
+            RequestOptions::default().max_json_size(max),
+        )
+        .await;
+        match result {
+            Ok(_) => assert!(fits),
+            Err(ParseRequestError::PayloadTooLarge(limit)) => assert!(!fits && limit == max),
+            Err(err) => panic!("{err}"),
+        }
+
+        let json = format!("{:<larger$}", r#"{"query":"{ value }"}"#);
+        let result = receive_batch_body(
+            Some("application/json"),
+            json.as_bytes(),
+            RequestOptions::default().max_json_size(max),
+        )
+        .await;
+        assert_eq!(result.is_ok(), fits);
+    }
 }
 
 /// A list of files, each path of which is in the entry that `entry` says.
@@ -260,7 +464,8 @@ async fn test_open_files() {
     for files in [1, 2000] {
         let body = list_of_files(2000, files);
         let before = open();
-        let request = receive(&body, MultipartOptions::default()).await.unwrap();
+        let options = MultipartOptions::default().max_num_files(None);
+        let request = receive(&body, options).await.unwrap();
         let after = open();
         assert!(after < before + 50, "{files} files: {before} and {after}");
         drop(request);
@@ -296,13 +501,13 @@ async fn test_map_limits() {
     limit(options().max_num_map_entries(3), None).await;
     limit(
         options().max_num_map_entries(2),
-        Some(MultipartError::TooManyMapEntries),
+        Some(MultipartError::TooManyMapEntries(2)),
     )
     .await;
     limit(options().max_num_map_paths(2), None).await;
     limit(
         options().max_num_map_paths(1),
-        Some(MultipartError::TooManyMapPaths),
+        Some(MultipartError::TooManyMapPaths(1)),
     )
     .await;
 

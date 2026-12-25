@@ -1,8 +1,6 @@
 //! Extensions for schema
 
 mod analyzer;
-#[cfg(feature = "apollo_persisted_queries")]
-pub mod apollo_persisted_queries;
 #[cfg(feature = "apollo_tracing")]
 mod apollo_tracing;
 #[cfg(feature = "log")]
@@ -34,9 +32,11 @@ pub use self::logger::Logger;
 #[cfg(feature = "tracing")]
 pub use self::tracing::Tracing;
 use crate::{
-    Data, DataContext, Error, QueryPathNode, Request, Response, Result, SDLExportOptions,
-    SchemaEnv, ServerError, ServerResult, ValidationResult, Value, Variables,
+    Data, DataContext, Error, ErrorCode, QueryPathNode, Request, Response, Result,
+    SDLExportOptions, SchemaEnv, ServerError, ServerResult, SharedData, ValidationResult, Value,
+    Variables,
     parser::types::{ExecutableDocument, Field},
+    persisted_queries::PersistedQueryEvent,
 };
 
 /// Context for extension
@@ -107,10 +107,10 @@ impl<'a> ExtensionContext<'a> {
     /// Returns a `Error` if the specified type data does not exist.
     pub fn data<D: Any + Send + Sync>(&self) -> Result<&'a D> {
         self.data_opt::<D>().ok_or_else(|| {
-            Error::new(format!(
-                "Data `{}` does not exist.",
-                std::any::type_name::<D>()
-            ))
+            Error::coded(
+                ErrorCode::InternalServerError,
+                format!("Data `{}` does not exist.", std::any::type_name::<D>()),
+            )
         })
     }
 
@@ -547,6 +547,12 @@ pub trait Extension: Sync + Send + 'static {
         next.run(ctx, request).into_boxed()
     }
 
+    /// Called when a request asked for a persisted query, or was refused as only
+    /// persisted ones run. This is for counting: it changes nothing.
+    fn persisted_query(&self, ctx: &ExtensionContext<'_>, event: PersistedQueryEvent) {
+        let _ = (ctx, event);
+    }
+
     /// Called at parse query.
     fn parse_query<'a>(
         &'a self,
@@ -611,8 +617,8 @@ pub struct Extensions {
     /// skip the per-field hooks, which would only pass each one straight through.
     pass_through_resolve: AtomicU64,
     schema_env: SchemaEnv,
-    session_data: Arc<Data>,
-    query_data: Option<Arc<Data>>,
+    session_data: SharedData,
+    query_data: Option<SharedData>,
 }
 
 impl Clone for Extensions {
@@ -633,7 +639,7 @@ impl Extensions {
     pub(crate) fn new(
         extensions: impl IntoIterator<Item = Arc<dyn Extension>>,
         schema_env: SchemaEnv,
-        session_data: Arc<Data>,
+        session_data: SharedData,
     ) -> Self {
         Extensions {
             extensions: extensions.into_iter().collect(),
@@ -645,7 +651,7 @@ impl Extensions {
     }
 
     #[inline]
-    pub(crate) fn attach_query_data(&mut self, data: Arc<Data>) {
+    pub(crate) fn attach_query_data(&mut self, data: SharedData) {
         self.query_data = Some(data);
     }
 
@@ -671,7 +677,21 @@ impl Extensions {
         }
     }
 
-    pub async fn request(&self, request_fut: RequestFut<'_>) -> Response {
+    /// What the request has under this type, or else its session.
+    pub(crate) fn data(&self, id: &TypeId) -> Option<&Box<dyn Any + Send + Sync>> {
+        let query_data = self.query_data.as_deref();
+        query_data
+            .and_then(|data| data.get(id))
+            .or_else(|| self.session_data.get(id))
+    }
+
+    /// Whether there is nothing to call. Each of the futures below takes memory for
+    /// its hook, also in the one that awaits it, so they are only for when there is.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.extensions.is_empty()
+    }
+
+    pub(crate) async fn request(&self, request_fut: RequestFut<'_>) -> Response {
         let next = NextRequest {
             chain: &self.extensions,
             request_fut,
@@ -686,35 +706,57 @@ impl Extensions {
         next.run(&self.create_context(), stream)
     }
 
-    pub async fn prepare_request(&self, request: Request) -> ServerResult<Request> {
-        let next = NextPrepareRequest {
-            chain: &self.extensions,
-        };
-        next.run(&self.create_context(), request).await
+    pub(crate) fn persisted_query(&self, event: PersistedQueryEvent) {
+        let ctx = self.create_context();
+        for extension in &self.extensions {
+            extension.persisted_query(&ctx, event);
+        }
     }
 
-    pub async fn parse_query(
-        &self,
-        query: &str,
-        variables: &Variables,
-        parse_query_fut: ParseFut<'_>,
-    ) -> ServerResult<Arc<ExecutableDocument>> {
-        let next = NextParseQuery {
-            chain: &self.extensions,
-            parse_query_fut,
-        };
-        next.run(&self.create_context(), query, variables).await
+    pub(crate) fn prepare_request<'a>(
+        &'a self,
+        request: &'a mut Request,
+    ) -> BoxFuture<'a, ServerResult<()>> {
+        Box::pin(async move {
+            let next = NextPrepareRequest {
+                chain: &self.extensions,
+            };
+            let taken = std::mem::replace(request, Request::new(String::new()));
+            *request = next.run(&self.create_context(), taken).await?;
+            Ok(())
+        })
     }
 
-    pub async fn validation(
-        &self,
-        validation_fut: ValidationFut<'_>,
-    ) -> Result<ValidationResult, Vec<ServerError>> {
-        let next = NextValidation {
-            chain: &self.extensions,
-            validation_fut,
-        };
-        next.run(&self.create_context()).await
+    pub(crate) fn parse_query<'a>(
+        &'a self,
+        query: &'a str,
+        variables: &'a Variables,
+        parse: impl FnOnce() -> ServerResult<Arc<ExecutableDocument>> + Send + 'a,
+    ) -> BoxFuture<'a, ServerResult<Arc<ExecutableDocument>>> {
+        Box::pin(async move {
+            let parse_query_fut = async move { parse() };
+            futures_util::pin_mut!(parse_query_fut);
+            let next = NextParseQuery {
+                chain: &self.extensions,
+                parse_query_fut: &mut parse_query_fut,
+            };
+            next.run(&self.create_context(), query, variables).await
+        })
+    }
+
+    pub(crate) fn validation<'a>(
+        &'a self,
+        validate: impl FnOnce() -> Result<ValidationResult, Vec<ServerError>> + Send + 'a,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        Box::pin(async move {
+            let validation_fut = async move { validate() };
+            futures_util::pin_mut!(validation_fut);
+            let next = NextValidation {
+                chain: &self.extensions,
+                validation_fut: &mut validation_fut,
+            };
+            next.run(&self.create_context()).await
+        })
     }
 
     pub fn execute<'a, F, T>(
@@ -726,6 +768,9 @@ impl Extensions {
         F: FnOnce(Option<Data>) -> T + Send + 'a,
         T: Future<Output = Response> + Send + 'a,
     {
+        if self.extensions.is_empty() {
+            return Box::pin(execute_fut_factory(None));
+        }
         self.execute_boxed(
             operation_name,
             Box::new(ExecuteFn(execute_fut_factory, PhantomData)),

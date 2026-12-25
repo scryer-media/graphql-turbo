@@ -16,8 +16,12 @@ mod deserializer;
 #[allow(unsafe_code)]
 mod escape;
 mod extensions;
+pub mod hash;
 #[cfg(feature = "json")]
 pub mod json;
+mod key;
+#[cfg(feature = "json")]
+mod leaf;
 mod macros;
 mod number;
 #[cfg(feature = "json")]
@@ -38,13 +42,15 @@ use std::{
 use bytes::Bytes;
 pub use deserializer::{DeserializerError, from_value};
 pub use extensions::Extensions;
+use hash::IndexMap;
 #[doc(hidden)]
 pub use indexmap;
-use indexmap::IndexMap;
+#[doc(hidden)]
+pub use key::Key;
 pub use number::{Number, ParseNumberError};
 #[cfg(feature = "json")]
 #[doc(hidden)]
-pub use rendered::{EntityMark, Mark};
+pub use rendered::Mark;
 #[cfg(feature = "json")]
 pub use rendered::{JsonPieces, JsonWriter, Rendered};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -135,9 +141,22 @@ impl PartialEq<Name> for &'_ str {
 
 impl<'de> Deserialize<'de> for Name {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self(
-            String::deserialize(deserializer)?.into_boxed_str().into(),
-        ))
+        struct NameVisitor;
+
+        impl serde::de::Visitor<'_> for NameVisitor {
+            type Value = Name;
+
+            fn expecting(&self, f: &mut Formatter) -> fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E>(self, name: &str) -> Result<Name, E> {
+                Ok(Name::new(name))
+            }
+        }
+
+        // A name is copied where it stays, also when the format has it at hand.
+        deserializer.deserialize_str(NameVisitor)
     }
 }
 
@@ -488,7 +507,7 @@ fn write_quoted(s: &str, f: &mut Formatter<'_>) -> fmt::Result {
             '\t' => f.write_str("\\t"),
             '"' => f.write_str("\\\""),
             '\\' => f.write_str("\\\\"),
-            c if c.is_control() => write!(f, "\\u{:04}", c as u32),
+            c if c.is_control() => write!(f, "\\u{:04x}", c as u32),
             c => f.write_char(c),
         }?
     }

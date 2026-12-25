@@ -60,7 +60,7 @@ impl Query {
 }
 
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-let schema = Schema::new(Query{ value1: MyEnum::A, value2: MyEnum::B }, EmptyMutation, EmptySubscription);
+let schema = Schema::new(Query{ value1: MyEnum::A, value2: MyEnum::B }, EmptyMutation, EmptySubscription).unwrap();
 let res = schema.execute("{ value1 value2 }").await.into_result().unwrap().data;
 assert_eq!(res, value!({ "value1": "A", "value2": "b" }));
 # });

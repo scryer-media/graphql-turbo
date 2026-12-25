@@ -29,7 +29,7 @@ use crate::{InputType, InputValueResult, Value, registry};
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 /// let query = r#"
 ///     {
 ///         v1:value1(input: 99)
@@ -205,13 +205,13 @@ impl<T: InputType> InputType for MaybeUndefined<T> {
         T::type_name()
     }
 
-    fn qualified_type_name() -> String {
-        T::type_name().to_string()
+    fn qualified_type_name() -> registry::Text {
+        T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         T::create_type_info(registry);
-        T::type_name().to_string()
+        T::type_name()
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
@@ -225,10 +225,10 @@ impl<T: InputType> InputType for MaybeUndefined<T> {
         }
     }
 
-    fn to_value(&self) -> Value {
+    fn to_value(&self) -> crate::Result<Value> {
         match self {
             MaybeUndefined::Value(value) => value.to_value(),
-            _ => Value::Null,
+            _ => Ok(Value::Null),
         }
     }
 

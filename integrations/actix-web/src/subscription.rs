@@ -9,8 +9,8 @@ use futures_util::{StreamExt, stream::LocalBoxStream};
 use graphql_turbo::{
     Data, Executor, Result, Value,
     http::{
-        DefaultOnConnInitType, DefaultOnPingType, WebSocket, WebSocketProtocols, WsMessage,
-        default_on_connection_init, default_on_ping,
+        DEFAULT_CONNECTION_INIT_TIMEOUT, DefaultOnConnInitType, DefaultOnPingType, WebSocket,
+        WebSocketProtocols, WsMessage, default_on_connection_init, default_on_ping,
     },
     runtime::TokioTimer,
 };
@@ -36,6 +36,7 @@ pub struct GraphQLSubscription<E, OnInit, OnPing> {
     on_connection_init: OnInit,
     on_ping: OnPing,
     keepalive_timeout: Option<Duration>,
+    connection_init_timeout: Option<Duration>,
 }
 
 impl<E> GraphQLSubscription<E, DefaultOnConnInitType, DefaultOnPingType> {
@@ -47,6 +48,7 @@ impl<E> GraphQLSubscription<E, DefaultOnConnInitType, DefaultOnPingType> {
             on_connection_init: default_on_connection_init,
             on_ping: default_on_ping,
             keepalive_timeout: None,
+            connection_init_timeout: Some(DEFAULT_CONNECTION_INIT_TIMEOUT),
         }
     }
 }
@@ -84,6 +86,7 @@ where
             on_connection_init: callback,
             on_ping: self.on_ping,
             keepalive_timeout: self.keepalive_timeout,
+            connection_init_timeout: self.connection_init_timeout,
         }
     }
 
@@ -107,15 +110,27 @@ where
             on_connection_init: self.on_connection_init,
             on_ping: callback,
             keepalive_timeout: self.keepalive_timeout,
+            connection_init_timeout: self.connection_init_timeout,
         }
     }
 
-    /// Sets a timeout for receiving an acknowledgement of the keep-alive ping.
+    /// Sets how long a client can take to initialise the connection before it is
+    /// closed. The default is [`DEFAULT_CONNECTION_INIT_TIMEOUT`], and `None`
+    /// waits without an end.
+    #[must_use]
+    pub fn connection_init_timeout(self, timeout: impl Into<Option<Duration>>) -> Self {
+        Self {
+            connection_init_timeout: timeout.into(),
+            ..self
+        }
+    }
+
+    /// Sets how a connection that is no longer used is noticed.
     ///
-    /// If the ping is not acknowledged within the timeout, the connection will
-    /// be closed.
-    ///
-    /// NOTE: Only used for the `graphql-ws` protocol.
+    /// With the `graphql-transport-ws` protocol the connection is closed if no
+    /// message of the client comes in this time. With the older `graphql-ws`
+    /// protocol the server sends a keep-alive message after it accepted the
+    /// connection, and then each time this time has passed.
     #[must_use]
     pub fn keepalive_timeout(self, timeout: impl Into<Option<Duration>>) -> Self {
         Self {
@@ -132,7 +147,8 @@ where
             .connection_data(self.data)
             .on_connection_init(self.on_connection_init)
             .on_ping(self.on_ping)
-            .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout);
+            .keepalive_timeout(TokioTimer::default(), self.keepalive_timeout)
+            .connection_init_timeout(TokioTimer::default(), self.connection_init_timeout);
         serve(request, stream, protocol, tx, Box::pin(responses))
     }
 }

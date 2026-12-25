@@ -35,7 +35,7 @@ pub async fn test_error_extensions() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         serde_json::to_value(&schema.execute("{ extendErr }").await).unwrap(),
@@ -115,7 +115,7 @@ pub async fn test_failure() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let err = schema
         .execute("{ failure }")
         .await
@@ -140,13 +140,8 @@ pub async fn test_failure() {
         .remove(0);
     assert_eq!(err.source::<MyError>().unwrap(), &MyError::Error1);
     assert_eq!(
-        err.extensions,
-        Some({
-            let mut values = ErrorExtensionValues::default();
-            values.set("a", 1);
-            values.set("b", 2);
-            values
-        })
+        *err.extensions(),
+        ErrorExtensionValues::from_iter([("a", 1), ("b", 2)])
     );
 
     let err = schema
@@ -157,13 +152,8 @@ pub async fn test_failure() {
         .remove(0);
     assert_eq!(err.source::<MyError>().unwrap(), &MyError::Error2);
     assert_eq!(
-        err.extensions,
-        Some({
-            let mut values = ErrorExtensionValues::default();
-            values.set("a", 1);
-            values.set("b", 2);
-            values
-        })
+        *err.extensions(),
+        ErrorExtensionValues::from_iter([("a", 1), ("b", 2)])
     );
 }
 
@@ -183,4 +173,47 @@ pub async fn test_failure2() {
             Err(MyError::Error1)
         }
     }
+}
+
+/// Both are in what every resolver returns, so they are moved a lot, also when
+/// nothing is wrong.
+#[test]
+fn errors_are_small() {
+    assert!(size_of::<Error>() <= 40);
+    assert!(size_of::<ServerError>() <= 40);
+}
+
+#[test]
+fn an_error_keeps_what_it_is_given() {
+    let pos = Pos { line: 3, column: 7 };
+    let plain = Error::new("no");
+    assert!(plain.extensions().is_empty());
+    assert_eq!(plain.source::<u8>(), None);
+    let plain = plain.into_server_error(pos);
+    assert_eq!(plain.locations(), [pos]);
+    assert!(plain.path().is_empty());
+    assert!(plain.extensions().is_empty());
+
+    let err = Error::new("no")
+        .with_code(ErrorCode::BadUserInput)
+        .with_source(5_u8)
+        .with_extensions(ErrorExtensionValues::from_iter([("a", 1)]));
+    assert_eq!(err.source::<u8>(), Some(&5));
+    assert_eq!(err.source::<u16>(), None);
+    let err = err
+        .into_server_error(pos)
+        .with_path(vec![PathSegment::Index(2)])
+        .with_extension("b", true);
+    assert_eq!(err.code, Some(ErrorCode::BadUserInput));
+    assert_eq!(err.source::<u8>(), Some(&5));
+    assert_eq!(err.locations(), [pos]);
+    assert_eq!(err.path(), [PathSegment::Index(2)]);
+    assert_eq!(err.extensions().get("a"), Some(&value!(1)));
+    assert_eq!(err.extensions().get("b"), Some(&value!(true)));
+
+    let err = err
+        .with_locations(Vec::new())
+        .with_path(Vec::new())
+        .with_extensions(ErrorExtensionValues::default());
+    assert_eq!(err, ServerError::coded(ErrorCode::BadUserInput, "no", None));
 }

@@ -18,9 +18,11 @@ use json::Json;
 use profile::{Activity, Macro, Pass, Stage};
 
 const USAGE: &str = "\
-cargo xtask compile-bench [--runs <n>] [--keep] [--json <file>]
+cargo xtask compile-bench [--server] [--runs <n>] [--keep] [--json <file>]
     Builds benches/compile-schema and everything it depends on from nothing, in
     the debug profile, and prints what that cost.
+    --server       also builds an HTTP and WebSocket server for the schema. The
+                   numbers cannot be compared with those of a run without it
     --runs <n>     builds n times and prints the best of each measure
     --keep         leaves the build in target/compile-bench
     --json <file>  also writes the measures to a file, for `compare`
@@ -28,13 +30,13 @@ cargo xtask compile-bench [--runs <n>] [--keep] [--json <file>]
 cargo xtask compile-bench compare <before.json> <after.json>
     Prints how two runs differ.
 
-cargo xtask compile-bench passes [--top <n>] [--json <file>]
+cargo xtask compile-bench passes [--server] [--top <n>] [--json <file>]
     Prints what rustc does with its time when it builds the consumer: how long
     each stage takes, the 25 longest activities, the passes as rustc times them,
     and how much each macro expands to. The times include what profiling costs.
     The build stays in target/compile-ir.
 
-cargo xtask compile-bench ir-report [--top <n>]
+cargo xtask compile-bench ir-report [--server] [--top <n>]
     Prints what the LLVM IR of the consumer is made of: how many lines come from
     each function of the source, over all of its copies, and how many of those
     there are. The first 40 are printed of the consumer, of this library and of
@@ -142,6 +144,29 @@ const MEASURES: &[Measure] = &[
     MACRO_BYTES,
 ];
 
+/// What is built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Consumer {
+    /// A schema, and what executes a request.
+    Schema,
+    /// The same, behind an HTTP and WebSocket server.
+    Server,
+}
+
+impl Consumer {
+    /// What Cargo is told to build it.
+    fn features(self) -> &'static [&'static str] {
+        match self {
+            Self::Schema => &[],
+            Self::Server => &["--features", "server"],
+        }
+    }
+
+    fn builds(self, file: &str) -> bool {
+        self == Self::Server || file != schema::SERVER
+    }
+}
+
 /// What two runs have to share for their numbers to be comparable.
 const CONDITIONS: &[&str] = &["rustc", "host", "schema"];
 
@@ -173,13 +198,15 @@ pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["generate"] => generate(),
-        ["ir-report"] => ir_report(40),
-        ["ir-report", "--top", top] => match top.parse() {
-            Ok(top) => ir_report(top),
-            Err(_) => Err(format!("'{top}' is not a number")),
+        ["ir-report", ref rest @ ..] => match report_options(rest, 40) {
+            Some(options) if options.json.is_none() => ir_report(&options),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
         },
-        ["passes", ref rest @ ..] => match pass_options(rest) {
-            Some((top, json)) => passes(top, json.as_deref()),
+        ["passes", ref rest @ ..] => match report_options(rest, 25) {
+            Some(options) => passes(&options),
             None => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
@@ -205,6 +232,7 @@ pub fn compile_bench(args: impl Iterator<Item = String>) -> ExitCode {
 
 #[derive(Debug, PartialEq)]
 struct Options {
+    consumer: Consumer,
     runs: u32,
     keep: bool,
     json: Option<PathBuf>,
@@ -212,6 +240,7 @@ struct Options {
 
 fn options(args: &[&str]) -> Option<Options> {
     let mut options = Options {
+        consumer: Consumer::Schema,
         runs: 1,
         keep: false,
         json: None,
@@ -219,6 +248,7 @@ fn options(args: &[&str]) -> Option<Options> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match *arg {
+            "--server" => options.consumer = Consumer::Server,
             "--runs" => options.runs = args.next()?.parse().ok().filter(|runs| *runs > 0)?,
             "--keep" => options.keep = true,
             "--json" => options.json = Some(PathBuf::from(args.next()?)),
@@ -228,17 +258,30 @@ fn options(args: &[&str]) -> Option<Options> {
     Some(options)
 }
 
-fn pass_options(args: &[&str]) -> Option<(usize, Option<PathBuf>)> {
-    let (mut top, mut json) = (25, None);
+/// What `passes` and `ir-report` are asked for.
+#[derive(Debug, PartialEq)]
+struct ReportOptions {
+    consumer: Consumer,
+    top: usize,
+    json: Option<PathBuf>,
+}
+
+fn report_options(args: &[&str], top: usize) -> Option<ReportOptions> {
+    let mut options = ReportOptions {
+        consumer: Consumer::Schema,
+        top,
+        json: None,
+    };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match *arg {
-            "--top" => top = args.next()?.parse().ok()?,
-            "--json" => json = Some(PathBuf::from(args.next()?)),
+            "--server" => options.consumer = Consumer::Server,
+            "--top" => options.top = args.next()?.parse().ok()?,
+            "--json" => options.json = Some(PathBuf::from(args.next()?)),
             _ => return None,
         }
     }
-    Some((top, json))
+    Some(options)
 }
 
 /// Whether the consumer compiles, for `cargo xtask ci`.
@@ -248,7 +291,8 @@ pub fn check() -> bool {
         let mut check = cargo("check", &manifest);
         check
             .args(["--locked", "--target-dir"])
-            .arg(root.join(IR_SCRATCH));
+            .arg(root.join(IR_SCRATCH))
+            .args(Consumer::Server.features());
         run(check)
     });
     if let Err(problem) = &result {
@@ -277,8 +321,8 @@ fn generate() -> Step {
 fn bench(options: &Options) -> Step {
     let root = root();
     let scratch = root.join(SCRATCH);
-    let conditions = conditions()?;
-    let result = measure(&root, &scratch, options.runs);
+    let conditions = conditions(options.consumer)?;
+    let result = measure(options.consumer, &root, &scratch, options.runs);
     if options.keep {
         println!("compile-bench: the build is in {SCRATCH}");
     } else {
@@ -305,10 +349,10 @@ fn bench(options: &Options) -> Step {
     Ok(())
 }
 
-fn passes(top: usize, json: Option<&Path>) -> Step {
+fn passes(options: &ReportOptions) -> Step {
     let root = root();
-    let conditions = conditions()?;
-    let profile = profile(&lock(&root)?, &root.join(IR_SCRATCH))?;
+    let conditions = conditions(options.consumer)?;
+    let profile = profile(options.consumer, &lock(&root)?, &root.join(IR_SCRATCH))?;
     let values = profile.values();
     let of = |name: &str| values.iter().find(|((known, ..), _)| *known == name);
     let all: f64 = profile.activities.iter().map(|one| one.seconds).sum();
@@ -334,7 +378,7 @@ fn passes(top: usize, json: Option<&Path>) -> Step {
     println!("{:<28} {all:>7.2} s", "all threads, summed");
 
     println!("\n{:>9} {:>7} {:>8}  activity", "time", "share", "count");
-    for one in profile.activities.iter().take(top) {
+    for one in profile.activities.iter().take(options.top) {
         println!(
             "{:>7.2} s {:>6.1}% {:>8}  {}",
             one.seconds,
@@ -363,17 +407,17 @@ fn passes(top: usize, json: Option<&Path>) -> Step {
             one.name
         );
     }
-    if let Some(path) = json {
+    if let Some(path) = &options.json {
         fs::write(path, to_json(&conditions, &values, &profile.parts()))
             .map_err(|error| at(path, error))?;
     }
     Ok(())
 }
 
-fn ir_report(top: usize) -> Step {
+fn ir_report(options: &ReportOptions) -> Step {
     let root = root();
     let manifest = lock(&root)?;
-    let file = emit_ir(&manifest, &root.join(IR_SCRATCH))?;
+    let file = emit_ir(options.consumer, &manifest, &root.join(IR_SCRATCH))?;
     let (lines, functions) = count_ir(&file)?;
     let text = BufReader::new(File::open(&file).map_err(|error| at(&file, error))?);
     let groups =
@@ -408,7 +452,7 @@ fn ir_report(top: usize) -> Step {
             "share",
             "copies"
         );
-        for group in groups.iter().take(top) {
+        for group in groups.iter().take(options.top) {
             println!(
                 "{:>9} {:>5.1}% {:>7}  {}",
                 group.lines,
@@ -433,7 +477,7 @@ fn lock(root: &Path) -> Step<PathBuf> {
     Ok(manifest)
 }
 
-fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<(Values, Profile)> {
+fn measure(consumer: Consumer, root: &Path, scratch: &Path, runs: u32) -> Step<(Values, Profile)> {
     let manifest = lock(root)?;
     let mut best: Values = Vec::new();
     for _ in 0..runs {
@@ -441,7 +485,8 @@ fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<(Values, Profile)> {
         let mut build = cargo("build", &manifest);
         build
             .args(["--locked", "--timings", "--target-dir"])
-            .arg(scratch);
+            .arg(scratch)
+            .args(consumer.features());
         run(build)?;
         let timings = scratch.join("cargo-timings/cargo-timing.html");
         let timings = fs::read_to_string(&timings).map_err(|error| at(&timings, error))?;
@@ -458,11 +503,11 @@ fn measure(root: &Path, scratch: &Path, runs: u32) -> Step<(Values, Profile)> {
         }
     }
 
-    let (lines, functions) = count_ir(&emit_ir(&manifest, scratch)?)?;
+    let (lines, functions) = count_ir(&emit_ir(consumer, &manifest, scratch)?)?;
     best.push((IR_LINES, lines));
     best.push((IR_FUNCTIONS, functions));
 
-    let profile = profile(&manifest, scratch)?;
+    let profile = profile(consumer, &manifest, scratch)?;
     best.extend(profile.values());
 
     best.sort_by_key(|(measure, _)| measures().position(|known| known == *measure));
@@ -513,7 +558,7 @@ impl Profile {
 
 /// Builds the consumer once more, with rustc profiling itself. The options for
 /// that are unstable, and `rustc_wrapper` has this toolchain accept them.
-fn profile(manifest: &Path, scratch: &Path) -> Step<Profile> {
+fn profile(consumer: Consumer, manifest: &Path, scratch: &Path) -> Step<Profile> {
     clean_consumer(manifest, scratch)?;
     let dir = scratch.join("profile");
     clear(&dir)?;
@@ -524,6 +569,7 @@ fn profile(manifest: &Path, scratch: &Path) -> Step<Profile> {
     build
         .args(["--locked", "--lib", "--target-dir"])
         .arg(scratch)
+        .args(consumer.features())
         .args(["--", "-Ztime-passes", "-Ztime-passes-format=json"])
         .arg("-Zmacro-stats")
         .arg(format!("-Zself-profile={}", dir.display()))
@@ -589,7 +635,7 @@ fn clean_consumer(manifest: &Path, scratch: &Path) -> Step {
 
 /// Builds the consumer once more, for its LLVM IR. One codegen unit makes one
 /// file, and the IR is taken as rustc hands it to LLVM.
-fn emit_ir(manifest: &Path, scratch: &Path) -> Step<PathBuf> {
+fn emit_ir(consumer: Consumer, manifest: &Path, scratch: &Path) -> Step<PathBuf> {
     clean_consumer(manifest, scratch)?;
     let mut stale = Vec::new();
     if scratch.exists() {
@@ -602,6 +648,7 @@ fn emit_ir(manifest: &Path, scratch: &Path) -> Step<PathBuf> {
     let mut emit = cargo("rustc", manifest);
     emit.args(["--locked", "--lib", "--target-dir"])
         .arg(scratch)
+        .args(consumer.features())
         .args(["--", "--emit=llvm-ir", "-Ccodegen-units=1"])
         .arg("-Cno-prepopulate-passes");
     run(emit)?;
@@ -736,7 +783,7 @@ fn clear(scratch: &Path) -> Step {
     }
 }
 
-fn conditions() -> Step<Vec<(&'static str, String)>> {
+fn conditions(consumer: Consumer) -> Step<Vec<(&'static str, String)>> {
     let output = Command::new("rustc")
         .arg("-vV")
         .output()
@@ -749,7 +796,11 @@ fn conditions() -> Step<Vec<(&'static str, String)>> {
             .unwrap_or("unknown")
             .to_owned()
     };
-    let bytes: usize = schema::files().iter().map(|(_, text)| text.len()).sum();
+    let bytes: usize = schema::files()
+        .iter()
+        .filter(|(file, _)| consumer.builds(file))
+        .map(|(_, text)| text.len())
+        .sum();
     Ok(vec![
         ("rustc", field("release: ")),
         ("host", field("host: ")),
@@ -934,8 +985,9 @@ const CONCURRENCY_DATA = [];
     #[test]
     fn options_are_read() {
         assert_eq!(
-            options(&["--runs", "3", "--keep", "--json", "a.json"]),
+            options(&["--server", "--runs", "3", "--keep", "--json", "a.json"]),
             Some(Options {
+                consumer: Consumer::Server,
                 runs: 3,
                 keep: true,
                 json: Some("a.json".into())
@@ -943,6 +995,17 @@ const CONCURRENCY_DATA = [];
         );
         for wrong in [&["--runs"][..], &["--runs", "0"], &["--json"], &["other"]] {
             assert_eq!(options(wrong), None, "{wrong:?}");
+        }
+        assert_eq!(
+            report_options(&["--top", "3"], 40),
+            Some(ReportOptions {
+                consumer: Consumer::Schema,
+                top: 3,
+                json: None
+            })
+        );
+        for wrong in [&["--top"][..], &["--top", "many"], &["--runs", "2"]] {
+            assert_eq!(report_options(wrong, 40), None, "{wrong:?}");
         }
     }
 

@@ -110,7 +110,7 @@ let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
         TokioSpawner::current(),
         TokioTimer::default(),
     ))
-    .finish();
+    .finish().unwrap();
 ```
 
 最终只需要两个查询语句，就查询出了我们想要的结果！

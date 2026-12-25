@@ -14,21 +14,21 @@ use crate::{InputType, InputValueError, Value, error::InputErrorParts, registry:
 // that use it. What does not depend on the item is here, so it has none.
 
 #[inline(never)]
-fn list_type_name(item: fn() -> String) -> Cow<'static, str> {
+fn list_type_name(item: fn() -> crate::registry::Text) -> Cow<'static, str> {
     Cow::Owned(format!("[{}]", item()))
 }
 
 #[inline(never)]
-fn list_qualified_type_name(item: fn() -> String) -> String {
-    format!("[{}]!", item())
+fn list_qualified_type_name(item: fn() -> crate::registry::Text) -> crate::registry::Text {
+    crate::registry::Text::Owned(format!("[{}]!", item()))
 }
 
 #[inline(never)]
 fn list_type_info(
     registry: &mut Registry,
-    create_item: fn(&mut Registry) -> String,
-    item: fn() -> String,
-) -> String {
+    create_item: fn(&mut Registry) -> crate::registry::Text,
+    item: fn() -> crate::registry::Text,
+) -> crate::registry::Text {
     create_item(registry);
     list_qualified_type_name(item)
 }
@@ -50,6 +50,14 @@ fn parse_list<T: InputType, L: InputType>(
         Ok(()) => Ok(()),
         Err(parts) => Err(InputValueError::from_parts(parts)),
     }
+}
+
+/// A list as a value, unless there is none for one of its items.
+fn list_value<'a, T: InputType + 'a>(
+    items: impl IntoIterator<Item = &'a T>,
+) -> crate::Result<Value> {
+    let items: crate::Result<_> = items.into_iter().map(InputType::to_value).collect();
+    items.map(Value::List)
 }
 
 #[inline(never)]

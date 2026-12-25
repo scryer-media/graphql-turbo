@@ -31,7 +31,8 @@ pub async fn test_serialize_uuid() {
         },
         EmptyMutation,
         EmptySubscription,
-    );
+    )
+    .unwrap();
     let query = r#"{ data }"#;
     assert_eq!(
         schema.execute(query).await.data,

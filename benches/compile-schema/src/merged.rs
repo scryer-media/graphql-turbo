@@ -5,11 +5,11 @@ use graphql_turbo::{
     *,
 };
 
-use crate::{common::*, mutation::Mutation, query::Query};
 use crate::part0::*;
 use crate::part1::*;
 use crate::part2::*;
 use crate::part3::*;
+use crate::{common::*, mutation::Mutation, query::Query};
 
 #[derive(Default)]
 pub struct List0;
@@ -26,16 +26,22 @@ impl List0 {
         last: Option<i32>,
     ) -> Result<Connection<i32, Record0x1>> {
         let store = ctx.data::<Store>()?;
-        query(after, before, first, last, |after, _, first, _| async move {
-            let start: i32 = after.map_or(0, |after: i32| after + 1);
-            let count = store.count("records").await?;
-            let end = start.saturating_add(first.unwrap_or(10) as i32).min(count);
-            let mut connection = Connection::new(start > 0, end < count);
-            connection
-                .edges
-                .extend((start..end).map(|id| Edge::new(id, Record0x1::default())));
-            Ok::<_, Error>(connection)
-        })
+        query(
+            after,
+            before,
+            first,
+            last,
+            |after, _, first, _| async move {
+                let start: i32 = after.map_or(0, |after: i32| after + 1);
+                let count = store.count("records").await?;
+                let end = start.saturating_add(first.unwrap_or(10) as i32).min(count);
+                let mut connection = Connection::new(start > 0, end < count);
+                connection
+                    .edges
+                    .extend((start..end).map(|id| Edge::new(id, Record0x1::default())));
+                Ok::<_, Error>(connection)
+            },
+        )
         .await
     }
 }
@@ -55,16 +61,22 @@ impl List1 {
         last: Option<i32>,
     ) -> Result<Connection<i32, Record1x1>> {
         let store = ctx.data::<Store>()?;
-        query(after, before, first, last, |after, _, first, _| async move {
-            let start: i32 = after.map_or(0, |after: i32| after + 1);
-            let count = store.count("records").await?;
-            let end = start.saturating_add(first.unwrap_or(10) as i32).min(count);
-            let mut connection = Connection::new(start > 0, end < count);
-            connection
-                .edges
-                .extend((start..end).map(|id| Edge::new(id, Record1x1::default())));
-            Ok::<_, Error>(connection)
-        })
+        query(
+            after,
+            before,
+            first,
+            last,
+            |after, _, first, _| async move {
+                let start: i32 = after.map_or(0, |after: i32| after + 1);
+                let count = store.count("records").await?;
+                let end = start.saturating_add(first.unwrap_or(10) as i32).min(count);
+                let mut connection = Connection::new(start > 0, end < count);
+                connection
+                    .edges
+                    .extend((start..end).map(|id| Edge::new(id, Record1x1::default())));
+                Ok::<_, Error>(connection)
+            },
+        )
         .await
     }
 }
@@ -84,16 +96,22 @@ impl List2 {
         last: Option<i32>,
     ) -> Result<Connection<i32, Record2x1>> {
         let store = ctx.data::<Store>()?;
-        query(after, before, first, last, |after, _, first, _| async move {
-            let start: i32 = after.map_or(0, |after: i32| after + 1);
-            let count = store.count("records").await?;
-            let end = start.saturating_add(first.unwrap_or(10) as i32).min(count);
-            let mut connection = Connection::new(start > 0, end < count);
-            connection
-                .edges
-                .extend((start..end).map(|id| Edge::new(id, Record2x1::default())));
-            Ok::<_, Error>(connection)
-        })
+        query(
+            after,
+            before,
+            first,
+            last,
+            |after, _, first, _| async move {
+                let start: i32 = after.map_or(0, |after: i32| after + 1);
+                let count = store.count("records").await?;
+                let end = start.saturating_add(first.unwrap_or(10) as i32).min(count);
+                let mut connection = Connection::new(start > 0, end < count);
+                connection
+                    .edges
+                    .extend((start..end).map(|id| Edge::new(id, Record2x1::default())));
+                Ok::<_, Error>(connection)
+            },
+        )
         .await
     }
 }
@@ -113,16 +131,22 @@ impl List3 {
         last: Option<i32>,
     ) -> Result<Connection<i32, Record3x1>> {
         let store = ctx.data::<Store>()?;
-        query(after, before, first, last, |after, _, first, _| async move {
-            let start: i32 = after.map_or(0, |after: i32| after + 1);
-            let count = store.count("records").await?;
-            let end = start.saturating_add(first.unwrap_or(10) as i32).min(count);
-            let mut connection = Connection::new(start > 0, end < count);
-            connection
-                .edges
-                .extend((start..end).map(|id| Edge::new(id, Record3x1::default())));
-            Ok::<_, Error>(connection)
-        })
+        query(
+            after,
+            before,
+            first,
+            last,
+            |after, _, first, _| async move {
+                let start: i32 = after.map_or(0, |after: i32| after + 1);
+                let count = store.count("records").await?;
+                let end = start.saturating_add(first.unwrap_or(10) as i32).min(count);
+                let mut connection = Connection::new(start > 0, end < count);
+                connection
+                    .edges
+                    .extend((start..end).map(|id| Edge::new(id, Record3x1::default())));
+                Ok::<_, Error>(connection)
+            },
+        )
         .await
     }
 }

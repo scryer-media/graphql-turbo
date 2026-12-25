@@ -111,7 +111,7 @@ fn test_numbers() {
         expected
             .map(|(name, number)| (Name::new(name), ConstValue::Number(number)))
             .into_iter()
-            .collect::<indexmap::IndexMap<_, _>>()
+            .collect::<graphql_turbo_value::hash::IndexMap<_, _>>()
             .into()
     );
     assert_eq!(
@@ -119,4 +119,10 @@ fn test_numbers() {
         value.clone().into_value().unwrap()
     );
     assert_eq!(to_value(&value).unwrap(), value);
+}
+
+#[test]
+fn strings_are_displayed_as_graphql() {
+    let value = ConstValue::from("a\"\\\n\r\t\u{1f}\u{7f}\u{9f}é");
+    assert_eq!(value.to_string(), r#""a\"\\\n\r\t\u001f\u007f\u009fé""#);
 }

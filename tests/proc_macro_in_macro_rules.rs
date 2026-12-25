@@ -45,7 +45,7 @@ pub async fn test_object_with_context_arg() {
 
     test_data!(Query { ctx: &Context<'_>, value: i32 } -> Result<i32>);
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let sdl = schema.sdl();
 
     assert!(sdl.contains("echo(value: Int!): Int!"), "sdl was:\n{sdl}");

@@ -1,18 +1,20 @@
-use std::{borrow::Cow, collections::HashSet, fmt, fmt::Debug, sync::Arc};
+use std::{fmt, fmt::Debug, sync::Arc};
 
 use futures_util::{
     Future, FutureExt, Stream, StreamExt, TryStreamExt, future::BoxFuture, stream::BoxStream,
 };
-use indexmap::IndexMap;
 
+use super::insert;
 use crate::{
-    ContextSelectionSet, Data, QueryPathNode, QueryPathSegment, Response, Result, ServerResult,
-    Value,
+    ContextSelectionSet, Data, QueryPathNode, QueryPathSegment, Response, Result, Value,
     dynamic::{
-        FieldValue, InputValue, ObjectAccessor, ResolverContext, Schema, SchemaError, TypeRef,
+        FieldValue, InputValue, ResolverContext, Schema, SchemaError, TypeRef,
+        input_value::coerce_arguments,
         resolve::{collect_fields, resolve},
     },
     extensions::ResolveInfo,
+    hash::{HashSet, IndexMap},
+    registry::Text,
     registry::{Deprecation, MetaField, MetaType, Registry},
     subscription::BoxFieldStream,
 };
@@ -28,8 +30,9 @@ impl<'a> SubscriptionFieldFuture<'a> {
     /// Each successful item is completed using the field's declared type.
     /// [`FieldValue::NULL`] is a null event, not an object placeholder; use
     /// `FieldValue::owned_any(())` for a payload-free object event.
-    /// Completion errors belong to that event response and do not stop later
-    /// events. Errors from the source stream remain terminal.
+    /// An error in the stream is that of one event, as a value that does not fit
+    /// the type is, and does not stop later events. A stream that cannot go on ends
+    /// after it. An error of the future is the only response, as there is no stream.
     pub fn new<Fut, S, T>(future: Fut) -> Self
     where
         Fut: Future<Output = Result<S>> + Send + 'a,
@@ -51,9 +54,11 @@ type BoxResolverFn =
 
 /// A GraphQL subscription field
 pub struct SubscriptionField {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) arguments: IndexMap<String, InputValue>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) arguments: IndexMap<Text, InputValue>,
+    /// The first name that was added twice.
+    duplicate: Option<Text>,
     pub(crate) ty: TypeRef,
     pub(crate) resolver_fn: BoxResolverFn,
     pub(crate) deprecation: Deprecation,
@@ -68,9 +73,10 @@ impl SubscriptionField {
         F: for<'a> Fn(ResolverContext<'a>) -> SubscriptionFieldFuture<'a> + Send + Sync + 'static,
     {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             arguments: Default::default(),
+            duplicate: None,
             ty: ty.into(),
             resolver_fn: Arc::new(resolver_fn),
             deprecation: Deprecation::NoDeprecated,
@@ -83,7 +89,8 @@ impl SubscriptionField {
     /// Add an argument to the subscription field
     #[inline]
     pub fn argument(mut self, input_value: InputValue) -> Self {
-        self.arguments.insert(input_value.name.clone(), input_value);
+        let name = input_value.name.clone();
+        insert(&mut self.arguments, &mut self.duplicate, name, input_value);
         self
     }
 }
@@ -103,9 +110,11 @@ impl Debug for SubscriptionField {
 /// A GraphQL subscription type
 #[derive(Debug)]
 pub struct Subscription {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) fields: IndexMap<String, SubscriptionField>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) fields: IndexMap<Text, SubscriptionField>,
+    /// The first name that was added twice.
+    duplicate: Option<Text>,
 }
 
 impl Subscription {
@@ -113,9 +122,10 @@ impl Subscription {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             fields: Default::default(),
+            duplicate: None,
         }
     }
 
@@ -124,12 +134,8 @@ impl Subscription {
     /// Add an field to the object
     #[inline]
     pub fn field(mut self, field: SubscriptionField) -> Self {
-        assert!(
-            !self.fields.contains_key(&field.name),
-            "Field `{}` already exists",
-            field.name
-        );
-        self.fields.insert(field.name.clone(), field);
+        let name = field.name.clone();
+        insert(&mut self.fields, &mut self.duplicate, name, field);
         self
     }
 
@@ -140,10 +146,20 @@ impl Subscription {
     }
 
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
-        let mut fields = IndexMap::new();
+        if let Some(name) = &self.duplicate {
+            return Err(SchemaError::Duplicate {
+                at: format!("{}.{name}", self.name),
+            });
+        }
+        let mut fields = IndexMap::default();
 
         for field in self.fields.values() {
-            let mut args = IndexMap::new();
+            if let Some(argument) = &field.duplicate {
+                return Err(SchemaError::Duplicate {
+                    at: format!("{}.{}({argument}:)", self.name, field.name),
+                });
+            }
+            let mut args = IndexMap::default();
 
             for argument in field.arguments.values() {
                 args.insert(argument.name.clone(), argument.to_meta_input_value());
@@ -155,7 +171,7 @@ impl Subscription {
                     name: field.name.clone(),
                     description: field.description.clone(),
                     args,
-                    ty: field.ty.to_string(),
+                    ty: Text::Owned(field.ty.to_string()),
                     deprecation: field.deprecation.clone(),
                     cache_control: Default::default(),
                     external: false,
@@ -199,17 +215,22 @@ impl Subscription {
     }
 
     pub(crate) fn collect_streams<'a>(
-        &self,
+        &'a self,
         schema: &Schema,
         ctx: &ContextSelectionSet<'a>,
         streams: &mut Vec<BoxFieldStream<'a>>,
         root_value: &'a FieldValue<'static>,
     ) {
-        let mut grouped_fields = IndexMap::new();
-        if let Err(err) = collect_fields(&mut grouped_fields, &self.name, ctx, &mut HashSet::new())
-        {
+        let mut grouped_fields = IndexMap::default();
+        if let Err(err) = collect_fields(
+            &mut grouped_fields,
+            &self.name,
+            ctx,
+            &mut HashSet::default(),
+        ) {
             streams.push(
-                futures_util::stream::once(async move { Response::from_errors(vec![err]) }).boxed(),
+                futures_util::stream::once(async move { Response::from_request_errors(vec![err]) })
+                    .boxed(),
             );
             return;
         }
@@ -218,6 +239,7 @@ impl Subscription {
                 let schema = schema.clone();
                 let field_type = field_def.ty.clone();
                 let resolver_fn = field_def.resolver_fn.clone();
+                let arguments = &field_def.arguments;
                 let ctx = ctx.clone();
 
                 streams.push(
@@ -225,23 +247,7 @@ impl Subscription {
                         let field = &field;
                         let ctx_field = ctx.with_field(field);
                         let field_name = ctx_field.item.node.response_key().node.clone();
-                        let arguments = ObjectAccessor(Cow::Owned(
-                            field
-                                .node
-                                .arguments
-                                .iter()
-                                .map(|(name, value)| {
-                                    // Drop omitted variable-backed arguments instead of
-                                    // materializing them as `null`.
-                                    ctx_field
-                                        .resolve_input_value(value.clone())
-                                        .map(|value| value.map(|value| (name.node.clone(), value)))
-                                })
-                                .collect::<ServerResult<Vec<_>>>()?
-                                .into_iter()
-                                .flatten()
-                                .collect::<IndexMap<_, _>>(),
-                        ));
+                        let arguments = coerce_arguments(&schema, &ctx_field, &arguments)?;
 
                         let mut stream = resolver_fn(ResolverContext {
                             ctx: &ctx_field,
@@ -254,9 +260,11 @@ impl Subscription {
                             ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
                         })?;
 
-                        while let Some(value) = stream.next().await.transpose().map_err(|err| {
-                            ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
-                        })? {
+                        while let Some(value) = stream.next().await {
+                            // An error is that of this event. Others may follow.
+                            let value = value.map_err(|err| {
+                                ctx_field.set_error_path(err.into_server_error(ctx_field.item.pos))
+                            });
                             let f = |execute_data: Option<Data>| {
                                 let schema = schema.clone();
                                 let field_name = field_name.clone();
@@ -292,10 +300,12 @@ impl Subscription {
                                     };
                                     // An event's explicit null is absent output, not the
                                     // object placeholder supported by query resolvers.
-                                    let event_value =
-                                        (value.as_value() != Some(&Value::Null)).then_some(&value);
-                                    let resolve_fut =
-                                        resolve(&schema, &ctx_field, &field_type, event_value);
+                                    let resolve_fut = async {
+                                        let value = value.as_ref().map_err(Clone::clone)?;
+                                        let value = (value.as_value() != Some(&Value::Null))
+                                            .then_some(value);
+                                        resolve(&schema, &ctx_field, &field_type, value).await
+                                    };
                                     futures_util::pin_mut!(resolve_fut);
                                     let value = ctx_field
                                         .query_env
@@ -312,7 +322,7 @@ impl Subscription {
 
                                     let mut response = match value {
                                         Ok(value) => {
-                                            let mut map = IndexMap::new();
+                                            let mut map = IndexMap::default();
                                             map.insert(
                                                 field_name.clone(),
                                                 value.unwrap_or_default(),
@@ -330,14 +340,14 @@ impl Subscription {
                             let resp = ctx_field
                                 .query_env
                                 .extensions
-                                .execute(ctx_field.query_env.operation_name.as_deref(), f)
+                                .execute(ctx_field.query_env.prepared.name.as_deref(), f)
                                 .await;
                             yielder.yield_ok(resp).await;
                         }
 
                         Ok(())
                     })
-                    .map(|res| res.unwrap_or_else(|err| Response::from_errors(vec![err])))
+                    .map(|res| res.unwrap_or_else(|err| Response::from_request_errors(vec![err])))
                     .boxed(),
                 );
             }

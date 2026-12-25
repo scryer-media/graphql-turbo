@@ -1,13 +1,9 @@
 use std::borrow::Cow;
-use std::future::Future;
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, parse_list};
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
-    Positioned, ServerResult, Value,
-    parser::types::Field,
-    registry,
-    resolver_utils::{WriteScope, resolve_list, write_list_now},
+    InputType, InputValueError, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{List, View},
 };
 
 impl<T: InputType, const N: usize> InputType for [T; N] {
@@ -17,11 +13,11 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
         list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> registry::Text {
         list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
 
@@ -44,8 +40,8 @@ impl<T: InputType, const N: usize> InputType for [T; N] {
         }
     }
 
-    fn to_value(&self) -> Value {
-        Value::List(self.iter().map(InputType::to_value).collect())
+    fn to_value(&self) -> crate::Result<Value> {
+        list_value(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -58,28 +54,30 @@ impl<T: OutputType, const N: usize> OutputType for [T; N] {
         list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> registry::Text {
         list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
     }
+}
 
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        write_list_now(self.iter(), scope, field, out)
+impl<T: Output, const N: usize> List for [T; N] {
+    fn count(&self) -> usize {
+        N
     }
 
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        resolve_list(ctx, field, self.iter(), Some(self.len()))
+    fn at(&self, index: usize) -> View<'_> {
+        match self.get(index) {
+            Some(item) => item.view(),
+            None => View::null(),
+        }
+    }
+}
+
+impl<T: Output, const N: usize> Output for [T; N] {
+    fn view(&self) -> View<'_> {
+        View::list(self)
     }
 }

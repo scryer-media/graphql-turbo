@@ -66,7 +66,7 @@ pub async fn test_input_object_default_value() {
         }
     }
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             a(input:{e:777}) {
                 a b c d e
@@ -149,7 +149,8 @@ pub async fn test_inputobject_flatten_recursive() {
             },
             c: 30,
         }
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
            "a": 10,
            "b": 20,
@@ -180,7 +181,7 @@ pub async fn test_inputobject_flatten_recursive() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(
@@ -279,7 +280,8 @@ pub async fn test_inputobject_flatten_multiple() {
             b: B { b: 20 },
             c: C { c: 30 }
         }
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
            "a": 10,
            "b": 20,
@@ -325,7 +327,8 @@ pub async fn test_inputobject_flatten_generic() {
             a_obj: A { a: 10 },
             c: 30,
         }
-        .to_value(),
+        .to_value()
+        .unwrap(),
         value!({
            "a": 10,
            "b": 20,
@@ -354,7 +357,7 @@ pub async fn test_inputobject_flatten_generic() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute(
@@ -423,7 +426,7 @@ pub async fn test_input_object_skip_field() {
         }
     }
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             a(input:{a: 777})
         }"#;
@@ -454,7 +457,7 @@ pub async fn test_box_input_object() {
         }
     }
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             q(input: {value: 100, input: { value: 200, input: { value: 300 } } })
         }"#;
@@ -488,7 +491,7 @@ pub async fn test_both_input_output() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: {a: 1, b: true}) { a b } }")
@@ -544,7 +547,7 @@ pub async fn test_both_input_output_generic() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: {a: 123}) { a } }")
@@ -600,7 +603,7 @@ pub async fn test_both_input_output_generic_with_nesting() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: {a: OPTION1}) { a } }")
@@ -666,7 +669,7 @@ pub fn test_both_input_output_with_same_name() {
         }
     }
 
-    Schema::new(Query, EmptyMutation, EmptySubscription);
+    Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 }
 
 #[tokio::test]
@@ -697,7 +700,7 @@ pub async fn test_both_input_output_flatten() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: { a: 1, b: 2, c: 3 }) { a b c } }")
@@ -735,7 +738,7 @@ pub async fn test_skip_input() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: { a: 1 }) { a b } }")
@@ -772,7 +775,7 @@ pub async fn test_skip_output() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: { a: 1, b: 2 }) { a } }")
@@ -813,7 +816,7 @@ pub async fn test_complex_output() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ obj(input: { a: 1 }) { a, double } }")
@@ -880,7 +883,7 @@ pub async fn test_input_object_process_with() {
         }
     }
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             a(input:{b: "test b   "}) {
                 a b
@@ -897,7 +900,7 @@ pub async fn test_input_object_process_with() {
         })
     );
 
-    let schema = Schema::new(Root, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             a(input:{a: "test a ", b: "test"}) {
                 a b
@@ -941,7 +944,7 @@ pub async fn test_input_object_validator() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -957,16 +960,17 @@ pub async fn test_input_object_validator() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: r#"Failed to parse "MyInput": invalid MyInput"#.to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 12
-            }],
-            path: vec![PathSegment::Field("a".to_string())],
-            extensions: None
-        }]
+        vec![
+            ServerError::coded(
+                ErrorCode::BadUserInput,
+                r#"Failed to parse "MyInput": invalid MyInput"#,
+                Some(Pos {
+                    line: 1,
+                    column: 12
+                })
+            )
+            .with_path(vec![PathSegment::Field("a".to_string())])
+        ]
     );
 }
 
@@ -1010,7 +1014,7 @@ pub async fn test_custom_validator_with_extensions_input() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     assert_eq!(
         schema
             .execute("{ value(n: {v: 100}) }")
@@ -1029,16 +1033,10 @@ pub async fn test_custom_validator_with_extensions_input() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "ValueInput")"#.to_string(),
-            source: None,
-            locations: vec![Pos {
+        vec![ServerError::coded(ErrorCode::BadUserInput, r#"Failed to parse "Int": expect 100, actual 11 (occurred while parsing "ValueInput")"#, Some(Pos {
                 line: 1,
                 column: 12
-            }],
-            path: vec![PathSegment::Field("value".to_string())],
-            extensions: Some(error_extensions)
-        }]
+            })).with_path(vec![PathSegment::Field("value".to_string())]).with_extensions(error_extensions)]
     );
 }
 
@@ -1068,7 +1066,7 @@ pub async fn test_inputobject_generic_with_name_type() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{ testGenericInput(input: { content: [1, 2, 3], count: 3 }) }"#;
     let result = schema.execute(query).await;
 

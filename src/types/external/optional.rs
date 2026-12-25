@@ -1,16 +1,8 @@
-use std::{
-    borrow::Cow,
-    future::Future,
-    pin::Pin,
-    task::{Context, Poll},
-};
+use std::borrow::Cow;
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
-    ServerResult, Value,
-    parser::types::Field,
-    registry,
-    resolver_utils::{BoxColumn, Rows, WriteScope},
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{Returned, View},
 };
 
 impl<T: InputType> InputType for Option<T> {
@@ -23,13 +15,13 @@ impl<T: InputType> InputType for Option<T> {
         T::type_name()
     }
 
-    fn qualified_type_name() -> String {
-        T::type_name().to_string()
+    fn qualified_type_name() -> registry::Text {
+        T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         T::create_type_info(registry);
-        T::type_name().to_string()
+        T::type_name()
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
@@ -42,10 +34,10 @@ impl<T: InputType> InputType for Option<T> {
         }
     }
 
-    fn to_value(&self) -> Value {
+    fn to_value(&self) -> crate::Result<Value> {
         match self {
             Some(value) => value.to_value(),
-            None => Value::Null,
+            None => Ok(Value::Null),
         }
     }
 
@@ -57,7 +49,7 @@ impl<T: InputType> InputType for Option<T> {
     }
 }
 
-impl<T: OutputType + Sync> OutputType for Option<T> {
+impl<T: OutputType> OutputType for Option<T> {
     const TYPE_REF: registry::TypeRef =
         registry::TypeRef::new(&registry::TypeRefKind::Nullable(T::TYPE_REF));
 
@@ -65,77 +57,31 @@ impl<T: OutputType + Sync> OutputType for Option<T> {
         T::type_name()
     }
 
-    fn qualified_type_name() -> String {
-        T::type_name().to_string()
+    fn qualified_type_name() -> registry::Text {
+        T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         T::create_type_info(registry);
-        T::type_name().to_string()
-    }
-
-    const MAY_BATCH: bool = T::MAY_BATCH;
-
-    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
-        self.as_ref()?.batches(scope, field)
-    }
-
-    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
-        T::resolve_rows(rows.some(Option::as_ref))
-    }
-
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        match self {
-            Some(inner) => inner.write_now(scope, field, out),
-            None => {
-                out.null();
-                true
-            }
-        }
-    }
-
-    // Not an `async fn`, so `Option<T>` adds no state machine of its own around
-    // `T`'s future, and types with the same future share this one.
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        match self {
-            Some(inner) => Nullable::Value {
-                inner: OutputType::resolve(inner, ctx, field),
-                ctx,
-            },
-            None => Nullable::Null,
-        }
+        T::type_name()
     }
 }
 
-pin_project_lite::pin_project! {
-    /// The future of a nullable value.
-    #[project = NullableProjection]
-    enum Nullable<'a, F> {
-        Value {
-            #[pin]
-            inner: F,
-            ctx: &'a ContextSelectionSet<'a>,
-        },
-        Null,
+impl<T: Output> Output for Option<T> {
+    fn view(&self) -> View<'_> {
+        match self {
+            Some(value) => value.view().nullable(),
+            None => View::null(),
+        }
     }
-}
 
-impl<F: Future<Output = ServerResult<Value>>> Future for Nullable<'_, F> {
-    type Output = ServerResult<Value>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match self.project() {
-            NullableProjection::Value { inner, ctx } => null_on_error(ctx, inner.poll(cx)),
-            NullableProjection::Null => Poll::Ready(Ok(Value::Null)),
+    fn into_returned<'a>(self) -> Returned<'a>
+    where
+        Self: 'a,
+    {
+        match self {
+            Some(value) => value.into_returned().nullable(),
+            None => Returned::view(View::null()),
         }
     }
 }
@@ -144,21 +90,6 @@ impl<F: Future<Output = ServerResult<Value>>> Future for Nullable<'_, F> {
 #[inline(never)]
 fn not_null(value: Option<Value>) -> Option<Value> {
     value.filter(|value| !matches!(value, Value::Null))
-}
-
-/// A nullable field's value: an error is recorded on the request and becomes
-/// `null`. Not generic, so it is compiled once rather than once per type.
-#[inline(never)]
-fn null_on_error(
-    ctx: &ContextSelectionSet<'_>,
-    result: Poll<ServerResult<Value>>,
-) -> Poll<ServerResult<Value>> {
-    result.map(|result| {
-        Ok(result.unwrap_or_else(|err| {
-            ctx.add_error(err);
-            Value::Null
-        }))
-    })
 }
 
 #[cfg(test)]

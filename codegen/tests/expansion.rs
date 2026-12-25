@@ -107,15 +107,15 @@ fn size(kind: MacroKind, item: &str) -> usize {
 fn expansions_stay_small() {
     let mut over = Vec::new();
     for (kind, item, limit) in [
-        (MacroKind::SimpleObject, &*simple_object(), 11_222),
-        (MacroKind::Object, OBJECT, 18_468),
-        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_326),
-        (MacroKind::InputObject, &*input_object(), 8_453),
-        (MacroKind::Enum, &*enumeration(), 7_642),
-        (MacroKind::Interface, INTERFACE, 11_174),
-        (MacroKind::Union, UNION, 6_922),
-        (MacroKind::MergedObject, MERGED_OBJECT, 7_092),
-        (MacroKind::Subscription, SUBSCRIPTION, 6_766),
+        (MacroKind::SimpleObject, &*simple_object(), 5_433),
+        (MacroKind::Object, OBJECT, 13_520),
+        (MacroKind::ComplexObject, COMPLEX_OBJECT, 3_312),
+        (MacroKind::InputObject, &*input_object(), 6_169),
+        (MacroKind::Enum, &*enumeration(), 5_122),
+        (MacroKind::Interface, INTERFACE, 5_454),
+        (MacroKind::Union, UNION, 2_354),
+        (MacroKind::MergedObject, MERGED_OBJECT, 2_466),
+        (MacroKind::Subscription, SUBSCRIPTION, 2_526),
     ] {
         let size = size(kind, item);
         println!("{kind:?}: {size} bytes, limit {limit}");
@@ -124,6 +124,50 @@ fn expansions_stay_small() {
         }
     }
     assert!(over.is_empty(), "larger than their limit: {over:?}");
+}
+
+fn text(kind: MacroKind, item: &str) -> String {
+    expand(kind, Default::default(), item.parse().unwrap(), || {
+        parse_quote!(::graphql_turbo)
+    })
+    .unwrap_or_else(|errors| panic!("{kind:?}: {errors}"))
+    .to_string()
+}
+
+/// An incremental build compiles an item again only if its expansion is another
+/// one, so it depends on the item and nothing else: not on what was expanded
+/// before it, on how often, or on the order of a hash map.
+#[test]
+fn an_expansion_depends_on_its_item_only() {
+    let items = [
+        (MacroKind::SimpleObject, simple_object()),
+        (MacroKind::Object, OBJECT.to_owned()),
+        (MacroKind::ComplexObject, COMPLEX_OBJECT.to_owned()),
+        (MacroKind::InputObject, input_object()),
+        (MacroKind::Enum, enumeration()),
+        (MacroKind::Interface, INTERFACE.to_owned()),
+        (MacroKind::Union, UNION.to_owned()),
+        (MacroKind::MergedObject, MERGED_OBJECT.to_owned()),
+        (MacroKind::Subscription, SUBSCRIPTION.to_owned()),
+    ];
+    let first: Vec<_> = items.iter().map(|(kind, item)| text(*kind, item)).collect();
+    // The crate changes: other items come first, and there are more of them.
+    text(MacroKind::Object, &OBJECT.replace("plain_0", "renamed"));
+    text(
+        MacroKind::SimpleObject,
+        "pub struct Another { pub a: Simple }",
+    );
+    text(MacroKind::Enum, "pub enum Another { A, B }");
+    for ((kind, item), first) in items.iter().zip(&first).rev() {
+        assert_eq!(&text(*kind, item), first, "{kind:?}");
+        // A new process starts with another state of the hash maps; a new thread
+        // has the same effect.
+        let (kind, item) = (*kind, item.clone());
+        let elsewhere = std::thread::spawn(move || text(kind, &item))
+            .join()
+            .unwrap();
+        assert_eq!(&elsewhere, first, "{kind:?}");
+    }
 }
 
 #[test]
@@ -136,4 +180,26 @@ fn errors_name_what_is_wrong() {
     )
     .unwrap_err();
     assert!(errors.to_string().contains("compile_error"));
+}
+
+/// A crate that has the library under another name says so, or is the library.
+#[test]
+fn description_uses_the_crate_it_is_told() {
+    for (attribute, path) in [
+        ("", ":: graphql_turbo :: Description"),
+        (
+            "#[graphql(crate = \"other::name\")]",
+            "other :: name :: Description",
+        ),
+        ("#[graphql(internal)]", "crate :: Description"),
+    ] {
+        let expanded = text(
+            MacroKind::Description,
+            &format!("/// Text.\n{attribute} struct A;"),
+        );
+        assert!(
+            expanded.contains(&format!("impl {path} for A")),
+            "{attribute}: {expanded}"
+        );
+    }
 }

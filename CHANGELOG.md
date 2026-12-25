@@ -12,6 +12,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 commit `82cd1f15` (8.0.0-rc.5). This section is the record of how it differs from
 that commit. async-graphql's own changelog continues below.
 
+### Removed since 7.x
+
+What an application on async-graphql 7.x will not find, with what the release
+candidates of 8.0.0 had removed. The
+[migration guide](docs/en/src/migrating_from_async_graphql.md) says what to use.
+
+- The integrations for poem, rocket, warp and tide, and WebAssembly as a target.
+- The pages of GraphQL Playground and Altair, and `GraphiQLSource::plugins`.
+- The validators `email`, `url`, `ip`, `uuid` and `min_password_strength`,
+  with the features `email-validator`, `uuid-validator` and
+  `password-strength-validator`.
+- The features `bigdecimal`, `bson`, `cbor`, `hashbrown` and `smol_str`, with the
+  scalars for the types of these crates.
+- The features `playground`, `altair`, `tokio-sync`, `tokio-timer`, `unblock`,
+  `boxed-trait` and `custom-error-conversion`.
+- The extension `OpenTelemetry`, which is in `graphql-turbo-extras` now.
+- The extension `ApolloPersistedQueries` with `CacheStorage` and `LruCacheStorage`,
+  and its feature `apollo_persisted_queries`.
+- `Schema::default`, `SDLExportOptions::include_specified_by`, `async_trait` and
+  `static_assertions_next`.
+
 ### Taken from upstream pull requests
 
 - Upstream pull request 1720: Extend `FieldValue` type handling for `WithType` variants
@@ -60,20 +81,403 @@ Changes made to that work since are listed in the sections below.
   the axum and actix-web integrations do is compiled once, in this library, where
   it does not depend on the types of the crate that uses them.
 - `Schema::execute` and `Schema::execute_batch` return a `BoxFuture`.
+- `http::receive_body` and `http::receive_batch_body` return a `BoxFuture`, and
+  box the body.
+- `GraphQLWebSocket::serve` of the axum integration needs a sink and a stream that
+  are `Send`.
+- `DataLoader` keeps its batches, running loads and cache without their types, so
+  a further loader costs little more than its own `load`.
+- What the macros generate for an object is a table of its fields and, for each
+  field, a few lines that hand out what the object holds or call the resolver.
+  Guards, arguments, `null`, errors, lists and nested objects are left to the
+  library, which is compiled once. Input objects and enums are read by the library
+  too, with a few lines for each field, and the messages of a subscription are
+  answered there. A crate with a large schema compiles less than
+  half of the LLVM IR it did.
+- A resolver that is an `async fn` but never waits, as most are, is compiled as a
+  plain function: its body goes into a hidden method that the library calls, and
+  the method itself calls that one. A body that uses a macro which may wait for something, or a method
+  with an attribute that may change it, such as `#[instrument]`, stays as it is.
+- The future of a resolver that waits is boxed as it is, without another around it,
+  and an argument that cannot be read gives a boxed error. Each such resolver
+  compiles to less.
+- The macros are built with `proc-macro2`, `quote` and `syn` 3 alone. `darling`,
+  `heck`, `proc-macro-crate`, `strum` and `thiserror`, with everything they need,
+  are gone.
+- The macros find the name that a crate has for `graphql-turbo` in the arguments
+  of the compiler, no longer in its manifest. A crate that renames the dependency
+  has to change nothing. Where a language server runs the macros without these
+  arguments, they expect `graphql_turbo`: `extern crate async_graphql as
+  graphql_turbo;` in the root of the crate gives a dependency that is called
+  `async-graphql` this name as well. `crate = "path"` works as before.
+- Errors about the arguments of a macro no longer say which of several nested
+  arguments they are in. They point at it.
+- `static_assertions_next` is not exported any more.
+
+What a crate that calls its own resolvers has to change:
+
+- An `async fn` of an `Object` or a `ComplexObject` returns what it declares. One
+  that returns `T` was changed into one that returns `Result<T>`, so remove a `?`
+  or an `unwrap` from a call of it. One that returns a `Result` is as before.
+
+What a crate that implements the traits of the library itself has to change:
+
+- `OutputType` has no `resolve` any more, and is about the type only:
+  `type_name`, `qualified_type_name` and `create_type_info`. What a value looks
+  like is said by the new trait `resolver_utils::Output`, whose `view` returns a
+  `View`: a scalar, a list, an object, or another value.
+- `ContainerType` cannot be implemented by hand. Use the macros or a dynamic
+  schema.
+- `resolver_utils::resolve_container`, `resolve_container_serial`,
+  `resolve_list`, `resolve_simple_field_value`, `Fields` and
+  `OutputType::introspection_type_name` are removed.
+- `InputType::federation_fields` is removed. The key of an entity is made from the
+  registered input objects.
+- `MergedObject` and `MergedObjectTail` of the library, which the derive macro of
+  that name used, are removed.
+- `Connection` and `Edge` have no methods for their fields any more, such as
+  `edges()` and `page_info()`. Read the fields of the structs.
+- `SubscriptionType::create_field_stream` is replaced by `subscribe`, which only
+  calls the resolver. The library makes the responses.
+- `resolver_utils::EnumType` has a `name`, and `enum_name_of` is removed.
+
+### Features and dependencies
+
+- The `regex` validator needs the `regex` feature, which is off by default.
+- `dynamic-schema` and `graphiql` are off by default.
+- Uploads need the new `multipart` feature, which is off by default. `tempfile`
+  turns it on and is off by default as well. Without it a multipart request is
+  refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
+  answer 415. `Upload` is there without them, so a schema that uses it compiles
+  and every upload is refused, with a message that names the feature.
+- The macros of `futures-util` are not built.
+- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
+  dependencies of the library any more. A few lines of code took their place.
+- The hooks of `Extension` and `CustomDirective` are plain functions that return
+  a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,
+  drop the attribute, turn `async fn resolve(&self, ctx: &ExtensionContext<'_>,
+  info: ResolveInfo<'_>, next: NextResolve<'_>) -> T` into `fn resolve<'a>(&'a
+  self, ctx: &'a ExtensionContext<'_>, info: ResolveInfo<'a>, next:
+  NextResolve<'a>) -> BoxFuture<'a, T>`, and put the body in `Box::pin(async move
+  { .. })`.
+- `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
+  as it is, without a future of their own around it.
+- The boxed future of `Schema::execute` has 496 bytes in place of 2,960. It kept the
+  request five times over, and room for each hook of an extension. The hooks before
+  the execution have a boxed future each, which a schema without extensions does
+  not make. The state that the resolvers share has 216 bytes in place of 272.
+- `dynamic::Schema::execute` boxes its future, like `Schema::execute`.
+- An `ID` is made from strings, characters, integers and UUIDs. For another type
+  that implements `Display`, write `ID(value.to_string())`.
+- The hash tables of the library hash with
+  [`foldhash`](https://crates.io/crates/foldhash), which `indexmap` needs anyway,
+  where most of them used SipHash. The feature `hash-rapidhash` takes
+  [`rapidhash`](https://crates.io/crates/rapidhash) in its place, and
+  `hash-siphash` the hasher of the standard library, which is used if both are
+  enabled. Every process has another random seed with all three.
+- The feature `persisted-queries` takes the place of `apollo_persisted_queries`.
+  It has `sha2` 0.11, which uses the SHA-256 instructions of AArch64 and x86-64
+  processors that have them, and no longer needs `scc`.
+- Maps and sets of the library that are part of its interface, such as the one in
+  `Value::Object` and in `Extensions`, are the types of the new module `hash`.
+  `IndexMap::new()` and `HashMap::new()` make other ones: write
+  `hash::IndexMap::default()`, or collect into it.
+
+### Speed
+
+- Fields whose resolvers do not wait, and fields without a resolver, are written
+  one after another straight into the answer of the object they are in. No future
+  is made for them, and a query plan says for each which function to call. An
+  object with a field that waits keeps a place for it and writes the rest.
+- A selection set no longer has a hash of the response keys that lead to it, which
+  took time to make and was not used for anything.
 
 ### Memory
 
+- What a query run keeps to run again is stored at its size, and all of it counts
+  toward the limit of one document.
 - One huge object no longer makes the small ones after it reserve as much.
+- The registry borrows the names, types, descriptions and default values that a
+  program holds as `&'static str` and no longer copies them. Its fields, maps and
+  sets are `registry::Text`, which is `Cow<'static, str>`, and so are the results
+  of `create_type_info` and `qualified_type_name`. A type implemented by hand
+  returns `registry::Text`, and `MetaField::new` and its like take a `String` or a
+  `&'static str`. Building the schema of `benches/compile-schema` takes 1,897
+  allocations; it was 9,005.
+- `qualified_type_name` of `&Option<T>`, `Box<Option<T>>` and other wrappers no
+  longer calls the type non-null.
+- An edge of a connection takes no allocation of its own. A page of 100 edges takes
+  28 in all; it was 1,189. The text of a cursor goes straight into the response,
+  which `CursorType::write_cursor` does for a cursor type of your own.
+- The text of a long list is not made by doubling a short one: the items that are
+  written tell how much room the others need, at most 1 MiB at a time unless there
+  is more already. A query whose answer is 242 KB peaks at 392 KB; it was 508 KB.
+- A number, boolean or string of a scalar made with `scalar!` is written into the
+  response without a `Value` in between, through the new `JsonWriter::serialize`.
+- A concrete type of a generic `SimpleObject` with `complex` no longer copies the
+  fields of its `ComplexObject` to register them.
+- A response is printed as GraphQL, with `to_string` or `{:?}`, from its text and
+  not from a tree of values made for it: 17 allocations for that answer in place of
+  45,441.
+
+### Guards
+
+- A guard on a resolver that finds an entity (`#[graphql(entity)]`) and on a
+  flattened object is asked. Both were ignored, as was the guard of the whole
+  object for them.
+- A guard is asked before the arguments are read that it does not use, so a
+  refusal is reported and not an error in such an argument.
+- An error that a resolver without `async` returns keeps its own path.
+- A request without data of its own or of its connection, and a schema without
+  extensions, take no memory for these.
 
 ### Requests
 
-- The limits on recursion depth, directives and aliases go into each fragment
-  once, however many spreads lead to it. So do the calculations of complexity,
-  depth and cache control, for each operation and type it is spread on. What they
-  find wrong in a fragment is reported once for each of these.
+- The limits on recursion depth, directives, aliases, complexity and depth, and
+  the cache control of the response, are for the operation that is run and the
+  fragments it reaches. Another operation of the document no longer has a request
+  refused, or its response not stored. All of the document is still validated.
+- One walk of the operation finds all of these, and goes into each fragment once
+  for each type it is spread on, however many spreads lead to it. The document
+  cache keeps what it found for each operation.
+- Validation takes about a quarter of the time. What a rule needs to know about a
+  field, an argument or a directive is looked up once for all of them.
+- An argument of a field that does not exist is no longer reported as an unknown
+  argument of the field around it.
+- The limits on recursion depth, directives, aliases, complexity and depth are
+  checked in this order, in one short walk, before the rules of validation and the
+  values of the variables. A request that exceeds one has that error and no
+  others, and costs little however large it is. A complexity that is computed from
+  variables is not checked if these are wrong. All limits are checked in
+  `Extension::validation`, where the ones on recursion depth, directives and
+  aliases were part of `Extension::parse_query`: an extension that answers for
+  validation answers for these too, and a document that an extension puts in the
+  place of the parsed one is checked for them.
+- The complexity and cache control of the fields of an object are its own in a
+  named fragment that is spread on an interface or a union, and under the type
+  condition of an interface or a union. Those of the interface, or none, were
+  taken before.
 - The complexity of a query stops at the greatest number instead of wrapping
   around. A complexity expression is given a `child_complexity` of at most
   `u32::MAX`.
+- A long chain of fragments that no operation uses no longer overflows the stack.
+- Validation goes through a document in its order, and so do the errors about
+  variables and fragments. Theirs was random.
+- Multipart requests are read by the library itself, and `multer` is no
+  dependency any more, so the `multipart` feature adds no package to a build with
+  `axum`. The end of a part is looked for 64 bytes at a time with NEON or
+  SSE2.
+- `ParseRequestError::InvalidMultipart` carries a `MultipartError`, which has a
+  variant for each cause, and says which one it is when it is displayed. A read
+  that fails in the middle of a multipart body is `ParseRequestError::Io`.
+- `MultipartOptions` limits the number of parts (10,000), the size (64 KiB) and
+  the number (64) of the headers of a part, and the length of its name (4 KiB).
+  `max_num_files` counts files; it used to be a limit on the size of the whole
+  request, and only together with `max_file_size`.
+- An uploaded file has at most 256 MiB, and a request at most 64 files; there was
+  no limit unless one was set. Without `tempfile`, where files are kept in memory,
+  they have at most 64 MiB together, which is the new
+  `MultipartOptions::max_upload_memory`. A request that passes one of them has
+  status 413 and the `limit`. The setters take a number, or `None` for no limit.
+- With `tempfile`, all files of a request are in one temporary file, which is open
+  once however many files there are and however many variables name them. Each
+  file used to be opened once, and once more for each variable.
+- An uploaded file can be read any number of times, and by several readers. With
+  `tempfile`, a file that two variables name was empty for the second reader.
+- `UploadValue` is `Clone` in place of `try_clone`, and its `size` returns a
+  `u64`, no longer a `Result`. With `tempfile`, its `content` is an `UploadFile`,
+  which implements `Read` and `Seek`, in place of a `std::fs::File`;
+  `UploadFile::new` makes one from a file.
+- A file that the server cannot store in its temporary file is answered with status
+  500 and the code `UPLOAD_STORAGE_FAILED`, and is
+  `ParseRequestError::UploadStorage`. It had status 400 and the message of the
+  operating system, which is now only the source of the error.
+- A multipart request is refused with status 400 if it has a second `operations`, a
+  second `map` or two files with the same name, or if its `map` names a file twice,
+  with the code `UPLOAD_DUPLICATE_PART`; and if it has a file that the `map` does
+  not name, with `UPLOAD_UNMAPPED_FILE`. The last `operations` and the last `map`
+  used to win, and such files were dropped. The extensions have the name of the
+  `part`, and so do those of `UPLOAD_MISSING_FILE`.
+- `MultipartOptions::max_file_size` is for files only. The `operations` and the
+  `map` were refused as well if they were larger.
+- `ParseRequestError::MissingFile` has the name of the part, in place of
+  `MissingFiles`, and `MultipartError::part` is new.
+- `Request::uploads` holds `Arc<UploadValue>`, and `Request::set_upload` accepts
+  one as well as an `UploadValue`.
+- `MultipartOptions` limits the number of files that the `map` part names, and the
+  number of paths it has for one of them, 10,000 each.
+- In the name of a part and of a file, `%22`, `%0D` and `%0A` are read as the
+  quote and the ends of a line for which browsers write them.
+- A multipart request is refused if its boundary is longer than 70 characters, if
+  a boundary does not stand at the start of a line, if the headers of a part are
+  not UTF-8, or if a part has a second `Content-Disposition` or `Content-Type`,
+  or a `Content-Disposition` other than `form-data`.
+- A request is read in one pass. Whether a body is one request or a batch is seen
+  from its first byte, where all of it used to be kept in another form first.
+- A field of a request that has no meaning must be valid JSON, but which character
+  an escape or which number a literal in it stands for is not looked at.
+- A request with the HTTP method `GET` only executes queries. A mutation or a
+  subscription is answered with status 405 and `Allow: POST`.
+  `parse_query_string` sets the new `Request::queries_only` for this, and
+  `Response::http_status` and `BatchResponse::http_status` have the status.
+- A body is only read as a request if its content type is `application/json`,
+  `application/graphql-response+json` or, with the feature `multipart`,
+  `multipart/form-data`. Any other one, and none, is refused with status 415; it
+  used to be read as JSON.
+- A multipart request and a `GET` request need the header
+  `x-graphql-turbo-preflight` or `apollo-require-preflight`, or are refused with
+  status 400, as a web page of anybody could have sent them. For a `GET` request a
+  JSON content type does as well. `RequestOptions` has other names for the
+  headers, and turns the check off.
+- `http::check_request` decides this for an integration from the method and all
+  headers, and `ParseRequestError::http_status` has the status of each refusal.
+- The JSON of a request has at most 16 MiB, and so do the `operations` and the `map`
+  of a multipart request, each. It had no limit, and that of `axum` or `actix-web`
+  did not apply. `RequestOptions::max_json_size` changes it. Reading stops where
+  the limit is passed, and the status is 413.
+- A body with a `Content-Encoding` that nothing in front of the handler decoded is
+  refused with status 415 and the code `UNSUPPORTED_CONTENT_ENCODING`. It was read
+  as if it were JSON.
+- A body that a layer in front of the handler cannot decompress has the code
+  `INVALID_BODY_ENCODING`, and one that passes the limit of such a layer has
+  status 413 and `PAYLOAD_TOO_LARGE`. `ParseRequestError` has a variant for each.
+- A part of a multipart request with a `Content-Transfer-Encoding` other than
+  `binary`, `8bit` or `7bit` is refused with status 400 and the code
+  `UPLOAD_ENCODING_NOT_SUPPORTED`, and the extensions have the name of the `part`.
+  The file used to have the encoded content. `MultipartError` is not `Copy` any
+  more, as it carries this name.
+- `http::RequestOptions` is new and has the `MultipartOptions` in it.
+  `receive_body`, `receive_batch_body` and `receive_batch_json` take it.
+- A batch has at most 1,000 requests, which `RequestOptions::max_batch_size`
+  changes, and `RequestOptions::allow_batch` refuses all of them. Reading stops
+  where the limit is passed. `receive_body` and `receive_json` stop at the start of
+  a list.
+- An empty list is refused; it was a request without a query. So is a list of the
+  fields of a request.
+- A request without a `query` is refused, unless it has `extensions` that an
+  extension of the schema may find the query with. It was a syntax error at the
+  start of an empty query. A WebSocket is closed with the code 4400 for one.
+- JSON that is no GraphQL request is `ParseRequestError::NotARequest` with status
+  422, and `ParseRequestError::InvalidRequest` is only for what is not JSON, with
+  status 400. A list of requests that is too long, or is not supported, has status
+  422 as well.
+- A request that is refused before it is executed, for example by the validation,
+  has no `data` in its response; it was `null`. `Response::from_request_errors`
+  makes such a response, and `Response::is_request_error` tells it from others.
+  `data` stays `null` for an error of a field that takes everything with it.
+- A `Response` cannot be written as a literal any more, as it has a field that is
+  not public. `Response::new` and `Response::default` make one.
+- `extensions.code` of an error that the library makes says what it is, as an
+  `ErrorCode`: `GRAPHQL_PARSE_FAILED`, `GRAPHQL_VALIDATION_FAILED`,
+  `BAD_USER_INPUT`, `OPERATION_RESOLUTION_FAILURE`, `QUERY_TOO_DEEP` and others.
+  An error about a limit also has the `limit` and, where it is known, the
+  `actual` value. An error of a resolver keeps the code that it has, and gets none.
+- A response has at most 100 validation errors, which
+  `SchemaBuilder::limit_validation_errors` changes, also for dynamic schemas. The
+  validation stops at the next one, and the last error is then
+  `TOO_MANY_VALIDATION_ERRORS` with the `limit`. There was one for everything wrong
+  in the document.
+- `ServerError` and `Error` have the field `code`, and `ServerError::coded` and
+  `Error::coded` make one with it.
+- `ServerError` and `Error` take 40 bytes. Each resolver returns a type that one of
+  them fits in, also when nothing is wrong. Only `message` and `code` are still
+  fields, so neither can be written as a literal. `locations()`, `path()`,
+  `extensions()`, `extensions_mut()` and `source::<T>()` read the rest, and
+  `with_code`, `with_source`, `with_extensions`, `with_extension` and, on a
+  `ServerError`, `with_locations` and `with_path` set it. `extensions()` returns an `ErrorExtensionValues`, which is
+  empty where there was a `None`. That type can be collected from pairs and has
+  `is_empty`.
+- `SchemaBuilder::map_errors` takes a function that is called once for each error
+  before it is sent, and can change it. Dynamic schemas have it as well.
+- `ErrorCode`, `ParseRequestError` and `MultipartError` are `#[non_exhaustive]`: a
+  `match` on one needs an arm for all others.
+- The variants of `MultipartError` and `ParseRequestError` for a limit carry the
+  limit. `ParseRequestError::TooManyFiles` is new; it was `PayloadTooLarge`.
+- `http::response_format` decides from the header `Accept` whether a response is
+  `application/graphql-response+json` or `application/json`. An error is only
+  sent as `application/json` if the client does not accept the other type.
+  `Request::response_format` carries this to `Response::content_type`, and both
+  types come with `charset=utf-8`.
+- A request that is refused before it is executed has status 400 if its document
+  does not parse, and 422 if the document, the variables or the name of the
+  operation do not fit. It was 200. `RequestOptions::legacy_status` brings that
+  back for responses of the type `application/json`.
+- `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` have status 200
+  for every client, with `Cache-Control: private, no-cache, must-revalidate`, as
+  they ask the client to send the query. Any other request that is refused has
+  `Cache-Control: no-store`. `Response::cache_control_header` and
+  `BatchResponse::cache_control_header` have the value.
+- A name or a value from the request has at most 64 characters in the message of
+  an error, and the path to a value at most 256, and control characters in it are
+  escaped. The extensions have the `variable` and the `path` in full.
+- A client that accepts neither type is refused with status 406, before anything
+  is executed. `RequestOptions::accept_check` turns this off.
+- Each variable of a request is checked against the type that the operation
+  declares for it, whether or not it is used, and in both validation modes. A
+  request with one that does not fit is refused before it is executed. The
+  extensions of the error have the name of the `variable` and the `path` to the
+  wrong part of its value. A variable that needs a value has to have one, also if
+  the argument that uses it does not need one.
+- The validation refuses a value for an input object that is not an object. It was
+  an error of the field.
+- A subscription that is sent to `Schema::execute` is refused before it is
+  executed, so the response has no `data`.
+- Persisted queries are a part of the schema, set with
+  `SchemaBuilder::persisted_queries`, and no extension any more. A registered
+  query runs from its hash without its text being parsed, checked or hashed
+  again. `ApolloPersistedQueries`, `CacheStorage` and `LruCacheStorage` are gone:
+  use `PersistedQueries::Automatic`, with a `QueryStore` to share the queries
+  between servers.
+- `PersistedQueries::Allowlist` only runs the queries that
+  `Schema::load_persisted_queries` was given, which checks all of them and can
+  replace them while the server runs.
+- A persisted query is saved only after it passed the validation. Each refusal
+  has a code of its own: `PERSISTED_QUERY_NOT_FOUND`,
+  `PERSISTED_QUERY_NOT_SUPPORTED`, `PERSISTED_QUERY_HASH_MISMATCH`,
+  `PERSISTED_QUERY_NOT_IN_LIST` or `PERSISTED_QUERY_INVALID`. A request that only
+  has a hash gets one from a server without the feature as well; it was a syntax
+  error.
+- `Extension::persisted_query` is told about each hit, miss, registration and
+  refusal.
+- `document_cache` takes `DocumentCacheOptions` in place of a number: how many
+  documents it keeps, how many bytes they take, how long the text of one is, and
+  for how long it is kept. Queries sent as text and registered ones share it, and
+  neither kind can take the half of the other.
+- A dynamic schema without a subscription type executes queries and mutations
+  that come over a WebSocket. It refused them.
+
+### WebSockets
+
+With the `graphql-transport-ws` protocol, a connection is closed with the codes
+of the protocol:
+
+- 4400 for a message that is not one of the protocol, which includes `start`,
+  `stop` and `connection_terminate` of the older one. It was 1002, or the message
+  was accepted.
+- 4401 for a `subscribe` before the connection is accepted. It was 1011.
+- 4403 if `on_connection_init` fails. It was 1002.
+- 4408 if there is no `connection_init` in time. `connection_init_timeout` is new
+  and sets the time, which is 3 seconds in the integrations.
+- 4409 for an id that is in use. The new operation used to take the place of the
+  old one.
+- 4429 for a second `connection_init`, also while the first one is not accepted
+  yet.
+
+And with both protocols:
+
+- An operation that is refused before it is executed ends with one `error`
+  message. There used to be a response in a `next` or `data` message, and a
+  `complete`. The payload is the list of the errors, and the first error with the
+  older protocol.
+- A `complete` of the client is not answered with another one. The older protocol
+  still answers `stop`.
+- With the older protocol, `keepalive_timeout` sets how often a `ka` message is
+  sent, the first one directly after the connection is accepted. It used to close
+  a connection on which the client sent nothing.
+- A callback `on_ping` that takes long does not hold back the responses.
+- A reason to close is cut off where it does not fit into the frame.
+- `ClientMessage` has the variants `Subscribe` and `Complete`; they were read as
+  `Start` and `Stop`.
 
 ### JSON
 
@@ -91,6 +495,20 @@ Changes made to that work since are listed in the sections below.
   (`json::MAX_DEPTH`), at most 4 GiB of text, integers beyond 64 bits as the
   nearest float, a negative zero in a GraphQL value as `0.0`, and a number that
   no float can hold as an error.
+- JSON in a field that nothing reads is refused with `sonic-rs` as well when a
+  `\u` in it has something else than four digits after it.
+- A body that is not UTF-8 is refused with `serde_json` as well when that is in a
+  field that nothing reads.
+- Dates, times, time zones, durations, URLs, 64-bit integers, decimals, IP
+  addresses and characters are written to a response without making a `Value` or a
+  string first.
+- The axum and actix-web integrations, `multipart/mixed` answers and WebSockets
+  send a long response from the memory that it was written to, without copying it.
+- `OpaqueCursor` uses `base64-simd` instead of `base64`, and reads a short cursor
+  without memory from the heap. The cursors that async-graphql made can still be
+  read, and new ones have the same text with both JSON libraries. The one
+  difference is that of newer versions of `serde_json`: a float of 1e16 or more is
+  written with a sign in its exponent, `1e+21`.
 
 What a crate that uses the library has to change:
 
@@ -109,54 +527,316 @@ What a crate that uses the library has to change:
 - `Rendered::to_value`, `into_tree` and `into_value` of a value, and
   `into_directive` of a constant directive return a `Result`. The conversion from
   a constant value to a `Value` with variables is `TryFrom`.
-- Cursors made by `OpaqueCursor` may have other bytes than before.
+- A cursor that is not base64 is refused with a text of its own, which does not
+  have any part of the cursor. The error is not a `base64::DecodeError`.
 - `graphql-turbo-axum` enables only the feature `ws` of axum. An application
   enables the others it needs, such as `http1`, `tokio` and `json`, itself.
 - `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
-- The `regex` validator needs the `regex` feature, which is off by default.
-- `dynamic-schema` and `graphiql` are off by default.
-- Uploads need the new `multipart` feature, which is off by default. `tempfile`
-  turns it on and is off by default as well. Without it a multipart request is
-  refused with `ParseRequestError::UnsupportedMultipart`, and the integrations
-  answer 415.
-- The macros of `futures-util` are not built.
-- `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
-  dependencies of the library any more. A few lines of code took their place.
-- The hooks of `Extension` and `CustomDirective` are plain functions that return
-  a `BoxFuture`, and `async_trait` is no longer exported. In an implementation,
-  drop the attribute, turn `async fn resolve(&self, ctx: &ExtensionContext<'_>,
-  info: ResolveInfo<'_>, next: NextResolve<'_>) -> T` into `fn resolve<'a>(&'a
-  self, ctx: &'a ExtensionContext<'_>, info: ResolveInfo<'a>, next:
-  NextResolve<'a>) -> BoxFuture<'a, T>`, and put the body in `Box::pin(async move
-  { .. })`. `CacheStorage` takes an `async fn` without the attribute.
-- `next.run(..)` returns a `NextFuture`, and the defaults of the hooks pass it on
-  as it is, without a future of their own around it.
-- An `ID` is made from strings, characters, integers and UUIDs. For another type
-  that implements `Display`, write `ID(value.to_string())`.
-- `pest` is used without `std`, so no C toolchain wrapper is built to measure the
-  stack.
 
 ### Behaviour
 
+- An error in a field that may be `null` makes that field `null`, and nothing
+  else, as the specification has it: also when the resolver itself fails, an
+  argument is not accepted, or an extension or a directive returns the error. The
+  type the field has in the schema decides. The object around it used to fail
+  with it. The same goes for an item of a list whose Rust type is
+  `Result<Option<T>>`.
+- A float that is infinite or not a number is an error at its field, as the
+  specification has it, also inside a `Json`, a map or a type of `scalar!`. It was
+  written as `null`, also where the type does not allow that. `to_value` and
+  `value!` fail for one, and `JsonWriter::float` returns a `Result`.
+- `CursorType::encode_cursor` and `write_cursor` return a `Result`, and a cursor
+  that cannot be written, such as an `OpaqueCursor` of a value that has no JSON, is
+  an error at its field. It was an empty cursor.
+- `InputType::to_value` returns a `Result`. A default that has no value is
+  `SchemaError::InvalidDefault`, and an argument of a directive that has none is
+  `SchemaError::InvalidDirectiveArgument`; both were `null`. The `apply` of a
+  `TypeDirective` returns a `Result`, which the macros take as it is.
+- A default of the type `Json` or `serde_json::Value` is in the schema as the value
+  it is, `{a: 1}`, and no longer as a string with JSON in it, `"{\"a\":1}"`. One
+  that is `null` is refused, as `JSON!` does not allow it: use an `Option`.
+- An error about a value of a `NewType` with a name of its own has that name, and
+  no longer that of the type in it.
+- `Int` has 32 bits in a response, as the specification has it. An `i64`, `u64`,
+  `u32`, `usize`, `isize` or `NonZero` of these that does not fit is an error at
+  its field. Give larger numbers a scalar of their own, and return that:
+  `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`
+- `Int` has 32 bits in an argument too. Every integer type of Rust is published as
+  `Int`, `u64` and `NonZeroU64` as well, so a field or an argument of these cannot
+  carry more than 2147483647: ids, sizes in bytes and counters that may be larger
+  need a scalar of their own. A `NewType` with a name of its own accepts and
+  returns all numbers of the type in it, through the new
+  `ScalarType::parse_long` and `is_valid_long`.
+- `SchemaBuilder::int_width`, for static and dynamic schemas, sets how many bits
+  an `Int` has: `IntWidth::Bits32`, the default, or `IntWidth::Bits64`. The latter
+  accepts and returns all numbers of the Rust type behind an `Int`, up to
+  9223372036854775807 for an `i64` and 18446744073709551615 for a `u64`.
+  Introspection and the SDL do not show it, so clients that are generated from
+  these still take 32 bits, and JavaScript loses precision above 2^53. An `Int` of
+  a dynamic schema that does not fit is an error at its field too. It was
+  returned.
+- Validation refuses what `parse` of an integer type would: a `NonZero` type
+  takes no 0 there, an unsigned one no negative number, and `NonZeroU64` takes
+  numbers beyond an `i64` where it is not an `Int`. A `NewType` is validated as the
+  type in it; it used to accept anything until it was parsed.
+- A `Json`, `HashMap`, `BTreeMap`, `serde_json::Value` or type of `scalar!` that
+  cannot be serialized is an error at its field, with the reason as the source of
+  the error. It was written as `null`, also where the type does not allow that.
+  `JsonWriter::serialize` returns a `Result`.
+- A `NewType` can be made of another `NewType`.
+- `View::int` takes an `i32`. `View::wide_int` and `View::wide_uint` check that a
+  number fits, and `View::long` and `View::ulong` are for scalars of 64 bits.
+- A value of the `time` crate that has no text, such as a year before 0 as
+  RFC3339, is an error at its field. It used to panic.
+- `Decimal` keeps all digits of a whole number in its input.
+- The directives of the arguments of a `TypeDirective` are part of the schema, and
+  must be for `ARGUMENT_DEFINITION`. They were left out, and any was accepted. A
+  directive that is applied to its own argument does not compile, and one that is
+  used in its own definition in a longer way is `SchemaError::EndlessDirective`.
+- An integer in `#[graphql(default = 3000000000)]` has the type of the argument or
+  field it is for. It was read as an `i32`, so a larger one did not compile, even
+  where the type is a scalar of 64 bits. One that the type does not hold does not
+  compile, or is `SchemaError::InvalidDefault` for an `Int`.
+- An item of a subscription that is an error makes the field `null` if it may be,
+  and the events after it are sent. An error of the resolver itself, or of its
+  arguments, refuses the subscription: there is one response, without `data`.
+- In `ValidationMode::Fast` a literal that does not fit into 32 bits is refused
+  for an `Int` too, when the argument is read.
+- The concrete types of a generic union implement `UnionType`. They implemented
+  `ObjectType`.
+- A reference to a subscription without fields is left out of the schema, as the
+  subscription itself is.
+- When a batch resolver or its guard fails, every field that is `null` for it has
+  an error with its own path. A guard used to report only the first.
+- `requires`, `provides` and `override_from` of a field of an `Interface` are in
+  the federation SDL. They were left out.
+- The concrete types of a generic object keep its `requires_scopes`.
+- The arguments of a `Subscription` field take `inaccessible`, `tag` and
+  `directive`, as those of an `Object` do.
+- `#[derive(Description)]` reads `#[graphql(crate = "...")]`, which it ignored.
+- An argument whose variable the request leaves out takes its default.
+- An entity key with a value of the wrong type is an error that says so.
+- `cache_control(max_age = 0)` means that the response is not stored. It was the
+  same as no max age. In a merged object the max age of one member does not
+  cover the fields of the others.
 - `DataLoader` returns `LoadError`, which is the loader's own error or
   `NotLoaded`. A load whose task the runtime refuses or drops ends with
   `NotLoaded`; it used to wait forever, along with every later load of the same
   key type. A load whose loader panicked ends with it as well, where it used to
   panic. `?` in a resolver works as before.
+- `Loader::load` gets each key once, in the order they were first asked for. The
+  order was random.
+- `qualified_type_name` of a reference, `Box`, `Arc`, `Weak` or `Result` is that of
+  the type it holds: `Int` for a `&Option<i32>`, where it was `Int!`.
 - The document cache remembers a document only after the validation rules ran on
   it, and never under the text of another query. A document that an extension
   puts in the place of the parsed one is checked in full.
+- The key of an entity that is found by an input object names the fields of a
+  flattened input object, and those of one in a `Box`.
+- An error in a message of one subscription field no longer ends up in the
+  response to another field of the same request.
+- For a field of a merged subscription, extensions are told the name of the merged
+  type as the parent, which is the one in the schema.
 - An extension that wraps another one keeps getting its `resolve` calls.
 - `LruCache` of the data loader and the document cache reserve no memory for
   their capacity. `LruCache::new(0)` holds nothing; it used to panic.
 - The query of a URL may say `operationName`, as other servers expect it. It was
   left out before, and only `operation_name` was read.
 - An `Upload` that names a file the request does not have is an error; it used to
-  panic.
+  panic. `Upload::value` returns the `Result` of this library, not that of
+  `std::io`.
+- `__schema` and `__type` are errors with the code `INTROSPECTION_DISABLED` where
+  introspection is turned off. They were `null`, or left out by a dynamic schema.
 - The GraphiQL page writes its values as the script reads them: an endpoint with
   an `&` in it works, and so does a page with both headers and WebSocket
   connection parameters.
 - The `regex` validator compiles each pattern once instead of for every value.
+- `ExtensionContext::stringify_execute_doc`, which the logger, tracing and
+  OpenTelemetry extensions record, writes a valid document: with directives, with
+  the variables of an operation without a name, and with fragments that have one
+  closing brace. A variable that the request leaves out is written as its
+  default, or not at all. Secret values are hidden in lists, in inline fragments
+  without a type, in the arguments of directives and in the defaults of variables
+  as well.
+- Control characters in a string of a displayed value are escaped with their
+  number in hexadecimal. It was in decimal, which stands for another character.
+- "Variable of type X used in position expecting type Y" names the two types the
+  right way round.
+
+### GraphQL specification
+
+Where the library and the
+[specification](https://spec.graphql.org/September2025/) differed, the library
+follows the specification now:
+
+- An argument or input field with a default gets it when the request leaves out
+  the variable it is given. It was read as null before, or refused. This holds
+  for complexity expressions, and for the arguments and input objects of dynamic
+  schemas, whose subscriptions and input objects ignored their defaults.
+- A nullable variable may be used for a non-null argument or input field that has
+  a default, and a `[T]!` for a `[T]`. A nullable variable whose default is null
+  may not be used where null does not fit.
+- A variable has to have the type of the place it is used in: a `$v: Int` is
+  refused for an argument of type `Int!`, and a `$v: String` for one of type `ID`.
+  The rule was there, but did not run. Clients that declare such a variable have
+  to declare it with the type of the argument.
+- `Int` is a signed integer of 32 bits, whatever the Rust type of the argument is.
+  A value outside -2147483648 to 2147483647 is refused in the document, in the
+  variables and as a default in the schema, where an `i64` or a `u64` took it
+  before. For larger numbers, use a scalar of your own instead:
+  `#[derive(NewType)] #[graphql(name = "Long")] struct Long(i64);`. Clients then
+  declare their variables as `Long`. Scalars with another name are not affected.
+- A variable in the field of a oneof input object has to be of a non-null type or
+  have a default that is not null: `$id: Int!` and not `$id: Int` for
+  `{ id: $id }`. If null is given for one with a default, that is an error of the
+  field that has the argument.
+- An argument that a field of a dynamic schema cannot take when it runs is an error
+  of that field, which is null if it may be. It left no data at all.
+- A string is refused for an enum in a document: `SIT` and not `"SIT"`. In the
+  JSON of the variables an enum is a string as before.
+- A value that is not an object is refused for an input object by validation. It
+  was an error of the field before, and null for an argument that may be null.
+- `__typename` is checked like other fields. Arguments, unknown directives and a
+  selection passed before, and a variable that only its directives use was
+  reported as not used.
+- The directives of variables are checked.
+- A field with a directive `@ifdef` that its type does not have is refused.
+- What is written in an argument is checked also if it has a variable that the
+  request leaves out. Two fields in a oneof input object, a field that its type
+  does not have, or a value of the wrong type passed validation then. Of several
+  unknown fields, the first one is reported.
+- Fields with one name in a response are checked as `FieldsInSetCanBeMerged`
+  says. Refused now, where one was picked before: different fields or arguments
+  if only one of the two is under a type condition, or if they are in the
+  selections of two fields that are merged; and fields of different objects that
+  return other scalars, enums, lists or nullabilities, such as `Int` and `Int!`.
+  One with thousands of operations that all use thousands of fragments is refused.
+- The fields of a fragment are compared with each other once, and not for each
+  selection set that spreads it: a document of 20 KB with 1,000 spreads of a
+  fragment of 1,000 fields takes about a hundredth of the time there. `limit_field_comparisons` of the
+  schema builders, 1,000,000 by default, is for documents that merge ever new
+  combinations of selections. The error has the code
+  `ErrorCode::TooManyFieldComparisons` and the `limit`.
+- The arguments of a document in the cache are only checked again if a variable is
+  null where that may not fit, or is part of the literal of a scalar.
+- Suggestions for the arguments of directives are not made with
+  `SchemaBuilder::disable_suggestions`. There are at most five for a name.
+- A subscription has exactly one field at its root, counted after fragments. Two
+  were run side by side before; send two operations instead. `@skip` and
+  `@include` are refused at the root. Both hold in `ValidationMode::Fast` too.
+- Fragments at the root of a subscription are followed, and the selections of
+  one field are merged. A subscription in a fragment ended without an event
+  before.
+- `__schema` is `__Schema!`, so its error where introspection is disabled leaves no
+  data.
+- `__Schema.description` is the description of the schema, which the new
+  `SchemaBuilder::description` sets and the SDL has too, or null. It was a text
+  about schemas in general before.
+- `__Type.interfaces` is a list for interfaces, and not null.
+- `_service` and `_entities` of dynamic schemas answer if introspection is
+  disabled.
+- `SchemaBuilder::finish` of a dynamic schema checks all that the specification
+  says about type systems. Refused now, where it was not before: a type that is
+  registered twice (the last one was used); names with other characters, or that
+  begin with `__`, of anything; interfaces, unions, enums, input objects and roots
+  with nothing in them; roots that are the same type; an interface that does not
+  exist; an interface that a type implements through another one, but does not
+  name; an argument whose type is not that of the interface; a default that is not
+  of its type, such as a string for an enum; a default that needs itself, as it
+  leaves out a field whose default leads back; a required argument or input field
+  that is deprecated; and a deprecated field if that of the interface is not:
+  deprecate it in the interface too. A field may return a member of the union, or a type that
+  implements the interface, that the field of its interface returns, which was
+  refused before.
+- An error in the stream of a subscription field of a dynamic schema is that of
+  one event, as in a schema of Rust types, and the events after it are sent. It
+  ended the subscription. A stream that cannot go on ends after its error.
+- A field of a dynamic schema for which `FieldValue::NULL` is returned is null
+  also if its type is an object or a list. It was an object whose fields were
+  resolved, or an error. Return `FieldValue::owned_any(())` for an object without
+  data.
+- The values of the scalars `Int`, `Float`, `String`, `Boolean` and `ID` in a
+  dynamic schema are checked: a text for an `Int` is an error of the field, and
+  was in the response before. A number for an `ID` is written as text.
+- The resolvers of a dynamic schema get a list for a single value that is given
+  for one, and text for an `ID` that is given as a number.
+- `SchemaError` is an enum with a variant for each cause, whose fields say where in
+  the schema it is. It was a text.
+- `SchemaBuilder::finish` and `Schema::new` of a schema of Rust types check it in
+  the same way and return a `Result<Schema, SchemaError>`. They returned a
+  `Schema`, whatever was wrong with it: add `?` or `.unwrap()`. Two Rust types of
+  one name are the error `DuplicateType`, which names them both, and two
+  directives of one name the error `Duplicate`: both were panics. `Schema` does not
+  implement `Default` any longer, as that cannot return an error.
+- The types of a dynamic schema do not panic on a field, or an interface to
+  implement, that is added twice. `finish` returns `Duplicate` or
+  `DuplicateInterface`. It does so for an argument and an enum value that is added
+  twice too, of which the last one was used, and returns `DuplicateMember` for a
+  member of a union.
+- The interfaces that an interface of a dynamic schema implements are in the SDL
+  and in introspection.
+- A type of Rust types that is in an interface which is itself in another one
+  implements both, and is one of the possible types of both. It named only the
+  first, and `... on Film` was refused in a field that returns the second.
+  `possibleTypes` has objects only, and no interfaces. An interface that a type
+  implements is in the schema even if nothing returns it.
+- `deprecationReason` of what is deprecated without a reason is
+  `No longer supported`, the default of `@deprecated`, and not null.
+- Directives and arguments of directives that are not visible are not in
+  introspection. The fields of the introspection types have the order of the
+  specification.
+- `Int`, `Float` and `ID` are in introspection only if the schema uses them.
+- `reason` of `@deprecated` is a `String!`.
+- The definitions of the directives that every schema has, which are `@skip`,
+  `@include`, `@deprecated`, `@specifiedBy` and `@oneOf`, are no longer in the SDL.
+  `SDLExportOptions::include_builtin_directives` writes all of them, for tools that
+  do not know them.
+- The SDL has no `schema` block if the root types are `Query`, `Mutation` and
+  `Subscription`, no other type has one of these names, and the schema has no
+  description.
+- The SDL has the descriptions, deprecations and directives of the arguments of
+  directives, and `@specifiedBy(url: …)` on scalars. `SDLExportOptions::include_specified_by`,
+  which asked for that, is removed.
+- A description that a block string cannot hold, such as one that begins with
+  spaces or has control characters, is a string with escapes in the SDL. Reading
+  the SDL gives the same descriptions.
+
+### Cache control
+
+- The rule for a response: the lowest max age wins, with `no_cache` below any
+  number of seconds. A field that has an object, an interface or a union needs a
+  max age, its own or that of the object, and so does a field of a root object that
+  has a scalar or an enum, its own or that of the root object. If one has none, the
+  default of the schema holds, or else the response is not to be stored. Other
+  scalars are cached as the object they are in. The response is private if anything
+  in it is.
+- That a field had no max age was ignored before, so one field with a max age made
+  a response with any others cacheable. Such a response has `no-store` now. So does
+  one where `private` is all that is said, which had the header `private`.
+- `SchemaBuilder::default_max_age` sets the seconds for fields that need a max age
+  and have none.
+- `CacheControl::NO_STORE` is the max age of what may not be stored, and
+  `CacheControl::NO_CACHE` a name for `-1`. A max age of 0 is one that is unset.
+- There is still no header if nothing in the schema says anything about caches.
+
+### Federation
+
+- `_entities` gives each representation its own answer. An entity that its
+  resolver does not find is null, and one that fails is null with an error that
+  has its index in the path. One failure left no data at all before. If no entity
+  resolver takes a representation, the error is `No entity resolver takes this
+  representation.` and not `Entity not found.`
+- The members of `_Entity` are objects only. An interface with an entity resolver
+  adds the objects that implement it, and not itself.
+- `_Service.sdl` is `String!`.
+- The SDL of a subgraph has a `schema` block if a root type has another name than
+  `Query`, `Mutation` or `Subscription`, or if the schema has a description, and it
+  always has `@specifiedBy`.
+- `implements` comes before the directives of an interface.
+- Quotes, backslashes and control characters are escaped in every string of the
+  SDL, and `"""` in descriptions.
+- The `@link`s of composed directives are sorted by their URL. Their order changed
+  from run to run before.
 
 ### Parser
 
@@ -170,8 +850,23 @@ What a crate that uses the library has to change:
 - `Error::Syntax` has a `kind`, a `SyntaxError`, and a `pos` in place of a
   message and two positions. `Error::RecursionLimitExceeded` has a `pos`. The
   messages of syntax errors are different.
+- `SchemaDefinition` has a `description`, which was a syntax error before.
+- `parse_const_value` reads a single value without variables.
 - The first error in the document is the one returned. A duplicate operation, for
   example, is reported before a syntax error after it.
+- `Pos::line` and `Pos::column` are `u32`, and `Pos` is made from a pair of them.
+- `Shared` lists read like slices, not like a `Vec`. `Shared::to_mut` gives the
+  `Vec` to change, in place of `DerefMut` and of iterating over `&mut`.
+- `Selection::directives` returns a slice, and `Selection::directives_mut` a
+  `&mut Shared`.
+- `ExecutableDocument::fragments` and `DocumentOperations::Multiple` are
+  `IndexMap`s in the order of the document, not `HashMap`s.
+
+A list is allocated once, at its size, and a name that comes again soon shares
+the memory of the one before. A large query takes about a quarter of the
+allocations it took, and half the work.
+
+The errors of validation are in the order of the document, the same every time.
 
 Documents that are read differently:
 
@@ -185,89 +880,23 @@ Documents that are read differently:
   that is shorter than the common indent is empty.
 - White space, commas and comments may be anywhere in a type, and a comment
   directly after the `on` of a type condition.
-- The directives of a variable may be after its default value, where the
-  specification has them. Before it, they are still read.
+- The directives of a variable are after its default value. Before it, they are
+  refused, and so are variables in their arguments.
+- An empty list of variables, as in `query () { a }`, is refused.
+- A field that an input object has twice is refused, with
+  `Error::InputFieldDuplicated`. The last one counted before.
+- Operations, fragments and variables may have a description, which changes
+  nothing. It is the new field `description` of `OperationDefinition`,
+  `FragmentDefinition` and `VariableDefinition`, and
+  `ExtensionContext::stringify_execute_doc` writes it.
+- `ExtensionContext::stringify_execute_doc` writes a space before the selections of
+  a fragment, and no longer writes its closing brace twice. It writes the
+  variables of an operation without a name, which it left out.
 - `extend interface A implements B` needs nothing else after it.
 - `DirectiveDefinition::is_repeatable` is only true for directives that are
   `repeatable`.
 - Lists nest at most 128 deep in every type, on every target.
-### Memory
-
-- One huge object no longer makes the small ones after it reserve as much.
-
-### Requests
-
-- Multipart requests are read by the library itself, and `multer` is no
-  dependency any more, so the `multipart` feature adds no package to a build with
-  `axum`. The end of a part is looked for 64 bytes at a time with NEON, SSE2,
-  AVX2 or AVX-512.
-- `ParseRequestError::InvalidMultipart` carries a `MultipartError`, which has a
-  variant for each cause, and says which one it is when it is displayed. A read
-  that fails in the middle of a multipart body is `ParseRequestError::Io`.
-- `MultipartOptions` limits the number of parts (10,000), the size (64 KiB) and
-  the number (64) of the headers of a part, and the length of its name (4 KiB).
-  `max_num_files` counts files; it used to be a limit on the size of the whole
-  request, and only together with `max_file_size`.
-- With `tempfile`, all files of a request are in one temporary file, which is open
-  once however many files there are and however many variables name them. Each
-  file used to be opened once, and once more for each variable.
-- An uploaded file can be read any number of times, and by several readers. With
-  `tempfile`, a file that two variables name was empty for the second reader.
-- `UploadValue` is `Clone` in place of `try_clone`, and its `size` returns a
-  `u64`, no longer a `Result`. With `tempfile`, its `content` is an `UploadFile`,
-  which implements `Read` and `Seek`, in place of a `std::fs::File`;
-  `UploadFile::new` makes one from a file.
-- `Request::uploads` holds `Arc<UploadValue>`, and `Request::set_upload` accepts
-  one as well as an `UploadValue`.
-- `MultipartOptions` limits the number of files that the `map` part names, and the
-  number of paths it has for one of them, 10,000 each.
-- In the name of a part and of a file, `%22`, `%0D` and `%0A` are read as the
-  quote and the ends of a line for which browsers write them.
-- A multipart request is refused if its boundary is longer than 70 characters, if
-  a boundary does not stand at the start of a line, if the headers of a part are
-  not UTF-8, or if a part has a second `Content-Disposition` or `Content-Type`,
-  or a `Content-Disposition` other than `form-data`.
-- The limits on recursion depth, directives and aliases go into each fragment
-  once, however many spreads lead to it.
-
-### JSON
-
-- The feature `serde_json`, a default one, reads and writes JSON with
-  `serde_json`, and brings the conversions from and to its types. The feature
-  `sonic-rs` does it with [sonic-rs](https://github.com/cloudwego/sonic-rs), also
-  when both are enabled. One of them has to be. The integration crates have the
-  same two features.
-- With `default-features = false` and `sonic-rs`, nothing depends on
-  `serde_json`, except that `actix-web` always does.
-- Responses are written straight to JSON text by a writer that comes from the
-  [yaaytravel/async-graphql](https://github.com/yaaytravel/async-graphql) fork.
-  Strings are escaped with SIMD instructions on x86-64 and AArch64.
-- Both libraries read the same: at most 127 lists and objects inside each other
-  (`json::MAX_DEPTH`), at most 4 GiB of text, integers beyond 64 bits as the
-  nearest float, a negative zero in a GraphQL value as `0.0`, and a number that
-  no float can hold as an error.
-
-What a crate that uses the library has to change:
-
-- `Number` is a type of this library, no longer that of `serde_json`.
-- JSON errors are `json::Error`, with a kind, a line and a column, and never text
-  of what was read. The error inside `ParseRequestError` is one too, and
-  `ClientMessage::from_bytes` returns it.
-- `into_json`, `from_json`, `Variables::from_json` and the scalar
-  `serde_json::Value` need the feature `serde_json`. Without it, use
-  `Variables::from_value` and `Json<Value>`.
-- The callbacks `on_connection_init` and `on_ping` of WebSockets take and return
-  `Value` instead of `serde_json::Value`. `from_value` reads a payload into a
-  type.
-- The feature `raw_value` enables `serde_json`. `Rendered::from_json` keeps JSON
-  text as it is without either. `RAW_VALUE_TOKEN` is not public any more.
-- `Rendered::to_value`, `into_tree` and `into_value` of a value, and
-  `into_directive` of a constant directive return a `Result`. The conversion from
-  a constant value to a `Value` with variables is `TryFrom`.
-- Cursors made by `OpaqueCursor` may have other bytes than before.
-- `graphql-turbo-axum` enables only the feature `ws` of axum. An application
-  enables the others it needs, such as `http1`, `tokio` and `json`, itself.
-- `Rendered::deduplicate`, which wrote repeated objects only once, is removed.
+- A `schema` definition may have a description, `SchemaDefinition::description`.
 
 ### Integrations
 
@@ -276,9 +905,21 @@ What a crate that uses the library has to change:
   over HTTP do not.
 - The actix-web integration answers a `GET` request that it cannot read with
   status 400; it used to be 500.
-- The body of a rejected request is the text of the error in both integrations.
-  With axum it was the `Debug` form of `ParseRequestError`, and it was empty for a
-  request that is too large.
+- The body of a rejected request is a GraphQL response with the error and its code
+  in both integrations. It was plain text, with axum the `Debug` form of
+  `ParseRequestError`.
+- Without `Accept: application/graphql-response+json` the content type of a
+  response is `application/json`. A response with `Cache-Control` also has `Vary:
+  Accept`.
+- `GraphQLRejection` of the axum integration holds an `http::RequestRefusal`, and
+  the rejection of the extractors has to be made from one.
+- `RequestOptions` are set in axum with the layer `axum::Extension(options)` or
+  with `GraphQL::options`, and in actix-web with `app_data`. In actix-web
+  `MultipartOptions` in `app_data` are used where there are no `RequestOptions`.
+- A method other than `GET` and `POST` is answered with status 405 and `Allow:
+  GET, POST`. The axum integration used to read a request of any other method.
+- `GraphQLSubscription` and `GraphQLWebSocket` close a connection that is not
+  initialised in 3 seconds. `connection_init_timeout` changes this.
 - `parse_query_string` fails with `ParseRequestError::InvalidRequest` for
   `variables` or `extensions` that are not valid JSON; it used to be `Io`.
 - The fork supports axum and actix-web.
@@ -302,10 +943,12 @@ What a crate that uses the library has to change:
 - Releases are made by `.github/workflows/release.yml`, which publishes to
   crates.io through trusted publishing.
 - `cargo xtask compile-bench` measures what a crate with a large schema costs to
-  build.
+  build, and with `--server` also one that serves it over HTTP and WebSockets.
 - Development and test builds carry no debug information.
 - The `examples` submodule is removed. It pointed to a separate repository of
   upstream's.
+- `cargo bench --bench request_stages` measures what each stage of a request
+  takes, and how much it allocates.
 
 # [Unreleased]
 

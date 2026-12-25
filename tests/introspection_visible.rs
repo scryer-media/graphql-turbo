@@ -22,7 +22,7 @@ pub async fn test_type_visible() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -89,7 +89,7 @@ pub async fn test_field_visible() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     #[derive(Debug, Deserialize)]
     struct QueryResponse {
@@ -164,7 +164,7 @@ pub async fn test_enum_value_visible() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     #[derive(Debug, Deserialize)]
     struct QueryResponse {
@@ -232,7 +232,7 @@ pub async fn test_visible_fn() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     assert_eq!(
         schema
@@ -411,7 +411,8 @@ pub async fn test_indirect_hiding_type() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .directive(my_directive1)
         .directive(my_directive2)
-        .finish();
+        .finish()
+        .unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "MyObj1") { name } }"#)
@@ -615,7 +616,7 @@ pub async fn root() {
         }
     }
 
-    let schema = Schema::new(Query, Mutation, Subscription);
+    let schema = Schema::new(Query, Mutation, Subscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __type(name: "Mutation") { name } }"#)
@@ -626,7 +627,7 @@ pub async fn root() {
         value!({ "__type": null })
     );
 
-    let schema = Schema::new(Query, Mutation, Subscription);
+    let schema = Schema::new(Query, Mutation, Subscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __schema { mutationType { name } } }"#)
@@ -647,7 +648,7 @@ pub async fn root() {
         value!({ "__type": null })
     );
 
-    let schema = Schema::new(Query, Mutation, Subscription);
+    let schema = Schema::new(Query, Mutation, Subscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __schema { subscriptionType { name } } }"#)
@@ -658,7 +659,7 @@ pub async fn root() {
         value!({ "__schema": { "subscriptionType": null } })
     );
 
-    let schema = Schema::new(Query, Mutation, Subscription);
+    let schema = Schema::new(Query, Mutation, Subscription).unwrap();
     assert_eq!(
         schema
             .execute(r#"{ __schema { queryType { name } } }"#)

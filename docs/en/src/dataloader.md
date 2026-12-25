@@ -119,7 +119,7 @@ let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
         TokioSpawner::current(),
         TokioTimer::default(),
     ))
-    .finish();
+    .finish().unwrap();
 ```
 
 In the end, only two SQLs are needed to query the results we want!

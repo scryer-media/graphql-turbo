@@ -7,36 +7,10 @@
 
 `Analyzer` 扩展将在每个响应的扩展中输出 `complexity` 和 `depth` 字段。
 
-## Apollo Persisted Queries
-*Available in the repository*
-
-要提高大型查询的性能，你可以启用此扩展，每个查询语句都将与一个唯一 ID 相关联，因此客户端可以直接发送此 ID 查询以减少请求的大小。
-
-这个扩展不会强迫你使用一些缓存策略，你可以选择你想要的缓存策略，你只需要实现 `CacheStorage` trait：
-
-```rust
-# extern crate graphql_turbo;
-# use graphql_turbo::*;
-pub trait CacheStorage: Send + Sync + Clone + 'static {
-    /// Load the query by `key`.
-    fn get(&self, key: String) -> impl Future<Output = Option<String>> + Send;
-    /// Save the query by `key`.
-    fn set(&self, key: String, query: String) -> impl Future<Output = ()> + Send;
-}
-```
-
-References: [Apollo doc - Persisted Queries](https://www.apollographql.com/docs/react/api/link/persisted-queries/)
-
 ## Apollo Tracing
 *Available in the repository*
 
 `Apollo Tracing` 扩展用于在响应中包含此查询分析数据。此扩展程序遵循旧的且现已弃用的 [Apollo Tracing Spec](https://github.com/apollographql/apollo-tracing) 。 
-如果你想支持更新的 Apollo Reporting Protocol，推荐使用 [graphql-turbo Apollo studio extension](https://github.com/async-graphql/async_graphql_apollo_studio_extension) 。
-
-## Apollo Studio
-*Available at [graphql-turbo/async_graphql_apollo_studio_extension](https://github.com/async-graphql/async_graphql_apollo_studio_extension)*
-
- `graphql-turbo` 提供了实现官方 [Apollo Specification](https://www.apollographql.com/docs/studio/setup-analytics/#third-party-support) 的扩展，位于 [async-graphql-extension- apollo-tracing](https://github.com/async-graphql/async_graphql_apollo_studio_extension) 和 [crates.io](https://crates.io/crates/async-graphql-extension-apollo-tracing) 。
 
 ## Logger
 *Available in the repository*

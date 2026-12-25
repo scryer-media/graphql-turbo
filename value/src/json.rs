@@ -144,6 +144,21 @@ fn check_limits(json: &[u8]) -> Result<()> {
             .err()
             .unwrap_or_else(|| Error::new(ErrorKind::TooDeep)));
     }
+    // In what nothing reads, `sonic-rs` takes any four bytes for the digits.
+    #[cfg(feature = "sonic-rs")]
+    {
+        let after = json.get(1..).unwrap_or_default();
+        let escapes = json
+            .iter()
+            .zip(after)
+            .filter(|(first, second)| (**first == b'\\') & (**second == b'u'))
+            .count();
+        if escapes > 0 && check::has_bad_escape(json) {
+            return Err(check(json)
+                .err()
+                .unwrap_or_else(|| Error::new(ErrorKind::Syntax)));
+        }
+    }
     Ok(())
 }
 
@@ -157,7 +172,7 @@ fn check_len(len: usize) -> Result<()> {
 /// The JSON library: `sonic-rs`.
 #[cfg(feature = "sonic-rs")]
 mod engine {
-    pub use sonic_rs::{Error, from_slice, from_str, to_string, to_vec};
+    pub use sonic_rs::{Error, from_str, to_string, to_vec, to_writer};
 
     pub fn deserializer(json: &[u8]) -> sonic_rs::Deserializer<sonic_rs::Read<'_>> {
         sonic_rs::Deserializer::from_slice(json)
@@ -167,7 +182,7 @@ mod engine {
 /// The JSON library: `serde_json`.
 #[cfg(not(feature = "sonic-rs"))]
 mod engine {
-    pub use serde_json::{Error, from_slice, from_str, to_string, to_vec};
+    pub use serde_json::{Error, from_str, to_string, to_vec, to_writer};
 
     pub fn deserializer(json: &[u8]) -> serde_json::Deserializer<serde_json::de::SliceRead<'_>> {
         serde_json::Deserializer::from_slice(json)
@@ -180,8 +195,10 @@ mod engine {
 ///
 /// When the text is not JSON or not a `T`.
 pub fn from_slice<'a, T: Deserialize<'a>>(json: &'a [u8]) -> Result<T> {
-    check_limits(json)?;
-    engine::from_slice(json).map_err(|err| read_error(&err, json))
+    // Once for all of it, and not again for each string. A library may not look
+    // at strings that nothing reads.
+    let text = std::str::from_utf8(json).map_err(|_| Error::refused(json, 0, 0))?;
+    from_str(text)
 }
 
 /// Reads a value from a JSON text.
@@ -234,6 +251,12 @@ pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>> {
     engine::to_vec(value).map_err(|_| Error::new(ErrorKind::Unwritable))
 }
 
+/// Appends the JSON of any value. After an error there may be a part of it.
+#[doc(hidden)]
+pub fn write<T: Serialize + ?Sized>(out: &mut Vec<u8>, value: &T) -> Result<()> {
+    engine::to_writer(out, value).map_err(|_| Error::new(ErrorKind::Unwritable))
+}
+
 /// The JSON of any value.
 ///
 /// # Errors
@@ -249,20 +272,26 @@ pub fn write_str(out: &mut Vec<u8>, value: &str) {
     escape::write_string(out, value);
 }
 
+/// Writes JSON as it is.
+#[inline]
+pub(crate) fn write_raw(out: &mut Vec<u8>, json: &[u8]) {
+    // One byte is nearly always one that is written here, such as a bracket.
+    if json.len() < 2 {
+        out.extend_from_slice(json);
+    } else {
+        escape::append(out, json);
+    }
+}
+
 /// Writes an integer.
 #[doc(hidden)]
 pub fn write_int(out: &mut Vec<u8>, value: impl itoa::Integer) {
-    out.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
+    write_raw(out, itoa::Buffer::new().format(value).as_bytes());
 }
 
-/// Writes a float, or `null` if it is not finite.
-#[doc(hidden)]
-pub fn write_float(out: &mut Vec<u8>, value: f64) {
-    if value.is_finite() {
-        out.extend_from_slice(zmij::Buffer::new().format_finite(value).as_bytes());
-    } else {
-        out.extend_from_slice(b"null");
-    }
+/// Writes a float that is finite.
+pub(crate) fn write_float(out: &mut Vec<u8>, value: f64) {
+    write_raw(out, zmij::Buffer::new().format_finite(value).as_bytes());
 }
 
 /// Writes a list.
@@ -528,7 +557,8 @@ mod tests {
                 ("enum", ConstValue::Enum(Name::new("A"))),
             ]
             .map(|(name, value)| (Name::new(name), value))
-            .into(),
+            .into_iter()
+            .collect(),
         );
         let mut out = Vec::new();
         value.write_json(&mut out);

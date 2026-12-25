@@ -10,6 +10,8 @@
 mod en {
     #[doc = include_str!("../../en/src/quickstart.md")]
     mod quickstart {}
+    #[doc = include_str!("../../en/src/migrating_from_async_graphql.md")]
+    mod migrating_from_async_graphql {}
     #[doc = include_str!("../../en/src/define_schema.md")]
     mod define_schema {}
     #[doc = include_str!("../../en/src/define_simple_object.md")]
@@ -52,6 +54,8 @@ mod en {
     mod input_value_validators {}
     #[doc = include_str!("../../en/src/cache_control.md")]
     mod cache_control {}
+    #[doc = include_str!("../../en/src/persisted_queries.md")]
+    mod persisted_queries {}
     #[doc = include_str!("../../en/src/visibility.md")]
     mod visibility {}
     #[doc = include_str!("../../en/src/depth_and_complexity.md")]
@@ -84,6 +88,8 @@ mod en {
 mod zh_cn {
     #[doc = include_str!("../../zh-CN/src/quickstart.md")]
     mod quickstart {}
+    #[doc = include_str!("../../zh-CN/src/migrating_from_async_graphql.md")]
+    mod migrating_from_async_graphql {}
     #[doc = include_str!("../../zh-CN/src/define_schema.md")]
     mod define_schema {}
     #[doc = include_str!("../../zh-CN/src/define_simple_object.md")]

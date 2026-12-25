@@ -3,7 +3,10 @@ use graphql_turbo_parser::*;
 /// The error of the nesting that is one too deep, at a column of the only line.
 fn too_deep(column: usize) -> Error {
     Error::RecursionLimitExceeded {
-        pos: Pos { line: 1, column },
+        pos: Pos {
+            line: 1,
+            column: column.try_into().unwrap(),
+        },
     }
 }
 

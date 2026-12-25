@@ -123,5 +123,5 @@ You need to manually register the `MyInterface` type when constructing the `Sche
 
 Schema::build(Query, EmptyMutation, EmptySubscription)
     .register_output_type::<MyInterface>()
-    .finish();
+    .finish().unwrap();
 ```

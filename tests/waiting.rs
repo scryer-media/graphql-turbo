@@ -1,5 +1,6 @@
 //! What waits, in every order it can come back: nothing may end up in the
 //! wrong place, and nothing may start later than it could.
+#![cfg(all(feature = "dataloader", feature = "tokio"))]
 
 use std::{
     collections::HashMap,
@@ -174,6 +175,7 @@ fn schema(names: &Names) -> Schema<Query, EmptyMutation, EmptySubscription> {
             TokioTimer::default(),
         ))
         .finish()
+        .unwrap()
 }
 
 /// The answer as sent, which has to be JSON.
@@ -303,7 +305,7 @@ async fn a_long_list_is_not_polled_all_over() {
 
     use std::future::Future;
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let response = schema.execute("{ items { value } }").await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     let polls = POLLS.load(Ordering::Relaxed);

@@ -9,7 +9,9 @@ use std::{
 
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{ID, json};
+use base64_simd::{AsOut, URL_SAFE_NO_PAD};
+
+use crate::{ID, JsonWriter, Result, json, resolver_utils::no_json};
 
 /// Cursor type
 ///
@@ -20,10 +22,27 @@ pub trait CursorType: Sized {
     type Error: Display;
 
     /// Decode cursor from string.
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error>;
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error>;
 
     /// Encode cursor to string.
-    fn encode_cursor(&self) -> String;
+    ///
+    /// # Errors
+    ///
+    /// When there is no text for it. That is an error at the field.
+    fn encode_cursor(&self) -> Result<String>;
+
+    /// Writes the cursor into a response, as a string.
+    ///
+    /// This is for a type that can do so without a `String` of its own. The text
+    /// has to be the one of [`encode_cursor`](Self::encode_cursor).
+    ///
+    /// # Errors
+    ///
+    /// When `encode_cursor` fails. Nothing may be written then.
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.string(&self.encode_cursor()?);
+        Ok(())
+    }
 }
 
 macro_rules! cursor_type_int_impl {
@@ -31,12 +50,17 @@ macro_rules! cursor_type_int_impl {
         impl CursorType for $t {
             type Error = ParseIntError;
 
-            fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+            fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
                 s.parse()
             }
 
-            fn encode_cursor(&self) -> String {
-                self.to_string()
+            fn encode_cursor(&self) -> Result<String> {
+                Ok(self.to_string())
+            }
+
+            fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+                out.display(self);
+                Ok(())
             }
         }
     )*}
@@ -47,72 +71,102 @@ cursor_type_int_impl! { isize i8 i16 i32 i64 i128 usize u8 u16 u32 u64 u128 }
 impl CursorType for f32 {
     type Error = ParseFloatError;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
         s.parse()
     }
 
-    fn encode_cursor(&self) -> String {
-        self.to_string()
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(self.to_string())
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.display(self);
+        Ok(())
     }
 }
 
 impl CursorType for f64 {
     type Error = ParseFloatError;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
         s.parse()
     }
 
-    fn encode_cursor(&self) -> String {
-        self.to_string()
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(self.to_string())
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.display(self);
+        Ok(())
     }
 }
 
 impl CursorType for char {
     type Error = ParseCharError;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
         s.parse()
     }
 
-    fn encode_cursor(&self) -> String {
-        self.to_string()
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(self.to_string())
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.string(self.encode_utf8(&mut [0; 4]));
+        Ok(())
     }
 }
 
 impl CursorType for bool {
     type Error = ParseBoolError;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
         s.parse()
     }
 
-    fn encode_cursor(&self) -> String {
-        self.to_string()
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(self.to_string())
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.display(self);
+        Ok(())
     }
 }
 
 impl CursorType for String {
     type Error = Infallible;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
         Ok(s.to_string())
     }
 
-    fn encode_cursor(&self) -> String {
-        self.clone()
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(self.clone())
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.string(self);
+        Ok(())
     }
 }
 
 impl CursorType for ID {
     type Error = Infallible;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
         Ok(s.to_string().into())
     }
 
-    fn encode_cursor(&self) -> String {
-        self.to_string()
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(self.to_string())
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.string(self);
+        Ok(())
     }
 }
 
@@ -120,12 +174,12 @@ impl CursorType for ID {
 impl CursorType for chrono::DateTime<chrono::Utc> {
     type Error = chrono::ParseError;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
         Ok(chrono::DateTime::parse_from_rfc3339(s)?.with_timezone::<chrono::Utc>(&chrono::Utc {}))
     }
 
-    fn encode_cursor(&self) -> String {
-        self.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(self.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
     }
 }
 
@@ -133,12 +187,17 @@ impl CursorType for chrono::DateTime<chrono::Utc> {
 impl CursorType for jiff::Timestamp {
     type Error = jiff::Error;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
         s.parse()
     }
 
-    fn encode_cursor(&self) -> String {
-        self.to_string()
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(self.to_string())
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.display(self);
+        Ok(())
     }
 }
 
@@ -146,12 +205,17 @@ impl CursorType for jiff::Timestamp {
 impl CursorType for uuid::Uuid {
     type Error = uuid::Error;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
         s.parse()
     }
 
-    fn encode_cursor(&self) -> String {
-        self.to_string()
+    fn encode_cursor(&self) -> Result<String> {
+        Ok(self.to_string())
+    }
+
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        out.display(self);
+        Ok(())
     }
 }
 
@@ -174,24 +238,61 @@ impl<T> DerefMut for OpaqueCursor<T> {
     }
 }
 
+/// JSON up to this long does not need memory from the heap. Most cursors are an
+/// id or a date with a few names around them.
+const SHORT: usize = 192;
+
+/// How long the text for `SHORT` bytes is.
+const SHORT_TEXT: usize = SHORT / 3 * 4;
+
 impl<T> CursorType for OpaqueCursor<T>
 where
     T: Serialize + DeserializeOwned,
 {
     type Error = Box<dyn std::error::Error + Send + Sync>;
 
-    fn decode_cursor(s: &str) -> Result<Self, Self::Error> {
-        use base64::Engine;
+    fn decode_cursor(s: &str) -> std::result::Result<Self, Self::Error> {
+        const REFUSED: &str = "The cursor is not URL-safe base64 without padding.";
 
-        let data = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(s)?;
-        Ok(Self(json::from_slice(&data)?))
+        let mut short = [0; SHORT];
+        let long;
+        let json: &[u8] = if s.len() <= SHORT_TEXT {
+            URL_SAFE_NO_PAD
+                .decode(s.as_bytes(), short.as_mut_slice().as_out())
+                .map_err(|_| REFUSED)?
+        } else {
+            long = URL_SAFE_NO_PAD.decode_to_vec(s).map_err(|_| REFUSED)?;
+            &long
+        };
+        Ok(Self(json::from_slice(json)?))
     }
 
-    fn encode_cursor(&self) -> String {
-        use base64::Engine;
+    fn encode_cursor(&self) -> Result<String> {
+        let json = json::to_vec(&self.0).map_err(|err| no_json("A cursor", err))?;
+        Ok(URL_SAFE_NO_PAD.encode_to_string(json))
+    }
 
-        let value = json::to_vec(&self.0).unwrap_or_default();
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value)
+    fn write_cursor(&self, out: &mut JsonWriter) -> Result<()> {
+        let out = out.text_mut();
+        out.push(b'"');
+        let start = out.len();
+        // The JSON is made where the text goes, as both libraries are quickest at
+        // writing to a `Vec`, and then moves out of its way.
+        if let Err(err) = json::write(out, &self.0) {
+            out.truncate(start - 1);
+            return Err(no_json("A cursor", err));
+        }
+        let mut short = [0; SHORT];
+        if let Some(short) = short.get_mut(..out.len() - start) {
+            short.copy_from_slice(&out[start..]);
+            out.truncate(start);
+            URL_SAFE_NO_PAD.encode_append(short, out);
+        } else {
+            let json = out.split_off(start);
+            URL_SAFE_NO_PAD.encode_append(json, out);
+        }
+        out.push(b'"');
+        Ok(())
     }
 }
 
@@ -215,7 +316,7 @@ mod tests {
             score: 0.1,
             name: "a \"name\"".to_string(),
         };
-        let cursor = OpaqueCursor(position).encode_cursor();
+        let cursor = OpaqueCursor(position).encode_cursor().unwrap();
         let OpaqueCursor(position) = OpaqueCursor::<Position>::decode_cursor(&cursor).unwrap();
         assert_eq!(
             position,
@@ -229,15 +330,123 @@ mod tests {
 
     #[test]
     fn a_bad_cursor_is_not_quoted() {
-        use base64::Engine;
-
         for text in ["{\"id\":\"secret\"}", "secret"] {
-            let cursor = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+            let cursor = encode(text.as_bytes());
             let err = OpaqueCursor::<Position>::decode_cursor(&cursor)
                 .err()
                 .unwrap();
             assert!(err.is::<json::Error>());
             assert!(!format!("{err} {err:?}").contains("secret"));
         }
+    }
+
+    /// Base64 as RFC 4648 describes it, a few bits at a time.
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    fn encode(data: &[u8]) -> String {
+        let mut text = String::new();
+        for chunk in data.chunks(3) {
+            let mut bytes = [0; 4];
+            bytes[1..=chunk.len()].copy_from_slice(chunk);
+            let bits = u32::from_be_bytes(bytes);
+            for at in 0..=chunk.len() {
+                text.push(ALPHABET[(bits >> (18 - 6 * at)) as usize & 63] as char);
+            }
+        }
+        text
+    }
+
+    /// `None` for a character that is not in the alphabet, a length that no data
+    /// has, and bits after the data that are not zero.
+    fn decode(text: &[u8]) -> Option<Vec<u8>> {
+        let mut data = Vec::new();
+        for chunk in text.chunks(4) {
+            let mut bits = 0;
+            for (at, char) in chunk.iter().enumerate() {
+                let value = ALPHABET.iter().position(|other| other == char)?;
+                bits |= (value as u32) << (18 - 6 * at);
+            }
+            let [_, bytes @ ..] = bits.to_be_bytes();
+            let (bytes, rest) = bytes.split_at(chunk.len() - 1);
+            if bytes.is_empty() || rest.iter().any(|byte| *byte != 0) {
+                return None;
+            }
+            data.extend_from_slice(bytes);
+        }
+        Some(data)
+    }
+
+    #[test]
+    fn base64_is_the_one_of_the_rfc() {
+        for (data, text) in [
+            ("", ""),
+            ("f", "Zg"),
+            ("fo", "Zm8"),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg"),
+            ("\u{ff}\u{ff}?>", "w7_Dvz8-"),
+        ] {
+            assert_eq!(encode(data.as_bytes()), text);
+            assert_eq!(decode(text.as_bytes()).unwrap(), data.as_bytes());
+        }
+
+        let mut seed = 1_u64;
+        let mut byte = || {
+            seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+            (seed >> 56) as u8
+        };
+        for len in 0..=200 {
+            let data: Vec<u8> = (0..len).map(|_| byte()).collect();
+            let text = encode(&data);
+            assert_eq!(URL_SAFE_NO_PAD.encode_to_string(&data), text);
+            assert_eq!(URL_SAFE_NO_PAD.decode_to_vec(&text).unwrap(), data);
+            // Every byte in every place, also those that are no text. In longer
+            // text only some of them, next to those of the alphabet.
+            let mut text = text.into_bytes();
+            let others: Vec<u8> = match len {
+                0..=26 => (0..=u8::MAX).collect(),
+                _ => b"\0 +,./:=@A[^_`{\x7f\xad\xff".to_vec(),
+            };
+            for at in 0..text.len() {
+                let char = text[at];
+                for &other in &others {
+                    text[at] = other;
+                    let read = URL_SAFE_NO_PAD.decode_to_vec(&text).ok();
+                    assert_eq!(read, decode(&text), "{other} at {at} of {}", text.len());
+                }
+                text[at] = char;
+            }
+            for more in [&b"A"[..], b"=", b"==", b"===", b"\n", b" "] {
+                let text = [&text, more].concat();
+                assert_eq!(URL_SAFE_NO_PAD.decode_to_vec(&text).ok(), decode(&text));
+            }
+        }
+    }
+
+    /// Both ways to write a cursor give the same, and it is read again, on both
+    /// sides of the lengths that are treated differently.
+    #[test]
+    fn cursors_of_every_length() {
+        for len in (0..600).chain([5000]) {
+            let cursor = OpaqueCursor("\u{e9}".repeat(len / 2) + &"x".repeat(len % 2));
+            let text = cursor.encode_cursor().unwrap();
+            assert_eq!(text, encode(&json::to_vec(&cursor.0).unwrap()));
+            let mut out = JsonWriter::default();
+            out.raw("[");
+            cursor.write_cursor(&mut out).unwrap();
+            assert_eq!(out.finish().to_string(), format!("[\"{text}\""));
+            let read = OpaqueCursor::<String>::decode_cursor(&text).unwrap();
+            assert_eq!(read.0, cursor.0);
+        }
+    }
+
+    #[test]
+    fn a_value_without_json_is_no_cursor() {
+        let cursor = OpaqueCursor(std::collections::BTreeMap::from([((1, 2), 3)]));
+        assert!(cursor.encode_cursor().is_err());
+        let mut out = JsonWriter::default();
+        out.raw("[");
+        assert!(cursor.write_cursor(&mut out).is_err());
+        assert_eq!(out.finish().to_string(), "[");
     }
 }

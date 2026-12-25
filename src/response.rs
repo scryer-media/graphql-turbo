@@ -1,33 +1,106 @@
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use graphql_turbo_value::{JsonPieces, json};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
 
-use crate::{CacheControl, Result, ServerError, Value};
+use crate::{
+    CacheControl, ErrorCode, Result, ServerError, Value, error_code::status_for,
+    http::ResponseFormat,
+};
 
 /// Query response
 #[non_exhaustive]
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Response {
     /// Errors
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub errors: Vec<ServerError>,
 
     /// Data of query result
-    #[serde(default)]
     pub data: Value,
 
     /// Extensions result
-    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub extensions: BTreeMap<String, Value>,
 
     /// Cache control value
-    #[serde(skip)]
     pub cache_control: CacheControl,
 
     /// HTTP headers
-    #[serde(skip)]
     pub http_headers: http::HeaderMap,
+
+    outcome: Outcome,
+    format: ResponseFormat,
+}
+
+/// What a request is refused for with these errors. They are of one kind, as each
+/// step only runs if the one before it had none.
+fn refusal_code(errors: &[ServerError]) -> Option<ErrorCode> {
+    errors.first().and_then(|err| err.code)
+}
+
+/// The value of `Cache-Control` for what no cache is to keep.
+const NO_STORE: &str = "no-store";
+
+/// How far a request came.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// It was executed, also if that ended with an error.
+    #[default]
+    Executed,
+    /// It was a GraphQL request, and was refused before that.
+    Refused(Option<ErrorCode>),
+    /// It was not one that HTTP lets the server take.
+    NotTaken(http::StatusCode),
+}
+
+impl Serialize for Response {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (errors, data) = (!self.errors.is_empty(), !self.is_request_error());
+        let extensions = !self.extensions.is_empty();
+        let fields = usize::from(errors) + usize::from(data) + usize::from(extensions);
+        let mut response = serializer.serialize_struct("Response", fields)?;
+        if errors {
+            response.serialize_field("errors", &self.errors)?;
+        }
+        if data {
+            response.serialize_field("data", &self.data)?;
+        }
+        if extensions {
+            response.serialize_field("extensions", &self.extensions)?;
+        }
+        response.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Response {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields {
+            #[serde(default)]
+            errors: Vec<ServerError>,
+            // `None` only if it is not there.
+            #[serde(default, deserialize_with = "present")]
+            data: Option<Value>,
+            #[serde(default)]
+            extensions: BTreeMap<String, Value>,
+        }
+
+        fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+            Value::deserialize(deserializer).map(Some)
+        }
+
+        let fields = Fields::deserialize(deserializer)?;
+        Ok(Self {
+            outcome: if fields.data.is_none() && !fields.errors.is_empty() {
+                Outcome::Refused(refusal_code(&fields.errors))
+            } else {
+                Outcome::Executed
+            },
+            errors: fields.errors,
+            data: fields.data.unwrap_or_default(),
+            extensions: fields.extensions,
+            ..Default::default()
+        })
+    }
 }
 
 impl Response {
@@ -40,13 +113,121 @@ impl Response {
         }
     }
 
-    /// Create a response from some errors.
+    /// Create a response from the errors of an execution that has no data
+    /// because of them. Its `data` is `null`.
     #[must_use]
     pub fn from_errors(errors: Vec<ServerError>) -> Self {
         Self {
             errors,
             ..Default::default()
         }
+    }
+
+    /// Create a response from the errors that a request was refused with before
+    /// it was executed, such as those of parsing and validation. It has no
+    /// `data`, as the [specification](https://spec.graphql.org/September2025/#sec-Response-Format)
+    /// wants it.
+    #[must_use]
+    pub fn from_request_errors(errors: Vec<ServerError>) -> Self {
+        Self {
+            outcome: Outcome::Refused(refusal_code(&errors)),
+            errors,
+            ..Default::default()
+        }
+    }
+
+    /// The response to a request that is refused with a status of its own.
+    pub(crate) fn refused_with(status: http::StatusCode, error: ServerError) -> Self {
+        let mut response = Self::from_request_errors(vec![error]);
+        response.outcome = Outcome::NotTaken(status);
+        response
+    }
+
+    /// The response to a mutation or a subscription that came with `GET`.
+    pub(crate) fn needs_post() -> Self {
+        let mut response = Self::refused_with(
+            http::StatusCode::METHOD_NOT_ALLOWED,
+            ServerError::coded(
+                ErrorCode::MethodNotAllowed,
+                "Only queries can be sent with the HTTP method GET.",
+                None,
+            ),
+        );
+        response
+            .http_headers
+            .insert(http::header::ALLOW, http::HeaderValue::from_static("POST"));
+        response
+    }
+
+    /// Whether the request was refused before it was executed. Such a response
+    /// has no `data`, not even `null`.
+    #[must_use]
+    pub fn is_request_error(&self) -> bool {
+        match self.outcome {
+            Outcome::Executed => false,
+            Outcome::Refused(_) | Outcome::NotTaken(_) => {
+                !self.errors.is_empty() && self.data == Value::Null
+            }
+        }
+    }
+
+    /// The status of the HTTP response to send this with.
+    ///
+    /// It is 200 for a request that was executed, also if fields of it failed.
+    /// One that was refused before that has 400 if its document cannot be parsed,
+    /// and 422 if the document, the variables or the name of the operation do not
+    /// fit. A mutation that came with `GET` has 405. The status is 500 if the code
+    /// of the first error says that the server is at fault, and 400 if that error
+    /// has no code, as one of an extension may.
+    ///
+    /// A persisted query that the server does not know, or persisted queries that
+    /// it does not have, are no failure but the start of an exchange: the client
+    /// sends the request again with its query. These have 200 as well.
+    ///
+    /// Only [`ResponseFormat::LegacyJson`] has 200 instead of 400, 422 and 500.
+    #[must_use]
+    pub fn http_status(&self) -> http::StatusCode {
+        match self.outcome {
+            Outcome::NotTaken(status) => status,
+            Outcome::Refused(code) if self.is_request_error() => status_for(code, self.format),
+            Outcome::Refused(_) | Outcome::Executed => http::StatusCode::OK,
+        }
+    }
+
+    /// The value of the header `Cache-Control` of the HTTP response to send this
+    /// with, if it has one.
+    ///
+    /// For a request that was executed without an error it is that of
+    /// [`cache_control`](Response#structfield.cache_control), and what depends on
+    /// the header `Accept` needs `Vary: accept` with it. A request that was refused
+    /// has `no-store`: another server, or this one with another schema, may take
+    /// it. The two answers that ask for the query of a persisted query have
+    /// `private, no-cache, must-revalidate`, as the next request may find it.
+    #[must_use]
+    pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
+        if self.is_ok() {
+            return self.cache_control.value().map(Cow::Owned);
+        }
+        match self.outcome {
+            _ if !self.is_request_error() => None,
+            Outcome::Refused(Some(code)) if code.is_protocol_reply() => {
+                Some(Cow::Borrowed("private, no-cache, must-revalidate"))
+            }
+            _ => Some(Cow::Borrowed(NO_STORE)),
+        }
+    }
+
+    /// The content type of the HTTP response to send this with, which also depends
+    /// on the [status](Response::http_status). The schema takes the format from [`Request::response_format`](crate::Request#structfield.response_format).
+    #[must_use]
+    pub fn content_type(&self) -> &'static str {
+        self.format.content_type(self.http_status())
+    }
+
+    /// Set which content type the response has.
+    #[must_use]
+    pub fn format(self, format: ResponseFormat) -> Self {
+        Self { format, ..self }
     }
 
     /// Set the extension result of the response.
@@ -88,17 +269,30 @@ impl Response {
     /// Writes the response after what `out` has already.
     pub(crate) fn append_json(&self, out: &mut Vec<u8>) {
         self.start_json(out);
-        self.data.write_json(out);
+        if !self.is_request_error() {
+            self.data.write_json(out);
+        }
         self.end_json(out);
     }
 
     /// The response as JSON, the same text as [`Response::to_json`] gives. When
     /// the answer is long, this does not copy it.
     #[must_use]
-    pub fn into_json_text(mut self) -> Vec<u8> {
-        let (mut before, mut after) = (Vec::with_capacity(64), Vec::new());
+    pub fn into_json_text(self) -> Vec<u8> {
+        self.into_json_between(Vec::with_capacity(64), &[])
+    }
+
+    /// The same between `before` and `end`.
+    pub(crate) fn into_json_between(mut self, mut before: Vec<u8>, end: &[u8]) -> Vec<u8> {
+        if self.is_request_error() {
+            self.append_json(&mut before);
+            before.extend_from_slice(end);
+            return before;
+        }
+        let mut after = Vec::new();
         self.start_json(&mut before);
         self.end_json(&mut after);
+        after.extend_from_slice(end);
         std::mem::take(&mut self.data).into_json_between(before, &after)
     }
 
@@ -119,7 +313,9 @@ impl Response {
         let mut around = Vec::new();
         self.start_json(&mut around);
         pieces.raw(&around);
-        pieces.value(&self.data);
+        if !self.is_request_error() {
+            pieces.value(&self.data);
+        }
         around.clear();
         self.end_json(&mut around);
         pieces.raw(&around);
@@ -132,12 +328,15 @@ impl Response {
         self.data.json_size_hint()
     }
 
-    /// Writes what comes before the data.
+    /// Writes what comes before the data, if there is any.
     fn start_json(&self, out: &mut Vec<u8>) {
         out.push(b'{');
         if !self.errors.is_empty() {
             out.extend_from_slice(b"\"errors\":");
             json::write_list(out, &self.errors, |out, error| error.write_json(out));
+            if self.is_request_error() {
+                return;
+            }
             out.push(b',');
         }
         out.extend_from_slice(b"\"data\":");
@@ -195,7 +394,7 @@ impl BatchResponse {
         match self {
             BatchResponse::Single(response) => response.to_json(),
             BatchResponse::Batch(responses) => {
-                let mut out = Vec::new();
+                let mut out = Vec::with_capacity(self.json_size_hint() + 64 * responses.len());
                 json::write_list(&mut out, responses, |out, response| {
                     response.append_json(out);
                 });
@@ -246,6 +445,28 @@ impl BatchResponse {
         }
     }
 
+    /// The status of the HTTP response. See [`Response::http_status`].
+    #[must_use]
+    pub fn http_status(&self) -> http::StatusCode {
+        match self {
+            BatchResponse::Single(response) => response.http_status(),
+            // Each of them has its own outcome, and there is only one status.
+            BatchResponse::Batch(_) => http::StatusCode::OK,
+        }
+    }
+
+    /// The content type of the HTTP response. See [`Response::content_type`].
+    #[must_use]
+    pub fn content_type(&self) -> &'static str {
+        match self {
+            BatchResponse::Single(response) => response.content_type(),
+            BatchResponse::Batch(responses) => responses
+                .first()
+                .map_or(ResponseFormat::default(), |response| response.format)
+                .content_type(self.http_status()),
+        }
+    }
+
     /// Gets cache control value
     pub fn cache_control(&self) -> CacheControl {
         match self {
@@ -253,6 +474,22 @@ impl BatchResponse {
             BatchResponse::Batch(resp) => resp.iter().fold(CacheControl::default(), |acc, item| {
                 acc.merge(&item.cache_control)
             }),
+        }
+    }
+
+    /// The value of the header `Cache-Control`, if there is one. See
+    /// [`Response::cache_control_header`].
+    ///
+    /// A list with a request that was refused has `no-store`.
+    #[must_use]
+    pub fn cache_control_header(&self) -> Option<Cow<'static, str>> {
+        match self {
+            BatchResponse::Single(response) => response.cache_control_header(),
+            batch if batch.is_ok() => batch.cache_control().value().map(Cow::Owned),
+            BatchResponse::Batch(responses) => responses
+                .iter()
+                .any(Response::is_request_error)
+                .then_some(Cow::Borrowed(NO_STORE)),
         }
     }
 
@@ -278,7 +515,9 @@ impl BatchResponse {
     }
 
     /// Returns HTTP headers iterator.
-    pub fn http_headers_iter(&self) -> impl Iterator<Item = (http::HeaderName, http::HeaderValue)> {
+    pub fn http_headers_iter(
+        &self,
+    ) -> impl Iterator<Item = (http::HeaderName, http::HeaderValue)> + use<> {
         let headers = self.http_headers();
 
         let mut current_name = None;
@@ -334,37 +573,74 @@ mod tests {
             .extension("cost", Value::from(3))
             .extension("a \"name\"", Value::Null);
         full.errors.push(ServerError::new("Test error", None));
-        let mut error = ServerError::new("a \"message\"", Some(Pos { line: 1, column: 2 }));
-        error.locations.push(Pos {
-            line: 30,
-            column: 4,
-        });
-        error.path = vec![
-            PathSegment::Field("list".to_string()),
-            PathSegment::Index(5),
-        ];
+        let error = ServerError::new("a \"message\"", None)
+            .with_locations(vec![
+                Pos { line: 1, column: 2 },
+                Pos {
+                    line: 30,
+                    column: 4,
+                },
+            ])
+            .with_path(vec![
+                PathSegment::Field("list".to_string()),
+                PathSegment::Index(5),
+            ]);
         let mut extensions = ErrorExtensionValues::default();
         extensions.set("code", "BAD\n");
         extensions.set("a \"name\"", crate::value!({"b": [1.5, -1, null]}));
         extensions.set("bytes", Value::Binary(vec![0, 255].into()));
-        error.extensions = Some(extensions);
-        full.errors.push(error);
+        full.errors.push(error.with_extensions(extensions));
         let mut error = ServerError::new("", None);
-        error.extensions = Some(ErrorExtensionValues::default());
+        error.extensions_mut().unset("nothing");
         full.errors.push(error);
         let plain = Response::new(Value::Boolean(true));
 
-        for response in [&full, &plain] {
+        let refused = Response::from_request_errors(vec![ServerError::new("no", None)])
+            .extension("cost", Value::from(3));
+
+        for response in [&full, &plain, &refused] {
             assert_eq!(
                 String::from_utf8(response.to_json()).unwrap(),
                 serde_json::to_string(response).unwrap()
             );
         }
-        let batch = BatchResponse::Batch(vec![full, plain]);
+        let batch = BatchResponse::Batch(vec![full, plain, refused]);
         assert_eq!(
             String::from_utf8(batch.to_json()).unwrap(),
             serde_json::to_string(&batch).unwrap()
         );
+    }
+
+    #[test]
+    fn test_only_request_errors_have_no_data() {
+        let error = || vec![ServerError::new("no", None)];
+        for (response, json) in [
+            (
+                Response::from_errors(error()),
+                r#"{"errors":[{"message":"no"}],"data":null}"#,
+            ),
+            (
+                Response::from_request_errors(error()),
+                r#"{"errors":[{"message":"no"}]}"#,
+            ),
+            (
+                Response::from_request_errors(error()).extension("a", Value::from(1)),
+                r#"{"errors":[{"message":"no"}],"extensions":{"a":1}}"#,
+            ),
+            (
+                Response::from_request_errors(Vec::new()),
+                r#"{"data":null}"#,
+            ),
+        ] {
+            assert_eq!(String::from_utf8(response.to_json()).unwrap(), json);
+            let mut written = Vec::new();
+            response.write_json(&mut written).unwrap();
+            assert_eq!(String::from_utf8(written).unwrap(), json);
+            let read: Response = serde_json::from_str(json).unwrap();
+            assert_eq!(read.is_request_error(), response.is_request_error());
+            assert_eq!(serde_json::to_string(&read).unwrap(), json);
+            assert_eq!(String::from_utf8(response.into_json_text()).unwrap(), json);
+        }
     }
 
     #[test]

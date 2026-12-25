@@ -1,24 +1,57 @@
 use std::{
-    borrow::Cow,
-    future::Future,
+    future::poll_fn,
     task::{Poll, Waker},
 };
 
-use futures_util::{TryFutureExt, future::Either};
-
 use crate::{
-    ContextSelectionSet, JsonWriter, OutputType, Positioned, ServerResult, Value,
-    extensions::{ResolveFut, ResolveInfo},
+    ContextSelectionSet, JsonWriter, Positioned, QueryPathNode, QueryPathSegment, ServerResult,
+    Value,
+    extensions::ResolveInfo,
     parser::types::Field,
-    resolver_utils::{WriteScope, resolve_list_rows, turns::Turns},
+    resolver_utils::{
+        WriteScope,
+        output::{List, View},
+        rows::{may_batch, resolve_list_rows},
+        turns::Turns,
+        value::{BoxValue, Room, Wrote, resolve_view, write_view},
+    },
 };
 
-type BoxValueFuture<'a> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = ServerResult<Value>> + Send + 'a>>;
+/// The items of a list, however it keeps them.
+#[derive(Clone, Copy)]
+pub(super) enum Items<'a> {
+    List(&'a dyn List),
+    Views(&'a [View<'a>]),
+}
+
+impl<'a> Items<'a> {
+    pub(super) fn len(self) -> usize {
+        match self {
+            Self::List(list) => list.count(),
+            Self::Views(views) => views.len(),
+        }
+    }
+
+    /// The item at `index`, which is less than `len`.
+    pub(super) fn at(self, index: usize) -> View<'a> {
+        match self {
+            Self::List(list) => list.at(index),
+            Self::Views(views) => views.get(index).map_or(View::null(), View::borrowed),
+        }
+    }
+}
+
+/// The type of the items of a list, both as the schema has them.
+pub(super) fn item_of(list: &str) -> &str {
+    let list = list.strip_suffix('!').unwrap_or(list);
+    list.strip_prefix('[')
+        .and_then(|list| list.strip_suffix(']'))
+        .unwrap_or(list)
+}
 
 /// An item whose place in the text is after one that waits.
 enum Item<'a> {
-    Waiting(BoxValueFuture<'a>),
+    Waiting(BoxValue<'a>),
     Done(Value),
     Written,
 }
@@ -27,7 +60,7 @@ enum Item<'a> {
 /// comes after. Not generic, so it is compiled once instead of once per item
 /// type.
 #[derive(Default)]
-struct Items<'a> {
+struct ItemTexts<'a> {
     out: JsonWriter,
     /// Every item from the first one that had to wait.
     items: Vec<Item<'a>>,
@@ -35,10 +68,11 @@ struct Items<'a> {
     written: usize,
     /// How many items are in the text, with those before the first that waits.
     in_text: usize,
+    room: Room,
     turns: Turns,
 }
 
-impl<'a> Items<'a> {
+impl<'a> ItemTexts<'a> {
     /// Whether the next item goes straight into the text.
     fn is_open(&self) -> bool {
         self.written == self.items.len()
@@ -53,6 +87,7 @@ impl<'a> Items<'a> {
     }
 
     fn write(&mut self, value: Value) {
+        self.room.make(&mut self.out, self.in_text);
         self.separate();
         self.out.put(value);
         self.in_text += 1;
@@ -60,12 +95,7 @@ impl<'a> Items<'a> {
 
     /// Adds an item that needs a future, and polls it.
     #[inline(never)]
-    fn start(
-        &mut self,
-        mut future: BoxValueFuture<'a>,
-        left: usize,
-        task: &Waker,
-    ) -> ServerResult<()> {
+    fn start(&mut self, mut future: BoxValue<'a>, left: usize, task: &Waker) -> ServerResult<()> {
         let at = self.items.len();
         let waker = self.turns.waker(at, task);
         let polled = future
@@ -127,10 +157,10 @@ impl<'a> Items<'a> {
     }
 }
 
-/// A list may say it is longer than it is, so this is as much as is believed.
+/// How many items there is made room for at once, at most.
 const MAX_RESERVED: usize = 1 << 16;
 
-/// Resolve an list by executing each of the items concurrently.
+/// Resolves the items of a list side by side.
 ///
 /// Items that need nothing they do not hold are written directly, without a
 /// future, unless extensions need to see each item resolve. The others are
@@ -139,144 +169,126 @@ const MAX_RESERVED: usize = 1 << 16;
 ///
 /// Objects with a `#[graphql(batch)]` resolver that the query selects are
 /// resolved together instead.
-///
-/// Little of it is in the function that is generated per item type.
-pub fn resolve_list<'b, T: OutputType + 'b>(
-    ctx: &'b ContextSelectionSet<'_>,
-    field: &'b Positioned<Field>,
-    iter: impl IntoIterator<Item = T, IntoIter: Send>,
-    len: Option<usize>,
-) -> impl Future<Output = ServerResult<Value>> + Send {
-    if T::MAY_BATCH && !ctx.query_env.extensions.has_resolve_hooks() {
-        let scope = WriteScope::new(ctx);
-        let items: Vec<T> = iter.into_iter().collect();
-        if items.iter().find_map(|item| item.batches(scope, field)) == Some(true) {
-            return Either::Left(resolve_list_rows(ctx, field, items));
-        }
-        return Either::Right(Either::Left(resolve_items(ctx, field, items, len)));
-    }
-    Either::Right(Either::Right(resolve_items(ctx, field, iter, len)))
-}
-
-fn resolve_items<'b, T: OutputType + 'b>(
-    ctx: &'b ContextSelectionSet<'_>,
-    field: &'b Positioned<Field>,
-    iter: impl IntoIterator<Item = T, IntoIter: Send>,
-    len: Option<usize>,
-) -> impl Future<Output = ServerResult<Value>> + Send {
+pub(super) async fn resolve_items<'a>(
+    items: Items<'a>,
+    ctx: &'a ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    ty: Option<&'a str>,
+) -> ServerResult<Value> {
     let hooks = ctx.query_env.extensions.has_resolve_hooks();
     let scope = WriteScope::new(ctx);
-    let mut iter = iter.into_iter().enumerate();
+    if !hooks && may_batch(items, &scope, field) {
+        return resolve_list_rows(ctx, field, items).await;
+    }
     let mut started = false;
-    let mut items = Items::default();
-    std::future::poll_fn(move |cx| {
+    let mut texts = ItemTexts::default();
+    poll_fn(move |cx| {
         if started {
-            return items.poll(cx.waker(), false);
+            return texts.poll(cx.waker(), false);
         }
         started = true;
-        items.out.raw("[");
-        for (idx, item) in iter.by_ref() {
+        let len = items.len();
+        texts.out = JsonWriter::with_capacity(0);
+        texts.out.raw("[");
+        texts.room = Room::new(&texts.out, len);
+        for index in 0..len {
+            let item = items.at(index);
             if !hooks {
-                if items.is_open() {
-                    let mark = items.out.mark();
-                    items.separate();
-                    if item.write_now(scope, field, &mut items.out) {
-                        items.in_text += 1;
-                        continue;
+                let at = QueryPathNode {
+                    parent: ctx.path_node.as_ref(),
+                    segment: QueryPathSegment::Index(index),
+                };
+                if texts.is_open() {
+                    texts.room.make(&mut texts.out, texts.in_text);
+                    let mark = texts.out.mark();
+                    texts.separate();
+                    match write_view(&item, &scope, Some(&at), field, &mut texts.out) {
+                        Wrote::Done => {
+                            texts.in_text += 1;
+                            continue;
+                        }
+                        Wrote::Failed(err) => return Poll::Ready(Err(*err)),
+                        Wrote::Waits => texts.out.rollback(mark),
                     }
-                    items.out.rollback(mark);
                 } else {
                     let mut out = JsonWriter::default();
-                    if item.write_now(scope, field, &mut out) {
-                        items.items.push(Item::Done(out.finish()));
-                        continue;
+                    match write_view(&item, &scope, Some(&at), field, &mut out) {
+                        Wrote::Done => {
+                            texts.items.push(Item::Done(out.finish()));
+                            continue;
+                        }
+                        Wrote::Failed(err) => return Poll::Ready(Err(*err)),
+                        Wrote::Waits => {}
                     }
                 }
             }
-            let ctx_idx = ctx.with_index(idx);
-            let resolve_fut: BoxValueFuture<'b> = Box::pin(async move {
-                OutputType::resolve(&item, &ctx_idx, field)
-                    .await
-                    .map_err(|err| ctx_idx.complete_error_path(err))
-            });
-            let resolve_fut = if hooks {
-                resolve_boxed_item_with_hooks(
-                    ctx.with_index(idx),
-                    field,
-                    Vec::<T>::type_name(),
-                    T::qualified_type_name(),
-                    resolve_fut,
-                )
-            } else {
-                resolve_fut
-            };
-            let left = len.unwrap_or_default().saturating_sub(idx);
-            items.start(resolve_fut, left, cx.waker())?;
+            let ctx = ctx.with_index(index);
+            let future = box_item(item, ctx, field, ty, hooks);
+            texts.start(future, len - index, cx.waker())?;
         }
-        items.poll(cx.waker(), true)
+        texts.poll(cx.waker(), true)
     })
+    .await
 }
 
-/// Writes a whole list if none of its items has to wait. When it returns
-/// `false`, the caller takes back what was written.
-#[doc(hidden)]
-pub fn write_list_now<T: OutputType>(
-    iter: impl IntoIterator<Item = T>,
-    scope: WriteScope<'_>,
-    field: &Positioned<Field>,
-    out: &mut JsonWriter,
-) -> bool {
-    out.raw("[");
-    for (idx, item) in iter.into_iter().enumerate() {
-        if idx > 0 {
-            out.raw(",");
-        }
-        if !item.write_now(scope, field, out) {
-            return false;
-        }
-    }
-    out.raw("]");
-    true
-}
-
-/// Wraps a list item's boxed future so that it runs through the request's
-/// extensions. Not generic, so the per-item future of each item type stays a
-/// plain resolve with no hooks branch.
-fn resolve_boxed_item_with_hooks<'a>(
-    ctx_idx: ContextSelectionSet<'a>,
+/// The future of an item. Items may have lists in them, and so on.
+fn box_item<'a>(
+    item: View<'a>,
+    ctx: ContextSelectionSet<'a>,
     field: &'a Positioned<Field>,
-    parent_type: Cow<'static, str>,
-    return_type: String,
-    resolve_fut: BoxValueFuture<'a>,
-) -> BoxValueFuture<'a> {
-    Box::pin(async move {
-        let mut resolve_fut = resolve_fut.map_ok(Some);
-        resolve_item_with_hooks(&ctx_idx, field, parent_type, return_type, &mut resolve_fut).await
-    })
+    ty: Option<&'a str>,
+    hooks: bool,
+) -> BoxValue<'a> {
+    if hooks {
+        Box::pin(resolve_item_with_hooks(
+            item,
+            ctx,
+            field,
+            ty.unwrap_or_default(),
+        ))
+    } else {
+        Box::pin(resolve_item(item, ctx, field, None))
+    }
 }
 
-/// Runs a list item's resolver through the request's extensions. Not generic,
-/// so it is compiled once rather than once per item type.
-async fn resolve_item_with_hooks(
-    ctx_idx: &ContextSelectionSet<'_>,
-    field: &Positioned<Field>,
-    parent_type: Cow<'static, str>,
-    return_type: String,
-    resolve_fut: ResolveFut<'_>,
+async fn resolve_item<'a>(
+    item: View<'a>,
+    ctx: ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    ty: Option<&'a str>,
 ) -> ServerResult<Value> {
+    resolve_view(&item, &ctx, field, ty)
+        .await
+        .map_err(|err| ctx.complete_error_path(err))
+}
+
+/// Runs a list item through the request's extensions.
+async fn resolve_item_with_hooks<'a>(
+    item: View<'a>,
+    ctx: ContextSelectionSet<'a>,
+    field: &'a Positioned<Field>,
+    list: &'a str,
+) -> ServerResult<Value> {
+    let ty = item_of(list);
+    let Some(path_node) = &ctx.path_node else {
+        return resolve_item(item, ctx, field, Some(ty)).await;
+    };
+    let mut future = Box::pin({
+        let ctx = ctx.clone();
+        async move { resolve_item(item, ctx, field, Some(ty)).await.map(Some) }
+    });
     let resolve_info = ResolveInfo {
-        path_node: ctx_idx.path_node.as_ref().unwrap(),
-        parent_type: &parent_type,
-        return_type: &return_type,
+        path_node,
+        parent_type: list.strip_suffix('!').unwrap_or(list),
+        return_type: ty,
         name: field.node.name.node.as_str(),
         alias: field.node.alias.as_ref().map(|alias| alias.node.as_str()),
-        is_for_introspection: ctx_idx.is_for_introspection,
+        is_for_introspection: ctx.is_for_introspection,
         field: &field.node,
     };
-    ctx_idx
-        .query_env
+    ctx.query_env
         .extensions
-        .resolve(resolve_info, resolve_fut)
+        .resolve(resolve_info, &mut future)
         .await
-        .map(|value| value.expect("You definitely encountered a bug!"))
+        .map(Option::unwrap_or_default)
 }

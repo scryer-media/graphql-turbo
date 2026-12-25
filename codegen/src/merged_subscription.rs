@@ -1,12 +1,11 @@
-use darling::ast::Data;
-use proc_macro2::Span;
+use crate::attrs::Data;
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Error, LitInt};
+use syn::Error;
 
 use crate::{
     args::{self, RenameTarget},
-    utils::{GeneratorResult, get_crate_path, get_rustdoc, visible_fn},
+    utils::{GeneratorResult, description, get_crate_path, type_name_of, visible_fn},
 };
 
 pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<TokenStream> {
@@ -14,28 +13,13 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
     let ident = &object_args.ident;
     let (impl_generics, ty_generics, where_clause) = object_args.generics.split_for_impl();
     let extends = object_args.extends;
-    let gql_typename = if !object_args.name_type {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !object_args.name_type {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
-    } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
-    };
+    let type_name = object_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
 
-    let desc = get_rustdoc(&object_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let desc = description(&object_args.attrs)?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
@@ -50,18 +34,7 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
 
     let types: Vec<_> = s.fields.iter().map(|field| &field.ty).collect();
 
-    let create_field_stream: TokenStream = (0..types.len())
-        .map(|i| {
-            let n = LitInt::new(&i.to_string(), Span::call_site());
-            quote!(.or_else(|| #crate_name::SubscriptionType::create_field_stream(&self.#n, ctx)))
-        })
-        .collect();
-
-    let merged_type = {
-        let type_tokens: Vec<_> = types.iter().map(|ty| quote!(#ty)).collect();
-        let crate_name_tokens = quote!(#crate_name);
-        crate::merged_object::build_merge_tree_type(&crate_name_tokens, &type_tokens)
-    };
+    let members = (0..types.len()).map(syn::Index::from);
 
     let visible = visible_fn(&object_args.visible);
     let expanded = quote! {
@@ -71,19 +44,13 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_subscription_type::<Self, _>(|registry| {
-                    let mut fields = ::std::default::Default::default();
-
-                    if let #crate_name::registry::MetaType::Object {
-                        fields: obj_fields,
-                        ..
-                    } = registry.create_fake_subscription_type::<#merged_type>() {
-                        fields = obj_fields;
-                    }
-
+                    let (fields, _) = registry.merged_fields(&[
+                        #(<#types as #crate_name::SubscriptionType>::create_type_info),*
+                    ]);
                     #crate_name::registry::MetaType::Object {
-                        name: #gql_typename_string,
+                        name: #gql_typename,
                         description: #desc,
                         fields,
                         cache_control: ::std::default::Default::default(),
@@ -103,11 +70,17 @@ pub fn generate(object_args: &args::MergedSubscription) -> GeneratorResult<Token
                 })
             }
 
-            fn create_field_stream<'__life>(
-                &'__life self,
-                ctx: &'__life #crate_name::Context<'__life>
-            ) -> ::std::option::Option<::std::pin::Pin<::std::boxed::Box<dyn #crate_name::futures_util::stream::Stream<Item = #crate_name::Response> + ::std::marker::Send + '__life>>> {
-                ::std::option::Option::None #create_field_stream
+            fn subscribe<'__gql>(
+                &'__gql self,
+                ctx: &'__gql #crate_name::Context<'__gql>,
+            ) -> #crate_name::resolver_utils::Subscribed<'__gql> {
+                #(
+                    let subscribed = #crate_name::SubscriptionType::subscribe(&self.#members, ctx);
+                    if !subscribed.is_none() {
+                        return subscribed;
+                    }
+                )*
+                #crate_name::resolver_utils::Subscribed::none()
             }
         }
     };

@@ -32,7 +32,7 @@ use crate::{
 ///
 /// let schema = Schema::build(Query { value: 100 }, EmptyMutation, EmptySubscription)
 ///     .extension(Tracing)
-///     .finish();
+///     .finish().unwrap();
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
 /// schema.execute(Request::new("{ value }")).await;
@@ -57,7 +57,7 @@ impl Tracing {
     /// // Trace all fields including scalars
     /// let schema = Schema::build(Query { value: 100 }, EmptyMutation, EmptySubscription)
     ///     .extension(Tracing::config().with_trace_scalars(true))
-    ///     .finish();
+    ///     .finish().unwrap();
     /// ```
     pub fn config() -> TracingConfig {
         TracingConfig::default()

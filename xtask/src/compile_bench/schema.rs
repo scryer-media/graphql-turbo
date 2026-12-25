@@ -29,6 +29,9 @@ const TYPES: [&str; 9] = [
     "DateTime<Utc>",
 ];
 
+/// The file that is only built with `--server`.
+pub const SERVER: &str = "server.rs";
+
 /// The files under `src`, by name.
 pub fn files() -> Vec<(String, String)> {
     let mut files = vec![
@@ -37,6 +40,7 @@ pub fn files() -> Vec<(String, String)> {
         ("merged.rs".to_owned(), merged()),
         ("query.rs".to_owned(), query()),
         ("mutation.rs".to_owned(), mutation()),
+        (SERVER.to_owned(), format!("{HEADER}{SERVE}")),
     ];
     files.extend((0..MODULES).map(|module| (format!("part{module}.rs"), part(module))));
     files
@@ -395,6 +399,7 @@ fn lib() -> String {
         line!(out, "pub mod part{m};");
     }
     line!(out, "pub mod query;");
+    line!(out, "#[cfg(feature = \"server\")]\npub mod server;");
     out.push_str(
         "
 use graphql_turbo::{
@@ -424,7 +429,7 @@ pub fn schema() -> AppSchema {
     Schema::build(queries, mutations, subscriptions)
         .data(common::Store)
         .data(names)
-        .finish()
+        .finish().unwrap()
 }
 
 pub async fn execute(schema: &AppSchema, request: Request) -> Response {
@@ -523,6 +528,49 @@ impl Subscription {
         let count = ctx.data::<Store>()?.count("changes").await?;
         Ok(stream::iter((0..count).map(|_| Record0x0::default())))
     }
+}
+"#;
+
+const SERVE: &str = r#"use axum::{
+    Router,
+    extract::{State, WebSocketUpgrade},
+    response::Response,
+    routing::get,
+};
+use graphql_turbo::{Data, Result, Value, http::ALL_WEBSOCKET_PROTOCOLS};
+use graphql_turbo_axum::{GraphQL, GraphQLProtocol, GraphQLSubscription, GraphQLWebSocket};
+
+use crate::{AppSchema, common::Role};
+
+/// The schema over HTTP, and over WebSockets with and without a login.
+pub fn router(schema: AppSchema) -> Router {
+    Router::new()
+        .route_service("/graphql", GraphQL::new(schema.clone()))
+        .route_service("/public/ws", GraphQLSubscription::new(schema.clone()))
+        .route("/ws", get(subscribe))
+        .with_state(schema)
+}
+
+async fn subscribe(
+    State(schema): State<AppSchema>,
+    protocol: GraphQLProtocol,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    upgrade
+        .protocols(ALL_WEBSOCKET_PROTOCOLS)
+        .on_upgrade(move |stream| {
+            GraphQLWebSocket::new(stream, schema, protocol)
+                .on_connection_init(login)
+                .serve()
+        })
+}
+
+async fn login(payload: Value) -> Result<Data> {
+    let mut data = Data::default();
+    if payload != Value::Null {
+        data.insert(Role::Admin);
+    }
+    Ok(data)
 }
 "#;
 

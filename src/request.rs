@@ -4,10 +4,14 @@ use std::{
     sync::Arc,
 };
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as _, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer},
+};
 
 use crate::{
     Data, Extensions, ParseRequestError, ServerError, UploadValue, Value, Variables,
+    http::ResponseFormat,
     parser::{parse_query, types::ExecutableDocument},
     schema::IntrospectionMode,
 };
@@ -16,21 +20,19 @@ use crate::{
 ///
 /// This can be deserialized from a structure of the query string, the operation
 /// name and the variables. The names are all in `camelCase` (e.g.
-/// `operationName`).
+/// `operationName`). Other names are left out. The query has to be there, unless
+/// there are `extensions` that can tell which one it is.
 #[non_exhaustive]
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     /// The query source of the request.
-    #[serde(default)]
     pub query: String,
 
     /// The operation name of the request.
-    #[serde(default, rename = "operationName")]
     pub operation_name: Option<String>,
 
     /// The variables of the request.
-    #[serde(default)]
     pub variables: Variables,
 
     /// Uploads sent with the request, one for each variable that is set to a
@@ -45,16 +47,73 @@ pub struct Request {
     pub data: Data,
 
     /// The extensions config of the request.
-    #[serde(default)]
     pub extensions: Extensions,
 
     #[serde(skip)]
-    pub(crate) parsed_query: Option<ExecutableDocument>,
+    pub(crate) parsed_query: Option<Arc<ExecutableDocument>>,
 
     /// Sets the introspection mode for this request (defaults to
     /// [IntrospectionMode::Enabled]).
     #[serde(skip)]
     pub introspection_mode: IntrospectionMode,
+
+    /// Whether a mutation or a subscription is refused, as it has to be for a
+    /// request that came with the HTTP method `GET`.
+    /// [`parse_query_string`](crate::http::parse_query_string) sets this.
+    #[serde(skip)]
+    pub queries_only: bool,
+
+    /// The content type that the client accepts for the response, which the
+    /// [`Response`](crate::Response) takes over.
+    /// [`response_format`](crate::http::response_format) tells it.
+    #[serde(skip)]
+    pub response_format: ResponseFormat,
+}
+
+/// What a request has in JSON.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestFields {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    operation_name: Option<String>,
+    #[serde(default)]
+    variables: Variables,
+    #[serde(default)]
+    extensions: Extensions,
+}
+
+// The derived implementation would accept a list of the fields as well.
+impl<'de> Deserialize<'de> for Request {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(RequestVisitor)
+    }
+}
+
+struct RequestVisitor;
+
+impl<'de> Visitor<'de> for RequestVisitor {
+    type Value = Request;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a request")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Request, A::Error> {
+        let fields = RequestFields::deserialize(MapAccessDeserializer::new(map))?;
+        // An extension of the schema may know the query by something else, such as
+        // its hash.
+        if fields.query.is_none() && fields.extensions.is_empty() {
+            return Err(A::Error::missing_field("query"));
+        }
+        Ok(Request {
+            operation_name: fields.operation_name,
+            variables: fields.variables,
+            extensions: fields.extensions,
+            ..Request::new(fields.query.unwrap_or_default())
+        })
+    }
 }
 
 impl Request {
@@ -69,6 +128,26 @@ impl Request {
             extensions: Default::default(),
             parsed_query: None,
             introspection_mode: IntrospectionMode::Enabled,
+            queries_only: false,
+            response_format: ResponseFormat::default(),
+        }
+    }
+
+    /// Refuse a mutation or a subscription. See
+    /// [`queries_only`](Request::queries_only).
+    #[must_use]
+    pub fn only_queries(mut self) -> Self {
+        self.queries_only = true;
+        self
+    }
+
+    /// Set the content type of the response. See
+    /// [`response_format`](Request::response_format).
+    #[must_use]
+    pub fn response_format(self, response_format: ResponseFormat) -> Self {
+        Self {
+            response_format,
+            ..self
         }
     }
 
@@ -114,13 +193,11 @@ impl Request {
     /// This effectively allows to inspect query information, before passing
     /// request to schema for execution as long as query is valid.
     pub fn parsed_query(&mut self) -> Result<&ExecutableDocument, ServerError> {
-        if self.parsed_query.is_none() {
-            self.parsed_query = Some(parse_query(&self.query)?);
-        }
-
-        // forbid_unsafe effectively bans optimize away else branch here so use unwrap
-        // but this unwrap never panics
-        Ok(self.parsed_query.as_ref().unwrap())
+        let parsed = match self.parsed_query.take() {
+            Some(parsed) => parsed,
+            None => Arc::new(parse_query(&self.query)?),
+        };
+        Ok(self.parsed_query.insert(parsed))
     }
 
     /// Sets the parsed query into the request.
@@ -129,7 +206,7 @@ impl Request {
     /// parsed ahead of time. It can reduce performance overhead of parsing
     /// the query again.
     pub fn set_parsed_query(&mut self, doc: ExecutableDocument) {
-        self.parsed_query = Some(doc);
+        self.parsed_query = Some(Arc::new(doc));
     }
 
     /// Set a variable to an upload value.
@@ -186,15 +263,13 @@ impl Debug for Request {
 /// array of queries
 ///
 /// **Reference:** <https://www.apollographql.com/blog/batching-client-graphql-queries-a685f5bcd41b/>
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // Request is at fault
 pub enum BatchRequest {
     /// Single query
     Single(Request),
 
     /// Non-empty array of queries
-    #[serde(deserialize_with = "deserialize_non_empty_vec")]
     Batch(Vec<Request>),
 }
 
@@ -230,6 +305,16 @@ impl BatchRequest {
             }
             BatchRequest::Batch(requests) => Box::new(requests.iter_mut()),
         }
+    }
+
+    /// Set the content type of the response. See
+    /// [`Request::response_format`](Request#structfield.response_format).
+    #[must_use]
+    pub fn response_format(mut self, response_format: ResponseFormat) -> Self {
+        for request in self.iter_mut() {
+            request.response_format = response_format;
+        }
+        self
     }
 
     /// Specify the variables for each requests.
@@ -269,18 +354,52 @@ impl BatchRequest {
     }
 }
 
-fn deserialize_non_empty_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    use serde::de::Error as _;
+impl<'de> Deserialize<'de> for BatchRequest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(BatchVisitor {
+            max: Some(usize::MAX),
+            refusal: &mut None,
+        })
+    }
+}
 
-    let v = <Vec<T>>::deserialize(deserializer)?;
-    if v.is_empty() {
-        Err(D::Error::invalid_length(0, &"a non-empty sequence"))
-    } else {
-        Ok(v)
+/// Reads a request or a list of them, and stops where the list is too long.
+pub(crate) struct BatchVisitor<'a> {
+    /// The most requests that a list can have. `None` refuses any list.
+    pub(crate) max: Option<usize>,
+    /// Why the list was refused. The error of a visitor is one of the JSON
+    /// library, which has no place for it.
+    pub(crate) refusal: &'a mut Option<ParseRequestError>,
+}
+
+impl<'de> Visitor<'de> for BatchVisitor<'_> {
+    type Value = BatchRequest;
+
+    fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("a request or a list of requests")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<BatchRequest, A::Error> {
+        RequestVisitor.visit_map(map).map(BatchRequest::Single)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<BatchRequest, A::Error> {
+        let Some(max) = self.max else {
+            *self.refusal = Some(ParseRequestError::UnsupportedBatch);
+            return Err(A::Error::custom(""));
+        };
+        let mut requests = Vec::new();
+        while let Some(request) = list.next_element()? {
+            if requests.len() == max {
+                *self.refusal = Some(ParseRequestError::BatchTooLarge(max));
+                return Err(A::Error::custom(""));
+            }
+            requests.push(request);
+        }
+        if requests.is_empty() {
+            return Err(A::Error::invalid_length(0, &"a list that is not empty"));
+        }
+        Ok(BatchRequest::Batch(requests))
     }
 }
 

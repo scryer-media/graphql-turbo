@@ -9,6 +9,8 @@ use std::{
     },
 };
 
+use graphql_turbo_value::Key;
+
 use super::Field;
 use crate::Positioned;
 
@@ -17,8 +19,6 @@ use crate::Positioned;
 /// They are not part of the query, so a copy starts without any.
 #[derive(Default)]
 pub struct Plans {
-    /// Stands for the response keys that lead here from the root of the query.
-    pub route: u64,
     first: OnceLock<Box<Node>>,
 }
 
@@ -32,14 +32,10 @@ struct Node {
 pub struct Plan {
     /// The object's type.
     pub type_name: Box<str>,
-    /// The fields the object can write without waiting, which [`Source::Now`]
-    /// counts from.
-    pub now_fields: &'static [&'static str],
+    /// Stands for the table of the object's fields, which every slot counts in.
+    pub table: usize,
     /// What to write, in order.
     pub fields: Vec<PlannedField>,
-    /// Set when both `__typename` and `id` are selected: stands for the type and
-    /// the route.
-    pub entity: Option<u64>,
     /// Whether every field may be written without waiting. Turns false for good
     /// when one could not be, since the next object is likely the same.
     pub immediate: AtomicBool,
@@ -47,11 +43,18 @@ pub struct Plan {
     pub size: AtomicUsize,
     /// How many fields need more than writing what the object holds.
     pub slots: usize,
+    /// How many fields are [plain](PlannedField::is_plain).
+    pub plain: usize,
     /// Whether one of the fields is a [`Source::Batch`].
     pub batches: bool,
+    /// Whether one of the fields is a [`Source::Quick`].
+    pub quick: bool,
     /// Whether an object inside one of these had to wait. Turns true for good
     /// when one had to, since the next one is likely the same.
     pub nested_waits: AtomicBool,
+    /// Whether a resolver had to wait for something. Turns true for good, like
+    /// the one before.
+    pub waits: AtomicBool,
 }
 
 /// One field of a [`Plan`].
@@ -60,48 +63,72 @@ pub struct PlannedField {
     /// selected in.
     pub field: Positioned<Field>,
     /// The JSON before its value: a comma and the key.
-    pub key: Box<str>,
+    pub key: Key,
     /// How to get its value.
     pub source: Source,
-    /// Whether it is what [`Plan::entity`] needs.
-    pub role: Role,
+    /// Which part of the object has the field, when it is in one: the number of
+    /// a part, then of a part in that one, and so on.
+    pub parts: Box<[u16]>,
+    /// Stands for the table the slot in `source` counts in.
+    pub table: usize,
+    /// Whether the field has a guard.
+    pub guard: bool,
+    /// Whether the field may be `null`: then it is when there is an error in
+    /// it, and otherwise the object it is in fails with it.
+    pub nullable: bool,
 }
 
-/// How to get the value of a field.
+impl PlannedField {
+    /// Whether all there is to do is to call a resolver: there is no guard to
+    /// ask, and no directive to run.
+    #[must_use]
+    pub fn is_plain(&self) -> bool {
+        matches!(self.source, Source::Call(_))
+            && !self.guard
+            && self.field.node.directives.is_empty()
+    }
+}
+
+/// How to get the value of a field. The numbers are slots in the table of the
+/// object, or of the part of it that has the field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     /// It is the name of the object's type.
     Typename,
-    /// The object can write this one of its fields without waiting.
+    /// The object holds it, and it is written without waiting.
     Now(u16),
-    /// The object holds this one of its fields, but there are objects in it,
-    /// which may have to wait.
+    /// The object holds it, but there are objects in it, which may have to wait.
     Nested(u16),
-    /// It has a resolver that may wait.
-    Resolver,
-    /// It has a resolver, this one of its type's, that takes many objects at
-    /// once.
+    /// The object holds it, but there is something to do first: ask a guard, or
+    /// run a directive.
+    Held(u16),
+    /// It has a resolver that returns without waiting, and there is nothing in
+    /// what it returns that could: no selections, no guard, no directives.
+    Quick(u16),
+    /// It has a resolver.
+    Call(u16),
+    /// It has a resolver that takes many objects at once.
     Batch(u16),
-}
-
-/// What a field is to telling objects apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    /// It is under the key `__typename`.
-    Typename,
-    /// It is under the key `id`.
-    Id,
-    /// Nothing.
-    Other,
+    /// It has such a resolver, but is resolved for each object on its own.
+    BatchOfOne(u16),
+    /// If the object has it, then in something that another resolver returns.
+    Flattened,
+    /// The object does not have it.
+    Unknown,
 }
 
 impl Plans {
-    /// No plans yet, for a selection set at `route`.
+    /// The plan made for a table.
+    #[inline]
     #[must_use]
-    pub fn at(route: u64) -> Self {
-        Self {
-            route,
-            first: OnceLock::new(),
+    pub fn of_table(&self, table: usize) -> Option<&Plan> {
+        let mut slot = &self.first;
+        loop {
+            let node = slot.get()?;
+            if node.plan.table == table {
+                return Some(&node.plan);
+            }
+            slot = &node.next;
         }
     }
 
@@ -112,8 +139,7 @@ impl Plans {
     /// Fails if `build` does, and keeps nothing.
     pub fn get_or_build<E>(
         &self,
-        type_name: &str,
-        now_fields: &'static [&'static str],
+        table: usize,
         build: impl FnOnce() -> Result<Plan, E>,
     ) -> Result<&Plan, E> {
         let mut slot = &self.first;
@@ -122,9 +148,7 @@ impl Plans {
         loop {
             if let Some(node) = slot.get() {
                 // Two Rust types may share a name, but then not their table.
-                if std::ptr::eq(node.plan.now_fields, now_fields)
-                    && *node.plan.type_name == *type_name
-                {
+                if node.plan.table == table {
                     return Ok(&node.plan);
                 }
                 slot = &node.next;
@@ -147,7 +171,7 @@ impl Plans {
 
 impl Clone for Plans {
     fn clone(&self) -> Self {
-        Self::at(self.route)
+        Self::default()
     }
 }
 
@@ -161,44 +185,45 @@ impl fmt::Debug for Plans {
 mod tests {
     use super::*;
 
-    fn plan(type_name: &str) -> Result<Plan, ()> {
+    fn plan(type_name: &str, table: usize) -> Result<Plan, ()> {
         Ok(Plan {
             type_name: type_name.into(),
-            now_fields: &[],
+            table,
             fields: Vec::new(),
-            entity: None,
             immediate: AtomicBool::new(true),
             size: AtomicUsize::new(0),
             slots: 0,
+            plain: 0,
             batches: false,
+            quick: false,
             nested_waits: AtomicBool::new(false),
+            waits: AtomicBool::new(false),
         })
     }
 
     #[test]
     fn a_plan_is_made_once_per_type() {
         let plans = Plans::default();
-        let first = plans.get_or_build("A", &[], || plan("A")).unwrap();
-        plans.get_or_build("B", &[], || plan("B")).unwrap();
-        let again = plans.get_or_build("A", &[], || Err(())).unwrap();
+        let first = plans.get_or_build(0, || plan("A", 0)).unwrap();
+        plans.get_or_build(1, || plan("B", 1)).unwrap();
+        let again = plans.get_or_build(0, || Err(())).unwrap();
         assert!(std::ptr::eq(first, again));
-        assert!(plans.get_or_build("B", &[], || Err(())).is_ok());
-        assert!(plans.get_or_build("C", &[], || Err(())).is_err());
-        assert!(plans.clone().get_or_build("A", &[], || Err(())).is_err());
+        assert!(plans.get_or_build(1, || Err(())).is_ok());
+        assert!(plans.get_or_build(2, || Err(())).is_err());
+        assert!(plans.clone().get_or_build(0, || Err(())).is_err());
     }
 
     #[test]
     fn threads_agree_on_the_plan() {
         let plans = Plans::default();
         let seen: Vec<usize> = std::thread::scope(|scope| {
-            let threads: Vec<_> = (0..8)
-                .map(|n| {
+            let threads: Vec<_> = (8..16)
+                .map(|number| {
                     let plans = &plans;
                     scope.spawn(move || {
-                        let other = format!("T{n}");
-                        plans.get_or_build(&other, &[], || plan(&other)).unwrap();
-                        std::ptr::from_ref(plans.get_or_build("A", &[], || plan("A")).unwrap())
-                            as usize
+                        let other = format!("T{number}");
+                        plans.get_or_build(number, || plan(&other, number)).unwrap();
+                        std::ptr::from_ref(plans.get_or_build(0, || plan("A", 0)).unwrap()) as usize
                     })
                 })
                 .collect();

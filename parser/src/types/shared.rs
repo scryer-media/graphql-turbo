@@ -4,68 +4,87 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A list that copies of a document share until one of them changes it.
 ///
-/// It reads and changes like the `Vec` inside. Taking a part of a query out of
-/// its document, as the executor does to plan it, then costs the same however
-/// much is below that part.
-pub struct Shared<T>(
-    /// Nothing for an empty list, as most are.
-    Option<Arc<Vec<T>>>,
-);
+/// It reads like a slice, and [`Shared::to_mut`] gives a `Vec` to change.
+/// Taking a part of a query out of its document, as the executor does to plan
+/// it, costs the same however much is below that part.
+pub struct Shared<T>(List<T>);
 
-impl<T: 'static> Shared<T> {
-    const EMPTY: &'static Vec<T> = &Vec::new();
+enum List<T> {
+    /// As it was read.
+    Read(Arc<[T]>),
+    /// Changed since, so it may be again. Nothing for an empty list, as most
+    /// are.
+    Changed(Option<Arc<Vec<T>>>),
+}
+
+impl<T: Clone> Shared<T> {
+    /// The list to change. This copies it first if it was never changed, or if
+    /// another document has it too.
+    pub fn to_mut(&mut self) -> &mut Vec<T> {
+        if let List::Read(items) = &self.0 {
+            self.0 = List::Changed(Some(Arc::new(items.to_vec())));
+        }
+        match &mut self.0 {
+            List::Changed(items) => Arc::make_mut(items.get_or_insert_default()),
+            List::Read(_) => unreachable!("changed above"),
+        }
+    }
 }
 
 impl<T> Clone for Shared<T> {
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        Self(match &self.0 {
+            List::Read(items) => List::Read(items.clone()),
+            List::Changed(items) => List::Changed(items.clone()),
+        })
     }
 }
 
 impl<T> Default for Shared<T> {
     fn default() -> Self {
-        Self(None)
+        Self(List::Changed(None))
     }
 }
 
-impl<T: fmt::Debug + 'static> fmt::Debug for Shared<T> {
+impl<T: fmt::Debug> fmt::Debug for Shared<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         (**self).fmt(f)
     }
 }
 
-impl<T: PartialEq + 'static> PartialEq for Shared<T> {
+impl<T: PartialEq> PartialEq for Shared<T> {
     fn eq(&self, other: &Self) -> bool {
         **self == **other
     }
 }
 
-impl<T: Eq + 'static> Eq for Shared<T> {}
+impl<T: Eq> Eq for Shared<T> {}
 
-impl<T: 'static> ops::Deref for Shared<T> {
-    type Target = Vec<T>;
+impl<T> ops::Deref for Shared<T> {
+    type Target = [T];
 
     fn deref(&self) -> &Self::Target {
-        self.0.as_deref().unwrap_or(Self::EMPTY)
-    }
-}
-
-/// Changing the list copies it first if another document has it too.
-impl<T: Clone + 'static> ops::DerefMut for Shared<T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        Arc::make_mut(self.0.get_or_insert_default())
+        match &self.0 {
+            List::Read(items) => items,
+            List::Changed(Some(items)) => items,
+            List::Changed(None) => &[],
+        }
     }
 }
 
 impl<T> From<Vec<T>> for Shared<T> {
     fn from(items: Vec<T>) -> Self {
-        Self((!items.is_empty()).then(|| Arc::new(items)))
+        items.into_iter().collect()
     }
 }
 
 impl<T> FromIterator<T> for Shared<T> {
     fn from_iter<I: IntoIterator<Item = T>>(items: I) -> Self {
-        Self::from(items.into_iter().collect::<Vec<_>>())
+        let items = items.into_iter();
+        if items.size_hint().1 == Some(0) {
+            return Self::default();
+        }
+        Self(List::Read(items.collect()))
     }
 }
 
@@ -74,35 +93,24 @@ impl<T: Clone> IntoIterator for Shared<T> {
     type IntoIter = vec::IntoIter<T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.0
-            .map(Arc::unwrap_or_clone)
-            .unwrap_or_default()
-            .into_iter()
+        let items = match self.0 {
+            List::Read(items) => items.to_vec(),
+            List::Changed(items) => items.map(Arc::unwrap_or_clone).unwrap_or_default(),
+        };
+        items.into_iter()
     }
 }
 
-impl<'a, T: 'static> IntoIterator for &'a Shared<T> {
+impl<'a, T> IntoIterator for &'a Shared<T> {
     type Item = &'a T;
     type IntoIter = slice::Iter<'a, T>;
 
     fn into_iter(self) -> Self::IntoIter {
-        (**self).iter()
+        self.iter()
     }
 }
 
-impl<'a, T: Clone + 'static> IntoIterator for &'a mut Shared<T> {
-    type Item = &'a mut T;
-    type IntoIter = slice::IterMut<'a, T>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        match &mut self.0 {
-            Some(items) => Arc::make_mut(items).iter_mut(),
-            None => [].iter_mut(),
-        }
-    }
-}
-
-impl<T: Serialize + 'static> Serialize for Shared<T> {
+impl<T: Serialize> Serialize for Shared<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         (**self).serialize(serializer)
     }
@@ -123,7 +131,7 @@ mod tests {
         let first = Shared::from(vec![1, 2]);
         let mut second = first.clone();
         assert!(std::ptr::eq(&*first, &*second));
-        second.push(3);
+        second.to_mut().push(3);
         assert_eq!(*first, [1, 2]);
         assert_eq!(*second, [1, 2, 3]);
         assert_eq!(serde_json::to_string(&second).unwrap(), "[1,2,3]");
@@ -131,5 +139,18 @@ mod tests {
             serde_json::from_str::<Shared<i32>>("[1,2,3]").unwrap(),
             second
         );
+
+        let third = second.clone();
+        second.to_mut().clear();
+        assert!(second.is_empty());
+        assert_eq!(*third, [1, 2, 3]);
+        assert_eq!(third.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn an_empty_list_takes_no_memory() {
+        let empty = Shared::<i32>::from(Vec::new());
+        assert!(matches!(empty.0, List::Changed(None)));
+        assert_eq!(size_of::<Shared<i32>>(), size_of::<&[i32]>());
     }
 }

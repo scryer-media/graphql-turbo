@@ -1,8 +1,9 @@
 use std::borrow::Cow;
 
 use crate::{
-    Context, ContextSelectionSet, ObjectType, OutputType, Positioned, ServerError, ServerResult,
-    Value, parser::types::Field, registry, registry::MetaTypeId, resolver_utils::ContainerType,
+    ObjectType, Output, OutputType, registry,
+    registry::MetaTypeId,
+    resolver_utils::{ContainerType, ObjectName, ObjectTable, View},
 };
 
 /// Empty mutation
@@ -25,18 +26,25 @@ use crate::{
 ///     }
 /// }
 ///
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 /// ```
 #[derive(Default, Copy, Clone)]
 pub struct EmptyMutation;
 
 impl ContainerType for EmptyMutation {
-    fn is_empty() -> bool {
-        true
+    fn table(&self) -> &'static ObjectTable {
+        const {
+            &ObjectTable {
+                name: ObjectName::Static("EmptyMutation"),
+                ..ObjectTable::EMPTY
+            }
+        }
     }
+}
 
-    async fn resolve_field(&self, _ctx: &Context<'_>) -> ServerResult<Option<Value>> {
-        Ok(None)
+impl Output for EmptyMutation {
+    fn view(&self) -> View<'_> {
+        View::object(self)
     }
 }
 
@@ -45,9 +53,9 @@ impl OutputType for EmptyMutation {
         Cow::Borrowed("EmptyMutation")
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         registry.create_output_type::<Self, _>(MetaTypeId::Object, |_| registry::MetaType::Object {
-            name: "EmptyMutation".to_string(),
+            name: "EmptyMutation".into(),
             description: None,
             fields: Default::default(),
             cache_control: Default::default(),
@@ -65,17 +73,10 @@ impl OutputType for EmptyMutation {
             requires_scopes: Default::default(),
         })
     }
-
-    async fn resolve(
-        &self,
-        _ctx: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        Err(ServerError::new(
-            "Schema is not configured for mutations.",
-            None,
-        ))
-    }
 }
 
-impl ObjectType for EmptyMutation {}
+impl ObjectType for EmptyMutation {
+    fn is_empty() -> bool {
+        true
+    }
+}

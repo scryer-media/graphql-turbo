@@ -3,8 +3,9 @@
 > take in fixes that wait upstream, to make crates that use the library compile
 > much faster, and to offer [sonic-rs](https://github.com/cloudwego/sonic-rs) as
 > an optional JSON library. What has changed so far is in the
-> [changelog](CHANGELOG.md#fork). The rest of this file comes from async-graphql's
-> README; its links and badges lead to that project.
+> [changelog](CHANGELOG.md#fork). This file began as async-graphql's README.
+>
+> To move an application over, see the [migration guide](docs/en/src/migrating_from_async_graphql.md).
 >
 > It includes the compile-time and runtime work of the
 > [yaaytravel fork](https://github.com/yaaytravel/async-graphql), with thanks to
@@ -22,16 +23,13 @@
 
 </samp>
 
-[Book](https://async-graphql.github.io/async-graphql/en/index.html) • [中文文档](https://async-graphql.github.io/async-graphql/zh-CN/index.html) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/async-graphql/async-graphql) • [Cargo package](https://crates.io/crates/graphql-turbo)
+[Book](docs/en/src/SUMMARY.md) • [中文文档](docs/zh-CN/src/SUMMARY.md) • [Docs](https://docs.rs/graphql-turbo) • [GitHub repository](https://github.com/scryer-media/graphql-turbo) • [Cargo package](https://crates.io/crates/graphql-turbo)
 
 ---
 
-![ci status](https://github.com/async-graphql/async-graphql/workflows/CI/badge.svg)
-[![code coverage](https://codecov.io/gh/graphql-turbo/graphql-turbo/branch/master/graph/badge.svg)](https://codecov.io/gh/graphql-turbo/graphql-turbo/)
 [![Crates.io version](https://img.shields.io/crates/v/graphql-turbo.svg)](https://crates.io/crates/graphql-turbo)
 [![docs.rs docs](https://img.shields.io/badge/docs-latest-blue.svg)](https://docs.rs/graphql-turbo)
 [![downloads](https://img.shields.io/crates/d/graphql-turbo.svg)](https://crates.io/crates/graphql-turbo)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/async-graphql/async-graphql/compare)
 
 _`unsafe` is denied by default and allowed only in named modules, where every block states why it is sound._
 
@@ -65,7 +63,7 @@ async fn graphiql() -> impl IntoResponse {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     // create the schema
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish().unwrap();
 
     // start the http server
     let app = Router::new().route("/", get(graphiql).post_service(GraphQL::new(schema)));
@@ -112,11 +110,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
 ## ⚠️Security
 
-I strongly recommend limiting the [complexity and depth](https://async-graphql.github.io/async-graphql/en/depth_and_complexity.html?highlight=complex#limiting-query-complexity) of queries in a production environment to avoid possible DDos attacks.
+I strongly recommend limiting the [complexity and depth](docs/en/src/depth_and_complexity.md) of queries in a production environment to avoid possible DDos attacks.
 
 - [SchemaBuilder.limit_complexity](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_complexity)
 - [SchemaBuilder.limit_depth](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_depth)
 - [SchemaBuilder.limit_directives](https://docs.rs/graphql-turbo/latest/graphql_turbo/struct.SchemaBuilder.html#method.limit_directives)
+
+The integrations refuse the requests that any web page can make a browser send to your server with the cookies of its user, that is cross-site request forgery: a `POST` request needs a JSON content type, and a `GET` or a multipart request the header `x-graphql-turbo-preflight` or `apollo-require-preflight`. A `GET` request never executes a mutation. `http::RequestOptions` has the settings for this and for the number of requests in a batch.
 
 ## Features
 
@@ -133,7 +133,7 @@ I strongly recommend limiting the [complexity and depth](https://async-graphql.g
 - Error extensions
 - Limit query complexity/depth
 - Batch queries
-- Apollo Persisted Queries
+- Persisted queries, registered by clients or from a list
 - Apollo Tracing extension
 - Apollo Federation(v2)
 
@@ -159,7 +159,6 @@ This crate offers the following features. Only `serde_json` is activated by defa
 | feature                        | enables                                                                                                                                                                                       |
 | :----------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **`apollo_tracing`**           | Enable the [Apollo tracing extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.ApolloTracing.html).                                                               |
-| **`apollo_persisted_queries`** | Enable the [Apollo persisted queries extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/apollo_persisted_queries/struct.ApolloPersistedQueries.html).                   |
 | **`chrono`**                   | Integrate with the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                                         |
 | **`chrono-duration`**          | Integrate the durations of the [`chrono` crate](https://crates.io/crates/chrono).                                                                                                             |
 | **`chrono-tz`**                | Integrate with the [`chrono-tz` crate](https://crates.io/crates/chrono-tz).                                                                                                                   |
@@ -167,9 +166,12 @@ This crate offers the following features. Only `serde_json` is activated by defa
 | **`decimal`**                  | Integrate with the [`rust_decimal` crate](https://crates.io/crates/rust_decimal).                                                                                                             |
 | **`dynamic-schema`**           | Support dynamic schema                                                                                                                                                                        |
 | **`graphiql`**                 | Enables the [GraphiQL IDE](https://github.com/graphql/graphiql) integration                                                                                                                   |
+| **`hash-rapidhash`**           | Hash with [`rapidhash`](https://crates.io/crates/rapidhash) in the hash tables, instead of with [`foldhash`](https://crates.io/crates/foldhash).                                              |
+| **`hash-siphash`**             | Hash with the hasher of the standard library in the hash tables, also when `hash-rapidhash` is activated.                                                                                     |
 | **`jiff`**                     | Integrate with the [`jiff` crate](https://crates.io/crates/jiff).                                                                                                                             |
 | **`log`**                      | Enable the [Logger extension](https://docs.rs/graphql-turbo/latest/graphql_turbo/extensions/struct.Logger.html).                                                                              |
 | **`multipart`**                | Accept file uploads, which come in multipart requests. The files are kept in memory.                                                                                                          |
+| **`persisted-queries`**        | Accept the hash of a query in place of its text, with [persisted queries](https://docs.rs/graphql-turbo/latest/graphql_turbo/persisted_queries/index.html).                                   |
 | **`raw_value`**                | Write a `RawValue` of [`serde_json`](https://crates.io/crates/serde_json) as it is. Activates `serde_json`.                                                                                   |
 | **`regex`**                    | Support the `regex` validator, with the [`regex` crate](https://crates.io/crates/regex).                                                                                                      |
 | **`secrecy`**                  | Integrate with the [`secrecy` crate](https://crates.io/crates/secrecy).                                                                                                                       |
@@ -201,43 +203,6 @@ axum's own `json` feature, one of its defaults, uses `serde_json`. `actix-web` a
 Additional extensions are available in the [`graphql-turbo-extras`](./extras) crate. These extensions require additional dependencies and are maintained separately.
 
 See the [extras crate README](./extras/README.md) for more information.
-
-### Observability
-
-One of the tools used to monitor your graphql server in production is Apollo Studio. Apollo Studio is a cloud platform that helps you build, monitor, validate, and secure your organization's data graph.
-Add the extension crate [`async_graphql_apollo_studio_extension`](https://github.com/async-graphql/async_graphql_apollo_studio_extension) to make this available.
-
-## Who's using `graphql-turbo` in production?
-
-- [Vector](https://vector.dev/)
-- [DiveDB](https://divedb.net)
-- [Kairos Sports tech](https://kairostech.io/)
-- [AxieInfinity](https://axieinfinity.com/)
-- [Nando's](https://www.nandos.co.uk/)
-- [Prima.it](https://www.prima.it/)
-- [VoxJar](https://voxjar.com/)
-- [Zenly](https://zen.ly/)
-- [Brevz](https://brevz.io/)
-- [thorndyke](https://www.thorndyke.ai/)
-- [My Data My Consent](https://mydatamyconsent.com/)
-
-## Community Showcase
-
-- [rust-actix-graphql-sqlx-postgresql](https://github.com/camsjams/rust-actix-graphql-sqlx-postgresql)
-  Using GraphQL with Rust and Apollo Federation
-- [entity-rs](https://github.com/chipsenkbeil/entity-rs) A simplistic framework based on TAO, Facebook's distributed database for Social Graph.
-- [vimwiki-server](https://github.com/chipsenkbeil/vimwiki-rs/tree/master/vimwiki-server) Provides graphql server to inspect and manipulate vimwiki files.
-- [Diana](https://github.com/arctic-hen7/diana) Diana is a GraphQL system for Rust that's designed to work as simply as possible out of the box, without sacrificing configuration ability.
-- [cindythink](https://www.cindythink.com/)
-- [sudograph](https://github.com/sudograph/sudograph)
-- [grpc_graphql_gateway](https://github.com/Protocol-Lattice/grpc_graphql_gateway) is an open-source protoc plugin that generates GraphQL execution server code from your gRPC/Protocol Buffers definitions.
-
-## Blog Posts
-
-- [Async GraphQL with Rust](https://formidable.com/blog/2022/async-graphql-with-rust-1/)
-- [GraphQL in Rust](https://romankudryashov.com/blog/2020/12/graphql-rust/)
-- [How to implement a Rust micro-service using Rocket, GraphQL, PostgreSQL](https://lionkeng.medium.com/how-to-implement-a-rust-micro-service-using-rocket-graphql-postgresql-a3f455f2ae8b)
-- [Running GraphQL on Lambda with Rust](https://dylananthony.com/posts/graphql-lambda-rust)
 
 ## References
 

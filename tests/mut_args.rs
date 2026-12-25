@@ -15,7 +15,9 @@ pub async fn test_mut_args() {
         }
     }
 
-    let schema = Schema::build(Query, EmptyMutation, EmptySubscription).finish();
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .finish()
+        .unwrap();
     assert_eq!(
         schema.execute("{ test(a: 10, b: \"abc\") }").await.data,
         value!({

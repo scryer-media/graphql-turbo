@@ -1,11 +1,11 @@
-use darling::ast::{Data, Style};
+use crate::attrs::{Data, Style};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Error;
 
 use crate::{
     args::{self, NewTypeName, RenameTarget},
-    utils::{GeneratorResult, gen_ready_resolve, get_crate_path, get_rustdoc, visible_fn},
+    utils::{GeneratorResult, description, get_crate_path, texts, visible_fn},
 };
 
 pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
@@ -13,19 +13,13 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
     let ident = &newtype_args.ident;
     let (impl_generics, ty_generics, where_clause) = newtype_args.generics.split_for_impl();
     let inaccessible = newtype_args.inaccessible;
-    let tags = newtype_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
-        .collect::<Vec<_>>();
+    let tags = texts(&newtype_args.tags);
     let gql_typename = match &newtype_args.name {
         NewTypeName::New(name) => Some(name.clone()),
         NewTypeName::Rust => Some(RenameTarget::Type.rename(ident.to_string())),
         NewTypeName::Original => None,
     };
-    let desc = get_rustdoc(&newtype_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let desc = description(&newtype_args.attrs)?;
     let visible = visible_fn(&newtype_args.visible);
 
     let fields = match &newtype_args.data {
@@ -45,6 +39,21 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
         Some(name) => quote! { ::std::borrow::Cow::Borrowed(#name) },
         None => quote! { <#inner_ty as #crate_name::InputType>::type_name() },
     };
+    // The bounds of `Int` are those of an `i64` that has that name, and not of a
+    // scalar of its own that is made of one. Errors are about the outermost name.
+    let renamed = gql_typename.is_some().then(|| quote! { .renamed(self) });
+    let renamed_returned = gql_typename
+        .is_some()
+        .then(|| quote! { .renamed(name.unwrap_or_default()) });
+    let outermost = gql_typename.as_ref().map(|gql_typename| {
+        quote! {
+            let name = ::std::option::Option::Some(name.unwrap_or(#gql_typename));
+        }
+    });
+    let (parse, is_valid) = match &gql_typename {
+        Some(_) => (quote!(parse_long), quote!(is_valid_long)),
+        None => (quote!(parse), quote!(is_valid)),
+    };
     let create_type_info = if let Some(name) = &gql_typename {
         let specified_by_url = match &newtype_args.specified_by_url {
             Some(specified_by_url) => quote! { ::std::option::Option::Some(#specified_by_url) },
@@ -53,7 +62,7 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
 
         quote! {
             registry.create_input_type::<#ident, _>(#crate_name::registry::MetaTypeId::Scalar, |_| #crate_name::registry::MetaType::Scalar {
-                name: ::std::borrow::ToOwned::to_owned(#name),
+                name: ::std::borrow::Cow::Borrowed(#name),
                 description: #desc,
                 is_valid: ::std::option::Option::Some(::std::sync::Arc::new(|value| <#ident as #crate_name::ScalarType>::is_valid(value))),
                 visible: #visible,
@@ -68,21 +77,49 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
         quote! { <#inner_ty as #crate_name::InputType>::create_type_info(registry) }
     };
 
-    let ready_resolve =
-        gen_ready_resolve(&crate_name, quote!(#crate_name::ScalarType::to_value(self)));
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::ScalarType for #ident #ty_generics #where_clause {
             fn parse(value: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
-                <#inner_ty as #crate_name::ScalarType>::parse(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
+                <#inner_ty as #crate_name::ScalarType>::#parse(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
+            }
+
+            fn parse_long(value: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
+                <#inner_ty as #crate_name::ScalarType>::parse_long(value).map(#ident).map_err(#crate_name::InputValueError::propagate)
+            }
+
+            fn is_valid(value: &#crate_name::Value) -> bool {
+                <#inner_ty as #crate_name::ScalarType>::#is_valid(value)
+            }
+
+            fn is_valid_long(value: &#crate_name::Value) -> bool {
+                <#inner_ty as #crate_name::ScalarType>::is_valid_long(value)
             }
 
             fn to_value(&self) -> #crate_name::Value {
                 <#inner_ty as #crate_name::ScalarType>::to_value(&self.0)
             }
 
+            fn try_to_value(&self, name: ::std::option::Option<&::std::primitive::str>) -> #crate_name::Result<#crate_name::Value> {
+                #outermost
+                <#inner_ty as #crate_name::ScalarType>::try_to_value(&self.0, name)
+            }
+
             fn write_json(&self, out: &mut #crate_name::JsonWriter) {
                 <#inner_ty as #crate_name::ScalarType>::write_json(&self.0, out)
+            }
+
+            fn try_write_json(&self, out: &mut #crate_name::JsonWriter) -> bool {
+                <#inner_ty as #crate_name::ScalarType>::try_write_json(&self.0, out)
+            }
+
+            fn scalar_view(&self) -> #crate_name::resolver_utils::View<'_> {
+                <#inner_ty as #crate_name::ScalarType>::scalar_view(&self.0)#renamed
+            }
+
+            fn into_scalar_returned<'__gql>(self, name: ::std::option::Option<&::std::primitive::str>) -> #crate_name::resolver_utils::Returned<'__gql> {
+                #outermost
+                <#inner_ty as #crate_name::ScalarType>::into_scalar_returned(self.0, name)#renamed_returned
             }
         }
 
@@ -101,13 +138,13 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
 
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::InputType for #ident #ty_generics #where_clause {
-            type RawValueType = #inner_ty;
+            type RawValueType = <#inner_ty as #crate_name::InputType>::RawValueType;
 
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
                 #type_name
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 #create_type_info
             }
 
@@ -115,8 +152,8 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 <#ident as #crate_name::ScalarType>::parse(value.unwrap_or_default())
             }
 
-            fn to_value(&self) -> #crate_name::Value {
-                <#ident as #crate_name::ScalarType>::to_value(self)
+            fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                <#ident as #crate_name::ScalarType>::try_to_value(self, ::std::option::Option::None)
             }
 
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
@@ -130,21 +167,24 @@ pub fn generate(newtype_args: &args::NewType) -> GeneratorResult<TokenStream> {
                 #type_name
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 #create_type_info
             }
 
-            fn write_now(
-                &self,
-                _: #crate_name::resolver_utils::WriteScope<'_>,
-                _: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-                out: &mut #crate_name::JsonWriter,
-            ) -> bool {
-                #crate_name::ScalarType::write_json(self, out);
-                true
+        }
+
+        #[allow(clippy::all, clippy::pedantic)]
+        impl #impl_generics #crate_name::resolver_utils::Output for #ident #ty_generics #where_clause {
+            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                #crate_name::ScalarType::scalar_view(self)
             }
 
-            #ready_resolve
+            fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql>
+            where
+                Self: '__gql,
+            {
+                #crate_name::ScalarType::into_scalar_returned(self, ::std::option::Option::None)
+            }
         }
     };
 

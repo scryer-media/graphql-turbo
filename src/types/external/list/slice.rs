@@ -1,12 +1,9 @@
-use std::{borrow::Cow, future::Future, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
-use super::{list_qualified_type_name, list_type_info, list_type_name, parse_list};
+use super::{list_qualified_type_name, list_type_info, list_type_name, list_value, parse_list};
 use crate::{
-    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
-    ServerResult, Value,
-    parser::types::Field,
-    registry,
-    resolver_utils::{WriteScope, resolve_list, write_list_now},
+    InputType, InputValueResult, Output, OutputType, Value, registry,
+    resolver_utils::{List, View},
 };
 
 impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
@@ -17,29 +14,12 @@ impl<'a, T: OutputType + 'a> OutputType for &'a [T] {
         list_type_name(T::qualified_type_name)
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> registry::Text {
         list_qualified_type_name(T::qualified_type_name)
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         list_type_info(registry, T::create_type_info, T::qualified_type_name)
-    }
-
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        write_list_now(self.iter(), scope, field, out)
-    }
-
-    fn resolve<'r>(
-        &'r self,
-        ctx: &'r ContextSelectionSet<'r>,
-        field: &'r Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'r {
-        resolve_list(ctx, field, self.iter(), Some(self.len()))
     }
 }
 
@@ -53,29 +33,12 @@ macro_rules! impl_output_slice_for_smart_ptr {
                 list_type_name(T::qualified_type_name)
             }
 
-            fn qualified_type_name() -> String {
+            fn qualified_type_name() -> registry::Text {
                 list_qualified_type_name(T::qualified_type_name)
             }
 
-            fn create_type_info(registry: &mut registry::Registry) -> String {
+            fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
                 list_type_info(registry, T::create_type_info, T::qualified_type_name)
-            }
-
-            fn write_now(
-                &self,
-                scope: WriteScope<'_>,
-                field: &Positioned<Field>,
-                out: &mut JsonWriter,
-            ) -> bool {
-                write_list_now(self.iter(), scope, field, out)
-            }
-
-            fn resolve<'a>(
-                &'a self,
-                ctx: &'a ContextSelectionSet<'a>,
-                field: &'a Positioned<Field>,
-            ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-                resolve_list(ctx, field, self.iter(), Some(self.len()))
             }
         }
     };
@@ -96,11 +59,11 @@ macro_rules! impl_input_slice_for_smart_ptr {
                 list_type_name(T::qualified_type_name)
             }
 
-            fn qualified_type_name() -> String {
+            fn qualified_type_name() -> registry::Text {
                 list_qualified_type_name(T::qualified_type_name)
             }
 
-            fn create_type_info(registry: &mut registry::Registry) -> String {
+            fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
                 list_type_info(registry, T::create_type_info, T::qualified_type_name)
             }
 
@@ -110,8 +73,8 @@ macro_rules! impl_input_slice_for_smart_ptr {
                 Ok(items.into())
             }
 
-            fn to_value(&self) -> Value {
-                Value::List(self.iter().map(InputType::to_value).collect())
+            fn to_value(&self) -> crate::Result<Value> {
+                list_value(self.iter())
             }
 
             fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -123,3 +86,60 @@ macro_rules! impl_input_slice_for_smart_ptr {
 
 impl_input_slice_for_smart_ptr!(Box<[T]>);
 impl_input_slice_for_smart_ptr!(Arc<[T]>);
+
+impl<T: Output> List for &[T] {
+    fn count(&self) -> usize {
+        <[T]>::len(self)
+    }
+
+    fn at(&self, index: usize) -> View<'_> {
+        match self.get(index) {
+            Some(item) => item.view(),
+            None => View::null(),
+        }
+    }
+}
+
+impl<T: Output> Output for &[T] {
+    fn view(&self) -> View<'_> {
+        View::list(self)
+    }
+}
+
+impl<T: Output> List for Box<[T]> {
+    fn count(&self) -> usize {
+        <[T]>::len(self)
+    }
+
+    fn at(&self, index: usize) -> View<'_> {
+        match self.get(index) {
+            Some(item) => item.view(),
+            None => View::null(),
+        }
+    }
+}
+
+impl<T: Output> Output for Box<[T]> {
+    fn view(&self) -> View<'_> {
+        View::list(self)
+    }
+}
+
+impl<T: Output> List for Arc<[T]> {
+    fn count(&self) -> usize {
+        <[T]>::len(self)
+    }
+
+    fn at(&self, index: usize) -> View<'_> {
+        match self.get(index) {
+            Some(item) => item.view(),
+            None => View::null(),
+        }
+    }
+}
+
+impl<T: Output> Output for Arc<[T]> {
+    fn view(&self) -> View<'_> {
+        View::list(self)
+    }
+}

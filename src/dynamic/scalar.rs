@@ -7,6 +7,7 @@ use super::{Directive, directive::to_meta_directive_invocation};
 use crate::{
     Value,
     dynamic::SchemaError,
+    registry::Text,
     registry::{MetaType, Registry, ScalarValidatorFn},
 };
 
@@ -44,14 +45,14 @@ use crate::{
 /// # }).unwrap();
 /// ```
 pub struct Scalar {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-    pub(crate) specified_by_url: Option<String>,
+    pub(crate) name: Text,
+    pub(crate) description: Option<Text>,
+    pub(crate) specified_by_url: Option<Text>,
     pub(crate) validator: Option<ScalarValidatorFn>,
     inaccessible: bool,
-    tags: Vec<String>,
+    tags: Vec<Text>,
     pub(crate) directives: Vec<Directive>,
-    requires_scopes: Vec<String>,
+    requires_scopes: Vec<Text>,
 }
 
 impl Debug for Scalar {
@@ -72,7 +73,7 @@ impl Scalar {
     #[inline]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
-            name: name.into(),
+            name: Text::Owned(name.into()),
             description: None,
             specified_by_url: None,
             validator: None,
@@ -109,7 +110,7 @@ impl Scalar {
     #[inline]
     pub fn specified_by_url(self, specified_by_url: impl Into<String>) -> Self {
         Self {
-            specified_by_url: Some(specified_by_url.into()),
+            specified_by_url: Some(Text::Owned(specified_by_url.into())),
             ..self
         }
     }
@@ -200,14 +201,8 @@ mod tests {
 
         assert_eq!(
             schema.execute("{ value }").await.into_result().unwrap_err(),
-            vec![ServerError {
-                message: "internal: invalid value for scalar \"MyScalar\", expected \"FieldValue::Value\""
-                    .to_owned(),
-                source: None,
-                locations: vec![Pos { column: 3, line: 1 }],
-                path: vec![PathSegment::Field("value".to_owned())],
-                extensions: None,
-            }]
+            vec![ServerError::coded(crate::ErrorCode::InternalServerError, "internal: invalid value for scalar \"MyScalar\", expected \"FieldValue::Value\""
+                    , Some(Pos { column: 3, line: 1 })).with_path(vec![PathSegment::Field("value".to_owned())])]
         );
     }
 }

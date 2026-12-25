@@ -1,12 +1,14 @@
 use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{Error, FnArg, ItemFn, Pat, ext::IdentExt};
+use quote::{ToTokens, quote};
+use syn::{Error, FnArg, ItemFn, Pat};
 
 use crate::{
-    args::{self, Argument, RenameRuleExt, RenameTarget},
+    args::{self, Argument},
+    entry::{InputMap, InputValue},
+    resolver::arg_name,
     utils::{
-        GeneratorResult, gen_deprecation, generate_default, get_crate_path, get_rustdoc,
-        parse_graphql_attrs, remove_graphql_attrs, visible_fn,
+        GeneratorResult, description, get_crate_path, parse_graphql_attrs, remove_graphql_attrs,
+        visible_fn,
     },
 };
 
@@ -26,9 +28,7 @@ pub fn generate(
     } else {
         quote!(<Self as #crate_name::TypeName>::type_name())
     };
-    let desc = get_rustdoc(&item_fn.attrs)?
-        .map(|s| quote!(::std::option::Option::Some(::std::string::ToString::to_string(#s))))
-        .unwrap_or_else(|| quote!(::std::option::Option::None));
+    let desc = description(&item_fn.attrs)?;
     let visible = visible_fn(&directive_args.visible);
     let repeatable = directive_args.repeatable;
 
@@ -53,80 +53,33 @@ pub fn generate(
             }
         };
 
-        let Argument {
-            name,
-            desc,
-            default,
-            default_with,
-            validator,
-            visible,
-            secret,
-            directives,
-            deprecation,
-            ..
-        } = parse_graphql_attrs::<args::Argument>(&arg_attrs)?.unwrap_or_default();
-
-        let name = name.clone().unwrap_or_else(|| {
-            directive_args
-                .rename_args
-                .rename(arg_ident.ident.unraw().to_string(), RenameTarget::Argument)
-        });
-        let default = generate_default(&default, &default_with)?;
-        let has_desc = desc.is_some();
-        let schema_default = default.as_ref().map(|value| {
-            quote! {
-                ::std::option::Option::Some(::std::string::ToString::to_string(
-                    &<#arg_ty as #crate_name::InputType>::to_value(&#value)
-                ))
-            }
-        });
-        let has_visible = visible.is_some();
-        let visible = visible_fn(&visible);
-        let has_deprecation = !matches!(deprecation, args::Deprecation::NoDeprecated);
-        let deprecation_expr = gen_deprecation(&deprecation, &crate_name);
-        let has_directives = !directives.is_empty();
-
-        let mut arg_sets = Vec::new();
-        if has_desc {
-            let desc = desc.as_ref().expect("checked desc");
-            arg_sets.push(quote! {
-                arg.description = ::std::option::Option::Some(::std::string::ToString::to_string(#desc));
-            });
-        }
-        if let Some(schema_default) = schema_default {
-            arg_sets.push(quote!(arg.default_value = #schema_default;));
-        }
-        if has_deprecation {
-            arg_sets.push(quote!(arg.deprecation = #deprecation_expr;));
-        }
-        if has_visible {
-            arg_sets.push(quote!(arg.visible = #visible;));
-        }
-        if secret {
-            arg_sets.push(quote!(arg.is_secret = true;));
-        }
-        if has_directives {
-            arg_sets.push(quote!(arg.directive_invocations = ::std::vec![ #(#directives),* ];));
-        }
-
-        schema_args.push(quote! {
-            {
-                let mut arg = #crate_name::registry::MetaInputValue::new(
-                    ::std::string::ToString::to_string(#name),
-                    <#arg_ty as #crate_name::InputType>::create_type_info(registry),
-                );
-                #(#arg_sets)*
-                args.insert(::std::borrow::ToOwned::to_owned(#name), arg);
-            }
-        });
-
-        let validators = validator.clone().unwrap_or_default().create_validators(
+        let marks: Argument = parse_graphql_attrs(&arg_attrs)?.unwrap_or_default();
+        let name = arg_name(&arg_ident, &marks, directive_args.rename_args);
+        let value = InputValue::argument(&name, &arg_ty, &marks)?;
+        let directives: Vec<_> = marks
+            .directives
+            .iter()
+            .map(ToTokens::to_token_stream)
+            .collect();
+        schema_args.push(value.register(
             &crate_name,
-            quote!(&#arg_ident),
-            Some(quote!(.map_err(|err| err.into_server_error(__pos)))),
-        )?;
+            InputMap::Directive,
+            &arg_ty,
+            marks.desc.as_ref().map(|desc| desc as &dyn ToTokens),
+            &directives,
+        ));
 
-        let default = match default {
+        let validators = marks
+            .validator
+            .clone()
+            .unwrap_or_default()
+            .create_validators(
+                &crate_name,
+                quote!(&#arg_ident),
+                &|check| quote!(#check.map_err(|err| err.into_server_error(__pos))?;),
+            );
+
+        let default = match value.default {
             Some(default) => {
                 quote! { ::std::option::Option::Some(|| -> #arg_ty { #default }) }
             }
@@ -168,12 +121,12 @@ pub fn generate(
 
             fn register(&self, registry: &mut #crate_name::registry::Registry) {
                 let meta = #crate_name::registry::MetaDirective {
-                    name: ::std::borrow::Cow::into_owned(#directive_name),
+                    name: #directive_name,
                     description: #desc,
                     locations: vec![#(#locations),*],
                     args: {
                         #[allow(unused_mut)]
-                        let mut args = #crate_name::indexmap::IndexMap::new();
+                        let mut args = #crate_name::hash::map();
                         #(#schema_args)*
                         args
                     },

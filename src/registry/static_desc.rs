@@ -18,13 +18,15 @@
 
 use std::mem::MaybeUninit;
 
-use indexmap::{IndexMap, IndexSet};
+use crate::InputType;
 
 use super::{
     CacheControl, ComputeComplexityFn, Deprecation, EnumValueDef, MetaEnumValue, MetaField,
-    MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, add_field, add_input_value,
-    enum_values,
+    MetaInputValue, MetaType, MetaTypeId, MetaVisibleFn, Registry, Text, add_field,
+    add_input_value, enum_values,
 };
+
+use crate::hash::{IndexMap, IndexSet};
 
 /// A reference to a type's description, as found in a table.
 ///
@@ -38,6 +40,9 @@ use super::{
 pub struct TypeRef(MaybeUninit<&'static TypeRefKind>);
 
 impl TypeRef {
+    /// What a table's `DEFAULT` has, which every field and argument replaces.
+    const UNSET: Self = Self::new(&TypeRefKind::Code(|_| Text::Borrowed("")));
+
     /// Points at a description: a static or a promoted constant.
     #[inline]
     pub const fn new(kind: &'static TypeRefKind) -> Self {
@@ -61,7 +66,7 @@ impl TypeRef {
 #[doc(hidden)]
 pub enum TypeRefKind {
     /// A type that registers itself in code, returning its qualified name.
-    Code(fn(&mut Registry) -> String),
+    Code(fn(&mut Registry) -> Text),
     /// The inner type, nullable (`Option<T>`).
     Nullable(TypeRef),
     /// A non-null list of the inner type (`Vec<T>`, slices).
@@ -73,7 +78,8 @@ pub enum TypeRefKind {
 /// A type described by a table.
 #[doc(hidden)]
 pub struct TypeDesc {
-    pub name: &'static str,
+    /// The type's name as a type that is not null: with a `!` at the end.
+    pub qualified: &'static str,
     /// The Rust type, for the name conflict check.
     pub rust_typename: &'static str,
     pub description: Option<&'static str>,
@@ -98,13 +104,31 @@ pub struct ObjectDesc {
     pub cache_control: CacheControl,
     pub extends: bool,
     pub shareable: bool,
-    pub resolvable: bool,
+    pub not_resolvable: bool,
     pub keys: Option<&'static str>,
     pub visible: Option<MetaVisibleFn>,
     pub inaccessible: bool,
     pub interface_object: bool,
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
+}
+
+impl ObjectDesc {
+    /// What an object leaves out.
+    pub const DEFAULT: ObjectDesc = ObjectDesc {
+        fields: &[],
+        complex: None,
+        cache_control: FieldExtra::DEFAULT.cache_control,
+        extends: false,
+        shareable: false,
+        not_resolvable: false,
+        keys: None,
+        visible: None,
+        inaccessible: false,
+        interface_object: false,
+        tags: &[],
+        requires_scopes: &[],
+    };
 }
 
 /// An input object (`InputObject`, `OneofObject`).
@@ -117,6 +141,17 @@ pub struct InputObjectDesc {
     pub tags: &'static [&'static str],
 }
 
+impl InputObjectDesc {
+    /// What an input object leaves out.
+    pub const DEFAULT: InputObjectDesc = InputObjectDesc {
+        fields: &[],
+        oneof: false,
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+    };
+}
+
 /// An enum.
 #[doc(hidden)]
 pub struct EnumDesc {
@@ -125,6 +160,17 @@ pub struct EnumDesc {
     pub inaccessible: bool,
     pub tags: &'static [&'static str],
     pub requires_scopes: &'static [&'static str],
+}
+
+impl EnumDesc {
+    /// What an enum leaves out.
+    pub const DEFAULT: EnumDesc = EnumDesc {
+        values: &[],
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+        requires_scopes: &[],
+    };
 }
 
 /// A union.
@@ -136,21 +182,31 @@ pub struct UnionDesc {
     pub tags: &'static [&'static str],
 }
 
+impl UnionDesc {
+    /// What a union leaves out.
+    pub const DEFAULT: UnionDesc = UnionDesc {
+        possible_types: &[],
+        visible: None,
+        inaccessible: false,
+        tags: &[],
+    };
+}
+
 /// A `ComplexObject`'s fields: a table, or its `fields` function when the
 /// derive could not describe them as one.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum FieldList {
     Static(&'static [FieldDesc]),
-    Code(fn(&mut Registry) -> Vec<(String, MetaField)>),
+    Code(fn(&mut Registry) -> Vec<(Text, MetaField)>),
 }
 
 impl FieldList {
     /// Builds the fields, registering their types.
-    pub fn build(self, registry: &mut Registry) -> Vec<(String, MetaField)> {
+    pub fn build(self, registry: &mut Registry) -> Vec<(Text, MetaField)> {
         match self {
             FieldList::Static(fields) => {
-                let mut map = IndexMap::with_capacity(fields.len());
+                let mut map = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
                 for field in fields {
                     registry.add_desc_field(&mut map, field);
                 }
@@ -170,6 +226,17 @@ pub struct FieldDesc {
     pub ty: TypeRef,
     pub args: &'static [InputValueDesc],
     pub extra: Option<&'static FieldExtra>,
+}
+
+impl FieldDesc {
+    /// What a field leaves out. It always has a name and a type.
+    pub const DEFAULT: FieldDesc = FieldDesc {
+        name: "",
+        description: None,
+        ty: TypeRef::UNSET,
+        args: &[],
+        extra: None,
+    };
 }
 
 /// The rarely set parts of a [`FieldDesc`].
@@ -217,9 +284,42 @@ pub struct InputValueDesc {
     pub name: &'static str,
     pub description: Option<&'static str>,
     pub ty: TypeRef,
-    /// The default value as GraphQL, computed when the schema is built.
-    pub default_value: Option<fn() -> String>,
+    pub default_value: Option<DefaultValue>,
     pub extra: Option<&'static InputValueExtra>,
+}
+
+impl InputValueDesc {
+    /// What a value leaves out. It always has a name and a type.
+    pub const DEFAULT: InputValueDesc = InputValueDesc {
+        name: "",
+        description: None,
+        ty: TypeRef::UNSET,
+        default_value: None,
+        extra: None,
+    };
+}
+
+/// A default value as GraphQL.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum DefaultValue {
+    Text(&'static str),
+    /// It is computed when the schema is built.
+    Code(fn() -> Text),
+}
+
+/// The text of a default value.
+#[doc(hidden)]
+pub fn default_text<T: InputType>(value: &T) -> Text {
+    default_of(value.to_value())
+}
+
+fn default_of(value: crate::Result<crate::Value>) -> Text {
+    Text::Owned(match value {
+        Ok(value) => value.to_string(),
+        // Not a value in GraphQL, so the check of the schema refuses it.
+        Err(err) => format!("({})", err.message),
+    })
 }
 
 /// The rarely set parts of an [`InputValueDesc`].
@@ -247,13 +347,32 @@ fn deprecation(deprecation: Option<Option<&'static str>>) -> Deprecation {
     match deprecation {
         None => Deprecation::NoDeprecated,
         Some(reason) => Deprecation::Deprecated {
-            reason: reason.map(str::to_string),
+            reason: reason.map(Text::Borrowed),
         },
     }
 }
 
-fn strings(values: &[&str]) -> Vec<String> {
-    values.iter().map(ToString::to_string).collect()
+fn strings(values: &[&'static str]) -> Vec<Text> {
+    values.iter().copied().map(Text::Borrowed).collect()
+}
+
+impl TypeDesc {
+    fn name(&self) -> &'static str {
+        self.qualified.strip_suffix('!').unwrap_or(self.qualified)
+    }
+}
+
+/// The name of a type that may be null, from that of the same one that may not.
+fn nullable(name: Text) -> Text {
+    match name {
+        Text::Borrowed(name) => Text::Borrowed(name.strip_suffix('!').unwrap_or(name)),
+        Text::Owned(mut name) => {
+            if name.ends_with('!') {
+                name.pop();
+            }
+            Text::Owned(name)
+        }
+    }
 }
 
 impl TypeDescKind {
@@ -271,39 +390,34 @@ impl Registry {
     /// Registers the type a [`TypeRef`] refers to, and the types it uses, and
     /// returns its qualified name: what `create_type_info` does for it.
     #[doc(hidden)]
-    pub fn create_type_by_ref(&mut self, ty: TypeRef) -> String {
+    pub fn create_type_by_ref(&mut self, ty: TypeRef) -> Text {
         match ty.kind() {
             TypeRefKind::Code(create_type_info) => create_type_info(self),
-            TypeRefKind::Nullable(inner) => {
-                let mut name = self.create_type_by_ref(*inner);
-                if name.ends_with('!') {
-                    name.pop();
-                }
-                name
-            }
+            TypeRefKind::Nullable(inner) => nullable(self.create_type_by_ref(*inner)),
             TypeRefKind::List(inner) => {
                 let inner = self.create_type_by_ref(*inner);
-                format!("[{}]!", inner)
+                Text::Owned(format!("[{}]!", inner))
             }
             TypeRefKind::Desc(desc) => {
                 self.create_type(
                     &mut |registry| registry.build_desc_type(desc),
-                    desc.name,
+                    Text::Borrowed(desc.name()),
                     desc.rust_typename,
                     desc.kind.type_id(),
                 );
-                format!("{}!", desc.name)
+                Text::Borrowed(desc.qualified)
             }
         }
     }
 
     fn build_desc_type(&mut self, desc: &'static TypeDesc) -> MetaType {
-        let name = desc.name.to_string();
-        let description = desc.description.map(str::to_string);
+        let name = Text::Borrowed(desc.name());
+        let description = desc.description.map(Text::Borrowed);
         let rust_typename = Some(desc.rust_typename);
         match &desc.kind {
             TypeDescKind::Object(object) => {
-                let mut fields = IndexMap::with_capacity(object.fields.len());
+                let mut fields =
+                    IndexMap::with_capacity_and_hasher(object.fields.len(), Default::default());
                 for field in object.fields {
                     self.add_desc_field(&mut fields, field);
                 }
@@ -317,8 +431,8 @@ impl Registry {
                     cache_control: object.cache_control,
                     extends: object.extends,
                     shareable: object.shareable,
-                    resolvable: object.resolvable,
-                    keys: object.keys.map(|keys| vec![keys.to_string()]),
+                    resolvable: !object.not_resolvable,
+                    keys: object.keys.map(|keys| vec![Text::Borrowed(keys)]),
                     visible: object.visible,
                     inaccessible: object.inaccessible,
                     interface_object: object.interface_object,
@@ -330,7 +444,8 @@ impl Registry {
                 }
             }
             TypeDescKind::InputObject(input) => {
-                let mut input_fields = IndexMap::with_capacity(input.fields.len());
+                let mut input_fields =
+                    IndexMap::with_capacity_and_hasher(input.fields.len(), Default::default());
                 for value in input.fields {
                     self.add_desc_input_value(&mut input_fields, value);
                 }
@@ -347,7 +462,7 @@ impl Registry {
                 }
             }
             TypeDescKind::Enum(e) => {
-                let enum_values: IndexMap<String, MetaEnumValue> = enum_values(e.values);
+                let enum_values: IndexMap<Text, MetaEnumValue> = enum_values(e.values);
                 MetaType::Enum {
                     name,
                     description,
@@ -361,13 +476,12 @@ impl Registry {
                 }
             }
             TypeDescKind::Union(union) => {
-                let mut possible_types = IndexSet::with_capacity(union.possible_types.len());
+                let mut possible_types = IndexSet::with_capacity_and_hasher(
+                    union.possible_types.len(),
+                    Default::default(),
+                );
                 for ty in union.possible_types {
-                    let mut name = self.create_type_by_ref(*ty);
-                    if name.ends_with('!') {
-                        name.pop();
-                    }
-                    possible_types.insert(name);
+                    possible_types.insert(nullable(self.create_type_by_ref(*ty)));
                 }
                 MetaType::Union {
                     name,
@@ -383,24 +497,24 @@ impl Registry {
         }
     }
 
-    fn add_desc_field(&mut self, fields: &mut IndexMap<String, MetaField>, desc: &FieldDesc) {
+    fn add_desc_field(&mut self, fields: &mut IndexMap<Text, MetaField>, desc: &'static FieldDesc) {
         let ty = self.create_type_by_ref(desc.ty);
         let field = add_field(fields, desc.name, ty);
         for arg in desc.args {
             self.add_desc_input_value(&mut field.args, arg);
         }
-        field.description = desc.description.map(str::to_string);
+        field.description = desc.description.map(Text::Borrowed);
         if let Some(extra) = desc.extra {
             field.deprecation = deprecation(extra.deprecation);
             field.cache_control = extra.cache_control;
             field.external = extra.external;
-            field.requires = extra.requires.map(str::to_string);
-            field.provides = extra.provides.map(str::to_string);
+            field.requires = extra.requires.map(Text::Borrowed);
+            field.provides = extra.provides.map(Text::Borrowed);
             field.visible = extra.visible;
             field.shareable = extra.shareable;
             field.inaccessible = extra.inaccessible;
             field.tags = strings(extra.tags);
-            field.override_from = extra.override_from.map(str::to_string);
+            field.override_from = extra.override_from.map(Text::Borrowed);
             field.compute_complexity = extra.compute_complexity;
             field.requires_scopes = strings(extra.requires_scopes);
         }
@@ -408,13 +522,16 @@ impl Registry {
 
     fn add_desc_input_value(
         &mut self,
-        values: &mut IndexMap<String, MetaInputValue>,
+        values: &mut IndexMap<Text, MetaInputValue>,
         desc: &InputValueDesc,
     ) {
         let ty = self.create_type_by_ref(desc.ty);
         let value = add_input_value(values, desc.name, ty);
-        value.description = desc.description.map(str::to_string);
-        value.default_value = desc.default_value.map(|default_value| default_value());
+        value.description = desc.description.map(Text::Borrowed);
+        value.default_value = desc.default_value.map(|value| match value {
+            DefaultValue::Text(text) => Text::Borrowed(text),
+            DefaultValue::Code(code) => code(),
+        });
         if let Some(extra) = desc.extra {
             value.deprecation = deprecation(extra.deprecation);
             value.visible = extra.visible;

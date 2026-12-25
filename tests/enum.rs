@@ -32,7 +32,7 @@ pub async fn test_enum_type() {
         }
     }
 
-    let schema = Schema::new(Root { value: MyEnum::A }, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Root { value: MyEnum::A }, EmptyMutation, EmptySubscription).unwrap();
     let query = r#"{
             value
             testArg(input: A)

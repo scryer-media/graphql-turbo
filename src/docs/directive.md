@@ -69,7 +69,7 @@ impl Query {
 # tokio::runtime::Runtime::new().unwrap().block_on(async move {
 let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .directive(concat)
-    .finish();
+    .finish().unwrap();
 let res = schema.execute(r#"{ value @concat(value: "def") }"#).await.into_result().unwrap().data;
 assert_eq!(res, value!({
     "value": "abcdef",

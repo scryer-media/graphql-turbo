@@ -3,11 +3,12 @@
 
 extern crate proc_macro;
 
+mod crate_name;
+
 use graphql_turbo_codegen::MacroKind;
 use proc_macro::TokenStream;
-use proc_macro_crate::{FoundCrate, crate_name};
-use proc_macro2::Span;
-use syn::{Ident, parse_quote};
+use proc_macro2::{Ident, Span};
+use syn::{PathSegment, punctuated::Punctuated};
 
 fn expand(kind: MacroKind, args: TokenStream, item: TokenStream) -> TokenStream {
     graphql_turbo_codegen::expand(kind, args.into(), item.into(), crate_path)
@@ -17,12 +18,11 @@ fn expand(kind: MacroKind, args: TokenStream, item: TokenStream) -> TokenStream 
 
 /// The path to graphql-turbo in the crate being compiled.
 fn crate_path() -> syn::Path {
-    let name = match crate_name("graphql-turbo") {
-        Ok(FoundCrate::Name(name)) => name,
-        Ok(FoundCrate::Itself) | Err(_) => "graphql_turbo".to_string(),
-    };
-    let ident = Ident::new(&name, Span::call_site());
-    parse_quote! { ::#ident }
+    let name = Ident::new(crate_name::crate_name(), Span::call_site());
+    syn::Path {
+        leading_colon: Some(Default::default()),
+        segments: Punctuated::from_iter([PathSegment::from(name)]),
+    }
 }
 
 #[proc_macro_derive(SimpleObject, attributes(graphql))]

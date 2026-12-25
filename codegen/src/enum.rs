@@ -1,4 +1,4 @@
-use darling::ast::Data;
+use crate::attrs::Data;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Error, ext::IdentExt};
@@ -7,7 +7,7 @@ use crate::{
     args::{self, RenameRuleExt, RenameTarget, TypeDirectiveLocation},
     static_desc,
     utils::{
-        GeneratorResult, gen_directive_calls, gen_ready_resolve, get_crate_path, get_rustdoc,
+        GeneratorResult, gen_directive_calls, get_crate_path, get_rustdoc, texts, type_name_of,
         visible_fn,
     },
 };
@@ -20,36 +20,15 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
         _ => return Err(Error::new_spanned(ident, "Enum can only be applied to an enum.").into()),
     };
 
-    let gql_typename = if !enum_args.name_type {
-        let name = enum_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !enum_args.name_type {
-        let name = enum_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
-    } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
-    };
+    let type_name = enum_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, enum_args.name_type, &type_name);
 
     let inaccessible = enum_args.inaccessible;
-    let tags = enum_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
-        .collect::<Vec<_>>();
-    let requires_scopes = enum_args
-        .requires_scopes
-        .iter()
-        .map(|scopes| quote!(::std::string::ToString::to_string(#scopes)))
-        .collect::<Vec<_>>();
+    let tags = texts(&enum_args.tags);
+    let requires_scopes = texts(&enum_args.requires_scopes);
 
     let directives = gen_directive_calls(
         &crate_name,
@@ -135,16 +114,17 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
                     let description = static_desc::doc_literal(&variant.attrs).ok()?;
                     let description = static_desc::opt_str(description.as_deref());
                     let visible = static_desc::visible(&variant.visible)?;
-                    Some(quote! {
-                        #crate_name::registry::EnumValueDef {
-                            name: #gql_item_name,
-                            description: #description,
-                            deprecation: #deprecation,
-                            visible: #visible,
-                            inaccessible: #inaccessible,
-                            tags: &[ #(#tags),* ],
-                        }
-                    })
+                    Some(static_desc::entry(
+                        quote!(#crate_name::registry::EnumValueDef),
+                        &[
+                            ("name", quote!(#gql_item_name)),
+                            ("description", description),
+                            ("deprecation", deprecation.clone()),
+                            ("visible", visible),
+                            ("inaccessible", quote!(#inaccessible)),
+                            ("tags", quote!(&[ #(#tags),* ])),
+                        ],
+                    ))
                 })
                 .flatten();
             match value {
@@ -227,7 +207,7 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
     if has_desc {
         let desc = desc.as_ref().expect("checked desc");
         enum_builder_calls.push(quote! {
-            .description(::std::option::Option::Some(::std::string::ToString::to_string(#desc)))
+            .description(::std::option::Option::Some(::std::borrow::Cow::Borrowed(#desc)))
         });
     }
     if has_visible {
@@ -249,47 +229,44 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
     let static_desc = static_values.and_then(|values| {
         let description = static_desc::doc_literal(&enum_args.attrs).ok()?;
         let description = static_desc::opt_str(description.as_deref());
-        let name = enum_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+        let name = &type_name;
         let visible = static_desc::visible(&enum_args.visible)?;
         let tags = static_desc::str_slice(&enum_args.tags);
         let requires_scopes = static_desc::str_slice(&enum_args.requires_scopes);
+        let desc = static_desc::entry(
+            quote!(#crate_name::registry::EnumDesc),
+            &[
+                ("values", quote!(&[ #(#values),* ])),
+                ("visible", quote!(#visible)),
+                ("inaccessible", quote!(#inaccessible)),
+                ("tags", quote!(#tags)),
+                ("requires_scopes", quote!(#requires_scopes)),
+            ],
+        );
+        let qualified = format!("{name}!");
         Some(static_desc::type_ref_const(
             &crate_name,
             &ident.to_string(),
             quote! {
-                name: #name,
+                qualified: #qualified,
                 description: #description,
-                kind: #crate_name::registry::TypeDescKind::Enum(#crate_name::registry::EnumDesc {
-                    values: &[ #(#values),* ],
-                    visible: #visible,
-                    inaccessible: #inaccessible,
-                    tags: #tags,
-                    requires_scopes: #requires_scopes,
-                }),
+                kind: #crate_name::registry::TypeDescKind::Enum(#desc),
             },
         ))
     });
-    let (input_type_ref, output_type_ref, create_type_info_body) = match &static_desc {
-        Some(desc) => (
-            desc.clone(),
-            quote! {
-                #[doc(hidden)]
-                const TYPE_REF: #crate_name::registry::TypeRef = <Self as #crate_name::InputType>::TYPE_REF;
-            },
-            quote! {
-                registry.create_type_by_ref(<Self as #crate_name::InputType>::TYPE_REF)
-            },
-        ),
-        None => (
-            quote!(),
-            quote!(),
-            quote! {
+    let output_type_ref = static_desc.is_some().then(|| {
+        quote! {
+            #[doc(hidden)]
+            const TYPE_REF: #crate_name::registry::TypeRef = <Self as #crate_name::InputType>::TYPE_REF;
+        }
+    });
+    let create_type_info = match &static_desc {
+        Some(_) => static_desc::create_type_info(&crate_name, quote!(InputType)),
+        None => quote! {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_input_type::<Self, _>(#crate_name::registry::MetaTypeId::Enum, |registry| {
                     #crate_name::registry::EnumBuilder::new(
-                        #gql_typename_string,
+                        #gql_typename,
                         {
                             #[allow(unused_mut)]
                             let mut enum_items = #crate_name::registry::enum_values(&[ #(#schema_enum_items),* ]);
@@ -300,54 +277,21 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
                     #(#enum_builder_calls)*
                     .build()
                 })
-            },
-        ),
+            }
+        },
     };
 
-    let resolve = gen_ready_resolve(
-        &crate_name,
-        quote!(#crate_name::resolver_utils::enum_name_value(self.__gql_name())),
-    );
     let expanded = quote! {
         #[allow(clippy::all, clippy::pedantic)]
         impl #crate_name::resolver_utils::EnumType for #ident {
             fn items() -> &'static [#crate_name::resolver_utils::EnumItem<#ident>] {
                 &[#(#items),*]
             }
-        }
 
-        #[allow(clippy::all, clippy::pedantic)]
-        impl #ident {
-            // Matches rather than searching `EnumType::items`, so no generic
-            // search is compiled per enum.
-            fn __gql_name(self) -> &'static ::std::primitive::str {
+            fn name(self) -> &'static ::std::primitive::str {
                 match self {
                     #(#ident::#enum_items => #enum_names,)*
                 }
-            }
-
-            fn __parse_gql(value: #crate_name::Value) -> #crate_name::InputValueResult<Self> {
-                match #crate_name::resolver_utils::enum_name_of(&value) {
-                    #[allow(unreachable_patterns)]
-                    ::std::option::Option::Some(name) => match name {
-                        #(#enum_names => ::std::result::Result::Ok(#ident::#enum_items),)*
-                        _ => ::std::result::Result::Err(#crate_name::InputValueError::custom(::std::format_args!(
-                            r#"Enumeration type does not contain value "{}"."#,
-                            name,
-                        ))),
-                    },
-                    ::std::option::Option::None => {
-                        ::std::result::Result::Err(#crate_name::InputValueError::expected_type(value))
-                    }
-                }
-            }
-
-            fn __type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                #gql_typename
-            }
-
-            fn __create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
-                #create_type_info_body
             }
         }
 
@@ -355,22 +299,20 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
         impl #crate_name::InputType for #ident {
             type RawValueType = Self;
 
-            #input_type_ref
+            #static_desc
 
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                Self::__type_name()
+                #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
-                Self::__create_type_info(registry)
-            }
+            #create_type_info
 
             fn parse(value: ::std::option::Option<#crate_name::Value>) -> #crate_name::InputValueResult<Self> {
-                Self::__parse_gql(value.unwrap_or_default())
+                #crate_name::resolver_utils::parse_enum(value.unwrap_or_default())
             }
 
-            fn to_value(&self) -> #crate_name::Value {
-                #crate_name::resolver_utils::enum_name_value(self.__gql_name())
+            fn to_value(&self) -> #crate_name::Result<#crate_name::Value> {
+                ::std::result::Result::Ok(#crate_name::resolver_utils::enum_value(*self))
             }
 
             fn as_raw_value(&self) -> ::std::option::Option<&Self::RawValueType> {
@@ -380,30 +322,31 @@ pub fn generate(enum_args: &args::Enum) -> GeneratorResult<TokenStream> {
 
         impl #crate_name::OutputType for #ident {
             #output_type_ref
+
             fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
-                Self::__type_name()
+                <Self as #crate_name::InputType>::type_name()
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
-                Self::__create_type_info(registry)
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
+                <Self as #crate_name::InputType>::create_type_info(registry)
+            }
+        }
+
+        impl #crate_name::resolver_utils::Output for #ident {
+            fn view(&self) -> #crate_name::resolver_utils::View<'_> {
+                #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(*self))
             }
 
-            fn write_now(
-                &self,
-                _: #crate_name::resolver_utils::WriteScope<'_>,
-                _: &#crate_name::Positioned<#crate_name::parser::types::Field>,
-                out: &mut #crate_name::JsonWriter,
-            ) -> bool {
-                out.string(self.__gql_name());
-                true
+            fn into_returned<'__gql>(self) -> #crate_name::resolver_utils::Returned<'__gql> {
+                #crate_name::resolver_utils::Returned::view(
+                    #crate_name::resolver_utils::View::enumeration(#crate_name::resolver_utils::EnumType::name(self))
+                )
             }
-
-            #resolve
         }
 
         impl ::std::convert::From<#ident> for #crate_name::Value {
             fn from(value: #ident) -> #crate_name::Value {
-                #crate_name::resolver_utils::enum_name_value(value.__gql_name())
+                #crate_name::resolver_utils::enum_value(value)
             }
         }
 

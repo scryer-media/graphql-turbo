@@ -1,7 +1,6 @@
-use std::collections::HashSet;
-
 use crate::{
     Context, Object,
+    hash::HashSet,
     model::{__EnumValue, __Field, __InputValue, __TypeKind},
     registry,
     registry::is_visible,
@@ -114,6 +113,18 @@ impl<'a> __Type<'a> {
         }
     }
 
+    #[graphql(name = "specifiedByURL")]
+    async fn specified_by_url(&self) -> Option<&'a str> {
+        if let TypeDetail::Named(registry::MetaType::Scalar {
+            specified_by_url, ..
+        }) = &self.detail
+        {
+            specified_by_url.as_deref()
+        } else {
+            None
+        }
+    }
+
     async fn fields(
         &self,
         ctx: &Context<'_>,
@@ -141,14 +152,17 @@ impl<'a> __Type<'a> {
     }
 
     async fn interfaces(&self) -> Option<Vec<__Type<'a>>> {
-        if let TypeDetail::Named(registry::MetaType::Object { name, .. }) = &self.detail {
+        if let TypeDetail::Named(
+            registry::MetaType::Object { name, .. } | registry::MetaType::Interface { name, .. },
+        ) = &self.detail
+        {
             Some(
                 self.registry
                     .implements
                     .get(name)
                     .unwrap_or(&Default::default())
                     .iter()
-                    .filter(|ty| self.visible_types.contains(ty.as_str()))
+                    .filter(|ty| self.visible_types.contains(ty.as_ref()))
                     .map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),
             )
@@ -164,7 +178,7 @@ impl<'a> __Type<'a> {
             Some(
                 possible_types
                     .iter()
-                    .filter(|ty| self.visible_types.contains(ty.as_str()))
+                    .filter(|ty| self.visible_types.contains(ty.as_ref()))
                     .map(|ty| __Type::new(self.registry, self.visible_types, ty))
                     .collect(),
             )
@@ -225,18 +239,6 @@ impl<'a> __Type<'a> {
             Some(__Type::new(self.registry, self.visible_types, &ty))
         } else if let TypeDetail::NonNull(ty) = &self.detail {
             Some(__Type::new(self.registry, self.visible_types, &ty))
-        } else {
-            None
-        }
-    }
-
-    #[graphql(name = "specifiedByURL")]
-    async fn specified_by_url(&self) -> Option<&'a str> {
-        if let TypeDetail::Named(registry::MetaType::Scalar {
-            specified_by_url, ..
-        }) = &self.detail
-        {
-            specified_by_url.as_deref()
         } else {
             None
         }

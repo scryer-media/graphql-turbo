@@ -26,7 +26,7 @@ pub struct StarWars {
 }
 
 impl StarWars {
-    #[allow(clippy::new_without_default)]
+    #[expect(clippy::new_without_default, reason = "it is only made once, by name")]
     pub fn new() -> Self {
         let mut chars = Slab::new();
 
@@ -432,7 +432,8 @@ fn criterion_benchmark(c: &mut Criterion) {
     c.bench_function("Static Schema", |b| {
         let schema = Schema::build(QueryRoot, EmptyMutation, EmptySubscription)
             .data(StarWars::new())
-            .finish();
+            .finish()
+            .unwrap();
         b.to_async(tokio::runtime::Runtime::new().unwrap())
             .iter(|| async {
                 schema.execute(Q).await.into_result().unwrap();

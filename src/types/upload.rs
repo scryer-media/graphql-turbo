@@ -1,9 +1,12 @@
-use std::{borrow::Cow, io, ops::Deref, sync::Arc};
+#[cfg(feature = "tempfile")]
+use std::io;
+use std::{borrow::Cow, ops::Deref, sync::Arc};
 
 use futures_util::AsyncRead;
 
 use crate::{
-    Context, InputType, InputValueError, InputValueResult, Value, registry, registry::MetaTypeId,
+    Context, Error, ErrorCode, InputType, InputValueError, InputValueResult, Value, registry,
+    registry::MetaTypeId,
 };
 
 /// A file upload value.
@@ -183,6 +186,7 @@ impl io::Seek for UploadFile {
 ///
 /// ```curl
 /// curl 'localhost:8000' \
+/// --header 'x-graphql-turbo-preflight: 1' \
 /// --form 'operations={
 ///         "query": "mutation ($file: Upload!) { upload(file: $file)  }",
 ///         "variables": { "file": null }}' \
@@ -198,11 +202,11 @@ impl Upload {
     /// # Errors
     ///
     /// Fails if the request has no such file.
-    pub fn value(&self, ctx: &Context<'_>) -> io::Result<UploadValue> {
+    pub fn value(&self, ctx: &Context<'_>) -> crate::Result<UploadValue> {
         match ctx.query_env.uploads.get(self.0) {
             Some(upload) => Ok(UploadValue::clone(upload)),
-            None => Err(io::Error::new(
-                io::ErrorKind::NotFound,
+            None => Err(Error::coded(
+                ErrorCode::UploadMissingFile,
                 "The request has no such file",
             )),
         }
@@ -224,16 +228,16 @@ impl InputType for Upload {
         Cow::Borrowed("Upload")
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| registry::MetaType::Scalar {
-            name: Self::type_name().to_string(),
-            description: Some("A multipart file upload".to_string()),
+            name: Self::type_name(),
+            description: Some("A multipart file upload".into()),
             is_valid: Some(Arc::new(|value| matches!(value, Value::String(_)))),
             visible: None,
             inaccessible: false,
             tags: Default::default(),
             specified_by_url: Some(
-                "https://github.com/jaydenseric/graphql-multipart-request-spec".to_string(),
+                "https://github.com/jaydenseric/graphql-multipart-request-spec".into(),
             ),
             directive_invocations: Default::default(),
             requires_scopes: Default::default(),
@@ -253,8 +257,8 @@ impl InputType for Upload {
         Err(InputValueError::expected_type(value))
     }
 
-    fn to_value(&self) -> Value {
-        Value::Null
+    fn to_value(&self) -> crate::Result<Value> {
+        Ok(Value::Null)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -326,7 +330,7 @@ mod tests {
             }
         }
 
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         for (file, message) in [
             ("#__graphql_file__:0", "The request has no such file"),
             (

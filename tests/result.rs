@@ -22,7 +22,7 @@ pub async fn test_fieldresult() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 
     let resp = schema.execute("{ error1:optError error2:optError }").await;
     assert_eq!(
@@ -35,23 +35,16 @@ pub async fn test_fieldresult() {
     assert_eq!(
         resp.errors,
         vec![
-            ServerError {
-                message: "TestError".to_string(),
-                source: None,
-                locations: vec![Pos { line: 1, column: 3 }],
-                path: vec![PathSegment::Field("error1".to_owned())],
-                extensions: None,
-            },
-            ServerError {
-                message: "TestError".to_string(),
-                source: None,
-                locations: vec![Pos {
+            ServerError::new("TestError", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("error1".to_owned())]),
+            ServerError::new(
+                "TestError",
+                Some(Pos {
                     line: 1,
                     column: 19,
-                }],
-                path: vec![PathSegment::Field("error2".to_owned())],
-                extensions: None,
-            },
+                })
+            )
+            .with_path(vec![PathSegment::Field("error2".to_owned())]),
         ]
     );
 
@@ -61,13 +54,10 @@ pub async fn test_fieldresult() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "TestError".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![PathSegment::Field("optError".to_owned())],
-            extensions: None,
-        }]
+        vec![
+            ServerError::new("TestError", Some(Pos { line: 1, column: 3 }))
+                .with_path(vec![PathSegment::Field("optError".to_owned())])
+        ]
     );
 
     assert_eq!(
@@ -76,16 +66,12 @@ pub async fn test_fieldresult() {
             .await
             .into_result()
             .unwrap_err(),
-        vec![ServerError {
-            message: "TestError".to_string(),
-            source: None,
-            locations: vec![Pos { line: 1, column: 3 }],
-            path: vec![
+        vec![
+            ServerError::new("TestError", Some(Pos { line: 1, column: 3 })).with_path(vec![
                 PathSegment::Field("vecError".to_owned()),
                 PathSegment::Index(1)
-            ],
-            extensions: None,
-        }]
+            ])
+        ]
     );
 }
 
@@ -183,25 +169,25 @@ pub async fn test_error_propagation() {
         }
     }
 
-    let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+    let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
     let resp = schema.execute("{ parent { child { name } } }").await;
 
     assert_eq!(
         resp.errors,
-        vec![ServerError {
-            message: "myerror".to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 20,
-            }],
-            path: vec![
+        vec![
+            ServerError::new(
+                "myerror",
+                Some(Pos {
+                    line: 1,
+                    column: 20,
+                })
+            )
+            .with_path(vec![
                 PathSegment::Field("parent".to_owned()),
                 PathSegment::Field("child".to_owned()),
                 PathSegment::Field("name".to_owned()),
-            ],
-            extensions: None,
-        }]
+            ])
+        ]
     );
 
     let resp = schema.execute("{ parent { childOpt { name } } }").await;
@@ -215,40 +201,40 @@ pub async fn test_error_propagation() {
     );
     assert_eq!(
         resp.errors,
-        vec![ServerError {
-            message: "myerror".to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 23,
-            }],
-            path: vec![
+        vec![
+            ServerError::new(
+                "myerror",
+                Some(Pos {
+                    line: 1,
+                    column: 23,
+                })
+            )
+            .with_path(vec![
                 PathSegment::Field("parent".to_owned()),
                 PathSegment::Field("childOpt".to_owned()),
                 PathSegment::Field("name".to_owned()),
-            ],
-            extensions: None,
-        }]
+            ])
+        ]
     );
 
     let resp = schema.execute("{ parentOpt { child { name } } }").await;
     assert_eq!(resp.data, value!({ "parentOpt": null }));
     assert_eq!(
         resp.errors,
-        vec![ServerError {
-            message: "myerror".to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 23,
-            }],
-            path: vec![
+        vec![
+            ServerError::new(
+                "myerror",
+                Some(Pos {
+                    line: 1,
+                    column: 23,
+                })
+            )
+            .with_path(vec![
                 PathSegment::Field("parentOpt".to_owned()),
                 PathSegment::Field("child".to_owned()),
                 PathSegment::Field("name".to_owned()),
-            ],
-            extensions: None,
-        }]
+            ])
+        ]
     );
 
     let resp = schema.execute("{ parentOpt { child { nameOpt } } }").await;
@@ -264,19 +250,19 @@ pub async fn test_error_propagation() {
     );
     assert_eq!(
         resp.errors,
-        vec![ServerError {
-            message: "myerror".to_string(),
-            source: None,
-            locations: vec![Pos {
-                line: 1,
-                column: 23,
-            }],
-            path: vec![
+        vec![
+            ServerError::new(
+                "myerror",
+                Some(Pos {
+                    line: 1,
+                    column: 23,
+                })
+            )
+            .with_path(vec![
                 PathSegment::Field("parentOpt".to_owned()),
                 PathSegment::Field("child".to_owned()),
                 PathSegment::Field("nameOpt".to_owned()),
-            ],
-            extensions: None,
-        }]
+            ])
+        ]
     );
 }

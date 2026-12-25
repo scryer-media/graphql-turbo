@@ -330,8 +330,8 @@ impl Guard for Never {
 
 /// The answers of both schemas to a query that has no errors.
 async fn same(query: &str) -> String {
-    let plain = plain::build().finish().execute(query).await;
-    let batch = batch::build().finish().execute(query).await;
+    let plain = plain::build().finish().unwrap().execute(query).await;
+    let batch = batch::build().finish().unwrap().execute(query).await;
     assert!(plain.errors.is_empty(), "{:?}", plain.errors);
     assert!(batch.errors.is_empty(), "{:?}", batch.errors);
     let text = |response: &Response| String::from_utf8(response.to_json()).unwrap();
@@ -370,7 +370,7 @@ async fn answers_are_the_same() {
 #[tokio::test]
 async fn a_field_is_asked_for_once() {
     let calls = Arc::new(Calls::default());
-    let schema = batch::build().data(calls.clone()).finish();
+    let schema = batch::build().data(calls.clone()).finish().unwrap();
     let query = format!("{{ saves(first: {SAVES}) {{ place {{ owner }} }} }}");
     for round in 1..3 {
         let response = schema.execute(&query).await;
@@ -383,15 +383,15 @@ async fn a_field_is_asked_for_once() {
 /// Every error, and the answer.
 async fn errors(schema: &str, query: &str) -> (Vec<(String, String)>, String) {
     let response = match schema {
-        "plain" => plain::build().finish().execute(query).await,
-        _ => batch::build().finish().execute(query).await,
+        "plain" => plain::build().finish().unwrap().execute(query).await,
+        _ => batch::build().finish().unwrap().execute(query).await,
     };
     let mut errors: Vec<_> = response
         .errors
         .iter()
         .map(|err| {
-            assert!(!err.locations.is_empty());
-            (format!("{:?}", err.path), err.message.clone())
+            assert!(!err.locations().is_empty());
+            (format!("{:?}", err.path()), err.message.clone())
         })
         .collect();
     errors.sort();
@@ -429,11 +429,16 @@ async fn errors_are_where_they_belong() {
         errors_[0].0,
         r#"[Field("maybe"), Index(2), Field("place"), Field("near"), Index(0), Field("strict")]"#
     );
-    // The list fails with its first item.
+    // One error is that of every object, and each of them says so.
     let (errors, data) = errors("batch", "{ saves(first: 20) { id failing } }").await;
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].0.contains("Index(0)"), "{errors:?}");
-    assert_eq!(data, "null");
+    assert_eq!(errors.len(), 20);
+    for (at, (path, _)) in (0..20).zip(&errors) {
+        // They are sorted as text.
+        let mut indexes: Vec<_> = (0..20).map(|at| format!("Index({at})")).collect();
+        indexes.sort();
+        assert!(path.contains(&indexes[at]), "{errors:?}");
+    }
+    assert_eq!(data.matches(r#""failing":null"#).count(), 20);
 }
 
 #[tokio::test]
@@ -447,51 +452,51 @@ async fn a_shared_object_reports_an_error_once() {
 
 #[tokio::test]
 async fn what_the_resolver_must_not_do() {
-    for (query, message) in [
+    for (query, count, message) in [
         (
             "{ saves(first: 3) { short } }",
+            3,
             "The resolver returned 2 values for 3 objects.",
         ),
         (
             "{ one { short } }",
+            1,
             "The resolver returned 0 values for 1 objects.",
         ),
-        ("{ saves(first: 3) { guarded } }", "never"),
-        ("{ one { guarded } }", "never"),
+        ("{ saves(first: 3) { guarded } }", 3, "never"),
+        ("{ one { guarded } }", 1, "never"),
         (
             "{ saves(first: 3) { label(times: 6) } }",
+            1,
             "Failed to parse \"Int\": the value is 6, must be less than or equal to 5",
         ),
     ] {
         let (errors, _) = errors("batch", query).await;
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].1, message);
+        assert_eq!(errors.len(), count, "{errors:?}");
+        assert!(errors.iter().all(|error| error.1 == message), "{errors:?}");
     }
 }
 
 /// A guard on a field that may be null does not take the objects with it.
 #[tokio::test]
 async fn a_failed_guard_makes_the_field_null() {
-    for (query, data, path) in [
+    for (query, data, paths) in [
         (
             "{ saves(first: 2) { id guarded } }",
             r#"{"saves":[{"id":"s0","guarded":null},{"id":"s1","guarded":null}]}"#,
-            r#"["saves",0,"guarded"]"#,
+            r#"[["saves",0,"guarded"],["saves",1,"guarded"]]"#,
         ),
         (
             "{ one { id guarded } }",
             r#"{"one":{"id":"s8","guarded":null}}"#,
-            r#"["one","guarded"]"#,
+            r#"[["one","guarded"]]"#,
         ),
     ] {
-        let response = batch::build().finish().execute(query).await;
+        let response = batch::build().finish().unwrap().execute(query).await;
         assert_eq!(serde_json::to_string(&response.data).unwrap(), data);
-        assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
-        assert_eq!(response.errors[0].message, "never");
-        assert_eq!(
-            serde_json::to_string(&response.errors[0].path).unwrap(),
-            path
-        );
+        assert!(response.errors.iter().all(|err| err.message == "never"));
+        let found: Vec<_> = response.errors.iter().map(|err| err.path()).collect();
+        assert_eq!(serde_json::to_string(&found).unwrap(), paths);
     }
 }
 
@@ -505,8 +510,8 @@ async fn the_schema_is_the_same() {
             .collect()
     };
     assert_eq!(
-        fields(plain::build().finish().sdl()),
-        fields(batch::build().finish().sdl())
+        fields(plain::build().finish().unwrap().sdl()),
+        fields(batch::build().finish().unwrap().sdl())
     );
 }
 
@@ -537,8 +542,14 @@ impl Extension for Seen {
 async fn extensions_see_every_field() {
     let query = "{ saves(first: 20) { id place { id owner } } }";
     let (one, two) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let plain = plain::build().extension(Seen(one.clone())).finish();
-    let batch = batch::build().extension(Seen(two.clone())).finish();
+    let plain = plain::build()
+        .extension(Seen(one.clone()))
+        .finish()
+        .unwrap();
+    let batch = batch::build()
+        .extension(Seen(two.clone()))
+        .finish()
+        .unwrap();
     let (plain, batch) = (plain.execute(query).await, batch.execute(query).await);
     assert_eq!(plain.to_json(), batch.to_json());
     assert_eq!(one.load(Ordering::Relaxed), two.load(Ordering::Relaxed));

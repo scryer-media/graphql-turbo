@@ -1,4 +1,8 @@
-use std::{collections::HashMap, fmt::Write};
+use std::fmt::Write;
+
+use crate::hash::HashMap;
+
+const MAX_SUGGESTIONS: usize = 5;
 
 fn levenshtein_distance(s1: &str, s2: &str) -> usize {
     let mut column: Vec<_> = (0..=s1.len()).collect();
@@ -23,12 +27,21 @@ where
     A: AsRef<str>,
 {
     let mut selected = Vec::new();
-    let mut distances = HashMap::new();
+    let mut distances = HashMap::default();
 
     for opt in options {
+        // One that is this much shorter is never close enough, and a client can
+        // send a very long name.
+        if input.len() >= opt.as_ref().len().saturating_mul(2) {
+            continue;
+        }
         let opt = opt.as_ref().to_string();
-        let distance = levenshtein_distance(input, &opt);
         let threshold = (input.len() / 2).max((opt.len() / 2).max(1));
+        // They differ by this much at least. A name in a query can be very long.
+        if input.len().abs_diff(opt.len()) >= threshold {
+            continue;
+        }
+        let distance = levenshtein_distance(input, &opt);
         if distance < threshold {
             selected.push(opt.clone());
             distances.insert(opt, distance);
@@ -39,6 +52,7 @@ where
         return None;
     }
     selected.sort_by(|a, b| distances[a].cmp(&distances[b]));
+    selected.truncate(MAX_SUGGESTIONS);
 
     let mut suggestion =
         String::with_capacity(prefix.len() + selected.iter().map(|s| s.len() + 5).sum::<usize>());

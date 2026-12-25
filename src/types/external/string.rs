@@ -1,9 +1,10 @@
 use std::borrow::Cow;
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueError, InputValueResult, JsonWriter, OutputType,
-    Positioned, Scalar, ScalarType, ServerResult, Value, parser::types::Field, registry,
-    registry::Registry, resolver_utils::WriteScope,
+    InputType, InputValueError, InputValueResult, JsonWriter, Output, OutputType, Scalar,
+    ScalarType, Value, registry,
+    registry::Registry,
+    resolver_utils::{Returned, View},
 };
 
 /// The `String` scalar type represents textual data, represented as UTF-8
@@ -29,6 +30,14 @@ impl ScalarType for String {
     fn write_json(&self, out: &mut JsonWriter) {
         out.string(self);
     }
+
+    fn scalar_view(&self) -> View<'_> {
+        View::string(self)
+    }
+
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
+        Returned::value(Value::String(self))
+    }
 }
 
 macro_rules! impl_input_string_for_smart_ptr {
@@ -40,7 +49,7 @@ macro_rules! impl_input_string_for_smart_ptr {
                 Cow::Borrowed("String")
             }
 
-            fn create_type_info(registry: &mut Registry) -> String {
+            fn create_type_info(registry: &mut Registry) -> registry::Text {
                 <String as OutputType>::create_type_info(registry)
             }
 
@@ -52,8 +61,8 @@ macro_rules! impl_input_string_for_smart_ptr {
                 }
             }
 
-            fn to_value(&self) -> Value {
-                Value::String(self.to_string())
+            fn to_value(&self) -> crate::Result<Value> {
+                Ok(Value::String(self.to_string()))
             }
 
             fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -71,25 +80,13 @@ impl OutputType for str {
         Cow::Borrowed("String")
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         <String as OutputType>::create_type_info(registry)
     }
+}
 
-    fn write_now(
-        &self,
-        _scope: WriteScope<'_>,
-        _field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        out.string(self);
-        true
-    }
-
-    async fn resolve(
-        &self,
-        _: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        Ok(Value::String(self.to_string()))
+impl Output for str {
+    fn view(&self) -> View<'_> {
+        View::string(self)
     }
 }

@@ -11,11 +11,11 @@ impl<T: InputType + Zeroize> InputType for SecretBox<T> {
         T::type_name()
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> registry::Text {
         T::qualified_type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 
@@ -25,8 +25,8 @@ impl<T: InputType + Zeroize> InputType for SecretBox<T> {
             .map_err(InputValueError::propagate)
     }
 
-    fn to_value(&self) -> Value {
-        Value::Null
+    fn to_value(&self) -> crate::Result<Value> {
+        Ok(Value::Null)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -41,11 +41,11 @@ impl InputType for SecretString {
         String::type_name()
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> registry::Text {
         String::qualified_type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         String::create_type_info(registry)
     }
 
@@ -55,8 +55,8 @@ impl InputType for SecretString {
             .map_err(InputValueError::propagate)
     }
 
-    fn to_value(&self) -> Value {
-        Value::Null
+    fn to_value(&self) -> crate::Result<Value> {
+        Ok(Value::Null)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {

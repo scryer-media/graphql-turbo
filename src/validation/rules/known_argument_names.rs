@@ -1,17 +1,24 @@
 use graphql_turbo_value::Value;
-use indexmap::map::IndexMap;
 
 use crate::{
     Name, Positioned,
+    hash::IndexMap,
     parser::types::{Directive, Field},
-    registry::MetaInputValue,
+    registry::{MetaInputValue, Registry, Text},
     validation::{
         suggestion::make_suggestion,
         visitor::{Visitor, VisitorContext},
     },
 };
 
-enum ArgsType<'a> {
+/// Has what the arguments belong to.
+#[derive(Default)]
+pub struct KnownArgumentNames<'a> {
+    of: Option<Of<'a>>,
+}
+
+#[derive(Copy, Clone)]
+enum Of<'a> {
     Directive(&'a str),
     Field {
         field_name: &'a str,
@@ -19,44 +26,25 @@ enum ArgsType<'a> {
     },
 }
 
-#[derive(Default)]
-pub struct KnownArgumentNames<'a> {
-    current_args: Option<(&'a IndexMap<String, MetaInputValue>, ArgsType<'a>)>,
-}
-
-impl KnownArgumentNames<'_> {
-    fn get_suggestion(&self, name: &str) -> String {
-        make_suggestion(
-            " Did you mean",
-            self.current_args
-                .iter()
-                .map(|(args, _)| args.iter().map(|arg| arg.0.as_str()))
-                .flatten(),
-            name,
-        )
-        .unwrap_or_default()
+fn get_suggestion(
+    registry: &Registry,
+    arguments: &IndexMap<Text, MetaInputValue>,
+    name: &str,
+) -> String {
+    if !registry.enable_suggestions {
+        return String::new();
     }
+    let names = arguments.keys().map(AsRef::as_ref);
+    make_suggestion(" Did you mean", names, name).unwrap_or_default()
 }
 
 impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
     fn enter_directive(
         &mut self,
-        ctx: &mut VisitorContext<'a>,
+        _ctx: &mut VisitorContext<'a>,
         directive: &'a Positioned<Directive>,
     ) {
-        self.current_args = ctx
-            .registry
-            .directives
-            .get(directive.node.name.node.as_str())
-            .map(|d| (&d.args, ArgsType::Directive(&directive.node.name.node)));
-    }
-
-    fn exit_directive(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _directive: &'a Positioned<Directive>,
-    ) {
-        self.current_args = None;
+        self.of = Some(Of::Directive(&directive.node.name.node));
     }
 
     fn enter_argument(
@@ -65,60 +53,38 @@ impl<'a> Visitor<'a> for KnownArgumentNames<'a> {
         name: &'a Positioned<Name>,
         _value: &'a Positioned<Value>,
     ) {
-        if let Some((args, arg_type)) = &self.current_args
-            && !args.contains_key(name.node.as_str())
+        if !ctx.is_stopped()
+            && ctx.argument.is_none()
+            && let Some(arguments) = ctx.arguments
+            && let Some(of) = self.of
         {
-            match arg_type {
-                ArgsType::Field {
+            let message = match of {
+                Of::Field {
                     field_name,
                     type_name,
-                } => {
-                    ctx.report_error(
-                        vec![name.pos],
-                        format!(
-                            "Unknown argument \"{}\" on field \"{}\" of type \"{}\".{}",
-                            name,
-                            field_name,
-                            type_name,
-                            if ctx.registry.enable_suggestions {
-                                self.get_suggestion(name.node.as_str())
-                            } else {
-                                String::new()
-                            }
-                        ),
-                    );
-                }
-                ArgsType::Directive(directive_name) => {
-                    ctx.report_error(
-                        vec![name.pos],
-                        format!(
-                            "Unknown argument \"{}\" on directive \"{}\".{}",
-                            name,
-                            directive_name,
-                            self.get_suggestion(name.node.as_str())
-                        ),
-                    );
-                }
-            }
+                } => format!(
+                    "Unknown argument \"{}\" on field \"{}\" of type \"{}\".{}",
+                    crate::echo(name),
+                    field_name,
+                    type_name,
+                    get_suggestion(ctx.registry, arguments, &name.node)
+                ),
+                Of::Directive(directive_name) => format!(
+                    "Unknown argument \"{}\" on directive \"{}\".{}",
+                    crate::echo(name),
+                    directive_name,
+                    get_suggestion(ctx.registry, arguments, &name.node)
+                ),
+            };
+            ctx.report_error(vec![name.pos], message);
         }
     }
 
     fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
-        if let Some(parent_type) = ctx.parent_type()
-            && let Some(schema_field) = parent_type.field_by_name(&field.node.name.node)
-        {
-            self.current_args = Some((
-                &schema_field.args,
-                ArgsType::Field {
-                    field_name: &field.node.name.node,
-                    type_name: ctx.parent_type().unwrap().name(),
-                },
-            ));
-        }
-    }
-
-    fn exit_field(&mut self, _ctx: &mut VisitorContext<'a>, _field: &'a Positioned<Field>) {
-        self.current_args = None;
+        self.of = ctx.parent_type().map(|parent_type| Of::Field {
+            field_name: &field.node.name.node,
+            type_name: parent_type.name(),
+        });
     }
 }
 

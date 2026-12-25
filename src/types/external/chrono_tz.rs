@@ -1,6 +1,6 @@
 use chrono_tz::Tz;
 
-use crate::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
 
 #[Scalar(
     internal,
@@ -17,5 +17,9 @@ impl ScalarType for Tz {
 
     fn to_value(&self) -> Value {
         Value::String(self.name().to_owned())
+    }
+
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.string(self.name());
     }
 }

@@ -77,6 +77,26 @@ pub(super) fn is_too_deep(json: &[u8]) -> bool {
     false
 }
 
+/// Whether a `\u` has something else than four digits after it.
+#[cfg(feature = "sonic-rs")]
+pub(super) fn has_bad_escape(json: &[u8]) -> bool {
+    let mut rest = json;
+    while let Some(at) = rest.iter().position(|byte| *byte == b'\\') {
+        rest = rest.get(at + 1..).unwrap_or_default();
+        let Some((escaped, after)) = rest.split_first() else {
+            return false;
+        };
+        rest = after;
+        if *escaped == b'u' {
+            let digits = after.iter().take(4);
+            if digits.filter(|byte| byte.is_ascii_hexdigit()).count() < 4 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 struct Scanner<'a> {
     text: &'a [u8],
     at: usize,

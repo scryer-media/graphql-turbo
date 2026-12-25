@@ -6,18 +6,16 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    ContextSelectionSet, InputType, InputValueResult, JsonWriter, OutputType, Positioned,
-    ServerResult, Value, from_value, json,
-    parser::types::Field,
+    InputType, InputValueResult, JsonWriter, Output, OutputType, Result, Value, from_value,
     registry::{MetaType, MetaTypeId, Registry},
-    resolver_utils::WriteScope,
+    resolver_utils::{Leaf, View, no_json},
     to_value,
 };
 
 /// A scalar that can represent any JSON value.
 ///
 /// If the inner type cannot be serialized as JSON (e.g. it has non-string keys)
-/// it will be `null`.
+/// that is an error at the field.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq, Hash, Default)]
 #[serde(transparent)]
 pub struct Json<T>(pub T);
@@ -49,10 +47,10 @@ impl<T: DeserializeOwned + Serialize + Send + Sync> InputType for Json<T> {
         Cow::Borrowed("JSON")
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         registry.create_input_type::<Json<T>, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as InputType>::type_name().to_string(),
-            description: Some("A scalar that can represent any JSON value.".to_string()),
+            name: <Self as InputType>::type_name(),
+            description: Some("A scalar that can represent any JSON value.".into()),
             is_valid: None,
             visible: None,
             inaccessible: false,
@@ -67,8 +65,8 @@ impl<T: DeserializeOwned + Serialize + Send + Sync> InputType for Json<T> {
         Ok(from_value(value.unwrap_or_default())?)
     }
 
-    fn to_value(&self) -> Value {
-        Value::String(json::to_string(&self.0).unwrap_or_default())
+    fn to_value(&self) -> Result<Value> {
+        Leaf::value(self)
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -81,10 +79,10 @@ impl<T: Serialize + Send + Sync> OutputType for Json<T> {
         Cow::Borrowed("JSON")
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         registry.create_output_type::<Json<T>, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as OutputType>::type_name().to_string(),
-            description: Some("A scalar that can represent any JSON value.".to_string()),
+            name: <Self as OutputType>::type_name(),
+            description: Some("A scalar that can represent any JSON value.".into()),
             is_valid: None,
             visible: None,
             inaccessible: false,
@@ -94,23 +92,21 @@ impl<T: Serialize + Send + Sync> OutputType for Json<T> {
             requires_scopes: Default::default(),
         })
     }
+}
 
-    fn write_now(
-        &self,
-        _scope: WriteScope<'_>,
-        _field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        out.value(&to_value(&self.0).ok().unwrap_or_default());
-        true
+impl<T: Serialize + Send + Sync> Output for Json<T> {
+    fn view(&self) -> View<'_> {
+        View::scalar(self)
+    }
+}
+
+impl<T: Serialize + Send + Sync> Leaf for Json<T> {
+    fn write(&self, out: &mut JsonWriter) -> bool {
+        out.serialize(&self.0).is_ok()
     }
 
-    async fn resolve(
-        &self,
-        _ctx: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        Ok(to_value(&self.0).ok().unwrap_or_default())
+    fn value(&self) -> Result<Value> {
+        to_value(&self.0).map_err(|err| no_json("JSON", err))
     }
 }
 
@@ -122,11 +118,11 @@ impl InputType for serde_json::Value {
         Cow::Borrowed("JSON")
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         registry.create_input_type::<serde_json::Value, _>(MetaTypeId::Scalar, |_| {
             MetaType::Scalar {
-                name: <Self as InputType>::type_name().to_string(),
-                description: Some("A scalar that can represent any JSON value.".to_string()),
+                name: <Self as InputType>::type_name(),
+                description: Some("A scalar that can represent any JSON value.".into()),
                 is_valid: None,
                 visible: None,
                 inaccessible: false,
@@ -142,8 +138,8 @@ impl InputType for serde_json::Value {
         Ok(from_value(value.unwrap_or_default())?)
     }
 
-    fn to_value(&self) -> Value {
-        Value::String(self.to_string())
+    fn to_value(&self) -> Result<Value> {
+        to_value(self).map_err(|err| no_json("JSON", err))
     }
 
     fn as_raw_value(&self) -> Option<&Self::RawValueType> {
@@ -157,11 +153,11 @@ impl OutputType for serde_json::Value {
         Cow::Borrowed("JSON")
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         registry.create_output_type::<serde_json::Value, _>(MetaTypeId::Scalar, |_| {
             MetaType::Scalar {
-                name: <Self as OutputType>::type_name().to_string(),
-                description: Some("A scalar that can represent any JSON value.".to_string()),
+                name: <Self as OutputType>::type_name(),
+                description: Some("A scalar that can represent any JSON value.".into()),
                 is_valid: None,
                 visible: None,
                 inaccessible: false,
@@ -172,23 +168,15 @@ impl OutputType for serde_json::Value {
             }
         })
     }
+}
 
-    fn write_now(
-        &self,
-        _scope: WriteScope<'_>,
-        _field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        out.value(&to_value(self).ok().unwrap_or_default());
-        true
-    }
-
-    async fn resolve(
-        &self,
-        _ctx: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        Ok(to_value(self).ok().unwrap_or_default())
+#[cfg(feature = "serde_json")]
+impl Output for serde_json::Value {
+    fn view(&self) -> View<'_> {
+        match to_value(self) {
+            Ok(value) => View::value(value),
+            Err(err) => View::error(no_json("JSON", err)),
+        }
     }
 }
 
@@ -219,7 +207,7 @@ mod test {
         }
 
         let query = r#"{ obj(input: { a: 1, b: 2, c: { a: 11, b: 22 } } ) }"#;
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,
             value!({
@@ -250,7 +238,7 @@ mod test {
                     a: 1,
                     b: 2,
                     c: {
-                        let mut values = HashMap::new();
+                        let mut values = HashMap::default();
                         values.insert("a".to_string(), 11);
                         values.insert("b".to_string(), 22);
                         values
@@ -261,7 +249,7 @@ mod test {
         }
 
         let query = r#"{ obj }"#;
-        let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+        let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,
             value!({

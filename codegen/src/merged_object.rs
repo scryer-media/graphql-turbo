@@ -1,4 +1,4 @@
-use darling::ast::Data;
+use crate::attrs::Data;
 use proc_macro2::Span;
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -6,32 +6,12 @@ use syn::{Error, LitInt};
 
 use crate::{
     args::{self, RenameTarget, TypeDirectiveLocation},
+    table::{ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, gen_directive_calls, gen_erased_container, get_crate_path, get_rustdoc,
+        GeneratorResult, description, gen_directive_calls, get_crate_path, texts, type_name_of,
         visible_fn,
     },
 };
-
-/// Build a balanced binary tree of `MergedObject` type expressions.
-pub(crate) fn build_merge_tree_type(
-    crate_name: &TokenStream,
-    items: &[TokenStream],
-) -> TokenStream {
-    match items.len() {
-        0 => quote! { #crate_name::MergedObjectTail },
-        1 => {
-            let item = &items[0];
-            let tail = quote! { #crate_name::MergedObjectTail };
-            quote! { #crate_name::MergedObject::<#item, #tail> }
-        }
-        n => {
-            let mid = n / 2;
-            let left = build_merge_tree_type(crate_name, &items[..mid]);
-            let right = build_merge_tree_type(crate_name, &items[mid..]);
-            quote! { #crate_name::MergedObject::<#right, #left> }
-        }
-    }
-}
 
 pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream> {
     let crate_name = get_crate_path(&object_args.crate_path, object_args.internal);
@@ -41,29 +21,12 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
     let shareable = object_args.shareable;
     let inaccessible = object_args.inaccessible;
     let interface_object = object_args.interface_object;
-    let tags = object_args
-        .tags
-        .iter()
-        .map(|tag| quote!(::std::string::ToString::to_string(#tag)))
-        .collect::<Vec<_>>();
-    let gql_typename = if !object_args.name_type {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::borrow::Cow::Borrowed(#name))
-    } else {
-        quote!(<Self as #crate_name::TypeName>::type_name())
-    };
-    let gql_typename_string = if !object_args.name_type {
-        let name = object_args
-            .name
-            .clone()
-            .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
-        quote!(::std::string::ToString::to_string(#name))
-    } else {
-        quote!(::std::string::ToString::to_string(&#gql_typename))
-    };
+    let tags = texts(&object_args.tags);
+    let type_name = object_args
+        .name
+        .clone()
+        .unwrap_or_else(|| RenameTarget::Type.rename(ident.to_string()));
+    let gql_typename = type_name_of(&crate_name, object_args.name_type, &type_name);
 
     let directives = gen_directive_calls(
         &crate_name,
@@ -71,9 +34,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
         TypeDirectiveLocation::Object,
     );
 
-    let desc = get_rustdoc(&object_args.attrs)?
-        .map(|s| quote! { ::std::option::Option::Some(::std::string::ToString::to_string(#s)) })
-        .unwrap_or_else(|| quote! {::std::option::Option::None});
+    let desc = description(&object_args.attrs)?;
 
     let s = match &object_args.data {
         Data::Struct(e) => e,
@@ -91,71 +52,30 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
         types.push(&field.ty);
     }
 
-    let crate_name_tokens = quote! { #crate_name };
-
-    let merged_type = {
-        let type_tokens: Vec<_> = types.iter().map(|ty| quote! { #ty }).collect();
-        build_merge_tree_type(&crate_name_tokens, &type_tokens)
-    };
-
-    // Generate flat resolve_field: iterate members in reverse order (last-declared
-    // wins) to match the priority ordering of the MergedObject chain used in
-    // type registration. This avoids deeply nested async state machines that
-    // can hit the compiler's recursion limit when computing future layouts
-    // across crate boundaries.
-    let flat_resolve_field = {
-        let checks: Vec<_> = (0..types.len())
-            .rev()
-            .map(|i| {
-                let n = LitInt::new(&format!("{}", i), Span::call_site());
-                quote! {
-                    if let ::std::option::Option::Some(value) = self.#n.resolve_field(ctx).await? {
-                        return ::std::result::Result::Ok(::std::option::Option::Some(value));
-                    }
-                }
-            })
-            .collect();
-        quote! { #(#checks)* }
-    };
-
-    let flat_find_entity = {
-        let checks: Vec<_> = (0..types.len())
-            .rev()
-            .map(|i| {
-                let n = LitInt::new(&format!("{}", i), Span::call_site());
-                quote! {
-                    if let ::std::option::Option::Some(value) = self.#n.find_entity(ctx, params).await? {
-                        return ::std::result::Result::Ok(::std::option::Option::Some(value));
-                    }
-                }
-            })
-            .collect();
-        quote! { #(#checks)* }
-    };
+    // The members are parts of the object, the last one first: of two fields with
+    // one name the later one counts, as in the schema.
+    let mut table = Table::new(&crate_name);
+    for number in (0..types.len()).rev() {
+        let number = LitInt::new(&number.to_string(), Span::call_site());
+        table.part(quote!(&self.#number));
+    }
+    let name = object_name(&crate_name, object_args.name_type, &type_name);
+    let impls = ObjectImpl {
+        crate_name: &crate_name,
+        generics: quote!(#impl_generics),
+        ty: quote!(#ident #ty_generics),
+        where_clause: quote!(#where_clause),
+        name,
+        serial: object_args.serial,
+        complex: false,
+        is_dyn: false,
+        methods: TokenStream::new(),
+    }
+    .generate(&table);
 
     let visible = visible_fn(&object_args.visible);
-    let (erased_impl, resolve_container, collect_erased) = gen_erased_container(
-        &crate_name,
-        &quote!(#ident #ty_generics),
-        &object_args.generics,
-        object_args.serial,
-    );
-
     let expanded = quote! {
-        #[allow(clippy::all, clippy::pedantic)]
-        impl #impl_generics #crate_name::resolver_utils::ContainerType for #ident #ty_generics #where_clause {
-            #collect_erased
-
-            async fn resolve_field(&self, ctx: &#crate_name::Context<'_>) -> #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
-                #flat_resolve_field
-                ::std::result::Result::Ok(::std::option::Option::None)
-            }
-
-            async fn find_entity(&self, ctx: &#crate_name::Context<'_>, params: &#crate_name::Value) ->  #crate_name::ServerResult<::std::option::Option<#crate_name::Value>> {
-                #flat_find_entity
-                ::std::result::Result::Ok(::std::option::Option::None)
-            }
-        }
+        #impls
 
         #[allow(clippy::all, clippy::pedantic)]
         impl #impl_generics #crate_name::OutputType for #ident #ty_generics #where_clause {
@@ -163,22 +83,13 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
                 #gql_typename
             }
 
-            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> ::std::string::String {
+            fn create_type_info(registry: &mut #crate_name::registry::Registry) -> #crate_name::registry::Text {
                 registry.create_output_type::<Self, _>(#crate_name::registry::MetaTypeId::Object, |registry| {
-                    let mut fields = ::std::default::Default::default();
-                    let mut cache_control = ::std::default::Default::default();
-
-                    if let #crate_name::registry::MetaType::Object {
-                        fields: obj_fields,
-                        cache_control: obj_cache_control,
-                        ..
-                    } = registry.create_fake_output_type::<#merged_type>() {
-                        fields = obj_fields;
-                        cache_control = obj_cache_control;
-                    }
-
+                    let (fields, cache_control) = registry.merged_fields(&[
+                        #(<#types as #crate_name::OutputType>::create_type_info),*
+                    ]);
                     #crate_name::registry::MetaType::Object {
-                        name: #gql_typename_string,
+                        name: #gql_typename,
                         description: #desc,
                         fields,
                         cache_control,
@@ -197,13 +108,7 @@ pub fn generate(object_args: &args::MergedObject) -> GeneratorResult<TokenStream
                     }
                 })
             }
-
-            #resolve_container
         }
-
-        #erased_impl
-
-        impl #impl_generics #crate_name::ObjectType for #ident #ty_generics #where_clause {}
     };
     Ok(expanded)
 }

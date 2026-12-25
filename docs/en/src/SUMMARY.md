@@ -2,6 +2,7 @@
 
 - [Introduction](introduction.md)
 - [Quickstart](quickstart.md)
+- [Migrating from async-graphql](migrating_from_async_graphql.md)
 - [Type System](typesystem.md)
   - [SimpleObject](define_simple_object.md)
   - [Object](define_complex_object.md)
@@ -24,6 +25,7 @@
   - [Field guard](field_guard.md)
   - [Input value validators](input_value_validators.md)
   - [Cache control](cache_control.md)
+  - [Persisted queries](persisted_queries.md)
   - [Cursor connections](cursor_connections.md)
   - [Error extensions](error_extensions.md)
   - [Apollo Tracing](apollo_tracing.md)

@@ -1,6 +1,3 @@
-use std::future::Future;
-
-use futures_util::future::Either;
 use std::{
     borrow::Cow,
     sync::{Arc, Weak},
@@ -9,11 +6,9 @@ use std::{
 use graphql_turbo_value::ConstValue;
 
 use crate::{
-    ContainerType, Context, ContextSelectionSet, Error, InputValueError, InputValueResult,
-    JsonWriter, Positioned, QueryPathNode, Result, ServerError, ServerResult, Value,
-    parser::types::Field,
+    ContainerType, Context, Error, InputValueError, InputValueResult, Value,
     registry::{self, Registry},
-    resolver_utils::{BoxColumn, Rows, WriteScope},
+    resolver_utils::{Call, ObjectTable, Output, Returned, View},
 };
 
 #[doc(hidden)]
@@ -25,6 +20,12 @@ pub trait Description {
 pub trait TypeName: Send + Sync {
     /// Returns a GraphQL type name.
     fn type_name() -> Cow<'static, str>;
+}
+
+/// What a type is called that is not nullable.
+#[inline(never)]
+pub(crate) fn non_null(type_name: fn() -> Cow<'static, str>) -> registry::Text {
+    registry::Text::Owned(format!("{}!", type_name()))
 }
 
 /// Represents a GraphQL input type.
@@ -43,12 +44,12 @@ pub trait InputType: Send + Sync + Sized {
     fn type_name() -> Cow<'static, str>;
 
     /// Qualified typename.
-    fn qualified_type_name() -> String {
-        format!("{}!", Self::type_name())
+    fn qualified_type_name() -> registry::Text {
+        non_null(Self::type_name)
     }
 
     /// Create type information in the registry and return qualified typename.
-    fn create_type_info(registry: &mut registry::Registry) -> String;
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
 
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.
@@ -60,39 +61,29 @@ pub trait InputType: Send + Sync + Sized {
     /// Parse from `Value`. None represents undefined.
     fn parse(value: Option<Value>) -> InputValueResult<Self>;
 
-    /// Convert to a `Value` for introspection.
-    fn to_value(&self) -> Value;
-
-    /// Get the federation fields, only for InputObject.
-    #[doc(hidden)]
-    fn federation_fields() -> Option<String> {
-        None
-    }
+    /// Convert to a `Value`, for defaults and the arguments of directives.
+    ///
+    /// # Errors
+    ///
+    /// When there is no value for it, such as for a number that is not finite.
+    fn to_value(&self) -> crate::Result<Value>;
 
     /// Returns a reference to the raw value.
     fn as_raw_value(&self) -> Option<&Self::RawValueType>;
 }
 
-/// Represents a GraphQL output type.
-pub trait OutputType: Send + Sync {
+/// Represents a GraphQL output type. What a value of it is, [`Output`] says.
+pub trait OutputType: Output {
     /// Type the name.
     fn type_name() -> Cow<'static, str>;
 
     /// Qualified typename.
-    fn qualified_type_name() -> String {
-        format!("{}!", Self::type_name())
-    }
-
-    /// Introspection type name
-    ///
-    /// Is the return value of field `__typename`, the interface and union
-    /// should return the current type, and the others return `Type::type_name`.
-    fn introspection_type_name(&self) -> Cow<'static, str> {
-        Self::type_name()
+    fn qualified_type_name() -> registry::Text {
+        non_null(Self::type_name)
     }
 
     /// Create type information in the registry and return qualified typename.
-    fn create_type_info(registry: &mut registry::Registry) -> String;
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text;
 
     /// Where the derive macros' static tables find this type: its own table,
     /// a wrapper of another type's, or `create_type_info`.
@@ -100,50 +91,75 @@ pub trait OutputType: Send + Sync {
     const TYPE_REF: registry::TypeRef = registry::TypeRef::new(&registry::TypeRefKind::Code(
         <Self as OutputType>::create_type_info,
     ));
+}
 
-    /// Writes the value as JSON if all of it is there already, as for scalars,
-    /// enums, and objects and lists of nothing else. Returns `false` when it has
-    /// to wait for something, or when it is an error: then the caller takes back
-    /// what was written and calls `resolve`.
-    #[doc(hidden)]
-    fn write_now(
-        &self,
-        _scope: WriteScope<'_>,
-        _field: &Positioned<Field>,
-        _out: &mut JsonWriter,
-    ) -> bool {
-        false
+impl<T: Output + ?Sized> Output for &T {
+    fn view(&self) -> View<'_> {
+        T::view(self)
     }
 
-    /// Whether this is an object with a `#[graphql(batch)]` resolver, or holds
-    /// one.
-    #[doc(hidden)]
-    const MAY_BATCH: bool = false;
+    fn into_returned<'a>(self) -> Returned<'a>
+    where
+        Self: 'a,
+    {
+        Returned::view(T::view(self))
+    }
+}
 
-    /// Whether the query selects a field with such a resolver. `None` for a
-    /// value that does not tell.
-    #[doc(hidden)]
-    fn batches(&self, _scope: WriteScope<'_>, _field: &Positioned<Field>) -> Option<bool> {
-        Some(false)
+impl<T: Output + ?Sized> Output for Box<T> {
+    fn view(&self) -> View<'_> {
+        T::view(self)
+    }
+}
+
+impl<T: Output + ?Sized> Output for Arc<T> {
+    fn view(&self) -> View<'_> {
+        T::view(self)
+    }
+}
+
+impl<T: OutputType + ?Sized> Output for Weak<T> {
+    fn view(&self) -> View<'_> {
+        View::made(self.upgrade())
     }
 
-    /// Resolves the values one field has in many rows together.
-    #[doc(hidden)]
-    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
-        rows.resolve_each()
+    fn into_returned<'a>(self) -> Returned<'a>
+    where
+        Self: 'a,
+    {
+        self.upgrade().into_returned()
+    }
+}
+
+/// An error where a value would be, which may be `null` or not.
+#[cold]
+#[inline(never)]
+fn no_value<'a>(err: Error, type_name: fn() -> registry::Text) -> View<'a> {
+    let view = View::error(err);
+    if type_name().ends_with('!') {
+        view
+    } else {
+        view.nullable()
+    }
+}
+
+impl<T: OutputType, E: Into<Error> + Send + Sync + Clone> Output for Result<T, E> {
+    fn view(&self) -> View<'_> {
+        match self {
+            Ok(value) => value.view(),
+            Err(err) => no_value(err.clone().into(), T::qualified_type_name),
+        }
     }
 
-    /// Resolve an output value to `graphql_turbo::Value`.
-    ///
-    /// The value, the context and the field share one lifetime, so an
-    /// implementation can return another value's future directly instead of
-    /// wrapping it in a state machine of its own. An `async fn` with separate
-    /// lifetimes still implements it.
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a;
+    fn into_returned<'a>(self) -> Returned<'a>
+    where
+        Self: 'a,
+    {
+        match self {
+            Ok(value) => value.into_returned(),
+            Err(err) => Returned::view(no_value(err.into(), T::qualified_type_name)),
+        }
+    }
 }
 
 impl<T: OutputType + ?Sized> OutputType for &T {
@@ -153,37 +169,12 @@ impl<T: OutputType + ?Sized> OutputType for &T {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
-    }
-
-    const MAY_BATCH: bool = T::MAY_BATCH;
-
-    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
-        T::batches(*self, scope, field)
-    }
-
-    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
-        T::resolve_rows(rows.map(|value| *value))
-    }
-
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        T::write_now(*self, scope, field, out)
-    }
-
-    // Returns the inner future rather than wrapping it in another state machine.
-    #[allow(clippy::trivially_copy_pass_by_ref)]
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        T::resolve(*self, ctx, field)
     }
 }
 
@@ -194,37 +185,25 @@ impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for 
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
-    }
-
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        // An error goes through `resolve`, which sets its path and position.
-        self.as_ref()
-            .is_ok_and(|value| value.write_now(scope, field, out))
-    }
-
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        match self {
-            Ok(value) => Either::Left(value.resolve(ctx, field)),
-            Err(err) => Either::Right(std::future::ready(Err(
-                ctx.set_error_path(err.clone().into().into_server_error(field.pos))
-            ))),
-        }
     }
 }
 
 /// A GraphQL object.
-pub trait ObjectType: ContainerType {}
+pub trait ObjectType: OutputType {
+    /// Whether it stands for no object at all, as [`EmptyMutation`] does.
+    ///
+    /// [`EmptyMutation`]: crate::EmptyMutation
+    #[doc(hidden)]
+    fn is_empty() -> bool {
+        false
+    }
+}
 
 impl<T: ObjectType + ?Sized> ObjectType for &T {}
 
@@ -233,10 +212,10 @@ impl<T: ObjectType + ?Sized> ObjectType for Box<T> {}
 impl<T: ObjectType + ?Sized> ObjectType for Arc<T> {}
 
 /// A GraphQL interface.
-pub trait InterfaceType: ContainerType {}
+pub trait InterfaceType: OutputType {}
 
 /// A GraphQL interface.
-pub trait UnionType: ContainerType {}
+pub trait UnionType: OutputType {}
 
 /// A GraphQL input object.
 pub trait InputObjectType: InputType {}
@@ -251,36 +230,12 @@ impl<T: OutputType + ?Sized> OutputType for Box<T> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
-    }
-
-    const MAY_BATCH: bool = T::MAY_BATCH;
-
-    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
-        T::batches(self.as_ref(), scope, field)
-    }
-
-    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
-        T::resolve_rows(rows.map(|value| value.as_ref()))
-    }
-
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        T::write_now(self.as_ref(), scope, field, out)
-    }
-
-    #[allow(clippy::trivially_copy_pass_by_ref)]
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        T::resolve(self.as_ref(), ctx, field)
     }
 }
 
@@ -293,7 +248,11 @@ impl<T: InputType> InputType for Box<T> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 
@@ -303,7 +262,7 @@ impl<T: InputType> InputType for Box<T> {
             .map_err(InputValueError::propagate)
     }
 
-    fn to_value(&self) -> ConstValue {
+    fn to_value(&self) -> crate::Result<ConstValue> {
         T::to_value(&self)
     }
 
@@ -319,37 +278,12 @@ impl<T: OutputType + ?Sized> OutputType for Arc<T> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
-    }
-
-    const MAY_BATCH: bool = T::MAY_BATCH;
-
-    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
-        T::batches(self.as_ref(), scope, field)
-    }
-
-    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
-        T::resolve_rows(rows.shared(|value| value.as_ref()))
-    }
-
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        T::write_now(&**self, scope, field, out)
-    }
-
-    // Returns the inner future rather than wrapping it in another state machine.
-    #[allow(clippy::trivially_copy_pass_by_ref)]
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        T::resolve(&**self, ctx, field)
     }
 }
 
@@ -360,7 +294,11 @@ impl<T: InputType> InputType for Arc<T> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn qualified_type_name() -> registry::Text {
+        T::qualified_type_name()
+    }
+
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
         T::create_type_info(registry)
     }
 
@@ -370,7 +308,7 @@ impl<T: InputType> InputType for Arc<T> {
             .map_err(InputValueError::propagate)
     }
 
-    fn to_value(&self) -> ConstValue {
+    fn to_value(&self) -> crate::Result<ConstValue> {
         T::to_value(&self)
     }
 
@@ -384,49 +322,76 @@ impl<T: OutputType + ?Sized> OutputType for Weak<T> {
         <Option<Arc<T>> as OutputType>::type_name()
     }
 
-    fn create_type_info(registry: &mut Registry) -> String {
-        <Option<Arc<T>> as OutputType>::create_type_info(registry)
+    fn qualified_type_name() -> registry::Text {
+        <Option<Arc<T>> as OutputType>::qualified_type_name()
     }
 
-    async fn resolve(
-        &self,
-        ctx: &ContextSelectionSet<'_>,
-        field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        self.upgrade().resolve(ctx, field).await
+    fn create_type_info(registry: &mut Registry) -> registry::Text {
+        <Option<Arc<T>> as OutputType>::create_type_info(registry)
     }
 }
 
 #[doc(hidden)]
-pub trait ComplexObject {
-    fn fields(registry: &mut registry::Registry) -> Vec<(String, registry::MetaField)>;
+pub trait ComplexObject: Send + Sync {
+    fn fields(
+        registry: &mut registry::Registry,
+    ) -> Vec<(crate::registry::Text, registry::MetaField)>;
 
     /// The fields for the `SimpleObject`'s static table: a table of their own
     /// when the derive could build one, otherwise `fields`.
-    #[doc(hidden)]
     const FIELD_LIST: registry::FieldList =
         registry::FieldList::Code(<Self as ComplexObject>::fields);
 
-    fn resolve_field(
-        &self,
-        ctx: &Context<'_>,
-    ) -> impl Future<Output = ServerResult<Option<Value>>> + Send;
+    /// The fields, whose slots the methods below take. They are those of
+    /// [`ContainerType`](crate::ContainerType).
+    const TABLE: &'static ObjectTable;
 
-    /// The fields with a `#[graphql(batch)]` resolver.
-    #[doc(hidden)]
-    const BATCH_FIELDS: &'static [&'static str] = &[];
+    fn call<'a>(&'a self, _slot: u16, _ctx: &'a Context<'a>) -> Call<'a> {
+        Call::none()
+    }
 
-    /// See `ContainerType::resolve_batch`.
-    #[doc(hidden)]
-    fn resolve_batch<'a>(
-        _objects: &'a [&'a Self],
+    fn guard<'a>(&'a self, _slot: u16, ctx: &'a Context<'a>) -> Call<'a> {
+        Call::refuse(ctx)
+    }
+
+    fn batch<'a>(
+        &'a self,
         _slot: u16,
-        ctx: Context<'a>,
-        _paths: &'a [QueryPathNode<'a>],
-    ) -> BoxColumn<'a> {
-        Box::pin(std::future::ready(Err(ServerError::new(
-            "There is no such batch resolver.",
-            Some(ctx.item.pos),
-        ))))
+        _objects: &'a [&'a dyn ContainerType],
+        _ctx: &'a Context<'a>,
+    ) -> Call<'a> {
+        Call::none()
+    }
+
+    fn flattened<'a>(&'a self, _number: u16, _ctx: &'a Context<'a>) -> Call<'a> {
+        Call::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pointers_and_results_are_named_like_what_they_hold() {
+        fn check<T: OutputType>() {
+            assert_eq!(T::qualified_type_name(), "Int");
+            assert_eq!(Vec::<T>::qualified_type_name(), "[Int]!");
+        }
+        check::<Option<i32>>();
+        check::<&Option<i32>>();
+        check::<Box<Option<i32>>>();
+        check::<Arc<Option<i32>>>();
+        check::<Weak<i32>>();
+        check::<Result<Option<i32>, Error>>();
+        assert_eq!(
+            <Box<Option<i32>> as InputType>::qualified_type_name(),
+            "Int"
+        );
+        assert_eq!(
+            <Arc<Option<i32>> as InputType>::qualified_type_name(),
+            "Int"
+        );
+        assert_eq!(<&i32 as OutputType>::qualified_type_name(), "Int!");
     }
 }

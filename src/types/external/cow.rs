@@ -1,41 +1,41 @@
 use std::borrow::Cow;
 
-use graphql_turbo_parser::types::Field;
-
 use crate::{
-    ContextSelectionSet, JsonWriter, OutputType, Positioned, ServerResult, Value, registry,
-    resolver_utils::WriteScope,
+    Output, OutputType, registry,
+    resolver_utils::{Returned, View},
 };
 
 impl<T> OutputType for Cow<'_, T>
 where
     T: OutputType + ToOwned + ?Sized,
-    <T as ToOwned>::Owned: Send + Sync,
+    <T as ToOwned>::Owned: Output,
 {
     fn type_name() -> Cow<'static, str> {
         T::type_name()
     }
 
-    fn create_type_info(registry: &mut registry::Registry) -> String {
+    fn create_type_info(registry: &mut registry::Registry) -> registry::Text {
         <T as OutputType>::create_type_info(registry)
     }
+}
 
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        self.as_ref().write_now(scope, field, out)
+impl<T> Output for Cow<'_, T>
+where
+    T: Output + ToOwned + ?Sized,
+    <T as ToOwned>::Owned: Output,
+{
+    fn view(&self) -> View<'_> {
+        self.as_ref().view()
     }
 
-    // Returns the inner future rather than wrapping it in another state machine.
-    fn resolve<'a>(
-        &'a self,
-        ctx: &'a ContextSelectionSet<'a>,
-        field: &'a Positioned<Field>,
-    ) -> impl Future<Output = ServerResult<Value>> + Send + 'a {
-        self.as_ref().resolve(ctx, field)
+    fn into_returned<'a>(self) -> Returned<'a>
+    where
+        Self: 'a,
+    {
+        match self {
+            Self::Borrowed(value) => Returned::view(value.view()),
+            Self::Owned(value) => value.into_returned(),
+        }
     }
 }
 
@@ -93,7 +93,8 @@ mod test {
             },
             EmptyMutation,
             EmptySubscription,
-        );
+        )
+        .unwrap();
 
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,

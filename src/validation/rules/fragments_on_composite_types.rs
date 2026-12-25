@@ -21,7 +21,8 @@ impl<'a> Visitor<'a> for FragmentsOnCompositeTypes {
                 vec![fragment_definition.pos],
                 format!(
                     "Fragment \"{}\" cannot condition non composite type \"{}\"",
-                    name, fragment_definition.node.type_condition.node.on.node,
+                    crate::echo(name),
+                    fragment_definition.node.type_condition.node.on.node,
                 ),
             );
         }

@@ -72,7 +72,8 @@ pub async fn test_extension_ctx() {
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
             .data(data.clone())
             .extension(MyExtension)
-            .finish();
+            .finish()
+            .unwrap();
         assert_eq!(
             schema
                 .execute("{ value }")
@@ -91,7 +92,8 @@ pub async fn test_extension_ctx() {
         let data = MyData::default();
         let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
             .extension(MyExtension)
-            .finish();
+            .finish()
+            .unwrap();
 
         assert_eq!(
             schema
@@ -110,7 +112,8 @@ pub async fn test_extension_ctx() {
     {
         let schema = Schema::build(Query, EmptyMutation, Subscription)
             .extension(MyExtension)
-            .finish();
+            .finish()
+            .unwrap();
 
         let mut data = Data::default();
         data.insert(MyData::default());
@@ -279,7 +282,8 @@ pub async fn test_extension_call_order() {
             .extension(MyExtension {
                 calls: calls.clone(),
             })
-            .finish();
+            .finish()
+            .unwrap();
         let _ = schema
             .execute("query Abc { value1 value2 }")
             .await
@@ -313,7 +317,8 @@ pub async fn test_extension_call_order() {
             .extension(MyExtension {
                 calls: calls.clone(),
             })
-            .finish();
+            .finish()
+            .unwrap();
         let mut stream = schema.execute_stream("subscription Abc { value }");
         while stream.next().await.is_some() {}
         let calls = calls.lock().await;
@@ -394,7 +399,8 @@ pub async fn query_execute_with_data() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .extension(MyExtension(100i32))
         .extension(MyExtension(200i64))
-        .finish();
+        .finish()
+        .unwrap();
     let query = "{ value }";
     assert_eq!(
         schema.execute(query).await.data,
@@ -513,7 +519,8 @@ pub async fn subscription_execute_with_data() {
             .extension(MyExtension {
                 counter: message_counter.clone(),
             })
-            .finish();
+            .finish()
+            .unwrap();
     let mut stream = schema.execute_stream("subscription { outers { inner { value } } }");
 
     for i in 10i32..13 {
@@ -623,7 +630,8 @@ pub async fn test_resolve_hook_runs_behind_pass_through_extensions() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .extension(PassThrough)
         .extension(PassThrough)
-        .finish();
+        .finish()
+        .unwrap();
     for _ in 0..2 {
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,
@@ -637,7 +645,8 @@ pub async fn test_resolve_hook_runs_behind_pass_through_extensions() {
     let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
         .extension(PassThrough)
         .extension(Counter(count.clone()))
-        .finish();
+        .finish()
+        .unwrap();
     for request in 1..=2 {
         assert_eq!(
             schema.execute(query).await.into_result().unwrap().data,
@@ -702,7 +711,8 @@ pub async fn test_resolve_hook_runs_around_a_wrapped_extension() {
             count: count.clone(),
             inner: PassThrough,
         })
-        .finish();
+        .finish()
+        .unwrap();
     let response = schema.execute("{ numbers value }").await;
     assert_eq!(
         response.into_result().unwrap().data,
@@ -766,7 +776,8 @@ pub async fn test_a_hook_passes_on_a_query_of_its_own() {
         .extension(Nothing)
         .extension(comment.clone())
         .extension(Nothing)
-        .finish();
+        .finish()
+        .unwrap();
     let data = schema
         .execute("{ value }")
         .await

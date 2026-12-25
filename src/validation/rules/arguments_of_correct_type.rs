@@ -1,24 +1,20 @@
-use graphql_turbo_value::Value;
-use indexmap::map::IndexMap;
+use graphql_turbo_value::{ConstValue, Value};
 
 use crate::{
-    Name, Positioned, QueryPathSegment,
+    ErrorCode, Name, Positioned, QueryPathSegment,
     context::QueryPathNode,
-    parser::types::{Directive, Field},
-    registry::MetaInputValue,
     validation::{
-        utils::is_valid_input_value,
+        utils::{Input, is_valid_input_value},
         visitor::{Visitor, VisitorContext},
     },
 };
 
 #[derive(Default)]
-pub struct ArgumentsOfCorrectType<'a> {
-    current_args: Option<&'a IndexMap<String, MetaInputValue>>,
+pub struct ArgumentsOfCorrectType {
     in_unselected_operation: bool,
 }
 
-impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
+impl<'a> Visitor<'a> for ArgumentsOfCorrectType {
     fn enter_operation_definition(
         &mut self,
         ctx: &mut VisitorContext<'a>,
@@ -32,79 +28,44 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
                     selected_operation != current_operation.as_str()
                 })
     }
-    fn enter_directive(
-        &mut self,
-        ctx: &mut VisitorContext<'a>,
-        directive: &'a Positioned<Directive>,
-    ) {
-        self.current_args = ctx
-            .registry
-            .directives
-            .get(directive.node.name.node.as_str())
-            .map(|d| &d.args);
-    }
-
-    fn exit_directive(
-        &mut self,
-        _ctx: &mut VisitorContext<'a>,
-        _directive: &'a Positioned<Directive>,
-    ) {
-        self.current_args = None;
-    }
-
     fn enter_argument(
         &mut self,
         ctx: &mut VisitorContext<'a>,
         name: &'a Positioned<Name>,
         value: &'a Positioned<Value>,
     ) {
-        if let Some(arg) = self
-            .current_args
-            .and_then(|args| args.get(name.node.as_str()))
-        {
-            let value = value
-                .node
-                .clone()
-                .into_const_with(|var_name| {
-                    // Don't check variables if we're in an unselected operation, since the
-                    // variables don't apply to this operation.
-                    (!self.in_unselected_operation)
-                        .then_some(ctx.variables)
-                        .flatten()
-                        .and_then(|variables| variables.get(&var_name))
-                        .cloned()
-                        .ok_or(())
-                })
-                .ok();
-
-            if let Some(reason) = value.and_then(|value| {
-                is_valid_input_value(
-                    ctx.registry,
-                    &arg.ty,
-                    &value,
-                    QueryPathNode {
-                        parent: None,
-                        segment: QueryPathSegment::Name(&arg.name),
-                    },
-                )
-            }) {
-                ctx.report_error(
+        if let Some(arg) = ctx.argument {
+            // The variables are for the operation that is selected.
+            let variables = ctx.variables.filter(|_| !self.in_unselected_operation);
+            // The value of a variable is checked against the type of the variable, and
+            // that one fits the argument. Only `null` may still not: the type of a
+            // variable with a default can be nullable where that of the argument is
+            // not.
+            if let Value::Variable(name) = &value.node {
+                let is_null = variables
+                    .and_then(|variables| variables.get(name))
+                    .is_some_and(|value| *value == ConstValue::Null);
+                if !is_null || !arg.ty.ends_with('!') {
+                    return;
+                }
+            }
+            if let Some(reason) = is_valid_input_value(
+                ctx.registry,
+                variables,
+                &arg.ty,
+                Input::Literal(&value.node),
+                QueryPathNode {
+                    parent: None,
+                    segment: QueryPathSegment::Name(&arg.name),
+                },
+            ) {
+                ctx.report_coded_error(
+                    ErrorCode::BadUserInput,
                     vec![name.pos],
                     format!("Invalid value for argument {}", reason),
                 );
             }
         }
-    }
-
-    fn enter_field(&mut self, ctx: &mut VisitorContext<'a>, field: &'a Positioned<Field>) {
-        self.current_args = ctx
-            .parent_type()
-            .and_then(|p| p.field_by_name(&field.node.name.node))
-            .map(|f| &f.args);
-    }
-
-    fn exit_field(&mut self, _ctx: &mut VisitorContext<'a>, _field: &'a Positioned<Field>) {
-        self.current_args = None;
     }
 }
 
@@ -112,7 +73,7 @@ impl<'a> Visitor<'a> for ArgumentsOfCorrectType<'a> {
 mod tests {
     use super::*;
 
-    pub fn factory<'a>() -> ArgumentsOfCorrectType<'a> {
+    pub fn factory() -> ArgumentsOfCorrectType {
         ArgumentsOfCorrectType::default()
     }
 

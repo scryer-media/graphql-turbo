@@ -9,7 +9,6 @@ mod id;
 mod json;
 mod made_late;
 mod maybe_undefined;
-mod merged_object;
 mod query_root;
 #[cfg(feature = "string_number")]
 mod string_number;
@@ -24,8 +23,9 @@ pub use id::ID;
 pub use json::Json;
 pub use made_late::{MadeLate, MakeOutput};
 pub use maybe_undefined::MaybeUndefined;
-pub use merged_object::{MergedObject, MergedObjectTail};
-pub(crate) use query_root::{MutationRoot, QueryRoot, RootObject};
+#[cfg(feature = "dynamic-schema")]
+pub(crate) use query_root::check_introspection;
+pub(crate) use query_root::{introspection_only, resolve_meta_field};
 #[cfg(feature = "string_number")]
 pub use string_number::StringNumber;
 #[cfg(feature = "tempfile")]

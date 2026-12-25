@@ -8,9 +8,13 @@
 #![forbid(unsafe_code)]
 
 mod args;
+mod assertion;
+mod attrs;
+mod case;
 mod complex_object;
 mod description;
 mod directive;
+mod entry;
 mod r#enum;
 mod input_object;
 mod interface;
@@ -20,21 +24,26 @@ mod newtype;
 mod object;
 mod oneof_object;
 mod output_type;
+mod resolver;
 mod scalar;
 mod simple_object;
 mod static_desc;
 mod subscription;
+mod table;
 mod type_directive;
 mod union;
 mod utils;
 mod validators;
+mod wait;
 
-use darling::{FromDeriveInput, FromMeta};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{DeriveInput, ItemFn, ItemImpl};
 
-use crate::utils::GeneratorError;
+use crate::{
+    attrs::{FromItem, FromMeta, NestedMeta},
+    utils::GeneratorError,
+};
 
 /// A macro of graphql-turbo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,8 +80,7 @@ pub fn expand(
     macro_rules! derive {
         ($args:ident, $module:ident) => {{
             let input = parse::<DeriveInput>(item)?;
-            let mut args =
-                args::$args::from_derive_input(&input).map_err(|err| err.write_errors())?;
+            let mut args = args::$args::from_item(&input).map_err(attrs::Error::write_errors)?;
             if args.crate_path.is_none() && !args.internal {
                 args.crate_path = Some(crate_path());
             }
@@ -81,9 +89,9 @@ pub fn expand(
     }
     macro_rules! attribute {
         ($args:ident, $module:ident, $item:ident) => {{
-            let meta = darling::ast::NestedMeta::parse_meta_list(args)
-                .map_err(|err| darling::Error::from(err).write_errors())?;
-            let mut args = args::$args::from_list(&meta).map_err(|err| err.write_errors())?;
+            let mut args = NestedMeta::parse_list(args)
+                .and_then(|items| args::$args::from_list(&items))
+                .map_err(attrs::Error::write_errors)?;
             if args.crate_path.is_none() && !args.internal {
                 args.crate_path = Some(crate_path());
             }

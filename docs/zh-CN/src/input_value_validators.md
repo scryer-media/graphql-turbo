@@ -1,6 +1,6 @@
 # 输入值校验器
 
-`Async-graphql`内置了一些常用的校验器，你可以在对象字段的参数或者`InputObject`的字段上使用它们。
+`graphql-turbo`内置了一些常用的校验器，你可以在对象字段的参数或者`InputObject`的字段上使用它们。
 
 - **maximum=N** 指定数字不能大于`N`
 - **minimum=N** 指定数字不能小于`N`
@@ -9,12 +9,12 @@
 - **min_items=N** 指定列表的长度不能小于`N`
 - **max_length=N** 字符串的长度不能大于`N`
 - **min_length=N** 字符串的长度不能小于`N`
-- **chars_max_length=N** 字符串中 unicode 字符的的数量不能小于`N`
-- **chars_min_length=N** 字符串中 unicode 字符的的数量不能大于`N`
-- **email** 有效的 email
-- **url** 有效的 url
-- **ip** 有效的 ip 地址
+- **chars_max_length=N** 字符串中 unicode 字符的数量不能大于`N`
+- **chars_min_length=N** 字符串中 unicode 字符的数量不能小于`N`
 - **regex=RE** 匹配正则表达式。需要启用 `regex` 特性，默认不启用
+- **custom=EXPR** 由 `EXPR` 创建的[自定义校验器](#自定义校验器)
+
+对于电子邮件地址、URL、IP 地址或 UUID，请使用只能容纳有效值的类型：`graphql-turbo-extras` 的 `EmailAddress`、`url::Url`、`std::net::IpAddr` 或 `uuid::Uuid`。
 
 ```rust
 # extern crate graphql_turbo;

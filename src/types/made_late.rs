@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 
 use crate::{
-    ContextSelectionSet, JsonWriter, OutputType, Positioned, ServerResult, Value,
-    parser::types::Field,
+    Output, OutputType,
     registry::{Registry, TypeRef},
-    resolver_utils::{BoxColumn, Rows, WriteScope, resolve_made_rows},
+    resolver_utils::{Returned, View},
 };
 
 /// Something a GraphQL value can be made from, such as a database row.
@@ -58,7 +57,7 @@ pub trait MakeOutput: Send + Sync {
 /// }
 ///
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async move {
-/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription);
+/// let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
 /// let answer = schema.execute("{ users { name } }").await;
 /// assert_eq!(
 ///     answer.data,
@@ -76,42 +75,24 @@ impl<M: MakeOutput> OutputType for MadeLate<M> {
         M::Output::type_name()
     }
 
-    fn qualified_type_name() -> String {
+    fn qualified_type_name() -> crate::registry::Text {
         M::Output::qualified_type_name()
     }
 
-    fn introspection_type_name(&self) -> Cow<'static, str> {
-        self.0.make().introspection_type_name()
-    }
-
-    fn create_type_info(registry: &mut Registry) -> String {
+    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
         M::Output::create_type_info(registry)
     }
+}
 
-    const MAY_BATCH: bool = M::Output::MAY_BATCH;
-
-    fn batches(&self, scope: WriteScope<'_>, field: &Positioned<Field>) -> Option<bool> {
-        self.0.make().batches(scope, field)
+impl<M: MakeOutput> Output for MadeLate<M> {
+    fn view(&self) -> View<'_> {
+        View::made(self.0.make())
     }
 
-    fn resolve_rows<'a>(rows: Rows<'a, Self>) -> BoxColumn<'a> {
-        resolve_made_rows(rows)
-    }
-
-    fn write_now(
-        &self,
-        scope: WriteScope<'_>,
-        field: &Positioned<Field>,
-        out: &mut JsonWriter,
-    ) -> bool {
-        self.0.make().write_now(scope, field, out)
-    }
-
-    async fn resolve(
-        &self,
-        ctx: &ContextSelectionSet<'_>,
-        field: &Positioned<Field>,
-    ) -> ServerResult<Value> {
-        self.0.make().resolve(ctx, field).await
+    fn into_returned<'a>(self) -> Returned<'a>
+    where
+        Self: 'a,
+    {
+        self.0.make().into_returned()
     }
 }

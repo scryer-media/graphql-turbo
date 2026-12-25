@@ -1,7 +1,6 @@
-use std::collections::{HashMap, hash_map::Entry};
+use graphql_turbo_value::DeserializerError;
 
 use super::*;
-use crate::Error;
 
 /// Parse a GraphQL query document.
 ///
@@ -14,10 +13,11 @@ pub fn parse_query<T: AsRef<str>>(input: T) -> Result<ExecutableDocument> {
 
 fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
     let mut anonymous: Option<Positioned<OperationDefinition>> = None;
-    let mut named: HashMap<Name, Positioned<OperationDefinition>> = HashMap::new();
-    let mut fragments: HashMap<Name, Positioned<FragmentDefinition>> = HashMap::new();
+    let mut named: IndexMap<Name, Positioned<OperationDefinition>> = IndexMap::default();
+    let mut fragments: IndexMap<Name, Positioned<FragmentDefinition>> = IndexMap::default();
 
     loop {
+        let description = cursor.description()?;
         let pos = cursor.pos();
         let ty = match cursor.peek_word() {
             "query" => OperationType::Query,
@@ -25,7 +25,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
             "subscription" => OperationType::Subscription,
             "fragment" => {
                 cursor.word()?;
-                let (name, fragment) = cursor.fragment_definition()?;
+                let (name, fragment) = cursor.fragment_definition(description)?;
                 match fragments.entry(name) {
                     Entry::Occupied(first) => {
                         return Err(Error::FragmentDuplicated {
@@ -43,11 +43,11 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
                 }
                 continue;
             }
-            _ if cursor.peek() == Some(b'{') => OperationType::Query,
+            _ if description.is_none() && cursor.peek() == Some(b'{') => OperationType::Query,
             _ => return Err(cursor.unexpected(Expected::ExecutableDefinition)),
         };
 
-        let (name, definition) = cursor.operation_definition(ty)?;
+        let (name, definition) = cursor.operation_definition(ty, description)?;
         let operation = Positioned::new(definition, pos);
         // The first of the operations that cannot be there next to this one.
         let other = match name {
@@ -56,7 +56,7 @@ fn executable_document(cursor: &mut Cursor<'_>) -> Result<ExecutableDocument> {
                 .iter()
                 .chain(named.values())
                 .map(|other| other.pos)
-                .min(),
+                .next(),
         };
         if let Some(other) = other {
             let (anonymous, operation) = match name {
@@ -102,28 +102,33 @@ impl Cursor<'_> {
     fn operation_definition(
         &mut self,
         ty: OperationType,
+        description: Option<Positioned<String>>,
     ) -> Result<(Option<Name>, OperationDefinition)> {
         let mut name = None;
         let mut variable_definitions = Vec::new();
-        let mut directives = Vec::new();
+        let mut directives = Shared::default();
         if self.at_name() {
             self.word()?;
             if self.at_name() {
                 name = Some(self.name()?.node);
             }
             variable_definitions = self.variable_definitions()?;
-            directives = self.directives(Variables::Allowed)?;
+            directives = self.directives()?;
         }
         let definition = OperationDefinition {
+            description,
             ty,
             variable_definitions,
-            directives: directives.into(),
+            directives,
             selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
         };
         Ok((name, definition))
     }
 
-    fn fragment_definition(&mut self) -> Result<(Name, FragmentDefinition)> {
+    fn fragment_definition(
+        &mut self,
+        description: Option<Positioned<String>>,
+    ) -> Result<(Name, FragmentDefinition)> {
         if self.peek_word() == "on" {
             return Err(self.reserved_name());
         }
@@ -132,39 +137,42 @@ impl Cursor<'_> {
         self.expect_keyword("on")?;
         let on = self.name()?;
         let definition = FragmentDefinition {
+            description,
             type_condition: Positioned::new(TypeCondition { on }, pos),
-            directives: self.directives(Variables::Allowed)?.into(),
+            directives: self.directives()?,
             selection_set: self.selection_set(MAX_RECURSION_DEPTH)?,
         };
         Ok((name, definition))
     }
 
     fn variable_definitions(&mut self) -> Result<Vec<Positioned<VariableDefinition>>> {
-        let mut definitions = Vec::new();
-        if self.eat(b'(') {
-            while !self.eat(b')') {
-                definitions.push(self.variable_definition()?);
-            }
-        }
-        Ok(definitions)
+        self.many(
+            b'(',
+            b')',
+            |lists| &mut lists.variables,
+            Self::variable_definition,
+        )
     }
 
     fn variable_definition(&mut self) -> Result<Positioned<VariableDefinition>> {
+        let description = self.description()?;
         let pos = self.pos();
         let name = self.variable()?;
         self.expect(b':')?;
         let var_type = self.ty()?;
-        // Directives belong after the default value, but may also be before it.
-        let mut directives = self.directives(Variables::Allowed)?;
         let default_value = self.default_value()?;
-        if directives.is_empty() {
-            directives = self.directives(Variables::Allowed)?;
-        }
+        let directives = self.const_directives()?.into_iter().map(|directive| {
+            let Positioned { pos, node } = directive;
+            Ok(Positioned::new(node.into_directive()?, pos))
+        });
         let definition = VariableDefinition {
+            description,
             name,
             var_type,
-            directives: directives.into(),
             default_value,
+            directives: directives
+                .collect::<std::result::Result<_, DeserializerError>>()
+                .map_err(|_| self.unexpected(Expected::ConstValue))?,
         };
         Ok(Positioned::new(definition, pos))
     }
@@ -174,8 +182,14 @@ impl Cursor<'_> {
         if self.peek() != Some(b'{') {
             return Err(self.unexpected(Expected::Punctuator('{')));
         }
-        let items = self.many(b'{', b'}', |cursor| cursor.selection(remaining_depth))?;
-        Ok(Positioned::new(SelectionSet::new(items), pos))
+        let items = self.many(
+            b'{',
+            b'}',
+            |lists| &mut lists.selections,
+            |cursor| cursor.selection(remaining_depth),
+        )?;
+        let plans = Default::default();
+        Ok(Positioned::new(SelectionSet { items, plans }, pos))
     }
 
     /// Reads a selection set in another one.
@@ -196,7 +210,7 @@ impl Cursor<'_> {
             if self.at_name() && self.peek_word() != "on" {
                 let spread = FragmentSpread {
                     fragment_name: self.name()?,
-                    directives: self.directives(Variables::Allowed)?.into(),
+                    directives: self.directives()?,
                 };
                 Selection::FragmentSpread(Positioned::new(spread, pos))
             } else {
@@ -207,7 +221,7 @@ impl Cursor<'_> {
                 };
                 let fragment = InlineFragment {
                     type_condition,
-                    directives: self.directives(Variables::Allowed)?.into(),
+                    directives: self.directives()?,
                     selection_set: self.nested_selection_set(remaining_depth)?,
                 };
                 Selection::InlineFragment(Positioned::new(fragment, pos))
@@ -225,8 +239,8 @@ impl Cursor<'_> {
         Ok(Field {
             alias,
             name,
-            arguments: self.arguments(Variables::Allowed)?.into(),
-            directives: self.directives(Variables::Allowed)?.into(),
+            arguments: self.arguments()?,
+            directives: self.directives()?,
             selection_set: match self.peek() {
                 Some(b'{') => self.nested_selection_set(remaining_depth)?,
                 _ => Default::default(),
