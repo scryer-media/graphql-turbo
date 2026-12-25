@@ -104,15 +104,15 @@ Changes made to that work since are listed in the sections below.
 - What the library adds to a crate for each argument, resolver and type that is
   returned is fewer and shorter functions: 2,160 in place of 2,709 for the crate
   of `benches/compile-schema`, and 258,289 lines of LLVM IR in place of 278,607.
-  An argument takes about 40 instructions less to read. What a resolver returns
+  An argument takes 23 to 32 instructions less to read. What a resolver returns
   is kept in memory that the thread uses again, as its future is. `View::list`
   takes the length of the list, which `List` has no method for any more.
 - The new feature `resolvers` is on by default. A build without it is for a program
   that writes the SDL to a file: the macros generate no resolvers, guards,
   validators or complexities, and give
   the methods of the program empty bodies. The SDL and introspection are the same.
-  The LLVM IR of the crate of `benches/compile-schema` goes from 278,734 to 11,371
-  lines, and the instructions that rustc 1.97.1 takes for it from 23.4 to 6.0
+  The LLVM IR of the crate of `benches/compile-schema` goes from 258,289 to 11,357
+  lines, and the instructions that rustc 1.97.1 takes for it from 22.8 to 6.0
   billion on an Apple M5. Everything but introspection is refused with the new
   `ErrorCode::SchemaOnly` (`SCHEMA_ONLY`, status 501), so it is not for a server.
   The integrations turn the feature on. A crate that uses `graphql-turbo` with
