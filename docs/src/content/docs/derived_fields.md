@@ -2,7 +2,7 @@
 title: Derived fields
 ---
 
-A derived field runs the resolver of another field and converts what it returns into another type.
+Use a derived field to expose the same calculation in a second format. The generated field calls the original resolver and converts its return value. If a query asks for both fields, plan for the resolver to run for each selection.
 
 Here `date_rfc3339` is derived from `date_rfc2822`, and there is a `From` between the two types:
 

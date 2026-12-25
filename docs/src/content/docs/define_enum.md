@@ -4,7 +4,7 @@ title: Enum
 
 `Enum` makes a GraphQL enum of a Rust enum whose variants have no fields. The type has to be `Copy` and `Eq`.
 
-The name of a value is that of the variant in upper case: `NewHope` is `NEW_HOPE`. `name` sets another.
+By default, variant names become `SCREAMING_SNAKE_CASE` in the schema. For example, `NewHope` becomes `NEW_HOPE`. Set `#[graphql(name = "…")]` on a variant to override its public name.
 
 ```rust
 # extern crate graphql_turbo;

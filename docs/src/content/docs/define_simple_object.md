@@ -2,8 +2,7 @@
 title: SimpleObject
 ---
 
-`SimpleObject` makes an object of a struct: each field of the struct is a field of the object, and its value is the answer.
-For fields that a function computes, see [Object](define_complex_object.md).
+Derive `SimpleObject` when the values you want to return are already stored in a struct. The macro exposes each field unless you mark it with `#[graphql(skip)]`. For computed fields, use an [Object](define_complex_object.md) or combine `SimpleObject` with `ComplexObject` as shown below.
 
 The object `MyObject` below has the fields `a` and `b`. `c` is not in the schema, because of `#[graphql(skip)]`.
 

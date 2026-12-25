@@ -2,7 +2,7 @@
 title: 字段守卫 (Guard)
 ---
 
-守卫决定是否解析字段。它在 Resolver 之前运行，它的错误就是该字段的错误。这时可以为空的字段是 `null`，响应的其余部分仍然存在。
+守卫决定是否执行解析函数。守卫返回错误时，解析函数不会运行，GraphQL 会按[空值传播规则](error_handling.md)处理。仅从[内省](visibility.md)中隐藏字段，客户端仍可查询它。
 
 `guard` 可以用于 `Object`、`SimpleObject`、`ComplexObject` 和 `Subscription` 的字段，也可以用于整个类型，这时它适用于每个字段。
 

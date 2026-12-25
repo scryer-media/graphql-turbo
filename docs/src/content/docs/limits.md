@@ -2,7 +2,9 @@
 title: Limits
 ---
 
-A short request can ask a server for a lot of work. The library has limits for each step of a request, and most of them have a default. A request that passes a limit is refused with an error that has a `code` and the `limit` in its extensions. The [table of codes](error_codes.md) has all of them.
+A small request can trigger many database calls or a large response. Pick a limit based on the work you want to bound. Use the [error code](error_codes.md) to identify which check failed.
+
+Use `RequestOptions` to bound incoming HTTP data and `SchemaBuilder` to bound work during validation and execution. A response limit cannot undo a mutation that has already written data.
 
 ## The schema
 
@@ -10,15 +12,15 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 
 | Method | Default | Code | What it counts |
 | --- | --- | --- | --- |
-| `limit_depth` | none | `QUERY_TOO_DEEP` | The levels of fields that are in each other. |
+| `limit_depth` | none | `QUERY_TOO_DEEP` | Fields on the longest path from the root. |
 | `limit_complexity` | none | `QUERY_TOO_COMPLEX` | What the fields cost, [as you set it](depth_and_complexity.md). |
 | `limit_aliases` | none | `ALIAS_LIMIT_EXCEEDED` | The aliases of a query. |
-| `limit_recursive_depth` | 32 | `RECURSION_LIMIT_EXCEEDED` | The levels of selection sets, also those of fragments. |
+| `limit_recursive_depth` | 32 | `RECURSION_LIMIT_EXCEEDED` | Nested selection sets, including those in fragments. |
 | `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | The fields and fragments of the operation, or of those of a batch together. A fragment counts each time it is spread. |
 | `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | The directives in one place: on a field, a fragment, a spread of one, a variable or the operation. |
-| `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | The custom directives of a field, of the field that it is in, and so on. `@include` and `@skip` do not count. |
-| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | The lists `fields`, `interfaces`, `possibleTypes` and `inputFields` of an introspection query that are in each other. |
-| `limit_field_comparisons` | 1,000,000 | `TOO_MANY_FIELD_COMPARISONS` | The pairs of fields with one name that the validation compares. |
+| `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | Custom directives along a field path. Excludes `@include` and `@skip`. |
+| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | Nested occurrences of `fields`, `interfaces`, `possibleTypes` and `inputFields` in an introspection query. |
+| `limit_field_comparisons` | 1,000,000 | `TOO_MANY_FIELD_COMPARISONS` | Pairs of fields compared during validation because they share a response name. |
 | `limit_validation_errors` | 100 | `TOO_MANY_VALIDATION_ERRORS` | The validation errors in a response. |
 | `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | The input values that the operation, or the batch, reads and does not have itself: a variable is read wherever it is used, and an argument for each object whose field has it. |
 | `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | The errors of fields in a response, or in the responses of a batch together. |
@@ -26,7 +28,7 @@ These are methods of `SchemaBuilder`, for static and dynamic schemas alike:
 | `limit_decoded_bytes` | 16 MiB | `BAD_USER_INPUT` | The bytes that the text of one [`Bytes`](custom_scalars.md#bytes) stands for. |
 | `limit_big_number_digits` | 4,096 | `BAD_USER_INPUT` | The digits of one [`BigInt` or `BigDecimal`](custom_scalars.md#numbers-of-any-size). |
 
-Those on the document are checked before a resolver runs. The ones on errors and on the length of the response can only be passed while the operation runs, and end it there: no other field is resolved, and the response has the error and no `data`. What a mutation did until then is done. An event of a subscription counts for itself: it has `null` for its `data` then, and the next events come.
+Exceeding `limit_execution_errors` or `limit_response_bytes` stops the operation. The response contains the limit error and omits `data`. For a subscription these limits apply per event. An affected event has `data: null` and the stream can continue.
 
 ```rust
 # extern crate graphql_turbo;
@@ -56,7 +58,7 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 # }
 ```
 
-A public API should set the depth and the complexity, since only you know what your fields cost. For an API that only your own clients use, a [list of queries](persisted_queries.md#a-list-of-queries) is stricter than any of these.
+Set depth and complexity limits to match the cost of your fields. If you control every client, a [query allowlist](persisted_queries.md#a-list-of-queries) can also restrict which documents run. Keep input limits in place because variables can still vary.
 
 ## Requests over HTTP
 

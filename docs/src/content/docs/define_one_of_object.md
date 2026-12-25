@@ -36,4 +36,4 @@ impl Query {
 }
 ```
 
-Each variant is a field, `email`, `registrationNumber` and `address` here, and has the value of that field. It can be an [`InputObject`](define_input_object.md) too. A client writes `searchUsers(by: [{ email: "a@example.com" }])`. An object with no field or with two is refused with the code `BAD_USER_INPUT`.
+Each enum variant becomes a field. `address` accepts a nested [input object](define_input_object.md). The rule applies to each element of `by`, so `[{ registrationNumber: 7 }, { registrationNumber: 9 }]` supplies two valid search criteria. `{}`, `{ registrationNumber: null }` and an object containing both `email` and `address` are invalid.

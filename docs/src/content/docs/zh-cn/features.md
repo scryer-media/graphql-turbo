@@ -2,11 +2,11 @@
 title: Cargo 特性
 ---
 
-`resolvers` 和 `serde_json` 默认启用。请启用你使用的特性：
+默认启用 `resolvers` 和 `serde_json`。下面的配置还支持基于 Tokio 的批量加载、GraphiQL 编辑器和 `uuid` crate。
 
 ```toml
 [dependencies]
-graphql-turbo = { version = "8.0.0", features = ["dataloader", "graphiql", "uuid"] }
+graphql-turbo = { version = "8.0.0", features = ["dataloader", "tokio", "graphiql", "uuid"] }
 ```
 
 ## 请求
@@ -25,6 +25,8 @@ graphql-turbo = { version = "8.0.0", features = ["dataloader", "graphiql", "uuid
 | `resolvers` | 执行请求所需的一切。默认启用。不带它的构建[只能写出模式](sdl_export.md#不带-resolver-的构建)。 |
 | `dynamic-schema` | [在运行时创建的模式](dynamic_schema.md)。 |
 | `dataloader` | [DataLoader](dataloader.md)。 |
+
+| `tokio` | 提供 `TokioSpawner` 和 `TokioTimer`，用 Tokio 驱动加载器。还需单独启用 `dataloader`。 |
 | `regex` | [校验器](input_value_validators.md) `regex`。 |
 
 ## 标量

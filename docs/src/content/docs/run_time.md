@@ -4,7 +4,7 @@ title: Run time
 
 ## Keep the documents
 
-Clients send the same queries again and again. By default each one is parsed, checked and planned for every request. With `document_cache`, the schema keeps the documents that were valid:
+By default, the schema parses, validates and plans documents for each request. Enable `document_cache` to reuse work for repeated documents. Send changing values as variables to keep the query text stable.
 
 ```rust
 # extern crate graphql_turbo;
@@ -18,9 +18,11 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     .unwrap();
 ```
 
-It keeps at most 1,024 documents and 32 MiB with everything that belongs to them, and no text of more than 128 KiB. A document that would take more than an eighth of the memory is not kept, and one that was not used for the longest time makes room for others. `DocumentCacheOptions` changes these numbers and can set a time after which a document is checked again.
+The default cache holds up to 1,024 documents or 32 MiB, whichever limit it reaches first. It skips texts larger than 128 KiB and entries larger than one eighth of the memory budget. `DocumentCacheOptions` lets you change the limits and set an expiry time.
 
-Clients should send what changes as variables and not as part of the text, so that the text stays the same. With [persisted queries](persisted_queries.md) they send only a hash. Automatic ones turn this cache on by themselves.
+For example, changing `$id` from `5` to `8` can reuse a cached document and plan. The schema still checks the new input and runs the resolvers for item `8`.
+
+The document cache stores no response data. Automatic [persisted queries](persisted_queries.md) enable this cache and let clients send a hash in place of the query text. For HTTP response caching, see [Cache control](cache_control.md).
 
 ## Load once for many objects
 

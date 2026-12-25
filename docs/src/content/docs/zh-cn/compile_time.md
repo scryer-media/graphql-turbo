@@ -2,15 +2,13 @@
 title: 编译时间
 ---
 
-本章适用于这样的项目：Schema 是一个单独的 crate，实际工作由其他 crate 完成。
+当模式位于独立的 crate 时，请分别测量两种构建。全新构建包含所有依赖。只修改解析函数后再构建，可以看到模式所在的 crate 需要重新编译哪些内容。
 
 ## 其他 crate 的异步方法
 
-如果一个 `async fn` 位于 `impl` 中，编译器会在等待（`.await`）它的 crate 里生成它的代码，并且每一个等待它的 crate 都会重新生成一次。
-因此，如果 resolver 等待 `store.user(id)`，`Store::user` 的整个函数体都会被编译到 Schema 所在的 crate 中，而且每次修改 Schema 都要重新编译它。
-这是 rustc 的行为，与是否使用本库无关。
+当解析函数等待 `store.user(id)` 时，rustc 可能在调用方的 crate 中为这个异步方法生成代码。不同 crate 中的调用方可能会重复编译同一段函数体。具体行为取决于编译器、构建配置和方法签名。
 
-不在 `impl` 中的 `pub async fn` 只在它自己的 crate 中编译一次，它所在的模块可以是私有的。所以可以让方法转交给这样的函数：
+对于较大的方法，可以尝试把实现移到同一 crate 中公开的非泛型 `async fn`，再由方法转发调用。外层模块可以保持私有。这样 rustc 就有机会在定义该函数的 crate 内编译它。
 
 ```rust
 # extern crate graphql_turbo;
@@ -65,19 +63,14 @@ mod body {
 # fn main() {}
 ```
 
-如上所示，当 `Guard::check` 和 `Loader::load` 与 Schema 不在同一个 crate 时也是如此。`body` 中的函数必须是 `pub`，私有函数同样会被复制。
-返回装箱 future 的方法（类型为 `BoxFuture` 的 `Box::pin(async move { .. })`）也不会被复制。
+同样的写法也适用于 `Guard::check` 和 `Loader::load`。示例中 `body` 内的函数是 `pub`。若能接受额外分配，也可以返回 `BoxFuture`。跨 crate 合并对象时，GraphQL 宏已通过函数指针提供解析函数。
 
-resolver 本身不需要这样做。本库通过函数指针表调用它们，所以被另一个 crate 合并的 `Object`、`ComplexObject` 或 `Subscription` 不会在那里重新编译。
+请根据项目的实际开发流程分别测量。
 
-这只是把工作从一个 crate 移到另一个 crate。构建是否变短，取决于需要编译什么：
-
-- **只修改了等待方法的 crate**：会变短，省去的是该 crate 不再编译的所有函数体。
-  如果 Schema 分成多个 crate，对每一个都成立：修改其中一个，只会重新编译这一个，以及它自己等待的方法。
-- **多个 crate 等待同一个方法**：会变短，从零开始的构建也一样，第一个 crate 之后的每个 crate 都省去一个函数体。测试用的 crate 也算一个。
-- **从零开始的构建，且每个方法只在一个 crate 中被等待**：不会变短。无论 Schema 分成多少个 crate，总和都不变。
-  构建可能更早也可能更晚结束，因为方法要先于依赖它们的 crate 编译。
-- **修改了方法所在的 crate**：不会变短，因为依赖它的 crate 都要重新编译。
+- **只修改模式。** 检查有多少编译工作保留在未变动的依赖中。
+- **存在多个调用方。** 计入等待同一方法的集成测试和其他 crate。
+- **全新构建。** 移动只有一个调用方的函数体可能改变构建顺序，但总工作量未必减少。
+- **修改依赖。** 计入重新构建下游 crate 的开销。
 
 ## 导出 Schema 的程序
 
@@ -124,15 +117,13 @@ use graphql_turbo::futures_util::stream::{self, StreamExt};
 
 ## 从零开始的构建
 
-使用默认特性时，本库及其全部依赖共有 33 个 crate，可以用 `cargo tree` 列出。每个特性增加多少，见
-[README 中的表格](https://github.com/scryer-media/graphql-turbo#crate-features)。在仓库的检出目录中，可以用下面的命令在你的 Mac 上测量，
-单位是 rustc 的指令数，它与机器上同时运行的其他程序无关：
+在使用本库的项目中执行 `cargo tree --locked -e normal,build`，查看当前目标平台和已启用特性对应的依赖。[README](https://github.com/scryer-media/graphql-turbo#crate-features) 列出可选特性。在 macOS 上，可以在本仓库中执行以下命令，按特性组合测量编译器指令数。
 
 ```shell
 cargo xtask compile-bench features
 ```
 
-特性 `sonic-rs` 使读取 JSON 更快，但构建更久。如果导出 Schema 的程序或测试不需要它，只在服务器的 crate 中启用它。
+如果只有服务器需要 `sonic-rs`，只在服务器 crate 中启用即可。在导出项目中执行 `cargo tree --locked -e features -i graphql-turbo`，检查导出程序实际启用的特性。
 
 ## 不要优化宏
 

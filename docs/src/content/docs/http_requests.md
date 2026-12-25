@@ -2,15 +2,19 @@
 title: HTTP requests
 ---
 
-What this page says holds for [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md) alike. The settings are in `http::RequestOptions`.
+The [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md) integrations share `http::RequestOptions`. This page describes the default behavior of their GraphQL endpoints.
 
 ## Which requests are accepted
 
-A `POST` request needs the content type `application/json` or `application/graphql-response+json`, or `multipart/form-data` with the feature `multipart`. Other bodies are refused with status 415.
+| Method | Where to send the operation | Default requirements |
+| --- | --- | --- |
+| JSON `POST` | Request body | `application/json` or `application/graphql-response+json` |
+| Multipart `POST` | Form parts | `multipart/form-data`, the `multipart` feature and a preflight header |
+| `GET` | URL parameters | Query operations only. Supply a preflight header or a JSON content type. |
 
-A `GET` request has `query`, `operationName`, `variables` and `extensions` in its URL, the last two as JSON. It only executes queries: a mutation is answered with status 405.
+For `GET`, percent-encode the parameters you use. Pass `query` and `operationName` as strings and encode `variables` and `extensions` as JSON. A mutation over `GET` returns 405. An unsupported request content type returns 415.
 
-Any web page can make a browser send some requests to your server with the cookies of its user, which is called cross-site request forgery. So a multipart request and a `GET` request are refused with status 400 unless they have the header `x-graphql-turbo-preflight` or `apollo-require-preflight` with any value but an empty one. A web page can only send these after the browser asked your server. A `GET` request can have a JSON content type instead.
+By default, the preflight check accepts a nonempty `x-graphql-turbo-preflight` or `apollo-require-preflight` header. Cross-origin browser requests with these custom headers require CORS permission. The header itself does not authenticate the caller. A failed preflight check returns 400.
 
 `also_preflight_headers` adds a header that your clients send already, and `only_preflight_headers` replaces the two. `preflight_check(false)` turns the check off: a server that knows its users by cookies needs another protection then.
 
@@ -30,20 +34,20 @@ let options = RequestOptions::default()
 
 ## Batches
 
-A body can be a list of requests, and the answer is the list of their responses, with status 200 unless all of it is refused. They run at the same time, mutations too, so send what has to come first in a request of its own. A server that wants no batches sets `allow_batch(false)`.
+Send a JSON array of requests to receive an array of responses. Requests in the batch can run concurrently, including mutations. For ordered writes, use top-level fields in [one mutation](query_and_mutation.md) or wait for one response before sending the next request. A batch normally returns 200 unless rejected as a whole. Set `allow_batch(false)` to reject all batches.
 
 ## Status and content type
 
-A request that was executed has status 200, also if some of its fields failed. One that is refused before that has the same status for every client:
+A completed operation returns 200 even if some fields failed. Check `errors` in the body. A request rejected before execution or stopped by a limit can have a different status.
 
 | Status | When |
 | --- | --- |
 | 400 | The body is not JSON or cannot be decoded, or the document does not parse. |
-| 422 | The JSON is no GraphQL request, for example because it has no `query`, or the document, the variables or the name of the operation do not fit the schema. Also when a [limit](limits.md) of the schema is passed. |
+| 422 | Invalid GraphQL request, unknown operation, invalid variables, validation failure or a [schema limit](limits.md) exceeded. |
 | 405, 406, 415 | The method, the `Accept` header, the content type or the compression of the request is not supported. |
 | 413 | The JSON or a file is larger than its limit. |
 
-The body is always a GraphQL response, and `extensions.code` says which error it is. [Error codes](error_codes.md) has the status of each.
+For GraphQL errors, inspect `errors[].extensions.code`. [Error codes](error_codes.md) lists the status for each library error.
 
 `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` have status 200 as well: they are no failure, but tell the client to send the query.
 

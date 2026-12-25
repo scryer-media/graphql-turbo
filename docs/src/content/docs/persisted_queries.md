@@ -2,7 +2,7 @@
 title: Persisted queries
 ---
 
-A client can send the SHA-256 hash of a query in place of its text. The request is small, fits into the URL of a `GET` request, and the server parses and checks each query once.
+Clients can identify a GraphQL document by its SHA-256 hash. This shortens requests, especially when a query would otherwise fill a `GET` URL. The hash identifies the document. Variables still travel with each request.
 
 This needs the feature `persisted-queries`. It works the same for `POST` and `GET` requests, WebSockets, and static and dynamic schemas.
 
@@ -43,6 +43,19 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
     })
     .finish().unwrap();
 ```
+
+<figure class="diagram">
+<figcaption>Automatic registration on a cache miss</figcaption>
+<div class="endpoints"><span>Client</span> <span>Server</span></div>
+<div class="wire"><span>Client · Hash only</span></div>
+<div class="wire back"><span>Server · PERSISTED_<wbr>QUERY_<wbr>NOT_<wbr>FOUND</span></div>
+<div class="wire"><span>Client · Hash + query text</span></div>
+<div class="wire back"><span>Server · Result after validation and execution</span></div>
+<div class="wire"><span>Client · Same hash, new variables</span></div>
+<div class="wire back"><span>Server · Result for the new variables</span></div>
+</figure>
+
+This exchange assumes the document fits in the cache. A server may evict it later, so handle a miss even after a successful registration. With a strict allowlist, clients cannot register new operations this way.
 
 ## What is kept
 

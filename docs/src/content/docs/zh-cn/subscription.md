@@ -2,15 +2,14 @@
 title: 订阅
 ---
 
-订阅的字段返回 [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html)，或者包含它的 `Result`。流中的每一项是一个事件，客户端为它得到一个响应。参数通常说明客户端需要哪些事件。
+订阅解析函数返回一个 [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html) 或包含流的 `Result`。流中的每一项都按客户端的选择生成一个响应。用参数指定订阅哪些事件。
 
-下面的订阅每秒增加 `step`：
+首次计时立即触发，之后每秒触发一次。每次给计数器加上 `step`。结果超出 `i32` 范围时停在相应的边界值。
 
 ```rust
 # extern crate graphql_turbo;
-# use std::time::Duration;
-# use graphql_turbo::futures_util::stream::Stream;
-# use graphql_turbo::futures_util::StreamExt;
+use std::time::Duration;
+use graphql_turbo::futures_util::{Stream, StreamExt};
 # extern crate tokio_stream;
 # extern crate tokio;
 use graphql_turbo::*;
@@ -20,10 +19,10 @@ struct Subscription;
 #[Subscription]
 impl Subscription {
     async fn integers(&self, #[graphql(default = 1)] step: i32) -> impl Stream<Item = i32> {
-        let mut value = 0;
+        let mut value = 0_i32;
         tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(Duration::from_secs(1)))
             .map(move |_| {
-                value += step;
+                value = value.saturating_add(step);
                 value
             })
     }
@@ -32,7 +31,7 @@ impl Subscription {
 
 ## 错误
 
-流中的某一项是 `Err` 时，订阅按照[规范](https://spec.graphql.org/September2025/#sec-Source-Stream)结束：客户端得到带有该错误的响应，此后不再有内容。事件的某个字段中的错误只是该事件的错误，之后的事件仍会发送。
+源流产生 `Err` 时，服务端发送一次错误响应并结束[事件流](https://spec.graphql.org/September2025/#sec-Source-Stream)。若在解析某个事件的字段时出错，只有这次响应包含错误，后续事件仍可到达。
 
 对于不应结束订阅的失败，请返回以值的形式包含它的类型，例如联合：
 

@@ -2,9 +2,17 @@
 title: Query and Mutation
 ---
 
+<figure class="diagram">
+<figcaption>Execution order within one operation</figcaption>
+<div class="pair">
+<div><b>Query · independent fields</b><div class="schedule"><samp>user</samp><samp>posts</samp></div>Sibling fields can run concurrently.</div>
+<div><b>Mutation · ordered root fields</b><div class="schedule serial"><samp>signup</samp><samp>login</samp></div>Finish the first root field before starting the next.</div>
+</div>
+</figure>
+
 ## Query root object
 
-The query root object is a GraphQL object with a definition similar to other objects. Its fields are resolved concurrently.
+Define the query root like any other object. Keep its resolvers independent of the order in which the client lists the fields.
 
 ```rust
 # extern crate graphql_turbo;
@@ -26,7 +34,7 @@ impl Query {
 
 ## Mutation root object
 
-The mutation root object is also a GraphQL object, but its fields are resolved one after the other: the second mutation of a request starts when the first one has ended.
+Only the top-level fields of a single mutation run serially. Nested fields can still run concurrently. Separate operations in an [HTTP batch](http_requests.md#batches) can also overlap. If two operations must run in order, wait for the first response before sending the second.
 
 The following mutation root object provides an example of user registration and login:
 
@@ -141,7 +149,9 @@ curl localhost:8000 \
   --form '0=@file.txt'
 ```
 
-The header shows that no other web page made the browser send this request: a page can send a multipart request to any server, but a header only after the browser asked that server. Without `x-graphql-turbo-preflight` or `apollo-require-preflight`, a multipart request is refused.
+The `null` in `operations` reserves a slot for the upload. The `map` entry connects multipart part `0` to `variables.file`, so `file.value(ctx)` reads `file.txt`.
+
+By default, a multipart request needs a nonempty `x-graphql-turbo-preflight` or `apollo-require-preflight` header. See [HTTP request checks](http_requests.md#which-requests-are-accepted) for the configuration.
 
 `http::MultipartOptions` has the limits of such a request. A file has at most 256 MiB, a request at most 64 files, and all of them together at most 1 GiB. Without the feature `tempfile`, files are kept in memory, and have at most 64 MiB together. `None` removes one of these limits. [Limits](limits.md) has the others. A request that passes a limit is refused, and one whose files the server cannot store has the status 500 and the code `UPLOAD_STORAGE_FAILED`. `MultipartOptions` is a part of `http::RequestOptions`, which the pages of [axum](integrations_to_axum.md) and [actix-web](integrations_to_actix_web.md) show how to set.
 

@@ -2,7 +2,7 @@
 title: 在内省中隐藏内容
 ---
 
-`visible` 决定内省是否显示某个类型、字段或枚举值。它是 `false`，或者是查看请求的函数。
+用 `visible = false` 从内省中隐藏类型、字段或枚举值。如果可见性取决于当前请求，可以指定一个函数。这会影响客户端在 [GraphiQL](graphiql.md) 等工具中看到的内容。
 
 ```rust
 # extern crate graphql_turbo;

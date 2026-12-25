@@ -2,7 +2,7 @@
 title: Field Guard
 ---
 
-A guard decides whether a field is resolved. It runs before the resolver, and its error is that of the field. A field that may be null is `null` then, and the rest of the response is there.
+Use a guard to decide whether a resolver may run. If the guard returns an error, the resolver never runs and GraphQL applies the usual [null propagation rules](error_handling.md). Hiding a field from [introspection](visibility.md) alone still allows clients to query it.
 
 `guard` works on the fields of `Object`, `SimpleObject`, `ComplexObject` and `Subscription`, and on such a type as a whole, where it is for each of its fields.
 

@@ -2,11 +2,11 @@
 title: Custom directive
 ---
 
-A directive is either executable or of the type system. A client writes the first in its query to change what a field answers, as with `@include` and `@skip`. The second stands in the schema and says something about a type or a field, as `@deprecated` does. You can add both kinds.
+Choose the directive kind based on where it appears. An executable directive appears in an operation and can affect field resolution, as `@include` and `@skip` do. A type system directive appears in the schema and describes a definition, as `@deprecated` does.
 
 ## Executable directives
 
-Implement `CustomDirective`, whose `resolve_field` runs in place of the resolver and gets it as a future. The macro `Directive` makes the directive of a function: its arguments are those of the directive, and what it returns is the `CustomDirective`.
+Apply `#[Directive]` to a function whose parameters define the directive arguments. Return an implementation of `CustomDirective`. Its `resolve_field` method receives the next resolver as a future and decides whether to await it.
 
 The only location is `Field`.
 

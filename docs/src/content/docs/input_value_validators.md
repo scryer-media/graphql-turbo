@@ -2,7 +2,7 @@
 title: Input value validators
 ---
 
-A validator checks an argument, or a field of an `InputObject`, before the resolver runs. These are there:
+A validator checks a field argument or an `InputObject` field before the resolver body runs. A failed check produces a field error. To restrict who may call a field, use a [guard](field_guard.md).
 
 - **maximum=N** the number cannot be greater than `N`.
 - **minimum=N** the number cannot be less than `N`.

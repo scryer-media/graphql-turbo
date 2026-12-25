@@ -2,7 +2,7 @@
 title: Apollo Federation 集成
 ---
 
-Apollo Federation 由多个服务端（子图）的模式组成一个模式（超图）。它们前面的路由器把查询的每个部分发送给拥有它的服务端。[Apollo 的文档](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/federation)对此有说明。本页介绍如何编写子图。
+[Apollo Federation](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/federation) 将多个模式（子图）组合成一个模式（超图）。客户端向路由器发送一个操作，路由器将工作分配给各子图并合并结果。本章介绍如何实现子图。
 
 ## 启用 Federation 支持
 
@@ -440,7 +440,7 @@ impl Query {
 }
 ```
 
-对于 `order { product { shippingEstimate } }` 这样的查询，路由器会带着这些值调用 `find_product_by_id`，对每个带有 `@requires` 的字段都是如此。因此一个实体的代码不必关心它在查询中的位置。
+对于 `order { product { shippingEstimate } }`，路由器除了商品 ID，还需要 `size` 和 `weightInPounds`。它从提供这些字段的子图获取值，再通过 `_entities` 将它们与键一起传给商品实体解析函数。订单解析函数只需标识商品。客户端无需选择这两个输入字段也能得到运费估算。
 
 ## `@tag`
 

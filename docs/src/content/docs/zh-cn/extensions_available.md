@@ -12,7 +12,7 @@ title: 可用的扩展列表
 
 ## Analyzer
 
-它在响应的扩展中添加 `analyzer`，其中有查询的 `complexity` 和 `depth`。
+注册 `extensions::Analyzer` 后，响应会包含 `extensions.analyzer.depth` 和 `extensions.analyzer.complexity`。若要根据这两项指标拒绝操作，请设置[模式限制](depth_and_complexity.md)。
 
 ## Apollo Tracing
 

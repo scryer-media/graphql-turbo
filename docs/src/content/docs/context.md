@@ -2,11 +2,15 @@
 title: Context
 ---
 
-A resolver finds in the `Context` what it shares with others: the data of the server, the data of the request, and what the client asks for. It is the second parameter, after `&self`, and may be left out.
+Add `ctx: &Context<'_>` after `&self` when a resolver needs shared data, HTTP response headers or the client’s selection set. Clients never supply `ctx` as a GraphQL argument.
 
 ## Data
 
-The data is a value for each type. `ctx.data::<T>()` returns a reference to that of the type `T`, or an error if there is none. `data_opt` returns an `Option`, and `data_unchecked` panics. A type has to be `Send`, `Sync` and `'static`.
+Data is keyed by Rust type. For `T: Send + Sync + 'static`, `ctx.data::<T>()` returns `Result<&T>`. Use `data_opt` for optional data. `data_unchecked` panics if the value is missing.
+
+For each type, the first match wins. The lookup starts with data supplied by `NextExecute::run_with_data`, then checks `Request::data`, session data (such as WebSocket initialization data) and finally `SchemaBuilder::data`.
+
+If you need two values of the same underlying type, give them distinct wrapper types such as `ReaderPool` and `WriterPool`.
 
 To return a reference to it, name the lifetime of the context:
 

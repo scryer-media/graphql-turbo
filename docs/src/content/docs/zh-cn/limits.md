@@ -2,7 +2,9 @@
 title: 限制
 ---
 
-很短的请求也可能让服务端做大量工作。本库对请求的每一步都有限制，其中大多数有默认值。超过限制的请求会被拒绝，错误的扩展中有 `code` 和 `limit`。[错误码的表格](error_codes.md)列出了全部错误码。
+小请求也可能触发大量数据库调用或生成很大的响应。根据要限制的开销选择配置项，用[错误码](error_codes.md)定位失败的检查。
+
+用 `RequestOptions` 限制传入的 HTTP 数据，用 `SchemaBuilder` 限制校验和执行阶段的工作量。响应超限不会撤销变更已经写入的数据。
 
 ## 模式
 
@@ -10,15 +12,15 @@ title: 限制
 
 | 方法 | 默认值 | 错误码 | 计算什么 |
 | --- | --- | --- | --- |
-| `limit_depth` | 无 | `QUERY_TOO_DEEP` | 字段嵌套的层数。 |
+| `limit_depth` | 无 | `QUERY_TOO_DEEP` | 从根开始的最长路径上的字段数。 |
 | `limit_complexity` | 无 | `QUERY_TOO_COMPLEX` | 字段的代价，[由你设置](depth_and_complexity.md)。 |
 | `limit_aliases` | 无 | `ALIAS_LIMIT_EXCEEDED` | 查询中的别名。 |
-| `limit_recursive_depth` | 32 | `RECURSION_LIMIT_EXCEEDED` | 选择集的层数，包括片段的选择集。 |
+| `limit_recursive_depth` | 32 | `RECURSION_LIMIT_EXCEEDED` | 嵌套选择集的层数，包括片段中的选择集。 |
 | `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | 操作的字段和片段，或者一个批量请求中所有操作的总数。片段每展开一次就计算一次。 |
 | `limit_directives` | 32 | `DIRECTIVE_LIMIT_EXCEEDED` | 一处的指令：字段、片段、片段的展开、变量或操作上的指令。 |
-| `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | 字段的自定义指令，加上它所在字段的自定义指令，依此类推。`@include` 和 `@skip` 不计算在内。 |
-| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | 内省查询中相互嵌套的列表 `fields`、`interfaces`、`possibleTypes` 和 `inputFields`。 |
-| `limit_field_comparisons` | 1,000,000 | `TOO_MANY_FIELD_COMPARISONS` | 校验时比较的同名字段的对数。 |
+| `limit_nested_directives` | 64 | `TOO_MANY_NESTED_DIRECTIVES` | 字段路径上的自定义指令数，不包括 `@include` 和 `@skip`。 |
+| `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | 内省查询中 `fields`、`interfaces`、`possibleTypes` 和 `inputFields` 列表的嵌套层数。 |
+| `limit_field_comparisons` | 1,000,000 | `TOO_MANY_FIELD_COMPARISONS` | 校验时因响应名称相同而需要比较的字段对数。 |
 | `limit_validation_errors` | 100 | `TOO_MANY_VALIDATION_ERRORS` | 响应中的校验错误。 |
 | `limit_input_values` | 10,000,000 | `TOO_MANY_INPUT_VALUES` | 操作或批量请求读取的、不是写在它自身之中的输入值：变量每使用一次就读取一次，参数则为每个带有该参数的字段所在的对象读取一次。 |
 | `limit_execution_errors` | 100,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应中字段的错误，或者一个批量请求的所有响应中的总数。 |
@@ -26,7 +28,7 @@ title: 限制
 | `limit_decoded_bytes` | 16 MiB | `BAD_USER_INPUT` | 一个 [`Bytes`](custom_scalars.md#字节) 的文本所代表的字节。 |
 | `limit_big_number_digits` | 4,096 | `BAD_USER_INPUT` | 一个 [`BigInt` 或 `BigDecimal`](custom_scalars.md#任意大小的数字) 的位数。 |
 
-对文档的限制在任何 Resolver 运行之前检查。对错误和响应长度的限制只能在操作运行时超过，并且会使操作在那里结束：不再解析其他字段，响应中有该错误，没有 `data`。变更在此之前所做的事已经完成。订阅的每个事件单独计算：这时它的 `data` 是 `null`，之后的事件仍会到来。
+超过 `limit_execution_errors` 或 `limit_response_bytes` 时，操作停止，响应包含超限错误并省略 `data`。订阅按事件单独计算。超限事件返回 `data: null`，后续事件仍可继续发送。
 
 ```rust
 # extern crate graphql_turbo;
@@ -56,7 +58,7 @@ assert_eq!(response.errors[0].sent_code().as_deref(), Some("ALIAS_LIMIT_EXCEEDED
 # }
 ```
 
-公开的 API 应当设置深度和复杂度，因为只有你知道自己的字段代价有多大。对于只有你自己的客户端使用的 API，[查询清单](persisted_queries.md#查询清单)比这里的任何限制都更严格。
+根据字段开销设置深度和复杂度上限。如果你控制所有客户端，还可以通过[查询清单](persisted_queries.md#查询清单)限制能执行的文档。变量的内容仍然会变化，因此应保留输入限制。
 
 ## 通过 HTTP 的请求
 

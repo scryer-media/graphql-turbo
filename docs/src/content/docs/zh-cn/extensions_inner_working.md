@@ -2,7 +2,16 @@
 title: 扩展如何工作
 ---
 
-扩展是实现了 trait `Extension` 的类型。它的每个方法都围绕请求的一个步骤。方法得到 `ExtensionContext` 和 `next`，后者是这个步骤的其余部分：写在 `next.run` 之前的内容在它之前发生，写在它之后的内容在它之后发生。所有方法都有不做任何事的默认实现，因此只需编写你需要的方法。
+实现 `Extension` 就可以在请求的各个阶段执行自定义逻辑。每个钩子都接收 `ExtensionContext` 和 `next`。调用 `next.run` 会把控制权交给后续扩展和底层操作。默认钩子会直接转发调用。
+
+<figure class="diagram">
+<figcaption>按 A、B 顺序注册两个请求钩子</figcaption>
+<div class="nest"><b>A</b> · 开始计时
+<div class="nest"><b>B</b> · 记录请求
+<div class="nest"><samp>next.run(ctx).await</samp> · 处理请求</div>
+<b>B</b> · 记录响应</div>
+<b>A</b> · 结束计时</div>
+</figure>
 
 `ExtensionFactory` 为每个请求创建一个扩展，因此扩展可以保存属于该请求的内容：
 
@@ -50,7 +59,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 这些方法返回 `BoxFuture`，因此扩展不需要 `async_trait`。有多个扩展时，最先添加的在最外层。`ExtensionContext::data` 取得请求和模式的数据。
 
-如果 `ExtensionFactory::is_enabled` 返回 `false`，请求就完全没有这个扩展。它在请求开始时被询问，用于可以在服务端运行时关闭的扩展。
+模式在每次请求开始时检查 `ExtensionFactory::is_enabled`。返回 `false` 只会跳过该工厂的扩展，其他已启用的扩展仍会执行。
 
 ## 请求的步骤
 

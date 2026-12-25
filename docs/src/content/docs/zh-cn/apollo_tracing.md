@@ -2,9 +2,9 @@
 title: Apollo Tracing 支持
 ---
 
-这个扩展测量每个 Resolver 需要多长时间，并以 [Apollo Tracing 的格式](https://github.com/apollographql/apollo-tracing)把它放进响应的 `extensions` 中的 `tracing`。它需要特性 `apollo_tracing`。
+启用 `apollo_tracing` 特性并注册 `ApolloTracing` 后，响应的 `extensions.tracing` 中会包含按 [Apollo Tracing 格式](https://github.com/apollographql/apollo-tracing)记录的解析耗时。
 
-一个响应包含最先运行的 10,000 个 Resolver，其余的不会测量。每个客户端都会得到这些数字，因此不要对公众一直启用它。
+扩展只测量每个响应中最先启动的 10,000 个解析函数。收到跟踪响应的客户端都能看到这些耗时，请仅在允许公开这些信息的场景启用。
 
 ```rust
 # extern crate graphql_turbo;

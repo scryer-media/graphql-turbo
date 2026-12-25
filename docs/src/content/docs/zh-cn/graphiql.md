@@ -2,7 +2,7 @@
 title: GraphiQL
 ---
 
-[GraphiQL](https://github.com/graphql/graphiql) 是在浏览器中编写和执行查询的页面。启用特性 `graphiql` 后，由 `http::GraphiQLSource` 生成：
+启用 `graphiql` 特性，使用 `http::GraphiQLSource` 提供 [GraphiQL](https://github.com/graphql/graphiql) 浏览器编辑器。示例在 `/graphiql` 提供编辑器，把 HTTP 操作发送到 `/graphql`，并连接 `/ws` 进行订阅。WebSocket 路由需要启用 `graphql-turbo-axum` 的 `ws` 特性。
 
 ```rust
 # extern crate graphql_turbo;

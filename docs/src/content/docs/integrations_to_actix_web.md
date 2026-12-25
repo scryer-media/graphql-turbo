@@ -2,7 +2,7 @@
 title: Actix-web
 ---
 
-The crate is `graphql-turbo-actix-web`. `GraphQL` is a handler that executes the requests of a route:
+Register `graphql_turbo_actix_web::GraphQL` as a handler on a resource. The handler owns a cloneable schema. The example serves GraphQL at `/`.
 
 ```rust
 # extern crate graphql_turbo_actix_web;
@@ -18,7 +18,7 @@ use graphql_turbo_actix_web::GraphQL;
 let app = App::new().service(web::resource("/").to(GraphQL::new(schema)));
 ```
 
-A handler of your own can do more. Give the schema to the `App` as `web::Data`:
+If you need a custom handler, register the schema as `web::Data` on the `App` so the handler can extract it.
 
 ```rust
 # extern crate graphql_turbo_actix_web;

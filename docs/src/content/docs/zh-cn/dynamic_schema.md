@@ -2,7 +2,9 @@
 title: 动态模式
 ---
 
-宏由 Rust 类型生成模式。如果类型在程序运行时才能知道，例如来自数据库的表，请用值来创建模式。这需要特性 `dynamic-schema`。
+如果应用在运行时才能确定类型，请启用 `dynamic-schema` 并用值构建模式。例如，启动时可以根据数据库元数据生成 GraphQL 字段。
+
+`Query.books` 先检查页大小，再构造列表。每个 `FieldValue::owned_any` 都把一本 `Book` 传给 `title` 解析函数。用 `ctx.parent_value.try_downcast_ref::<Book>()?` 取得它的引用。
 
 ```rust
 # extern crate graphql_turbo;
@@ -29,6 +31,9 @@ let query = Object::new("Query").field(
     Field::new("books", TypeRef::named_nn_list_nn("Book"), |ctx| {
         FieldFuture::new(async move {
             let first = ctx.args.try_get("first")?.i64()?;
+            if !(0..=100).contains(&first) {
+                return Err(graphql_turbo::Error::new("Expected first between 0 and 100"));
+            }
             let books = (1..=first).map(|n| Book { title: format!("Volume {n}") });
             Ok(Some(FieldValue::list(books.map(FieldValue::owned_any))))
         })
@@ -42,6 +47,8 @@ let schema = Schema::build("Query", None, None)
     .finish()
     .unwrap();
 
+# let invalid = schema.execute("{ books(first: 101) { title } }").await;
+# assert_eq!(invalid.errors[0].message, "Expected first between 0 and 100");
 let response = schema.execute("{ books(first: 2) { title } }").await;
 assert_eq!(
     response.data,

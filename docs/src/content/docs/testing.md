@@ -2,7 +2,7 @@
 title: Testing
 ---
 
-A schema needs no server to run, so a test can execute requests on it. `value!` writes what the response should have:
+Call `schema.execute` directly to test a resolver without an HTTP server. Here the first request supplies both a variable and request data. The second omits the required `name` argument and fails validation.
 
 ```rust
 # extern crate graphql_turbo;
@@ -34,9 +34,9 @@ assert_eq!(response.errors[0].code, Some(ErrorCode::ValidationFailed));
 # }
 ```
 
-`Response::into_result` turns a response with errors into an `Err`, which is short with `unwrap`.
+For a success case, `response.into_result().unwrap()` fails the test on any GraphQL error. When testing partial results, assert `response.data` and `response.errors` separately.
 
-`Schema::finish` and `Schema::new` return an error if the schema is not a valid one, for example when two types have the same name. No request finds such a mistake later, so one test that builds the schema is worth having.
+Also test schema construction. `SchemaBuilder::finish` and `Schema::new` report errors such as duplicate type names before any request runs.
 
 ## Subscriptions
 

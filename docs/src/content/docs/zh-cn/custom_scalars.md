@@ -2,9 +2,9 @@
 title: 自定义标量
 ---
 
-大多数常用的标量[已经内置](scalars.md)。要定义自己的标量，用宏 `Scalar` 实现 `ScalarType`：`parse` 读取参数，`to_value` 生成响应中的值。
+先检查[内置标量](scalars.md)。如果需要新的表示方式，请在 `ScalarType` 实现上添加 `#[Scalar]`。`parse` 将客户端输入转换为 Rust 值，`to_value` 将 Rust 值转换为 GraphQL 输出。
 
-下面的标量是 64 位整数，对客户端来说是文本：
+`IntegerText` 在 Rust 中存储 `i64`，输入和输出都使用字符串。例如客户端应发送 `"42"`。JSON 数字 `42` 无法通过类型检查。
 
 ```rust
 # extern crate graphql_turbo;

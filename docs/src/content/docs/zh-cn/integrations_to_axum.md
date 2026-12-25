@@ -2,7 +2,7 @@
 title: Axum
 ---
 
-这个 crate 是 `graphql-turbo-axum`。`GraphQL` 是执行一个路由的请求的服务，包括 `POST` 和 `GET`：
+通过 `route_service` 挂载 `graphql_turbo_axum::GraphQL`，即可同时处理 `GET` 和 `POST` 请求。若要保留 `GET` 给 GraphiQL 编辑器，请使用[快速开始](quickstart.md)中的 `post_service`。
 
 ```rust
 # extern crate graphql_turbo_axum;

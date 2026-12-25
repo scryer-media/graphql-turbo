@@ -2,7 +2,7 @@
 title: Apollo Federation
 ---
 
-Apollo Federation makes one schema, the supergraph, of the schemas of several servers, the subgraphs. A router in front of them sends each part of a query to the server that has it. The [documentation of Apollo](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/federation) explains it. This page is about writing a subgraph.
+[Apollo Federation](https://www.apollographql.com/docs/graphos/schema-design/federated-schemas/federation) composes multiple schemas (subgraphs) into one schema (the supergraph). Clients send one operation to a router. The router plans the work across subgraphs and combines their results. This chapter shows how to implement a subgraph.
 
 ## Enabling federation support
 
@@ -440,7 +440,7 @@ impl Query {
 }
 ```
 
-For a query such as `order { product { shippingEstimate } }`, the router calls `find_product_by_id` with these values, as it does for every field with `@requires`. So the code of one entity does not have to care where in a query it is.
+For `order { product { shippingEstimate } }`, the router needs more than the product ID. It fetches `size` and `weightInPounds` from the subgraph that provides them, then passes them with the key to the product entity resolver through `_entities`. The order resolver only needs to identify the product. The client receives the requested estimate without having to select the two inputs.
 
 ## `@tag`
 

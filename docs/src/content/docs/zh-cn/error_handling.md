@@ -2,15 +2,27 @@
 title: 错误处理
 ---
 
-可能失败的 Resolver 返回 `Result`。本库的 `Result` 是 `std::result::Result<T, E>`，如果没有指定 `E`，它就是 `graphql_turbo::Error`。
+解析函数可能失败时，返回 `Result<T>`。它是 `std::result::Result<T, graphql_turbo::Error>` 的简写。也可以用 `Result<T, E>` 指定自己的错误类型。
 
-任何实现了 `Display`，并且是 `Send`、`Sync` 和 `'static` 的错误，`?` 都会把它变成消息相同的 `Error`。失败的字段如果可以为空，就是 `null`，否则它所在的对象为 `null`。
+`?` 将满足 `Display + Send + Sync + 'static` 的错误转换为消息相同的 `Error`。如果原始错误包含内部信息，请改用可以公开的消息。
+
+解析失败时，GraphQL 会记录错误路径，并把路径上最近的可空值替换为 `null`。如果沿途所有字段都不可为空，整个 `data` 就会变成 `null`。
+
+<figure class="diagram">
+<figcaption>当 user.name 失败且 user 可为空时</figcaption>
+<div class="pair">
+<div><b>name: String</b>仅该字段变为空值。<br><samp>{"user":{"name":null}}</samp></div>
+<div><b>name: String!</b>错误向上传播到 user。<br><samp>{"user":null}</samp></div>
+</div>
+</figure>
+
+图中只展示 `data`。两种情况下，`errors[0].path` 都是 `["user", "name"]`。[列表和列表项](typesystem.md)也遵循这一规则。
 
 下面的 Resolver 为错误加上错误码。更多内容见[错误扩展](error_extensions.md)。
 
 ```rust
 # extern crate graphql_turbo;
-# use std::num::ParseIntError;
+use std::num::ParseIntError;
 use graphql_turbo::*;
 
 struct Query;
@@ -22,7 +34,29 @@ impl Query {
             .parse()
             .map_err(|err: ParseIntError| err.extend_with(|_, e| e.set("code", 400)))?)
     }
+#     fn user(&self) -> Option<User> { Some(User) }
 }
+# struct User;
+# #[Object]
+# impl User {
+#     fn optional(&self) -> Result<Option<String>> { Err(Error::new("Unavailable")) }
+#     fn required(&self) -> Result<String> { Err(Error::new("Unavailable")) }
+# }
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# for (query, data) in [
+#     ("{ user { name: optional } }", value!({"user": {"name": null}})),
+#     ("{ user { name: required } }", value!({"user": null})),
+# ] {
+#     let response = schema.execute(query).await;
+#     assert_eq!(response.data, data);
+#     assert_eq!(response.errors.len(), 1);
+#     assert_eq!(response.errors[0].path(), &[
+#         PathSegment::Field("user".into()), PathSegment::Field("name".into()),
+#     ]);
+# }
+# }
 ```
 
 ## 订阅中的错误

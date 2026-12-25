@@ -2,14 +2,12 @@
 title: Migrating from async-graphql
 ---
 
-This chapter is for an application that runs on async-graphql 7.x or a release candidate of 8.0.0, with axum or actix-web, and moves to graphql-turbo 8.0.0.
+Use this guide to move an axum or actix-web application from async-graphql 7.x or an 8.0.0 release candidate to graphql-turbo 8.0.0. Most resolver signatures stay the same. Check both the Rust build and the behavior clients observe.
 
-Most of a schema stays as it is: the macros, their attributes, resolvers, `Context` and guards. The sections are in the order in which you meet them:
-
-1. [Dependencies](#before-you-start) and [features](#cargo-features), as almost everything is off by default.
-2. [Compile errors](#compile-errors): a table from what the compiler says to the section about it. The sections after it go from the code that builds the schema to scalars, errors, validators and resolvers.
-3. [Changes that compile](#changes-that-compile). Read this part in any case. `Int` has 32 bits, some documents are refused, and clients get other HTTP statuses.
-4. [Integrations](#integrations), [the parser](#the-parser) and [what is gone](#what-is-gone).
+1. Update [dependencies](#before-you-start) and select [Cargo features](#cargo-features).
+2. Match compiler diagnostics to the [compile errors table](#compile-errors). Follow the links for changes to schema construction, scalars, errors, validators and resolvers.
+3. Test [changes that compile](#changes-that-compile) even if the build passed. Check integer ranges, document validation and HTTP status handling.
+4. Review [integrations](#integrations), [parser changes](#the-parser) and [removed APIs](#what-is-gone). Finish with the [checklist](#checklist).
 
 ## Before you start
 

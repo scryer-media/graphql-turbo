@@ -2,15 +2,14 @@
 title: Subscription
 ---
 
-The fields of a subscription return a [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html), or a `Result` of one. Each item of the stream is an event, and the client gets a response for it. The arguments usually say which events it wants.
+A subscription resolver returns a [`Stream`](https://docs.rs/futures-core/0.3/futures_core/stream/trait.Stream.html) or a `Result` containing a stream. Each item triggers a response for the client’s selection. Use the arguments to choose which events to produce.
 
-This one counts up every second, by `step`:
+The first tick is immediate. Each tick adds `step` to the counter, saturating at the limits of `i32`. Subsequent ticks are one second apart.
 
 ```rust
 # extern crate graphql_turbo;
-# use std::time::Duration;
-# use graphql_turbo::futures_util::stream::Stream;
-# use graphql_turbo::futures_util::StreamExt;
+use std::time::Duration;
+use graphql_turbo::futures_util::{Stream, StreamExt};
 # extern crate tokio_stream;
 # extern crate tokio;
 use graphql_turbo::*;
@@ -20,10 +19,10 @@ struct Subscription;
 #[Subscription]
 impl Subscription {
     async fn integers(&self, #[graphql(default = 1)] step: i32) -> impl Stream<Item = i32> {
-        let mut value = 0;
+        let mut value = 0_i32;
         tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(Duration::from_secs(1)))
             .map(move |_| {
-                value += step;
+                value = value.saturating_add(step);
                 value
             })
     }
@@ -32,7 +31,7 @@ impl Subscription {
 
 ## Errors
 
-An item of the stream that is an `Err` ends the subscription, as the [specification](https://spec.graphql.org/September2025/#sec-Source-Stream) has it: the client gets a response with the error, and nothing after it. An error in a field of an event is an error of that event only, and the events after it are sent.
+A source stream that yields `Err` sends one error response and ends the [event stream](https://spec.graphql.org/September2025/#sec-Source-Stream). If a field fails while resolving an event, only that response contains the error. The next event can still arrive.
 
 For a failure that should not end the subscription, return a type that has it as a value, such as a union:
 

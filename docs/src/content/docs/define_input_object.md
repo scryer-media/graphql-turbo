@@ -2,7 +2,7 @@
 title: InputObject
 ---
 
-An input object is an argument with fields of its own. It looks like a [SimpleObject](define_simple_object.md), but the one is only for input and the other only for output. A type can [be both](define_simple_object.md#used-for-both-input-and-output).
+Derive `InputObject` to group related arguments. For example, `coordinate` below contains both latitude and longitude, while `radius` stays a separate argument. Use [SimpleObject](define_simple_object.md) for output. A single Rust struct can also [serve both roles](define_simple_object.md#used-for-both-input-and-output).
 
 A comment is the description of a field, and `#[graphql(name = "…")]` sets its name.
 

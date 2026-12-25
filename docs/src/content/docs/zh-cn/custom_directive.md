@@ -2,11 +2,11 @@
 title: 自定义指令
 ---
 
-指令分为可执行指令和类型系统指令。客户端在查询中写前者，以改变字段的结果，例如 `@include` 和 `@skip`。后者写在模式中，说明关于类型或字段的某些内容，例如 `@deprecated`。两种都可以自己添加。
+根据指令出现的位置选择类型。可执行指令写在操作中，能影响字段解析，例如 `@include` 和 `@skip`。类型系统指令写在模式中，用于描述定义，例如 `@deprecated`。
 
 ## 可执行指令
 
-实现 `CustomDirective`：它的 `resolve_field` 代替 Resolver 运行，并以 future 的形式得到 Resolver。宏 `Directive` 由函数生成指令：函数的参数就是指令的参数，它返回的就是 `CustomDirective`。
+给函数添加 `#[Directive]`，用函数参数定义指令的参数。该函数返回实现 `CustomDirective` 的类型。它的 `resolve_field` 方法接收表示后续解析逻辑的 future，并决定是否等待它。
 
 唯一的位置是 `Field`。
 

@@ -2,13 +2,13 @@
 title: Interface
 ---
 
-An interface is a set of fields that several objects have. In Rust it is an enum with a variant for each of these objects, and a list of the fields.
+Use an interface to let clients select shared fields directly. For example, `Circle` and `Square` both expose `area`. If clients must select fields by concrete type, consider a [union](define_union.md).
 
-A field of the interface calls the method of the object with the same name, so its arguments and its type have to be the same as there. `From` is implemented for each object, so `into()` makes the interface of it.
+Derive `Interface` on an enum with one variant for each implementing object. Declare the shared fields on the enum. Each field calls a method on the concrete object, so the arguments and return type must match. Convert an object to the enum with `.into()`.
 
-A `SimpleObject` has no methods for its fields. With `#[graphql(getters)]` it gets them.
+For a `SimpleObject`, add `#[graphql(getters)]` to generate the methods that the interface calls.
 
-`name` is the name of the method, and the field has that name in camelCase. For another name of the field, give both: `name` is then the name in the schema as you write it, and `method` that of the method.
+By default, `name` identifies the Rust method and the macro converts it to camelCase for GraphQL. To override the field name, set `method` to the Rust method and `name` to the exact GraphQL spelling.
 
 ```rust
 # extern crate graphql_turbo;

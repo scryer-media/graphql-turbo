@@ -2,7 +2,7 @@
 title: Actix-web
 ---
 
-这个 crate 是 `graphql-turbo-actix-web`。`GraphQL` 是执行一个路由的请求的处理函数：
+将 `graphql_turbo_actix_web::GraphQL` 注册为资源的处理函数。它持有可克隆的模式。下面的示例在 `/` 提供 GraphQL 服务。
 
 ```rust
 # extern crate graphql_turbo_actix_web;
@@ -18,7 +18,7 @@ use graphql_turbo_actix_web::GraphQL;
 let app = App::new().service(web::resource("/").to(GraphQL::new(schema)));
 ```
 
-你自己的处理函数可以做更多。请把模式作为 `web::Data` 交给 `App`：
+如需自定义处理函数，将模式作为 `web::Data` 注册到 `App`，以便在处理函数中提取。
 
 ```rust
 # extern crate graphql_turbo_actix_web;

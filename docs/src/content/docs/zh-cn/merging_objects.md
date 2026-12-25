@@ -2,7 +2,7 @@
 title: 合并对象
 ---
 
-一个 `#[Object]` 是一个 `impl` 块。为同一类型写第二个不能通过编译：
+要把查询根对象拆到多个模块，请为每个模块定义独立的对象，再用 `MergedObject` 合并。为 `Query` 的两个 `impl` 块同时添加 `#[Object]` 会产生冲突。第一个示例演示这种编译错误。
 
 ```rust,compile_fail
 # extern crate graphql_turbo;
@@ -27,7 +27,7 @@ impl Query {
 }
 ```
 
-要把 Resolver 分散到多个模块，请为每个部分写一个对象，然后用 `#[derive(MergedObject)]` 合并。模式中只有一个类型，它有所有部分的字段。
+下面的写法将 `UserQuery` 和 `MovieQuery` 分开定义。GraphQL 客户端仍然可以直接在 `Query` 上选择 `users` 和 `movies`。
 
 ```rust
 # extern crate graphql_turbo;

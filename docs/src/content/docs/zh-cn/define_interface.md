@@ -2,13 +2,13 @@
 title: 接口 (Interface)
 ---
 
-接口是多个对象共有的一组字段。在 Rust 中它是一个枚举，每个这样的对象对应一个成员，另外还有字段的列表。
+用接口让客户端直接选择共有字段。例如 `Circle` 和 `Square` 都提供 `area`。如果需要客户端按具体类型选择字段，可以使用[联合](define_union.md)。
 
-接口的字段调用对象中同名的方法，所以参数和类型必须与那里相同。每个对象都实现了 `From`，因此 `into()` 把对象变成接口。
+给枚举派生 `Interface`，每个实现接口的对象对应一个变体。在枚举上声明共有字段。每个字段都调用具体对象的方法，因此参数和返回类型需要匹配。用 `.into()` 将对象转换为接口枚举。
 
-`SimpleObject` 的字段没有方法。加上 `#[graphql(getters)]` 后就有了。
+对于 `SimpleObject`，添加 `#[graphql(getters)]` 来生成接口调用的方法。
 
-`name` 是方法的名称，字段的名称是它的驼峰形式。要给字段另取名称，请同时指定两者：这时 `name` 就是模式中的名称，不作改变，`method` 是方法的名称。
+默认情况下，`name` 指定 Rust 方法名，宏将它转换为驼峰形式的 GraphQL 字段名。要自定义名称，请用 `method` 指定 Rust 方法，用 `name` 指定最终的 GraphQL 字段名。
 
 ```rust
 # extern crate graphql_turbo;

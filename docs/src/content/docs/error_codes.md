@@ -2,7 +2,7 @@
 title: Error codes
 ---
 
-An error that the library makes has a `code` in its `extensions`. It stays the same when the words of the `message` change, so let a client decide by the code.
+On the wire, read `errors[].extensions.code`. In Rust, match the `ErrorCode` variant. Both let you handle library errors without parsing a message that can change.
 
 ```rust
 # extern crate graphql_turbo;

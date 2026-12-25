@@ -2,7 +2,7 @@
 title: DataLoader
 ---
 
-对列表的查询可能使服务端为每一项各询问一次数据库，而且经常是重复的内容。`DataLoader` 把它们收集起来，只询问一次。它需要特性 `dataloader`。
+`DataLoader` 按键合并并发查询。启用 `dataloader` 特性来使用加载器。下面的 `TokioSpawner` 和 `TokioTimer` 还需要启用 `tokio` 特性。
 
 ## 问题
 
@@ -45,7 +45,7 @@ impl User {
 }
 ```
 
-对于一百个待办事项，这意味着在第一次查询之后还有一百次查询，即使它们都属于同一个用户：
+取 100 条待办事项时，先查一次列表，再查 100 次用户名。这就是 **N+1 问题**。即使两条待办事项的用户 ID 相同，也会重复查询。
 
 ```sql
 SELECT id, title, user_id FROM todos
@@ -133,18 +133,28 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 `DataLoader::new` 还接受创建任务的对象和定时器。特性 `tokio` 提供 `TokioSpawner` 和 `TokioTimer`，`TokioSpawner::current` 必须在运行时中调用。对于其他运行时，请实现 `runtime::Spawn` 和 `runtime::Timer`。
 
-现在无论列表多长，都只有两次查询：
+当所有用户名查询都能合并为一个批次时，数据库只会收到两条查询。
 
 ```sql
 SELECT id, title, user_id FROM todos
 SELECT id, name FROM users WHERE id = ANY('{1,2}')
 ```
 
+例如，数据库中没有用户 2 时，`in_order` 会为缺失的行保留位置。加载器把用户 1 的结果交给两个等待它的调用方。
+
+| 阶段 | 值 |
+| --- | --- |
+| 三次调用 `load_one` | `1`, `2`, `1` |
+| 批次中的不同键 | `[1, 2]` |
+| 数据库返回的行 | `[(1, "user 1")]` |
+| `in_order` | `[Some("user 1"), None]` |
+| 按调用顺序列出的结果 | `Some("user 1")`, `None`, `Some("user 1")` |
+
 ## 何时加载
 
-执行器在等待之前会调用所有已有字段的 Resolver，然后立即加载它们请求的键：查询的每一层是一个批次，并且不需要等待时间。同一个批量请求中的各个请求也共享批次。
+默认情况下，执行器在轮询就绪的解析函数时收集键。请求让出执行权时，加载器立即发送已收集的键，无需等待计时器。一个 HTTP 批量请求中的多个操作可以共享同一加载器和批次。
 
-如果 Resolver 在询问加载器之前等待了其他内容，它就赶不上这个批次。它的键会与同一时刻继续执行的所有 Resolver 的键一起进入下一个批次，并在请求再次等待时立即加载。如果需要收集这样的键，或者多个请求的键，可以设置延迟。每个批次会在得到第一个键之后等待这段时间：
+如果解析函数先等待其他 I/O，就可能错过当前批次。设置延迟可以跨多次轮询或多个请求收集键。计时从第一个键开始，达到 `max_batch_size` 会提前发送该批次。
 
 ```rust
 # extern crate graphql_turbo;
@@ -169,7 +179,7 @@ let loader = DataLoader::new(UserNames, TokioSpawner::current(), TokioTimer::def
 
 一个批次最多有 1,000 个键，可以用 `max_batch_size` 修改。
 
-Resolver 不能阻塞线程来等待加载器（例如在其中调用 `block_on`）：这样请求的轮询永远不会结束，也就不会加载任何内容。设置延迟并使用多线程运行时，仍然可以这样做。
+请用 `.await` 等待加载结果。使用 `block_on` 阻塞执行器线程可能使请求无法让出执行权，导致加载器一直等待。
 
 在请求之外（例如单独的任务中）请求的内容，如果没有设置延迟，则等待一毫秒；使用 `without_delay()` 后不等待。
 

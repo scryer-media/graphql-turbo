@@ -2,13 +2,19 @@
 title: 默认值
 ---
 
-参数或输入对象的字段可以有默认值。它写在模式中，在客户端省略该值时使用。有三种写法，对象、接口和输入对象的字段都相同：
+默认值会出现在模式中。客户端省略参数或输入字段时，服务端使用默认值。对象和接口的参数以及输入对象的字段都支持以下三种写法。
 
 - `default` 是类型的 `Default`。
 - `default = 10` 是这个值。
 - `default_with = "my_default()"` 是该表达式返回的值。
 
-`null` 不算省略：如果类型不是 `Option`，它就是错误。
+显式传入 `null` 不会触发默认值。若参数可为空，解析函数收到 `None`。下面的 `test2` 参数不可为空，因此传入 `null` 会报错。
+
+| 选择 | 结果 |
+| --- | --- |
+| `test2` | `10` |
+| `test2(value: 0)` | `0` |
+| `test2(value: null)` | 校验错误 |
 
 ## 对象的字段
 
@@ -25,14 +31,22 @@ fn my_default() -> i32 {
 #[Object]
 impl Query {
     // 0
-    async fn test1(&self, #[graphql(default)] value: i32) -> i32 { todo!() }
+    async fn test1(&self, #[graphql(default)] value: i32) -> i32 { value }
 
     // 10
-    async fn test2(&self, #[graphql(default = 10)] value: i32) -> i32 { todo!() }
-    
+    async fn test2(&self, #[graphql(default = 10)] value: i32) -> i32 { value }
+
     // 30
-    async fn test3(&self, #[graphql(default_with = "my_default()")] value: i32) -> i32 { todo!() }
+    async fn test3(&self, #[graphql(default_with = "my_default()")] value: i32) -> i32 { value }
 }
+
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+# let result = schema.execute("{ test1 test2 test3 zero: test2(value: 0) }").await;
+# assert_eq!(result.data, value!({"test1": 0, "test2": 10, "test3": 30, "zero": 0}));
+# assert!(schema.execute("{ test2(value: null) }").await.is_err());
+# }
 ```
 
 ## 接口的字段

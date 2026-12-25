@@ -2,7 +2,7 @@
 title: Axum
 ---
 
-The crate is `graphql-turbo-axum`. `GraphQL` is a service that executes the requests of a route, `POST` and `GET`:
+Mount `graphql_turbo_axum::GraphQL` with `route_service` to serve GraphQL over both `GET` and `POST`. To reserve `GET` for the GraphiQL editor, use `post_service` as in the [quickstart](quickstart.md).
 
 ```rust
 # extern crate graphql_turbo_axum;

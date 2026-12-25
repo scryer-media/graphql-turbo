@@ -2,7 +2,7 @@
 title: WebSocket
 ---
 
-[订阅](subscription.md)通过 WebSocket 传输，查询和变更也可以。这需要 [axum](integrations_to_axum.md#订阅) 或 [actix-web](integrations_to_actix_web.md#订阅) 的特性 `ws`。
+WebSocket 可以传输[订阅](subscription.md)、查询和变更。请在 [axum 集成](integrations_to_axum.md#订阅)或 [actix-web 集成](integrations_to_actix_web.md#订阅)上启用 `ws` 特性。
 
 ## 协议
 
@@ -15,7 +15,20 @@ title: WebSocket
 
 ## 连接的过程
 
-客户端首先发送 `connection_init`，其中的内容由它决定。`on_connection_init` 得到这些内容，它返回的就是连接的数据，Resolver 用 `Context::data` 取得。如果它返回错误，连接就会关闭。会过期的令牌不会再次检查：请在它过期时结束 Resolver 的流。
+<figure class="diagram">
+<figcaption>graphql-transport-ws 上的一次有限订阅</figcaption>
+<div class="endpoints"><span>客户端</span> <span>服务端</span></div>
+<div class="wire"><span>客户端 · connection_init</span></div>
+<div class="wire back"><span>服务端 · connection_ack</span></div>
+<div class="wire"><span>客户端 · subscribe (id 1)</span></div>
+<div class="wire back"><span>服务端 · next (id 1)</span></div>
+<div class="wire back"><span>服务端 · next (id 1)</span></div>
+<div class="wire back"><span>服务端 · complete (id 1)</span></div>
+</figure>
+
+收到 `connection_ack` 后再订阅。服务端用一条 `next` 消息发送每个结果。流结束时，`complete` 只结束这个操作。同一连接可以承载其他操作，每个操作使用不同的 ID。客户端也可以发送 `complete` 提前停止操作。
+
+`on_connection_init` 接收客户端的初始化数据。解析函数通过 `Context::data` 读取回调返回的连接数据。初始化失败时连接结束。若令牌在订阅期间到期，应用需要自行处理过期逻辑。
 
 `graphql-transport-ws` 的客户端发送 `ping` 时会调用 `on_ping`，它返回的是 `pong` 的内容。
 
