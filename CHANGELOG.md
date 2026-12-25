@@ -217,6 +217,9 @@ What a crate that implements the traits of the library itself has to change:
   also dropped in its span. A crate that uses `#[tracing::instrument]` has to
   activate the feature `attributes` of `tracing` itself, unless it uses the default
   features of `tracing`.
+- The features `time`, `uuid` and `jiff` no longer activate the feature `macros` of
+  `time`, `v4` of `uuid` and the time zone database of `jiff`. A crate that uses one of
+  them has to depend on that crate itself.
 - `askama`, `async-trait`, `castaway`, `serde_urlencoded` and `thiserror` are no
   dependencies of the library any more. A few lines of code took their place.
 - The hooks of `Extension` and `CustomDirective` are plain functions that return

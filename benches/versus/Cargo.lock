@@ -452,7 +452,7 @@ dependencies = [
  "mime",
  "pin-project-lite",
  "rustc-hash",
- "serde",
+ "serde_core",
  "serde_json",
  "tokio",
 ]
