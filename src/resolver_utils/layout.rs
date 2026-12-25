@@ -20,9 +20,8 @@ use crate::{
     error::InputErrorParts,
     hash::IndexMap,
     registry::{
-        DefaultValue, EnumDesc, EnumValues, FieldDesc, FieldExtra, InputFields, InputObjectDesc,
-        InputValueDesc, InputValueExtra, ObjectDesc, ObjectFields, Text, TypeDesc, TypeRef,
-        TypeRefKind,
+        DefaultValue, EnumDesc, EnumValues, FieldExtra, InputFields, InputMore, InputObjectDesc,
+        InputValueExtra, ObjectDesc, ObjectFields, Text, TypeDesc, TypeRef, TypeRefKind,
     },
     resolver_utils::{ObjectName, ObjectTable, View, r#enum::find_name, output::Kind},
 };
@@ -76,14 +75,17 @@ pub struct HeldField {
     extra: Option<&'static FieldExtra>,
 }
 
-/// A struct in a constant, of which only the places of its fields are of interest.
-#[doc(hidden)]
-#[derive(Clone, Copy)]
-pub struct Place {
-    /// Where the struct starts.
-    pub start: *const u8,
-    /// How it is aligned.
-    pub align: usize,
+/// How far from `start` the place `at` is. It is an error of the compiler if a value
+/// that is aligned to `of` could not be there, in a struct that is aligned to `align`.
+///
+/// # Safety
+///
+/// `at` is in the allocation that `start` is the start of.
+const unsafe fn offset_of(start: *const u8, align: usize, at: *const u8, of: usize) -> usize {
+    // SAFETY: both are in one allocation, and in this order.
+    let offset = unsafe { at.offset_from_unsigned(start) };
+    assert!(of <= align && offset % of == 0);
+    offset
 }
 
 /// The field at `at` of a struct: its type and its place are what they are there.
@@ -95,21 +97,23 @@ pub struct Place {
 ///
 /// # Safety
 ///
-/// `at` is in what `object` is the place of.
+/// `start` is where the struct starts, and `at` is in it. `align` is how the struct is
+/// aligned.
 #[doc(hidden)]
 pub const unsafe fn held_field<T: OutputType>(
     name: &'static str,
     description: &'static str,
-    object: Place,
+    start: *const u8,
+    align: usize,
     at: *const T,
 ) -> HeldField {
-    // SAFETY: both are in one allocation, and in this order.
-    let offset = unsafe { at.cast::<u8>().offset_from_unsigned(object.start) };
-    assert!(align_of::<T>() <= object.align && offset % align_of::<T>() == 0);
+    // SAFETY: as the caller says.
+    let offset = unsafe { offset_of(start, align, at.cast(), align_of::<T>()) };
     HeldField {
         name,
         description,
-        look: Look::by(way_of::<T>()),
+        // In a block of its own it is made once for each type, not for each field.
+        look: const { Look::by(way_of::<T>()) },
         offset,
         extra: None,
     }
@@ -124,12 +128,10 @@ impl HeldField {
         }
     }
 
-    pub(crate) fn describe(&self) -> (FieldDesc, AnyType) {
-        let desc = FieldDesc {
-            extra: self.extra,
-            ..crate::registry::field(self.name, self.description, TypeRef::UNSET)
-        };
-        (desc, AnyType::Shown(self.look.way))
+    /// Its name and its description, its type, and what most fields do not have.
+    pub(crate) fn describe(&self) -> ([&'static str; 2], AnyType, Option<&'static FieldExtra>) {
+        let ty = AnyType::Shown(self.look.way);
+        ([self.name, self.description], ty, self.extra)
     }
 }
 
@@ -471,9 +473,34 @@ unsafe fn view_at<'a>(at: *const u8, look: &'static Look) -> View<'a> {
             table: &table.get().table,
             of: PhantomData,
         }),
+        // SAFETY: as above, and `step` is for the type that `look` is of.
+        Way::Nullable(step, inner) => unsafe { view_nullable(step(at), inner) },
         // SAFETY: as above.
         way => unsafe { view_through(at, way) },
     }
+}
+
+/// The view of what is in an `Option`, where `at` is that or null.
+///
+/// # Safety
+///
+/// `inner` is that of the type of the value at `at`, which is there for `'a` if `at`
+/// is not null.
+#[inline(never)]
+unsafe fn view_nullable<'a>(at: *const u8, inner: &'static Way) -> View<'a> {
+    if at.is_null() {
+        return View::null();
+    }
+    if let Way::Coded(view) | Way::Code(view, _) = inner {
+        // SAFETY: as above.
+        let mut view = unsafe { view(at) };
+        view.nullable = true;
+        return view;
+    }
+    // SAFETY: as above.
+    let mut view = unsafe { view_through(at, inner) };
+    view.nullable = true;
+    view
 }
 
 /// # Safety
@@ -485,7 +512,7 @@ unsafe fn view_through<'a>(mut at: *const u8, mut way: &'static Way) -> View<'a>
     // SAFETY: `at` is where a value of the type of `way` is. Each step gets the
     // address of what is in that value, and goes on with the way of it. All of it is
     // there for as long as the value is.
-    let view = loop {
+    let mut view = loop {
         way = match way {
             Way::Unknown => break View::null(),
             Way::Coded(view) | Way::Code(view, _) => break unsafe { view(at) },
@@ -523,7 +550,8 @@ unsafe fn view_through<'a>(mut at: *const u8, mut way: &'static Way) -> View<'a>
             }
         };
     };
-    if nullable { view.nullable() } else { view }
+    view.nullable |= nullable;
+    view
 }
 
 /// The items of a list that are next to each other, without their type.
@@ -693,16 +721,16 @@ pub struct ReadField {
 pub const unsafe fn read_field<T: InputType>(
     name: &'static str,
     description: &'static str,
-    object: Place,
+    start: *const u8,
+    align: usize,
     at: *mut T,
 ) -> ReadField {
-    // SAFETY: as in `held_field`.
-    let offset = unsafe { at.cast::<u8>().offset_from_unsigned(object.start) };
-    assert!(align_of::<T>() <= object.align && offset % align_of::<T>() == 0);
+    // SAFETY: as the caller says.
+    let offset = unsafe { offset_of(start, align, at.cast(), align_of::<T>()) };
     ReadField {
         name,
         description,
-        ops: ops_of::<T>(),
+        ops: const { ops_of::<T>() },
         offset,
         options: ReadOptions::NONE,
     }
@@ -714,10 +742,13 @@ pub const unsafe fn read_field<T: InputType>(
 ///
 /// As for [`read_field`].
 #[doc(hidden)]
-pub const unsafe fn skipped_field<T: Default>(object: Place, at: *mut T) -> ReadField {
-    // SAFETY: as in `held_field`.
-    let offset = unsafe { at.cast::<u8>().offset_from_unsigned(object.start) };
-    assert!(align_of::<T>() <= object.align && offset % align_of::<T>() == 0);
+pub const unsafe fn skipped_field<T: Default>(
+    start: *const u8,
+    align: usize,
+    at: *mut T,
+) -> ReadField {
+    // SAFETY: as the caller says.
+    let offset = unsafe { offset_of(start, align, at.cast(), align_of::<T>()) };
     ReadField {
         name: "",
         description: "",
@@ -742,17 +773,21 @@ impl ReadField {
         }
     }
 
-    /// Nothing if the schema does not have it.
-    pub(crate) fn describe(&self) -> Option<(InputValueDesc, AnyType)> {
-        let options = &self.options;
-        (options.role != Role::Skipped).then(|| {
-            let desc = InputValueDesc {
-                default_value: options.default_value,
-                extra: options.extra,
-                ..crate::registry::input_value(self.name, self.description, TypeRef::UNSET)
-            };
-            (desc, AnyType::Read(self.ops))
-        })
+    /// Its name and its description, its type, and what most fields do not have.
+    /// `None` if it is not in the schema.
+    pub(crate) fn describe(&self) -> Option<([&'static str; 2], AnyType, InputMore)> {
+        let ReadOptions {
+            role,
+            default_value,
+            extra,
+            ..
+        } = self.options;
+        let more = InputMore {
+            default_value,
+            extra,
+        };
+        let texts = [self.name, self.description];
+        (role != Role::Skipped).then_some((texts, AnyType::Read(self.ops), more))
     }
 }
 
@@ -848,6 +883,8 @@ enum How {
         ty: TypeRef,
         name: ObjectName,
         fields: &'static [ReadField],
+        /// Whether one of the fields is flattened.
+        flattened: bool,
     },
     Enum {
         ty: TypeRef,
@@ -935,6 +972,9 @@ const fn made_of<T: Default>() -> ReadOps {
     })
 }
 
+/// # Safety
+///
+/// There is nothing to it: it reads nothing.
 unsafe fn nothing_at(_: *const u8) -> crate::Result<Value> {
     Ok(Value::Null)
 }
@@ -1144,6 +1184,7 @@ impl<S: Send + Sync, const N: usize> ReadTable<S, N> {
                 ty: TypeRef::new(&this.ty),
                 name: ObjectName::Qualified(qualified),
                 fields: &this.fields,
+                flattened: any_flattened(&fields),
             }),
             ty: TypeDesc::input_object_with(
                 rust_typename,
@@ -1337,15 +1378,30 @@ pub fn refusal<T: InputType>(error: InputValueError<T>) -> Option<Refusal> {
     })
 }
 
+const fn any_flattened(fields: &[ReadField]) -> bool {
+    let mut index = 0;
+    while index < fields.len() {
+        if matches!(fields[index].options.role, Role::Flattened) {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
 /// Reads an input object.
 #[doc(hidden)]
 pub fn read_object<S: ReadFields + InputType>(
     value: &mut Option<Value>,
 ) -> Result<S, Box<InputErrorParts>> {
     let mut object = MaybeUninit::<S>::uninit();
-    let fields = const { S::FIELDS.entries() };
+    let (fields, flattened) = const {
+        let fields = S::FIELDS.entries();
+        (fields, any_flattened(fields))
+    };
+    let start = object.as_mut_ptr().cast();
     // SAFETY: `S::FIELDS` is right about `S`, and there is room for one.
-    match unsafe { read_all(value, fields, &S::type_name, object.as_mut_ptr().cast()) } {
+    match unsafe { read_all(value, fields, flattened, &S::type_name, start) } {
         // SAFETY: there was no error, so every field is there.
         None => Ok(unsafe { object.assume_init() }),
         Some(error) => Err(error),
@@ -1379,6 +1435,7 @@ impl Drop for Filled {
 unsafe fn read_all(
     value: &mut Option<Value>,
     fields: &'static [ReadField],
+    flattened: bool,
     type_name: &dyn Fn() -> Cow<'static, str>,
     object: *mut u8,
 ) -> Option<Box<InputErrorParts>> {
@@ -1386,11 +1443,6 @@ unsafe fn read_all(
         Value::Object(values) => values,
         value => return Some(InputErrorParts::expected(type_name(), value)),
     };
-    // A flattened field reads the whole object, so the others leave their values in
-    // it.
-    let keep = fields
-        .iter()
-        .any(|field| field.options.role == Role::Flattened);
     let mut filled = Filled {
         object,
         fields: &[],
@@ -1400,7 +1452,9 @@ unsafe fn read_all(
             name, ops, options, ..
         } = field;
         let mut value = match options.role {
-            Role::Named if keep => values.get(*name).cloned(),
+            // A flattened field reads the whole object, so the others leave their
+            // values in it.
+            Role::Named if flattened => values.get(*name).cloned(),
             Role::Named => values.swap_remove(*name),
             Role::Flattened => Some(Value::Object(values.clone())),
             Role::Skipped => None,
@@ -1471,47 +1525,51 @@ impl Room {
     }
 
     /// Makes room for one more, and more than that if there are to be `all` of them.
-    /// Nothing if there cannot be.
-    fn grow(&mut self, all: usize) -> Option<*mut u8> {
-        if self.len == self.room {
-            let room = self
-                .room
-                .saturating_mul(2)
-                .max(4)
-                .min(all)
-                .max(self.len + 1);
-            let (old, new) = (self.layout(self.room)?, self.layout(room)?);
-            if new.size() > 0 {
-                // SAFETY: neither has the size 0, and the memory there is, if there is
-                // any, was allocated here with the layout `old`.
-                let start = unsafe {
-                    if old.size() == 0 {
-                        alloc::alloc(new)
-                    } else {
-                        alloc::realloc(self.start, old, new.size())
-                    }
-                };
-                if start.is_null() {
-                    alloc::handle_alloc_error(new);
+    /// `false` if there cannot be.
+    #[inline(never)]
+    fn grow(&mut self, all: usize) -> bool {
+        let room = self
+            .room
+            .saturating_mul(2)
+            .max(4)
+            .min(all)
+            .max(self.len + 1);
+        let (Some(old), Some(new)) = (self.layout(self.room), self.layout(room)) else {
+            return false;
+        };
+        if new.size() > 0 {
+            // SAFETY: neither has the size 0, and the memory there is, if there is
+            // any, was allocated here with the layout `old`.
+            let start = unsafe {
+                if old.size() == 0 {
+                    alloc::alloc(new)
+                } else {
+                    alloc::realloc(self.start, old, new.size())
                 }
-                self.start = start;
+            };
+            if start.is_null() {
+                alloc::handle_alloc_error(new);
             }
-            self.room = room;
+            self.start = start;
         }
-        // SAFETY: there is room for one more after `len` of them.
-        Some(unsafe { self.start.add(self.len * self.ops.size) })
+        self.room = room;
+        true
     }
 
     /// Reads one more.
+    #[inline]
     fn read(&mut self, all: usize, value: &mut Option<Value>) -> Option<Box<InputErrorParts>> {
-        let Some(at) = self.grow(all) else {
+        if self.len == self.room && !self.grow(all) {
             return Some(InputErrorParts::new(
                 "There are too many items.".to_owned(),
                 None,
             ));
+        }
+        // SAFETY: there is room for one more after the `len` that are there.
+        let error = unsafe {
+            let at = self.start.add(self.len * self.ops.size);
+            read_one(self.ops, at, value)
         };
-        // SAFETY: there is room for it.
-        let error = unsafe { read_one(self.ops, at, value) };
         if error.is_none() {
             self.len += 1;
         }
@@ -1603,11 +1661,16 @@ unsafe fn read_into(
     to: *mut u8,
     value: &mut Option<Value>,
 ) -> Option<Box<InputErrorParts>> {
-    match ops.how {
+    match &ops.how {
         // SAFETY: as above.
         How::Code { read, .. } => unsafe { read(to, value) },
         // SAFETY: as above. The fields are those of the type, as `ReadTable` says.
-        How::Object { fields, name, .. } => unsafe { read_all(value, fields, &|| name.get(), to) },
+        How::Object {
+            fields,
+            flattened,
+            name,
+            ..
+        } => unsafe { read_all(value, fields, *flattened, &|| name.get(), to) },
         How::Enum {
             name,
             names,
@@ -1616,13 +1679,15 @@ unsafe fn read_into(
             ..
         } => {
             let mut index = 0;
-            let error = find_name(value, names, len, &|| name.get(), &mut index);
+            let error = find_name(value, names, *len, &|| name.get(), &mut index);
             if error.is_none() {
                 // SAFETY: there is a value for each name, which can be copied.
                 unsafe {
-                    values
-                        .add(index * ops.size)
-                        .copy_to_nonoverlapping(to, ops.size)
+                    match ops.size {
+                        // As nearly every enum is, and there is no call for it then.
+                        1 => to.write(values.add(index).read()),
+                        size => values.add(index * size).copy_to_nonoverlapping(to, size),
+                    }
                 };
             }
             error
@@ -1639,29 +1704,45 @@ unsafe fn read_into(
             }
             None
         }
-        How::Boxed(inner) => {
-            let mut room = Room::new(inner.get());
-            let error = room.read(1, value);
-            if error.is_none() {
-                // SAFETY: a `Box` is a pointer to a value in memory of the global
-                // allocator with the layout of the value, which is what is in `room`.
-                unsafe { to.cast::<*mut u8>().write(room.into_start()) };
-            }
-            error
-        }
-        How::Shared { inner, make, .. } => {
-            let mut room = Room::new(inner.get());
-            let error = room.read(1, value);
-            if error.is_none() {
-                room.len = 0;
-                // SAFETY: the value is there, and `room` does not drop it any more.
-                unsafe { make(to, room.start) };
-            }
-            error
-        }
         // SAFETY: as above.
-        How::List { inner, make, .. } => unsafe { read_list(ops, inner.get(), make, to, value) },
+        How::Boxed(_) | How::Shared { .. } => unsafe { read_behind(ops, to, value) },
+        // SAFETY: as above.
+        How::List { inner, make, .. } => unsafe { read_list(ops, inner.get(), *make, to, value) },
     }
+}
+
+/// Reads what a `Box` or an `Arc` is of, and nothing for any other type.
+///
+/// # Safety
+///
+/// As for [`read_into`].
+#[inline(never)]
+unsafe fn read_behind(
+    ops: &'static ReadOps,
+    to: *mut u8,
+    value: &mut Option<Value>,
+) -> Option<Box<InputErrorParts>> {
+    let (inner, make) = match ops.how {
+        How::Boxed(inner) => (inner, None),
+        How::Shared { inner, make, .. } => (inner, Some(make)),
+        _ => return Some(InputErrorParts::expected(ops.name(), Value::Null)),
+    };
+    let mut room = Room::new(inner.get());
+    let error = room.read(1, value);
+    if error.is_some() {
+        return error;
+    }
+    match make {
+        // SAFETY: a `Box` is a pointer to a value in memory of the global allocator
+        // with the layout of the value, which is what is in `room`.
+        None => unsafe { to.cast::<*mut u8>().write(room.into_start()) },
+        Some(make) => {
+            room.len = 0;
+            // SAFETY: the value is there, and `room` does not drop it any more.
+            unsafe { make(to, room.start) };
+        }
+    }
+    None
 }
 
 /// Reads a list. A value that is neither a list nor null stands for a list of one.
@@ -1669,6 +1750,7 @@ unsafe fn read_into(
 /// # Safety
 ///
 /// There is room for a `Vec` of values of the type of `inner`, which `make` is for.
+#[inline(never)]
 unsafe fn read_list(
     ops: &'static ReadOps,
     inner: &'static ReadOps,
@@ -1681,12 +1763,16 @@ unsafe fn read_list(
     match value.take().unwrap_or_default() {
         Value::List(values) => {
             let all = values.len();
-            for (index, value) in values.into_iter().enumerate() {
-                if let Some(error) = items.read(all, &mut Some(value)) {
+            let mut values = values.into_iter();
+            // Each is moved once, from the list to where it is read from.
+            let mut value = values.next();
+            while value.is_some() {
+                if let Some(error) = items.read(all, &mut value) {
                     let mut error = wrong(error);
-                    error.push_step(PathSegment::Index(index));
+                    error.push_step(PathSegment::Index(items.len));
                     return Some(error);
                 }
+                value = values.next();
             }
         }
         Value::Null => return Some(InputErrorParts::expected(ops.name(), Value::Null)),
@@ -1863,7 +1949,7 @@ pub fn rejected<S, T>(error: InputValueError<T>) -> Result<S, Box<InputErrorPart
 ///     value: String,
 /// }
 /// static TABLE: HeldTable<Large, 1> =
-///     graphql_turbo::__held_fields!(@table TABLE Small ["", "", "", None] value "value" "" []);
+///     graphql_turbo::__held_fields!(@table TABLE Small ["" "" ""] value "value" "" []);
 /// # fn main() {}
 /// ```
 ///
@@ -1873,7 +1959,18 @@ pub fn rejected<S, T>(error: InputValueError<T>) -> Result<S, Box<InputErrorPart
 ///     value: bool,
 /// }
 /// static TABLE: HeldTable<Small, 1> = graphql_turbo::__held_fields!(
-///     @table TABLE Small ["", std::str::from_utf8_unchecked(b"x"), "", None] value "value" "" []
+///     @table TABLE Small ["" "" "" std::mem::zeroed()] value "value" "" []
+/// );
+/// # fn main() {}
+/// ```
+///
+/// ```compile_fail,E0133
+/// # use graphql_turbo::resolver_utils::HeldTable;
+/// struct Small {
+///     value: bool,
+/// }
+/// static TABLE: HeldTable<Small, 1> = graphql_turbo::__held_fields!(
+///     @made TABLE Small ["" "" ""] (std::mem::zeroed()) value "value" "" []
 /// );
 /// # fn main() {}
 /// ```
@@ -1881,50 +1978,79 @@ pub fn rejected<S, T>(error: InputValueError<T>) -> Result<S, Box<InputErrorPart
 /// Nor is a call of the functions that this is made of:
 ///
 /// ```compile_fail,E0133
-/// use graphql_turbo::resolver_utils::{Place, held_field};
+/// use graphql_turbo::resolver_utils::held_field;
 ///
 /// let (one, two) = (1_u8, 2_u8);
-/// let place = Place { start: &raw const one, align: 1 };
-/// held_field::<bool>("", "", place, (&raw const two).cast());
+/// held_field::<bool>("", "", &raw const one, 1, (&raw const two).cast());
 /// ```
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __held_fields {
     // The entries of the table of the type `$ty`.
     (@entries $ty:ident; $($field:ident $name:literal $description:literal [$($extra:expr)?]),*) => {{
-        let object = $crate::resolver_utils::mem::MaybeUninit::<$ty>::uninit();
-        let object = &raw const object as *const $ty;
+        let __gql_object = $crate::resolver_utils::mem::MaybeUninit::<$ty>::uninit();
+        let __gql_object = &raw const __gql_object as *const $ty;
         // This does not compile if one is no field of the type itself, nor for a union,
         // whose patterns have no `..`.
         // SAFETY: nothing of the object is read, for the pattern takes nothing of it.
-        unsafe { let $ty { $($field: _,)* .. } = *object; }
-        let place = $crate::resolver_utils::Place {
-            start: object as *const _,
-            align: $crate::resolver_utils::mem::align_of::<$ty>(),
-        };
+        unsafe { let $ty { $($field: _,)* .. } = *__gql_object; }
+        let __gql_start = __gql_object as *const _;
+        let __gql_align = $crate::resolver_utils::mem::align_of::<$ty>();
         [$(
             // SAFETY: only the place is taken, and it is in the object.
             unsafe {
                 $crate::resolver_utils::held_field(
                     $name,
                     $description,
-                    place,
-                    &raw const (*object).$field,
+                    __gql_start,
+                    __gql_align,
+                    &raw const (*__gql_object).$field,
                 )
             }$(.with(const { &$extra }))?
         ),*]
     }};
     // The `HeldTable` of that type, which is the static `$this`, with what the schema
     // says of it.
-    (@table $this:ident $ty:ident [$rust_name:expr, $name:expr, $description:expr, $more:expr] $($entries:tt)*) => {{
+    (
+        @table $this:ident $ty:ident
+        [$rust_name:literal $name:literal $description:literal]
+        $($entries:tt)*
+    ) => {
+        $crate::__held_fields!(
+            @made $this $ty [$rust_name $name $description]
+            ($crate::resolver_utils::mem::Option::None) $($entries)*
+        )
+    };
+    // What most types have not is the constant `$more`.
+    (
+        @table $this:ident $ty:ident
+        [$rust_name:literal $name:literal $description:literal $more:expr]
+        $($entries:tt)*
+    ) => {{
+        let __gql_more = $crate::resolver_utils::mem::Option::Some(const { &$more });
+        $crate::__held_fields!(
+            @made $this $ty [$rust_name $name $description] (__gql_more) $($entries)*
+        )
+    }};
+    (
+        @made $this:ident $ty:ident
+        [$rust_name:literal $name:literal $description:literal]
+        ($more:expr) $($entries:tt)*
+    ) => {{
         // What comes from outside is not in the `unsafe` block.
-        let fields = $crate::__held_fields!(@entries $ty; $($entries)*);
-        let (rust_name, name, description, more) = ($rust_name, $name, $description, $more);
-        let this = &$this;
+        let __gql_fields = $crate::__held_fields!(@entries $ty; $($entries)*);
+        let __gql_more = $more;
         // SAFETY: the places are those of fields of an object of this type, and it is
         // this static that the table is for.
         unsafe { $crate::resolver_utils::HeldTable::<$ty, _>::new(
-            this, rust_name, name, description, more, fields,
+            &$this,
+            $crate::resolver_utils::mem::concat!(
+                $crate::resolver_utils::mem::module_path!(), "::", $rust_name
+            ),
+            $name,
+            $description,
+            __gql_more,
+            __gql_fields,
         ) }
     }};
     ($($field:ident $name:literal $description:literal [$($extra:expr)?]),* $(,)?) => {{
@@ -2100,7 +2226,7 @@ macro_rules! __held_fields {
 ///     value: String,
 /// }
 /// static TABLE: ReadTable<Large, 1> =
-///     graphql_turbo::__read_fields!(@table TABLE Small ["", "", "", None] value "value" "" []);
+///     graphql_turbo::__read_fields!(@table TABLE Small ["" "" ""] value "value" "" []);
 /// # fn main() {}
 /// ```
 ///
@@ -2119,19 +2245,17 @@ macro_rules! __held_fields {
 /// ```
 ///
 /// ```compile_fail,E0133
-/// use graphql_turbo::resolver_utils::{Place, read_field};
+/// use graphql_turbo::resolver_utils::read_field;
 ///
 /// let (one, mut two) = (1_u8, 2_u8);
-/// let place = Place { start: &raw const one, align: 1 };
-/// read_field::<bool>("", "", place, (&raw mut two).cast());
+/// read_field::<bool>("", "", &raw const one, 1, (&raw mut two).cast());
 /// ```
 ///
 /// ```compile_fail,E0133
-/// use graphql_turbo::resolver_utils::{Place, skipped_field};
+/// use graphql_turbo::resolver_utils::skipped_field;
 ///
 /// let (one, mut two) = (1_u8, 2_u8);
-/// let place = Place { start: &raw const one, align: 1 };
-/// skipped_field::<bool>(place, (&raw mut two).cast());
+/// skipped_field::<bool>(&raw const one, 1, (&raw mut two).cast());
 /// ```
 #[doc(hidden)]
 #[macro_export]
@@ -2142,52 +2266,82 @@ macro_rules! __read_fields {
         $($field:ident $name:literal $description:literal [$(($($options:tt)+))?]),* $(,)?
         $(; $($skipped:ident),+)?
     ) => {{
-        let mut object = $crate::resolver_utils::mem::MaybeUninit::<$ty>::uninit();
+        let mut __gql_object = $crate::resolver_utils::mem::MaybeUninit::<$ty>::uninit();
         // A `*mut` is for no other type, however related.
-        let object = &raw mut object as *mut $ty;
+        let __gql_object = &raw mut __gql_object as *mut $ty;
         // The first pattern does not compile if a field is missing or there twice, nor
         // if one is no field of the type itself. The second one does not for a union.
         // SAFETY: nothing of the object is read, for the patterns take nothing of it.
         unsafe {
-            let $ty { $($field: _,)* $($($skipped: _),+)? } = *object;
-            let $ty { .. } = *object;
+            let $ty { $($field: _,)* $($($skipped: _),+)? } = *__gql_object;
+            let $ty { .. } = *__gql_object;
         }
-        let place = $crate::resolver_utils::Place {
-            start: object as *const _,
-            align: $crate::resolver_utils::mem::align_of::<$ty>(),
-        };
+        let __gql_start = __gql_object as *const _;
+        let __gql_align = $crate::resolver_utils::mem::align_of::<$ty>();
         [$(
             // SAFETY: only the place is taken, and it is in the object.
             unsafe {
                 $crate::resolver_utils::read_field(
                     $name,
                     $description,
-                    place,
-                    &raw mut (*object).$field,
+                    __gql_start,
+                    __gql_align,
+                    &raw mut (*__gql_object).$field,
                 )
             }$(.with(
                 // SAFETY: as above.
-                unsafe { &raw mut (*object).$field },
+                unsafe { &raw mut (*__gql_object).$field },
                 $crate::resolver_utils::Options::NONE $($options)+,
             ))?,
         )* $($(
             // SAFETY: as above.
             unsafe {
-                $crate::resolver_utils::skipped_field(place, &raw mut (*object).$skipped)
+                $crate::resolver_utils::skipped_field(__gql_start, __gql_align, &raw mut (*__gql_object).$skipped)
             },
         )+)?]
     }};
     // The `ReadTable` of that struct, which is the static `$this`, with what the schema
     // says of it.
-    (@table $this:ident $ty:ident [$rust_name:expr, $name:expr, $description:expr, $more:expr] $($entries:tt)*) => {{
+    (
+        @table $this:ident $ty:ident
+        [$rust_name:literal $name:literal $description:literal]
+        $($entries:tt)*
+    ) => {
+        $crate::__read_fields!(
+            @made $this $ty [$rust_name $name $description]
+            ($crate::resolver_utils::mem::Option::None) $($entries)*
+        )
+    };
+    // What most types have not is the constant `$more`.
+    (
+        @table $this:ident $ty:ident
+        [$rust_name:literal $name:literal $description:literal $more:expr]
+        $($entries:tt)*
+    ) => {{
+        let __gql_more = $crate::resolver_utils::mem::Option::Some(const { &$more });
+        $crate::__read_fields!(
+            @made $this $ty [$rust_name $name $description] (__gql_more) $($entries)*
+        )
+    }};
+    (
+        @made $this:ident $ty:ident
+        [$rust_name:literal $name:literal $description:literal]
+        ($more:expr) $($entries:tt)*
+    ) => {{
         // What comes from outside is not in the `unsafe` block.
-        let fields = $crate::__read_fields!(@entries $ty; $($entries)*);
-        let (rust_name, name, description, more) = ($rust_name, $name, $description, $more);
-        let this = &$this;
+        let __gql_fields = $crate::__read_fields!(@entries $ty; $($entries)*);
+        let __gql_more = $more;
         // SAFETY: the places are those of fields of an object of this type, there is
         // one for each of these, and it is this static that the table is for.
         unsafe { $crate::resolver_utils::ReadTable::<$ty, _>::new(
-            this, rust_name, name, description, more, fields,
+            &$this,
+            $crate::resolver_utils::mem::concat!(
+                $crate::resolver_utils::mem::module_path!(), "::", $rust_name
+            ),
+            $name,
+            $description,
+            __gql_more,
+            __gql_fields,
         ) }
     }};
     ($($entries:tt)*) => {{
@@ -2201,7 +2355,7 @@ macro_rules! __read_fields {
     }};
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "resolvers"))]
 mod tests {
     use std::{
         panic::{AssertUnwindSafe, catch_unwind},

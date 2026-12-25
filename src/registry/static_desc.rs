@@ -182,7 +182,7 @@ pub enum TypeDescKind {
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum ObjectFields {
-    Described(&'static [FieldDesc]),
+    Described(Fields),
     /// Those of a struct, from the table that says where they are.
     Held(&'static [HeldField]),
     /// Those of other objects, which may also say how long the fields may be cached.
@@ -193,7 +193,7 @@ pub enum ObjectFields {
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum InputFields {
-    Described(&'static [InputValueDesc]),
+    Described(Inputs),
     /// Those of a struct, from the table that says how they are read.
     Read(&'static [ReadField]),
 }
@@ -323,7 +323,7 @@ impl UnionDesc {
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum FieldList {
-    Static(&'static [FieldDesc]),
+    Static(Fields),
     Code(fn(&mut Registry) -> Vec<(Text, MetaField)>),
 }
 
@@ -340,24 +340,75 @@ impl FieldList {
     }
 }
 
-/// An output field. What most fields leave at its default is in `extra`,
-/// which keeps the table small.
+/// Fields or arguments, with the parts that all of them have next to each other: the
+/// compiler has one text and one list of types to work on, and not a value for each.
 #[doc(hidden)]
-pub struct FieldDesc {
-    pub name: &'static str,
-    pub description: Option<&'static str>,
-    pub ty: TypeRef,
-    pub args: &'static [InputValueDesc],
-    pub extra: Option<&'static FieldExtra>,
+pub struct Columns<M: 'static>(
+    /// The name and the description of each, and a `\0` between any two of these.
+    pub &'static str,
+    /// The type of each.
+    pub &'static [TypeRef],
+    /// What some have beside that, each with the index of the one it is for.
+    pub &'static [(usize, M)],
+);
+
+/// The fields of an object, a subscription or an interface.
+pub type Fields = Columns<FieldMore>;
+/// Arguments, or the fields of an input object.
+pub type Inputs = Columns<InputMore>;
+
+impl<M> Clone for Columns<M> {
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
-impl FieldDesc {
-    /// What a field leaves out. It always has a name and a type.
-    pub const DEFAULT: FieldDesc = FieldDesc {
-        name: "",
-        description: None,
-        ty: TypeRef::UNSET,
-        args: &[],
+impl<M> Copy for Columns<M> {}
+
+/// One of [`Columns`].
+struct Entry<M: 'static> {
+    name: &'static str,
+    description: &'static str,
+    ty: TypeRef,
+    more: Option<&'static M>,
+}
+
+impl<M> Columns<M> {
+    const NONE: Self = Self("", &[], &[]);
+
+    fn entries(self) -> impl Iterator<Item = Entry<M>> {
+        let mut texts = self.0.split('\0');
+        let mut more = self.2.iter().peekable();
+        self.1.iter().enumerate().map(move |(index, ty)| Entry {
+            name: texts.next().unwrap_or_default(),
+            description: texts.next().unwrap_or_default(),
+            ty: *ty,
+            more: more.next_if(|(of, _)| *of == index).map(|(_, more)| more),
+        })
+    }
+}
+
+/// What a field has beside a name, a description and a type.
+#[doc(hidden)]
+pub enum FieldMore {
+    Args(Inputs),
+    Extra(&'static FieldExtra),
+    Both(Inputs, &'static FieldExtra),
+}
+
+/// What an argument or a field of an input object has beside a name, a description
+/// and a type.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct InputMore {
+    pub default_value: Option<DefaultValue>,
+    pub extra: Option<&'static InputValueExtra>,
+}
+
+impl InputMore {
+    /// What most have.
+    pub const DEFAULT: Self = Self {
+        default_value: None,
         extra: None,
     };
 }
@@ -367,19 +418,7 @@ pub(super) const fn text(text: &'static str) -> Option<&'static str> {
     if text.is_empty() { None } else { Some(text) }
 }
 
-/// A field that has nothing but these.
-#[doc(hidden)]
-pub const fn field(name: &'static str, description: &'static str, ty: TypeRef) -> FieldDesc {
-    FieldDesc {
-        name,
-        description: text(description),
-        ty,
-        args: &[],
-        extra: None,
-    }
-}
-
-/// The rarely set parts of a [`FieldDesc`].
+/// The rarely set parts of a field.
 #[doc(hidden)]
 pub struct FieldExtra {
     /// `None` when not deprecated, otherwise the optional reason.
@@ -418,27 +457,6 @@ impl FieldExtra {
     };
 }
 
-/// An argument or an input object's field.
-#[doc(hidden)]
-pub struct InputValueDesc {
-    pub name: &'static str,
-    pub description: Option<&'static str>,
-    pub ty: TypeRef,
-    pub default_value: Option<DefaultValue>,
-    pub extra: Option<&'static InputValueExtra>,
-}
-
-impl InputValueDesc {
-    /// What a value leaves out. It always has a name and a type.
-    pub const DEFAULT: InputValueDesc = InputValueDesc {
-        name: "",
-        description: None,
-        ty: TypeRef::UNSET,
-        default_value: None,
-        extra: None,
-    };
-}
-
 /// A default value as GraphQL.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
@@ -462,23 +480,7 @@ fn default_of(value: crate::Result<crate::Value>) -> Text {
     })
 }
 
-/// An argument or a field of an input object that has nothing but these.
-#[doc(hidden)]
-pub const fn input_value(
-    name: &'static str,
-    description: &'static str,
-    ty: TypeRef,
-) -> InputValueDesc {
-    InputValueDesc {
-        name,
-        description: text(description),
-        ty,
-        default_value: None,
-        extra: None,
-    }
-}
-
-/// The rarely set parts of an [`InputValueDesc`].
+/// The rarely set parts of an argument or a field of an input object.
 #[doc(hidden)]
 pub struct InputValueExtra {
     pub deprecation: Option<Option<&'static str>>,
@@ -686,21 +688,29 @@ impl Registry {
     #[doc(hidden)]
     pub fn described_fields(&mut self, fields: ObjectFields) -> IndexMap<Text, MetaField> {
         let count = match fields {
-            ObjectFields::Described(fields) => fields.len(),
+            ObjectFields::Described(fields) => fields.1.len(),
             ObjectFields::Held(fields) => fields.len(),
             ObjectFields::Merged(members) => return self.merged(members).0,
         };
         let mut map = IndexMap::with_capacity_and_hasher(count, Default::default());
         match fields {
             ObjectFields::Described(fields) => {
-                for field in fields {
-                    self.add_desc_field(&mut map, field, AnyType::Ref(field.ty));
+                for field in fields.entries() {
+                    let ty = AnyType::Ref(field.ty);
+                    let texts = [field.name, field.description];
+                    let (args, extra) = match field.more {
+                        None => (Columns::NONE, None),
+                        Some(FieldMore::Args(args)) => (*args, None),
+                        Some(FieldMore::Extra(extra)) => (Columns::NONE, Some(*extra)),
+                        Some(FieldMore::Both(args, extra)) => (*args, Some(*extra)),
+                    };
+                    self.add_desc_field(&mut map, texts, ty, args, extra);
                 }
             }
             ObjectFields::Held(fields) => {
                 for field in fields {
-                    let (field, ty) = field.describe();
-                    self.add_desc_field(&mut map, &field, ty);
+                    let (texts, ty, extra) = field.describe();
+                    self.add_desc_field(&mut map, texts, ty, Columns::NONE, extra);
                 }
             }
             ObjectFields::Merged(_) => {}
@@ -720,19 +730,17 @@ impl Registry {
     #[doc(hidden)]
     pub fn described_inputs(&mut self, fields: InputFields) -> IndexMap<Text, MetaInputValue> {
         let count = match fields {
-            InputFields::Described(fields) => fields.len(),
+            InputFields::Described(fields) => fields.1.len(),
             InputFields::Read(fields) => fields.len(),
         };
         let mut map = IndexMap::with_capacity_and_hasher(count, Default::default());
         match fields {
             InputFields::Described(fields) => {
-                for field in fields {
-                    self.add_desc_input_value(&mut map, field, AnyType::Ref(field.ty));
-                }
+                self.add_desc_inputs(&mut map, fields);
             }
             InputFields::Read(fields) => {
-                for (field, ty) in fields.iter().filter_map(ReadField::describe) {
-                    self.add_desc_input_value(&mut map, &field, ty);
+                for (texts, ty, more) in fields.iter().filter_map(ReadField::describe) {
+                    self.add_desc_input_value(&mut map, texts, ty, more);
                 }
             }
         }
@@ -824,16 +832,16 @@ impl Registry {
     fn add_desc_field(
         &mut self,
         fields: &mut IndexMap<Text, MetaField>,
-        desc: &FieldDesc,
+        [name, description]: [&'static str; 2],
         ty: AnyType,
+        args: Inputs,
+        extra: Option<&'static FieldExtra>,
     ) {
-        let field = add_field(fields, desc.name, self.create_any_type(ty));
+        let field = add_field(fields, name, self.create_any_type(ty));
         field.sure = ty.is_sure();
-        for arg in desc.args {
-            self.add_desc_input_value(&mut field.args, arg, AnyType::Ref(arg.ty));
-        }
-        field.description = desc.description.map(Text::Borrowed);
-        if let Some(extra) = desc.extra {
+        self.add_desc_inputs(&mut field.args, args);
+        field.description = text(description).map(Text::Borrowed);
+        if let Some(extra) = extra {
             field.deprecation = deprecation(extra.deprecation);
             field.cache_control = extra.cache_control;
             field.external = extra.external;
@@ -849,20 +857,29 @@ impl Registry {
         }
     }
 
+    fn add_desc_inputs(&mut self, values: &mut IndexMap<Text, MetaInputValue>, inputs: Inputs) {
+        for input in inputs.entries() {
+            let ty = AnyType::Ref(input.ty);
+            let more = *input.more.unwrap_or(&InputMore::DEFAULT);
+            self.add_desc_input_value(values, [input.name, input.description], ty, more);
+        }
+    }
+
     fn add_desc_input_value(
         &mut self,
         values: &mut IndexMap<Text, MetaInputValue>,
-        desc: &InputValueDesc,
+        [name, description]: [&'static str; 2],
         ty: AnyType,
+        more: InputMore,
     ) {
-        let value = add_input_value(values, desc.name, self.create_any_type(ty));
-        value.description = desc.description.map(Text::Borrowed);
-        value.default_value = desc.default_value.map(|value| match value {
+        let value = add_input_value(values, name, self.create_any_type(ty));
+        value.description = text(description).map(Text::Borrowed);
+        value.default_value = more.default_value.map(|value| match value {
             DefaultValue::Text(text) => Text::Borrowed(text),
             DefaultValue::Code(code) => code(),
         });
         value.is_secret = ty.is_secret();
-        if let Some(extra) = desc.extra {
+        if let Some(extra) = more.extra {
             value.deprecation = deprecation(extra.deprecation);
             value.visible = extra.visible;
             value.inaccessible = extra.inaccessible;
@@ -877,7 +894,7 @@ impl Registry {
 mod tests {
     use super::*;
 
-    const fn text(_: &mut Registry) -> Text {
+    const fn code(_: &mut Registry) -> Text {
         Text::Borrowed("Some!")
     }
 
@@ -890,33 +907,29 @@ mod tests {
         })
     }
 
-    const CODE: TypeRef = TypeRef::new(&TypeRefKind::Code(text));
-    const OBJECT: TypeRef = TypeRef::new(&TypeRefKind::Object(text));
+    const CODE: TypeRef = TypeRef::new(&TypeRefKind::Code(code));
+    const OBJECT: TypeRef = TypeRef::new(&TypeRefKind::Object(code));
 
     /// Two objects that refer to each other.
     static LEFT: TypeRefKind = desc(
         "Left!",
         TypeDescKind::Object(
-            ObjectFields::Described(&[FieldDesc {
-                name: "right",
-                description: None,
-                ty: TypeRef::new(&TypeRefKind::Nullable(TypeRef::new(&RIGHT))),
-                args: &[],
-                extra: None,
-            }]),
+            ObjectFields::Described(Columns(
+                "right",
+                &[TypeRef::new(&TypeRefKind::Nullable(TypeRef::new(&RIGHT)))],
+                &[],
+            )),
             &ObjectDesc::DEFAULT,
         ),
     );
     static RIGHT: TypeRefKind = desc(
         "Right!",
         TypeDescKind::Object(
-            ObjectFields::Described(&[FieldDesc {
-                name: "lefts",
-                description: None,
-                ty: TypeRef::new(&TypeRefKind::List(TypeRef::new(&LEFT))),
-                args: &[],
-                extra: None,
-            }]),
+            ObjectFields::Described(Columns(
+                "lefts",
+                &[TypeRef::new(&TypeRefKind::List(TypeRef::new(&LEFT)))],
+                &[],
+            )),
             &ObjectDesc::DEFAULT,
         ),
     );
@@ -932,7 +945,7 @@ mod tests {
     }
 
     static EITHER: TypeRefKind = union(&[TypeRef::new(&LEFT), TypeRef::new(&RIGHT)]);
-    static IN_CODE: TypeRefKind = TypeRefKind::OneOf(text, &[OBJECT, TypeRef::new(&EITHER)]);
+    static IN_CODE: TypeRefKind = TypeRefKind::OneOf(code, &[OBJECT, TypeRef::new(&EITHER)]);
     static WITH_CODE: TypeRefKind = union(&[TypeRef::new(&LEFT), CODE]);
     static WITH_ITSELF: TypeRefKind = union(&[TypeRef::new(&LEFT), TypeRef::new(&WITH_ITSELF)]);
 
@@ -963,7 +976,7 @@ mod tests {
             TypeRef::new(&EITHER),
             TypeRef::new(&TypeRefKind::Nullable(OBJECT)),
             TypeRef::new(&TypeRefKind::List(OBJECT)),
-            TypeRef::new(&TypeRefKind::OneOf(text, &[OBJECT])),
+            TypeRef::new(&TypeRefKind::OneOf(code, &[OBJECT])),
             TypeRef::new(&IN_CODE),
         ] {
             assert!(sure.is_sure());
@@ -975,7 +988,7 @@ mod tests {
             TypeRef::new(&WITH_ITSELF),
             TypeRef::new(&TypeRefKind::Nullable(CODE)),
             TypeRef::new(&TypeRefKind::List(CODE)),
-            TypeRef::new(&TypeRefKind::OneOf(text, &[OBJECT, CODE])),
+            TypeRef::new(&TypeRefKind::OneOf(code, &[OBJECT, CODE])),
         ] {
             assert!(!unsure.is_sure());
         }

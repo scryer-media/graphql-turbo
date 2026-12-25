@@ -19,7 +19,7 @@ use crate::{
     assertion::{TypeKind, assert_kind},
     entry::{Field, FieldCode, InputMap, InputValue},
     output_type::OutputType,
-    static_desc,
+    static_desc::{self, Column},
     table::{Arg, Method, Table},
     utils::{
         GeneratorResult, InputArg, Text, default_text, extract_input_args, gen_complexity,
@@ -33,7 +33,7 @@ use crate::{
 pub struct Arguments<'a> {
     /// Their table entries, or `None` when one cannot be static or none are
     /// needed.
-    pub entries: Option<Vec<TokenStream>>,
+    pub entries: Option<Vec<Column>>,
     pub params: Vec<Arg<'a>>,
 }
 
@@ -156,7 +156,7 @@ pub struct Resolvers<'a> {
     /// What was read, for an object that needs code to register itself.
     pub fields: Vec<Read>,
     /// The table entries of the fields, `None` once one cannot be static.
-    pub entries: Option<Vec<TokenStream>>,
+    pub entries: Option<Vec<Column>>,
 }
 
 /// What a method adds to the fields.

@@ -248,7 +248,7 @@ pub fn generate(
             [&self_name, &type_name],
             static_desc::doc_literal(&item_impl.attrs).ok()?.as_deref(),
             &Object::subscription(extends, &subscription_args.visible),
-            &quote!(#crate_name::registry::ObjectFields::Described(&[ #(#entries),* ])),
+            &static_desc::described(&crate_name, &entries),
             None,
         )
     });

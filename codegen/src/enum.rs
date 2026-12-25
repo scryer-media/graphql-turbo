@@ -128,7 +128,6 @@ fn expand(
                             quote!(#crate_name::registry::enum_value),
                             &gql_item_name,
                             description.as_deref(),
-                            None,
                         );
                         if let Some(plain) = &mut plain_values {
                             plain.push(description.unwrap_or_default());

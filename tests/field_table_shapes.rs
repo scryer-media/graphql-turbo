@@ -281,3 +281,91 @@ fn wrappers() {
         value!({"wrapped": {"list": [1, null], "text": "a", "more": ["b", "c"], "by": "d", "same": 5}})
     );
 }
+
+/// What only some fields have is with the right ones, and texts that a table cannot
+/// hold are not lost.
+#[test]
+fn what_some_fields_have() {
+    struct Query;
+
+    #[Object]
+    impl Query {
+        async fn first(&self) -> i32 {
+            1
+        }
+
+        /// The second.
+        #[graphql(deprecation = "old")]
+        async fn second(&self) -> i32 {
+            2
+        }
+
+        async fn third(
+            &self,
+            a: i32,
+            #[graphql(default = 5)] b: i32,
+            #[graphql(desc = "The last.")] c: Option<i32>,
+        ) -> i32 {
+            a + b + c.unwrap_or_default()
+        }
+
+        #[graphql(deprecation)]
+        async fn fourth(&self, #[graphql(desc = "x", default = 1)] a: i32) -> i32 {
+            a
+        }
+
+        async fn fifth(&self) -> Odd {
+            Odd { zero: 0, after: 1 }
+        }
+    }
+
+    #[derive(SimpleObject)]
+    struct Odd {
+        #[doc = "a\0b"]
+        zero: i32,
+        after: i32,
+    }
+
+    let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
+        .finish()
+        .unwrap();
+    let query = r#"{
+        query: __type(name: "Query") {
+            fields(includeDeprecated: true) {
+                name description isDeprecated deprecationReason
+                args { name description defaultValue }
+            }
+        }
+        odd: __type(name: "Odd") { fields { name description } }
+    }"#;
+    let response = futures_util::FutureExt::now_or_never(schema.execute(query)).unwrap();
+    let plain = |name: &str| {
+        value!({"name": (name), "description": null, "isDeprecated": false,
+            "deprecationReason": null, "args": []})
+    };
+    assert_eq!(
+        response.into_result().unwrap().data,
+        value!({
+            "query": {"fields": [
+                (plain("first")),
+                {"name": "second", "description": "The second.", "isDeprecated": true,
+                    "deprecationReason": "old", "args": []},
+                {"name": "third", "description": null, "isDeprecated": false,
+                    "deprecationReason": null, "args": [
+                        {"name": "a", "description": null, "defaultValue": null},
+                        {"name": "b", "description": null, "defaultValue": "5"},
+                        {"name": "c", "description": "The last.", "defaultValue": null},
+                    ]},
+                {"name": "fourth", "description": null, "isDeprecated": true,
+                    "deprecationReason": "No longer supported", "args": [
+                        {"name": "a", "description": "x", "defaultValue": "1"},
+                    ]},
+                (plain("fifth")),
+            ]},
+            "odd": {"fields": [
+                {"name": "zero", "description": "a\u{0}b"},
+                {"name": "after", "description": null},
+            ]},
+        })
+    );
+}

@@ -895,6 +895,7 @@ mod tests {
         registry::{
             EnumBuilder, InputObjectBuilder, MetaDirectiveInvocation, MetaEnumValue, ObjectBuilder,
         },
+        resolver_utils::EnumType,
     };
 
     #[test]
@@ -1242,7 +1243,9 @@ schema {
                                             .chain([c.to_ascii_uppercase()])
                                     })
                                     .collect::<String>();
-                                crate::InputType::parse(Some(Value::Enum(Name::new(name)))).unwrap()
+                                let names = <__DirectiveLocation as EnumType>::NAMES;
+                                let number = names.iter().position(|it| *it == name);
+                                <__DirectiveLocation as EnumType>::VALUES[number.unwrap()]
                             })
                             .collect(),
                         args: inputs(&directive.arguments),

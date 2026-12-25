@@ -169,7 +169,7 @@ fn expand(
             read_fields.push(quote!(#ident "" "" [(.flattened() #check #secret)]));
             static_fields = None;
 
-            value_names.push(quote!(::std::option::Option::None));
+            value_names.push(String::new());
             value_fields.push(ident);
             continue;
         }
@@ -246,7 +246,7 @@ fn expand(
             ));
         }
 
-        value_names.push(quote!(::std::option::Option::Some(#name)));
+        value_names.push(name.to_string());
         value_fields.push(ident);
     }
 
@@ -301,11 +301,12 @@ fn expand(
             }
         }
     });
+    let value_names = value_names.join("\0");
     let to_value_body = match mode {
         Mode::Full => quote!(#crate_name::resolver_utils::write_object(self)),
         Mode::SchemaOnly => quote! {
             #crate_name::resolver_utils::input_object_value(
-                &[ #(#value_names),* ],
+                #value_names,
                 &[ #(&self.#value_fields),* ],
             )
         },
@@ -335,7 +336,7 @@ fn expand(
                 )
             }
         } else {
-            quote!(#crate_name::registry::InputFields::Described(&[ #(#fields),* ]))
+            static_desc::described_inputs(&crate_name, &fields)
         }
     });
     let map = match &fields {
@@ -377,7 +378,8 @@ fn expand(
         if !in_one {
             return static_desc::input_object(&crate_name, names, &input, fields);
         }
-        let desc = static_desc::input_object_desc(&crate_name, names, &input, fields)?.args()?;
+        let desc =
+            static_desc::input_object_desc(&crate_name, names, &input, fields)?.literals()?;
         Some(one_table(
             &crate_name,
             object_args.internal,

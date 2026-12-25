@@ -163,11 +163,16 @@ pub fn type_ref(crate_name: &syn::Path, ty: &TokenStream, input: bool) -> TokenS
     }
 }
 
+/// The name of a type with that of its module.
+fn path_of(rust_name: &str) -> TokenStream {
+    quote!(::std::concat!(::std::module_path!(), "::", #rust_name))
+}
+
 /// What a table says of a type.
 pub struct Desc {
     /// The variant of `TypeDescKind`.
     kind: &'static str,
-    rust_name: TokenStream,
+    rust_name: String,
     qualified: String,
     description: Option<String>,
     /// What the fields or the values are, if it has any.
@@ -191,7 +196,7 @@ impl Desc {
         let entry = entry(quote!(#crate_name::registry::#of), parts);
         Self {
             kind,
-            rust_name: quote!(::std::concat!(::std::module_path!(), "::", #rust_name)),
+            rust_name: rust_name.to_owned(),
             qualified: format!("{name}!"),
             description: description.map(str::to_owned),
             fields: fields.cloned(),
@@ -212,9 +217,25 @@ impl Desc {
             Some(more) => quote!(::std::option::Option::Some(const { &#more })),
             None => opt_str(None),
         };
+        let rust_name = path_of(rust_name);
         let is_there = description != Some("");
         let description = description.unwrap_or_default();
         is_there.then(|| quote!(#rust_name, #qualified, #description, #more))
+    }
+
+    /// The same for the macros of the library that make one.
+    pub fn literals(&self) -> Option<TokenStream> {
+        let Self {
+            rust_name,
+            qualified,
+            description,
+            more,
+            ..
+        } = self;
+        let description = description.as_deref();
+        let is_there = description != Some("");
+        let description = description.unwrap_or_default();
+        is_there.then(|| quote!(#rust_name #qualified #description #more))
     }
 
     /// The constant pointing at a type's table: a static declared inside the
@@ -228,6 +249,7 @@ impl Desc {
             fields,
             more,
         } = self;
+        let rust_name = path_of(rust_name);
         let short = match *kind {
             "Object" => "object",
             "InputObject" => "input_object",
@@ -262,6 +284,14 @@ impl Desc {
                 }
             }
         };
+        // Nothing leads from an enum back to it, so it needs no name of its own.
+        if self.kind == "Enum" {
+            return quote! {
+                #[doc(hidden)]
+                const TYPE_REF: #crate_name::registry::TypeRef =
+                    #crate_name::registry::TypeRef::new(&#desc);
+            };
+        }
         quote! {
             #[doc(hidden)]
             const TYPE_REF: #crate_name::registry::TypeRef = {
@@ -353,58 +383,89 @@ fn opt_ref(value: Option<TokenStream>) -> TokenStream {
     }
 }
 
-/// An `InputValueDesc`, or `None` when it cannot be static. `ty` is the type
-/// its `TYPE_REF` is taken from, already rewritten by [`static_type`].
+/// A field or an argument in a table.
+pub struct Column {
+    /// The name and the description, with a `\0` between them.
+    texts: String,
+    ty: TokenStream,
+    /// What else there is, if there is something.
+    more: Option<TokenStream>,
+}
+
+impl Column {
+    /// `None` if the table cannot say it: no text has a `\0` in it, and there is no
+    /// difference between an empty description and none.
+    fn new(
+        [name, description]: [Option<&str>; 2],
+        ty: TokenStream,
+        more: Option<TokenStream>,
+    ) -> Option<Self> {
+        let (name, text) = (name?, description.unwrap_or_default());
+        let is_text = |text: &str| !text.contains('\0');
+        (description != Some("") && is_text(name) && is_text(text)).then(|| Self {
+            texts: format!("{name}\0{text}"),
+            ty,
+            more,
+        })
+    }
+}
+
+/// The `Columns` of fields or arguments.
+pub fn columns(crate_name: &syn::Path, columns: &[Column]) -> TokenStream {
+    let texts: Vec<_> = columns.iter().map(|column| &*column.texts).collect();
+    let texts = texts.join("\0");
+    let types = columns.iter().map(|column| &column.ty);
+    let more = columns.iter().enumerate().filter_map(|(index, column)| {
+        let more = column.more.as_ref()?;
+        Some(quote!((#index, #more)))
+    });
+    quote! {
+        #crate_name::registry::Columns(#texts, &[ #(#types),* ], &[ #(#more),* ])
+    }
+}
+
+/// The table of the fields of an object.
+pub fn described(crate_name: &syn::Path, fields: &[Column]) -> TokenStream {
+    let fields = columns(crate_name, fields);
+    quote!(#crate_name::registry::ObjectFields::Described(#fields))
+}
+
+/// The same for an input object.
+pub fn described_inputs(crate_name: &syn::Path, fields: &[Column]) -> TokenStream {
+    let fields = columns(crate_name, fields);
+    quote!(#crate_name::registry::InputFields::Described(#fields))
+}
+
+/// An argument or a field of an input object, or `None` when it cannot be static.
+/// `ty` is the type its `TYPE_REF` is taken from, already rewritten by
+/// [`static_type`].
 pub fn input_value(
     crate_name: &syn::Path,
     value: &InputValue<'_>,
     ty: &TokenStream,
     description: Option<&str>,
-) -> Option<TokenStream> {
-    let name = value.name;
-    let ty_ref = type_ref(crate_name, ty, true);
+) -> Option<Column> {
     let InputParts {
         default_value,
         extra,
     } = input_parts(crate_name, value, ty)?;
-    if extra.is_none() && default_value.is_none() && description != Some("") {
-        return Some(plain_entry(
-            quote!(#crate_name::registry::input_value),
-            name,
-            description,
-            Some(ty_ref),
-        ));
-    }
-    let description = opt_str(description);
-    Some(entry(
-        quote!(#crate_name::registry::InputValueDesc),
-        &[
-            ("name", quote!(#name)),
-            ("description", description),
-            ("ty", ty_ref),
-            (
-                "default_value",
-                default_value.unwrap_or_else(|| opt_str(None)),
-            ),
-            ("extra", opt_ref(extra)),
-        ],
-    ))
+    let more = (extra.is_some() || default_value.is_some()).then(|| {
+        let default_value = default_value.unwrap_or_else(|| opt_str(None));
+        entry(
+            quote!(#crate_name::registry::InputMore),
+            &[("default_value", default_value), ("extra", opt_ref(extra))],
+        )
+    });
+    let ty = type_ref(crate_name, ty, true);
+    Column::new([Some(value.name), description], ty, more)
 }
 
-/// An entry that has a name, a description and maybe a type and nothing else, made
-/// by a function: one call costs the compiler less than a struct that takes what
-/// it leaves out from another. Every other entry is written by [`entry`].
-pub fn plain_entry(
-    function: TokenStream,
-    name: &str,
-    description: Option<&str>,
-    ty: Option<TokenStream>,
-) -> TokenStream {
+/// An entry that has a name and a description and nothing else, made by a function:
+/// one call costs the compiler less than a struct that takes what it leaves out from
+/// another. Every other entry is written by [`entry`].
+pub fn plain_entry(function: TokenStream, name: &str, description: Option<&str>) -> TokenStream {
     let description = description.unwrap_or_default();
-    match ty {
-        Some(ty) => quote!(#function(#name, #description, #ty)),
-        None => quote!(#function(#name, #description)),
-    }
+    quote!(#function(#name, #description))
 }
 
 /// The `FieldExtra` of a field, and `None` in it if it is at its default. `None` when
@@ -466,37 +527,30 @@ pub fn field_extra(crate_name: &syn::Path, field: &Field<'_>) -> Option<Option<T
     )))
 }
 
-/// A `FieldDesc`, or `None` when it cannot be static. `ty` is already
-/// rewritten by [`static_type`].
+/// A field, or `None` when it cannot be static. `ty` is already rewritten by
+/// [`static_type`].
 pub fn field(
     crate_name: &syn::Path,
     field: &Field<'_>,
     ty: &TokenStream,
     description: Option<&str>,
-    args: &[TokenStream],
-) -> Option<TokenStream> {
-    let name = field.name;
-    let ty_ref = type_ref(crate_name, ty, false);
+    args: &[Column],
+) -> Option<Column> {
     let extra = field_extra(crate_name, field)?;
-    if extra.is_none() && args.is_empty() && description != Some("") {
-        return Some(plain_entry(
-            quote!(#crate_name::registry::field),
-            name,
-            description,
-            Some(ty_ref),
-        ));
-    }
-    let description = opt_str(description);
-    Some(entry(
-        quote!(#crate_name::registry::FieldDesc),
-        &[
-            ("name", quote!(#name)),
-            ("description", description),
-            ("ty", ty_ref),
-            ("args", quote!(&[ #(#args),* ])),
-            ("extra", opt_ref(extra)),
-        ],
-    ))
+    let more = match (args, extra) {
+        ([], None) => None,
+        ([], Some(extra)) => Some(quote!(Extra(&#extra))),
+        (args, extra) => {
+            let args = columns(crate_name, args);
+            Some(match extra {
+                None => quote!(Args(#args)),
+                Some(extra) => quote!(Both(#args, &#extra)),
+            })
+        }
+    };
+    let more = more.map(|more| quote!(#crate_name::registry::FieldMore::#more));
+    let ty = type_ref(crate_name, ty, false);
+    Column::new([Some(field.name), description], ty, more)
 }
 
 /// The `TYPE_REF` of an object, or `None` when it cannot be static.

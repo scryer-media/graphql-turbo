@@ -5,7 +5,7 @@ use syn::{ImplItem, ItemImpl, Type};
 use crate::{
     Mode, args,
     resolver::{Resolvers, add_derived, refuse_unknown},
-    schema_only,
+    schema_only, static_desc,
     table::Table,
     utils::{
         GeneratorResult, get_crate_path, get_type_path_and_name, parse_graphql_attrs,
@@ -65,14 +65,17 @@ pub fn generate(
     }
 
     let field_list = match &resolvers.entries {
-        Some(fields) => quote! {
+        Some(fields) => {
+            let fields = static_desc::columns(&crate_name, fields);
+            quote! {
             const FIELD_LIST: #crate_name::registry::FieldList =
-                #crate_name::registry::FieldList::Static(&[ #(#fields),* ]);
+                #crate_name::registry::FieldList::Static(#fields);
 
             fn fields(registry: &mut #crate_name::registry::Registry) -> ::std::vec::Vec<(#crate_name::registry::Text, #crate_name::registry::MetaField)> {
                 <Self as #crate_name::ComplexObject>::FIELD_LIST.build(registry)
             }
-        },
+            }
+        }
         None => {
             let schema_fields = resolvers.register()?;
             quote! {

@@ -2,13 +2,13 @@ use std::{borrow::Cow, marker::PhantomData};
 
 use super::{EnableNodesField, NodesFieldSwitcherSealed};
 use crate::{
-    ObjectType, OutputType, TypeName,
+    Error, ObjectType, OutputType, TypeName, Value,
     connection::{
         ConnectionNameType, DefaultConnectionName, DefaultEdgeName, EdgeNameType, PageInfo,
         edge::Edge,
     },
     registry::{MetaTypeId, ObjectBuilder, Registry, TypeRef, TypeRefKind, add_field},
-    resolver_utils::{ContainerType, List, ObjectName, ObjectTable, Output, View},
+    resolver_utils::{ContainerType, Leaf, List, ObjectName, ObjectTable, Output, View},
     types::connection::{CursorType, EmptyFields},
 };
 
@@ -128,19 +128,10 @@ where
 
     fn held(&self, slot: u16) -> View<'_> {
         match slot {
-            0 => {
-                let cursors = cursor(self.edges.first())
-                    .and_then(|start| Ok((start, cursor(self.edges.last())?)));
-                match cursors {
-                    Ok((start_cursor, end_cursor)) => View::made(PageInfo {
-                        has_previous_page: self.has_previous_page,
-                        has_next_page: self.has_next_page,
-                        start_cursor,
-                        end_cursor,
-                    }),
-                    Err(err) => View::error(err),
-                }
-            }
+            0 => page_info(
+                [self.has_previous_page, self.has_next_page],
+                [self.edges.first().map(leaf), self.edges.last().map(leaf)],
+            ),
             1 => self.edges.view(),
             // The list this is of itself.
             2 => View::list(self, self.edges.len()),
@@ -153,18 +144,28 @@ where
     }
 }
 
-fn cursor<Cursor, Node, EdgeFields, EdgeName>(
-    edge: Option<&Edge<Cursor, Node, EdgeFields, EdgeName>>,
-) -> crate::Result<Option<String>>
-where
-    Cursor: CursorType + Send + Sync,
-    Node: OutputType,
-    EdgeFields: ObjectType,
-    EdgeName: EdgeNameType,
-{
-    match edge {
-        Some(edge) => edge.cursor.encode_cursor().map(Some),
-        None => Ok(None),
+/// An edge as its cursor.
+fn leaf<'a>(edge: &'a (impl Leaf + 'a)) -> &'a dyn Leaf {
+    edge
+}
+
+/// Not generic, so every connection shares it.
+fn page_info<'a>(
+    [has_previous_page, has_next_page]: [bool; 2],
+    [first, last]: [Option<&dyn Leaf>; 2],
+) -> View<'a> {
+    let cursor = |edge: Option<&dyn Leaf>| match edge.map(Leaf::value).transpose()? {
+        Some(Value::String(cursor)) => Ok::<_, Error>(Some(cursor)),
+        _ => Ok(None),
+    };
+    match cursor(first).and_then(|start| Ok((start, cursor(last)?))) {
+        Ok((start_cursor, end_cursor)) => View::made(PageInfo {
+            has_previous_page,
+            has_next_page,
+            start_cursor,
+            end_cursor,
+        }),
+        Err(err) => View::error(err),
     }
 }
 

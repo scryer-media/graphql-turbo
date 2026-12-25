@@ -95,23 +95,24 @@ pub fn input_field<T: InputType>(fields: &mut InputFields, name: &str) -> Option
     }
 }
 
-/// The value of an input object with these fields, or the first error. A field
-/// without a name is a flattened one, whose own fields are added.
+/// The value of an input object with these fields, or the first error. There is a
+/// `\0` between two names, and an empty one is for a flattened field, whose own fields
+/// are added.
 ///
 /// The fields are in a table, so an input object has no code for each.
 #[doc(hidden)]
 pub fn input_object_value(
-    names: &[Option<&'static str>],
+    names: &'static str,
     fields: &[&dyn InputFieldValue],
 ) -> crate::Result<Value> {
-    let mut values = IndexMap::with_capacity_and_hasher(names.len(), Default::default());
-    for (name, field) in names.iter().zip(fields) {
+    let mut values = IndexMap::with_capacity_and_hasher(fields.len(), Default::default());
+    for (name, field) in names.split('\0').zip(fields) {
         match (name, field.field_value()?) {
-            (Some(name), value) => {
+            ("", Value::Object(more)) => values.extend(more),
+            ("", _) => {}
+            (name, value) => {
                 values.insert(Name::new(name), value);
             }
-            (None, Value::Object(more)) => values.extend(more),
-            (None, _) => {}
         }
     }
     Ok(Value::Object(values))

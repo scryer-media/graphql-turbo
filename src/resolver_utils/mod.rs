@@ -32,7 +32,7 @@ pub(crate) use fields::{Root, resolve_object};
 #[doc(hidden)]
 pub use input::{InputFieldValue, InputFields, input_field, input_object, input_object_value};
 pub use layout::{
-    EnumTable, Fields, HeldField, HeldFields, HeldObject, HeldTable, Options, Place, ReadField,
+    EnumTable, Fields, HeldField, HeldFields, HeldObject, HeldTable, Options, ReadField,
     ReadFields, ReadTable, Reads, Refusal, Shows, from_read, held, held_field, plain, plain_coded,
     read_field, read_object, refusal, rejected, show, skipped_field, write_object,
 };
@@ -56,7 +56,12 @@ pub(crate) use value::resolve_returned;
 /// are used.
 #[doc(hidden)]
 pub mod mem {
-    pub use std::mem::{MaybeUninit, align_of};
+    pub use std::{
+        concat,
+        mem::{MaybeUninit, align_of},
+        module_path,
+        option::Option,
+    };
 }
 #[doc(hidden)]
 pub use crate::error::InputErrorParts;

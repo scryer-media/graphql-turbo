@@ -269,7 +269,7 @@ pub fn generate(
             [&self_name, &type_name],
             description.as_deref(),
             &object,
-            &quote!(#crate_name::registry::ObjectFields::Described(&[ #(#entries),* ])),
+            &static_desc::described(&crate_name, entries),
             None,
         )
     });

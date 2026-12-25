@@ -279,7 +279,7 @@ impl Table {
         ident: &Ident,
         desc: &static_desc::Desc,
     ) -> Option<TokenStream> {
-        let desc = desc.args()?;
+        let desc = desc.literals()?;
         let entries = self.held.iter().map(|slot| &slot.body);
         let entries = quote!(#(#entries),*);
         (!static_desc::mentions_self(&entries)).then(|| {

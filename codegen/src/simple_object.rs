@@ -382,7 +382,7 @@ fn expand(
             };
             quote!(#crate_name::registry::ObjectFields::Held(#entries))
         } else {
-            quote!(#crate_name::registry::ObjectFields::Described(&[ #(#fields),* ]))
+            static_desc::described(&crate_name, &fields)
         }
     });
     let map = match &fields {

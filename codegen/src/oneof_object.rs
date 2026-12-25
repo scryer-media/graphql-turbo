@@ -58,7 +58,7 @@ fn expand(
     let mut put_fields = Vec::new();
     // The static table's fields, `None` once one cannot be static.
     let self_type: Type = syn::parse_quote!(#ident);
-    let mut static_fields: Option<Vec<TokenStream>> = (tabled
+    let mut static_fields: Option<Vec<static_desc::Column>> = (tabled
         && object_args.generics.params.is_empty()
         && object_args.concretes.is_empty()
         && !object_args.name_type
@@ -192,7 +192,7 @@ fn expand(
                 tags: &object_args.tags,
                 oneof: true,
             },
-            &quote!(#crate_name::registry::InputFields::Described(&[ #(#fields),* ])),
+            &static_desc::described_inputs(&crate_name, &fields),
         )
     });
     if tabled && static_desc.is_none() {
@@ -254,7 +254,7 @@ fn expand(
                     let (name, value): (&'static ::std::primitive::str, &dyn #crate_name::resolver_utils::InputFieldValue) = match self {
                         #(#put_fields)*
                     };
-                    #crate_name::resolver_utils::input_object_value(&[::std::option::Option::Some(name)], &[value])
+                    #crate_name::resolver_utils::input_object_value(name, &[value])
                 }
             }
 
@@ -297,7 +297,7 @@ fn expand(
                     let (name, value): (&'static ::std::primitive::str, &dyn #crate_name::resolver_utils::InputFieldValue) = match self {
                         #(#put_fields)*
                     };
-                    #crate_name::resolver_utils::input_object_value(&[::std::option::Option::Some(name)], &[value])
+                    #crate_name::resolver_utils::input_object_value(name, &[value])
                 }
             }
         });
