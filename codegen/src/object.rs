@@ -11,8 +11,8 @@ use crate::{
     schema_only, static_desc,
     table::{Method, ObjectImpl, Table, object_name},
     utils::{
-        GeneratorResult, extract_input_args, gen_directive_calls, get_cfg_attrs, get_crate_path,
-        get_rustdoc, get_type_path_and_name, is_trait_object, parse_graphql_attrs,
+        GeneratorResult, Text, extract_input_args, gen_directive_calls, get_cfg_attrs,
+        get_crate_path, get_rustdoc, get_type_path_and_name, is_trait_object, parse_graphql_attrs,
         remove_graphql_attrs, some_text, type_name_of,
     },
     validators::Check,
@@ -104,6 +104,7 @@ pub fn generate(
                 }
 
                 for (ident, ty, arg) in &args {
+                    Text::refuse(ty, "an entity resolver")?;
                     let is_key = all_key || arg.key;
                     let name = arg_name(ident, arg, object_args.rename_args);
 
