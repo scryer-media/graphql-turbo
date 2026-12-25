@@ -12,7 +12,6 @@ use crate::{
         input_value::coerce_arguments,
         resolve::{collect_fields, resolve},
     },
-    error_order::sort_errors,
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     registry::Text,
@@ -275,7 +274,7 @@ impl Subscription {
                                 let ctx_field = ctx_field.clone();
 
                                 async move {
-                                    let event_env = ctx_field.query_env.with_fresh_errors();
+                                    let event_env = ctx_field.query_env.with_fresh_answer();
                                     let mut ctx_field = ctx_field.clone();
                                     ctx_field.query_env = &event_env;
                                     ctx_field.execute_data = execute_data.as_ref();
@@ -334,10 +333,7 @@ impl Subscription {
                                         }
                                         Err(err) => Response::from_errors(vec![err]),
                                     };
-                                    response.errors.extend(std::mem::take(
-                                        &mut *event_env.errors().lock().unwrap(),
-                                    ));
-                                    sort_errors(&mut response.errors, &event_env.prepared);
+                                    event_env.finish(&mut response);
                                     response
                                 }
                             };

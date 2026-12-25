@@ -17,7 +17,7 @@ use serde::{
 
 use crate::{
     Error, ErrorCode, InputType, InputValueError, Lookahead, Name, OneofObjectType, PathSegment,
-    Pos, Positioned, Result, ServerError, ServerResult, UploadValue, Value,
+    Pos, Positioned, Response, Result, ServerError, ServerResult, UploadValue, Value,
     document_cache::Prepared,
     error::input_server_error,
     extensions::Extensions,
@@ -25,6 +25,7 @@ use crate::{
     int_width::InputRules,
     parser::types::{Directive, Field, FragmentDefinition, Selection, SelectionSet},
     schema::{IntrospectionMode, SchemaEnv},
+    spent::{Answer, Spent},
 };
 
 /// Data related functions of the context.
@@ -282,12 +283,16 @@ pub struct QueryEnvInner {
     /// Most requests set none, so there is only a pointer until one does.
     pub http_headers: Mutex<Option<Box<http::HeaderMap>>>,
     pub introspection_mode: IntrospectionMode,
-    pub errors: Mutex<Vec<ServerError>>,
+    /// How many errors of fields there may be.
+    pub(crate) max_errors: usize,
+    pub(crate) answer: Answer,
+    /// What the other requests of the same batch use up as well.
+    pub(crate) batch: Option<Arc<Spent>>,
 }
 
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Mutex<Vec<ServerError>>>>);
+pub struct QueryEnv(Arc<QueryEnvInner>, Option<Arc<Answer>>);
 
 impl Deref for QueryEnv {
     type Target = QueryEnvInner;
@@ -311,13 +316,34 @@ impl QueryEnv {
         QueryEnv(Arc::new(inner), None)
     }
 
-    // Share request metadata/uploads, but never another event's completion errors.
-    pub(crate) fn with_fresh_errors(&self) -> Self {
+    // Share request metadata/uploads, but never another event's completion errors,
+    // or what it used up.
+    pub(crate) fn with_fresh_answer(&self) -> Self {
         Self(self.0.clone(), Some(Arc::default()))
     }
 
-    pub(crate) fn errors(&self) -> &Mutex<Vec<ServerError>> {
-        self.1.as_deref().unwrap_or(&self.0.errors)
+    fn answer(&self) -> &Answer {
+        self.1.as_deref().unwrap_or(&self.0.answer)
+    }
+
+    /// Where it is counted what is used up.
+    fn spent(&self) -> &Spent {
+        match (&self.1, &self.0.batch) {
+            (Some(answer), _) => &answer.spent,
+            (None, Some(batch)) => batch,
+            (None, None) => &self.0.answer.spent,
+        }
+    }
+
+    pub(crate) fn add_error(&self, error: ServerError) {
+        let limit = self.0.max_errors;
+        self.answer().add_error(self.spent(), limit, error);
+    }
+
+    /// Moves the errors of the fields to the response.
+    pub(crate) fn finish(&self, response: &mut Response) {
+        let limit = self.0.max_errors;
+        self.answer().finish(response, limit, &self.0.prepared);
     }
 
     #[doc(hidden)]
@@ -425,7 +451,7 @@ impl<'a, T> ContextBase<'a, T> {
     /// When implementing `OutputType`, if an error occurs, call this function
     /// to report this error and return `Value::Null`.
     pub fn add_error(&self, error: ServerError) {
-        self.query_env.errors().lock().unwrap().push(error);
+        self.query_env.add_error(error);
     }
 
     /// Gets the global data defined in the `Context` or `Schema`.

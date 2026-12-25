@@ -981,6 +981,11 @@ follows the specification now:
   500 times that with each level. A deeper query is refused with the code
   `ErrorCode::IntrospectionTooDeep`, and `limit_introspection_depth` changes the
   number.
+- A response has at most 10,000 errors of fields, and so have the requests of a
+  batch together. There was one for each failed field in each item of a list, so
+  10 KB of aliases for a field that fails were answered with 92 MB for 1,000 items.
+  The last error has the code `ErrorCode::TooManyExecutionErrors` if others are
+  left out, and `limit_execution_errors` changes the number.
 - The arguments of a document in the cache are only checked again if a variable is
   part of the literal of a scalar.
 - Null for a nullable variable is an error of the field if it does not fit the

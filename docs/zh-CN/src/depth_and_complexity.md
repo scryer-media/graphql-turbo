@@ -98,6 +98,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 |---|---|---|---|
 | `limit_selections` | 250,000 | `TOO_MANY_SELECTIONS` | 操作中的字段和片段。片段每展开一次就计算一次。 |
 | `limit_introspection_depth` | 2 | `INTROSPECTION_TOO_DEEP` | 内省查询中互相嵌套的列表 `fields`、`interfaces`、`possibleTypes` 和 `inputFields`。工具的查询只需要一层。 |
+| `limit_execution_errors` | 10,000 | `TOO_MANY_EXECUTION_ERRORS` | 一个响应或一个批次的所有响应中字段的错误。如果还有更多错误，最后一个错误带有这个错误码，响应的其余部分保留。 |
 
 ## 自定义字段的复杂度
 

@@ -14,6 +14,7 @@ use crate::{
     http::ResponseFormat,
     parser::{parse_query, types::ExecutableDocument},
     schema::IntrospectionMode,
+    spent::Spent,
 };
 
 /// GraphQL request.
@@ -68,6 +69,10 @@ pub struct Request {
     /// [`response_format`](crate::http::response_format) tells it.
     #[serde(skip)]
     pub response_format: ResponseFormat,
+
+    /// What the requests of its batch use up together.
+    #[serde(skip)]
+    pub(crate) batch: Option<Arc<Spent>>,
 }
 
 /// What a request has in JSON.
@@ -130,6 +135,7 @@ impl Request {
             introspection_mode: IntrospectionMode::Enabled,
             queries_only: false,
             response_format: ResponseFormat::default(),
+            batch: None,
         }
     }
 
@@ -275,6 +281,16 @@ pub enum BatchRequest {
 
     /// Non-empty array of queries
     Batch(Vec<Request>),
+}
+
+/// Has the requests of a batch use up the limits of a schema together, as they come
+/// in one body.
+pub(crate) fn share_limits(requests: Vec<Request>) -> impl Iterator<Item = Request> {
+    let batch = Arc::<Spent>::default();
+    requests.into_iter().map(move |request| Request {
+        batch: Some(batch.clone()),
+        ..request
+    })
 }
 
 impl BatchRequest {

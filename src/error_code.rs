@@ -135,6 +135,10 @@ error_codes! {
     /// The lists of an introspection query are nested deeper than
     /// `limit_introspection_depth` allows. The extensions have the `limit`.
     IntrospectionTooDeep = "INTROSPECTION_TOO_DEEP",
+    /// More fields of a response have an error than `limit_execution_errors` allows.
+    /// This is the last error, and the others are left out. The extensions have the
+    /// `limit`.
+    TooManyExecutionErrors = "TOO_MANY_EXECUTION_ERRORS",
     /// There are more aliases than `limit_aliases` allows. The extensions have
     /// the `limit`.
     AliasLimitExceeded = "ALIAS_LIMIT_EXCEEDED",
@@ -259,6 +263,7 @@ impl ErrorCode {
             | Self::RecursionLimitExceeded
             | Self::TooManySelections
             | Self::IntrospectionTooDeep
+            | Self::TooManyExecutionErrors
             | Self::AliasLimitExceeded
             | Self::DirectiveLimitExceeded
             | Self::BatchTooLarge

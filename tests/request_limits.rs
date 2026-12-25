@@ -2,6 +2,7 @@
 
 #![cfg(feature = "resolvers")]
 
+use futures_util::stream::{self, Stream, StreamExt};
 use graphql_turbo::*;
 
 struct Item;
@@ -15,6 +16,10 @@ impl Item {
     async fn item(&self) -> Item {
         Item
     }
+
+    async fn broken(&self) -> Result<Option<i32>> {
+        Err("no".into())
+    }
 }
 
 struct Query;
@@ -24,10 +29,23 @@ impl Query {
     async fn item(&self) -> Item {
         Item
     }
+
+    async fn items(&self) -> Vec<Item> {
+        (0..100).map(|_| Item).collect()
+    }
 }
 
-fn build() -> SchemaBuilder<Query, EmptyMutation, EmptySubscription> {
-    Schema::build(Query, EmptyMutation, EmptySubscription)
+struct Subscription;
+
+#[Subscription]
+impl Subscription {
+    async fn items(&self) -> impl Stream<Item = Vec<Item>> {
+        stream::iter([10, 10, 11]).map(|count| (0..count).map(|_| Item).collect())
+    }
+}
+
+fn build() -> SchemaBuilder<Query, EmptyMutation, Subscription> {
+    Schema::build(Query, EmptyMutation, Subscription)
 }
 
 /// The code of the only error, and its limit.
@@ -101,4 +119,65 @@ async fn introspection_does_not_go_around_in_the_schema() {
     let schema = build().limit_introspection_depth(3).finish().unwrap();
     let query = nested_introspection(&["fields", "fields", "fields"]);
     assert_eq!(schema.execute(query).await.errors, []);
+}
+
+/// Whether the response has `errors` errors and one that there are more.
+#[track_caller]
+fn assert_cut(response: &Response, errors: usize, limit: usize) {
+    assert_eq!(response.errors.len(), errors + 1);
+    let (last, others) = response.errors.split_last().unwrap();
+    assert!(others.iter().all(|err| err.message == "no"));
+    assert_eq!(last.code, Some(ErrorCode::TooManyExecutionErrors));
+    let extensions = serde_json::to_value(last).unwrap()["extensions"].clone();
+    assert_eq!(extensions["limit"], limit);
+}
+
+#[tokio::test]
+async fn a_response_has_so_many_errors_only() {
+    let query = "{ items { a: broken b: broken } }";
+    let schema = build().limit_execution_errors(200).finish().unwrap();
+    let response = schema.execute(query).await;
+    assert_eq!(response.errors.len(), 200);
+    assert!(response.errors.iter().all(|err| err.message == "no"));
+
+    let schema = build().limit_execution_errors(199).finish().unwrap();
+    let less = schema.execute(query).await;
+    assert_cut(&less, 199, 199);
+    assert_eq!(less.data, response.data);
+
+    // There are 100 items.
+    let aliases = (0..101)
+        .map(|n| format!("a{n}: broken "))
+        .collect::<String>();
+    let schema = build().finish().unwrap();
+    let response = schema.execute(format!("{{ items {{ {aliases} }} }}")).await;
+    assert_cut(&response, 10_000, 10_000);
+}
+
+#[tokio::test]
+async fn the_requests_of_a_batch_have_so_many_errors_only() {
+    let schema = build().limit_execution_errors(250).finish().unwrap();
+    let batch = BatchRequest::Batch(
+        (0..4)
+            .map(|_| Request::new("{ items { broken } }"))
+            .collect(),
+    );
+    let BatchResponse::Batch(responses) = schema.execute_batch(batch).await else {
+        panic!("one response");
+    };
+    let errors = responses.iter().map(|response| response.errors.len());
+    assert_eq!(errors.collect::<Vec<_>>(), [100, 100, 51, 1]);
+    assert_cut(&responses[2], 50, 250);
+}
+
+#[tokio::test]
+async fn each_event_has_errors_of_its_own() {
+    let schema = build().limit_execution_errors(10).finish().unwrap();
+    let mut events = schema.execute_stream("subscription { items { broken } }");
+    for _ in 0..2 {
+        let event = events.next().await.unwrap();
+        assert_eq!(event.errors.len(), 10);
+        assert!(event.errors.iter().all(|err| err.message == "no"));
+    }
+    assert_cut(&events.next().await.unwrap(), 10, 10);
 }

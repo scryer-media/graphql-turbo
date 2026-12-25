@@ -24,7 +24,6 @@ use crate::{
         DocumentCache, DocumentCacheOptions, Passed, Prepared, PreparedOperation,
         selected_operation,
     },
-    error_order::sort_errors,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, HashSet},
     http::ResponseFormat,
@@ -35,6 +34,7 @@ use crate::{
     },
     persisted_queries::{Lookup, Origin, Persisted, PersistedQueryError},
     registry::{MetaTypeName, Registry, SDLExportOptions, SchemaError},
+    request::share_limits,
     resolver_utils::{Output, Root, resolve_object},
     schema_only::{self, SCHEMA_ONLY},
     subscription::RootSubscription,
@@ -265,6 +265,19 @@ impl<Query, Mutation, Subscription> SchemaBuilder<Query, Mutation, Subscription>
     /// limit)
     pub fn limit_directives(mut self, max_directives: usize) -> Self {
         self.parts.checks.limits.directives = Some(max_directives);
+        self
+    }
+
+    /// Set how many errors of fields a response has at most. (default: 10,000)
+    ///
+    /// A field that fails in each item of a list has an error for each. The fields
+    /// of those that are left out are null as well, and the last error of the
+    /// response has the code
+    /// [`ErrorCode::TooManyExecutionErrors`](crate::ErrorCode::TooManyExecutionErrors)
+    /// then. The requests of a batch count together.
+    #[must_use]
+    pub fn limit_execution_errors(mut self, max_errors: usize) -> Self {
+        self.parts.checks.limits.execution_errors = max_errors;
         self
     }
 
@@ -928,9 +941,7 @@ impl SchemaInner {
         }
         .http_headers(env.take_http_headers());
 
-        resp.errors
-            .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
-        sort_errors(&mut resp.errors, &env.prepared);
+        env.finish(&mut resp);
         resp
     }
 
@@ -1000,7 +1011,7 @@ impl SchemaInner {
                 BatchRequest::Single(request) => BatchResponse::Single(self.execute(request).await),
                 BatchRequest::Batch(requests) => BatchResponse::Batch(
                     FuturesOrdered::from_iter(
-                        requests.into_iter().map(|request| self.execute(request)),
+                        share_limits(requests).map(|request| self.execute(request)),
                     )
                     .collect()
                     .await,
@@ -1393,7 +1404,9 @@ pub(crate) fn prepare_request<'a>(
             uploads: std::mem::take(&mut request.uploads),
             http_headers: Default::default(),
             introspection_mode: request.introspection_mode,
-            errors: Default::default(),
+            max_errors: checks.limits.execution_errors,
+            answer: Default::default(),
+            batch: request.batch.take(),
         };
         Ok((QueryEnv::new(env), cache_control))
     }

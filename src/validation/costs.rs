@@ -26,6 +26,10 @@ const MAX_SELECTIONS: usize = 250_000;
 /// schema says otherwise. See [`Walk::introspection_lists`].
 const MAX_INTROSPECTION_DEPTH: usize = 2;
 
+/// How many errors of fields a response has at most, unless the schema says
+/// otherwise. There can be one for each field in each item of a list.
+const MAX_EXECUTION_ERRORS: usize = 10_000;
+
 /// The limits of a schema.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Limits {
@@ -34,6 +38,7 @@ pub(crate) struct Limits {
     pub(crate) recursive_depth: usize,
     pub(crate) selections: usize,
     pub(crate) introspection_depth: usize,
+    pub(crate) execution_errors: usize,
     pub(crate) directives: Option<usize>,
     pub(crate) aliases: Option<usize>,
     pub(crate) complexity: Option<usize>,
@@ -48,6 +53,7 @@ impl Default for Limits {
             recursive_depth: 32,
             selections: MAX_SELECTIONS,
             introspection_depth: MAX_INTROSPECTION_DEPTH,
+            execution_errors: MAX_EXECUTION_ERRORS,
             directives: None,
             aliases: None,
             complexity: None,
@@ -598,6 +604,7 @@ mod tests {
         recursive_depth: 1000,
         selections: usize::MAX,
         introspection_depth: usize::MAX,
+        execution_errors: usize::MAX,
         directives: None,
         aliases: None,
         complexity: None,

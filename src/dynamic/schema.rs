@@ -15,7 +15,6 @@ use crate::{
         Subscription, TypeRef, Union, field::BoxResolverFn, resolve::resolve_container,
         scalar::NATIVE, r#type::Type,
     },
-    error_order::sort_errors,
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, IndexMap},
     int_width::InputRules,
@@ -151,6 +150,19 @@ impl SchemaBuilder {
     #[must_use]
     pub fn persisted_queries(mut self, mode: PersistedQueries) -> Self {
         self.checks.set_persisted_queries(mode);
+        self
+    }
+
+    /// Set how many errors of fields a response has at most. (default: 10,000)
+    ///
+    /// A field that fails in each item of a list has an error for each. The fields
+    /// of those that are left out are null as well, and the last error of the
+    /// response has the code
+    /// [`ErrorCode::TooManyExecutionErrors`](crate::ErrorCode::TooManyExecutionErrors)
+    /// then. The requests of a batch count together.
+    #[must_use]
+    pub fn limit_execution_errors(mut self, max_errors: usize) -> Self {
+        self.checks.limits.execution_errors = max_errors;
         self
     }
 
@@ -548,9 +560,7 @@ impl Schema {
         }
         .http_headers(env.take_http_headers());
 
-        resp.errors
-            .extend(std::mem::take(&mut *env.errors.lock().unwrap()));
-        sort_errors(&mut resp.errors, &env.prepared);
+        env.finish(&mut resp);
         resp
     }
 
