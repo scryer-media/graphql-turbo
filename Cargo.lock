@@ -1239,6 +1239,7 @@ dependencies = [
  "graphql-turbo-value",
  "indexmap",
  "serde",
+ "serde_core",
  "serde_json",
 ]
 
@@ -1252,6 +1253,7 @@ dependencies = [
  "itoa",
  "rapidhash",
  "serde",
+ "serde_core",
  "serde_json",
  "sonic-rs",
  "zmij",

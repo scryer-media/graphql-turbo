@@ -12,7 +12,7 @@ mod check;
 use std::fmt;
 
 pub(crate) use check::check;
-use serde::{Deserialize, Deserializer, Serialize, de::Visitor};
+use serde_core::{Deserialize, Deserializer, Serialize, de::Visitor};
 
 use crate::{ConstValue, escape};
 
@@ -332,6 +332,8 @@ pub fn write_object<'a, K: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, HashMap};
+
+    use serde::{Deserialize, Serialize};
 
     use super::*;
     use crate::{Name, Number};

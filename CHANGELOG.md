@@ -157,6 +157,11 @@ What a crate that implements the traits of the library itself has to change:
 
 ### Features and dependencies
 
+- `bytes` is built without its feature `serde`, and `futures-util` without `sink`. A
+  crate that needs one of them has to activate it.
+- `graphql-turbo-value` does not wait for the derive macros of serde. The types of a
+  parsed query implement the traits of serde with the new feature `serde` of
+  `graphql-turbo-parser`; `Pos` always does.
 - `num-traits` is only built with `string_number`. A number type of your own needs
   the trait `validators::Number` in place of `num_traits::AsPrimitive` for the
   validators `minimum`, `maximum` and `multiple_of`.

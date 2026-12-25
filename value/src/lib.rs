@@ -53,7 +53,7 @@ pub use number::{Number, ParseNumberError};
 pub use rendered::Mark;
 #[cfg(feature = "json")]
 pub use rendered::{JsonPieces, JsonWriter, Rendered};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_core::{Deserialize, Deserializer, Serialize, Serializer};
 pub use serializer::{SerializerError, to_value};
 pub use variables::Variables;
 
@@ -143,7 +143,7 @@ impl<'de> Deserialize<'de> for Name {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct NameVisitor;
 
-        impl serde::de::Visitor<'_> for NameVisitor {
+        impl serde_core::de::Visitor<'_> for NameVisitor {
             type Value = Name;
 
             fn expecting(&self, f: &mut Formatter) -> fmt::Result {

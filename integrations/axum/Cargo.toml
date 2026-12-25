@@ -16,7 +16,7 @@ default = ["serde_json"]
 serde_json = ["graphql-turbo/serde_json"]
 sonic-rs = ["graphql-turbo/sonic-rs"]
 # Subscriptions over WebSockets.
-ws = ["axum/ws"]
+ws = ["axum/ws", "futures-util/sink"]
 
 [dependencies]
 graphql-turbo = { workspace = true, features = ["tokio"] }

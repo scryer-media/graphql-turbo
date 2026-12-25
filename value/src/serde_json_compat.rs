@@ -1,6 +1,6 @@
 //! Everything that knows the types of `serde_json`.
 
-use serde::Deserialize;
+use serde_core::Deserialize;
 
 use crate::{ConstValue, Number, Value, Variables};
 
@@ -85,10 +85,8 @@ impl Variables {
 
 #[cfg(test)]
 mod tests {
-    use serde::{
-        Serialize,
-        de::value::{Error, MapDeserializer},
-    };
+    use serde::Serialize;
+    use serde_core::de::value::{Error, MapDeserializer};
 
     use super::*;
     use crate::to_value;
