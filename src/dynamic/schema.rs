@@ -401,6 +401,7 @@ impl SchemaBuilder {
             ignore_name_conflicts: Default::default(),
             enable_suggestions: self.enable_suggestions,
             error: None,
+            recent: Default::default(),
         };
         if let Some(name) = self.duplicate {
             return Err(SchemaError::DuplicateType {
@@ -492,6 +493,7 @@ impl SchemaBuilder {
                 .insert(Text::Borrowed("_Entity"), Type::Union(entity));
         }
 
+        registry.recent = Default::default();
         registry.check()?;
         registry.find_cache_control();
 

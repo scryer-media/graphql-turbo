@@ -314,9 +314,10 @@ What a crate that implements the traits of the library itself has to change:
   place of 12, and less than a third of the instructions, for a field with a number.
   The object around the field is written as text, so the `data` of such a response
   is a `Value::Rendered`, as for a query.
-- `Schema::build` and `finish()` take a sixth fewer instructions and a quarter fewer
-  allocations for a small schema: the names of non-null scalars are not made each
-  time, and the tables of arguments have the size that they need.
+- `Schema::build` and `finish()` take a quarter fewer instructions and allocations
+  for a small schema: the names of non-null scalars are not made each time, the
+  tables of arguments have the size that they need, and a type that was just asked
+  for is not searched for again.
 - `Response::into_json_text` puts a short answer into memory of its exact size, and
   the buffer of the answer is used for the next one.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,

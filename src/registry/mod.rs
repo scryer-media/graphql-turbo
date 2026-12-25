@@ -1421,6 +1421,43 @@ pub struct Registry {
     pub enable_suggestions: bool,
     /// The first thing that went wrong while the registry was made.
     pub(crate) error: Option<SchemaError>,
+    /// The types that were asked for last. It is there while the types are collected.
+    pub(crate) recent: Recent,
+}
+
+/// Types that are registered, as they are asked for by code and tables: by the
+/// addresses of their names. Most fields are of one that was asked for before, and to
+/// find it here takes no comparison of text.
+#[derive(Default)]
+pub(crate) struct Recent(Vec<Option<RegisteredType>>);
+
+#[derive(Clone, Copy)]
+struct RegisteredType {
+    name: &'static str,
+    rust_typename: &'static str,
+    type_id: MetaTypeId,
+}
+
+impl Recent {
+    /// Each type has one place, which it may lose to another.
+    const PLACES: usize = 64;
+
+    /// Whether the same was asked for before. If not, it is from now on.
+    fn has(&mut self, ty: RegisteredType) -> bool {
+        if self.0.is_empty() {
+            self.0.resize(Self::PLACES, None);
+        }
+        // A type has its own name most often, but all generic ones share theirs.
+        let at = ty.rust_typename.as_ptr().addr() ^ (ty.name.as_ptr().addr() << 1);
+        let place = &mut self.0[(at ^ (at >> 6)) % Self::PLACES];
+        let is_same = place.is_some_and(|other| {
+            std::ptr::eq(other.name, ty.name)
+                && std::ptr::eq(other.rust_typename, ty.rust_typename)
+                && other.type_id == ty.type_id
+        });
+        *place = Some(ty);
+        is_same
+    }
 }
 
 /// Something of a schema that a directive can be used in the definition of.
@@ -1651,6 +1688,15 @@ impl Registry {
         rust_typename: &'static str,
         type_id: MetaTypeId,
     ) {
+        if let Text::Borrowed(name) = name
+            && self.recent.has(RegisteredType {
+                name,
+                rust_typename,
+                type_id,
+            })
+        {
+            return;
+        }
         match self.types.get(&name) {
             Some(ty) => {
                 if let Some(prev_typename) = ty.rust_typename() {
@@ -2580,6 +2626,8 @@ impl Registry {
         for type_name in unused_types {
             self.types.remove(&type_name);
         }
+        // What was asked for may be gone, and nothing is any more.
+        self.recent = Recent::default();
     }
 
     pub fn find_visible_types(&self, ctx: &Context<'_>) -> HashSet<&str> {

@@ -611,6 +611,7 @@ impl Parts {
         if self.registry.enable_federation || self.registry.has_entities() {
             self.registry.create_federation_types();
         }
+        self.registry.recent = Default::default();
         self.registry.check()?;
         self.registry.find_cache_control();
 
@@ -955,6 +956,7 @@ fn create_registry(
         ignore_name_conflicts,
         enable_suggestions: true,
         error: None,
+        recent: Default::default(),
     };
     registry.add_system_types();
 
