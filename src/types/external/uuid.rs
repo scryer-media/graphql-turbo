@@ -25,7 +25,7 @@ impl ScalarType for Uuid {
     }
 
     fn is_valid(value: &Value) -> bool {
-        <crate::Uuid as ScalarType>::is_valid(value)
+        matches!(value, Value::String(_))
     }
 
     fn to_value(&self) -> Value {

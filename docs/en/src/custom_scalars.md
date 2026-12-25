@@ -82,6 +82,36 @@ assert_eq!(LocalTime::parse("09:30:00")?.hour(), 9);
 
 In a dynamic schema, use `TypeRef::DATE_TIME`, `TypeRef::DATE` and `TypeRef::LOCAL_TIME`. They need no scalar to be registered.
 
+## Durations
+
+`Duration` is a length of time as text of ISO 8601. `std::time::Duration` is the same scalar, so a resolver can use it as it is:
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+use std::time::Duration;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn twice(&self, wait: Duration) -> Duration {
+        wait.saturating_mul(2)
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute(r#"{ twice(wait: "PT45M0.5S") }"#).await;
+assert_eq!(response.data, value!({ "twice": "PT1H30M1S" }));
+# }
+```
+
+An argument has days of 24 hours, hours, minutes and seconds, such as `P1DT2H30M`, or weeks alone, such as `P2W`. Only seconds have a fraction, of at most nine digits. Years and months are refused, as they are not all as long, and so is a negative duration.
+
+With the feature `chrono-duration`, the `Duration` of `chrono` is the same scalar, and a negative one is an error at its field. The `Span` of `jiff` has years and months, and is another scalar of that name. In a dynamic schema, use `TypeRef::DURATION`.
+
 ## UUIDs
 
 `Uuid`, the scalar `UUID`, has the 16 bytes of one, and needs no feature. The type of the `uuid` crate, with the feature `uuid`, is the same scalar, and `From` converts between the two:

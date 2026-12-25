@@ -1,59 +1,54 @@
-use std::str::FromStr;
-
 use chrono::Duration;
 
-use crate::{InputValueError, InputValueResult, JsonWriter, Scalar, ScalarType, Value};
+use super::text_view;
+use crate::{
+    DurationError, InputValueResult, ScalarType, Value,
+    resolver_utils::{Returned, View},
+    types::native::{native_scalar, parse_text},
+};
 
-/// Implement the Duration scalar
-///
-/// The input/output is a string in ISO8601 format.
-#[Scalar(
-    internal,
-    name = "Duration",
-    specified_by_url = "https://en.wikipedia.org/wiki/ISO_8601#Durations"
-)]
-impl ScalarType for Duration {
-    fn parse(value: Value) -> InputValueResult<Self> {
-        match &value {
-            Value::String(s) => Ok(Duration::from_std(std::time::Duration::from(
-                iso8601::Duration::from_str(s)?,
-            ))?),
-            _ => Err(InputValueError::expected_type(value)),
-        }
-    }
+/// If it is not negative.
+impl TryFrom<Duration> for crate::Duration {
+    type Error = DurationError;
 
-    fn to_value(&self) -> Value {
-        Value::String(self.to_string())
-    }
-
-    fn write_json(&self, out: &mut JsonWriter) {
-        out.display(self);
+    fn try_from(value: Duration) -> Result<Self, Self::Error> {
+        value
+            .to_std()
+            .map(Self)
+            .map_err(|_| DurationError::Negative)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl TryFrom<crate::Duration> for Duration {
+    type Error = DurationError;
 
-    #[test]
-    fn any_text_is_a_duration_or_an_error() {
-        for text in [
-            "PT0.99999S",
-            "PT0.9999999999999S",
-            "PT1.S",
-            "PT4294967295.999S",
-            "P4294967295Y4294967295M4294967295DT4294967295H4294967295M4294967295S",
-            "P99999999999W",
-            "P4294967295W",
-            "P",
-            "",
-            "P\u{e9}",
-        ] {
-            let _ = Duration::parse(text.into());
-        }
-        assert_eq!(
-            Duration::parse("PT1.5S".into()).unwrap(),
-            Duration::milliseconds(1500)
-        );
+    fn try_from(value: crate::Duration) -> Result<Self, Self::Error> {
+        Self::from_std(value.0).map_err(|_| DurationError::OutOfRange)
+    }
+}
+
+native_scalar!(Duration as crate::Duration);
+
+/// A negative one is an error at its field.
+impl ScalarType for Duration {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        parse_text::<crate::Duration, _, _>(value, |text| crate::Duration::parse(text)?.try_into())
+    }
+
+    fn to_value(&self) -> Value {
+        self.try_to_value(None).unwrap_or_default()
+    }
+
+    fn try_to_value(&self, _name: Option<&str>) -> crate::Result<Value> {
+        Ok(crate::Duration::try_from(*self)?.into())
+    }
+
+    fn scalar_view(&self) -> View<'_> {
+        text_view(crate::Duration::try_from(*self).map(|value| value.to_string()))
+    }
+
+    fn into_scalar_returned<'a>(self, _name: Option<&str>) -> Returned<'a> {
+        let text = crate::Duration::try_from(self).map(|value| value.to_string());
+        Returned::view(text_view(text))
     }
 }

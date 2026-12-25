@@ -55,6 +55,10 @@ impl TypeRef {
     /// registered either.
     pub const LOCAL_TIME: &'static str = "LocalTime";
 
+    /// The scalar of [`Duration`](crate::Duration), which needs none to be
+    /// registered either.
+    pub const DURATION: &'static str = "Duration";
+
     /// The scalar of [`Uuid`](crate::Uuid), which needs none to be registered
     /// either.
     pub const UUID: &'static str = "UUID";

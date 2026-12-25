@@ -2,7 +2,7 @@
 use chrono::{Datelike, FixedOffset, NaiveDate, NaiveTime, Timelike};
 
 /// The longest text there is, with its quotes: that of the longest `Duration`,
-/// `"P213503982334601DT23H59M59.999999999S"`.
+/// `"P213503982334600DT23H59M59.999999999S"`.
 const MAX: usize = 39;
 
 /// Writes dates and other short scalars as a JSON string. Responses have many of
@@ -104,6 +104,13 @@ impl ShortText {
         let sign = if seconds < 0 { b'-' } else { b'+' };
         let ([a, b], [c, d]) = (digits(minutes / 60), digits(minutes % 60));
         self.put([sign, a, b, b':', c, d]);
+    }
+
+    pub(crate) fn number(&mut self, value: u64) {
+        if value >= 10 {
+            self.number(value / 10);
+        }
+        self.push(b'0' + (value % 10) as u8);
     }
 
     fn thousands(&mut self, value: u32) {

@@ -84,6 +84,36 @@ assert_eq!(LocalTime::parse("09:30:00")?.hour(), 9);
 
 在动态模式中使用`TypeRef::DATE_TIME`、`TypeRef::DATE`和`TypeRef::LOCAL_TIME`，无需注册标量。
 
+## 时长
+
+`Duration`是 ISO 8601 格式的时长文本。`std::time::Duration`是同一个标量，解析器可以直接使用它：
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+use std::time::Duration;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn twice(&self, wait: Duration) -> Duration {
+        wait.saturating_mul(2)
+    }
+}
+
+# #[tokio::main]
+# async fn main() {
+# let schema = Schema::new(Query, EmptyMutation, EmptySubscription).unwrap();
+let response = schema.execute(r#"{ twice(wait: "PT45M0.5S") }"#).await;
+assert_eq!(response.data, value!({ "twice": "PT1H30M1S" }));
+# }
+```
+
+参数由 24 小时的天、小时、分钟和秒组成，如`P1DT2H30M`，或者只有周，如`P2W`。只有秒可以带小数，最多九位。年和月的长度不固定，因此会被拒绝，负的时长也会被拒绝。
+
+启用`chrono-duration`特性后，`chrono`的`Duration`是同一个标量，负值是其字段的错误。`jiff`的`Span`包含年和月，是另一个同名的标量。在动态模式中使用`TypeRef::DURATION`。
+
 ## UUID
 
 `Uuid`（标量`UUID`）包含 16 个字节，不需要启用任何特性。启用`uuid`特性后，`uuid` crate 的类型是同一个标量，两者之间用`From`转换：

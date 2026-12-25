@@ -571,6 +571,17 @@ What a crate that uses the library has to change:
   <https://scalars.graphql.org/chillicream/uuid.html> has it: one in braces, after
   `urn:uuid:` or without hyphens is refused. That page is now its `@specifiedBy`,
   in place of RFC 4122. A dynamic schema has it as `TypeRef::UUID`.
+- `Duration` is a scalar of the library: a length of time in days of 24 hours,
+  hours, minutes and seconds, as text of ISO 8601 such as `P1DT2H30M`.
+  `std::time::Duration` is the same scalar. Weeks on their own are read. Years,
+  months and a negative duration are refused, and there is one way to write each.
+  A dynamic schema has it as `TypeRef::DURATION`.
+- `chrono::Duration`, with the feature `chrono-duration`, is that scalar. Its text
+  has days, hours and minutes, and not all of it in seconds. A year or a month in
+  an argument, which was 365 or 30 days, is refused. A negative one in a response
+  is an error at its field: it was text that could not be read. The crate `iso8601`
+  is no dependency any more. The `Span` of `jiff`, which has years and months,
+  stays a `Duration` of its own, and a schema cannot have both.
 - `Long` is a scalar of the library: a whole number of 64 bits, a JSON number both
   ways, as <https://scalars.graphql.org/chillicream/long.html> has it. It has all
   its bits whatever `int_width` is set to. A dynamic schema has it as
