@@ -201,8 +201,10 @@ fn take(layout: Layout) -> NonNull<u8> {
 /// `memory` is from [`take`] or [`take_beside`] for this layout, and is not used any more.
 unsafe fn give(memory: NonNull<u8>, layout: Layout) {
     if !memory.addr().get().is_multiple_of(ALIGN) {
-        // SAFETY: only what is in the memory of a `Together` is at such an address.
-        // It has this before it, and was a user.
+        // SAFETY: only what is in the memory of a `Together` is at such an address:
+        // `take` aligns all it gives, and `place` never does. It has this before it,
+        // written once and never changed, and was a user until here. No reference to
+        // the value is left, which would not cover this in any case.
         unsafe { Shared::leave(memory.cast::<Before>().sub(1).read()) };
         return;
     }
@@ -288,10 +290,14 @@ const TOGETHER_EACH: usize = 256;
 /// The most memory for those of one object.
 const TOGETHER_ALL: usize = 4 * 1024;
 
-// SAFETY: it has a share in memory that no other has the unused part of, and
-// what is in the memory is `Send`.
+// SAFETY: it has a share in memory that no other has the unused part of, which came
+// from the allocator and may go back there on any thread. It never touches what it
+// gave away, each of which is `Send` or not by the `Pinned` that has it. The users
+// are counted by an atomic. The thread has a pointer to it only during `lend`, which
+// borrows it, so it does not move to another thread meanwhile.
 unsafe impl Send for Together {}
-// SAFETY: a shared one gives access to numbers only.
+// SAFETY: a shared one gives access to its own numbers only, which nothing changes
+// without a unique one.
 unsafe impl Sync for Together {}
 
 impl Together {
@@ -331,6 +337,9 @@ impl Together {
             }
         }
 
+        // `self` is not used from here on but through this, and is borrowed until
+        // `_lent` took this back. Whatever the resolver calls does so before it
+        // returns, so nested ones put back what they found.
         let own = NonNull::from(self);
         let before = BLOCKS.try_with(|blocks| blocks.lent.replace(Some(own)));
         let _lent = Lent(before.unwrap_or_default());
@@ -350,10 +359,16 @@ impl Together {
             Some(shared) => shared,
             None => *self.shared.insert(Shared::new(self.room)),
         };
-        // SAFETY: the memory is there for as long as this is a user of it. After
-        // `Shared` it has as many bytes as there is room, so what is written here
-        // is in it, and aligned, as all sizes are multiples of `ALIGN`. And no one
-        // else was given this part of it.
+        // SAFETY: the memory is there for as long as this is a user of it, which it
+        // is until it is dropped. After `Shared` it has `room` bytes, and `used` and
+        // `size` are within them, so what is written here is in it. It is aligned, as
+        // the size of `Shared`, `used` and `size` are multiples of `ALIGN`. No one
+        // else was given this part of it, since `used` only grows and `self` is
+        // unique. The pointer is that of the allocation, not of a reference to a part
+        // of it, so `give` may go back from it to what is before.
+        //
+        // One more user needs no order: whoever drops the last one has to have got it
+        // from here, by some means that has one.
         let at = unsafe {
             shared.as_ref().users.fetch_add(1, Ordering::Relaxed);
             let before = shared.add(1).byte_add(self.used).cast::<Before>();
@@ -368,7 +383,8 @@ impl Together {
 impl Drop for Together {
     fn drop(&mut self) {
         if let Some(shared) = self.shared {
-            // SAFETY: this was a user, and is not any more.
+            // SAFETY: `Shared::new` counted this as a user, and this is the only time
+            // that it leaves. Those in the memory have a share each.
             unsafe { Shared::leave(shared) };
         }
     }
@@ -382,7 +398,8 @@ impl Shared {
             Err(_) => Layout::new::<Self>(),
         };
         let shared = take(layout).cast::<Self>();
-        // SAFETY: it is memory for this, and more.
+        // SAFETY: it is memory for this, and more, which is aligned to `ALIGN` as all
+        // that `take` gives. Nobody else has it yet.
         unsafe {
             shared.write(Self {
                 users: AtomicUsize::new(1),
@@ -397,13 +414,15 @@ impl Shared {
     /// The caller is one of the users, and will not use the memory after this.
     #[inline]
     unsafe fn leave(shared: NonNull<Self>) {
-        // SAFETY: it is there as long as there are users.
+        // SAFETY: it is there as long as there are users, and this is one until the
+        // next line. The layout is copied before that, and never changes.
         let (users, layout) = unsafe { (&shared.as_ref().users, shared.as_ref().layout) };
         if users.fetch_sub(1, Ordering::Release) == 1 {
             // What the others did with the memory comes before it is given away.
             fence(Ordering::Acquire);
-            // SAFETY: it is from `take` for this layout, and there was no user but
-            // this one.
+            // SAFETY: it is from `take` for this layout, whose address is a multiple of
+            // `ALIGN`. There was no user but this one, so none can come, and the fence
+            // has everything they did before.
             unsafe { give(shared.cast(), layout) };
         }
     }
@@ -418,8 +437,9 @@ fn take_beside(layout: Layout) -> NonNull<u8> {
         && fits
     {
         // SAFETY: `lend` has the only reference to it, which it does not use before
-        // the resolver returned, and then it is not lent any more. It is this
-        // thread that called the resolver.
+        // the resolver returned or panicked, and then it is not lent any more. So this
+        // is within that call, on the same thread. `take` left nothing, so what is
+        // called from here on does not find it a second time.
         let place = unsafe { together.as_mut() }.place(layout.size());
         if let Some(place) = place {
             return place;
@@ -1292,6 +1312,102 @@ mod tests {
         }));
         assert!(called.is_err());
         assert!(!is_beside(&call(count::<20>(5))));
+    }
+
+    #[test]
+    fn a_resolver_that_panics_leaves_what_it_made() {
+        let shared = Arc::new(());
+        let mut together = Together::new(1024);
+        let make = |at| {
+            let shared = shared.clone();
+            call(async move {
+                ready(()).await;
+                drop(shared);
+                at
+            })
+        };
+        let mut first = together.lend(|| make(0));
+        let mut stays = None;
+        for keeps in [false, true] {
+            let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                together.lend(|| {
+                    let made = make(1);
+                    assert!(is_beside(&made));
+                    if keeps {
+                        stays = Some(made);
+                    }
+                    panic!("on purpose");
+                });
+            }));
+            assert!(called.is_err());
+        }
+        assert_eq!(Arc::strong_count(&shared), 3);
+        // The memory is lent again, and what was in it is as it was.
+        let mut last = together.lend(|| make(2));
+        drop(together);
+        assert!(is_beside(&first) && is_beside(&last));
+        assert_eq!(poll(&mut last), 2);
+        assert_eq!(poll(&mut stays.unwrap()), 1);
+        assert_eq!(poll(&mut first), 0);
+        assert_eq!(Arc::strong_count(&shared), 1);
+    }
+
+    #[test]
+    fn others_use_them_while_the_memory_is_lent() {
+        let shared = Arc::new(());
+        let mut together = Together::new(TOGETHER_ALL);
+        let mut made = Vec::new();
+        thread::scope(|scope| {
+            for at in 0..4 {
+                let (tell, told) = mpsc::channel::<Number>();
+                let (done, is_done) = mpsc::channel();
+                let user = scope.spawn(move || {
+                    let mut future = told.recv().unwrap();
+                    if at % 2 == 0 {
+                        assert_eq!(poll(&mut future), at);
+                    }
+                    drop(future);
+                    done.send(()).unwrap();
+                });
+                let first = together.lend(|| call(owns(shared.clone(), at)));
+                assert!(is_beside(&first));
+                made.push(together.lend(|| {
+                    // It is gone before the next one is made, or at the same time.
+                    tell.send(first).unwrap();
+                    if at < 2 {
+                        is_done.recv().unwrap();
+                    }
+                    call(owns(shared.clone(), at + 10))
+                }));
+                user.join().unwrap();
+            }
+            // The last user of the memory is another thread, while a resolver has
+            // the memory of another object.
+            let mut other = Together::new(1024);
+            drop(together);
+            let last = other.lend(|| {
+                let made = std::mem::take(&mut made);
+                scope
+                    .spawn(move || {
+                        for (at, mut future) in made.into_iter().enumerate() {
+                            assert_eq!(poll(&mut future), at + 10);
+                        }
+                    })
+                    .join()
+                    .unwrap();
+                call(owns(shared.clone(), 20))
+            });
+            made.push(last);
+        });
+        assert!(is_beside(&made[0]));
+        assert_eq!(poll(&mut made[0]), 20);
+        assert_eq!(Arc::strong_count(&shared), 1);
+    }
+
+    async fn owns(shared: Arc<()>, value: usize) -> usize {
+        ready(()).await;
+        drop(shared);
+        value
     }
 
     #[test]
