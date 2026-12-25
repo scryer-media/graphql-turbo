@@ -308,7 +308,7 @@ fn expand(
     let has_table = static_fields
         .as_ref()
         .is_some_and(|fields| !fields.is_empty());
-    if !object_args.fake && table.is_empty() && !has_table {
+    if table.is_empty() && !has_table {
         return Err(Error::new_spanned(
             ident,
             "A GraphQL Object type must define one or more fields.",

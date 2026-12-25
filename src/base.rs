@@ -342,6 +342,11 @@ impl<T: OutputType + Sync, E: Into<Error> + Send + Sync + Clone> OutputType for 
     note = "derive `SimpleObject` for it, or use `#[Object]`"
 )]
 pub trait ObjectType: OutputType {
+    /// Whether it is [`EmptyFields`](crate::connection::EmptyFields), for what has other
+    /// code for an object that never has a field.
+    #[doc(hidden)]
+    const NO_FIELDS: bool = false;
+
     /// Whether it stands for no object at all, as [`EmptyMutation`] does.
     ///
     /// [`EmptyMutation`]: crate::EmptyMutation

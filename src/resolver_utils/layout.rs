@@ -16,7 +16,14 @@ use std::{
 };
 
 #[cfg(feature = "resolvers")]
-use crate::{Context, ServerError, context::Argument};
+use super::Leaf;
+#[cfg(feature = "resolvers")]
+use crate::{
+    Context, JsonWriter, ObjectType, ServerError, TypeName,
+    connection::{Connection, ConnectionNameType, CursorType, Edge, EdgeNameType},
+    context::Argument,
+    types::connection::NodesFieldSwitcherSealed,
+};
 use crate::{
     InputType, InputValueError, InputValueResult, Name, Output, OutputType, PathSegment, Value,
     error::InputErrorParts,
@@ -32,6 +39,8 @@ use crate::{
     },
     validators::limits::{self, Limit},
 };
+#[cfg(feature = "resolvers")]
+use std::mem::offset_of;
 
 /// A table that is right about the struct `S`: each entry with a place is about a
 /// field of `S` that is there and has the type of the entry.
@@ -933,6 +942,147 @@ unsafe fn view_through<'a>(mut at: *const u8, mut way: &'static Way) -> View<'a>
     view
 }
 
+/// An edge without additional fields, as an object that only holds its fields. So there is
+/// no code for each type of a node.
+#[cfg(feature = "resolvers")]
+pub(crate) fn edge_view<C, T, F, N>(edge: &Edge<C, T, F, N>) -> View<'_>
+where
+    C: CursorType + Send + Sync,
+    T: OutputType,
+    F: ObjectType,
+    N: EdgeNameType,
+{
+    View::plain(HeldObject {
+        start: std::ptr::from_ref(edge).cast(),
+        table: const {
+            &ObjectTable {
+                name: ObjectName::Code(<Edge<C, T, F, N> as TypeName>::type_name),
+                fields: HeldColumns::new(
+                    const {
+                        &[
+                            HeldField {
+                                look: Kept::new(Known::<T>::LOOK),
+                                offset: offset_of!(Edge<C, T, F, N>, node),
+                            },
+                            HeldField {
+                                look: Kept::new(
+                                    const { &Look::by::<C>(Way::Coded(cursor_at::<C>())) },
+                                ),
+                                offset: offset_of!(Edge<C, T, F, N>, cursor),
+                            },
+                        ]
+                    },
+                    "node\0\0cursor\0",
+                    &[],
+                ),
+                ..ObjectTable::EMPTY
+            }
+        },
+        of: PhantomData,
+    })
+}
+
+/// The same for a connection. `page_info` is given all of it.
+#[cfg(feature = "resolvers")]
+pub(crate) fn connection_view<C, T, F, E, N, M, S>(
+    connection: &Connection<C, T, F, E, N, M, S>,
+) -> View<'_>
+where
+    C: CursorType + Send + Sync,
+    T: OutputType,
+    F: ObjectType,
+    E: ObjectType,
+    N: ConnectionNameType,
+    M: EdgeNameType,
+    S: NodesFieldSwitcherSealed,
+{
+    View::plain(HeldObject {
+        start: std::ptr::from_ref(connection).cast(),
+        table: const {
+            let fields: &'static [HeldField; 3] = const {
+                &[
+                    HeldField {
+                        look: Kept::new(
+                            const {
+                                let view: for<'a> fn(
+                                    &'a Connection<C, T, F, E, N, M, S>,
+                                ) -> View<'a> = Connection::page_info;
+                                // SAFETY: as in `ViewOf`.
+                                let view = unsafe {
+                                    std::mem::transmute::<
+                                        for<'a> fn(&'a Connection<C, T, F, E, N, M, S>) -> View<'a>,
+                                        ViewAt,
+                                    >(view)
+                                };
+                                &Look::by::<Connection<C, T, F, E, N, M, S>>(Way::Coded(view))
+                            },
+                        ),
+                        offset: 0,
+                    },
+                    HeldField {
+                        look: Kept::new(Known::<Vec<Edge<C, T, E, M>>>::LOOK),
+                        offset: offset_of!(Connection<C, T, F, E, N, M, S>, edges),
+                    },
+                    HeldField {
+                        look: Kept::new(
+                            const {
+                                &Look::by::<Vec<Edge<C, T, E, M>>>(Way::List(
+                                    slice_of_vec::<Edge<C, T, E, M>>(),
+                                    Kept::new(
+                                        const {
+                                            // From the node of one edge to that of the next.
+                                            &Item {
+                                                size: size_of::<Edge<C, T, E, M>>(),
+                                                offset: offset_of!(Edge<C, T, E, M>, node),
+                                                look: Known::<T>::LOOK,
+                                            }
+                                        },
+                                    ),
+                                ))
+                            },
+                        ),
+                        offset: offset_of!(Connection<C, T, F, E, N, M, S>, edges),
+                    },
+                ]
+            };
+            let (fields, _) = fields.split_at(if S::NODES { 3 } else { 2 });
+            &ObjectTable {
+                name: ObjectName::Code(<Connection<C, T, F, E, N, M, S> as TypeName>::type_name),
+                fields: HeldColumns::new(fields, "pageInfo\0\0edges\0\0nodes\0", &[]),
+                ..ObjectTable::EMPTY
+            }
+        },
+        of: PhantomData,
+    })
+}
+
+/// A cursor as it is in a response, by code for the type of the cursor alone.
+#[cfg(feature = "resolvers")]
+pub(crate) fn cursor_view<C: CursorType + Send + Sync>(cursor: &C) -> View<'_> {
+    #[repr(transparent)]
+    struct Written<C>(C);
+
+    impl<C: CursorType + Send + Sync> Leaf for Written<C> {
+        fn write(&self, out: &mut JsonWriter) -> bool {
+            self.0.write_cursor(out).is_ok()
+        }
+
+        fn value(&self) -> crate::Result<Value> {
+            self.0.encode_cursor().map(Value::String)
+        }
+    }
+
+    // SAFETY: it is nothing but a `C`.
+    View::scalar(unsafe { &*std::ptr::from_ref(cursor).cast::<Written<C>>() })
+}
+
+#[cfg(feature = "resolvers")]
+const fn cursor_at<C: CursorType + Send + Sync>() -> ViewAt {
+    let view: for<'a> fn(&'a C) -> View<'a> = cursor_view::<C>;
+    // SAFETY: as in `ViewOf`.
+    unsafe { std::mem::transmute::<for<'a> fn(&'a C) -> View<'a>, ViewAt>(view) }
+}
+
 /// How to get to the view of a value whose type may have code for it.
 const fn held_way<T: Output>() -> Way {
     match T::HELD.way {
@@ -951,7 +1101,10 @@ pub(super) struct Slice<'a> {
 }
 
 pub(crate) struct Item {
+    /// From one to the next.
     size: usize,
+    /// Where in that it is.
+    offset: usize,
     look: &'static Look,
 }
 
@@ -959,6 +1112,7 @@ impl Item {
     const fn of<T: OutputType>() -> Self {
         Self {
             size: size_of::<T>(),
+            offset: 0,
             look: Known::<T>::LOOK,
         }
     }
@@ -978,6 +1132,7 @@ impl<'a> Slice<'a> {
             item: const {
                 &Item {
                     size: size_of::<T>(),
+                    offset: 0,
                     look: const { &Look::by::<T>(held_way::<T>()) },
                 }
             },
@@ -995,9 +1150,10 @@ impl<'a> Slice<'a> {
         if index >= self.len {
             return View::null();
         }
-        // SAFETY: there are `len` items of this size from `start` on, which `way` is
-        // for. They are there for `'a`.
-        unsafe { view_at(self.start.add(index * self.item.size), self.item.look) }
+        let place = index * self.item.size + self.item.offset;
+        // SAFETY: there are `len` items of this size from `start` on, and `look` is for
+        // what is at the offset in each. They are there for `'a`.
+        unsafe { view_at(self.start.add(place), self.item.look) }
     }
 }
 
@@ -2972,8 +3128,8 @@ macro_rules! args {
         // SAFETY: these are the types, and the compiler says where each one is.
         unsafe impl<$($done: InputType,)* $name: InputType> Args for ($($done,)* $name,) {
             const OF: &'static [ArgPlace] = &[
-                $(ArgPlace(Known::<$done>::OPS, std::mem::offset_of!(Self, $at)),)*
-                ArgPlace(Known::<$name>::OPS, std::mem::offset_of!(Self, $index)),
+                $(ArgPlace(Known::<$done>::OPS, offset_of!(Self, $at)),)*
+                ArgPlace(Known::<$name>::OPS, offset_of!(Self, $index)),
             ];
         }
         args!(@ [$($done $at)* $name $index] $($rest)*);
