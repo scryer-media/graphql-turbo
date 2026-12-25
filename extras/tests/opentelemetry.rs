@@ -12,8 +12,8 @@ use std::{
 
 use futures_util::{Stream, StreamExt, stream};
 use graphql_turbo::{
-    Context, EmptyMutation, Error, Object, Request, Schema, SimpleObject, Subscription, Variables,
-    json, value,
+    ComplexObject, Context, EmptyMutation, Error, Object, Request, Schema, SimpleObject,
+    Subscription, Variables, json, value,
 };
 use graphql_turbo_extras::extensions::OpenTelemetry;
 use opentelemetry::{
@@ -111,8 +111,16 @@ impl Span for Note {
 struct Query;
 
 #[derive(SimpleObject)]
+#[graphql(complex)]
 struct User {
     name: String,
+}
+
+#[ComplexObject]
+impl User {
+    async fn mail(&self) -> Option<Result<String, Error>> {
+        Some(Err(Error::new("no mail")))
+    }
 }
 
 #[Object]
@@ -185,7 +193,8 @@ async fn there_are_no_values_by_default() {
             "execute: in 0000000000000001",
             "user: in 0000000000000004 graphql.parentType=Query graphql.returnType=User!",
             "fails: in 0000000000000004 graphql.parentType=Query graphql.returnType=User",
-            "fails: error",
+            "fails: error graphql.error.path=fails",
+            "request: error graphql.error.path=fails",
         ]
     );
 }
@@ -208,8 +217,25 @@ async fn values_are_there_if_they_are_asked_for() {
     assert!(variables.contains(&expected), "{variables:?}");
 
     let errors = told(|extension| extension.with_error_messages(true), request()).await;
-    let expected = "fails: error graphql.error=ann@example.com is not here";
+    let expected =
+        "fails: error graphql.error.path=fails graphql.error=ann@example.com is not here";
     assert!(errors.iter().any(|line| line == expected), "{errors:?}");
+}
+
+/// A scalar has no span, and what goes wrong before there is a field has none either.
+#[tokio::test]
+async fn an_error_without_a_span_of_its_own_is_told() {
+    let query = r#"{ user(name: "a", password: "b") { mail } }"#;
+    let of_scalar = told(|extension| extension, Request::new(query)).await;
+    let errors: Vec<_> = of_scalar
+        .iter()
+        .filter(|line| line.contains("error"))
+        .collect();
+    assert_eq!(errors, ["request: error graphql.error.path=user.mail"]);
+
+    let unknown = told(|extension| extension, Request::new("{ nobody }")).await;
+    let expected = "request: error graphql.error.code=GRAPHQL_VALIDATION_FAILED";
+    assert_eq!(unknown.last().unwrap(), expected);
 }
 
 /// A resolver that calls another service hands on the context of the request, whether

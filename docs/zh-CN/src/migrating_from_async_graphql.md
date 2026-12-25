@@ -2445,7 +2445,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 ### OpenTelemetry 扩展
 
-它的 span 同样不再包含来自客户端或 Resolver 的值：span `parse` 没有 `graphql.source` 和 `graphql.variables`，事件 `error` 有 `graphql.error.code`，而没有作为 `graphql.error` 的文本。它位于 `graphql-turbo-extras` 包中。
+它的 span 同样不再包含来自客户端或 Resolver 的值：span `parse` 没有 `graphql.source` 和 `graphql.variables`，事件 `error` 有 `graphql.error.code`，而没有作为 `graphql.error` 的文本。每个错误都是 span `request` 或 `subscribe` 的一个事件，带有 `graphql.error.path`；如果其字段有 span，则也是该 span 的事件，标量默认没有 span。它位于 `graphql-turbo-extras` 包中。
 
 以前，包含全部内容：
 

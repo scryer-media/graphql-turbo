@@ -2445,7 +2445,7 @@ let schema = Schema::build(Query, EmptyMutation, EmptySubscription)
 
 ### The extension OpenTelemetry
 
-Its spans have no values of a client or a resolver either: no `graphql.source` and no `graphql.variables` at the span `parse`, and at the event `error` a `graphql.error.code` in place of the text as `graphql.error`. It is in the crate `graphql-turbo-extras`.
+Its spans have no values of a client or a resolver either: no `graphql.source` and no `graphql.variables` at the span `parse`, and at the event `error` a `graphql.error.code` in place of the text as `graphql.error`. Each error is an event of the span `request` or `subscribe`, with its `graphql.error.path`, and also of the span of its field if that has one: a scalar has none by default. It is in the crate `graphql-turbo-extras`.
 
 Before, with all of them:
 

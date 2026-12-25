@@ -332,6 +332,9 @@ What a crate that implements the traits of the library itself has to change:
   about the fields of such a request.
 - `ExtensionFactory::is_enabled` says that for an extension of your own, and
   `Extension::has_resolve` whether it wants to be told about fields.
+- `Extension::wants` says for a field of the schema whether the extension is told of
+  it. `Tracing` and `OpenTelemetry` are no longer told of scalars and enums, unless
+  these have spans.
 - A `DataLoader` finds the requests of a key type without a lock, notes a key that is
   asked for again without one, and gives a value itself to the last one who waits
   for its key: a key that was asked for twice made it copy all values of the batch.
@@ -874,7 +877,10 @@ What a crate that uses the library has to change:
   and the variables as `graphql.variables`, also those for a `secret` argument.
   `with_document(true)` and `with_variables(true)` put them back. The event `error`
   has the code of the error as `graphql.error.code`, and its text as `graphql.error`
-  only with `with_error_messages(true)`.
+  only with `with_error_messages(true)`. Its path is `graphql.error.path`.
+- `OpenTelemetry` tells each error of a response at the span of the request, also one
+  of parsing or validation, which it did not tell. One of a field that has a span is
+  told at that too, and one of a scalar no longer at the span around it.
 - A request whose span does not record has no other spans of `OpenTelemetry`. A
   sampler sees the span of a subscription under the name `request`, which becomes
   `subscribe` when it starts.

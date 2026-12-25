@@ -572,15 +572,7 @@ impl Schema {
     }
 
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
-        Extensions::new(
-            self.0
-                .extensions
-                .iter()
-                .filter(|factory| factory.is_enabled())
-                .map(|factory| factory.create()),
-            self.0.env.clone(),
-            session_data,
-        )
+        Extensions::new(&self.0.extensions, self.0.env.clone(), session_data)
     }
 
     fn query_root(&self) -> ServerResult<&Object> {
@@ -738,7 +730,7 @@ impl Schema {
             let prepared = prepare_request(
                 match extensions {
                     Some(extensions) => extensions.clone(),
-                    None => Extensions::new([], self.0.env.clone(), Default::default()),
+                    None => Extensions::new(&[], self.0.env.clone(), Default::default()),
                 },
                 &mut request.inner,
                 &self.0.env.registry,

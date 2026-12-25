@@ -7,8 +7,8 @@ use tracing_futures::Instrument;
 use crate::{
     PathSegment, Response, ServerError, ServerResult, ValidationResult, Value, Variables,
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
-        NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, FieldInfo, NextExecute,
+        NextParseQuery, NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
     },
     parser::types::ExecutableDocument,
     registry::{MetaType, MetaTypeName},
@@ -165,8 +165,7 @@ struct TracingExtension {
 impl TracingExtension {
     /// Whether a field with this type has a span.
     fn traces(&self, ctx: &ExtensionContext<'_>, info: &ResolveInfo<'_>) -> bool {
-        self.fields
-            && !info.is_for_introspection
+        !info.is_for_introspection
             && (self.config.trace_scalars || {
                 let name = MetaTypeName::concrete_typename(info.return_type);
                 let ty = ctx.schema_env.registry.types.get(name);
@@ -307,6 +306,10 @@ impl Extension for TracingExtension {
             return_type = info.return_type,
         );
         Box::pin(next.run(ctx, info).instrument(span))
+    }
+
+    fn wants(&self, field: &FieldInfo<'_>) -> bool {
+        !field.is_for_introspection && (self.config.trace_scalars || !field.is_leaf())
     }
 
     fn has_resolve(&self) -> bool {

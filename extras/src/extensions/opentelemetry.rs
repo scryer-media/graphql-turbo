@@ -1,11 +1,14 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    fmt::Write,
+    sync::{Arc, Mutex, PoisonError},
+};
 
-use futures_util::{TryFutureExt, stream::BoxStream};
+use futures_util::{FutureExt as _, StreamExt, TryFutureExt, stream::BoxStream};
 use graphql_turbo::{
-    Response, ServerError, ServerResult, ValidationResult, Value,
+    PathSegment, Response, ServerError, ServerResult, ValidationResult, Value,
     extensions::{
-        BoxFuture, Extension, ExtensionContext, ExtensionFactory, NextExecute, NextParseQuery,
-        NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
+        BoxFuture, Extension, ExtensionContext, ExtensionFactory, FieldInfo, NextExecute,
+        NextParseQuery, NextRequest, NextResolve, NextSubscribe, NextValidation, ResolveInfo,
     },
     json,
     registry::{MetaType, MetaTypeName},
@@ -23,6 +26,7 @@ const KEY_PARENT_TYPE: Key = Key::from_static_str("graphql.parentType");
 const KEY_RETURN_TYPE: Key = Key::from_static_str("graphql.returnType");
 const KEY_ERROR: Key = Key::from_static_str("graphql.error");
 const KEY_ERROR_CODE: Key = Key::from_static_str("graphql.error.code");
+const KEY_ERROR_PATH: Key = Key::from_static_str("graphql.error.path");
 const KEY_COMPLEXITY: Key = Key::from_static_str("graphql.complexity");
 const KEY_DEPTH: Key = Key::from_static_str("graphql.depth");
 
@@ -39,8 +43,9 @@ struct Config {
 ///
 /// A request has the span `request` or `subscribe`, and in it `parse`, `validation`
 /// with `graphql.complexity` and `graphql.depth`, `execute`, and one with the path of
-/// each field that is not a scalar or an enum. An error of a field is the event
-/// `error` with `graphql.error.code`.
+/// each field that is not a scalar or an enum. Each error of the response is an event
+/// `error` of the span of the request, with `graphql.error.code` and
+/// `graphql.error.path`. An error of a field with a span is one of that span too.
 ///
 /// Nothing in them is a value that the client sent, or one that a resolver returned.
 /// [`with_document`](OpenTelemetry::with_document),
@@ -190,10 +195,30 @@ impl Config {
         let message = self
             .error_messages
             .then(|| KeyValue::new(KEY_ERROR, err.message.clone()));
-        let attributes = code.into_iter().chain(message).collect();
+        let path = (!err.path().is_empty()).then(|| KeyValue::new(KEY_ERROR_PATH, path_of(err)));
+        let attributes = code.into_iter().chain(path).chain(message).collect();
         let current = OpenTelemetryContext::current();
         current.span().add_event("error", attributes);
     }
+
+    fn tell_errors(self, response: &Response) {
+        for err in &response.errors {
+            self.tell_error(err);
+        }
+    }
+}
+
+/// The path of an error as the name of the span of a field is written.
+fn path_of(err: &ServerError) -> String {
+    let mut path = String::new();
+    for (idx, segment) in err.path().iter().enumerate() {
+        let dot = if idx == 0 { "" } else { "." };
+        let _ = match segment {
+            PathSegment::Field(name) => write!(path, "{dot}{name}"),
+            PathSegment::Index(at) => write!(path, "{dot}{at}"),
+        };
+    }
+    path
 }
 
 impl<T> Extension for OpenTelemetryExtension<T>
@@ -206,7 +231,13 @@ where
         ctx: &'a ExtensionContext<'_>,
         next: NextRequest<'a>,
     ) -> BoxFuture<'a, Response> {
-        Box::pin(next.run(ctx).with_context(self.root("request")))
+        let (config, records) = (self.config, self.records);
+        let answer = next.run(ctx).inspect(move |response| {
+            if records {
+                config.tell_errors(response);
+            }
+        });
+        Box::pin(answer.with_context(self.root("request")))
     }
 
     fn subscribe<'s>(
@@ -215,7 +246,13 @@ where
         stream: BoxStream<'s, Response>,
         next: NextSubscribe<'_>,
     ) -> BoxStream<'s, Response> {
-        Box::pin(next.run(ctx, stream).with_context(self.root("subscribe")))
+        let (config, records) = (self.config, self.records);
+        let answers = next.run(ctx, stream).inspect(move |response| {
+            if records {
+                config.tell_errors(response);
+            }
+        });
+        Box::pin(answers.with_context(self.root("subscribe")))
     }
 
     fn parse_query<'a>(
@@ -284,30 +321,27 @@ where
         info: ResolveInfo<'a>,
         next: NextResolve<'a>,
     ) -> BoxFuture<'a, ServerResult<Option<Value>>> {
-        if !self.records {
+        if !self.records || !self.traces(ctx, &info) {
             return Box::pin(next.run(ctx, info));
         }
-        let span = self.traces(ctx, &info).then(|| {
-            let attributes = [
-                KeyValue::new(KEY_PARENT_TYPE, info.parent_type.to_string()),
-                KeyValue::new(KEY_RETURN_TYPE, info.return_type.to_string()),
-            ];
-            self.tracer
-                .span_builder(info.path_node.to_string())
-                .with_kind(SpanKind::Server)
-                .with_attributes(attributes)
-                .start(&*self.tracer)
-        });
+        let attributes = [
+            KeyValue::new(KEY_PARENT_TYPE, info.parent_type.to_string()),
+            KeyValue::new(KEY_RETURN_TYPE, info.return_type.to_string()),
+        ];
+        let span = self
+            .tracer
+            .span_builder(info.path_node.to_string())
+            .with_kind(SpanKind::Server)
+            .with_attributes(attributes)
+            .start(&*self.tracer);
         let config = self.config;
         let resolve = next.run(ctx, info);
         let resolve = resolve.inspect_err(move |err| config.tell_error(err));
-        match span {
-            Some(span) => {
-                let of_span = OpenTelemetryContext::current_with_span(span);
-                Box::pin(resolve.with_context(of_span))
-            }
-            None => Box::pin(resolve),
-        }
+        Box::pin(resolve.with_context(OpenTelemetryContext::current_with_span(span)))
+    }
+
+    fn wants(&self, field: &FieldInfo<'_>) -> bool {
+        !field.is_for_introspection && (self.config.scalars || !field.is_leaf())
     }
 
     fn has_resolve(&self) -> bool {

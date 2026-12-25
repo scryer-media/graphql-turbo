@@ -971,14 +971,7 @@ fn create_registry(
 
 impl SchemaInner {
     fn create_extensions(&self, session_data: SharedData) -> Extensions {
-        Extensions::new(
-            self.extensions
-                .iter()
-                .filter(|factory| factory.is_enabled())
-                .map(|factory| factory.create()),
-            self.env.clone(),
-            session_data,
-        )
+        Extensions::new(&self.extensions, self.env.clone(), session_data)
     }
 
     fn introspection_only(&self, env: &QueryEnv) -> bool {
@@ -1077,7 +1070,7 @@ impl SchemaInner {
             let prepared = prepare_request(
                 match extensions {
                     Some(extensions) => extensions.clone(),
-                    None => Extensions::new([], self.env.clone(), Default::default()),
+                    None => Extensions::new(&[], self.env.clone(), Default::default()),
                 },
                 request,
                 &self.env.registry,

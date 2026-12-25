@@ -37,6 +37,7 @@ use crate::{
     Variables,
     parser::types::{ExecutableDocument, Field},
     persisted_queries::PersistedQueryEvent,
+    registry::{MetaField, MetaType, Registry},
 };
 
 /// Context for extension
@@ -157,6 +158,45 @@ pub struct ResolveInfo<'a> {
 
     /// Current field
     pub field: &'a Field,
+}
+
+/// A field that a query asks for, as the schema has it. See [`Extension::wants`].
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub struct FieldInfo<'a> {
+    /// The name of the type that has the field.
+    pub parent_type: &'a str,
+
+    /// What the schema has about the field: its name, its type, its tags.
+    pub field: &'a MetaField,
+
+    /// The type of the field without the lists and non-nulls around it.
+    pub concrete_type: Option<&'a MetaType>,
+
+    /// If `true` means the field is for introspection.
+    pub is_for_introspection: bool,
+}
+
+impl<'a> FieldInfo<'a> {
+    pub(crate) fn new(
+        registry: &'a Registry,
+        parent_type: &'a str,
+        field: &'a MetaField,
+        is_for_introspection: bool,
+    ) -> Self {
+        Self {
+            parent_type,
+            field,
+            concrete_type: field.concrete_type(registry),
+            is_for_introspection,
+        }
+    }
+
+    /// Whether the field is a scalar or an enum, or a list of them.
+    #[must_use]
+    pub fn is_leaf(&self) -> bool {
+        self.concrete_type.is_some_and(MetaType::is_leaf)
+    }
 }
 
 type RequestFut<'a> = &'a mut (dyn Future<Output = Response> + Send + Unpin);
@@ -448,6 +488,8 @@ pub struct NextResolve<'a> {
     /// The extension before `chain`, which this is given to.
     current: Option<&'a dyn Extension>,
     pass_through: &'a AtomicU64,
+    /// Bit `i` is set if extension `i` does not want the field.
+    unwanted: u64,
 }
 
 impl<'a> NextResolve<'a> {
@@ -474,7 +516,7 @@ impl<'a> NextResolve<'a> {
     where
         'a: 's,
     {
-        let known = self.pass_through.load(Ordering::Relaxed);
+        let known = self.pass_through.load(Ordering::Relaxed) | self.unwanted;
         let (mut chain, mut index) = (self.chain, self.index);
         // What would only call the next one is left out.
         while index < 64
@@ -493,6 +535,7 @@ impl<'a> NextResolve<'a> {
                     index: index + 1,
                     current: Some(&**first),
                     pass_through: self.pass_through,
+                    unwanted: self.unwanted,
                 },
             ))
         } else {
@@ -611,6 +654,33 @@ pub trait Extension: Sync + Send + 'static {
         true
     }
 
+    /// Whether [`resolve`](Extension::resolve) is called for a field, and for the
+    /// items in it if it is a list. A field that no extension wants runs as fast
+    /// as in a schema without any.
+    ///
+    /// The answer is kept for as long as the document of the query is, and holds
+    /// for the other requests with it. So it may depend on the schema and on how
+    /// the extension was set up, and not on the request. For what differs between
+    /// requests there is [`has_resolve`](Extension::has_resolve). Only the first 32
+    /// extensions of a schema are asked, and those after them are told of all fields.
+    ///
+    /// ```
+    /// use graphql_turbo::extensions::*;
+    ///
+    /// /// Is told of fields with objects, and of no scalars.
+    /// struct Objects;
+    ///
+    /// impl Extension for Objects {
+    ///     fn wants(&self, field: &FieldInfo<'_>) -> bool {
+    ///         !field.is_leaf()
+    ///     }
+    /// }
+    /// ```
+    fn wants(&self, field: &FieldInfo<'_>) -> bool {
+        let _ = field;
+        true
+    }
+
     /// The type of the extension itself, also behind a `dyn Extension`.
     #[doc(hidden)]
     fn extension_type(&self) -> TypeId {
@@ -635,11 +705,14 @@ pub trait ExtensionFactory: Send + Sync + 'static {
 
 #[doc(hidden)]
 pub struct Extensions {
-    extensions: Vec<Arc<dyn Extension>>,
+    extensions: Box<[Arc<dyn Extension>]>,
     /// Bit `i` is set if extension `i` has nothing to do for a field, or once it is
     /// seen to use the default [`Extension::resolve`]. When every extension does, fields and list items
     /// skip the per-field hooks, which would only pass each one straight through.
     pass_through_resolve: AtomicU64,
+    /// Bit `i` is set if the extension of factory `i` of the schema is there. They
+    /// are in the order of the factories.
+    present: u64,
     schema_env: SchemaEnv,
     session_data: SharedData,
     query_data: Option<SharedData>,
@@ -651,6 +724,7 @@ impl Clone for Extensions {
             extensions: self.extensions.clone(),
             // The clone holds the same extension instances.
             pass_through_resolve: AtomicU64::new(self.pass_through_resolve.load(Ordering::Relaxed)),
+            present: self.present,
             schema_env: self.schema_env.clone(),
             session_data: self.session_data.clone(),
             query_data: self.query_data.clone(),
@@ -660,12 +734,21 @@ impl Clone for Extensions {
 
 #[doc(hidden)]
 impl Extensions {
+    /// The extensions that a request has of those of the schema.
     pub(crate) fn new(
-        extensions: impl IntoIterator<Item = Arc<dyn Extension>>,
+        factories: &[Box<dyn ExtensionFactory>],
         schema_env: SchemaEnv,
         session_data: SharedData,
     ) -> Self {
-        let extensions: Vec<_> = extensions.into_iter().collect();
+        let mut present = 0;
+        // Most often all of them are there, and the list has the right size at once.
+        let mut extensions = Vec::with_capacity(factories.len());
+        for (idx, factory) in factories.iter().enumerate() {
+            if factory.is_enabled() {
+                present |= 1_u64.checked_shl(idx as u32).unwrap_or(0);
+                extensions.push(factory.create());
+            }
+        }
         let pass_through = extensions
             .iter()
             .take(64)
@@ -673,8 +756,9 @@ impl Extensions {
             .filter(|(_, extension)| !extension.has_resolve())
             .fold(0, |bits, (idx, _)| bits | 1 << idx);
         Extensions {
-            extensions,
+            extensions: extensions.into_boxed_slice(),
             pass_through_resolve: AtomicU64::new(pass_through),
+            present,
             schema_env,
             session_data,
             query_data: None,
@@ -827,8 +911,73 @@ impl Extensions {
         })
     }
 
+    /// Which extensions do not want a field: bit `i` is for extension `i`.
+    ///
+    /// `known` has the answers so far, for all requests, by the factories of the
+    /// schema: those that were asked are in the upper half, and those that said no
+    /// in the lower one. The factories that are not in it are always told.
+    /// Extensions with nothing to do in this request are not asked in it.
+    pub(crate) fn unwanted<'f>(
+        &self,
+        known: &AtomicU64,
+        field: impl FnOnce() -> Option<FieldInfo<'f>>,
+    ) -> u64 {
+        const KEPT: u64 = u32::MAX as u64;
+        let done = self.pass_through_resolve.load(Ordering::Relaxed);
+        let places = || {
+            let present = (0..32_u32).filter(|place| self.present & (1 << place) != 0);
+            self.extensions.iter().zip(present).enumerate()
+        };
+        let mut answers = known.load(Ordering::Relaxed);
+        // With all of the factories there, the place of an extension is its number.
+        let all = self.present & self.present.wrapping_add(1) == 0 && self.present <= KEPT;
+        if all && (answers >> 32 | done) & self.present == self.present {
+            return answers & self.present;
+        }
+        let missing = |answers: u64, at: usize, place: u32| {
+            done & (1 << at) == 0 && answers & (1 << (place + 32)) == 0
+        };
+        if places().any(|(at, (_, place))| missing(answers, at, place)) {
+            let Some(field) = field() else {
+                return 0;
+            };
+            for (at, (extension, place)) in places() {
+                if missing(answers, at, place) {
+                    let no = u64::from(!extension.wants(&field));
+                    answers |= 1 << (place + 32) | no << place;
+                }
+            }
+            known.fetch_or(answers, Ordering::Relaxed);
+        }
+        places().fold(0, |unwanted, (at, (_, place))| {
+            unwanted | (answers >> place & 1) << at
+        })
+    }
+
     pub async fn resolve(
         &self,
+        info: ResolveInfo<'_>,
+        resolve_fut: ResolveFut<'_>,
+    ) -> ServerResult<Option<Value>> {
+        let registry = &self.schema_env.registry;
+        let unwanted = self.unwanted(&AtomicU64::new(0), || {
+            let ty = registry.types.get(info.parent_type)?;
+            let field = ty.field_by_name(info.name)?;
+            let introspection = info.is_for_introspection;
+            Some(FieldInfo::new(
+                registry,
+                info.parent_type,
+                field,
+                introspection,
+            ))
+        });
+        self.resolve_unless(unwanted, info, resolve_fut).await
+    }
+
+    /// Resolves a field through the extensions but the `unwanted` ones.
+    pub(crate) async fn resolve_unless(
+        &self,
+        unwanted: u64,
         info: ResolveInfo<'_>,
         resolve_fut: ResolveFut<'_>,
     ) -> ServerResult<Option<Value>> {
@@ -838,6 +987,7 @@ impl Extensions {
             index: 0,
             current: None,
             pass_through: &self.pass_through_resolve,
+            unwanted,
         };
         next.run(&self.create_context(), info).await
     }
