@@ -7,12 +7,34 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     InputType, InputValueResult, JsonWriter, Output, OutputType, Result, Value, from_value,
-    registry::{MetaType, MetaTypeId, Registry},
+    registry::{MetaType, MetaTypeId, Registry, Text},
     resolver_utils::{Leaf, View, no_json},
     to_value,
 };
 
-/// A scalar that can represent any JSON value.
+pub(crate) const NAME: &str = "JSON";
+pub(crate) const DESCRIPTION: &str = "A scalar that can represent any JSON value.";
+
+/// The one scalar that all types of this module are.
+fn json_type() -> MetaType {
+    MetaType::Scalar {
+        name: Text::Borrowed(NAME),
+        description: Some(Text::Borrowed(DESCRIPTION)),
+        is_valid: None,
+        visible: None,
+        inaccessible: false,
+        tags: Vec::new(),
+        specified_by_url: None,
+        directive_invocations: Vec::new(),
+        requires_scopes: Vec::new(),
+    }
+}
+
+/// The scalar `JSON`: any JSON value.
+///
+/// The value is of the type `T`. For one that is not known, use
+/// [`Value`](crate::Value), as in `Json<Value>`. All of them are the same scalar,
+/// and with the feature `serde_json`, `serde_json::Value` is too.
 ///
 /// If the inner type cannot be serialized as JSON (e.g. it has non-string keys)
 /// that is an error at the field.
@@ -44,21 +66,11 @@ impl<T: DeserializeOwned + Serialize + Send + Sync> InputType for Json<T> {
     type RawValueType = T;
 
     fn type_name() -> Cow<'static, str> {
-        Cow::Borrowed("JSON")
+        Cow::Borrowed(NAME)
     }
 
-    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
-        registry.create_input_type::<Json<T>, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as InputType>::type_name(),
-            description: Some("A scalar that can represent any JSON value.".into()),
-            is_valid: None,
-            visible: None,
-            inaccessible: false,
-            tags: Default::default(),
-            specified_by_url: None,
-            directive_invocations: Default::default(),
-            requires_scopes: Default::default(),
-        })
+    fn create_type_info(registry: &mut Registry) -> Text {
+        registry.create_input_type::<Json<T>, _>(MetaTypeId::Scalar, |_| json_type())
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
@@ -76,21 +88,11 @@ impl<T: DeserializeOwned + Serialize + Send + Sync> InputType for Json<T> {
 
 impl<T: Serialize + Send + Sync> OutputType for Json<T> {
     fn type_name() -> Cow<'static, str> {
-        Cow::Borrowed("JSON")
+        Cow::Borrowed(NAME)
     }
 
-    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
-        registry.create_output_type::<Json<T>, _>(MetaTypeId::Scalar, |_| MetaType::Scalar {
-            name: <Self as OutputType>::type_name(),
-            description: Some("A scalar that can represent any JSON value.".into()),
-            is_valid: None,
-            visible: None,
-            inaccessible: false,
-            tags: Default::default(),
-            specified_by_url: None,
-            directive_invocations: Default::default(),
-            requires_scopes: Default::default(),
-        })
+    fn create_type_info(registry: &mut Registry) -> Text {
+        registry.create_output_type::<Json<T>, _>(MetaTypeId::Scalar, |_| json_type())
     }
 }
 
@@ -115,23 +117,11 @@ impl InputType for serde_json::Value {
     type RawValueType = serde_json::Value;
 
     fn type_name() -> Cow<'static, str> {
-        Cow::Borrowed("JSON")
+        Cow::Borrowed(NAME)
     }
 
-    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
-        registry.create_input_type::<serde_json::Value, _>(MetaTypeId::Scalar, |_| {
-            MetaType::Scalar {
-                name: <Self as InputType>::type_name(),
-                description: Some("A scalar that can represent any JSON value.".into()),
-                is_valid: None,
-                visible: None,
-                inaccessible: false,
-                tags: Default::default(),
-                specified_by_url: None,
-                directive_invocations: Default::default(),
-                requires_scopes: Default::default(),
-            }
-        })
+    fn create_type_info(registry: &mut Registry) -> Text {
+        registry.create_input_type::<serde_json::Value, _>(MetaTypeId::Scalar, |_| json_type())
     }
 
     fn parse(value: Option<Value>) -> InputValueResult<Self> {
@@ -150,23 +140,11 @@ impl InputType for serde_json::Value {
 #[cfg(feature = "serde_json")]
 impl OutputType for serde_json::Value {
     fn type_name() -> Cow<'static, str> {
-        Cow::Borrowed("JSON")
+        Cow::Borrowed(NAME)
     }
 
-    fn create_type_info(registry: &mut Registry) -> crate::registry::Text {
-        registry.create_output_type::<serde_json::Value, _>(MetaTypeId::Scalar, |_| {
-            MetaType::Scalar {
-                name: <Self as OutputType>::type_name(),
-                description: Some("A scalar that can represent any JSON value.".into()),
-                is_valid: None,
-                visible: None,
-                inaccessible: false,
-                tags: Default::default(),
-                specified_by_url: None,
-                directive_invocations: Default::default(),
-                requires_scopes: Default::default(),
-            }
-        })
+    fn create_type_info(registry: &mut Registry) -> Text {
+        registry.create_output_type::<serde_json::Value, _>(MetaTypeId::Scalar, |_| json_type())
     }
 }
 

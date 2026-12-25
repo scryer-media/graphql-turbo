@@ -11,7 +11,7 @@ mod duration;
 mod empty_mutation;
 mod empty_subscription;
 mod id;
-mod json;
+pub(crate) mod json;
 mod local_time;
 mod long;
 mod made_late;

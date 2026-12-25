@@ -110,7 +110,7 @@ assert_eq!(response.data, value!({ "twice": "PT1H30M1S" }));
 
 An argument has days of 24 hours, hours, minutes and seconds, such as `P1DT2H30M`, or weeks alone, such as `P2W`. Only seconds have a fraction, of at most nine digits. Years and months are refused, as they are not all as long, and so is a negative duration.
 
-With the feature `chrono-duration`, the `Duration` of `chrono` is the same scalar, and a negative one is an error at its field. The `Span` of `jiff` has years and months, and is another scalar of that name. In a dynamic schema, use `TypeRef::DURATION`.
+With the feature `chrono-duration`, the `Duration` of `chrono` is the same scalar, and a negative one is an error at its field. The `Span` of `jiff` has years and months, and is another scalar of that name: do not use both in one schema. In a dynamic schema, use `TypeRef::DURATION`.
 
 ## UUIDs
 
@@ -208,6 +208,26 @@ impl Query {
 ```
 
 JavaScript holds integers exactly only up to 9,007,199,254,740,991. For larger ones that have to be exact there, use `BigInt`. In a dynamic schema, use `TypeRef::LONG`.
+
+## Any JSON
+
+`Json<T>`, the scalar `JSON`, is a value that the schema says nothing about: a `T` that implements the traits of `serde`, or a `Value`, which can be anything. With the feature `serde_json`, a `serde_json::Value` is the same scalar.
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn settings(&self) -> Json<Value> {
+        Json(value!({ "theme": "dark", "sizes": [1, 2] }))
+    }
+}
+```
+
+A client cannot select fields of it, and a change to what is in it is not visible in the schema, so prefer an object where the fields are known. In a dynamic schema, use `TypeRef::JSON`.
 
 ## Use `scalar!` macro to define scalar
 

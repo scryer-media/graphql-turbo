@@ -63,6 +63,10 @@ impl TypeRef {
     /// either.
     pub const UUID: &'static str = "UUID";
 
+    /// The scalar of [`Json`](crate::Json), which needs none to be registered
+    /// either.
+    pub const JSON: &'static str = "JSON";
+
     /// The scalar of [`Long`](crate::Long), which needs none to be registered
     /// either.
     pub const LONG: &'static str = "Long";

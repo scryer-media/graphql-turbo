@@ -8,7 +8,7 @@ use crate::{
     Date, DateTime, LocalTime, ScalarType, Value,
     dynamic::{SchemaError, TypeRef},
     registry::{MetaType, Registry, ScalarValidatorFn, Text},
-    types::NativeScalar,
+    types::{NativeScalar, json},
 };
 
 /// The scalars of the library that a schema has without registering them, if it
@@ -19,6 +19,7 @@ pub(crate) const NATIVE: &[(&str, fn() -> Scalar)] = &[
     (TypeRef::LOCAL_TIME, Scalar::native::<LocalTime>),
     (TypeRef::DURATION, Scalar::native::<crate::Duration>),
     (TypeRef::UUID, Scalar::native::<crate::Uuid>),
+    (TypeRef::JSON, Scalar::json),
     (TypeRef::LONG, Scalar::native::<crate::Long>),
     #[cfg(feature = "big-numbers")]
     (TypeRef::BIG_INT, Scalar::native::<crate::BigInt>),
@@ -111,6 +112,11 @@ impl Scalar {
             })),
             ..Self::new(N::NAME)
         }
+    }
+
+    /// The scalar of [`Json`](crate::Json), which takes any value.
+    fn json() -> Self {
+        Self::new(json::NAME).description(json::DESCRIPTION)
     }
 
     impl_set_description!();

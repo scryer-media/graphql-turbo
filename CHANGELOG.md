@@ -548,8 +548,8 @@ What a crate that uses the library has to change:
   says why a text is none. It is converted from and to `SystemTime` and the types
   of `chrono`, `time` and `jiff` with `TryFrom`.
 - The `DateTime` types of `chrono`, `time` and `jiff` are that scalar too: a schema
-  can have all of them, also `DateTime<Utc>` beside `DateTime<FixedOffset>`, which
-  were an error together. All read the same text. A space in place of the `T`, a
+  can have all of them, also `DateTime<Utc>` beside `DateTime<FixedOffset>`, with one
+  description for all. All read the same text. A space in place of the `T`, a
   leap second, a time zone in brackets and a year of more than four digits, of
   which each crate took some, are refused. The description in the schema is
   another, and the same for all.
@@ -581,11 +581,14 @@ What a crate that uses the library has to change:
   an argument, which was 365 or 30 days, is refused. A negative one in a response
   is an error at its field: it was text that could not be read. The crate `iso8601`
   is no dependency any more. The `Span` of `jiff`, which has years and months,
-  stays a `Duration` of its own, and a schema cannot have both.
+  stays a `Duration` of its own: do not use both in one schema, which has the
+  description of only one of them.
 - `Long` is a scalar of the library: a whole number of 64 bits, a JSON number both
   ways, as <https://scalars.graphql.org/chillicream/long.html> has it. It has all
   its bits whatever `int_width` is set to. A dynamic schema has it as
   `TypeRef::LONG`.
+- `Json` and `serde_json::Value` are one scalar, `JSON`, as they were. A dynamic
+  schema has it as `TypeRef::JSON`.
 - `BigInt` and `BigDecimal`, with the feature `big-numbers`: exact numbers of any
   size, as text in a response. An argument is text, or an integer of 64 bits. Any
   other number is refused, as it is not exact any more. They have no arithmetic,

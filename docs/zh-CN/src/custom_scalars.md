@@ -112,7 +112,7 @@ assert_eq!(response.data, value!({ "twice": "PT1H30M1S" }));
 
 参数由 24 小时的天、小时、分钟和秒组成，如`P1DT2H30M`，或者只有周，如`P2W`。只有秒可以带小数，最多九位。年和月的长度不固定，因此会被拒绝，负的时长也会被拒绝。
 
-启用`chrono-duration`特性后，`chrono`的`Duration`是同一个标量，负值是其字段的错误。`jiff`的`Span`包含年和月，是另一个同名的标量。在动态模式中使用`TypeRef::DURATION`。
+启用`chrono-duration`特性后，`chrono`的`Duration`是同一个标量，负值是其字段的错误。`jiff`的`Span`包含年和月，是另一个同名的标量：不要在一个模式中同时使用两者。在动态模式中使用`TypeRef::DURATION`。
 
 ## UUID
 
@@ -210,6 +210,26 @@ impl Query {
 ```
 
 JavaScript 只能精确表示不超过 9,007,199,254,740,991 的整数。更大且必须精确的整数请使用`BigInt`。在动态模式中使用`TypeRef::LONG`。
+
+## 任意 JSON
+
+`Json<T>`（标量`JSON`）是模式不描述其内容的值：`T`是实现了`serde` trait 的类型，或者是可以为任意内容的`Value`。启用`serde_json`特性后，`serde_json::Value`是同一个标量。
+
+```rust
+# extern crate graphql_turbo;
+use graphql_turbo::*;
+
+struct Query;
+
+#[Object]
+impl Query {
+    async fn settings(&self) -> Json<Value> {
+        Json(value!({ "theme": "dark", "sizes": [1, 2] }))
+    }
+}
+```
+
+客户端不能选择其中的字段，内容的变化在模式中也看不到，因此字段已知时请使用对象。在动态模式中使用`TypeRef::JSON`。
 
 ## 使用`scalar!`宏定义标量
 
