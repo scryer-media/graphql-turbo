@@ -331,6 +331,20 @@ pub(crate) fn append(out: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
+/// Appends the first `len` of some bytes. All of them are copied, as the compiler
+/// knows how many these are.
+#[inline]
+pub(crate) fn append_start<const N: usize>(out: &mut Vec<u8>, bytes: &[u8; N], len: usize) {
+    out.reserve(N);
+    // SAFETY: there is room for `N` bytes, and that many are written. No more
+    // than these count as there.
+    unsafe {
+        let to = out.as_mut_ptr().add(out.len());
+        to.cast::<[u8; N]>().write(*bytes);
+        out.set_len(out.len() + len.min(N));
+    }
+}
+
 /// Defines `write_two`, for a string of one or two vectors, from the same as
 /// `write_long`, which it is used with.
 #[cfg(any(

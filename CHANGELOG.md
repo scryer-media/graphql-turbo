@@ -191,6 +191,8 @@ What a crate that implements the traits of the library itself has to change:
   object with a field that waits keeps a place for it and writes the rest.
 - A selection set no longer has a hash of the response keys that lead to it, which
   took time to make and was not used for anything.
+- `resolver_utils::View` takes 40 bytes in place of 72, and is what a resolver
+  returns, also for a value that is kept in a box.
 - `cargo bench --bench instructions` counts the instructions of a request on macOS,
   and `request_stages` those of each stage.
 

@@ -36,7 +36,10 @@ impl<'a> Items<'a> {
     pub(super) fn at(self, index: usize) -> View<'a> {
         match self {
             Self::List(list) => list.at(index),
-            Self::Views(views) => views.get(index).map_or(View::null(), View::borrowed),
+            Self::Views(views) => match views.get(index) {
+                Some(view) => View::borrowed(view),
+                None => View::null(),
+            },
         }
     }
 }
@@ -190,7 +193,7 @@ pub(super) async fn resolve_items<'a>(
         let len = items.len();
         texts.out = JsonWriter::with_capacity(0);
         texts.out.raw("[");
-        texts.room = Room::new(&texts.out, len);
+        texts.room = Room::new(texts.out.len(), len);
         for index in 0..len {
             let item = items.at(index);
             if !hooks {

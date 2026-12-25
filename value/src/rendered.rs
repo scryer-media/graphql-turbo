@@ -613,7 +613,7 @@ impl JsonWriter {
         &mut self.0.0.text
     }
 
-    /// Writes the key of a field.
+    /// Writes the key of a field. The first one opens the object.
     #[doc(hidden)]
     #[inline]
     pub fn key(&mut self, key: &Key, first: bool) {
@@ -755,12 +755,6 @@ impl JsonWriter {
                 spare.push(parts);
             }
         });
-    }
-
-    /// Closes the object that all of the text is.
-    #[doc(hidden)]
-    pub fn close(&mut self) {
-        self.raw("}");
     }
 }
 

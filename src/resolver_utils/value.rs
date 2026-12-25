@@ -82,7 +82,9 @@ fn simple(kind: &Kind<'_>) -> Value {
         Kind::Float(value) => Value::from(*value),
         Kind::Str(value) => Value::from(*value),
         Kind::Enum(name) => Value::Enum(Name::new(name)),
-        Kind::Value(value) => value.clone(),
+        Kind::Text(value) => Value::from(value.as_str()),
+        Kind::Number(value) => Value::Number(*value),
+        Kind::Value(value) => Value::clone(value),
         _ => Value::Null,
     }
 }
@@ -121,10 +123,25 @@ pub(super) fn write_view(
     field: &Positioned<Field>,
     out: &mut JsonWriter,
 ) -> Wrote {
-    if write_leaf(view, out) {
-        return Wrote::Done;
+    if write_leaf(view, scope, out) {
+        Wrote::Done
+    } else {
+        write_inner(view, scope, at, field, out)
     }
+}
+
+/// The same for what [`write_leaf`] does not write.
+#[inline(never)]
+fn write_inner(
+    view: &View<'_>,
+    scope: &WriteScope<'_>,
+    at: Option<&QueryPathNode<'_>>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> Wrote {
     match &view.kind {
+        Kind::Text(value) => out.string(value),
+        Kind::Number(value) => out.value(&Value::Number(*value)),
         Kind::Value(value) => out.value(value),
         Kind::Object(object) => return write_in(*object, view.nullable, scope, at, field, out),
         Kind::OwnedObject(object) => {
@@ -138,35 +155,57 @@ pub(super) fn write_view(
             return write_view(&View { nullable, ..inner }, scope, at, field, out);
         }
         Kind::Borrowed(view) => return write_view(view, scope, at, field, out),
-        kind => return write_long(kind, scope, out),
+        // There is no text for the others that come to this.
+        _ => return Wrote::Waits,
     }
     Wrote::Done
 }
 
-/// Writes an `Int` of more than 32 bits, if the schema has these. There is no
-/// text for other values that come to this.
-#[inline(never)]
-fn write_long(kind: &Kind<'_>, scope: &WriteScope<'_>, out: &mut JsonWriter) -> Wrote {
-    match kind {
-        Kind::WideInt(value) if scope.has_long_ints() => out.int(*value),
-        Kind::WideUInt(value) if scope.has_long_ints() => out.uint(*value),
-        _ => return Wrote::Waits,
+/// Writes a value that is not needed any more, and calls no resolver for it.
+#[inline(always)]
+pub(super) fn write_now(
+    view: View<'_>,
+    scope: &WriteScope<'_>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> bool {
+    if write_leaf(&view, scope, out) {
+        // There is nothing in it to drop, and asking takes longer than writing
+        // most of these does.
+        std::mem::forget(view);
+        return true;
     }
-    Wrote::Done
+    write_now_inner(view, scope, field, out)
+}
+
+#[inline(never)]
+fn write_now_inner(
+    view: View<'_>,
+    scope: &WriteScope<'_>,
+    field: &Positioned<Field>,
+    out: &mut JsonWriter,
+) -> bool {
+    let wrote = match view.kind {
+        // These two are most of them, and have nothing to drop either.
+        Kind::Object(object) => write_in(object, view.nullable, scope, None, field, out),
+        Kind::List(list) => write_items(Items::List(list), scope, field, out),
+        _ => write_inner(&view, scope, None, field, out),
+    };
+    matches!(wrote, Wrote::Done)
 }
 
 /// Writes a value that has nothing in it and nothing to drop, which most are.
 // Left to itself, the compiler makes this a call, for 1 in 16 instructions of a
 // response that is all plain fields.
 #[inline(always)]
-pub(super) fn write_leaf(view: &View<'_>, out: &mut JsonWriter) -> bool {
+pub(super) fn write_leaf(view: &View<'_>, scope: &WriteScope<'_>, out: &mut JsonWriter) -> bool {
     match &view.kind {
         Kind::Null => out.null(),
         Kind::Bool(value) => out.bool(*value),
         Kind::Int(value) => out.int(*value),
         Kind::UInt(value) => out.uint(*value),
-        Kind::WideInt(value) if signed_fits(*value) => out.int(*value),
-        Kind::WideUInt(value) if unsigned_fits(*value) => out.uint(*value),
+        Kind::WideInt(value) if signed_fits(*value) || scope.has_long_ints() => out.int(*value),
+        Kind::WideUInt(value) if unsigned_fits(*value) || scope.has_long_ints() => out.uint(*value),
         Kind::Float(value) => return out.float(*value).is_ok(),
         Kind::Str(value) => out.string(value),
         Kind::Enum(name) => out.string(name),
@@ -207,9 +246,9 @@ fn write_in(
 #[derive(Default)]
 pub(super) struct Room {
     start: usize,
-    /// Where the last item began.
-    last: usize,
     len: usize,
+    /// What there has to be before an item.
+    want: usize,
 }
 
 /// What a string asks for beyond its length, at least.
@@ -220,29 +259,37 @@ const SPARE: usize = 32;
 const MAX_ROOM: usize = 1 << 20;
 
 impl Room {
-    pub(super) fn new(out: &JsonWriter, len: usize) -> Self {
+    pub(super) const fn new(start: usize, len: usize) -> Self {
         Self {
-            start: out.len(),
-            last: out.len(),
+            start,
             len,
+            want: 2 * SPARE,
         }
     }
 
     /// Call it before each item, with how many there are in the text.
     #[inline]
     pub(super) fn make(&mut self, out: &mut JsonWriter, done: usize) {
-        let before = std::mem::replace(&mut self.last, out.len());
-        // The next may be longer, and a string asks for more room than it takes.
-        if out.room() / 2 < out.len().saturating_sub(before) + SPARE {
+        if done == 1 {
+            self.expect(out.len().saturating_sub(self.start));
+        }
+        if out.room() < self.want {
             self.grow(out, done);
         }
     }
 
+    /// Items are about `each` long. The next may be longer, and a string asks
+    /// for more room than it takes.
+    const fn expect(&mut self, each: usize) {
+        self.want = each.saturating_add(SPARE).saturating_mul(2);
+    }
+
     #[cold]
     #[inline(never)]
-    fn grow(&self, out: &mut JsonWriter, done: usize) {
+    fn grow(&mut self, out: &mut JsonWriter, done: usize) {
         let written = out.len().saturating_sub(self.start);
         let each = written / done.max(1) + 1;
+        self.expect(each);
         let left = each.saturating_mul(self.len.saturating_sub(done));
         // Some more, for items that are longer and for what comes after.
         let left = left.saturating_add(left / 8 + 64);
@@ -263,16 +310,13 @@ fn write_items(
 ) -> Wrote {
     out.raw("[");
     let len = items.len();
-    let mut room = Room::new(out, len);
+    let mut room = Room::new(out.len(), len);
     for index in 0..len {
         room.make(out, index);
         if index > 0 {
             out.raw(",");
         }
-        if !matches!(
-            write_view(&items.at(index), scope, None, field, out),
-            Wrote::Done
-        ) {
+        if !write_now(items.at(index), scope, field, out) {
             return Wrote::Waits;
         }
     }

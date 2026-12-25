@@ -5,6 +5,8 @@ use std::{
     task::{Poll, Waker, ready},
 };
 
+use graphql_turbo_value::Key;
+
 use crate::{
     Context, ContextSelectionSet, ErrorCode, JsonWriter, Positioned, QueryPathNode, ServerError,
     ServerResult, Value,
@@ -18,9 +20,10 @@ use crate::{
             BoxFieldResult, ContainerType, Way, failed, finish, finish_field, part_of,
             resolve_field,
         },
-        output::{Kept, Returned, Started, Waiting, resolver_error},
+        output::{Call, Kind, Returned, Started, Waiting, resolver_error},
+        plan::field_path,
         turns::Turns,
-        value::{Wrote, write_leaf, write_view},
+        value::{Wrote, write_leaf, write_now, write_view},
     },
 };
 
@@ -134,7 +137,7 @@ impl<'a> Resolver<'a> {
             let err = match result {
                 Ok(returned) => {
                     let at = ctx.path_node.as_ref();
-                    match write_returned(&returned, scope, at, ctx.item, out) {
+                    match write_view(&returned.0, scope, at, ctx.item, out) {
                         Wrote::Done => return Ok(None),
                         Wrote::Failed(err) => Some(*err),
                         Wrote::Waits => {
@@ -199,7 +202,7 @@ impl<'a> Resolver<'a> {
         // A list of scalars, most likely.
         if ctx.item.node.selection_set.node.items.is_empty() {
             let mut out = JsonWriter::default();
-            if let Wrote::Done = write_returned(&returned, scope, None, ctx.item, &mut out) {
+            if let Wrote::Done = write_view(&returned.0, scope, None, ctx.item, &mut out) {
                 return Poll::Ready(Ok(out.finish()));
             }
         }
@@ -321,8 +324,7 @@ impl<'a> Fields<'a> {
     ) -> ServerResult<()> {
         let (plan, scope) = (set.plan, &set.scope);
         let mut contexts = contexts.iter();
-        let mut out = JsonWriter::with_capacity(plan.size.load(Ordering::Relaxed));
-        out.raw("{");
+        let mut out = text_of(plan);
         for (number, planned) in plan.fields.iter().enumerate() {
             begin_field(planned, number, &mut out);
             let resolver = match planned.source {
@@ -348,7 +350,7 @@ impl<'a> Fields<'a> {
             };
             self.start_late(cx, set, resolver, &mut out)?;
         }
-        out.close();
+        end_object(plan, &mut out);
         note_size(plan, out.len());
         self.out = Some(out);
         if self.late_left > 0 {
@@ -534,8 +536,7 @@ impl<'a> Fields<'a> {
     /// Writes the object once the values of its slots are there.
     fn write(&mut self, cx: &std::task::Context<'_>, set: &Set<'a>) -> ServerResult<()> {
         let plan = set.plan;
-        let mut out = JsonWriter::with_capacity(plan.size.load(Ordering::Relaxed));
-        out.raw("{");
+        let mut out = text_of(plan);
         for (number, planned) in plan.fields.iter().enumerate() {
             begin_field(planned, number, &mut out);
             let mut resolved = None;
@@ -568,7 +569,7 @@ impl<'a> Fields<'a> {
                 }
             }
         }
-        out.close();
+        end_object(plan, &mut out);
         note_size(plan, out.len());
         self.out = Some(out);
         Ok(())
@@ -636,6 +637,7 @@ impl<'a> Set<'a> {
 }
 
 /// Writes a field that the object holds, unless something in it has to wait.
+#[inline(always)]
 pub(super) fn write_held(
     object: &dyn ContainerType,
     planned: &PlannedField,
@@ -646,21 +648,12 @@ pub(super) fn write_held(
     let Some(part) = part_of(object, planned) else {
         return false;
     };
-    let view = part.held(slot);
-    if write_leaf(&view, out) {
-        // There is nothing in it to drop, and asking takes longer than writing
-        // most of these does.
-        std::mem::forget(view);
-        return true;
-    }
-    matches!(
-        write_view(&view, scope, None, &planned.field, out),
-        Wrote::Done
-    )
+    write_now(part.held(slot), scope, &planned.field, out)
 }
 
 /// Calls the resolver of a [`Source::Quick`] field, and writes what it returns.
 /// An error comes with its path. It is reported here if the field may be `null`.
+#[inline(always)]
 pub(super) fn write_quick(
     object: &dyn ContainerType,
     planned: &PlannedField,
@@ -669,8 +662,32 @@ pub(super) fn write_quick(
     ctx: &Context<'_>,
     out: &mut JsonWriter,
 ) -> Result<(), Box<ServerError>> {
+    // Neither this nor something to wait for happens to the objects the macros make.
+    let Some(part) = part_of(object, planned) else {
+        return finish_quick(None, planned, scope, ctx, out);
+    };
+    let call = part.call(slot, ctx);
+    // Most are written from where they are. Moving one takes longer than that.
+    if let Some(view) = call.view()
+        && write_leaf(view, scope, out)
+    {
+        std::mem::forget(call);
+        return Ok(());
+    }
+    finish_quick(Some(call), planned, scope, ctx, out)
+}
+
+/// Writes what such a resolver returned, when that is no plain value.
+#[inline(never)]
+fn finish_quick(
+    call: Option<Call<'_>>,
+    planned: &PlannedField,
+    scope: &WriteScope<'_>,
+    ctx: &Context<'_>,
+    out: &mut JsonWriter,
+) -> Result<(), Box<ServerError>> {
     let mark = out.mark();
-    match call_quick(object, planned, slot, scope, ctx, out) {
+    match write_call(call, scope, ctx, out) {
         Err(err) if planned.nullable => {
             out.rollback(mark);
             out.null();
@@ -681,26 +698,19 @@ pub(super) fn write_quick(
     }
 }
 
-fn call_quick(
-    object: &dyn ContainerType,
-    planned: &PlannedField,
-    slot: u16,
+fn write_call(
+    call: Option<Call<'_>>,
     scope: &WriteScope<'_>,
     ctx: &Context<'_>,
     out: &mut JsonWriter,
 ) -> Result<(), Box<ServerError>> {
-    // Neither this nor something to wait for happens to the objects the macros make.
-    let Some(part) = part_of(object, planned) else {
-        return Err(Box::new(no_value(ctx)));
-    };
-    let call = part.call(slot, ctx);
-    // Most are written from where they are. Moving one takes longer than that.
-    if let Some(view) = call.view()
-        && write_leaf(view, out)
-    {
-        std::mem::forget(call);
+    if let Some(Kind::Text(text)) = call.as_ref().and_then(Call::view).map(|view| &view.kind) {
+        out.string(text);
         return Ok(());
     }
+    let Some(call) = call else {
+        return Err(Box::new(no_value(ctx)));
+    };
     let returned = match call.start(ctx) {
         Ok(Started::Returned(Ok(returned))) => returned,
         Ok(Started::Returned(Err(err))) => return Err(Box::new(resolver_error(ctx, err))),
@@ -708,7 +718,7 @@ fn call_quick(
         Err(err) => return Err(Box::new(err)),
     };
     let mark = out.mark();
-    match write_returned(&returned, scope, None, ctx.item, out) {
+    match write_view(&returned.0, scope, None, ctx.item, out) {
         Wrote::Done => Ok(()),
         Wrote::Failed(err) => Err(err),
         Wrote::Waits => {
@@ -716,19 +726,6 @@ fn call_quick(
             out.put(settle(returned, ctx)?);
             Ok(())
         }
-    }
-}
-
-fn write_returned(
-    returned: &Returned<'_>,
-    scope: &WriteScope<'_>,
-    at: Option<&QueryPathNode<'_>>,
-    field: &Positioned<Field>,
-    out: &mut JsonWriter,
-) -> Wrote {
-    match &returned.0 {
-        Kept::View(view) => write_view(view, scope, at, field, out),
-        Kept::Boxed { .. } => write_view(&returned.as_view(), scope, at, field, out),
     }
 }
 
@@ -755,6 +752,12 @@ fn no_value(ctx: &Context<'_>) -> ServerError {
     ))
 }
 
+/// The text of an object, with room for about what the last one took.
+fn text_of(plan: &Plan) -> JsonWriter {
+    // A key asks for more room than it takes.
+    JsonWriter::with_capacity(plan.size.load(Ordering::Relaxed) + Key::ROOM)
+}
+
 /// Notes how long the text of an object is, for the room the next one gets.
 ///
 /// It follows what is typical. One huge object may at most double the room, as
@@ -771,11 +774,17 @@ pub(super) fn note_size(plan: &Plan, len: usize) {
     plan.size.store(next, Ordering::Relaxed);
 }
 
-/// Writes the key of the field with this number in the object, and the comma
-/// before it unless it is the first.
+/// Writes the key of the field with this number in the object, and what is
+/// before it: a comma, or the brace that opens the object.
 #[inline]
 pub(super) fn begin_field(planned: &PlannedField, number: usize, out: &mut JsonWriter) {
     out.key(&planned.key, number == 0);
+}
+
+/// Closes the object once its fields are there.
+#[inline]
+pub(super) fn end_object(plan: &Plan, out: &mut JsonWriter) {
+    out.raw(if plan.fields.is_empty() { "{}" } else { "}" });
 }
 
 /// Writes a whole object if none of its fields has to wait. `at` is its path,
@@ -791,10 +800,45 @@ pub(super) fn write_object_now(
     let Ok(plan) = scope.plan(&field.node.selection_set.node, object) else {
         return Wrote::Waits;
     };
-    if !plan.immediate.load(Ordering::Relaxed) || (plan.quick && at.is_none()) {
+    if !plan.immediate.load(Ordering::Relaxed) {
         return Wrote::Waits;
     }
-    out.raw("{");
+    if plan.quick {
+        return match at {
+            Some(at) => write_quick_object(object, plan, scope, at, out),
+            None => Wrote::Waits,
+        };
+    }
+    for (number, planned) in plan.fields.iter().enumerate() {
+        begin_field(planned, number, out);
+        match planned.source {
+            Source::Typename => out.string(&plan.type_name),
+            Source::Now(slot) | Source::Nested(slot)
+                if write_held(object, planned, slot, scope, out) => {}
+            _ => {
+                plan.immediate.store(false, Ordering::Relaxed);
+                return Wrote::Waits;
+            }
+        }
+    }
+    end_object(plan, out);
+    Wrote::Done
+}
+
+/// The same for an object with resolvers to call.
+fn write_quick_object(
+    object: &dyn ContainerType,
+    plan: &Plan,
+    scope: &WriteScope<'_>,
+    at: &QueryPathNode<'_>,
+    out: &mut JsonWriter,
+) -> Wrote {
+    let Some(first) = plan.fields.first() else {
+        end_object(plan, out);
+        return Wrote::Done;
+    };
+    // One for all of the fields. Only the field is another one each time.
+    let mut ctx = scope.context(Some(at), first);
     for (number, planned) in plan.fields.iter().enumerate() {
         begin_field(planned, number, out);
         let result = match planned.source {
@@ -803,17 +847,13 @@ pub(super) fn write_object_now(
                 continue;
             }
             Source::Now(slot) | Source::Nested(slot) => {
-                let mark = plan.quick.then(|| out.mark());
+                let mark = out.mark();
                 if write_held(object, planned, slot, scope, out) {
                     continue;
                 }
-                let Some(mark) = mark else {
-                    plan.immediate.store(false, Ordering::Relaxed);
-                    return Wrote::Waits;
-                };
                 // Resolvers were called, so this has to be the end of it.
                 out.rollback(mark);
-                let ctx = scope.context(at, planned);
+                let ctx = scope.context(Some(at), planned);
                 part_of(object, planned)
                     .ok_or_else(|| Box::new(no_value(&ctx)))
                     .and_then(|part| settle(Returned::view(part.held(slot)), &ctx))
@@ -821,7 +861,8 @@ pub(super) fn write_object_now(
                     .map(|value| out.put(value))
             }
             Source::Quick(slot) => {
-                let ctx = scope.context(at, planned);
+                ctx.item = &planned.field;
+                ctx.path_node = Some(field_path(Some(at), planned));
                 write_quick(object, planned, slot, scope, &ctx, out)
             }
             _ => return Wrote::Waits,
@@ -830,6 +871,6 @@ pub(super) fn write_object_now(
             return Wrote::Failed(err);
         }
     }
-    out.raw("}");
+    end_object(plan, out);
     Wrote::Done
 }
