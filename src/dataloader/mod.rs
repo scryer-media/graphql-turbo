@@ -2,7 +2,11 @@
 //!
 //! # Examples
 //!
-//! ```rust
+//! The spawner and the timer here are those of the feature `tokio`. Without it, any
+//! [`Spawn`] and any [`Timer`](crate::runtime::Timer) do.
+//!
+#![cfg_attr(feature = "tokio", doc = "```rust")]
+#![cfg_attr(not(feature = "tokio"), doc = "```rust,ignore")]
 //! use graphql_turbo::*;
 //! use graphql_turbo::dataloader::*;
 //! use std::convert::Infallible;
