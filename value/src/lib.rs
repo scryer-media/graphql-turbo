@@ -47,7 +47,7 @@ pub use key::Key;
 pub use number::{Number, ParseNumberError};
 #[cfg(feature = "json")]
 #[doc(hidden)]
-pub use rendered::{EntityMark, Mark};
+pub use rendered::Mark;
 #[cfg(feature = "json")]
 pub use rendered::{JsonPieces, JsonWriter, Rendered};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

@@ -222,3 +222,29 @@ async fn errors_and_null() {
         assert_eq!(response.errors.len(), 1);
     }
 }
+
+/// What a selection asks for is known from the selection itself, however many
+/// others have the same key, or are of the same type.
+#[tokio::test]
+async fn places_with_the_same_key_are_kept_apart() {
+    let schema = Schema::build(Query(Calls::default()), EmptyMutation, EmptySubscription)
+        .document_cache(std::num::NonZeroUsize::MIN)
+        .finish();
+    let query = "{
+        a: items { a: me { a: number } b: me { a: twice } }
+        b: items { a: me { a: twice a2: number } b: me { b: number } }
+    }";
+    for _ in 0..2 {
+        let response = schema.execute(query).await;
+        assert_eq!(response.errors, []);
+        let data = serde_json::to_value(&response.data).unwrap();
+        assert_eq!(
+            data["a"][2],
+            serde_json::json!({ "a": { "a": 3 }, "b": { "a": 6 } })
+        );
+        assert_eq!(
+            data["b"][2],
+            serde_json::json!({ "a": { "a": 6, "a2": 3 }, "b": { "b": 3 } })
+        );
+    }
+}

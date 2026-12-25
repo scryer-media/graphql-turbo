@@ -388,11 +388,6 @@ impl Mark {
     }
 }
 
-/// Stands for nothing. See [`JsonWriter::begin_entity`].
-#[doc(hidden)]
-#[derive(Clone, Copy)]
-pub struct EntityMark(());
-
 /// Writes a value as JSON text.
 ///
 /// Each value is written by one call. Custom scalars get one in
@@ -611,22 +606,6 @@ impl JsonWriter {
             }
         });
     }
-
-    /// Does nothing, like the three methods below: objects are not told apart
-    /// by their ids any more. Here until the resolvers stop calling them.
-    #[doc(hidden)]
-    pub fn begin_entity(&mut self, _kind: u64) -> EntityMark {
-        EntityMark(())
-    }
-
-    #[doc(hidden)]
-    pub fn entity_typename(&mut self, _entity: EntityMark, _start: usize) {}
-
-    #[doc(hidden)]
-    pub fn entity_id(&mut self, _entity: EntityMark, _start: usize, _value: usize) {}
-
-    #[doc(hidden)]
-    pub fn end_entity(&mut self, _entity: EntityMark) {}
 
     /// Closes the object that all of the text is.
     #[doc(hidden)]

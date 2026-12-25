@@ -108,6 +108,8 @@ What a crate that implements the traits of the library itself has to change:
   one after another straight into the answer of the object they are in. No future
   is made for them, and a query plan says for each which function to call. An
   object with a field that waits keeps a place for it and writes the rest.
+- A selection set no longer has a hash of the response keys that lead to it, which
+  took time to make and was not used for anything.
 
 ### Memory
 

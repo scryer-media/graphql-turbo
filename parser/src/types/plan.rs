@@ -19,8 +19,6 @@ use crate::Positioned;
 /// They are not part of the query, so a copy starts without any.
 #[derive(Default)]
 pub struct Plans {
-    /// Stands for the response keys that lead here from the root of the query.
-    pub route: u64,
     first: OnceLock<Box<Node>>,
 }
 
@@ -118,15 +116,6 @@ pub enum Source {
 }
 
 impl Plans {
-    /// No plans yet, for a selection set at `route`.
-    #[must_use]
-    pub fn at(route: u64) -> Self {
-        Self {
-            route,
-            first: OnceLock::new(),
-        }
-    }
-
     /// The plan made for a table, if the table says which type it is of.
     #[inline]
     #[must_use]
@@ -181,7 +170,7 @@ impl Plans {
 
 impl Clone for Plans {
     fn clone(&self) -> Self {
-        Self::at(self.route)
+        Self::default()
     }
 }
 

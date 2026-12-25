@@ -1,6 +1,5 @@
 use std::{
     collections::HashSet,
-    hash::{Hash, Hasher},
     sync::atomic::{AtomicBool, AtomicUsize},
 };
 
@@ -13,7 +12,7 @@ use crate::{
     context::QueryEnv,
     parser::types::{
         Field, Selection, SelectionSet, TypeCondition,
-        plan::{Plan, PlannedField, Plans, Source},
+        plan::{Plan, PlannedField, Source},
     },
     resolver_utils::container::{ContainerType, Found, Located, ObjectName, locate},
 };
@@ -104,16 +103,12 @@ impl<'a> WriteScope<'a> {
         type_name: &str,
         object: &dyn ContainerType,
     ) -> ServerResult<Plan> {
-        let route = selection_set.plans.route;
         let mut selected = IndexMap::new();
         self.select(selection_set, type_name, &mut selected, &mut HashSet::new())?;
 
         let fields: Vec<_> = selected
             .into_iter()
-            .map(|(key, mut field)| {
-                field.node.selection_set.node.plans = Plans::at(hash(&(route, key.as_str())));
-                plan_field(object, Key::new(&key), field)
-            })
+            .map(|(key, field)| plan_field(object, Key::new(&key), field))
             .collect();
         let keys: usize = fields.iter().map(|field| field.key.heap_size()).sum();
         self.query_env
@@ -274,10 +269,4 @@ fn plan_field(object: &dyn ContainerType, key: Key, field: Positioned<Field>) ->
     planned.table = place.table;
     planned.guard = place.guard;
     planned
-}
-
-fn hash(value: &impl Hash) -> u64 {
-    let mut hasher = std::hash::DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
 }
