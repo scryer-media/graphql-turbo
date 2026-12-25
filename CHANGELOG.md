@@ -1029,6 +1029,10 @@ follows the specification now:
   was in the response before. A number for an `ID` is written as text.
 - The resolvers of a dynamic schema get a list for a single value that is given
   for one, and text for an `ID` that is given as a number.
+- Schema coordinates such as `Type.field(argument:)` and `@directive` are read,
+  written and looked up in a schema: `registry::SchemaCoordinate`, and
+  `resolve_coordinate` of `Schema`, `dynamic::Schema` and `Registry`. The places
+  that a `SchemaError` names are written by it.
 - `SchemaError` is an enum with a variant for each cause, whose fields say where in
   the schema it is. It was a text.
 - `SchemaBuilder::finish` and `Schema::new` of a schema of Rust types check it in

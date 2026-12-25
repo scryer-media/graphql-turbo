@@ -3,7 +3,7 @@ use crate::hash::IndexMap;
 use crate::{
     dynamic::SchemaError,
     registry::Text,
-    registry::{Deprecation, MetaEnumValue, MetaType, Registry},
+    registry::{Deprecation, MetaEnumValue, MetaType, Registry, SchemaCoordinate},
 };
 
 /// A GraphQL enum item
@@ -107,7 +107,7 @@ impl Enum {
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
         if let Some(name) = &self.duplicate {
             return Err(SchemaError::Duplicate {
-                at: format!("{}.{name}", self.name),
+                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
         let mut enum_values = IndexMap::default();

@@ -19,7 +19,10 @@ use crate::{
     extensions::{ExtensionFactory, Extensions},
     hash::{HashMap, IndexMap},
     int_width::InputRules,
-    registry::{MetaType, Registry, ScalarCheckFn, Text, scalar_check},
+    registry::{
+        MetaType, Registry, ScalarCheckFn, SchemaCoordinate, SchemaCoordinateError, SchemaElement,
+        Text, scalar_check,
+    },
     schema::{Checks, ErrorMapper, SchemaEnvInner, complete, no_stream, prepare_request},
 };
 
@@ -695,6 +698,19 @@ impl Schema {
         request: impl Into<DynamicRequest>,
     ) -> BoxStream<'static, Response> {
         self.execute_stream_with_session_data(request, Default::default())
+    }
+
+    /// What a coordinate such as `Type.field` names, or `None` if the type is there
+    /// and the field is not.
+    ///
+    /// # Errors
+    ///
+    /// If what the element would be in is not there, or cannot have it.
+    pub fn resolve_coordinate(
+        &self,
+        coordinate: SchemaCoordinate<'_>,
+    ) -> Result<Option<SchemaElement<'_>>, SchemaCoordinateError> {
+        self.registry().resolve_coordinate(coordinate)
     }
 
     /// Returns the registry of this schema.

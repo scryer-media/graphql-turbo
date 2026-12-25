@@ -1,5 +1,6 @@
 mod cache_control;
 mod check;
+mod coordinate;
 mod export_sdl;
 #[allow(unsafe_code)]
 mod static_desc;
@@ -14,6 +15,7 @@ use std::{
 
 pub use cache_control::CacheControl;
 pub use check::SchemaError;
+pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, SchemaElement};
 pub use export_sdl::SDLExportOptions;
 #[doc(hidden)]
 pub use static_desc::*;
@@ -142,7 +144,9 @@ impl MetaDirectiveInvocation {
                 Ok(())
             }
             Err(err) => Err(SchemaError::InvalidDirectiveArgument {
-                at: format!("@{}({name}:)", self.name),
+                at: SchemaCoordinate::Directive(&self.name)
+                    .argument(name)
+                    .to_string(),
                 message: err.message,
             }),
         }
@@ -1773,14 +1777,18 @@ impl Registry {
                 }
                 for (at, uses) in self.used_in(defined) {
                     if uses == Defined::Directive(directive) {
-                        return Some(match (defined, at) {
-                            (Defined::Directive(name), Some(argument)) => {
-                                format!("@{name}({argument}:)")
+                        let coordinate = match defined {
+                            Defined::Directive(name) => SchemaCoordinate::Directive(name),
+                            Defined::Type(name) => SchemaCoordinate::Type(name),
+                        };
+                        let coordinate = match (defined, at) {
+                            (_, None) => coordinate,
+                            (Defined::Directive(_), Some(argument)) => {
+                                coordinate.argument(argument)
                             }
-                            (Defined::Directive(name), None) => format!("@{name}"),
-                            (Defined::Type(name), Some(part)) => format!("{name}.{part}"),
-                            (Defined::Type(name), None) => name.to_owned(),
-                        });
+                            (Defined::Type(_), Some(member)) => coordinate.member(member),
+                        };
+                        return Some(coordinate.to_string());
                     }
                     left.push(uses);
                 }

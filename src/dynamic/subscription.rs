@@ -16,7 +16,7 @@ use crate::{
     extensions::ResolveInfo,
     hash::{HashSet, IndexMap},
     registry::Text,
-    registry::{Deprecation, MetaField, MetaType, Registry},
+    registry::{Deprecation, MetaField, MetaType, Registry, SchemaCoordinate},
     subscription::BoxFieldStream,
 };
 
@@ -149,7 +149,7 @@ impl Subscription {
     pub(crate) fn register(&self, registry: &mut Registry) -> Result<(), SchemaError> {
         if let Some(name) = &self.duplicate {
             return Err(SchemaError::Duplicate {
-                at: format!("{}.{name}", self.name),
+                at: SchemaCoordinate::Type(&self.name).member(name).to_string(),
             });
         }
         let mut fields = IndexMap::default();
@@ -157,7 +157,10 @@ impl Subscription {
         for field in self.fields.values() {
             if let Some(argument) = &field.duplicate {
                 return Err(SchemaError::Duplicate {
-                    at: format!("{}.{}({argument}:)", self.name, field.name),
+                    at: SchemaCoordinate::Type(&self.name)
+                        .member(&field.name)
+                        .argument(argument)
+                        .to_string(),
                 });
             }
             let mut args = IndexMap::default();
